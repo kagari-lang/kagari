@@ -63,7 +63,9 @@ A compiled caller may use a private leaf from another visible batch.
 Publishing a later method keeps earlier bindings alive and cannot
 change a call in an activation that has already started.
 
-The engine shares one worker and a bounded queue across its images.
+The engine shares one compilation worker and a bounded queue across its
+images. [Initial linking](../architecture/runtime/reload.md#initial-native-link)
+can use one temporary thread to build the directory independently.
 Workers own immutable projected input. They cannot borrow an actor,
 enter script or publish to an unchecked destination. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.
@@ -77,7 +79,7 @@ Batch count does not limit publication. Eager and interpreter configurations ret
 `require_jit_entry` forces eager preparation regardless of builder order.
 Offline AOT loading never starts a JIT worker.
 
-### Incremental adoption target
+### Incremental adoption
 
 A fresh drive selects the actor's adopted root and
 freezes one native view. Wait for neither compilation nor other actors.
@@ -119,8 +121,9 @@ If the batch wins, account for new consumers of changed facts and preserve
 unrelated bindings, including neighbors on a shared page. If the patch wins,
 check the job's exact destination and assumptions before installing anything.
 A stale result cannot fill a reused ordinal. An unrelated worker advance
-cannot force a patch retry. Merge changed pages outside the lock and
-recheck the affected inputs before commit. A stale page cannot overwrite
+cannot force a patch retry. Serialize the affected page merge with worker
+installation while keeping the semantic publication lock free. Check the
+live predecessor again at commit. A stale page cannot overwrite
 a newer binding. Publish eligible code, bindings, dependencies
 and cutoff together. A rejected batch exposes none of them.
 

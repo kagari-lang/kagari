@@ -2,6 +2,7 @@
 //! eligible base resolves its ordinary references and installed contracts.
 
 mod directory;
+pub mod exports;
 mod grants;
 mod resolve;
 mod scope;

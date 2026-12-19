@@ -1,13 +1,13 @@
 //! Live reflection and slot lookup borrow the same verified catalog as
 //! patch admission. Execution-only installations retain just the lookup facts.
-pub(super) mod exports;
+pub(super) mod descriptions;
 
-use self::exports::Exports;
-use super::{LinkError, StagedProgram, WireSlots, poll};
+use super::{LinkError, poll};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    patch::Directory,
-    program::{CompactProgram, contract::View},
+    patch::{Directory, exports::Exports},
+    program::contract::View,
+    verify::{VerifiedCompactProgram, VerifyError},
 };
 use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_types::{ty::NominalTy, visibility::Visibility};
@@ -17,6 +17,7 @@ use std::collections::HashMap;
 pub(super) enum Catalog {
     Installed(Box<Directory>),
     Fixed {
+        exports: Box<Exports>,
         slots: HashMap<ConcreteFunctionIdentity, FunctionRef>,
         views: HashMap<NominalTy, View>,
     },
@@ -24,11 +25,11 @@ pub(super) enum Catalog {
 
 impl Catalog {
     pub(super) fn fixed(
-        program: &CompactProgram,
+        product: &VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let mut views = HashMap::new();
-        for module in &program.modules {
+        for module in &product.program().modules {
             poll(cancel)?;
             views
                 .try_reserve(module.interfaces.len())
@@ -39,9 +40,20 @@ impl Catalog {
             }
         }
         Ok(Self::Fixed {
+            exports: Box::new(Exports::new(product, cancel).map_err(|err| match err {
+                VerifyError::Cancelled => LinkError::Cancelled,
+                _ => LinkError::Allocation("reachable namespaces"),
+            })?),
             slots: HashMap::new(),
             views,
         })
+    }
+
+    pub(super) fn exports(&self) -> &Exports {
+        match self {
+            Self::Installed(directory) => directory.exports(),
+            Self::Fixed { exports, .. } => exports,
+        }
     }
 
     pub(super) fn slot(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
@@ -61,28 +73,5 @@ impl Catalog {
     pub(super) fn public_view(&self, id: &NominalTy) -> Option<&View> {
         self.view(id)
             .filter(|view| view.access == Visibility::Public)
-    }
-}
-
-impl Exports {
-    pub(super) fn patch(
-        &self,
-        program: &CompactProgram,
-        base: &StagedProgram,
-        slots: &WireSlots,
-        cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        let mut next = self.clone();
-        next.extend(
-            program,
-            &base.reload.root,
-            |id| {
-                let slot = slots[id.index()]?;
-                let body = base.image.function(slot)?;
-                Some((body.symbols.version.function.as_ref(), &body.signature))
-            },
-            cancel,
-        )?;
-        Ok(next)
     }
 }

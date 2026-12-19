@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
+from hot_reload_demos import demos
 from hot_startup import finish, function_graph, functions
 
 ROOT = Path("target/h0-reload")
@@ -93,7 +94,7 @@ pub fn tick() -> i32 { leaf::impulse() + contact0(0) }
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cases = ["scale", "generic", "physics", "history"]
-    parser.add_argument("--cases", nargs="+", choices=cases, default=cases)
+    parser.add_argument("--cases", nargs="+", choices=[*cases, "append", "demos"], default=cases)
     parser.add_argument("--sizes", nargs="+", type=int, default=[1000, 10000, 50000, 100000])
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--history", type=int, default=3, help="use 10000 at H7")
@@ -103,6 +104,15 @@ def main():
         subprocess.run(["cargo", "build", "--release", "-p", "kagari", "--features",
                         "jit-entry-counts", "--example", "hot_reload"], check=True)
     for case in args.cases:
+        if case == "demos":
+            demos(ROOT / "demos", args.rounds, write, run)
+            continue
+        if case == "append":
+            directory = ROOT / "append"
+            directory.mkdir(parents=True, exist_ok=True)
+            write(directory / "before.kgr", functions(65_536 - 5))
+            run(directory, case)
+            continue
         if case == "physics":
             for lines in [1500, 2900]:
                 directory = ROOT / f"physics-{lines}"

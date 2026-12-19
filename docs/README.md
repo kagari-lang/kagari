@@ -241,24 +241,18 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Toolchain distribution and remaining modes](implementation-roadmap.md#toolchain-distribution-and-modes):
   SDK/CLI distribution and the separate REPL proposal; source packages are
   specified above.
-- [Compatible reload](spec/module-activation.md#live-installations-and-call-selection):
-  implemented publication contracts select current implementations
-  on ordinary calls while retaining created Future/closure bodies and admitted
-  frames/queues. Publication is serialized at an idle synchronous host boundary;
-  parked work may remain. The [source update API](spec/embedding-api.md#source-updates)
-  uses exact-publication compilation capsules, frozen declarations, local static
-  initializer comparison and retained-demand checks. Hash/Eq bodies and ordinary
-  initializer helpers may change; users own stable key semantics. The
-  [roadmap](implementation-roadmap.md#host-api-and-update-execution) records the
-  narrowed update scope and pending validation, not a queued migration framework.
-  The [incremental reload design](simplified-hot-reload-design.md) and
-  [H0–H7 plan](simplified-hot-reload-design.md#implementation-plan) describe
-  the transition from complete successors to body replacements,
-  compatible additions and independent code-unit retirement. They also cover
-  [tiered JIT adoption](simplified-hot-reload-design.md#tiered-jit-adoption)
-  and [precompiled KAPP startup](simplified-hot-reload-design.md#large-precompiled-application-startup).
+- [Compatible reload](spec/module-activation.md#live-installations-and-call-selection)
+  preserves existing instances, lazy cells and admitted computations.
+  Ordinary calls use the version adopted by the current outer activation.
+  [Source edits](spec/embedding-api.md#source-updates) and
+  [independent patches](spec/bytecode/patches.md) share
+  [publication and retirement](architecture/runtime/reload.md).
+  See the [tiered JIT](spec/jit.md#optional-background-compilation),
+  [startup and reload measurements](performance-baseline.md#incremental-reload-and-tiered-startup)
+  and [remaining costs](implementation-roadmap.md#host-api-and-update-execution).
   [Function-local statics](spec/modules.md#function-local-statics) share
-  the existing actor-local cells and initialization rules.
+  actor-local cells and initialization rules. Hosts must preserve key
+  semantics across changes to hashing or equality.
 - [Interactive debugger](debugger-design.md): synchronous waiting on the executing
   host thread, Launch + TCP Attach DAP service, two-tier expression evaluation,
   async tasks as threads and per-function JIT coexistence; not implemented.

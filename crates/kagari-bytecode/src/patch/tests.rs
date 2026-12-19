@@ -23,7 +23,7 @@ use kagari_exec::{
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use std::{assert_matches, slice};
 
-struct Script(bool);
+pub(super) struct Script(pub(super) bool);
 
 impl Authority for Script {
     fn writable(&self, _: &ModuleIdentity) -> bool {
@@ -39,7 +39,7 @@ impl Authority for Script {
     }
 }
 
-fn installation(cancel: &CancellationToken) -> (Directory, CompactFunction) {
+pub(super) fn installation(cancel: &CancellationToken) -> (Directory, CompactFunction) {
     let mut file = standalone();
     file.splice(0x58..=0x58, [1, 3, 2, 0, 0]);
     for (offset, value) in [(4, 154u32), (0x19, 64), (0x23, 50), (0x27, 0x8000_0032)] {

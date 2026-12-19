@@ -86,10 +86,13 @@ impl<'a> BodyResolver<'a> {
         debug_assert!(!matches!(selection, BodySelection::Constants));
         let module = self.module;
         let mut static_owners = HashSet::default();
+        let all = matches!(selection, BodySelection::All);
         for item in &module.headers.statics {
             self.cancel.check()?;
             if let Some(owner) = item.owner {
-                static_owners.insert(owner);
+                if !all {
+                    static_owners.insert(owner);
+                }
                 continue;
             }
             self.resolve_initializer(
@@ -97,8 +100,43 @@ impl<'a> BodyResolver<'a> {
                 module.static_initializer(item.id),
             );
         }
-        // Lexical ancestors supply declaration-time scopes, but their bodies are
-        // not checked unless independently selected.
+        let required = if all {
+            None
+        } else {
+            Some(self.required_functions(selection, &static_owners)?)
+        };
+        for function in &module.headers.functions {
+            self.cancel.check()?;
+            if required
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&function.id))
+            {
+                continue;
+            }
+            let Some(body) = module.function_body(function.id) else {
+                continue;
+            };
+            self.resolve_function(
+                function.id,
+                function
+                    .params
+                    .iter()
+                    .map(|param| (param.name.as_str(), param.id)),
+                body,
+            );
+        }
+        self.cancel.check()?;
+        Ok(self.resolved)
+    }
+
+    /// Partial queries need lexical ancestors for declaration-time scopes.
+    /// Whole-module requests already visit every function in declaration order.
+    fn required_functions(
+        &self,
+        selection: BodySelection,
+        static_owners: &HashSet<FunctionId>,
+    ) -> Result<HashSet<FunctionId>, Cancelled> {
+        let module = self.module;
         let mut required = HashSet::default();
         for function in &module.headers.functions {
             self.cancel.check()?;
@@ -123,25 +161,7 @@ impl<'a> BodyResolver<'a> {
                 id = parent;
             }
         }
-        for function in &module.headers.functions {
-            self.cancel.check()?;
-            if !required.contains(&function.id) {
-                continue;
-            }
-            let Some(body) = module.function_body(function.id) else {
-                continue;
-            };
-            self.resolve_function(
-                function.id,
-                function
-                    .params
-                    .iter()
-                    .map(|param| (param.name.as_str(), param.id)),
-                body,
-            );
-        }
-        self.cancel.check()?;
-        Ok(self.resolved)
+        Ok(required)
     }
 
     /// Checks the body owner, binds parameters, visits its nested block scopes and restores the outer scope.

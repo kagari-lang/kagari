@@ -19,7 +19,7 @@ use crate::{
     aggregates::AggregateCatalog,
     analysis::{eligibility::BodyEligibility, error::AnalysisError, inputs::AnalysisInputs},
     declarations::{Declaration, DeclarationId, Declarations},
-    program::update::UpdatePlan,
+    program::{CheckedProgram, update::UpdatePlan},
     typeck::ModuleSignatures,
 };
 use kagari_base::{
@@ -91,6 +91,14 @@ impl ProjectData {
         &self,
         cancel: &CancellationToken,
     ) -> Result<&SignatureFacts, AnalysisError> {
+        self.prepare_signatures(None, cancel)
+    }
+
+    fn prepare_signatures(
+        &self,
+        baseline: Option<&CheckedProgram>,
+        cancel: &CancellationToken,
+    ) -> Result<&SignatureFacts, AnalysisError> {
         cancel.check()?;
         if let Some(facts) = self.signatures.get() {
             return Ok(facts);
@@ -110,7 +118,8 @@ impl ProjectData {
                 session: self.session.clone(),
                 key,
             });
-        let (facts, pending) = prepare_signatures(&self.graph, &self.modules, cache, cancel)?;
+        let (facts, pending) =
+            prepare_signatures(&self.graph, &self.modules, cache, baseline, cancel)?;
         #[cfg(test)]
         checkpoint(Checkpoint::PublishSignatures);
         cancel.check()?;
@@ -188,6 +197,7 @@ impl ModuleEntry {
     fn prepared_source(&self) -> PreparedSource {
         PreparedSource {
             parsed: self.parsed.clone(),
+            authored: self.header.declarations.authored(),
             lowering: CachedLowering {
                 lowered: self.header.lowered.clone(),
                 items_digest: self.items_digest,
@@ -232,6 +242,7 @@ impl ProjectView {
             cancel,
             None,
             Some(orders),
+            Some(&self.0.graph.catalog),
         )?;
         let mut prepared = BTreeMap::new();
         for (&id, module) in &self.0.modules {
@@ -266,6 +277,7 @@ impl ProjectView {
         SourceReuse {
             limits: self.inputs().parse_limits(),
             documents: Arc::new(documents),
+            catalog: Arc::downgrade(&self.0.graph.catalog),
         }
     }
 
@@ -390,6 +402,14 @@ impl ProjectView {
         cancel: &CancellationToken,
     ) -> Result<&SignatureFacts, AnalysisError> {
         self.0.signature_facts(cancel)
+    }
+
+    pub(crate) fn update_signatures(
+        &self,
+        baseline: &CheckedProgram,
+        cancel: &CancellationToken,
+    ) -> Result<&SignatureFacts, AnalysisError> {
+        self.0.prepare_signatures(Some(baseline), cancel)
     }
 
     /// Checks these exact logical modules as a batch, preparing shared prerequisites once.

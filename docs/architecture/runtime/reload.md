@@ -31,6 +31,37 @@ serializes its replay action with that switch. A successful source edit
 advances replay. An independent patch clears it. A stale or failed draft
 leaves both usable. No script, initializer or host callback runs at commit.
 
+## Source and installation indexes
+
+The [source checker](../../../crates/kagari-sema/src/program/update.rs)
+keeps checked results with the committed baseline. Memo eviction cannot
+turn a one-body edit into rechecking all installed bodies. Reuse an
+unchanged file's declaration inputs with its exact HIR arena and
+workspace assumptions. A new catalog still owns its own IDs and import
+environment. A changed header or constant can affect other files, including
+shadowing of glob imports, transitive constant users and initializer
+recipes. Follow those dependencies before reusing a result. Acquiring
+a package can change physical file identities. Reading and parsing a
+whole edited file remains a cost even with a single affected body.
+
+For example, replacing the body of a generic with 100 installed
+applications checks the source body and supplies 100 replacements.
+Deleting the last source use cannot withdraw an old caller's right to
+invoke an installed application. A new specialization of another function
+can require more applications, including hidden children. Lower that
+closure of requirements from the changed roots. Unchanged calls name
+installed targets. Only Sema can establish new source relationships or
+lexical grants. See [patch authority](../../spec/bytecode/patches.md#authority).
+
+The [checked namespace](../../../crates/kagari-bytecode/src/patch/exports.rs)
+serves both path lookup and addition collision checks. An alias exports
+a target without necessarily exposing the target's containing module.
+Function metadata reads the current slot's signature and optional
+[labels](../../../crates/kagari-runtime/src/code/reload/descriptions.rs).
+Changing the implementation updates every alias. An input without labels
+clears them only for its supplied bodies. Fixed programs keep the lookup
+facts needed by callers without a publication history.
+
 ## Actor entry and the published epoch
 
 An actor owns its adopted root. Outer entry compares the adopted epoch
@@ -64,6 +95,22 @@ retired code and protects tables that can still be read by native frames.
 Interning uses weak references. Live objects keep layout and diagnostic
 facts without holding unrelated executable units.
 
+## Initial native link
+
+On the two [precompiled controls](../../performance-baseline.md#precompiled-startup)
+initial directory construction and JIT projection were independent
+contributors to foreground latency. The [tiered linker](../../../crates/kagari-runtime/src/code/compiled.rs)
+can build the directory on one temporary system thread while the caller
+projects the verified program. Both borrow the same sealed input after
+placement and frame binding. Neither runs script or receives an actor.
+The scope joins before consuming the program. Both results must succeed,
+and a failed spawn leaves the serial path available. Failure to allocate
+the directory or cancellation still aborts the link. The temporary
+thread has a stack and scheduling cost for each concurrent tiered load.
+There is no pool or dependency on the engine's compiler queue. That
+queue can be paused by an unrelated compilation. Patches never fork
+this work.
+
 ## Native publication
 
 [Native addresses](../../../crates/kagari-runtime/src/code/machine.rs)
@@ -79,3 +126,70 @@ definitions against the current installation and merges valid entries.
 The actor caches its adopted machine view. A stable entry compares the
 worker generation and reuses that view. A semantic publication also
 refreshes it. Neither path changes an active turn. See [JIT](../../spec/jit.md#code-lifetime-and-reload).
+
+The installation cursor serializes final worker integration with the
+affected part of a semantic commit. If a worker finishes first, the edit
+starts from that directory, including unrelated new entries in a shared
+page. If the edit wins, the worker must still have the right destination
+and matching definitions. A worker's clock can also advance for an
+unrelated installation. This can cause an extra refresh at the next
+outer boundary. It cannot invalidate a draft. Publish only after the
+cancellable traversal succeeds. No actor waits on the compiler.
+
+Reverse edges name the assumptions consumed by the final optimization.
+If `tick` inlines `apply` after folding `damage`, changing `damage`
+invalidates the shortcut in `tick` even when `apply` has no native entry.
+A reachable ordinary fallback can sample again. An old loop can still
+bind an unchanged compatible leaf, so initial eager export selection
+includes actual direct and interface destinations. Later batches can
+have callers outside their input. Recheck the adopted target's transport,
+stack and GC conditions before using it. Never repeat an admitted effect.
+
+A lexical unit pins its compact closure tag. The exact selection also
+distinguishes recycled addresses and equal local indices with different
+capture layouts. Exhaustion leaves ordinary dispatch usable. A stale
+worker cannot install against the new owner of a released tag. A shared
+native allocation remains charged once through the last selecting view
+or retained computation. The [worker controls](../../../crates/kagari-runtime/src/compact/jit/tier/tests.rs)
+distinguish this charge from logical entry removal. See the
+[measurements](../../performance-baseline.md#incremental-reload-and-tiered-startup).
+
+## Reference mechanisms and differences
+
+- Rust 1.100.1 [scoped thread creation](https://doc.rust-lang.org/std/thread/struct.Builder.html#method.spawn_scoped)
+  supports fallible launch while borrowing a scoped input. Kagari uses
+  this only for a fork and join within a single tiered link. The worker
+  that may outlive the link uses separate weak destinations.
+- OpenJDK 21 [StringTable](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/classfile/stringTable.cpp)
+  and [ConstantPool](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/oops/constantPool.cpp)
+  separate weak interning from strong resolved constants. Kagari also
+  maintains an actor lease while raw slots can outlive code.
+- [Wasmtime 35.0.0](https://github.com/bytecodealliance/wasmtime/blob/v35.0.0/crates/wasmtime/src/runtime/type_registry.rs#L79-L120)
+  scopes shared type registrations to a live owner. Kagari keeps local
+  body numbers scoped to their unit and guards short tags until last use.
+- [Roslyn 4.0.1](https://github.com/dotnet/roslyn/blob/v4.0.1/src/Compilers/Core/Portable/Emit/EditAndContinue/DeltaMetadataWriter.cs#L262-L274)
+  distinguishes a generation ordinal from the previous edit identity.
+  Kagari also checks the live installation and independent patch authority.
+- [.NET 9.0.0](https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/vm/codeversion.cpp#L973-L999)
+  checks the active IL version before publishing a native entry. Kagari
+  additionally permits retained code under checked ordinary bindings.
+- [Rust static items in generic scopes](https://doc.rust-lang.org/reference/items/static-items.html)
+  share one static across monomorphizations. Kagari confines each cell
+  to one actor and verifies access by concrete bodies.
+- [Java SE 25 method redefinition](https://docs.oracle.com/en/java/javase/25/docs/api/java.instrument/java/lang/instrument/Instrumentation.html#redefineClasses(java.lang.instrument.ClassDefinition...))
+  separates active frames from new invocations. Kagari extends that
+  separation to actor adoption, cold Futures, closures and queued calls.
+- [OpenJDK 25 HotSpot](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/prims/jvmtiRedefineClasses.cpp)
+  invalidates dependent compiled code during redefinition. Kagari must
+  let another actor finish on its old snapshot and preserve parked code.
+  Restrict optimization selection per snapshot and lease executing code.
+- OpenJDK 25 [DependencyContext](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/code/dependencyContext.cpp#L58-L90)
+  finds compiled consumers of a changed assumption. [Compiler installation](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/ci/ciEnv.cpp#L943-L997)
+  validates dependencies while excluding intervening changes. Kagari uses
+  per-installation commit ordering and immutable actor views. It can select
+  a different entry before admission and never deoptimizes an active frame.
+- [Rust 1.90.0 monomorphization](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
+  discovers uses from roots through MIR. Kagari adds installed instances
+  of changed declarations as roots. [Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+  illustrate result-based reuse. Compiler query evidence stays in the
+  compiler and cannot authorize an installation.

@@ -505,7 +505,7 @@ retired the sealed scalar expressions and VM evaluator reviewed here.
 The VM executes ordinary prepared calls. A [native graph](../crates/kagari-codegen/src/compact/graph/inline.rs)
 owns expansion for its compilation, with different entries when the
 binding can change. Retaining an exact frame still pins its code,
-providers, literals and types. See [publication](simplified-hot-reload-design.md#publication-and-adoption).
+providers, literals and types. See [publication](architecture/runtime/reload.md#actor-entry-and-the-published-epoch).
 
 **Scope.** Four bottom-up sweeps with cancellation per function, at most
 16 operations and 16 scalar lanes per candidate, no unbounded traversal.

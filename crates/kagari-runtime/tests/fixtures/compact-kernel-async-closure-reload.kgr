@@ -1,0 +1,19 @@
+use core::future::Future;
+
+struct Item {
+    val value: i32,
+}
+
+pub fn make(seed: i32) -> fn(i32) -> i32 {
+    val item = Item { value: seed };
+    |delta: i32| seed
+}
+
+pub fn invoke(callback: fn(i32) -> i32, delta: i32) -> i32 {
+    callback(delta)
+}
+
+pub async fn delayed(callback: fn(i32) -> i32, pending: Future<i32>) -> i32 {
+    val value = pending.await;
+    callback(value)
+}

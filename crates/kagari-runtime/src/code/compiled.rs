@@ -1,6 +1,11 @@
 mod extents;
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    panic,
+    sync::Arc,
+    thread::{self, Builder},
+};
 
 #[cfg(feature = "jit-call-controls")]
 use std::env;
@@ -40,9 +45,10 @@ use crate::{
 
 use self::extents::Extents;
 use super::{
-    BodyIndex, CodeLease, LinkError, PreparedFunc, WireSlots,
+    BodyIndex, CodeLease, LinkError, PreparedFunc, SlotPlan, WireSlots,
     aot::AotMount,
     fixed::FixedSelection,
+    interfaces::InterfaceTables,
     machine::Addresses,
     native::{NativeDispatch, NativeProviders},
     poll,
@@ -55,9 +61,9 @@ pub(crate) enum NativeTier {
 }
 
 /// A single publication lookup pins the metadata and code to the same batch.
-pub(crate) struct NativeEntry {
+pub(crate) struct NativeEntry<'a> {
     pub tier: NativeTier,
-    pub code: Installed,
+    pub code: &'a Installed,
     pub current: bool,
 }
 
@@ -167,8 +173,8 @@ impl CodePreparation<'_> {
         fixed: &FixedSelection,
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
-    ) -> Result<(VerifiedCompactParts, ProjectionFacts), LinkError> {
-        let enabled = matches!(self,Self::Jit(config) if config.enabled());
+    ) -> Result<(VerifiedCompactParts, (SlotPlan, ProjectionFacts)), LinkError> {
+        let enabled = matches!(self, Self::Jit(config) if config.enabled());
         let aot = match self {
             Self::Aot(Some(mount)) => Some(&mount.batch.image),
             _ => None,
@@ -179,16 +185,37 @@ impl CodePreparation<'_> {
             enabled,
             named,
             cancel,
-            |product| Ok(ProjectionFacts::prepare(product, enabled, aot, cancel)?),
+            |product| {
+                let patchable = self.patchable();
+                let slots = || SlotPlan::new(product, patchable, cancel);
+                let project = || ProjectionFacts::prepare(product, enabled, aot, cancel);
+                // The portable directory and native projection borrow the same seal.
+                // Join before consuming it. The compiler queue may be blocked by
+                // another installation and cannot be part of this join.
+                if matches!(self, Self::Jit(config) if config.tiered()) {
+                    thread::scope(|scope| {
+                        let Ok(job) = Builder::new().spawn_scoped(scope, slots) else {
+                            return Ok((slots()?, project()?));
+                        };
+                        let projection = project();
+                        let plan = job
+                            .join()
+                            .unwrap_or_else(|cause| panic::resume_unwind(cause));
+                        Ok((plan?, projection?))
+                    })
+                } else {
+                    Ok((slots()?, project()?))
+                }
+            },
         )
     }
 
-    pub(super) fn patchable(&self) -> bool {
+    fn patchable(&self) -> bool {
         !matches!(self, Self::Aot(Some(code)) if code.require_entry || code.updates == UpdateMode::Static)
     }
 
     pub(super) fn native(&self) -> bool {
-        matches!(self,Self::Jit(config) if config.enabled()) || matches!(self, Self::Aot(Some(_)))
+        matches!(self, Self::Jit(config) if config.enabled()) || matches!(self, Self::Aot(Some(_)))
     }
 
     pub(super) fn prepare(
@@ -252,6 +279,43 @@ impl CodePreparation<'_> {
             CompiledCode::Jit(tier)
         };
         Ok((backend, config.clone()))
+    }
+
+    /// The initial eager batch can name all its ordinary callees. Only
+    /// callees with a consumer need a second, unframed entry for rebinding.
+    /// A retained loop can still need the unchanged half of a pair of
+    /// callees. Later batches can also serve callers outside their input.
+    pub(super) fn initial_leaves(
+        &self,
+        projected: &[Option<JitBody>],
+        slots: &WireSlots,
+        interfaces: &InterfaceTables,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<bool>>, LinkError> {
+        if projected.is_empty() || !matches!(self, Self::Jit(config) if !config.tiered()) {
+            return Ok(None);
+        }
+        let mut needed = Vec::new();
+        needed
+            .try_reserve_exact(slots.len())
+            .map_err(|_| LinkError::Allocation("initial leaf slots"))?;
+        needed.resize(slots.len(), false);
+        interfaces.mark_leaves(&mut needed, cancel)?;
+        for body in projected.iter().flatten() {
+            poll(cancel)?;
+            for block in &body.blocks {
+                poll(cancel)?;
+                for op in &block.instructions {
+                    poll(cancel)?;
+                    if let JitInstruction::Direct(site) = op
+                        && let Some(slot) = slots[site.target]
+                    {
+                        needed[slot.index()] = true;
+                    }
+                }
+            }
+        }
+        Ok(Some(needed))
     }
 
     /// Only linked sites identify the installed primitive and the exact

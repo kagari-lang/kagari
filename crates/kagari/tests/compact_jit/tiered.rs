@@ -59,10 +59,11 @@ unsafe impl JitPreparation for Gate {
             .compile_jit(bodies, cancel)
             .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))?;
         self.started.send(cancel.clone()).unwrap();
-        if self.release.lock().unwrap().recv_timeout(WAIT).unwrap() {
-            Ok(image)
-        } else {
-            Err(JitPreparationError::Compile("controlled failure".into()))
+        match self.release.lock().unwrap().recv_timeout(WAIT) {
+            // Closing the controller opens the gate for all remaining jobs.
+            Ok(true) | Err(mpsc::RecvTimeoutError::Disconnected) => Ok(image),
+            Ok(false) => Err(JitPreparationError::Compile("controlled failure".into())),
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for JIT release"),
         }
     }
 }
@@ -534,7 +535,6 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     actor.call(save, (7,)).unwrap();
 
     let install = |source| {
-        release.send(true).unwrap();
         let next = compile(FILE, source, &cancel);
         let mut helper = next
             .function(function_ref(&next, "helper"))
@@ -562,38 +562,35 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
         let update = base
             .prepare_bytes(&bytes, &HashSet::from([owner]), &cancel)
             .unwrap();
-        receive.recv_timeout(WAIT).unwrap();
         program.publish(update).unwrap();
     };
+    release.send(true).unwrap();
     install(NEW);
-    // The old body adds 10 and keeps 7. Each iteration now adds i + 2.
+    receive.recv_timeout(WAIT).unwrap();
+    // The old body keeps 7 + 10. Rebind both the new helper (i + 2)
+    // and the unchanged offset (2 * i) from the initial eager image.
     let mut run = || {
         // Cold slot calls and the warmed expansion both stay in machine
         // code. Observation sees only invoke and the saved closure.
         actor.start_backend_observation();
         let before = actor.jit_entries();
-        assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 31);
+        assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 43);
         let seen = actor.take_backend_observation().unwrap();
         assert_eq!((seen.jit, seen.interpreted, seen.aot), (2, 0, 0));
         actor.jit_entries() - before
     };
-    assert_eq!(run(), counted_entries(2, 6));
+    assert_eq!(run(), counted_entries(2, 10));
     until(|| {
-        assert_eq!(run(), counted_entries(2, 6));
+        assert_eq!(run(), counted_entries(2, 10));
         receive.try_recv().is_ok()
     });
-    release.send(true).unwrap();
-    // With physical accounting enabled, four surviving calls cannot
+    // The unchanged invoke may also lose a guarded private call to the
+    // saved loop. Without physical counts we cannot tell which job has
+    // finished. Neither may consume a permit for the next eager patch.
+    drop(release);
+    // With physical accounting enabled, eight surviving calls cannot
     // look like the two public entries of the expanded loop.
-    // The unchanged invoke may also lose a guarded private call to
-    // the saved loop. Let its independent recompilation finish in either order.
-    until(|| {
-        let entries = run();
-        if receive.try_recv().is_ok() {
-            release.send(true).unwrap();
-        }
-        entries == 2
-    });
+    until(|| run() == 2);
     let failure = actor.call(invoke, (1, i32::MAX - 1)).unwrap_err();
     assert_eq!(failure.kind(), RuntimeErrorKind::ScriptTrap);
     let site = failure.location().unwrap();
@@ -603,7 +600,7 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     // Returning to the first source gives the actor a new, effectful
     // implementation. The published expansion must no longer be selected.
     install(OLD);
-    assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 27);
+    assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 39);
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(3));
 }
 
@@ -670,6 +667,91 @@ fn unrelated_publication_preserves_interpreter_frame_admission() {
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.call(direct, (41,)).unwrap(), 42);
     assert_eq!(actor.jit_entries(), 1);
+}
+
+#[test]
+fn unrelated_batches_survive_a_patch_on_the_same_page_or_a_shared_worker() {
+    // Fill the queue with independent roots. The distinct results catch
+    // misrouting even though every compilation has local index zero.
+    const NEIGHBORS: usize = 8;
+    let source: String = (0..=NEIGHBORS)
+        .map(|i| format!("pub fn value{i}() -> i32 {{ {i} }}\n"))
+        .collect();
+    let cancel = CancellationToken::default();
+    let initial = compile(URI, &source, &cancel);
+    let changed = compile(URI, &source.replace("{ 0 }", "{ 42 }"), &cancel);
+    let (patch, owners) = replacement(
+        changed.program(),
+        function_ref(&changed, "value0").index(),
+        &cancel,
+    );
+    for same in [true, false] {
+        let (backend, receive, release) = gated_backend();
+        let engine = core_engine(&cancel)
+            .unwrap()
+            .with_tiered_jit(backend)
+            .unwrap();
+        let link = || {
+            let input = VerifiedCompactProgram::new(initial.program().clone(), &cancel).unwrap();
+            engine.link(input, &cancel).unwrap().into_shared()
+        };
+        let program = link();
+        let busy = if same { program.clone() } else { link() };
+        let target = program.bind::<(), i32>("value0").unwrap();
+        let mut actor = program.runtime(Default::default());
+        for _ in 0..80 {
+            assert_eq!(actor.call(target, ()).unwrap(), 0);
+        }
+        receive.recv_timeout(WAIT).unwrap();
+        release.send(true).unwrap();
+        until(|| program.tiered_stats().unwrap().entries == 1);
+
+        let mut worker_actor = busy.runtime(Default::default());
+        let neighbors: Vec<_> = (1..=NEIGHBORS)
+            .map(|i| busy.bind::<(), i32>(&format!("value{i}")).unwrap())
+            .collect();
+        for (i, &neighbor) in neighbors.iter().enumerate() {
+            for _ in 0..80 {
+                assert_eq!(worker_actor.call(neighbor, ()).unwrap(), i as i32 + 1);
+            }
+        }
+        receive.recv_timeout(WAIT).unwrap();
+        let base = program.patch_base();
+        let bytes = patch
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        let update = base.prepare_bytes(&bytes, &owners, &cancel).unwrap();
+        // Half the jobs finish after preparation. The next one has selected
+        // its input before commit and must still install after it.
+        for _ in 0..NEIGHBORS / 2 {
+            release.send(true).unwrap();
+            receive.recv_timeout(WAIT).unwrap();
+            assert_eq!(actor.call(target, ()).unwrap(), 0);
+        }
+        program.publish(update).unwrap();
+        let kept = if same { NEIGHBORS / 2 } else { 0 };
+        assert_eq!(program.tiered_stats().unwrap().entries, kept);
+        for _ in NEIGHBORS / 2..NEIGHBORS {
+            release.send(true).unwrap();
+        }
+        for _ in NEIGHBORS / 2 + 1..NEIGHBORS {
+            receive.recv_timeout(WAIT).unwrap();
+        }
+        until(|| busy.tiered_stats().unwrap().entries == NEIGHBORS);
+        assert!(busy.tiered_stats().unwrap().first_error.is_none());
+        assert_eq!(actor.call(target, ()).unwrap(), 42);
+        let before = worker_actor.jit_entries();
+        for (i, &neighbor) in neighbors.iter().enumerate() {
+            assert_eq!(worker_actor.call(neighbor, ()).unwrap(), i as i32 + 1);
+        }
+        assert_eq!(worker_actor.jit_entries() - before, NEIGHBORS as u64);
+        if !same {
+            assert_eq!(program.tiered_stats().unwrap().entries, 0);
+            let original = busy.bind::<(), i32>("value0").unwrap();
+            assert_eq!(worker_actor.call(original, ()).unwrap(), 0);
+        }
+        assert!(receive.try_recv().is_err());
+    }
 }
 
 #[test]

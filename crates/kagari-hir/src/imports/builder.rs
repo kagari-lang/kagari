@@ -41,11 +41,20 @@ impl ModuleGraph {
 
         cancel: &CancellationToken,
     ) -> Result<Self, ImportSolveError> {
-        Self::build_with_limits(sources, &PackageEnvironment::default(), cancel, None, None)
+        Self::build_with_limits(
+            sources,
+            &PackageEnvironment::default(),
+            cancel,
+            None,
+            None,
+            None,
+        )
     }
 
     /// An optional implementation order maps syntax slots to installed
     /// occurrences. Every supplied order must be a permutation of local slots.
+    /// An earlier catalog can lend its authored identities for the same lowering.
+    /// Scope bindings and source addresses always belong to the new catalog.
     pub fn build_with_limits<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
 
@@ -53,8 +62,9 @@ impl ModuleGraph {
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
         impl_orders: Option<&HashMap<FileId, Vec<u32>>>,
+        prior: Option<&NamespaceCatalog>,
     ) -> Result<Self, ImportSolveError> {
-        let (units, mut base) = index_modules(sources, packages, impl_orders, cancel)?;
+        let (units, mut base) = index_modules(sources, packages, impl_orders, prior, cancel)?;
 
         seed_namespaces(&units.sources, &mut base, cancel)?;
         let solved = solve(&units.sources, base, cancel, limits)?;
@@ -119,6 +129,7 @@ fn index_modules<'a>(
 
     packages: &PackageEnvironment,
     impl_orders: Option<&HashMap<FileId, Vec<u32>>>,
+    prior: Option<&NamespaceCatalog>,
     cancel: &CancellationToken,
 ) -> Result<(IndexedModules<'a>, NamespaceCatalog), ImportSolveError> {
     let mut sources = sources.into_iter().collect::<Vec<_>>();
@@ -147,10 +158,28 @@ fn index_modules<'a>(
         let order = impl_orders
             .and_then(|orders| orders.get(&unit.file))
             .map(Vec::as_slice);
-        declarations.insert(
-            unit,
-            Arc::new(SourceDeclarations::collect(module, order, cancel)?),
-        );
+        // Reordered implementations require fresh identities. The default
+        // ordering also needs a fresh inventory after a previous permutation.
+        let mut retained = prior
+            .filter(|_| order.is_none())
+            .and_then(|old| old.source_declarations(&old.unit_for_lowering(module)?));
+        if let Some(previous) = retained {
+            for (slot, item) in module.module.headers.impls.iter().enumerate() {
+                cancel.check()?;
+                let occurrence = previous
+                    .impl_identity(item.id)
+                    .and_then(|id| id.occurrence());
+                if occurrence.map(|id| id as usize) != Some(slot) {
+                    retained = None;
+                    break;
+                }
+            }
+        }
+        let records = match retained {
+            Some(old) => Arc::clone(old),
+            None => Arc::new(SourceDeclarations::collect(module, order, cancel)?),
+        };
+        declarations.insert(unit, records);
     }
     Ok((
         IndexedModules { sources, members },

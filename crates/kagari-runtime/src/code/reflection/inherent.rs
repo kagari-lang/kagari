@@ -13,7 +13,11 @@ impl StagedProgram {
         name: &str,
         arguments: &[Ty],
     ) -> Option<(NamedEntry, bool)> {
-        let member = self.reload.exports.member(receiver, name, arguments)?;
+        let member = self
+            .reload
+            .catalog
+            .exports()
+            .member(receiver, name, arguments)?;
         let Target::Script(key) = &member.target else {
             return None;
         };
@@ -32,7 +36,8 @@ impl StagedProgram {
         }
         let mut candidates =
             self.reload
-                .exports
+                .catalog
+                .exports()
                 .members()
                 .filter_map(|((ty, name, args), item)| {
                     let Target::Native(key) = &item.target else {

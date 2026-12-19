@@ -5,7 +5,7 @@ use super::{
     error_boundaries::PhysicalParse,
     source_cache::{CachedLowering, SourceCache},
 };
-use crate::analysis::error::AnalysisError;
+use crate::{analysis::error::AnalysisError, declarations::AuthoredDeclarations};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
@@ -92,6 +92,7 @@ impl ParsedModule {
 pub(super) struct PreparedSource {
     pub(super) parsed: ParsedModule,
     pub(super) lowering: CachedLowering,
+    pub(super) authored: Option<Arc<AuthoredDeclarations>>,
 }
 
 struct LogicalSource {
@@ -153,7 +154,14 @@ fn prepare_active_sources(
                 location,
                 diagnostics: logical.diagnostics.into(),
             };
-            files.insert(file, PreparedSource { parsed, lowering });
+            files.insert(
+                file,
+                PreparedSource {
+                    parsed,
+                    lowering,
+                    authored: None,
+                },
+            );
         }
     }
     cancel.check()?;

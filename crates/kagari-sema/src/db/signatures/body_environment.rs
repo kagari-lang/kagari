@@ -186,12 +186,15 @@ impl SignatureFacts {
                 }
             };
             let catalog = aggregates.scope(cancel)?;
-            let signatures = prepare_body_signatures(
-                record.signatures.facts(),
-                &record.declarations,
-                &catalog,
-                cancel,
-            )?;
+            let signatures = match &record.retained {
+                Some(signatures) => Arc::clone(signatures),
+                None => prepare_body_signatures(
+                    record.signatures.facts(),
+                    &record.declarations,
+                    &catalog,
+                    cancel,
+                )?,
+            };
             let resolver =
                 BodyResolver::constants(&record.lowered.module, &record.names.facts, cancel)?;
             let mut environment = BodyEnvironment {

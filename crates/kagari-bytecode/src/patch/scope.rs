@@ -55,7 +55,7 @@ fn register(
         .try_reserve(1)
         .map_err(|_| CAPACITY)?;
     facts.imports_by_owner.push(Arc::clone(&installed.imports));
-    if base.installed.exposed.contains(&module.identity) {
+    if base.exposed(&module.identity) {
         facts.exposed.insert(id);
     }
     Ok(id)
@@ -203,8 +203,8 @@ pub(super) fn operands(
                 "duplicate installed constant operand",
             )?;
             let value = records
-                .constants
-                .get(&(module.identity.clone(), name.clone()))
+                .exports
+                .constant(&module.identity, name)
                 .ok_or(Rule::Link.invalid("unknown defining public constant"))?;
             facts.constants.insert(row(module.constants.len()));
             module.constants.try_reserve(1).map_err(|_| CAPACITY)?;

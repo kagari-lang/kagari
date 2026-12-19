@@ -9,7 +9,7 @@ use crate::{
     AnalysisResult, AnalyzedModule, DiagnosticBuffer,
     analysis::error::AnalysisError,
     db::SemanticDb,
-    declarations::Declarations,
+    declarations::{AuthoredDeclarations, Declarations},
     language::{SOURCE_ATTRIBUTES, items as language_items, types::validate_constructors},
 };
 use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS};
@@ -110,8 +110,14 @@ impl SemanticDb {
         let modules = lowered_files
             .values()
             .map(|file| file.lowering.lowered.as_ref());
-        let graph =
-            ModuleGraph::build_with_limits(modules, source.packages(), cancel, limits, None)?;
+        let graph = ModuleGraph::build_with_limits(
+            modules,
+            source.packages(),
+            cancel,
+            limits,
+            None,
+            prior.and_then(|prior| prior.catalog.upgrade()).as_deref(),
+        )?;
         finish_declarations(lowered_files, graph, cancel)
     }
 }
@@ -122,8 +128,13 @@ pub(super) fn finish_declarations(
     cancel: &CancellationToken,
 ) -> Result<(ModuleGraph, BTreeMap<FileId, ModuleEntry>), AnalysisError> {
     let mut files = BTreeMap::new();
-    for (id, PreparedSource { parsed, lowering }) in lowered_files {
+    for (id, prepared) in lowered_files {
         cancel.check()?;
+        let PreparedSource {
+            parsed,
+            lowering,
+            authored,
+        } = prepared;
         let CachedLowering {
             lowered,
             items_digest,
@@ -136,7 +147,7 @@ pub(super) fn finish_declarations(
             .imports_for(&unit)
             .expect("declared module is in graph")
             .clone();
-        let declared = declare_analysis(lowered, imports, graph.catalog.clone(), cancel)?;
+        let declared = declare_analysis(lowered, imports, graph.catalog.clone(), authored, cancel)?;
         let has_header_errors = parsed.has_header_errors(&declared.names.diagnostics, cancel)?;
         let mut diagnostics = declared.names.diagnostics.clone();
         diagnostics.extend(parsed.diagnostics().cloned());
@@ -158,6 +169,7 @@ pub(crate) fn declare_analysis(
     lowered: Arc<LoweredModule>,
     imports: Arc<ModuleImportFacts>,
     catalog: Arc<NamespaceCatalog>,
+    authored: Option<Arc<AuthoredDeclarations>>,
     cancel: &CancellationToken,
 ) -> Result<DeclaredModule, AnalysisError> {
     let (imports, catalog) = if imports.scope.source_unit().is_none()
@@ -186,7 +198,7 @@ pub(crate) fn declare_analysis(
                 limit: MAX_IDENTITY_PATH_SEGMENTS,
             }));
     }
-    let mut declarations = Declarations::new(&names.facts, &lowered, cancel)?;
+    let mut declarations = Declarations::new(&names.facts, &lowered, authored, cancel)?;
     if lowered.source.module_identity().within_path_limit() {
         validate_constructors(
             &lowered.module,

@@ -1008,6 +1008,7 @@ mod tests {
             lowered,
             Default::default(),
             Default::default(),
+            None,
             &Default::default(),
         )
         .unwrap();

@@ -206,13 +206,25 @@ fn last_worker_generation_preserves_visibility_across_destinations() {
     };
     let mut actor = None;
     tier.refresh(&mut actor);
+    let mut warm = None;
+    cold.refresh(&mut warm);
+    assert_eq!(cold.capture_count(), 1);
+    let prior = warm.as_ref().unwrap().snapshot.clone();
     publish(0);
     assert!(tier.image(0, actor.as_ref().unwrap().cutoff).is_none());
     assert_eq!(cold.epoch(), u64::MAX);
     let mut idle = None;
     cold.refresh(&mut idle);
     cold.refresh(&mut idle);
-    assert_eq!(cold.state.captures.load(Ordering::Relaxed), 1);
+    assert_eq!(cold.capture_count(), 2);
+    // A publication in another installation triggers one extra capture,
+    // without advancing the local cutoff or replacing its directory.
+    cold.refresh(&mut warm);
+    cold.refresh(&mut warm);
+    assert_eq!(cold.capture_count(), 3);
+    let warm = warm.unwrap();
+    assert_eq!(warm.cutoff, 0);
+    assert!(Arc::ptr_eq(&prior, &warm.snapshot));
     let idle = idle.unwrap();
     assert_eq!(idle.observed, u64::MAX);
     assert_eq!(idle.cutoff, 0);

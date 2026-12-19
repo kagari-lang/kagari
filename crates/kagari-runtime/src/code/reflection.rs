@@ -94,16 +94,6 @@ impl ReflectedStruct {
 }
 
 impl StagedProgram {
-    pub(crate) fn function_metadata(
-        &self,
-        path: &str,
-        arguments: &[Ty],
-    ) -> Result<FunctionMetadata, PublicPathError> {
-        self.reload
-            .exports
-            .metadata(&self.reload.root, path, arguments)
-    }
-
     pub(crate) fn public_type(
         &self,
         path: &str,
@@ -133,7 +123,7 @@ impl StagedProgram {
         let TyKind::Struct(application) = ty.kind() else {
             return None;
         };
-        if !self.reload.exports.exposes(ty) {
+        if !self.reload.catalog.exports().exposes(ty) {
             return None;
         }
         let fields = self
@@ -178,7 +168,8 @@ impl StagedProgram {
     ) -> Result<(Ty, &[StructFieldLayout]), TypeMetadataError> {
         let types = self
             .reload
-            .exports
+            .catalog
+            .exports()
             .types(&self.reload.root, path)
             .map_err(TypeMetadataError::Path)?;
         if !types.keys().any(|args| args.len() == arguments.len()) {

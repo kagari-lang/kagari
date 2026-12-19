@@ -92,6 +92,39 @@ fn qualified_constant_edits_reach_only_affected_users() {
     sources
         .set(
             "mem://provider",
+            initial.replace("= 1", "= 2"),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let value_edit = old
+        .source_reuse()
+        .snapshot(&mut db, sources.snapshot(), &cancel)
+        .unwrap();
+    let (edited, _) = value_edit.check_update(root, &baseline, &cancel).unwrap();
+    // The consumer needs new values, but the same arena and header inputs
+    // still own both its written and normalized callable signatures.
+    let before = baseline.root();
+    let after = edited.root();
+    assert!(Arc::ptr_eq(
+        &before.declarations.authored().unwrap(),
+        &after.declarations.authored().unwrap()
+    ));
+    assert_ne!(
+        before.names.items.source_unit(),
+        after.names.items.source_unit()
+    );
+    assert!(Arc::ptr_eq(&before.signatures, &after.signatures));
+    assert!(Arc::ptr_eq(
+        &before.typed.signatures,
+        &after.typed.signatures
+    ));
+    assert!(!Arc::ptr_eq(
+        &before.typed.body_hashes,
+        &after.typed.body_hashes
+    ));
+    sources
+        .set(
+            "mem://provider",
             "pub(crate) const N: i32 = 2; pub fn added() -> i32 { N }".into(),
             SourceLayer::Overlay,
         )

@@ -43,11 +43,11 @@ impl<'p, 'c> Writer<'p, 'c> {
         map: Relocation<'p>,
         cancel: &'c CancellationToken,
     ) -> Self {
-        Self {
-            pool,
-            map,
-            out: Output::new(cancel),
-        }
+        Self::append(pool, map, Output::new(cancel))
+    }
+
+    pub(super) fn append(pool: &'p mut Pool, map: Relocation<'p>, out: Output<'c>) -> Self {
+        Self { pool, map, out }
     }
 
     fn text(&mut self, value: &str) -> Result<(), Error> {
@@ -103,23 +103,25 @@ impl<'p, 'c> Writer<'p, 'c> {
         id: &DefinitionId,
         kind: DefinitionKind,
         args: &[Ty],
-    ) -> Result<(), Error> {
-        self.out
-            .u(self.map.module(self.pool.module(id.module())?)?)?;
+    ) -> Result<u32, Error> {
+        let owner = self.pool.module(id.module())?;
+        self.out.u(self.map.module(owner)?)?;
         self.text(&names::symbol(id, kind)?)?;
-        self.types(args)
+        self.types(args)?;
+        Ok(owner)
     }
 
     pub(super) fn entry(
         &mut self,
         id: &ConcreteFunctionIdentity,
         access: Visibility,
-    ) -> Result<(), Error> {
-        self.callable(id)?;
-        self.access(access)
+    ) -> Result<u32, Error> {
+        let owner = self.callable(id)?;
+        self.access(access)?;
+        Ok(owner)
     }
 
-    fn callable(&mut self, id: &ConcreteFunctionIdentity) -> Result<(), Error> {
+    fn callable(&mut self, id: &ConcreteFunctionIdentity) -> Result<u32, Error> {
         require(id.generated.is_none(), "non-compact callable key")?;
         self.definition(&id.declaration, DefinitionKind::Function, &id.arguments)
     }
@@ -173,10 +175,10 @@ impl<'p, 'c> Writer<'p, 'c> {
         Ok(())
     }
 
-    pub(super) fn body(mut self, body: &CompactFunction) -> Result<Vec<u8>, Error> {
+    pub(super) fn body(mut self, body: &CompactFunction) -> Result<Output<'c>, Error> {
         self.out.b(1)?;
         self.payload(body, None)?;
-        Ok(self.out.bytes)
+        Ok(self.out)
     }
 
     fn payload(

@@ -25,6 +25,7 @@ use kagari_hir::{
         ids::{BodyOwner, FunctionId, HirOwner, StaticId},
         item::function::FunctionKind,
     },
+    lower::LoweredModule,
 };
 use kagari_source::identity::FileId;
 use kagari_syntax::lexer::lex;
@@ -103,6 +104,20 @@ impl CheckedProgram {
         let unit = self.root().names.catalog.source_unit(identity)?;
         self.modules.get(*self.by_file.get(&unit.file)?)
     }
+
+    /// Local slots and spans require the exact arena. The workspace also
+    /// covers all external signature inputs and implementation occurrences.
+    pub(crate) fn signature_owner(
+        &self,
+        lowered: &Arc<LoweredModule>,
+        workspace: Fingerprint,
+    ) -> Option<&CheckedAnalysis> {
+        let old = self.member(lowered.source.module_identity())?;
+        (self.workspace == Some(workspace)
+            && Arc::ptr_eq(&old.lowered, lowered)
+            && old.signatures.diagnostics().is_empty())
+        .then_some(old)
+    }
 }
 
 impl<'a> UpdatePlan<'a> {
@@ -113,7 +128,7 @@ impl<'a> UpdatePlan<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self> {
         let signatures = snapshot
-            .signature_facts(cancel)
+            .update_signatures(baseline, cancel)
             .map_err(preparation_error)?;
         let mut plan = Self {
             baseline,
@@ -365,9 +380,9 @@ fn select_bodies(
     for function in &module.headers.functions {
         check(cancel)?;
         let id = function.id;
-        if module.function_body(id).is_none() {
+        let Some(body) = module.function_body(id) else {
             continue;
-        }
+        };
         let key = new
             .declarations
             .definition(ResolvedName::Function(id))
@@ -386,6 +401,20 @@ fn select_bodies(
                 }
                 _ => true,
             }
+        } else if old
+            .lowered
+            .module
+            .function_body(previous)
+            .is_some_and(|before| {
+                let a = old.lowered.module.block_span(before);
+                let b = module.block_span(body);
+                old.lowered.source.text()[a.start..a.end] == new.source().text()[b.start..b.end]
+            })
+        {
+            // Both blocks parsed without recovery under the same declaration.
+            // Byte equality includes all local declarations. Edited trivia still
+            // falls through to the structural comparison.
+            false
         } else {
             old.typed
                 .body_hashes

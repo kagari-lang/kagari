@@ -15,8 +15,14 @@ use super::{
 use crate::{
     program::{CompactProgram, sections::Reload},
     wire::{
-        COUNT, Error, ISA_VERSION, MAGIC, WRAPPING, check_cancel, decode::Tables, encode::Writer,
-        io::Output, limit, names, relocation::Relocation, require, types::Pool,
+        COUNT, Error, ISA_VERSION, MAGIC, WRAPPING, check_cancel,
+        decode::Tables,
+        encode::Writer,
+        io::{Output, reserve},
+        limit, names,
+        relocation::Relocation,
+        require,
+        types::Pool,
     },
 };
 use blake3::Hasher;
@@ -27,9 +33,11 @@ use std::{
     mem,
 };
 
-enum Extras<'a> {
-    All,
-    Digest(Option<&'a Reload>),
+struct Modules {
+    pool: Pool,
+    packages: Vec<Package>,
+    modules: Vec<ModuleEntry>,
+    records: Vec<(Subject, Vec<u8>)>,
 }
 
 struct Graph<'c> {
@@ -42,12 +50,11 @@ struct Graph<'c> {
     cancel: &'c CancellationToken,
 }
 
-impl<'c> Graph<'c> {
+impl Modules {
     fn build(
         program: &CompactProgram,
         delivery: Delivery<'_>,
-        extras: Extras<'_>,
-        cancel: &'c CancellationToken,
+        cancel: &CancellationToken,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
         limit(program.modules.len(), COUNT, "module count")?;
@@ -91,9 +98,9 @@ impl<'c> Graph<'c> {
             });
         }
         let mut modules = vec![];
-        let mut functions = vec![];
         let mut records = vec![];
-        let mut function_keys = vec![];
+        reserve(&mut modules, program.modules.len())?;
+        reserve(&mut records, program.modules.len())?;
         for (i, module) in program.modules.iter().enumerate() {
             check_cancel(cancel)?;
             let package = package_ids.get(module.package()).copied().unwrap_or(0);
@@ -108,6 +115,7 @@ impl<'c> Graph<'c> {
             let mut location = Location::default();
             let bytes = Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel)
                 .module(module)?;
+            validate(&location, &pool, program)?;
             modules.push(ModuleEntry {
                 package,
                 dependencies: module.dependencies.clone(),
@@ -115,14 +123,53 @@ impl<'c> Graph<'c> {
             });
             records.push((Subject::Module(i), bytes));
         }
+        Ok(Self {
+            pool,
+            packages,
+            modules,
+            records,
+        })
+    }
+}
+
+// All dictionary entries used by a record are interned before it finishes.
+// Check its maps while they are still local to that record.
+fn validate(location: &Location, pool: &Pool, program: &CompactProgram) -> Result<(), Error> {
+    location.validate(
+        pool.strings.len(),
+        program.modules.len(),
+        pool.values.len(),
+        program.functions.len(),
+    )
+}
+
+impl<'c> Graph<'c> {
+    fn build(
+        program: &CompactProgram,
+        delivery: Delivery<'_>,
+        cancel: &'c CancellationToken,
+    ) -> Result<Self, Error> {
+        let Modules {
+            mut pool,
+            modules,
+            packages,
+            mut records,
+        } = Modules::build(program, delivery, cancel)?;
+        let mut functions = vec![];
+        let mut function_keys = vec![];
+        reserve(&mut functions, program.functions.len())?;
+        reserve(&mut function_keys, program.functions.len())?;
+        reserve(&mut records, program.functions.len())?;
         for (i, body) in program.functions.iter().enumerate() {
             check_cancel(cancel)?;
             let mut key = Writer::new(&mut pool, Relocation::global(), cancel);
             key.entry(&body.identity, body.access)?;
             function_keys.push(key.out.bytes);
             let mut location = Location::default();
-            let bytes =
-                Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel).body(body)?;
+            let bytes = Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel)
+                .body(body)?
+                .bytes;
+            validate(&location, &pool, program)?;
             functions.push(FunctionEntry {
                 identity: body.identity.clone(),
                 access: body.access,
@@ -131,14 +178,7 @@ impl<'c> Graph<'c> {
             records.push((Subject::Body(i), bytes));
         }
         let mut sections = Writer::new(&mut pool, Relocation::global(), cancel);
-        match extras {
-            Extras::All => sections.sections(program)?,
-            Extras::Digest(Some(reload)) => {
-                sections.out.count(1)?;
-                sections.publication(reload)?;
-            }
-            Extras::Digest(None) => sections.out.count(0)?,
-        }
+        sections.sections(program)?;
         let extras = sections.out.bytes;
         let tables = Tables {
             strings: pool.strings.clone(),
@@ -155,9 +195,6 @@ impl<'c> Graph<'c> {
             tables,
             entry: program.entry,
         };
-        for (_, location) in header.records() {
-            location.validate(&header.tables)?;
-        }
         Ok(Self {
             header,
             pool,
@@ -283,76 +320,91 @@ impl<'c> Graph<'c> {
         Ok(outputs.into_iter().map(|out| out.bytes).collect())
     }
 
-    fn manifest(&mut self) -> Result<Vec<u8>, Error> {
-        let header = &self.header;
-        let mut rows = Output::new(self.cancel);
-        let declared: HashSet<_> = header.packages.iter().map(|p| p.id.as_str()).collect();
-        rows.count(header.modules.len())?;
-        for (i, (owner, entry)) in header
-            .tables
-            .modules
-            .iter()
-            .zip(&header.modules)
-            .enumerate()
-        {
-            rows.index(entry.package)?;
-            let group = &header.packages[entry.package].id;
-            let name = names::module_name(
-                owner,
-                group.as_str(),
-                self.role
-                    .realizations(entry.package, i, header.root.index())
-                    .then_some(&declared),
-            );
-            rows.u(self.pool.string(&name)?)?;
-            rows.count(entry.dependencies.len())?;
-            for dep in &entry.dependencies {
-                rows.index(dep.index())?;
-            }
-            location(&mut rows, &entry.location)?;
+    fn manifest(&mut self, program: &CompactProgram) -> Result<Vec<u8>, Error> {
+        let mut functions = Output::new(self.cancel);
+        for (key, function) in self.function_keys.iter().zip(&self.header.functions) {
+            functions.bytes(key)?;
+            location(&mut functions, &function.location)?;
         }
-        rows.count(header.functions.len())?;
-        for (key, function) in self.function_keys.iter().zip(&header.functions) {
-            rows.bytes(key)?;
-            location(&mut rows, &function.location)?;
-        }
-        rows.flag(header.entry.is_some())?;
-        if let Some(entry) = header.entry {
-            rows.index(entry.index())?;
-        }
-        rows.bytes(&self.extras)?;
-        let mut packages = Output::new(self.cancel);
-        packages.count(header.packages.len())?;
-        for package in &header.packages {
-            packages.u(self.pool.string(package.id.as_str())?)?;
-            match &package.supply {
-                Supply::Local => packages.b(0)?,
-                Supply::Companion(key) => {
-                    packages.b(1)?;
-                    packages.bytes(key)?;
-                }
-                Supply::Platform(key) => {
-                    packages.b(2)?;
-                    packages.bytes(key)?;
-                }
-            }
-        }
-        let mut out = Output::new(self.cancel);
-        let policy = if header.overflow == OverflowPolicy::Wrapping {
-            WRAPPING
-        } else {
-            0
-        };
-        let root =
-            u32::try_from(header.root.index()).map_err(|_| Error::Limit("root module index"))?;
-        limit(root as usize, (WRAPPING - 1) as usize, "root module index")?;
-        out.w(root | policy)?;
-        out.strings(&self.pool.strings)?;
-        out.bytes(&packages.bytes)?;
-        self.pool.write_types(&mut out)?;
-        out.bytes(&rows.bytes)?;
-        Ok(out.bytes)
+        manifest_bytes(
+            program,
+            self.role,
+            &mut self.pool,
+            &self.header.modules,
+            &self.header.packages,
+            functions,
+            &self.extras,
+        )
     }
+}
+
+fn manifest_bytes(
+    program: &CompactProgram,
+    role: Role,
+    pool: &mut Pool,
+    modules: &[ModuleEntry],
+    directory: &[Package],
+    functions: Output<'_>,
+    extras: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let cancel = functions.cancel;
+    let mut rows = Output::new(cancel);
+    let declared: HashSet<_> = directory.iter().map(|p| p.id.as_str()).collect();
+    rows.count(modules.len())?;
+    for (i, (owner, entry)) in program.modules.iter().zip(modules).enumerate() {
+        rows.index(entry.package)?;
+        let group = &directory[entry.package].id;
+        let name = names::module_name(
+            &owner.identity,
+            group.as_str(),
+            role.realizations(entry.package, i, program.root.index())
+                .then_some(&declared),
+        );
+        rows.u(pool.string(&name)?)?;
+        rows.count(entry.dependencies.len())?;
+        for dep in &entry.dependencies {
+            rows.index(dep.index())?;
+        }
+        location(&mut rows, &entry.location)?;
+    }
+    let mut packages = Output::new(cancel);
+    packages.count(directory.len())?;
+    for package in directory {
+        packages.u(pool.string(package.id.as_str())?)?;
+        match &package.supply {
+            Supply::Local => packages.b(0)?,
+            Supply::Companion(key) => {
+                packages.b(1)?;
+                packages.bytes(key)?;
+            }
+            Supply::Platform(key) => {
+                packages.b(2)?;
+                packages.bytes(key)?;
+            }
+        }
+    }
+    let mut out = Output::new(cancel);
+    let policy = if program.overflow == OverflowPolicy::Wrapping {
+        WRAPPING
+    } else {
+        0
+    };
+    let root =
+        u32::try_from(program.root.index()).map_err(|_| Error::Limit("root module index"))?;
+    limit(root as usize, (WRAPPING - 1) as usize, "root module index")?;
+    out.w(root | policy)?;
+    out.strings(&pool.strings)?;
+    out.bytes(&packages.bytes)?;
+    pool.write_types(&mut out)?;
+    out.bytes(&rows.bytes)?;
+    out.count(program.functions.len())?;
+    out.bytes(&functions.bytes)?;
+    out.flag(program.entry.is_some())?;
+    if let Some(entry) = program.entry {
+        out.index(entry.index())?;
+    }
+    out.bytes(extras)?;
+    Ok(out.bytes)
 }
 
 fn location(out: &mut Output<'_>, record: &Location) -> Result<(), Error> {
@@ -377,34 +429,62 @@ pub(in crate::wire) fn canonical(
     context: &str,
     cancel: &CancellationToken,
 ) -> Result<[u8; 32], Error> {
-    let mut graph = Graph::build(
-        program,
-        Delivery::Application,
-        Extras::Digest(publication),
-        cancel,
-    )?;
-    for (ordinal, (subject, _)) in graph.records.iter().enumerate() {
-        let owner = graph.header.owner(*subject);
-        let index = graph.pool.module(owner)? as usize;
-        let package = graph.header.modules[index].package;
-        let location = graph.header.location_mut(*subject);
-        location.supplier = package;
-        location.ordinal = ordinal;
+    let Modules {
+        mut pool,
+        mut modules,
+        packages,
+        records,
+    } = Modules::build(program, Delivery::Application, cancel)?;
+    // P2 fixes all suppliers and ordinals up front. Emit each directory row
+    // when its local maps are complete. Only the framed F5 bytes need to
+    // survive until the manifest (including its final dictionaries) is hashed.
+    let mut framed = Output::new(cancel);
+    for (i, (module, (_, bytes))) in modules.iter_mut().zip(records).enumerate() {
+        check_cancel(cancel)?;
+        module.location.supplier = module.package;
+        module.location.ordinal = i;
+        framed.blob(&bytes)?;
     }
-    let manifest = graph.manifest()?;
+    let mut functions = Output::new(cancel);
+    let mut record = Output::new(cancel);
+    let mut current = Location::default();
+    for (i, body) in program.functions.iter().enumerate() {
+        check_cancel(cancel)?;
+        let mut key = Writer::append(&mut pool, Relocation::global(), functions);
+        let owner = key.entry(&body.identity, body.access)?;
+        functions = key.out;
+        current.supplier = modules[owner as usize].package;
+        current.ordinal = modules
+            .len()
+            .checked_add(i)
+            .ok_or(Error::Limit("record ordinal"))?;
+        current.maps.clear();
+        record.bytes.clear();
+        record =
+            Writer::append(&mut pool, Relocation::local(&mut current.maps), record).body(body)?;
+        validate(&current, &pool, program)?;
+        location(&mut functions, &current)?;
+        framed.blob(&record.bytes)?;
+    }
+    let mut sections = Writer::new(&mut pool, Relocation::global(), cancel);
+    sections.out.count(usize::from(publication.is_some()))?;
+    if let Some(reload) = publication {
+        sections.publication(reload)?;
+    }
+    let extras = sections.out.bytes;
+    let manifest = manifest_bytes(
+        program,
+        Role::Application,
+        &mut pool,
+        &modules,
+        &packages,
+        functions,
+        &extras,
+    )?;
     let mut hash = Hasher::new_derive_key(context);
     hash.update(&MAGIC);
     hash.update(&ISA_VERSION.to_le_bytes());
-    for chunk in manifest.chunks(64 * 1024) {
-        check_cancel(cancel)?;
-        hash.update(chunk);
-    }
-    let mut prefix = Output::new(cancel);
-    for (_, bytes) in &graph.records {
-        check_cancel(cancel)?;
-        prefix.bytes.clear();
-        prefix.index(bytes.len())?;
-        hash.update(&prefix.bytes);
+    for bytes in [manifest, framed.bytes] {
         for chunk in bytes.chunks(64 * 1024) {
             check_cancel(cancel)?;
             hash.update(chunk);
@@ -427,9 +507,9 @@ pub(super) fn encode(
         }
         Delivery::Platform(_) => Role::Platform,
     };
-    let mut graph = Graph::build(program, delivery, Extras::All, cancel)?;
+    let mut graph = Graph::build(program, delivery, cancel)?;
     let pools = graph.partition(delivery, catalog)?;
-    let bytes = graph.manifest()?;
+    let bytes = graph.manifest(program)?;
     let manifest = manifest::pack(&bytes, cancel)?;
     let mut files = vec![];
     for (i, (package, pool)) in graph.header.packages.iter().zip(pools).enumerate() {

@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, slice};
 
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_bytecode::evidence::Target;
+use kagari_bytecode::{evidence::Target, patch::exports::Exports};
 use kagari_exec::{
     declarations::collection::CollectionDemand, exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
@@ -14,7 +14,6 @@ use crate::vm::dto::schema::DtoSchemas;
 
 use super::{
     ActiveSlot, LinkError, NamedEntry, PreparedFunc, ProgramImage, SlotPlan, StagedProgram, poll,
-    reload::exports::Exports,
 };
 
 impl NamedEntry {
@@ -53,18 +52,13 @@ impl StagedProgram {
 
     /// Resolve a verified public path, then require a closed named body.
     pub(crate) fn bind_export(&self, path: &str) -> Option<NamedEntry> {
-        let declaration = self
+        let identity = self
             .reload
-            .exports
+            .catalog
+            .exports()
             .function(&self.reload.root, path, &[])
-            .ok()?
-            .declaration
-            .clone();
-        self.bind_named(&ConcreteFunctionIdentity {
-            declaration,
-            arguments: Vec::new(),
-            generated: None,
-        })
+            .ok()?;
+        self.bind_named(identity)
     }
 }
 

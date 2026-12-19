@@ -115,6 +115,23 @@ unsafe extern "C" fn method_slot(
 }
 
 impl InterfaceTables {
+    pub(super) fn mark_leaves(
+        &self,
+        needed: &mut [bool],
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        for application in &self.applications {
+            poll(cancel)?;
+            for target in &application.targets {
+                poll(cancel)?;
+                if let InterfaceTarget::Script(ClosureTarget::Named(slot)) = target {
+                    needed[slot.index()] = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve through the same box view and witness as ordinary selection.
     /// Native providers always use the general path.
     pub(super) fn bind_script(&self, caller: &mut PreparedFunc, pc: ExecPc, application: u32) {

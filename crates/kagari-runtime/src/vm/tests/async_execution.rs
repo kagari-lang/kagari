@@ -1,4 +1,6 @@
 use crate::code::tests::patch;
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+mod closure_reload;
 mod debug_shadowing;
 mod debugger;
 mod never;

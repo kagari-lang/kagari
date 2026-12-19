@@ -53,13 +53,19 @@ impl Location {
         })
     }
 
-    pub(super) fn validate(&self, tables: &Tables) -> Result<(), Error> {
+    pub(super) fn validate(
+        &self,
+        strings: usize,
+        modules: usize,
+        types: usize,
+        functions: usize,
+    ) -> Result<(), Error> {
         let maps = &self.maps;
         for (indices, limit) in [
-            (&maps.strings, tables.strings.len()),
-            (&maps.modules, tables.modules.len()),
-            (&maps.types, tables.types.len()),
-            (&maps.functions, tables.functions),
+            (&maps.strings, strings),
+            (&maps.modules, modules),
+            (&maps.types, types),
+            (&maps.functions, functions),
         ] {
             require(
                 indices.iter().all(|&slot| (slot as usize) < limit),
@@ -200,7 +206,12 @@ impl Header {
             .chain(functions.iter().map(|function| &function.location))
         {
             check_cancel(cancel)?;
-            location.validate(&tables)?;
+            location.validate(
+                tables.strings.len(),
+                tables.modules.len(),
+                tables.types.len(),
+                tables.functions,
+            )?;
         }
         Ok((
             Self {

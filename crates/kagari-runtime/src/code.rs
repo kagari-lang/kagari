@@ -59,7 +59,7 @@ use self::{
         AdmittedNatives, NativeAdmission, NativeDispatch, NativeProviders, NativeSlots,
         NativeTargets,
     },
-    reload::{Catalog, exports::Exports},
+    reload::{Catalog, descriptions::Labels},
     slots::BindingPages,
     statics::StaticSlots,
     symbols::{ImageSymbols, MethodSymbols, MethodVersion},
@@ -127,9 +127,6 @@ pub enum LinkError {
 
     #[error("reload changed the installed library implementation of {0:?}")]
     FixedImplementation(DefinitionId),
-
-    #[error("reload did not preserve a public namespace, path contract, or entry")]
-    IncompatibleExports,
 
     #[error("compact image identity or epoch space exhausted")]
     IdentityExhausted,
@@ -298,6 +295,7 @@ struct Dispatch {
 
 #[derive(Debug, Clone)]
 struct ActiveSlot {
+    labels: Option<Arc<Labels>>,
     unit: Arc<CodeLease>,
     body: BodyIndex,
     // The native leaf directory carries only a slot. Every live caller
@@ -404,7 +402,6 @@ impl ProgramImage {
 #[derive(Debug)]
 pub(super) struct LineageReloadState {
     root: ModuleIdentity,
-    exports: Exports,
     catalog: Catalog,
     iterations: Arc<HashMap<FunctionRef, FunctionRef>>,
     static_slots: StaticSlots,
@@ -487,9 +484,7 @@ impl StagedProgram {
             Some(bindings) => bindings.dtos.admit(&program.modules, cancel)?,
             None => DtoSchemas::default(),
         };
-        let slots = SlotPlan::new(&product, code.patchable(), cancel)?;
         let (static_slots, statics) = StaticSlots::link(program, None, cancel)?;
-        let exports = Exports::capture(program, cancel)?;
         let fixed = FixedSelection::admit(
             native_bindings.as_deref(),
             &product,
@@ -497,11 +492,13 @@ impl StagedProgram {
             cancel,
         )?;
         let wire_entry = program.entry;
-        let entry =
-            wire_entry.map(|id| slots.wire_to_stable[id.index()].expect("verified entry role"));
         let providers = NativeProviders::link(program, native_bindings.as_deref(), cancel)?;
         let mut named = HashSet::new();
-        let (mut parts, projection) = code.bind(product, &providers, &fixed, &named, cancel)?;
+        let (mut parts, (slots, projection)) =
+            code.bind(product, &providers, &fixed, &named, cancel)?;
+        let entry =
+            wire_entry.map(|id| slots.wire_to_stable[id.index()].expect("verified entry role"));
+        let labels = Labels::collect(&mut parts.program, cancel)?;
         let iterations = Arc::new(fixed.installed(&slots.wire_to_stable));
         let mut interface_link = InterfaceLink::new(
             &parts.program.modules,
@@ -564,11 +561,12 @@ impl StagedProgram {
         if let Some(index) = &mut addresses {
             index.assign(&mut bodies, &mut projected, cancel)?;
         }
+        let leaves = code.initial_leaves(&projected, &slots.wire_to_stable, &interfaces, cancel)?;
         code.specialize(
             &mut projected,
             &bodies,
             &slots.wire_to_stable,
-            |_| true,
+            |slot| leaves.as_ref().is_none_or(|needed| needed[slot.index()]),
             &natives.dispatch,
             cancel,
         )?;
@@ -580,7 +578,7 @@ impl StagedProgram {
             lineage_id,
             slots: &slots,
             bodies: &bodies,
-            exports: &exports,
+            exports: slots.catalog.exports(),
         }
         .collections(&dto_schemas, cancel)?;
         control::select_calls(&mut bodies, &known_receivers, &interfaces, cancel)?;
@@ -598,7 +596,7 @@ impl StagedProgram {
         natives
             .dispatch
             .bind_helpers(None, &owners, addresses.as_mut(), cancel)?;
-        let active_funcs = slots.bind(&owners, image_id, &named, cancel)?;
+        let active_funcs = slots.bind(&owners, image_id, &named, labels, cancel)?;
         if let Some(index) = &mut addresses {
             index.insert(
                 &owners,
@@ -650,7 +648,6 @@ impl StagedProgram {
             }),
             reload: Arc::new(LineageReloadState {
                 root,
-                exports,
                 iterations,
                 catalog: slots.catalog,
                 static_slots,

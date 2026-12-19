@@ -5,7 +5,7 @@ use super::{
     semantic_cache::{Fingerprint, WorkspaceCache},
 };
 use crate::{
-    AnalysisResult, DiagnosticBuffer,
+    AnalysisResult, CheckedAnalysis, DiagnosticBuffer,
     aggregates::{
         AggregateCatalog, CatalogBuilder, CatalogView,
         implementations::overlap::ImplementationOverlapIndex,
@@ -13,6 +13,8 @@ use crate::{
     analysis::error::AnalysisError,
     declarations::Declarations,
     language::items as language_items,
+    program::CheckedProgram,
+    semantic::signatures::BodySignatures,
     typeck::{
         ModuleSignatures,
         applications::validate_signatures,
@@ -50,6 +52,7 @@ pub(crate) struct SignedModule {
     pub(crate) names: Arc<AnalysisResult<DeclarationNames>>,
     pub(crate) declarations: Declarations,
     pub(crate) signatures: Arc<AnalysisResult<ModuleSignatures>>,
+    retained: Option<Arc<BodySignatures>>,
     pub(super) diagnostics: DiagnosticBuffer,
 }
 
@@ -181,13 +184,17 @@ impl DeclaredModule {
         &self,
         imported_types: ImportedTypes,
         contracts: Option<&CallableContracts>,
+        prior: Option<&CheckedAnalysis>,
         cancel: &CancellationToken,
     ) -> Result<SignedModule, DefinitionReferenceError> {
         let mut declarations = self.declarations.with_imported_types(imported_types);
-        let signatures = Arc::new(
-            check_signatures(&self.lowered, &declarations, contracts, cancel)
-                .map_err(|_| DefinitionReferenceError::Cancelled)?,
-        );
+        let signatures = match prior {
+            Some(old) => Arc::clone(&old.signatures),
+            None => Arc::new(
+                check_signatures(&self.lowered, &declarations, contracts, cancel)
+                    .map_err(|_| DefinitionReferenceError::Cancelled)?,
+            ),
+        };
         definition_registration::implementation_members(
             &self.lowered,
             &mut declarations,
@@ -199,6 +206,7 @@ impl DeclaredModule {
             names: self.names.clone(),
             declarations,
             signatures,
+            retained: prior.map(|old| Arc::clone(&old.typed.signatures)),
             diagnostics: DiagnosticBuffer::new(),
         })
     }
@@ -208,6 +216,7 @@ pub(super) fn prepare_signatures(
     graph: &ModuleGraph,
     declared: &BTreeMap<FileId, ModuleEntry>,
     cache: Option<WorkspaceCache>,
+    baseline: Option<&CheckedProgram>,
     cancel: &CancellationToken,
 ) -> Result<(SignatureFacts, Option<PureSignatures>), AnalysisError> {
     let mut cache = cache;
@@ -250,19 +259,28 @@ pub(super) fn prepare_signatures(
         cancel.check()?;
         let identity = declaration.source().module_identity();
         let replay = cached.as_ref().and_then(|pure| pure.modules.get(identity));
+        let prior = baseline
+            .zip(cache.as_ref())
+            .and_then(|(old, cache)| old.signature_owner(&declaration.header.lowered, cache.key));
         let signed = declaration.header.check_signatures(
             imported_types.clone(),
             replay.map(|replayed| &replayed.callables),
+            prior,
             cancel,
         )?;
         // The workspace key excludes local function and static declarations.
         // Other completed contracts use exactly the rebound workspace headers.
-        if !replay.is_some_and(|replayed| replayed.validated)
-            || !signed.validation_depends_only_on_workspace_headers()
+        if prior.is_none()
+            && (!replay.is_some_and(|replayed| replayed.validated)
+                || !signed.validation_depends_only_on_workspace_headers())
         {
             needs_validation.insert(*id);
         }
-        reuse.callable_contracts += signed.signatures.facts().reused_callable_contracts;
+        reuse.callable_contracts += if prior.is_some() {
+            signed.signatures.facts().functions().len()
+        } else {
+            signed.signatures.facts().reused_callable_contracts
+        };
         if let Some(pure) = &mut pending {
             pure.modules.insert(
                 identity.clone(),
@@ -273,7 +291,8 @@ pub(super) fn prepare_signatures(
                         signed.signatures.facts(),
                         cancel,
                     )?,
-                    validated: false,
+                    validated: prior.is_some()
+                        && signed.validation_depends_only_on_workspace_headers(),
                 },
             );
         }

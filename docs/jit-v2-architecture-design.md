@@ -2502,9 +2502,9 @@ No measured deletion budget follows from source volume. Review by ownership.
 - **Keep independent evidence.** Exec updates, MIR program/updates, Bytecode
   evidence and Compiler source/provenance/update, including their root Rust
   modules, contain 7,543 non-test and 6,090 test lines. Wire paths overlap.
-  [BL02 delivery](../crates/kagari-exec/src/updates/wire/delivery.rs) already
+  The former BL02 delivery already
   omits reconstructible facts. The [verifier](../crates/kagari-bytecode/src/evidence.rs)
-  reuses decoded instructions. [Publication](../crates/kagari-runtime/src/code/demand.rs)
+  reuses decoded instructions. [Publication](architecture/runtime/reload.md)
   needs classification, targets and selections. [Regression cases](../crates/kagari-exec/src/updates/tests.rs)
   show an eliminated closure retaining outgoing obligations and identical
   instructions with changed initializer tokens. Scanning surviving calls

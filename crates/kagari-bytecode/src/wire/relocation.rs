@@ -19,6 +19,13 @@ pub(super) struct Maps {
 }
 
 impl Maps {
+    pub(super) fn clear(&mut self) {
+        self.strings.clear();
+        self.modules.clear();
+        self.types.clear();
+        self.functions.clear();
+    }
+
     pub(super) fn entries(input: &mut Input<'_, '_>, bound: usize) -> Result<Vec<u32>, Error> {
         let mut seen = HashSet::new();
         input.list(COUNT, |input| {

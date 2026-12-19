@@ -3,15 +3,16 @@
 
 use super::{
     Directory, Error, Operands, Reference,
+    exports::Exports,
     grants::{Installed, Witness},
 };
 use crate::{
     catalog::check,
     program::{
-        CompactFunction, CompactProgram, ModuleRef, TypedConstant,
-        contract::{BodyRole, ExportTarget, Key, Layout, Native, Row, Static, Table, View},
+        CompactFunction, CompactProgram, ModuleRef,
+        contract::{BodyRole, Key, Layout, Native, Row, Static, Table, View},
     },
-    verify::{Rule, VerifyError},
+    verify::VerifyError,
     wire::names,
 };
 use kagari_base::{
@@ -90,14 +91,6 @@ pub(super) struct Contract {
     pub(super) access: Visibility,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum Space {
-    Module,
-    Value(Vec<Ty>),
-    Type(Vec<Ty>),
-    Member(Ty, Vec<Ty>),
-}
-
 #[derive(Debug, Default, Clone)]
 pub(super) struct Permissions {
     named: HashTrieSetSync<ConcreteFunctionIdentity>,
@@ -143,9 +136,7 @@ pub(super) struct Records {
     // several installed bindings for one key. Keep the collision occupied.
     pub(super) imports: HashTrieMapSync<(ModuleIdentity, ConcreteFunctionIdentity), Option<Native>>,
     pub(super) tables: HashTrieMapSync<(Ty, Ty), (ModuleIdentity, Table)>,
-    pub(super) exposed: HashTrieSetSync<ModuleIdentity>,
-    pub(super) constants: HashTrieMapSync<(ModuleIdentity, String), TypedConstant>,
-    exports: HashTrieSetSync<(Option<ModuleIdentity>, String, Space)>,
+    pub(super) exports: Exports,
 }
 
 pub(super) fn cell_key(cell: &Static) -> Result<Key, Error> {
@@ -252,7 +243,7 @@ impl Records {
                 records.append(body)?;
             }
         }
-        records.capture(program, &[], &Operands::default(), None, cancel)?;
+        records.capture(program, &[], &Operands::default(), true, cancel)?;
         Ok(records)
     }
 
@@ -261,7 +252,7 @@ impl Records {
         program: &CompactProgram,
         references: &[Reference],
         facts: &Operands,
-        base: Option<&Self>,
+        initial: bool,
         cancel: &CancellationToken,
     ) -> Result<(), Error> {
         for (owner, module) in program.modules.iter().enumerate() {
@@ -345,58 +336,8 @@ impl Records {
                     self.tables.insert_mut(key, (id.clone(), descriptor));
                 }
             }
-            for export in &module.exports {
-                check(cancel)?;
-                let application = |f: FunctionRef| {
-                    program.functions.get(f.index()).map_or_else(
-                        || &references[f.index() - program.functions.len()].identity,
-                        |body| &body.identity,
-                    )
-                };
-                let space = match &export.target {
-                    ExportTarget::Module(m) => {
-                        if m.index() == owner {
-                            self.exposed.insert_mut(id.clone());
-                        }
-                        Space::Module
-                    }
-                    ExportTarget::Constant(r) => {
-                        if r.owner.index() == owner {
-                            self.constants.insert_mut(
-                                (id.clone(), export.name.clone()),
-                                module.constants[r.index as usize].clone(),
-                            );
-                        }
-                        Space::Value(Vec::new())
-                    }
-                    ExportTarget::Function(f) => Space::Value(application(*f).arguments.clone()),
-                    ExportTarget::Static(r) => Space::Value(
-                        program.modules[r.owner.index()].statics[r.index as usize]
-                            .arguments
-                            .clone(),
-                    ),
-                    ExportTarget::Native(r) => Space::Value(
-                        program.modules[r.owner.index()].native_imports[r.index as usize]
-                            .instance
-                            .arguments
-                            .clone(),
-                    ),
-                    ExportTarget::Type { inputs, .. } => Space::Type(inputs.clone()),
-                    ExportTarget::Member {
-                        receiver,
-                        arguments,
-                        ..
-                    } => Space::Member(receiver.clone(), arguments.clone()),
-                };
-                let key = (!matches!(space, Space::Member(..))).then(|| id.clone());
-                let name = (key, export.name.clone(), space);
-                Rule::Update.require(
-                    !base.is_some_and(|base| base.exports.contains(&name)),
-                    "installed export collision",
-                )?;
-                self.exports.insert_mut(name);
-            }
         }
+        self.exports.extend(program, references, initial, cancel)?;
         Ok(())
     }
 }
@@ -448,10 +389,6 @@ impl Directory {
         self.owners.get(owner).is_some_and(|owner| owner.parent)
     }
 
-    pub fn exposed(&self, owner: &ModuleIdentity) -> bool {
-        self.installed.exposed.contains(owner)
-    }
-
     pub fn has_layout(&self, ty: &Ty) -> bool {
         self.installed.layout(ty).is_some()
     }
@@ -473,12 +410,6 @@ impl Directory {
             .contains_key(&(owner.clone(), id.clone()))
     }
 
-    pub fn has_constant(&self, owner: &ModuleIdentity, name: &str) -> bool {
-        self.installed
-            .constants
-            .contains_key(&(owner.clone(), name.to_owned()))
-    }
-
     /// Encode a checked static declaration in the same namespace as P3.
     pub fn cell_key(declaration: &DefinitionId, arguments: &[Ty]) -> Result<Key, Error> {
         Ok(Key {
@@ -487,30 +418,61 @@ impl Directory {
             arguments: arguments.to_vec(),
         })
     }
+}
 
-    pub fn exports_value(&self, owner: &ModuleIdentity, name: &str, arguments: &[Ty]) -> bool {
-        self.exports(Some(owner), name, Space::Value(arguments.to_vec()))
-    }
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::*;
+    use crate::patch::{
+        Function, Part, Patch,
+        tests::{Script, installation},
+    };
 
-    pub fn exports_type(&self, owner: &ModuleIdentity, name: &str, inputs: &[Ty]) -> bool {
-        self.exports(Some(owner), name, Space::Type(inputs.to_vec()))
-    }
+    #[test]
+    fn exhausting_the_last_slot_only_blocks_new_applications() {
+        let cancel = CancellationToken::default();
+        let (mut directory, template) = installation(&cancel);
+        let owner = template.identity.module().clone();
+        let body = |name| {
+            let mut body = template.clone();
+            body.identity.declaration = DefinitionId::root(owner.clone())
+                .unwrap()
+                .child(DefinitionKind::Function, name, 0)
+                .unwrap();
+            body
+        };
+        let patch = |entry| Patch {
+            modules: vec![Part::new(owner.clone())],
+            functions: vec![entry],
+            ..Patch::default()
+        };
+        // Model the preceding slots without allocating their unrelated contracts.
+        directory.installed.slots = u32::MAX as usize;
+        let last = body("last");
+        let add = patch(Function::Add(last.clone()));
+        let verified = directory
+            .verify(add, &Script(true), false, &cancel)
+            .unwrap();
+        directory.commit(verified.extension, &cancel).unwrap();
+        let current = directory.predecessor();
+        let extra = body("extra");
+        let add = patch(Function::Add(extra.clone()));
+        assert!(matches!(
+            directory.verify(add, &Script(true), false, &cancel),
+            Err(Error::Verify(VerifyError::Limit(
+                "installed Compact directory"
+            )))
+        ));
+        assert_eq!(directory.predecessor(), current);
+        assert_eq!(directory.slot(&extra.identity), None);
 
-    pub fn exports_member(&self, receiver: &Ty, name: &str, arguments: &[Ty]) -> bool {
-        self.exports(
-            None,
-            name,
-            Space::Member(receiver.clone(), arguments.to_vec()),
-        )
-    }
-
-    pub fn exports_module(&self, owner: &ModuleIdentity, name: &str) -> bool {
-        self.exports(Some(owner), name, Space::Module)
-    }
-
-    fn exports(&self, owner: Option<&ModuleIdentity>, name: &str, space: Space) -> bool {
-        self.installed
-            .exports
-            .contains(&(owner.cloned(), name.to_owned(), space))
+        let replace = patch(Function::Replace(last));
+        let bytes = replace.encode(current, &cancel).unwrap();
+        let verified = directory
+            .verify_bytes(&bytes, &Script(true), false, &cancel)
+            .unwrap();
+        assert_eq!(verified.slots, [Some(FunctionRef::new(u32::MAX as usize))]);
+        directory.commit(verified.extension, &cancel).unwrap();
+        assert_ne!(directory.predecessor(), current);
     }
 }

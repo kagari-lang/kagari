@@ -4,12 +4,19 @@ use kagari::{
     engine::{core_engine, with_jit, with_tiered_jit},
     error::EmbeddingError,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_bytecode::{
     artifact::CompactArtifact,
+    edit::rewrite,
     patch::{Function, Part, Patch},
+    program::contract::{Export, ExportTarget},
     verify::VerifiedCompactProgram,
+    word::Operands,
 };
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::compact::FutureRoot;
 use std::{
     env, fs,
@@ -17,6 +24,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+mod demos;
 
 fn engine(mode: &str) -> Result<Engine> {
     match mode {
@@ -322,13 +331,90 @@ fn physics(mode: &str, route: &str, rounds: usize) -> Result<()> {
     Ok(())
 }
 
+fn append() -> Result<()> {
+    // Five named helpers follow the generated functions in this input.
+    let text = fs::read_to_string("before.kgr")?;
+    let engine = engine("vm")?;
+    let next = text.replace("f065530() }\npub fn main", "appended() }\npub fn main")
+        + "pub fn appended() -> i32 { 20 }\n";
+    let cancel = CancellationToken::default();
+    let source = engine.compile(&text)?.into_shared();
+    let high = source.bind::<(), i32>("high")?;
+    let mut actor = source.actor();
+    assert_eq!(actor.call(high, ())?, 22);
+    source.reload_source(&next)?;
+    assert_eq!(actor.call(high, ())?, 20);
+    assert_eq!(actor.call(source.bind::<(), i32>("appended")?, ())?, 20);
+    drop((source, actor));
+
+    let initial = decode(&engine.export_bytes(&text)?, &cancel)?;
+    let graph = initial.program();
+    let owner = graph.modules[graph.root.index()].identity.clone();
+    let get = |name: &str| {
+        let mut body = graph
+            .functions
+            .iter()
+            .find(|body| body.identity.declaration.name() == Some(name))
+            .unwrap()
+            .clone();
+        body.debug = Default::default();
+        body
+    };
+    let mut callee = get("f000000");
+    callee.identity.declaration = DefinitionId::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "appended", 0)
+        .unwrap();
+    let identity = callee.identity.clone();
+    let mut caller = get("high");
+    rewrite(&mut caller, &cancel, |mut op| {
+        if let Operands::CallDirect { target, .. } = &mut op.operands {
+            *target = 0;
+        }
+        vec![(op.opcode, op.operands)]
+    })
+    .unwrap();
+    let mut part = Part::new(owner.clone());
+    part.module.exports.push(Export {
+        name: "appended".into(),
+        target: ExportTarget::Function(FunctionRef::new(0)),
+    });
+    let patch = Patch {
+        modules: vec![part],
+        functions: vec![Function::Add(callee), Function::Replace(caller)],
+        ..Patch::default()
+    };
+    let binary = core_engine(&cancel)?.link(initial, &cancel)?.into_shared();
+    let high = binary.bind::<(), i32>("high")?;
+    let mut actor = binary.runtime(Default::default());
+    assert_eq!(actor.call(high, ())?, 22);
+    let base = binary.patch_base();
+    let bytes = patch
+        .encode(base.directory()?.predecessor(), &cancel)
+        .unwrap();
+    binary.publish(base.prepare_bytes(&bytes, &[owner].into(), &cancel)?)?;
+    let slot = binary
+        .patch_base()
+        .directory()?
+        .slot(&identity)
+        .unwrap()
+        .index();
+    assert_eq!(slot, 1 << 16);
+    assert_eq!(actor.call(high, ())?, 20);
+    assert_eq!(actor.call(binary.bind::<(), i32>("appended")?, ())?, 20);
+    println!("slot={slot} patch_bytes={}", bytes.len());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = env::args().collect::<Vec<_>>();
     let rounds = || args.last().unwrap().parse::<usize>().unwrap();
     match args[1].as_str() {
         "source" => source(&args[2], rounds()),
         "strip" => strip(),
+        "append" => append(),
         "binary" => binary(&args[2], &args[3], rounds()),
+        "demos" => demos::run(&args[2], &args[3], rounds()),
         "physics" => physics(&args[2], &args[3], rounds()),
         other => panic!("unknown measurement {other}"),
     }

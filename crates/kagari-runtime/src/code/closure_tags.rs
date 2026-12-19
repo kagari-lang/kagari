@@ -134,6 +134,21 @@ impl ClosureTags {
 }
 
 #[cfg(test)]
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+impl StagedProgram {
+    /// Keep all currently unused tags busy without compiling 65k dummy closures.
+    pub(crate) fn exhaust_closure_tags(&self) -> impl Sized + use<> {
+        self.image
+            .code
+            .dispatch()
+            .closure_tags
+            .as_ref()
+            .unwrap()
+            .issue(usize::from(u16::MAX))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::ClosureTags;
 

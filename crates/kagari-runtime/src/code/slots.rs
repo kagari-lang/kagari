@@ -12,7 +12,8 @@ use kagari_bytecode::{
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    ActiveSlot, BodyIndex, Catalog, ClosureTarget, CodeLease, LinkError, SlotPlan, WireSlots, poll,
+    ActiveSlot, BodyIndex, Catalog, ClosureTarget, CodeLease, Labels, LinkError, SlotPlan,
+    WireSlots, poll,
 };
 
 impl SlotPlan {
@@ -32,7 +33,7 @@ impl SlotPlan {
         };
         let mut catalog = match directory {
             Some(directory) => Catalog::Installed(Box::new(directory)),
-            None => Catalog::fixed(product.program(), cancel)?,
+            None => Catalog::fixed(product, cancel)?,
         };
         let program = product.program();
         let count = program.functions.len();
@@ -73,6 +74,7 @@ impl SlotPlan {
         owners: &[Arc<CodeLease>],
         image_id: u64,
         named: &HashSet<FunctionRef>,
+        mut labels: Vec<Option<Arc<Labels>>>,
         cancel: &CancellationToken,
     ) -> Result<BindingPages, LinkError> {
         let mut bindings = BindingPages::default();
@@ -80,6 +82,7 @@ impl SlotPlan {
             poll(cancel)?;
             let wire = body.index() as usize;
             bindings.push(ActiveSlot {
+                labels: labels.get_mut(wire).and_then(Option::take),
                 unit: Arc::clone(&owners[wire]),
                 body,
                 uniform_transport: true,

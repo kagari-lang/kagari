@@ -552,7 +552,8 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
         .map(|file| lower_module(file))
         .collect::<Vec<_>>();
     let graph =
-        ModuleGraph::build_with_limits(&lowered, source.packages(), &cancel, None, None).unwrap();
+        ModuleGraph::build_with_limits(&lowered, source.packages(), &cancel, None, None, None)
+            .unwrap();
     let catalog = &graph.catalog;
     let module =
         |package: &PackageId, name: &str| ModuleIdentity::new(package.clone(), [name]).unwrap();

@@ -298,7 +298,7 @@ impl Directory {
             verified.program(),
             &functions.references,
             &facts,
-            Some(&self.installed),
+            false,
             cancel,
         )?;
         let source_text = verified

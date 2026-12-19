@@ -291,13 +291,10 @@ Actual startup paths at `1465b8773`:
    `standard.kbc` during source compilation; then runtime execution calls
    `runtime_engine()`, decoding, verifying, and canonically re-encoding **both**
    images a second time (4 full image passes in one process).
-3. **Link-time demand contract:** Empty `native_imports` does **not** alone
-   prove zero external installation—linking also binds Native managed storage
-   and Host fields. Likewise, `previous == None` does **not** make
-   `PublicationDemands::check` ([code/demand.rs:86-120](../crates/kagari-runtime/src/code/demand.rs#L86-L120))
-   redundant, because instruction-level binding checks and evidence-level
-   demand checks are distinct contracts, and fallible validation must not be
-   moved into the currently infallible `Program::into_shared()`.
+3. **Link-time admission.** Even with no imported function, linking may
+   bind Native managed storage and Host fields. The old whole-successor
+   checks have been retired. Keep fallible [installation admission](architecture/runtime/reload.md)
+   at link time and check new independent inputs at patch preparation.
 
 **Diagnostic-First Remediation (Measured by a Dedicated CLI Stage Timer):**
 1. **CP-B0 (Stage breakdown & dual baseline instrumentation):** Include **both**

@@ -71,17 +71,23 @@ const POLL_STACK_MARGIN: usize = 128 * 1024;
 
 #[derive(Default)]
 pub(super) struct ActorNative {
+    view: Option<View>,
+    state: NativeState,
+}
+
+#[derive(Default)]
+struct NativeState {
     #[cfg(feature = "jit-call-controls")]
     public_entries: bool,
     jit_entries: u64,
     aot_entries: u64,
-    view: Option<View>,
     // Sorted exact addresses, with no ownership of executable images.
     exclusions: Vec<(u64, u32)>,
 }
 
 pub(super) struct NativeActivation<'a> {
-    actor: &'a mut ActorNative,
+    actor: &'a mut NativeState,
+    view: Option<&'a View>,
     publication: u64,
 }
 
@@ -105,7 +111,8 @@ impl ActorNative {
             _ => u64::MAX,
         };
         NativeActivation {
-            actor: self,
+            actor: &mut self.state,
+            view: self.view.as_ref(),
             publication,
         }
     }
@@ -113,16 +120,16 @@ impl ActorNative {
 
 impl Vm {
     pub(crate) fn jit_entries(&self) -> u64 {
-        self.native.jit_entries
+        self.native.state.jit_entries
     }
 
     pub(crate) fn aot_entries(&self) -> u64 {
-        self.native.aot_entries
+        self.native.state.aot_entries
     }
 
     #[cfg(feature = "jit-call-controls")]
     pub(crate) fn set_public_jit_entries(&mut self, enabled: bool) {
-        self.native.public_entries = enabled;
+        self.native.state.public_entries = enabled;
     }
 
     pub(crate) fn start_backend_observation(&mut self) {
@@ -145,14 +152,14 @@ impl Vm {
         );
         exclusions.sort_unstable();
         exclusions.dedup();
-        self.native.exclusions = exclusions;
+        self.native.state.exclusions = exclusions;
         Ok(())
     }
 }
 
-impl Execution<'_> {
+impl<'drive> Execution<'drive> {
     #[inline]
-    fn native_state(&self) -> Option<&NativeActivation<'_>> {
+    fn native_state(&self) -> Option<&NativeActivation<'drive>> {
         #[cfg(test)]
         if self.before_instruction.is_some() {
             return None;
@@ -177,26 +184,28 @@ impl Execution<'_> {
     }
 
     #[inline]
-    pub(super) fn select_native_entry(
+    pub(super) fn select_native_entry<'body>(
         &self,
-        lease: &CodeLease,
+        lease: &'body CodeLease,
         index: BodyIndex,
-    ) -> Option<(NativeEntry, bool)> {
+    ) -> Option<(NativeEntry<'body>, bool)>
+    where
+        'drive: 'body,
+    {
         let state = self.native_state()?;
         if state.publication == 0 {
             return None;
         }
         let body = lease.body(index)?.machine.get()?;
-        let view = state.actor.view.as_ref();
-        let current = view.and_then(|view| view.entry(body));
+        let view = state.view;
+        let current =
+            view.and_then(|view| view.entry(body, ptr::eq(lease, self.image.code.as_ref())));
         let tier = if view.is_some() {
             NativeTier::Jit
         } else {
             NativeTier::Aot
         };
-        let code = current
-            .or_else(|| body.general(view.map_or(0, |view| view.cutoff)))?
-            .clone();
+        let code = current.or_else(|| body.general(view.map_or(0, |view| view.cutoff)))?;
         let entry = NativeEntry {
             tier,
             code,
@@ -260,9 +269,10 @@ impl Execution<'_> {
         fault_origin: &mut FaultOrigin,
     ) -> Result<Option<Reply>, Fault> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
-        // Keep the exact owner local so the selected code remains borrowed
-        // across helpers without a second lookup in the publication table.
-        let lease = Arc::clone(self.frame_lease(frame));
+        // The drive already borrows the adopted root and native view.
+        // Only retained owners reside in scratch that callbacks can mutate.
+        let retained = (frame.image != 0).then(|| Arc::clone(self.frame_lease(frame)));
+        let lease = retained.as_ref().unwrap_or(&self.image.code);
         let Some((
             NativeEntry {
                 tier,
@@ -270,7 +280,7 @@ impl Execution<'_> {
                 current,
             },
             private,
-        )) = self.select_native_entry(&lease, frame.body)
+        )) = self.select_native_entry(lease, frame.body)
         else {
             return Ok(None);
         };
@@ -289,7 +299,7 @@ impl Execution<'_> {
             && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
         let rebound = if private && frame.image != 0 {
             self.native_state()
-                .and_then(|state| state.actor.view.as_ref())
+                .and_then(|state| state.view)
                 .and_then(|view| view.rebound(body.machine.get()?))
                 .filter(|candidate| {
                     check_stack(candidate.entry().select(true).stack_bytes(), remaining).is_ok()
@@ -363,7 +373,7 @@ impl Execution<'_> {
                 .execution
                 .native
                 .as_ref()
-                .and_then(|activation| activation.actor.view.as_ref())
+                .and_then(|activation| activation.view)
                 .and_then(View::exports)
                 .filter(|code| {
                     headroom >= code.peak

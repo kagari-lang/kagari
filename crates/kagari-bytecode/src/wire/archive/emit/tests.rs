@@ -56,7 +56,7 @@ fn borrow_entry(
     platform: &Platform<'_>,
     cancel: &CancellationToken,
 ) -> Vec<u8> {
-    let mut graph = Graph::build(program, Delivery::Package, Extras::All, cancel).unwrap();
+    let mut graph = Graph::build(program, Delivery::Package, cancel).unwrap();
     let (entry, _) = graph.records.remove(1);
     let pools = graph
         .partition(Delivery::Package, &Catalog::new(&[]))
@@ -68,7 +68,7 @@ fn borrow_entry(
         id: platform.directory.id.clone(),
         supply: Supply::Platform(platform.directory.key),
     });
-    let manifest = manifest::pack(&graph.manifest().unwrap(), cancel).unwrap();
+    let manifest = manifest::pack(&graph.manifest(program).unwrap(), cancel).unwrap();
     directory::write(
         Role::Root,
         &graph.header.packages[0].id,
@@ -145,10 +145,19 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     program.modules[0].dependencies.push(ModuleRef::new(1));
     program.modules.push(sibling);
     let catalog = Catalog::new(&[]);
-    let mut graph = Graph::build(&program, Delivery::Package, Extras::All, &cancel).unwrap();
+    let mut graph = Graph::build(&program, Delivery::Package, &cancel).unwrap();
     let pools = graph.partition(Delivery::Package, &catalog).unwrap();
+    let mut manifest = graph.manifest(&program).unwrap();
+    // With one local package and no tools, the uncompressed delivery is
+    // exactly the executable input. The first call's map must not leak into
+    // the next body just because the digest writer reuses scratch storage.
+    let context = "kagari compact executable";
+    let material = [b"KBC2\x02\0".as_slice(), &manifest, &pools[0]].concat();
+    assert_eq!(
+        canonical(&program, None, context, &cancel).unwrap(),
+        blake3::derive_key(context, &material)
+    );
     // Independent local spelling, without the Kagari writer's quotation.
-    let mut manifest = graph.manifest().unwrap();
     let start = manifest.windows(4).position(|w| w == b"@1!q").unwrap();
     manifest[start + 2] = b':';
     let packed = manifest::pack(&manifest, &cancel).unwrap();

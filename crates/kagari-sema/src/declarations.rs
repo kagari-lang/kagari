@@ -142,7 +142,7 @@ struct BodyBindings {
 }
 
 #[derive(Debug)]
-struct AuthoredDeclarations {
+pub(crate) struct AuthoredDeclarations {
     inventory: Arc<SourceDeclarations>,
     projected: HashMap<SourceKey, Declaration>,
 }
@@ -187,9 +187,14 @@ impl AuthoredDeclarations {
 }
 
 impl Declarations {
+    pub(crate) fn authored(&self) -> Option<Arc<AuthoredDeclarations>> {
+        self.module.source.clone()
+    }
+
     pub(crate) fn new(
         names: &DeclarationNames,
         lowered: &LoweredModule,
+        authored: Option<Arc<AuthoredDeclarations>>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
@@ -198,9 +203,11 @@ impl Declarations {
             .catalog
             .unit_for_lowering(lowered)
             .and_then(|unit| names.catalog.source_declarations(&unit).cloned())
-            .map(|inventory| AuthoredDeclarations::new(inventory, cancel))
-            .transpose()?
-            .map(Arc::new);
+            .map(|inventory| match authored {
+                Some(old) if Arc::ptr_eq(&old.inventory, &inventory) => Ok(old),
+                _ => AuthoredDeclarations::new(inventory, cancel).map(Arc::new),
+            })
+            .transpose()?;
         Ok(Self {
             module: Arc::new(ModuleDecls {
                 language_items: BTreeMap::new(),

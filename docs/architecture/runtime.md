@@ -738,7 +738,8 @@ arrival order for ties. It drains this group before considering new jobs.
 Every unstarted job counts toward the same eight-request limit. A full
 queue retries on later samples without blocking the actor.
 
-The worker charges emitted text and installed tables separately. A job
-that does not fit leaves smaller independent jobs eligible. At permanent
-budget exhaustion the worker drops unclaimed projections and disables
-their countdowns. Earlier batches and their owners remain usable.
+The worker charges emitted text and installed tables separately. When
+live allocations occupy the budget, the requested root can sample again
+after retirement frees space. If the compiled batch itself cannot fit,
+discard that result. Smaller independent jobs and earlier entries remain
+usable. A shared allocation releases its charge with its last owner.

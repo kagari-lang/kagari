@@ -550,17 +550,11 @@ follow in execution order.
    reload ownership and on-demand visibility.
    Recursive specialization and real expansion bounds remain. Windows AOT and LLVM
    execution and the full workspace matrix remain in CI scope.
-6. **[Incremental hot reload and tiered JIT](simplified-hot-reload-design.md#implementation-plan).**
-   H0 baselines are recorded. H1 follows before P2c. Settle the ownership and
-   invalidation rules before further optimization. H0 specifies the
-   [redundant records to retire](simplified-hot-reload-design.md#compiler-and-bytecode-removals).
-   H2 reuses the scalable Compact path. H4–H6 finish removing any remaining
-   instruction copies, duplicated publication records and reload-only
-   accounting. H3 integrates [tiered adoption](simplified-hot-reload-design.md#tiered-jit-adoption),
-   H5 handles late batches and reuse, and H6 aligns SDK and CLI modes.
-   H0 and H7 compare [large precompiled KAPP startup](simplified-hot-reload-design.md#large-precompiled-application-startup)
-   and small patches on the P2b-S inputs. Source startup optimization is
-   deferred for separate discussion. See [scope and status](#host-api-and-update-execution).
+6. **[Incremental hot reload and tiered JIT](architecture/runtime/reload.md).**
+   H0–H7 are implemented and locally checked. Source edits and independent
+   [patches](spec/bytecode/patches.md) share one verification and publication
+   path. See [measurements](performance-baseline.md#incremental-reload-and-tiered-startup)
+   and [remaining costs](#host-api-and-update-execution).
 7. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
@@ -574,8 +568,8 @@ follow in execution order.
    and sustained execution and reload at NA09 using the P2b-S inputs.
    No separate resource policy hierarchy or configuration migration.
 
-Use the physics demos to guide three matched workloads. H0 and H7 compare
-[small rule edits](simplified-hot-reload-design.md#acceptance-and-measurement),
+Use the physics demos to guide three matched workloads. H0 and H7 measured
+[small rule edits](performance-baseline.md#concurrent-source-edits),
 P2c isolates [temporary collision results](value-layout-design.md#vl3-eliminate-temporary-aggregates),
 and NA07 measures joint dispatch separately from rendering and host entry.
 The [source position rule](spec/collection-access.md) applies to all three.
@@ -609,11 +603,10 @@ remain in CI.
 Keep the following workloads with the existing phases. Treat demo timings
 as observations from one machine.
 
-- H0/H7 should include a shader-only edit across 13 modules and a rules edit
-  under eight active actors. Compare `reload_files` with `reload_package`,
-  measuring each VM and JIT installation alone and together. The reported
-  527–621 ms and 1,035 ms include concurrent work. Track each actor's
-  progress, rejection and state across publication, including old callbacks.
+- The [13-module and eight-actor replay](performance-baseline.md#concurrent-source-edits)
+  isolates shader and rules changes with retained callbacks and a rejected
+  edit. Keep the observed demo totals of 527–621 and 1,035 ms separate
+  from these controlled runs. The demo totals include concurrent work.
 - At P2c and NA07 split the reported 9.2× BVH delta into independent changes
   to the 14-scalar helper, float min/max and a prefilled Vec with a stack
   cursor. Compare the combined case too. Keep exceptional float inputs
@@ -1135,7 +1128,7 @@ budgets remain independent of polling. The [HIR ownership guide](architecture/hi
 owns these contracts; shared identity/token APIs, runtime cancellation and executable
 product conversion policy remain unchanged.
 
-The [reload plan](simplified-hot-reload-design.md#resource-limits) supersedes
+The [installation contract](spec/module-activation.md#retained-demand-coverage-and-bounds) supersedes
 the earlier proposal to integrate the update budget into compiler lowering.
 Full workspace and complete feature/backend/platform
 validation remain CI-only and were not run locally.
@@ -2304,45 +2297,25 @@ remain outside this delivered scope.
 
 ## Host API and update execution
 
-**H0 complete locally. H1 is next.** The
-[existing reload plan](simplified-hot-reload-design.md#implementation-plan)
-owns H0–H7, validation and [removal checkpoints](simplified-hot-reload-design.md#reuse-and-removal-decisions).
-Preserve the installation and actor state. Replace implementations and
-append checked definitions, including public or private types implementing
-existing traits and lazy function-local statics. Reuse unrelated code.
-The host deploys structural changes separately. Keep whole-program loading
-for new installations. Retire whole-program update input at H6 after
-source and independent binary patches share one transaction. This leaves
-state migration and cross-installation linking outside the plan.
+**Implemented and checked locally through H7.** The
+[publication architecture](architecture/runtime/reload.md) keeps stable
+ordinary slots, exact selected code and per-actor static prefixes.
+[Source edits](spec/embedding-api.md#source-updates) and independently
+authorized [binary patches](spec/bytecode/patches.md) share the same
+transaction. A failed draft preserves the installation and its source
+replay. A binary commit clears replay. Full loads create new installations.
+Hosts still own structural migrations and cross-installation coordination.
+Rebuild old unpublished provider products and their maps together.
 
-Reuse the [ordinary resource limits](simplified-hot-reload-design.md#resource-limits)
-for compilation, input, verification, installed capacity and execution.
-P2b-S removes evidence ceilings that block large installations. H0 maps
-remaining guards, H2–H5 move surviving checks to their owners and H6
-finishes deleting the dedicated reload machinery.
-H7 checks that repeated replacements reuse slots and successive additions
-respect cumulative capacity. Use the existing resource owners without
-adding a host quota.
-
-**Current baseline.** The [publication architecture](architecture/runtime/reload.md) owns concrete
-coverage, exact leases and actor adoption. [Function-local statics](spec/modules.md#function-local-statics)
-share the existing actor cells. The [activation contract](spec/module-activation.md#retained-demand-coverage-and-bounds)
-defines the bounds and compatibility rules. The [frame representation](runtime-architecture-review.md#71-new-findings)
-separates ordinary function size from the nested operand limit. The
-unpublished core and standard images and maps were rebuilt together.
-External products using the previous evidence layout require a rebuild.
-
-An isolated migration check compared the historical walker at `790e55fbb`
-and the new coverage algorithm. Both gave equal missing function and layout
-counts and equal admission results for 64 generated cases. Each removed a
-child while varying layout demand, call order, unknown reentry, target
-availability, candidate order and supplied layouts. The permanent
-[Exec test](../crates/kagari-exec/src/updates/tests.rs) checks local references,
-deduplication and missing products. The [SDK tests](../crates/kagari/tests/compact_composition.rs)
-check selected old work with a new implementation and generic static cells
-across actors. Targeted local tests and repository checks passed. The full
-workspace test suite and platform matrix remain CI work. No runtime
-speedup has been measured.
+The [scale comparison](performance-baseline.md#incremental-reload-and-tiered-startup)
+covers P2b-S, repeated replacement, append, background publication and
+concurrent hosts. Further source work should separate reacquiring an
+entire edited file and rebuilding its syntax and declaration environment
+from checking individual bodies. Source startup remains separate.
+NA07 should profile initial native projection, the single-actor short-call
+regression and contention during high fanout. NA09 owns sustained
+application validation. Full workspace tests, DLL deployment and
+exhaustive backend, platform and feature matrices remain with CI.
 
 Installed Program/live Module navigation, relative sync/async and object-type
 binding, source-free type exports and exact executable ownership are implemented.

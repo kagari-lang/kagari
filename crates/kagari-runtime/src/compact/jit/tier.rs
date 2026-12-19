@@ -372,11 +372,13 @@ impl View {
         self.snapshot.exports.as_deref()
     }
 
-    pub(crate) fn entry(&self, body: &Arc<Body>) -> Option<&Installed> {
-        self.snapshot
-            .matches(body)
-            .then(|| self.snapshot.index.get(body.address))
-            .flatten()
+    pub(crate) fn entry(&self, body: &Arc<Body>, adopted: bool) -> Option<&Installed> {
+        // Root and view are frozen together. An escaped unit can instead
+        // name an address since recycled by this publication.
+        if !adopted && !self.snapshot.matches(body) {
+            return None;
+        }
+        self.snapshot.index.get(body.address)
     }
 }
 

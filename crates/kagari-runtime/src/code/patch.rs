@@ -17,8 +17,8 @@ use kagari_exec::ids::FunctionRef;
 
 use super::{
     ActiveSlot, AdmittedNatives, BodyIndex, Catalog, ClosureTags, CodeLease, Descriptors, Dispatch,
-    InterfaceLink, LineageReloadState, LinkError, NativeTargets, ProgramImage, StagedProgram,
-    StaticSlots, Storage,
+    InterfaceLink, Labels, LineageReloadState, LinkError, NativeTargets, ProgramImage,
+    StagedProgram, StaticSlots, Storage,
     compiled::{CodePreparation, NativeLink},
     control, link_modules, poll, preparation, statics, units,
 };
@@ -170,10 +170,7 @@ impl StagedProgram {
         let (mut parts, projection) = bodies
             .prepare_for_link(&iterations, jit.enabled(), &named, cancel)
             .map_err(LinkError::from)?;
-        let exports = self
-            .reload
-            .exports
-            .patch(&parts.program, self, &slots, cancel)?;
+        let mut labels = Labels::collect(&mut parts.program, cancel)?;
         let mut directory = directory.clone();
         directory.commit(extension, cancel)?;
         let (static_slots, additions) = StaticSlots::link(&parts.program, Some(self), cancel)?;
@@ -307,6 +304,7 @@ impl StagedProgram {
             let body = BodyIndex::new(ordinal as u32);
             let active = active_funcs.get_mut(slot.index());
             let next = ActiveSlot {
+                labels: labels.get_mut(ordinal).and_then(Option::take),
                 body,
                 unit: Arc::clone(unit),
                 introduced_in: active
@@ -372,7 +370,6 @@ impl StagedProgram {
             }),
             reload: Arc::new(LineageReloadState {
                 root: self.reload.root.clone(),
-                exports,
                 catalog: Catalog::Installed(Box::new(directory)),
                 iterations: self.reload.iterations.clone(),
                 static_slots,

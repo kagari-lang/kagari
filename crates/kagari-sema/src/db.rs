@@ -25,9 +25,9 @@ use crate::{
     typeck::const_budget::ConstLimits,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_hir::collections::HashMap;
 #[cfg(test)]
 use kagari_hir::imports::solver::SolverLimits;
+use kagari_hir::{collections::HashMap, imports::catalog::NamespaceCatalog};
 use kagari_source::{
     identity::FileId,
     source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
@@ -39,7 +39,7 @@ use source_cache::SourceCache;
 use source_preparation::PreparedSource;
 use std::{
     fmt,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, Weak},
 };
 
 const DEFAULT_MAX_SEMANTIC_DIAGNOSTICS: usize = 1_000;
@@ -94,13 +94,15 @@ impl fmt::Debug for SemanticReuse {
     }
 }
 
-/// Immutable parses and lowerings for an exact physical input allocation.
+/// Immutable parses, lowerings and declarations for an exact physical input allocation.
 /// A new snapshot can share unchanged source files while rebuilding imports
 /// and other facts that depend on the project.
 #[derive(Debug, Clone)]
 pub struct SourceReuse {
     limits: ParseLimits,
     documents: Arc<HashMap<FileId, Vec<PreparedSource>>>,
+    // A detached source capture must not pin a discarded import graph.
+    catalog: Weak<NamespaceCatalog>,
 }
 
 impl SourceReuse {

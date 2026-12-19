@@ -510,7 +510,7 @@ fall into clear cost tiers:
 | Always-boxed `Option`/`Result` + eager 128-frame `Err` trace (pre-P1) | **Historical** (7×–19.5× Lua, not current) | Medium | P1 removed automatic capture, P2 lowered standard `?` directly and P4/P5 inlined eligible enums in managed slots. [§12](#12-scalar-enum-transport-after-managed-slot-inlining) separates those gains from the unmeasured scalar ABI. |
 | 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (6 hot branches in `dispatch.rs`; 31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Decided — Remove VM transfer-slicing `budget`:** delete `budget`, `yield_after_transfer`, `MAX_TRANSFERS_PER_SLICE = 32`, and `drive_bounded` from the core VM. Async tasks yield only at explicit `.await` (including `yield_now().await`); infinite-loop interruption uses `CancellationToken` when enabled (terminating cleanly via `Fault::Cancelled`, not mid-loop stack parking); stack/heap ceilings use `Limits`; sync callees inside async tasks become JIT-eligible. Browser Playground (`kagari-web`) handles interruption in its host adapter (`worker.terminate()` + restart, or `SharedArrayBuffer`-backed `CancellationToken`). *(Compile/verify/decode resource `Budget`s are unrelated and retained.)* |
 | Per-call/loop `poll_pending()` (`CancellationToken` + non-alloc GC check + `Opcode::Poll`) | **High** (3 polls per call: `CallDirect`, entry `Opcode::Poll`, `Return*`, plus every loop back-edge; touches both `Arc<Cancellation>` and `GcHeap`; C-ABI FFI in current JIT) | Moderate | **Decided — Allocation-only GC checks + `#[cfg(feature = "cancellation")]`:** (1) Since each actor heap is single-threaded, remove `heap.collection_due_for(0)` from all non-allocating paths and check GC **only at heap allocation sites**; (2) retire `Opcode::Poll` and `Return*` polling; (3) gate execution-time `CancellationToken` polling behind an opt-in Cargo `#[cfg(feature = "cancellation")]` feature so normal trusted scripts pay **zero** cancellation instructions on loops/calls, while sandbox/timeout hosts and `kagari-web` opt in (checking only loop back-edges and calls via a standalone flag, never mixed with GC checks). |
-| Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | [Cumulative concrete coverage](simplified-hot-reload-design.md#concrete-obligations). Preserve allocation generation for bound fields, exact code leases and the actor-retirement and ABI constraints in §6.2. |
+| Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | [Cumulative concrete coverage](spec/module-activation.md#retained-demand-coverage-and-bounds). Preserve allocation generation for bound fields, exact code leases and the actor-retirement and ABI constraints in §6.2. |
 
 The table describes the reviewed baseline, not the current implementation.
 [IP14](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
@@ -606,7 +606,7 @@ reload. The existing transfer-slicing removal decision remains intact.
 3. **Step 3 — Tighten GC & object layouts**
    - Replace hardware division in `PageHeader::slot_bit` with power-of-2 shifts
      or reciprocal multiplication; reuse a persistent `gray` buffer; pack
-     scalar arrays/structs (`1/2/4/8 B`). Preserve the [allocation generation contract](simplified-hot-reload-design.md#keep-the-observable-boundaries)
+     scalar arrays/structs (`1/2/4/8 B`). Preserve the [allocation generation contract](spec/module-activation.md#selected-code-and-adoption)
      if changing the representation of `StructureOrigins`.
    - Evaluate adding a small bump-pointer young generation (or Immix-style
      bump-in-line nursery) with a lightweight card-table barrier so short-lived
@@ -932,7 +932,7 @@ and removing transfer slicing does not itself enable scheduled JIT execution.
 
 This pass independently read the execution, heap, Native, backend and compiler
 paths before comparing §1–§5 and
-the earlier reload sketch, now replaced by the [publication architecture](simplified-hot-reload-design.md). Its priority is
+the earlier reload sketch, now replaced by the [publication architecture](architecture/runtime/reload.md). Its priority is
 a small, fast, understandable core; changing existing language or embedding
 semantics is an option, but must be distinguished from an equivalent optimization.
 
@@ -1228,7 +1228,7 @@ across actor moves, reentry and pooled Scratch reuse.
 
 #### Two generations need a retirement protocol, not a relative role bit
 
-The earlier two-generation proposal, superseded by [lease-based retirement](simplified-hot-reload-design.md#retirement),
+The earlier two-generation proposal, superseded by [lease-based retirement](architecture/runtime/reload.md#exact-old-bodies-current-ordinary-calls),
 omitted N1's Cold recipes, lagging actors and escaped literal data from its owner
 model. A publisher does not own every actor heap mutably; “one GC” cannot
 synchronously prove all old owners absent without an actor acknowledgement policy.
@@ -1470,7 +1470,7 @@ GC, wrong-owner and conflicting-borrow witnesses as described in §6.2.
 ## 7. Fourth pass after IP16
 
 **Scope: `0ec9a0e3d`, 2026-12-12.** Source-first review, then comparison with
-§§1–6 and the earlier reload proposal (see the [revised design](simplified-hot-reload-design.md)). A recurring
+§§1–6 and the earlier reload proposal (see the [revised design](architecture/runtime/reload.md)). A recurring
 problem is that the cost of a local operation depends on unrelated state: a
 cold error path changes a hot loop, a wide constructor changes every small one,
 and a temporary buffer can repeatedly trigger a whole-heap collection. P0/P1/P2
@@ -1707,7 +1707,7 @@ and reborrowing after allocation. Returning the same object is a separate decisi
   uses [origin binary search](../crates/kagari-runtime/src/code.rs#L1302-L1307)
   to distinguish starts from repeated records. Replace that proof only with an
   equally precise executable identity; preserve the terminal PC for arbitration.
-- **Publication is not adoption.** The [publication protocol](simplified-hot-reload-design.md#publication-and-adoption)
+- **Publication is not adoption.** The [publication protocol](architecture/runtime/reload.md#actor-entry-and-the-published-epoch)
   distinguishes [shared publication](../crates/kagari-runtime/src/vm/publication.rs#L108-L148)
   from [actor adoption](../crates/kagari-runtime/src/vm.rs#L470-L478). A publisher
   can advance while another actor executes its snapshot. Bind native entry tables

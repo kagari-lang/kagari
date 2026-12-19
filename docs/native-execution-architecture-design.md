@@ -663,12 +663,11 @@ debug workload warrants finer dependency tracking.
 ### Bindings and hot reload
 
 Separate the checked declaration and application from the entry address.
-Publish one coherent revision atomically. P2b-V uses complete successors.
-The [queued incremental plan](simplified-hot-reload-design.md#implementation-plan)
-keeps this boundary while sharing unchanged code and invalidating only
-affected backend assumptions. Each actor adopts one view on
-outer entry or drive. Synchronous reentry shares it. Another actor can
-still be finishing an older activation. Follow [publication and adoption](simplified-hot-reload-design.md#publication-and-adoption)
+Publish one coherent revision atomically. The [patch path](spec/bytecode/patches.md)
+shares unchanged code and invalidates only affected backend assumptions.
+Each actor adopts one view on outer entry or drive. Synchronous reentry
+shares it. Another actor can still be finishing an older activation.
+Follow [publication and adoption](architecture/runtime/reload.md)
 and [call selection](spec/module-activation.md#live-installations-and-call-selection).
 
 | Binding | Rule |
@@ -730,37 +729,15 @@ pass update preparation. Each product was internally consistent.
 
 The [provider installer](../crates/kagari-runtime/src/native/bundled/installation/compact.rs)
 now retains its exact verified Core, Alloc and selected Std module cohorts.
-These restrict replacement. They grant no optimization rights. The
-[linker](../crates/kagari-runtime/src/code/fixed.rs) uses the verified
-authored-source relation, including relocated bodies, inherited methods
-and generated children. Static recipes already check their own lexical
-body sets. The old and new applications share the declaration
-correspondence used by publication. Check each old author, concrete body
-identity, signature, captures, role and decoded canonical instruction
-stream before native projection. Independent demand admission still
-covers additional checked calls absent from executable instructions.
-Installed library declarations cannot grow to admit a different definition.
-
-[OpenJDK 25](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/prims/methodComparator.cpp#L36-L120)
-compares method bytecodes with resolved constant-pool operands when
-[classifying obsolete methods](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/prims/jvmtiRedefineClasses.cpp#L3497-L3526).
-Kagari rejects changed fixed applications before publication and uses
-[verified Compact operands](../crates/kagari-bytecode/src/evidence/canonical.rs)
-for literals, targets, tables and instruction ordinals. Function slots,
-branch widths and debug locations need no special handling. The cold
-lineage takes ownership of existing body records, dropping their demand
-lists. Initial selection scans source and body inventories. Updates
-index incoming applications and normalize one matching pair at a time.
-This retains canonical library instructions proportional to installed
-applications, without an executable lease or a check on each call.
-
-[Stripped SDK control](../crates/kagari/tests/compact_composition/fixed_library.rs)
-passed on the interpreter and Cranelift. The rejected replacement leaves
-18. Adding `Vec<bool>` and updating business code yields 29 with the old
-closure and 129 with a fresh closure. The next attempt to change the new
-instance also fails. Existing source-edit rejection, package and
-application dependency replacement, retained async demand and generic
-local static checks passed. No KBC or runtime ABI change.
+These restrict replacement. They grant no optimization rights.
+[Binary admission](../crates/kagari-runtime/src/code/patch.rs) excludes
+these owners even if the host requests them. A producer cannot replace
+a sealed implementation by matching its signature. Source compilation
+can request a new authorized application of an installed definition.
+[Publication](architecture/runtime/reload.md) keeps stable cells and
+existing callers without comparing complete instruction streams.
+The [stripped control](../crates/kagari/tests/compact_composition/fixed_library.rs)
+exercises this boundary.
 
 **Integer protocol admission, 2026-12-17.** The
 [Core generator](../crates/kagari/src/engine/bundled_image/compact.rs)
@@ -800,10 +777,9 @@ fail equality. A fixed caller still has replaceable inner targets.
 #### Assumptions across publication
 
 Use the [outer entry check](../crates/kagari-runtime/src/vm/publication.rs)
-to select the image. Complete successors can be built and verified
-independently while admitted executions finish on their own image.
-P2b-V starts with full images. H5 applies the same rules to shared code
-units and [backend dependencies](simplified-hot-reload-design.md#backend-dependencies).
+to select the image. Verify and link individual changes while admitted
+executions finish on their own view. Apply the same rules to shared code
+units and [backend dependencies](spec/jit.md#optimization-dependencies-across-patches).
 Bound the lifetime of each optimization as follows.
 
 | Assumption | Owner and validity | Action on adoption |
@@ -6616,15 +6592,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
 11. **[P2b-S — Large project scalability](#na05-resource-limits-and-large-programs).**
     Follow [S1–S3](#p2b-s-implementation-sequence) after V6. Complete the
     [scale cases](#large-project-acceptance) before H0.
-12. **[Incremental hot reload](simplified-hot-reload-design.md#implementation-plan).**
-    Active after P2b-S. H0–H7 own implementation, measurements
-    and [removal decisions](simplified-hot-reload-design.md#reuse-and-removal-decisions).
-    Preserve stable slots, exact selected computations and actor adoption.
-    Share unchanged implementations across patches. Retain the
-    [reload performance criteria](#hot-reload-acceptance) throughout.
-    H3 and H5 own [tiered publication and adoption](simplified-hot-reload-design.md#tiered-jit-adoption).
-    H0 and H7 compare [precompiled KAPP startup](simplified-hot-reload-design.md#large-precompiled-application-startup)
-    separately from warm execution.
+12. **[Incremental hot reload](architecture/runtime/reload.md).**
+    Implemented through H7. The [scale and startup comparison](performance-baseline.md#incremental-reload-and-tiered-startup)
+    separates cold KAPP activation, warm execution, publication,
+    adoption and reclamation. Keep the [reload performance criteria](#hot-reload-acceptance)
+    for later native work.
 13. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
    Eliminate private cursors, adapters and temporary aggregates after
    Route B. Include the [VL3 collision result comparison](value-layout-design.md#vl3-eliminate-temporary-aggregates).
@@ -9280,8 +9252,8 @@ editable path reject missing or extra rows, a changed frame, 42 → 43
 with stale evidence and a rebound call index. An explicit refresh must
 allow the valid edit. Extend the [existing owner test](../crates/kagari-mir/src/program/updates/tests.rs)
 with the large literal through editable and initializer paths. Update
-the activation clause before changing the representation. H4–H6 inherit
-this result through the [reload plan](simplified-hot-reload-design.md#compiler-and-bytecode-removals).
+the activation clause before changing the representation. See the
+[current activation contract](spec/module-activation.md#retained-demand-coverage-and-bounds).
 
 **P1 — Optional MIR optimization exhausts the shared allowance.**
 Reproduced on the local S3 dev build only. The first affected revision
@@ -9529,7 +9501,7 @@ must report missing candidates before emission.
    one source index and body-to-owner map there. Reject duplicates in
    supplied lists and conflicting owners. Coalesce repeated discovery of
    the same association. Retain foreign defaults and lexical children.
-2. [Planning](../crates/kagari-compiler/src/source/program/demand_planning.rs)
+2. The original planning pass (retired with complete successors)
    owns summaries until the candidate freezes. Use the same [edge walk](../crates/kagari-mir/src/program/updates/edges.rs)
    for capture. Transfer a summary only for an unchanged body, target
    numbering and named-origin classification. Recompute for rewritten
@@ -9810,7 +9782,7 @@ and then scanning again for membership in [edge validation](../crates/kagari-exe
 requires 500,500 visits each against one million shared visits. These
 counts follow from the loops. Replace the searches with a per-body index
 keyed by the full requirement. Preserve first-use order and check
-[index meaning](../crates/kagari-exec/src/updates/tests/repairs.rs) at each
+index meaning at each
 call operand. Check membership through the same index and keep obligations
 that survive an optimized-away call.
 
@@ -9823,7 +9795,7 @@ unchanged MIR again. S1 removed the second extraction.
 | [Before and after optimization](../crates/kagari-mir/src/passes.rs) | A removed call can still be required by an old caller. Frame layout and control flow can change. | Preserve original obligations and initializer recipes. Verify the final MIR and derive its execution facts once. |
 | [Refresh and admission](../crates/kagari-mir/src/program/updates.rs) within one link | The linker holds the same final bodies throughout. Source associations, recipes and call indices still need checking. | Reuse the final extraction and inventory. Perform the remaining checks once before exposing the verified program. |
 | [Separately supplied MIR and evidence](../crates/kagari-mir/src/program/updates/tests.rs) | A caller can change a constant from 42 to 43 or change a frame slot while keeping the old record. | Compare supplied records with the actual bodies. A successful earlier extraction cannot cover an editable input. |
-| [Planning and final coverage](../crates/kagari-exec/src/updates/demands.rs) | Planning can request missing products. The final candidate must contain them, including obligations retained by the installation. | Share the coverage rules. Reject missing final products and preserve the installed history on failure. |
+| [Installed applications](../crates/kagari-bytecode/src/patch/directory.rs) | Each ordinary slot keeps its original contract. | Check replacements and new references against the installation. Reject incompatible drafts without changing the base. |
 
 S1 removed the former 65,536-body/target ceiling in MIR,
 [admission](../crates/kagari-exec/src/updates/admission.rs) and
@@ -9875,17 +9847,11 @@ representations before narrowing. Replacements reuse their stable slots.
 Verify a high-index replacement and an incompatible update on the same
 base used for execution.
 
-**Delete after consumer migration.** The
-[H0–H7 plan](simplified-hot-reload-design.md#compiler-and-bytecode-removals)
-owns the remaining patch-specific work. P2b-S removes any part that
-still blocks ordinary scale or complete evidence. The rows below give
-the latest deletion points for the rest.
-
-| Owner and checkpoint | Delete or replace | Preserve and demonstrate |
-| --- | --- | --- |
-| Compiler, H4 | Drop obsolete source evidence collection and its counters as consumers move. | Keep checked identities and the direct initializer inputs needed for static compatibility. |
-| MIR and Exec, H4–H6 | Remove ordinary-body instruction transcripts, repeated extraction and nested retained-call scans. Delete counters for eliminated copies and visits. | Check actual MIR and final Compact independently. Preserve concrete requirements lost to optimization, static recipes and fixed providers. |
-| Compact and Runtime, H0–H6 | Retire redundant F6 directory references, whole-successor coverage reconstruction and reload-only limits. | Keep required extra layouts, access checks, atomic publication, old callers and stable cells. Test independent producers and edits. |
+**Incremental publication.** [Patch verification](spec/bytecode/patches.md)
+replaces whole-successor comparison. Retain checked static recipes,
+layout requirements, ordinary slot contracts and provider authority.
+H7 [measured](performance-baseline.md#incremental-reload-and-tiered-startup)
+the original and incremental paths with the same scale inputs.
 
 **P0-1 through NA07, optional native work.** Keep
 [SSA controls](../crates/kagari-codegen/src/compact/graph.rs) internal.
@@ -10620,8 +10586,7 @@ cross-batch throughput. A faster already-compiled function cannot close P0.
 **Queued follow-up, 2026-12-16. Host budgets.** The
 [worker](../crates/kagari-runtime/src/compact/jit/tier.rs) fixes
 text and table limits at 8 MiB each per tiered product.
-[H6](simplified-hot-reload-design.md#execution-modes) owns SDK and CLI
-mode selection independently of budget configuration.
+[JIT mode selection](spec/jit.md) is independent of budget configuration.
 
 Expose separate text and table byte limits on the Engine before linking.
 Document defaults, units, zero handling and exhaustion diagnostics.
@@ -12117,7 +12082,7 @@ a new certificate language or a fallback to source search.
    even private ones, through the installation's cumulative requirements.
    Compare stable identities, actual layouts, dispatch, public paths,
    installed access and per-cell recipes. Replace the second
-   [Runtime catalog](../crates/kagari-runtime/src/code/demand/coverage.rs)
+   Runtime catalog
    and Exec update proof search with indexed concrete coverage against
    the installation's own history. Remove separate comparisons of source
    predicates, implementation headers, unused declarations and private
@@ -12411,9 +12376,8 @@ M1, M4 and B3 contracts. The wire grammar and ISA identifiers are unchanged.
   `@1:q` now works in P0 and fails when the supplier belongs to package
   `q`. Changed fingerprints invalidated the bundled binding maps.
   Regenerating Core and then Std restored the provider pairs.
-- [Reload capture](../crates/kagari-runtime/src/code/demand.rs) discards
-  all publication evidence on first-load budget exhaustion. The entry
-  remains executable and staging fails. Cancellation propagates.
+- The earlier whole-program reload allowance is retired. See
+  [patch eligibility](spec/bytecode/patches.md#eligibility).
   [Cell compatibility](spec/module-activation.md#static-publication-compatibility)
   compares scope and grants by published identity. Changing a `char`
   cell to `u32` also changed the initializer and initially masked the
@@ -12598,8 +12562,8 @@ alone is insufficient reason to merge syntax with an executable record.
 | [Storage](../crates/kagari-bytecode/src/catalog/storage.rs), [layouts](../crates/kagari-exec/src/layout/definition.rs), [product](../crates/kagari-bytecode/src/verify/product.rs), [strings](../crates/kagari-bytecode/src/catalog/strings.rs) | Wrong banks, tag, field or payload can yield an invalid root. Debug traversal must stay within a concrete payload. | V3 validate exact types, layout ownership and operations once. Delete bound proofs for unread types and the Debug candidate search. Source override selection ends in a call or explicit builtin. |
 | [Interface tables](../crates/kagari-bytecode/src/catalog/interfaces.rs), [call contracts](../crates/kagari-exec/src/call_contracts/interface.rs), [construction](../crates/kagari-exec/src/call_contracts/construction/evidence.rs) | Wrong receiver, target mode or parent row can break dispatch. Symbol spelling and source origin alone have no authority. | V3 replace `InterfaceTableApplication`, `TypeNormalization`, construction proofs and method-origin walks with exact views and checked target references. Keep one definition for foreign aliases. |
 | [Native imports](../crates/kagari-exec/src/native_import.rs), [Host calls](../crates/kagari-bytecode/src/catalog/host_calls.rs), [fixed libraries](../crates/kagari-runtime/src/code/fixed.rs) | An import cannot invent a capability, callback, private helper, layout or borrow. A substituted provider can invalidate a fast path. | V3 check closed callback and result adapters, owner, field access and installed provider schema. Replace generic requirements and source tokens as authority. Drop any optimization lacking independent evidence. V4 replaces fixed selection's dependency on authored body inventories with installed owner checks for relocated defaults, specialized and generated bodies and their resolved dependencies, including cycles. |
-| [Exports](../crates/kagari-bytecode/src/catalog/exports.rs), [reflection](../crates/kagari-runtime/src/code/reflection.rs), [export comparison](../crates/kagari-runtime/src/code/reload/exports.rs) | Access, alias resolution and binding need actual exports. The current loader also retains otherwise unused declarations. | V3 look up exact exported instances. V4 compare public paths and published concrete identities without replaying source predicates. V5 remove executable copies of descriptive metadata. |
-| [Evidence](../crates/kagari-bytecode/src/evidence.rs), [inventory](../crates/kagari-bytecode/src/evidence/inventory.rs), [semantic admission](../crates/kagari-exec/src/updates/admission/semantic.rs), [retained coverage](../crates/kagari-runtime/src/code/demand/coverage.rs) | Old callers need current targets. Existing cells need stable recipes. No installed history exists for an ordinary fresh load. | V4 replace `SourceRecord`, `BodyRecord`, original edges and second catalog with final-code facts plus reload-only commitments. Remove `ProgramProofs`, `ProofCatalog` and remaining demand searches. V5 drop corresponding codecs. The reader currently restores some canonical instructions from words, so deleting an in-memory field alone saves no proven wire bytes. |
+| [Exports](../crates/kagari-bytecode/src/catalog/exports.rs), [reflection](../crates/kagari-runtime/src/code/reflection.rs), [installed namespace](../crates/kagari-bytecode/src/patch/exports.rs) | Access, alias resolution and binding need actual exports. The current loader also retains otherwise unused declarations. | V3 look up exact exported instances. V4 compare public paths and published concrete identities without replaying source predicates. V5 remove executable copies of descriptive metadata. |
+| [Evidence](../crates/kagari-bytecode/src/evidence.rs), [admission](../crates/kagari-exec/src/updates/admission.rs), [installed contracts](../crates/kagari-bytecode/src/patch/directory.rs) | Old callers need current targets. Existing cells need stable recipes. No installed history exists for an ordinary fresh load. | V4 replace `SourceRecord`, `BodyRecord`, original edges and second catalog with final-code facts plus reload-only commitments. Remove `ProgramProofs`, `ProofCatalog` and remaining demand searches. V5 drop corresponding codecs. The reader currently restores some canonical instructions from words, so deleting an in-memory field alone saves no proven wire bytes. |
 | [Origins](../crates/kagari-bytecode/src/verify/origins.rs), [flow and roots](../crates/kagari-bytecode/src/verify/roots.rs), [delivery](../crates/kagari-bytecode/src/wire/archive.rs) | Fault PCs and live roots are necessary. Source spans are diagnostic. Pool references must bind the intended bytes. | V4 compute PCs and execution facts from final words. V5 make source maps independent and optional. Keep bounded framing, supplier checks and integrity. Never serialize machine addresses, liveness or backend choices. |
 
 **Observed controls.** The [hand-built VM test](../crates/kagari-runtime/src/vm/tests.rs)

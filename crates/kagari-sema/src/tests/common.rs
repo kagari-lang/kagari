@@ -55,6 +55,7 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
             imports: names.imports.clone(),
         },
         lowered,
+        None,
         &Default::default(),
     )
     .unwrap();

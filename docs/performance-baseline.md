@@ -15122,3 +15122,393 @@ The changed 512-function route required 271,009 allocation requests after
 821,004. These allocation totals measure requested bytes separately from the
 analyzer's peak working set. Each row uses the baseline collected in the same
 alternating trial as its candidate.
+
+## Incremental reload and tiered startup
+
+Compare the H0 whole-program path (`688ad383c`, executable baseline
+`f1819d554`) with H7 on the same P2b-S inputs. Small independent changes
+now scale with the supplied code and its affected dependencies. The
+source path still pays for the edited document. These are measurements
+on one host. They do not set validity limits or NA07 throughput targets.
+
+### Precompiled startup
+
+Windows 11 build 26300, i9-12900K (16 cores, 24 logical CPUs), 64 GB,
+Rust 1.100.1 x86_64-pc-windows-msvc. Workspace release, default features
+plus `jit-entry-counts`, default parallelism, warm Cargo products.
+Run `uv run python scripts/hot_startup.py --prepare-only`, then
+`uv run python scripts/hot_startup.py --reuse`. The [generator](../scripts/hot_startup.py)
+uses the P2b-S shapes. The flat file is 3,100,269 bytes, 100,007 lines,
+100,008 bodies and a 5,292,267-byte KAPP. The 21-file tree is 14,979,950
+bytes, exactly one million lines, 2,003 bodies and an 8,733,322-byte KAPP.
+Both checkpoints used the core ModuleTree source session and default
+export outside the timed runs. The artifact sizes matched.
+
+The [SDK harness](../crates/kagari/examples/hot_startup.rs) reads each
+KAPP with a warm filesystem cache in three fresh processes per mode.
+Time launch to the flushed 42 result, including process and pipe costs.
+Stage medians are independent. Verification includes decoding. Linking
+includes shared installation and the eager entry count scan. Peak is the
+largest process working set through warmup and steady calls, in MiB.
+
+H0 measured the following launch distributions.
+
+| Input and mode | Launch min/median/max ms | Setup/read/verify/link ms | Actor/bind/first tick µs | Peak MiB |
+| --- | --- | --- | --- | --- |
+| 100k VM | 459.65/493.59/599.14 | 4.780/1.598/300.074/174.441 | 5.2/12.3/39.4 | 289.7 |
+| 100k eager | 3852.07/3904.50/4461.35 | 4.976/1.604/267.797/3601.171 | 7.9/11.6/30.3 | 524.7 |
+| 100k tiered | 544.64/565.15/617.28 | 6.273/1.743/270.766/273.342 | 5.2/12.1/35.4 | 455.2 |
+| 1M VM | 177.04/177.17/184.84 | 5.194/2.451/128.353/29.845 | 3.7/10.6/39.3 | 125.3 |
+| 1M eager | 5665.45/5792.40/6238.20 | 4.852/2.361/126.424/5644.291 | 4.1/10.3/29.8 | 344.3 |
+| 1M tiered | 305.98/321.31/394.24 | 5.095/2.732/140.701/158.902 | 4.7/11.5/35.8 | 224.2 |
+
+Measure from 42 to the return of the first observed native call. Sample
+`low() == 20` at least 1,024 times and through that first entry.
+Warm percentiles use nearest rank per process, median across processes
+and worst maximum, with 100 ns clock quantization. Steady figures are
+median mean call latency for one or four concurrent actors sharing a
+program, each doing 128 warm calls then 100,000 calls after a barrier.
+
+| Input and mode | Native min/median/max ms | Warm p50/p95/p99/max ns | Steady 1/4 ns | Entries/text bytes |
+| --- | --- | --- | --- | --- |
+| 100k VM | — | 200/200/200/300 | 166.8/207.6 | 0/0 |
+| 100k eager | First tick | 200/200/200/11700 | 151.6/487.3 | 100008/5605422 |
+| 100k tiered | 53.69/55.79/68.19 | 200/300/400/106800 | 181.1/601.3 | 2/1569 |
+| 1M VM | — | 1000/1000/1300/123300 | 1044.8/1185.0 | 0/0 |
+| 1M eager | First tick | 200/300/300/8100 | 208.8/481.8 | 2003/4535106 |
+| 1M tiered | 4.63/5.32/6.82 | 2300/2600/3100/61500 | 240.9/657.6 | 2/3919 |
+
+The H0 gate held back compilation while a second actor returned 42, 20
+and 22 with no installed entries. After release the actor reached native
+code in 52.82/4.71 ms respectively. The control also checks the later
+native call to `low` itself. Ungated native timing observes any entry.
+
+
+H7 used the same launch protocol with a preflight after rebuilding the
+executable. Filesystem cache was warm. Each measured instance was a new
+process. The tiered linker can use one temporary system thread for index
+construction. All other settings match H0.
+
+| Input and mode | Launch min/median/max ms | Setup/read/verify/link ms | Actor/bind/first tick µs | Peak MiB |
+| --- | --- | --- | --- | --- |
+| 100k VM | 451.19/457.03/492.66 | 4.664/1.639/237.840/203.617 | 3.8/15.0/43.7 | 239.7 |
+| 100k eager | 3234.68/3254.74/3262.13 | 4.833/1.700/238.186/2990.526 | 4.6/15.2/31.7 | 473.2 |
+| 100k tiered | 538.91/541.44/553.37 | 4.781/1.599/235.210/289.762 | 4.1/16.5/39.0 | 347.9 |
+| 1M VM | 191.81/193.29/193.99 | 4.736/2.675/126.119/47.468 | 3.3/12.6/45.4 | 125.6 |
+| 1M eager | 5283.69/5364.82/5396.27 | 4.642/2.514/125.683/5218.010 | 3.0/11.9/33.4 | 345.2 |
+| 1M tiered | 292.96/295.50/301.70 | 4.903/2.656/128.066/148.959 | 2.9/11.7/38.4 | 224.9 |
+
+| Input and mode | Native min/median/max ms | Warm p50/p95/p99/max ns | Steady 1/4 ns | Entries/text bytes |
+| --- | --- | --- | --- | --- |
+| 100k VM | — | 200/300/300/4400 | 208.7/255.1 | 0/0 |
+| 100k eager | First tick | 300/300/300/45100 | 244.8/289.2 | 100008/5607204 |
+| 100k tiered | 1.242/1.295/1.305 | 200/300/300/21700 | 233.2/255.5 | 2/1569 |
+| 1M VM | — | 1000/1200/1500/28300 | 1056.5/1310.1 | 0/0 |
+| 1M eager | First tick | 300/300/400/400 | 274.7/320.3 | 2003/4535106 |
+| 1M tiered | 3.738/3.780/3.836 | 1100/1100/1100/25800 | 272.6/287.7 | 2/3919 |
+
+At 100k H7 tiered cost 84.4 ms over VM and saved 2713.3 ms against
+eager. At 1M the corresponding differences were 102.2 and 5069.3 ms.
+Tiered launch medians fell 23.7 and 25.8 ms from H0. Three samples
+describe these runs only. The gated control again completed on the VM
+with the worker blocked and no entries installed. After release it saw
+a native call in 1.203/3.687 ms and executed the same hot target natively.
+The gate run is excluded from launch statistics.
+
+**Where the time went.** The first incremental build took 726 ms tiered
+and 7770 ms eager at 100k. Emitting an unframed entry for every possible
+future caller inflated eager text to 43,106,846 bytes. Restricting initial
+exports to actual destinations brought it back to 5,607,204. Later
+patches still account for old callers. Both the installed collision
+index and public lookup previously indexed the same paths. One checked
+namespace now serves both. Moving labels onto bindings reduced label
+preparation from 44.2 to 4.9 ms in individual instrumented runs.
+
+After these changes the serial tiered launch still took 621 ms at
+100k. In a separate instrumented link, the portable predecessor took
+71.7 ms, installed records 50.9 ms, projection 74.3 ms, VM preparation
+38.3 ms, lexical units 19.6 ms and tier metadata 45.1 ms. At 1M the
+predecessor took 18.1 ms and projection 116.5 ms. That predecessor work
+also explains most of the 1M VM link increase from 29.8 to 47.5 ms.
+Use the canonical encoder with reusable scratch and compute the
+directory concurrently with the independent tiered projection. In six
+alternating serial/overlapped pairs the median link fell from 348.7 to
+285.6 ms at 100k and 164.5 to 150.4 ms at 1M. The first rebuilt process
+had an outlying 2849 ms launch including a 298 ms link. This paired
+experiment measures the link only. Temporary stack and scheduling cost
+may differ elsewhere. A host running many simultaneous loads may see
+less benefit. Projection still scales with the initial program. The
+worker compiles selected bodies and never needs a wire-sized batch for
+one cold call.
+
+**Unchanged calls.** Count snapshot captures after the actor's warmup
+barrier separately from timings. H0 took one batch lock and one export
+Arc clone per call, 100,000 each with one actor and 400,000 each with
+four. H7 captured a view for each actor before timing and had zero
+refresh captures in both steady windows on both inputs. A drive borrows
+the export directory from that view. There is no refresh clone.
+Tiered throughput per actor at 100k went from 5.52 to 4.29 million
+calls/s in isolation and 1.66 to 3.91 million with four actors. At 1M
+the rates went from 4.15 to 3.67 and 1.52 to 3.48 million. These rates
+are reciprocals of reported mean latencies. Single-actor calls regressed
+despite eliminating refresh work. The new path still resolves an exact
+unit, selection and current slot. The measurements do not isolate their
+individual costs. VM and eager also have slower single-actor rows.
+Leave broader throughput attribution to NA07.
+
+### Sparse edits
+
+Same release configuration and machine as the startup runs. Use
+`uv run python scripts/hot_reload.py --cases scale generic physics --rounds 3`
+with warm files, one process per scenario. The edit measurements and
+allocation probes preceded the final change to overlap two initial
+link stages. Neither stage overlaps during edits. Startup, history
+timings and append were measured again after that change. The [generator](../scripts/hot_reload.py)
+changes the last function from 22 to 23, back to 22, then to 23.
+The [SDK harness](../crates/kagari/examples/hot_reload/main.rs) checks the
+original binding and, for the flat source, a stored closure and counter.
+The independent binary run starts from stripped output prepared separately.
+H0 medians below are milliseconds. Each stage is timed independently. The
+first call includes adoption, execution and any release of the previous
+actor view. A retained owner can defer reclamation. The initial binary
+runs selected no retained computation. The final harness names the flat
+and generic cases separately and also checks the 100 application count
+outside the measured stages.
+Peaks are whole-process working sets in bytes.
+
+| VM edit | Source reload | Binary decode+verify | Stage | Publish | First call | Bodies verified per binary edit | Peak source/binary |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1k | 47.745 | 3.040 | 1.617 | 0.276 | 0.233 | 1,008 | 39673856/16289792 |
+| 10k | 421.325 | 36.296 | 21.048 | 4.072 | 2.073 | 10,008 | 169463808/73195520 |
+| 50k | 2597.521 | 181.386 | 127.820 | 23.738 | 10.834 | 50,008 | 737443840/315404288 |
+| 100k | 5772.674 | 402.461 | 292.632 | 51.052 | 22.937 | 100,008 | 1445310464/618528768 |
+| One generic, 100 applications | 21.105 | 0.821 | 0.288 | 0.053 | 0.075 | 201 | 27160576/10539008 |
+
+H7 reuses the verified base. Each independent edit pins the exact
+predecessor before timing. Timed preparation includes decoding the
+supplied patch, verification and linking. H0 used a complete stripped
+successor for those operations. Source timing includes publication.
+The measured patch length is for the first edit. The generic case has
+100 affected applications.
+
+| VM edit | Source ms | Source first µs | Patch bytes | Prepare µs | Publish µs | First µs | Peak source/binary bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1k | 13.260 | 17.7 | 143 | 24.0 | 0.4 | 2.2 | 42504192/12529664 |
+| 10k | 92.211 | 24.8 | 143 | 24.2 | 0.3 | 2.0 | 162553856/34930688 |
+| 50k | 564.164 | 24.0 | 143 | 56.8 | 0.5 | 3.1 | 666710016/130510848 |
+| 100k | 1312.881 | 26.9 | 142 | 22.5 | 0.5 | 2.6 | 1299902464/251064320 |
+| Generic | 10.288 | 34.3 | 1458 | 660.3 | 0.8 | 41.7 | 31150080/10973184 |
+
+For 100k the source median fell from 5773 to 1313 ms. Preparing an
+independent change previously took 402.461 ms to decode and verify
+plus 292.632 ms to stage. The patch now touches one body in both
+phases. Three timings do not characterize microsecond tails. See the
+[longer run](#ten-thousand-corrections) below.
+
+Run `uv run python scripts/hot_reload.py --cases append` to start with
+65,531 numbered functions plus five ordinary helpers. Adding one ordinary
+slot and redirecting `high` returned 20 through the old binding in both
+source and independent runs. The latter used 183 bytes and assigned index
+65,536. Peak working set for the combined control was 908,652,544 bytes.
+The [directory boundary control](../crates/kagari-bytecode/src/patch/directory.rs)
+seeds the final representable count on a tiny verified base and distinguishes
+replacement from an unrepresentable addition. It does not allocate a
+four-billion-function graph.
+
+### Work and allocation attribution
+
+Count Sema body computations and reuse at the type checker, read the
+compiler's lowering metrics and count the supplied bodies at emission,
+verification and Runtime preparation. Inspect the wire-to-slot mapping,
+touched 64-slot pages, iteration and special frame plans, native entries
+and reverse-edge invalidation set. Sample successful allocation and
+reallocation requests with the [counting allocator](../crates/kagari/examples/architecture_baseline/memory.rs).
+Use a separate release build for instrumentation and include first use
+in the binary sample. Run the same scenarios with one edit round.
+Counters, timers and allocator hooks are excluded from the timing builds.
+
+H0 checked 1, 5910, 45910 and 95910 bodies on first edit as the ordinary
+memo evicted earlier owners. Each size prepared all N+8 bodies, rebuilt
+N+5 ordinary slots and had zero special frame or iteration plans.
+At 100k H0 requested 4,013,101,337 bytes for source and 723,702,501 for
+binary. A single generic edit prepared 201 bodies. H7 work follows.
+
+| Input | Sema computed/reused | MIR/emitted/verified/prepared | Slot writes/pages | Source/binary allocated bytes |
+| --- | --- | --- | --- | --- |
+| 1k | 1/1004 | 1/1/1/1 | 1/1 | 15101604/14746 |
+| 10k | 1/10004 | 1/1/1/1 | 1/1 | 94678088/14162 |
+| 50k | 1/50004 | 1/1/1/1 | 1/1 | 389200328/14202 |
+| 100k | 1/100004 | 1/1/1/1 | 1/1 | 771839456/14810 |
+| Generic | 1/101 | 100/100/100/100 | 100/3 | 11284827/508756 |
+
+On each flat input one module and one ordinary record reached verification.
+No special frame or iteration plan was rebuilt. Each binary patch had
+the same verified, prepared and rebound counts as its source counterpart.
+The generic had 201 installed slots. Unchanged body results survive memo
+eviction. The large single-file source still incurs linear physical input,
+syntax, HIR and declaration work. Edited headers, associated methods and
+constant dependencies can broaden checking. The figures do not imply a
+constant-time source edit.
+
+Single instrumented first edits in ms include allocator and logging costs.
+H0 combined acquisition and checking. H7 separates Sema and compiler
+admission. Link includes eager compilation. Adoption times capture the
+actor switch independently of executing the function.
+
+| Input | Acquire | Sema | Admit | Lower | Emit | Verify | Link | JIT | Publish | Adopt |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| H0 100k source | 2482.473 | incl. | incl. | 4193.518 | 496.896 | 190.472 | 387.396 | — | 80.637 | 0.0076 |
+| H7 100k source | 999.847 | 169.982 | 0.013 | 0.819 | 0.041 | 0.059 | 0.055 | — | 0.006 | 0.019 |
+| H7 100k binary | — | — | — | — | — | 0.082 | 0.056 | — | 0.005 | 0.011 |
+| H7 generic source | 6.042 | 3.439 | 0.013 | 2.057 | 0.342 | 0.415 | 0.191 | — | 0.008 | 0.044 |
+| H0 2900 eager package leaf | 43.648 | incl. | incl. | 61.661 | 5.518 | 2.483 | 453.568 | 448.583 | 0.490 | 0.006 |
+| H7 2900 eager package leaf | 15.765 | 5.485 | 0.014 | 0.149 | 0.042 | 0.057 | 0.390 | 0.252 | 0.048 | 0.038 |
+| H7 2900 eager package fanout | 14.972 | 4.773 | 0.006 | 0.124 | 0.033 | 0.038 | 0.346 | 0.263 | 0.250 | 0.080 |
+
+### Concurrent source edits
+
+For R-3/R-4, generate packages with 373 or 723 contact functions
+calling a common impulse rule, plus a separate leaf and an exported
+score. For H0 and H7 each round changes the leaf, the common rule and then attempts
+an incompatible score signature. Check the rejection kind, retained
+score of 10, tick sequence 42, 43, 44, 43, 42 and continued editing
+on each installation. Eager calls must enter native code. These are
+controlled edit shapes, without rendering or external demo dependencies.
+
+| H0 lines and input | VM alone | Eager alone | VM in pair | Eager in pair |
+| --- | --- | --- | --- | --- |
+| 1500 files | 36.9/36.4/35.7 | 186.2/185.5/39.5 | 43.3/42.3/40.4 | 181.7/180.4/42.1 |
+| 1500 package | 38.1/36.9/36.8 | 202.3/205.9/45.9 | 44.6/43.3/41.3 | 190.4/186.2/41.6 |
+| 2900 files | 62.3/62.3/62.0 | 361.8/363.0/64.4 | 78.0/71.0/74.5 | 391.8/359.8/77.5 |
+| 2900 package | 67.6/66.3/71.1 | 347.3/343.3/68.7 | 74.8/90.6/77.4 | 391.0/417.1/81.2 |
+
+Paired runs overlap reloads and check the two actors serially after
+both return. Each triple gives the median of the last two rounds in ms for leaf,
+fanout and rejected edits. The first parallel package leaf edit took
+42.2/197.4 ms for VM/eager at 1500 lines and 75.1/363.4 at 2900.
+
+| H7 lines and input | VM alone | Eager alone | VM in pair | Eager in pair |
+| --- | --- | --- | --- | --- |
+| 1500 files | 7.5/7.3/7.7 | 7.0/8.0/7.3 | 6.9/7.1/7.8 | 7.9/7.7/7.8 |
+| 1500 package | 16.3/16.6/15.2 | 17.3/17.6/15.6 | 17.9/17.8/16.3 | 19.4/18.5/16.8 |
+| 2900 files | 7.5/7.5/8.1 | 9.6/9.5/9.1 | 8.1/7.7/8.9 | 8.5/8.7/8.2 |
+| 2900 package | 21.8/22.3/21.1 | 22.2/21.8/21.6 | 23.8/29.8/20.1 | 24.7/24.2/20.5 |
+
+First parallel package leaf edits at H7 cost 19.4/20.7 and 24.9/25.4 ms.
+At 2900 lines each valid change checked one owner and reused 726. It
+reached two module records, prepared one body, wrote one binding page and
+compiled one eager entry. H0 compiled all 727 entries. H7 visited and
+invalidated two native definitions for the leaf and 724 for the shared
+rule. The latter includes the affected optimized callers. The rejected
+signature stopped before emission. These are controlled Planck2D and
+Neon Pinball shapes. The reported 645 and 990 ms demo totals are separate.
+
+For the additional [13-module input](../scripts/hot_reload_demos.py)
+run `uv run python scripts/hot_reload.py --cases demos --rounds 3`.
+Each installation has eight concurrent actors with separate state and
+a callback capturing its ID and the original result. Nine tile modules
+supply 288 independent helpers. Time a shader edit, a rules edit and an
+incompatible signature in that order. Use the same warm statistic as
+above. This additional control was backfilled on the H0 checkout with
+the same driver and each version's original rejection assertion.
+
+| Input | VM alone | Eager alone | VM in pair | Eager in pair |
+| --- | --- | --- | --- | --- |
+| H0 files | 62.0/70.4/67.5 | 105.8/100.4/64.9 | 81.5/81.8/104.9 | 124.3/139.9/89.9 |
+| H7 files | 8.4/9.3/10.5 | 9.7/9.4/10.4 | 10.5/11.0/15.1 | 11.4/10.9/15.9 |
+| H0 package | 51.5/71.6/67.4 | 113.9/132.8/67.2 | 97.1/87.0/92.1 | 126.0/130.0/100.2 |
+| H7 package | 23.5/30.7/34.1 | 29.5/22.8/24.9 | 46.7/41.2/41.0 | 49.5/42.5/41.5 |
+
+Each version produced 576 positive per-actor observations between ready
+and completion markers. Minimum/median/maximum ticks were
+13952/43308/150439 at H0 and 1568/7790.5/31215 at H7. The intervals
+include waiting for the controller and differ in length. They establish
+progress only. Each actor checked old-to-new selection, the saved value,
+exact visit count, unchanged score after rejection and its native entry
+counter. Paired hosts publish independently. The [driver](../crates/kagari/examples/hot_reload/demos.rs)
+joins each edit and checks each actor on each installation.
+
+### Ten thousand corrections
+
+Run `uv run python scripts/hot_reload.py --cases history --sizes 100000 --history 10000`.
+The initial program includes the async task. Each independent 142-byte
+patch changes the same slot between 22 and 23. Check every result and
+call through the saved closure when present. Resume the parked task with
+7 and check its pre-park 22 plus the reply plus the latest result. H0 used
+three complete successors, with VM working sets peaking at 533901312,
+619802624, 619786240 and 619687936 bytes respectively. Only H7 ran all
+10,000 corrections for each owner set. Times below are nearest-rank
+p50/p95/p99/max in µs. Peaks include the initial load.
+
+| H7 mode and owners | Verify and link | Publish | First call | Peak bytes |
+| --- | --- | --- | --- | ---: |
+| VM none | 8.1/13.5/15.2/130.7 | 0.2/0.2/0.3/24.8 | 1.5/2.3/2.4/26.6 | 251977728 |
+| VM closure | 8.1/13.2/17.1/112.1 | 0.2/0.3/0.3/9.4 | 1.5/1.9/2.2/24.3 | 251863040 |
+| VM Future | 8.2/11.3/19.8/120.5 | 0.2/0.2/0.3/10.9 | 1.5/1.9/2.6/19.4 | 251944960 |
+| VM both | 8.2/11.2/16.7/106.5 | 0.2/0.2/0.3/20.1 | 1.5/1.9/2.4/31.6 | 251740160 |
+| Tiered both | 10.7/13.8/20.4/119.5 | 1.5/1.7/2.4/33.6 | 2.8/3.2/4.4/104.5 | 364056576 |
+
+Tiered native warmup took 1.857 ms initially. A native transfer was
+observed in 1.5 µs after the last edit. This can be the surviving caller.
+It does not establish native recompilation of every replacement. H0
+took 66.675 ms at first and 62.723 ms after the third publication.
+
+In a separate VM allocator run every correction supplied one body, wrote
+one page and retained 100,014 ordinary slots. Live requested bytes were
+constant at observations 1, 2, 3 and each multiple of 1000 within each
+process. Subsequent corrections requested 14,074 bytes each on average.
+Sample the same Ready static even without a saved closure. Distinct
+processes can differ in map allocation, so compare within a row.
+
+| Owners | Before first edit | At 10k | After resume | After actor drop | After program drop |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| None | 127684888 | 127685528 | 127685528 | 127685432 | 1276977 |
+| Closure | 127716911 | 127717551 | 127717551 | 127713083 | 1276900 |
+| Future | 127722694 | 127723334 | 127722658 | 127712186 | 1276819 |
+| Both | 127708376 | 127709016 | 127708340 | 127697720 | 1276689 |
+
+With both owners H0 still had 283,441,489 live bytes after three changes,
+283,440,813 after resume, 207,409,347 after actor drop and 11,861,508
+after program drop. Final totals include input buffers. H7 does not
+retain a complete previous image for the parked computation. The
+[GC and late-batch tests](../crates/kagari-runtime/src/vm/tests/async_execution/closure_reload.rs)
+also check weak ownership and safe tag reuse. The [worker test](../crates/kagari-runtime/src/compact/jit/tier/tests.rs)
+fills a 1028-byte logical text budget with 257 independent four-byte
+test entries. Retiring one removes it from the new snapshot. Its four
+bytes still block new work after the old view drops while a single
+escaped owner remains. Releasing that owner permits the next batch.
+This isolates retirement from allocator residency and executable page
+mapping. Logical worker limits exclude mandatory eager code, obsolete
+directory pages still pinned by actors and allocator overhead.
+
+### Concurrent JIT publication
+
+The [Cranelift gates](../crates/kagari/tests/compact_jit/tiered.rs)
+exercise both orders of a conflicting change, later sampling and native
+entry. Eight unrelated batches overlap a prepared change, including one
+straddling publication. The neighboring slot survives on the same page.
+The separate installation control shares a worker and requires no retry.
+
+For writer contention, use an isolated release control at
+[the installation cursor](../crates/kagari-runtime/src/compact/jit/tier.rs).
+On each fresh destination populate one or 4096 independent test bodies,
+hold an unrelated job at the end of preparation and release it while
+staging and switching the edit. Measure release to switch, excluding
+finish, and release to job completion, including validation and install.
+Use one warmup then 31 samples per row. Times are p50/p95 in µs.
+These include scheduling and preparation tail, so they cannot isolate
+mutex wait time.
+
+| Worker destination | Replaced | Switch | Job completion |
+| --- | ---: | --- | --- |
+| Same | 1 | 2.7/4.3 | 5.8/9.0 |
+| Same | 4096 | 2046/2310 | 2087/2368 |
+| Other installation | 4096 | 2092/2696 | 16.9/21.7 |
+
+All 93 edits switched without retry. A large edit can delay another
+install on the same destination. A separate worker-generation probe
+published 1024 jobs to one installation while reading a sibling with
+no entries. Checking after every publication caused 1024 extra captures
+on that sibling. Checking every eighth caused 128. Repeated unchanged
+reads required none and its visible cutoff stayed zero. There is no
+actor registry or per-actor delivery queue.
