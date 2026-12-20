@@ -204,6 +204,11 @@ work and acceptance criteria.
   contracts are indexed above. Full workspace and feature/backend/platform acceptance
   remains pending CI. The [seeded RNG](spec/builtins.md#deterministic-random-streams)
   belongs to Std rather than this numeric delivery.
+- [Application standard library](stdlib-expansion-plan.md#application-standard-library)
+  and [draft API index](standard-library-inventory.md#application-api-index)
+  cover business rules, files, time, formats, networking, persistence and
+  official packages. See the [combined implementation order](implementation-roadmap.md#implementation-order)
+  for their placement around the 04–06 baseline.
 - [Script collections and concrete Native bindings](implementation-roadmap.md#script-collections-and-concrete-native-bindings):
   **implemented; [performance regressions](performance-baseline.md#sc06-script-collections-windows-x64) remain.** The four
   [Std collections](spec/collection-access.md) use Script over typed GC storage.

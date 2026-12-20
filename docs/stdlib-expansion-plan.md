@@ -1,12 +1,11 @@
-# Standard Library & Core `String` Expansion Plan (`SL01`–`SL04`)
+# Standard library expansion plan
 
-**Status:** `SL01`–`SL03` implemented; `SL04a`–`SL04c` queued. Full workspace
-and platform CI remain separate. **Script collections and closed Native
-bindings are installed.** See the [SC06 measurements](performance-baseline.md#sc06-script-collections-windows-x64).
-[Std collections](spec/collection-access.md#concrete-std-surface) use
-[typed GC buffers](architecture/runtime.md#arrays-buffers-and-guards), not
-open Native providers. SL04 must use [closed bindings](native-registration.md#closed-declarations-and-typed-calls)
-and must not require deferred collection APIs.
+**For review.** The [project schedule](implementation-roadmap.md#implementation-order)
+places application foundations next. The [everyday API pass](#everyday-apis-before-roadmap-step-04)
+is implemented. Everything in the [application design](#application-standard-library)
+and linked draft chapters is a proposal unless explicitly marked shipped.
+SL01–03 are implemented. SL04a–c are the existing design references for
+[files and tools](stdlib/io.md).
 
 The [NC checkpoint](implementation-roadmap.md#native-collections-final-acceptance),
 original SL acceptance samples and Native experiments below describe earlier
@@ -16,8 +15,7 @@ revisions. Their measurements and test outcomes do not establish SC acceptance.
 
 ## Everyday APIs before roadmap step 04
 
-Freeze this surface before taking the large project baseline. Step 04 measures
-builds. SL04a–c above are independent capability projects. The [inventory](standard-library-inventory.md)
+Keep these additions in the pre-measurement revision. The [inventory](standard-library-inventory.md)
 owns the method list and the [review](ecosystem-and-quality-architecture-review.md#53-standard-library-core--std-inconsistencies--gaps)
 records the original usability issues.
 
@@ -56,35 +54,331 @@ large-project measurement is inferred from these functional checks.
 
 ### Remaining API decisions
 
-1. **Collection consistency.** Review one source-breaking migration before
-   publication. Proposed unit results for push, positional insert and clear,
-   previous `Option<V>` for map insert and a new-member bool for set insert.
-   Review both interfaces and concrete types, including deque push methods.
-   Use the existing probe, retain the first equivalent key and avoid a second
-   lookup. Measure discarded-result cost. Migrate chained calls and identity
-   tests together. Check the [literal construction protocols](collection-literals-plan.md)
-   before changing insertion signatures. Separately review `From<[T]>` and
-   prelude names for collisions and optional installation boundaries.
-2. **Text and traversal.** Select a String join owner, then partition and
-   unzip under Std so Core never needs Vec. Choose one fallible collection
-   contract. Reverse traversal needs a double-ended cursor contract.
-   Open-ended range iteration needs a specified successor at the integer
-   maximum. Keep the existing identifier-only interpolation grammar.
-3. **Numbers and failure reporting.** Choose an owner for integer MIN/MAX,
-   radix conversion and byte order. Specify trap kind, message construction
-   and host diagnostics before adding panic, assertions, unwrap or expect.
-   Keep SDK diagnostic rendering and background reload examples with the
-   [embedding review](ecosystem-and-quality-architecture-review.md#54-field-validation-real-world-embedding--syntax-friction).
-4. **JSON and larger collections.** Define missing versus null, number
-   conversion and cycle handling before adding primitive and container
-   conversions or recursive comparisons. Order-preserving and tree-backed
-   collections retain their own inventory entries. No implicit IO authority.
+The [API index](standard-library-inventory.md#application-api-index) links
+the proposals by module. The [foundation migration](stdlib/essentials.md)
+now owns collection results, assertions, formatting, logging and conversions.
+Keep SDK diagnostics and background reload guidance with the
+[embedding review](ecosystem-and-quality-architecture-review.md#54-field-validation-real-world-embedding--syntax-friction).
+The [collection literal design](collection-literals-plan.md) retains its
+own language decision and unit-returning append and put operations.
 
 **Compiler follow-up.** During image generation a separate constrained
 `impl<T: Default> Option<T>` and corresponding Result impl beside the
 unconstrained blocks produced `InvalidInstance`. A method-level bound
 works and describes the actual requirement. Isolate the general multiple-impl
 case under compiler correctness before attributing it to any one pass.
+
+## Application standard library
+
+The target is a script author who can process files, run timed jobs, serve
+requests and store data with a stock CLI. The Rust application can replace
+or omit each external service. Preserve [host ownership](project_goal.md#ownership-and-state)
+for resources and concurrency. No new language privilege, backend-specific
+opcode, general permission matrix or application-wide module count is needed.
+
+### Review guide
+
+| Decision | Proposed default | What would change the design |
+| --- | --- | --- |
+| What must land before measurement? | [Feature selection](#migration-and-official-binary), then [four foundation changes](stdlib/essentials.md#before-04) including the breaking collection migration. | An unresolved correctness issue goes to its owner. Do not estimate the gain from a different revision. |
+| How does a script get a resource? | Explicitly select the service and retrieve a named handle. CLI ships working providers. Rust can supply narrower ones. | Revisit the number of steps if a stock CLI job needs host code. Never infer a grant from a dependency. |
+| How does a service wait? | Synchronous streams for local batch work. A cold Future for remote or scheduled work. | Add an async file adapter if a server workload needs it. Never hide blocking IO on the actor driver. |
+| How does data cross formats? | Prove typed Script conversion with JSON and a second format before retiring any JSON trait. | Keep row or format-specific operations where a shared representation would lose data or require a second full tree. |
+| What ships by default? | [Embedded builds opt in by library. The official kg binary includes every shipped application feature for its target.](#cargo-features-and-distribution) | A small dependency-free helper can share its existing owner. Show its cost in that owner's binary. |
+
+### Where code and authority live
+
+| Layer | Responsibility | Distribution and dependency rule |
+| --- | --- | --- |
+| Core and Alloc | Language protocols, values, strings, arrays, failure primitives, synchronous cursors and cold Future contracts | Always present. No Std collection dependency. |
+| Portable Std | Collections, parsing, dates, path operations, data formats and algorithms | Optional groups of authored modules. Use Script by default and closed Native operations for platform-independent kernels. Selecting a decoder never installs a file or socket. |
+| Installed services | Streams, mounted directories, clocks, entropy, logs, HTTP, SQL and process launch | Rust owns each endpoint and its policy. A group may provide types without a live service. Install effectful declarations and bindings only for selected operations. |
+| Official packages | HTTP server, external drivers, richer formats and tooling | Ordinary dependencies and installed providers. Consume stable lower-level contracts. Prove an independent consumer before promoting a package into Std. |
+
+A group is a distribution choice. A handle identifies an actual resource
+such as the read-only mount named `input`. A request carries operation data.
+Only the owner of a live resource can decide whether that request is allowed.
+Do not give a script a root OS path, process-global connection, raw pointer
+or a write-capable object through a read-only API.
+
+```mermaid
+flowchart TD
+    A["Authored modules and provider signatures"] --> B["Source session and editor exports"]
+    A --> C["Offline producer and verifier"]
+    C --> D["Core and selected group images with exact binding maps"]
+    E["CLI or Rust host selects groups and grants"] --> B
+    E --> F["Sealed Engine installation"]
+    D --> F
+    B --> G["Compiled application"]
+    G --> H["Verified application and linked imports"]
+    I["Source-free KBC or KAPP"] --> H
+    F --> H
+    H --> J["Actor runs Script or invokes an installed binding"]
+    J --> K["Rust service owns OS resources and pending work"]
+    K -->|"owned result on the actor driver"| J
+```
+
+### Cargo features and distribution
+
+**Decision for new work.** Default application libraries to off in Rust
+embeddings. Publish a ready-to-run `kg` with every supported application
+library enabled for its target. Keep three decisions separate. Cargo chooses
+what ships in the binary. The Engine chooses what a script can import.
+The host or CLI invoker supplies actual resources. An installed but unused
+HTTP client still costs bytes, so delaying its initialization alone cannot
+meet the embedding goal.
+
+**Current baseline.** The [SDK](../crates/kagari/Cargo.toml) defaults to
+`source` and `native`. Neither activates Std. A source-free host can disable
+both. Separate `cargo tree --locked -p kagari -e normal,build` inspections
+at `64e855c21` with Cargo 1.100.1 showed only the foundation image by
+default and with `--no-default-features`. Adding `std-math` to the latter
+adds just the math group. Adding `std-json` instead adds JSON, collections
+and `serde_json`. The [provider](../crates/kagari-stdlib/Cargo.toml)
+defaults to `full` and the [authored sources](../library/std/Cargo.toml)
+default to all six groups. The SDK opts out of these defaults. Direct
+consumers can still activate them. These observations concern dependencies,
+not measured executable sizes.
+
+#### Rules for library owners
+
+* Only small helpers written in Script or using Rust's own standard library
+  with no extra dependency, native linkage, sizeable data or external service
+  may share an existing owner without a new feature. Examples include
+  `Option.is_some`, integer operations and collection methods. A method on
+  Vec stays under `std-collections`. Keep independently useful libraries
+  selectable even when Rust provides their primitives, including filesystem
+  and process access. Avoid a switch per method.
+* Give each independent library a public `std-<name>` feature in the SDK.
+  The owning provider gates third-party dependencies with `optional = true`
+  and `dep:…`, disables unneeded dependency defaults and forwards only
+  required features. Keep platform dependencies target-specific. Reuse the
+  [image table](../crates/kagari-image-data/src/lib.rs) and weak source
+  forwarding such as `kagari-std-source?/json`. An excluded group contributes
+  no declarations, prelude entries, image, map, bindings or private driver
+  dependencies to that build. An artifact-only host stays source-free.
+* A prerequisite is allowed when a public type or implementation needs it.
+  Keep conveniences that combine two libraries with the joint selection.
+  Adding HTTP support must leave JSON optional and adding JSON must leave
+  HTTP optional. A dependency already used by CLI tooling still needs a
+  gated edge from the provider. Keep optional build scripts and native
+  link directives with the selected driver.
+* Official Script packages retain normal package imports. Gate their Rust
+  adapters separately. A pure package needs no Cargo switch when its absence
+  already excludes all its code and data. Do not add empty crates or flags
+  for unimplemented modules.
+
+#### Build selections
+
+The existing six SDK features retain their [current contracts](spec/embedding-api.md#build-features-and-installation).
+New names below are design targets. Each name denotes a separate choice.
+Add a feature with its first implementation.
+
+| Area | Proposed selection | Boundary to demonstrate |
+| --- | --- | --- |
+| [Foundations](stdlib/essentials.md) | Core/Alloc including interpolation, `std-collections` and optional `std-log` | A log sink needs no logging framework, clock or filesystem. |
+| [Files and tools](stdlib/io.md) | `std-path`, `std-io`, `std-fs`, `std-temp`, `std-env`, `std-args`, `std-watch`, `std-process` | A directory needs paths and stream types. Paths alone need no files. Temp uses files. Files alone need no watcher, process or terminal grant. |
+| [Time](stdlib/time.md) | `std-time`, `std-datetime`, `std-tzdb`, `std-timer`, `std-channel` | Offset dates need neither a zone database nor a scheduler. Keep existing Future operations independent of timers. |
+| [Data](stdlib/data.md) | `std-codec`, `std-json`, `std-csv`, `std-toml`, `std-ini`, `std-bytes`, `std-regex` | Shared conversion has no concrete format dependency. Keep small binary and text encodings with bytes when dependency-free. In-memory decoding requires no filesystem. |
+| [Services](stdlib/services.md) | `std-url`, `std-uuid`, `std-entropy`, `std-http`, `std-sql`, `std-sqlite` | URL parsing needs no client. UUID parsing needs no entropy. SQLite selects SQL. SQL alone selects no driver. |
+| [Network](stdlib/services.md#networks-and-drivers) | `std-net`, `std-tls`, `std-websocket` and individual server and driver adapters | Keep sockets usable without TLS. Expose HTTPS when the transport supports it. Separate PostgreSQL, MySQL and Redis. |
+| [Utilities](stdlib/packages.md) | `std-compress`, `std-zstd`, `std-archive`, `std-digest`, `std-decimal`, `std-statistics`, `std-unicode`, `std-diff` | Keep large tables, codecs and drivers out of simple string, number and collection operations. |
+
+#### Migration and official binary
+
+1. Before adding groups, remove implicit all-group defaults from the
+   provider and authored-source crates. Move direct consumers, including
+   tools, image generation, tests, benchmarks and Web, to explicit selections
+   in the same change. Keep `kagari/stdlib` as the existing six-group bundle.
+   Keep `kagari-stdlib/full` scoped to those six for existing consumers. Leave
+   the SDK's compiler defaults unchanged. A minimal host can continue to
+   use `default-features = false` with just `features = ["std-math"]`.
+2. Fix [group selection](../crates/kagari-stdlib/src/selection.rs) before
+   expanding it. Today `Selection(u8)` has room for only two more groups
+   and the macro accepts a single prerequisite. Derive membership storage
+   from the compiled group list, for example one boolean per available
+   group. Allow several prerequisites and resolve in dependency order once
+   per selection. Keep indices local to the build. The source list, images
+   and Engine installation must agree on the resulting set. Exercise a
+   shared prerequisite selected twice. Exercise a full build beyond eight
+   groups when the ninth real group lands.
+   Where a feature spans modules, list their exact owners in the same
+   declaration. For example, `std-bytes` can own `std::bytes` and
+   `std::binary`. Put optional integrations such as JSON body decoding in
+   an extension that imports both groups. Keep the base HTTP image identical
+   across builds with and without JSON.
+3. Separate inventory from installation. Today the [builder](../crates/kagari/src/engine/builder.rs)
+   uses `Selection::all()` for `with_stdlib()`. Select the six named groups
+   there explicitly and preserve additional explicit selections in either
+   call order. Review the same shortcut in direct Runtime installation,
+   source sessions and image tooling. Only inventory and generation should
+   automatically see every compiled group. Adding a feature through another
+   dependency must never install an additional service in an existing engine.
+4. Put the aggregate `full-stdlib` on [kagari-cli](../crates/kagari-cli/Cargo.toml).
+   Include the six-group bundle and all delivered application features and
+   official adapters supported by the release target. Extend it with each
+   group. The CLI explicitly selects portable modules and installs services
+   according to the invoker's grants. Keep this aggregate off implicit
+   dependency paths to SDK, tooling and Web.
+   Build the official CLI separately with the following proposed command.
+
+   `cargo build --locked --release -p kagari-cli --bin kg --features full-stdlib`
+
+   Keep JIT, AOT, diagnostics and instrumentation independent of this choice.
+   Cargo's `--all-features` would select unrelated switches. Provide working
+   stock implementations in the binary, with no extra Rust build, adapter
+   download or separately installed driver required. Check the packaged
+   executable on a clean target. Document OS prerequisites and target exclusions.
+
+#### Distribution acceptance
+
+Extend [the independent consumer check](../scripts/check_features.py)
+(`--std-modules-only`). Keep the existing math-only and six-group witnesses.
+Build each consumer separately. [Cargo feature unification](https://doc.rust-lang.org/cargo/reference/resolver.html#features)
+under the workspace's resolver 3 combines normal dependency requests in
+a shared build. Another library can enable an optional dependency despite
+a direct opt-out. Use [Cargo feature tracing](https://doc.rust-lang.org/cargo/reference/features.html#inspecting-resolved-features)
+to identify that edge. A lockfile or a workspace-wide build cannot establish
+what a standalone host ships.
+
+* Compare the default SDK, a source-free Core host, a single group and a
+  representative combination with shared prerequisites. Check normal and
+  build dependencies, including dependency features, and the exact embedded
+  `.kbc` and `.map` sets. Exclude unwanted native libraries and data files.
+  Test missing imports at source and artifact boundaries and keep a working
+  stripped execution. Exercise the changed edges locally and broader
+  combinations in CI.
+* Compare matched Release executables before and after each addition using
+  the same host, target, toolchain, profile, linking and stripping settings.
+  Report executable bytes, required companion files, embedded group bytes
+  and the delta for the minimal host and the opted-in host separately.
+  Investigate unexpected growth in unselected builds, including shared
+  feature changes. Do not infer savings from dependency counts alone.
+* Check the official binary against the delivered inventory, including each
+  new group and a representative command with grants. Run the same command
+  without grants to verify denial. Keep full CLI size separate from SDK cost.
+
+### Installation and ownership
+
+1. Put authored declarations and Script logic under the [library](../library/).
+   Sema resolves imports, bounds and selected calls once. The editor uses
+   the same exported declarations. Apply the [feature rules](#rules-for-library-owners)
+   before adding a module to an existing group.
+2. Follow [unified registration](architecture.md#unified-library-registration).
+   The offline producer emits verified group products and exact selector
+   maps. [Std installation](../crates/kagari-stdlib/src/portable.rs)
+   supplies the selected groups and their dependencies. Native operations use
+   [closed bindings](native-registration.md#closed-declarations-and-typed-calls)
+   or ordinary installed Host packages. Keep effects out of provider metadata,
+   compiler caches, KBC, KAPP and AOT data.
+3. The [Engine builder](../crates/kagari/src/engine/builder.rs) freezes
+   declarations, implementations and authorized handles before linking.
+   Source builds diagnose missing imports. Independent bytecode checks imports
+   at link time. No provider means no entry through that route. A valid
+   operation on a revoked handle can still fail at call time. Do not
+   repeat source analysis or substitute an eager platform default.
+4. Preserve current selection. Today `with_stdlib()` includes six groups,
+   including output with a default stdout sink. Split stream selectors
+   before adding input or stderr. Do not let that convenience selection
+   silently add new effects. Source-only tools may see declarations without
+   live services. Adding an installed but unused provider must not add
+   an application import or an eager connection.
+
+### Running an application
+
+The following CLI is proposed. A project can declare required service
+names and types. Only the invoker can bind a name to a resource. A project
+file cannot grant itself a service.
+
+```text
+kg run --read input=./incoming --write output=./reports -- import.kgr
+kg run --read input=./incoming --sqlite ledger=./state/ledger.db -- import.kapp
+```
+
+| Environment | Default and selectable behavior |
+| --- | --- |
+| Embedded SDK | Core/Alloc plus selected modules. An engine builder receives owned providers for named mounts, clients, clocks or pools. Keep configuration in Rust. |
+| Official CLI | Ship the [full application build](#migration-and-official-binary) so a user needs no Rust code. Keep existing output behavior. Require explicit input, mount, network, database and process grants. Separate script arguments from CLI options. |
+| Browser | Keep portable modules and explicit browser sinks. No native filesystem, process or listener. A browser fetch adapter must advertise its actual semantics. |
+| Test | Replace services with an in-memory directory, captured output, fake clock and scripted transport through the same checked interfaces. No implicit production credentials. |
+
+### Calls, cancellation and reload
+
+```mermaid
+stateDiagram-v2
+    [*] --> Cold
+    Cold --> Released: dropped before first drive
+    Cold --> Pending: await or schedule once
+    Pending --> Delivered: owned completion wins
+    Pending --> Retiring: cancellation or actor teardown
+    Delivered --> Released: actor consumes completion
+    Retiring --> Released: provider settles and frees resources
+    Released --> [*]
+```
+
+* A pure call returns a value or a typed domain error. Synchronous IO is
+  explicit and can block its caller. Use [cold Native waits](spec/embedding-api.md#registering-asynchronous-native-functions)
+  for network, timers, database and long-running services. On first drive
+  copy mutable inputs or capture owned immutable inputs. Borrow no Script
+  heap data across an await. Workers deliver owned completions, never run Script.
+* Keep task cancellation, a service deadline and an operation failure distinct.
+  Engine cancellation follows the [execution contract](spec/execution.md).
+  A local deadline can return a typed timeout. Settle the waiter once, drop
+  late results and request producer cleanup. An in-flight OS operation may
+  finish later. Do not promise to undo earlier external effects.
+* The service owns resource state. A shared handle observes open, closing and
+  closed states across aliases. One close retires it, repeated close is safe,
+  and new operations see Closed. Explicit flush, close or commit reports
+  errors. A scope exit on trap or cancellation requests cleanup. Actor
+  retirement releases remaining service leases. GC never decides a commit.
+* Preserve [live call selection](spec/module-activation.md#live-installations-and-call-selection).
+  A suspended invocation retains its selected body and provider. Later
+  ordinary calls select current bodies. A provider must retain old resources
+  for admitted work or surface an explicit revocation. Incompatible changes
+  require a fresh installation. Never retarget an old handle by slot number.
+* Keep explicit host limits at resource owners. Bound outstanding requests,
+  buffered bytes, expanded archive data and pending connections independently
+  where the operation can exhaust them. Prefer streaming and backpressure.
+  Avoid general per-program limits and double charging shared buffers.
+
+### Application acceptance
+
+Use these end-to-end cases in the [roadmap](implementation-roadmap.md#application-delivery-and-scale-measurements).
+Each row links its API chapter. A passing example alone does not prove failure handling.
+
+| Case | Observable result | Failure or lifecycle witness |
+| --- | --- | --- |
+| [Event rules](stdlib/essentials.md) | A list and interface perform the same edits and emit one captured record. | Failed assertion identifies the caller. No log sink grants file access. |
+| [Directory report](stdlib/io.md) | Walk two subdirectories, filter filenames and replace a report from streamed lines. | Reject escape via an intermediate link. Interrupted staging leaves the old report. |
+| [Daily reset](stdlib/time.md) | Cross midnight with a fake civil clock and measure cooldown on monotonic time. | Cancel a pending timer during reload and release it exactly once. |
+| [Configuration reload](stdlib/data.md) | Decode typed data, validate and publish one immutable replacement. | Malformed or cyclic input leaves the old generation usable. |
+| [Import and sync](stdlib/services.md) | Insert CSV rows in SQLite and query them. Fetch JSON from a loopback server using an explicitly installed client. | Roll back a bad row. Exercise a timeout and a redirected request outside the grant. Never imply a transaction across HTTP and SQL. |
+| [Game service](stdlib/services.md#networks-and-drivers) | Route two connections through bounded streams. Change one business handler while the first waits. | Observe pinned and fresh calls, disconnect, backpressure and driver cleanup. |
+| [Export and reuse](stdlib/packages.md) | Produce a bounded archive and read it from another package. | Reject expanded-size overflow, unsafe entry names and a missing optional provider. |
+
+At each checkpoint choose owner tests for ordinary, boundary and interrupted
+operations. Compare selected source and stripped executions. Sample actual
+native entry and VM parity for new executable paths. Exercise denied grants
+and reload for effectful surfaces. Check unused-group size and idle state
+when installation changes. Run the full platform and backend matrix in CI.
+Move each accepted contract into its spec with implementation and retire its
+draft. Leave unimplemented proposals marked as such.
+
+### Reference mechanisms
+
+[Python 3.15 pathlib](https://docs.python.org/3.15/library/pathlib.html)
+separates lexical paths from filesystem calls.
+[WASI filesystem 0.2.2](https://github.com/WebAssembly/wasi-filesystem/blob/v0.2.2/wit/types.wit)
+anchors resolution at a directory descriptor. Kagari uses named mounts and
+keeps platform syntax separate from permission checks.
+[Python 3.15 tasks](https://docs.python.org/3.15/library/asyncio-task.html)
+illustrate structured cancellation. Kagari keeps its single-driver actor,
+cold Futures and host-owned producers.
+[Serde 1.x](https://serde.rs/data-model.html) separates type conversion from
+format implementations. Script schemas must remain available without Rust
+reflection. [Python 3.15 SQLite](https://docs.python.org/3.15/library/sqlite3.html)
+provides the local database use case. Kagari requires an explicit service,
+typed parameters and an asynchronous transaction lifetime.
 
 ## 1. Architectural Boundaries & Ownership Rules
 
@@ -227,59 +521,39 @@ contract and workload evidence.
 
 ### 2.5 Path, Streams & Filesystem — `SL04a` / `SL04b` / `SL04c` (Split & Independently Authorized)
 
-Do **not** bundle Path, Streams, and Filesystem under one installation switch
-or one checkpoint:
+Each part has its own acceptance. Use [Files and tools](stdlib/io.md)
+for the proposed public surface and the [installation model](#installation-and-ownership)
+for the authority boundary.
 
 #### `SL04a` — Pure Lexical Path (`std::path`)
-- API: `join`, `file_name`, `extension`, `parent`, `with_extension`,
-  `normalize`.
-- **Contract:** Pure lexical manipulation with **zero system permissions**
-  (available everywhere, including Wasm). Explicitly specify separator/root
-  syntax on Unix, Windows, and Wasm. `normalize` is strictly lexical—it is
-  **not** a permission check and grants no filesystem authority.
+
+Implement [lexical paths](stdlib/io.md#paths) without IO. Cover platform
+roots, drive-relative children, dot segments and portable patterns on
+Unix, Windows and Wasm. No lexical check grants access.
 
 #### `SL04b` — Independent Stream Capabilities (`std::io`)
-- **Installation model redesign required first:** Today `OutputBindings` binds
-  only `print`/`println`, and
-  [installation/compact.rs:25,61](../crates/kagari-runtime/src/native/bundled/installation/compact.rs#L25-L62)
-  installs or omits the entire `std::io` module (`omit_output: bool`). Making
-  `bind_host_text` public does **not** separate `stdout`, `stderr`, `stdin`,
-  and `flush`.
-- **Contract:** Define independent capability installation units (`stdout`
-  [`print`, `println`, `flush`], `stderr` [`eprint`, `eprintln`, `flush_err`],
-  `stdin` [`read_line`]) with structured `IoError` (`NotFound`,
-  `PermissionDenied`, `InvalidData`, `UnexpectedEof`, `Other(String)`—engine
-  cancellation stays `Fault::Cancelled`). Enabling `stdout` must **never**
-  grant `stdin`; verify missing-capability rejection behaves identically in
-  source and source-free runs.
+
+The [current provider](../crates/kagari-stdlib/src/portable.rs) selects
+one output group. Separate stream installation before exposing
+[stdin and stderr](stdlib/io.md#byte-streams-and-terminals). Provide
+structured IoError variants for NotFound, PermissionDenied, InvalidData,
+UnexpectedEof, Closed, WriteZero, LimitExceeded and Other. Keep engine
+cancellation separate.
 
 #### `SL04c` — Host-Mounted Directory-Confined Filesystem (`std::fs`)
-- **Authorization lifecycle first, narrow API first:**
-  - **Wave 1 (Read-only subset):** Host explicitly mounts a directory
-    capability (OS directory handle / WASI preopened-dir semantics) with
-    `read_to_string`, `read_bytes`, `exists`, `is_file`, `is_dir`, `list_dir`.
-  - **Wave 2 (Write & mutation):** `write_string`, `write_bytes`,
-    `create_dir_all`, `remove_file`, `remove_dir_all`, `rename` (and optional
-    streaming `File` handle with `RetiredNative` FD teardown).
-- **Mandatory security & platform contracts:**
-  - Confinement must be enforced on the actual OS file operation (directory-FD
-    / handle-anchored resolution—**never** string concatenation or TOCTOU
-    `canonicalize`-then-use).
-  - Explicitly document platform support (Unix/Windows vs. Wasm), partial-write
-    behavior on cancellation/error, and the honest concurrency limit: chunked
-    polling checks cancellation **between** chunks and does **not** claim to
-    interrupt an already-entered blocking OS syscall.
-  - **Explicit grant matrix:**
-    - Default `Engine::core()` / default embedded `Engine`: **zero `std::fs`**;
-    - Wasm (`kagari-web`): **zero `std::fs`**;
-    - CLI / host apps: **zero `std::fs` by default**—running a script or
-      opening a project directory does **not** automatically grant filesystem
-      access to the project directory; access requires explicit host/CLI
-      directory-capability opt-in.
+
+First deliver [mounted reads](stdlib/io.md#mounted-files), then independent
+write grants. Require handle-anchored confinement during actual operations,
+including rename and staging. Default embedded and CLI installations have
+no mounts. Browser builds expose no native filesystem. Test partial writes,
+blocked operations, cancellation between chunks and explicit close.
 
 ---
 
 ## 3. Phased Execution Plan (`SL01`–`SL04c`)
+
+These references retain the original checklists. The [combined order](implementation-roadmap.md#implementation-order)
+places the three remaining parts under Files and tools after 06.
 
 | Phase | Scope | Primary Owners | Key Verification Gates |
 | :---: | :--- | :--- | :--- |
@@ -287,8 +561,8 @@ or one checkpoint:
 | **SL02** | **Script `VecDeque<T>`, `Vec::swap`, integer powers, `std::math` and `std::random` — implemented** | Runtime backs typed buffers; Core owns integer powers; Std owns collections, math and random policies | See the focused acceptance evidence below. |
 | **SL03** | **`std::json`: DOM, host-configurable byte ceilings and explicit conversion traits — implemented** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | See the focused acceptance evidence below. |
 | **SL04a** | **Pure Lexical `std::path`** | `library/std/std/path.kgr`, `crates/kagari-stdlib` | Unix/Windows/Wasm lexical syntax tests; zero host permissions; Wasm build check. |
-| **SL04b** | **Per-Capability `std::io` Streams** | `library/std/std/io.kgr`, `crates/kagari-stdlib`, `crates/kagari-runtime` (`installation/compact.rs`, public `bind_host_text`) | Independent `stdout`/`stderr`/`stdin` installation units; enabling `stdout` does not grant `stdin`; missing-capability source vs. source-free parity. |
-| **SL04c** | **Host-Mounted Confined `std::fs` (Read-Only Wave 1 → Write Wave 2)** | `library/std/std/fs.kgr`, `crates/kagari-stdlib`, `crates/kagari-cli` | Handle-anchored confinement tests (`..`, absolute paths, symlinks), byte caps, partial-write & between-chunk cancellation behavior, default-deny verification across default `Engine`, CLI, and Wasm; regenerate `standard.kbc`/`standard.map`. |
+| **SL04b** | **Per-Capability `std::io` Streams** | `library/std/std/io.kgr`, `crates/kagari-stdlib`, `crates/kagari-runtime` (stream selection and bindings) | Independent `stdout`/`stderr`/`stdin` installation units; enabling `stdout` does not grant `stdin`; missing-capability source vs. source-free parity. |
+| **SL04c** | **Host-Mounted Confined `std::fs` (Read-Only Wave 1 → Write Wave 2)** | `library/std/std/fs.kgr`, `crates/kagari-stdlib`, `crates/kagari-cli` | Handle-anchored confinement tests (`..`, absolute paths, symlinks), byte caps, partial-write & between-chunk cancellation behavior, default-deny verification across default `Engine`, CLI, and Wasm; refresh affected image/map pairs. |
 
 ---
 
@@ -394,7 +668,7 @@ prototypes and from acceptance of the implemented migration.
 
 **Scope on 2026-12-12.** This is the bounded follow-up to the
 [post-IP19 review](runtime-architecture-review.md#8-native-runtime-and-std-after-ip19).
-It covers math, the Vec comparator and JSON. SL04 sequencing is unchanged.
+It covers math, the Vec comparator and JSON. See the [current schedule](implementation-roadmap.md#implementation-order) for delivery order.
 
 - A single [inventory](../crates/kagari-stdlib/src/source.rs) collects each
   module's operations and storage for image construction and portable use.
@@ -552,7 +826,7 @@ workspace tests and platform/backend matrix remain CI scope.
 ## Native API and storage follow-up
 
 **Historical Native checkpoint, superseded by SC.** The [joint review](runtime-architecture-review.md#9-native-api-and-collection-storage-after-the-pilot)
-uses `e9c2e80c9` as the comparison point. The SL04 feature queue is independent.
+uses `e9c2e80c9` as the comparison point. The pilot does not schedule library delivery.
 
 1. **Registration and admission.** Bundled selectors and external
    `HostPackage::bind_native` use one sealed conversion for scalar functions,
@@ -2676,11 +2950,10 @@ Clippy and diff checks passed. No AOT, full workspace tests or platform matrix.
 
 ## 4. Local Quality Gate (Every Phase)
 
-At every `SL01`–`SL04c` checkpoint:
+At every application library implementation checkpoint:
 - Focused tests on affected crates (`kagari-runtime`, `kagari-stdlib`, `kagari`,
   `kagari-cli`, plus `kagari-web` artifact-only check on `SL01`/`SL04a`–`SL04c`);
-- Bundled image consistency check (**Core + Std pairs** on `SL01` and `SL02`; Std pair on
-  `SL03`–`SL04c`);
+- Check affected Core and Std image/map pairs together with their consumers.
 - Targeted Miri for any `unsafe` or new traced/buffer code;
 - Standard local gates:
   ```text

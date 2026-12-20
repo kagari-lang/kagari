@@ -7,10 +7,13 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is 04.** Include the [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
-and matching Core and Std images in the baseline. Keep the remaining
-[API decisions](stdlib-expansion-plan.md#remaining-api-decisions) independent
-of the scale measurements. The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
+**Next up is library feature selection and application foundations, then 04–06.** The
+[everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
+landed in `64e855c21`. Complete the foundation changes below
+before measuring. Freeze the resulting revision, toolchain, features,
+provider selections, image pairs and fixture inputs for all three steps.
+
+The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
 closed the synchronous formatting and cold Future gaps locally. Keep the
 cliff matrix and required-entry rejection controls. Preserve the
 [trait-order and two-root cases](scale-audit/evidence.md) on the baseline
@@ -25,8 +28,10 @@ order-dependent acceptance and reduce serial work before adding workers.
 Reuse measurements start in 04. Broader persistence waits for evidence
 that a checked answer can be reused safely and profitably.
 
-Use the step numbers below for project scheduling. Codes such as NA05,
-VL3 and W5 locate designs, workloads or acceptance criteria inside a step.
+Read this table top to bottom. Numbered engineering steps retain their
+existing references. Named application rows show where library delivery
+enters the same schedule. The last three can run alongside the numbered
+work in their rows. Codes such as NA05, VL3 and W5 locate designs, workloads or acceptance criteria inside a step.
 For example, step 24 uses the VL3 rules for temporary values and the W5
 workload to check that a rejected key avoids allocation while an accepted
 key retains its identity.
@@ -34,12 +39,20 @@ key retains its identity.
 | Steps | Work in default order | Decision or result |
 | --- | --- | --- |
 | 01–03 | [Import reuse, archive allocation and incremental updates](#incremental-build-follow-ups) | Implemented on main. Keep the measured controls. |
+| **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Make dependencies opt-in for Rust hosts and define the full official CLI build. Then align mutations, define failures, extend identifier interpolation with [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers), and add an explicit log sink. |
 | 04–06 | [Build speed, cache reuse and memory](#0406-measure-before-changing-ownership) | Separate work avoided, peak overlap and retained memory. |
+| After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
+| After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |
+| After time | [Data formats](stdlib/data.md) | Supply common conversions, JSON, CSV, TOML, INI, binary text codecs and regex. Validate a configuration before publishing it. |
+| After formats | [HTTP and SQLite](stdlib/services.md) | Deliver URL and HTTP client support, UUID and parameterized local persistence. Run the integrated import and sync examples. |
 | 07 | [Semantic correctness and compiler lifetimes](#compiler-correctness-and-lifetimes) | Resolve the trait-order case and reduce unnecessary intermediate data. |
+| Alongside 07–12 | [Networks and drivers](stdlib/services.md#networks-and-drivers) | Add async streams, sockets, TLS, WebSocket, HTTP serving and optional database providers. Keep compiler correctness first. |
 | 08–10 | [Verification, installed data and backend preparation](#deployment-and-runtime-memory) | Reduce transient and persistent costs without losing required execution facts. |
 | 11–12 | [Input acquisition and supplier validation](#inputs-and-supplier-validation) | Eliminate repeated work within a single build before parallelizing it. |
+| Alongside 13–19 | [Utilities](stdlib/packages.md#utilities) | Add archive and compression tools, digests, decimal, statistics, Unicode and collection algorithms. |
 | 13–15 | [Parallel compilation](#1315-bound-parallel-work) | Schedule ready work within measured memory and job budgets. |
 | 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
+| Alongside 20–30 | [Official packages](stdlib/packages.md#official-packages) | Verify portable consumption of optional packages and tooling in fresh projects and stripped deployments. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
 | 24–26 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Remove unnecessary objects, then measure the cost of the survivors. |
 | 27–30 | [Interpreter, synchronous JIT, async JIT and integrated acceptance](#execution-performance-and-integration) | Meet the execution and reload targets on the integrated product. |
@@ -54,6 +67,49 @@ scale result open until the same workload passes.
 [Independent work and open acceptance](#independent-work-and-open-acceptance)
 continue under their own contracts. The sections after that index hold
 topic-specific details. Their order in this file carries no priority.
+
+### Application delivery and scale measurements
+
+The [Std plan](stdlib-expansion-plan.md#application-standard-library)
+owns dependency boundaries, proposals and acceptance. Its historical SL04a–c
+labels locate the path, stream and filesystem portions of **Files and tools**.
+They have no relation to the build-speed measurement in step 04.
+
+* **Before 04**, [separate feature selection from installation](stdlib-expansion-plan.md#migration-and-official-binary).
+  Make direct library consumers explicit, remove the eight-group storage
+  limit and check minimal, selected and full builds. Record the standalone
+  binary sizes. Then deliver the [foundation surface](stdlib/essentials.md#before-04).
+  Migrate callers, examples, tools and fixtures in the same checkpoint.
+  Require a working source build, matching stripped images, a captured
+  assertion and a captured log record. Keep the full test runner, schema
+  derivation, literal syntax, disk access and network providers out of this gate.
+* **Every library addition** ships behind its [feature boundary](stdlib-expansion-plan.md#rules-for-library-owners).
+  Include supported features in the official `kg` build and run
+  [distribution checks](stdlib-expansion-plan.md#distribution-acceptance).
+  Measure optional dependency and image costs separately from idle and
+  active service memory. Do not activate future libraries for the baseline.
+* **Test tooling** can start once the assertion contract is stable.
+  Pair [source-owned tests](script-testing-design.md) with the CLI work
+  after 06. Add deterministic time and service fixtures with their owners.
+  The runner stays independent of the frozen benchmark and service APIs.
+* **After 06**, deliver the next four rows in order. If an application case
+  hits the known trait-order bug or another compiler blocker, pull its
+  correctness fix forward from 07. Retain the failing case and the frozen
+  baseline. Do not delay a known correctness fix for a library release.
+* **From 07**, prefer the numbered work when the same owner is needed.
+  Later optional packages cannot block 10M acceptance or the step 31 decision.
+  An early driver can ship with an explicit local dependency. Registry
+  publication remains with [package delivery](#package-acceptance-and-follow-ups).
+
+Keep the unchanged mixed corpus for comparisons. At each application
+checkpoint add a [business case](stdlib-expansion-plan.md#application-acceptance)
+to a separate series. On the same candidate revision measure the old
+provider selection, the expanded installation without calls, then the
+application using it. Separate toolchain work, idle provider cost and live
+business data. Compare one package, split source and prebuilt dependencies
+where supported. Keep network and disk variability out of compiler timing.
+Report unsupported routes and failed sizes. Do not splice these samples
+into the original 04–06 series.
 
 ## Current baseline
 
@@ -82,7 +138,8 @@ and [separately built libraries](#cross-package-build-measurements) on
 the same application. Keep a single deployable application per root.
 No route should require splits to bypass a compiler or loader quota.
 
-**Start with 04–06.** Establish compilation, allocation and deployment
+**Start the scale study with 04–06 after application foundations.**
+Establish compilation, allocation and deployment
 baselines on the same revision before selecting implementation changes.
 [01–03](#incremental-build-follow-ups) are the starting point.
 [Audit findings](#cross-layer-audit-follow-ups) supply constraints for

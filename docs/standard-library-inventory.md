@@ -1,16 +1,34 @@
 # Standard library API inventory
 
-Status: standalone inventory requested on 2026-10-26. This is a signature-first
-catalog of implemented APIs and proposed library coverage, not an execution plan,
-implementation authorization or release promise. IndexMap/IndexSet and
-BTreeMap/BTreeSet are requested expansion targets, not installed APIs.
+This catalog records shipped signatures and design proposals. The
+[roadmap](implementation-roadmap.md#implementation-order) owns the delivery
+order and the [Std plan](stdlib-expansion-plan.md#application-standard-library)
+owns architecture, migration and acceptance. Current behavior belongs to
+the [specifications](README.md#language-and-execution-specifications).
 
-The [roadmap](implementation-roadmap.md) owns activation and sequencing. The
-[collection contract](spec/collection-access.md) describes the installed Std
-Script collections; the [Std expansion plan](stdlib-expansion-plan.md) owns
-queued additions. The fixed-key B-tree was a historical Native provider
-experiment, not a production generic BTreeMap. This inventory does not enlarge acceptance
-or reopen cancellation policy.
+## Application API index
+
+**Draft chapters for review.** Read these as proposed public contracts,
+including changes to existing signatures. Installed behavior remains in
+the numbered reference sections below. A draft name neither registers a
+provider nor changes the prelude. See the [feature table](stdlib-expansion-plan.md#build-selections)
+for proposed Cargo selections and the [release build](stdlib-expansion-plan.md#migration-and-official-binary)
+for the ready-to-use CLI.
+
+| I want to… | API design | Shipped starting point |
+| --- | --- | --- |
+| Write business rules and explain failures | [Collection results](stdlib/essentials.md#collection-results), [assertions](stdlib/essentials.md#failures-and-extraction), [formatting](stdlib/essentials.md#interpolation-format-specifiers), [logs](stdlib/essentials.md#structured-logs) | [Carriers](#2-option-result-and-controlflow), [collection interfaces](#5-collection-interfaces) |
+| Read files and build CLI tools | [Paths](stdlib/io.md#paths), [streams](stdlib/io.md#byte-streams-and-terminals), [mounted files](stdlib/io.md#mounted-files), [environment and processes](stdlib/io.md#tools-and-later-adapters) | [Text output](#14-host-services-and-tooling) |
+| Schedule a daily job | [Clocks](stdlib/time.md#durations-and-clocks), [calendar](stdlib/time.md#calendar-and-zones), [timers and fan-in](stdlib/time.md#timers-and-composition) | [Task and Future](#existing-task-foundation) |
+| Import and validate data | [Shared conversion](stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](stdlib/data.md#text-formats), [binary, Base64, hex and regex](stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes) |
+| Call an API and store results | [URL and UUID](stdlib/services.md#url-and-identifiers), [HTTP](stdlib/services.md#http-client), [SQL and SQLite](stdlib/services.md#sql-and-sqlite) | [Typed providers](spec/embedding-api.md#registering-asynchronous-native-functions) |
+| Serve requests and stream data | [Networks and drivers](stdlib/services.md#networks-and-drivers), [channels and streams](stdlib/time.md#channels-and-asynchronous-streams) | [Structured waits](spec/execution.md#structured-two-input-composition) |
+| Export or reuse a package | [Utilities](stdlib/packages.md#utilities), [official packages](stdlib/packages.md#official-packages) | [Package contract](spec/packages.md) |
+
+The chapters use the notation below. An operation written as `Type.method`
+takes that receiver. `Type::method` is static. Tables group related names
+and omit repeated types. Name choices, package splits and signatures are
+review targets. Current users should rely on the linked shipped contracts.
 
 ## How to read the signatures
 
@@ -249,9 +267,8 @@ ControlFlow<B, C> {
 ```
 
 Fallback values are eager arguments; fallback callbacks are lazy. Callbacks run
-only for the selected branch, once. **Candidate:** `unwrap(self) -> T` and
-`expect(self, message: String) -> T` on Option/Result, plus Result error-side
-extraction. These would trap on the wrong variant, not turn faults into Result.
+only for the selected branch, once. See the [proposed extraction and failure
+contract](stdlib/essentials.md#failures-and-extraction) for unwrap and expect.
 A standard Error display/source-chain protocol remains a separate design choice.
 
 ## 3. Numbers and booleans
@@ -546,7 +563,8 @@ Each of these six applied interfaces implements `Iterable` through
 cursor. A generic requiring both capabilities declares both bounds.
 Map/Set interfaces do **not** require Hash or Ord; concrete storage selects its
 membership requirements. Concrete fluent mutators below differ from interface
-unit-returning methods. Do not silently substitute Rust's insert return types.
+unit-returning methods. The [proposed result migration](stdlib/essentials.md#collection-results)
+covers both the concrete and interface methods.
 
 **Draft — gap** — shared conveniences; final default-method versus extension
 ownership is not selected:
@@ -745,7 +763,7 @@ and Eq. None supplies content Hash. See the [bounds](spec/collection-access.md#c
 
 **Draft — requested**, not implemented. Implement MutableMap/MutableSet and
 Iterable, reusing the shared signatures rather than adding Runtime container cases.
-To match existing concrete hash collections, these drafts use fluent insert/clear.
+The Index and BTree drafts assume the [proposed result migration](stdlib/essentials.md#collection-results).
 
 ```text
 IndexMap<K: Eq + Hash, V> {
@@ -753,8 +771,8 @@ IndexMap<K: Eq + Hash, V> {
     default() -> IndexMap<K, V>
     with_capacity(capacity: u64) -> IndexMap<K, V>
     from_iter<I: Iterable<Item = (K, V)>>(source: I) -> IndexMap<K, V>
-    insert(self, key: K, value: V) -> IndexMap<K, V>
-    clear(self) -> IndexMap<K, V>
+    insert(self, key: K, value: V) -> Option<V>
+    clear(self) -> ()
     iter(self) -> Iterator<(K, V)>
     get_index(self, index: u64) -> Option<(K, V)>
     index_of_key(self, key: K) -> Option<u64>
@@ -770,8 +788,8 @@ IndexSet<T: Eq + Hash> {
     default() -> IndexSet<T>
     with_capacity(capacity: u64) -> IndexSet<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> IndexSet<T>
-    insert(self, value: T) -> IndexSet<T>
-    clear(self) -> IndexSet<T>
+    insert(self, value: T) -> bool
+    clear(self) -> ()
     iter(self) -> Iterator<T>
     get_index(self, index: u64) -> Option<T>
     index_of(self, value: T) -> Option<u64>
@@ -813,8 +831,8 @@ BTreeMap<K: Ord, V> {
     new() -> BTreeMap<K, V>
     default() -> BTreeMap<K, V>
     from_iter<I: Iterable<Item = (K, V)>>(source: I) -> BTreeMap<K, V>
-    insert(self, key: K, value: V) -> BTreeMap<K, V>
-    clear(self) -> BTreeMap<K, V>
+    insert(self, key: K, value: V) -> Option<V>
+    clear(self) -> ()
     iter(self) -> Iterator<(K, V)>
     first(self) -> Option<(K, V)>
     last(self) -> Option<(K, V)>
@@ -828,8 +846,8 @@ BTreeSet<T: Ord> {
     new() -> BTreeSet<T>
     default() -> BTreeSet<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> BTreeSet<T>
-    insert(self, value: T) -> BTreeSet<T>
-    clear(self) -> BTreeSet<T>
+    insert(self, value: T) -> bool
+    clear(self) -> ()
     iter(self) -> Iterator<T>
     first(self) -> Option<T>
     last(self) -> Option<T>
@@ -1157,53 +1175,15 @@ supports repeat awaits. Runtime remains single-driver and Send + !Sync.
 with its payload after sibling cleanup. Traps and cancellation remain separate
 [execution failures](async-execution-design.md#failure-and-cancellation).
 
-**Draft — candidate**:
-
-```text
-join_all<T, I: Iterable<Item = Future<T>>>(inputs: I) -> Future<Vec<T>>
-try_join_all<T, E, I: Iterable<Item = Future<Result<T, E>>>>(inputs: I)
-    -> Future<Result<Vec<T>, E>>
-race<T>(left: Future<T>, right: Future<T>) -> Future<T>
-```
-
-Input/result order, sibling cleanup, partial startup and bounded concurrency need
-a lifecycle design before approval. Select/timeout are not implied by pair join.
-Existing cancellation behavior is unchanged; redesign remains deferred.
+**Draft.** See [timers and composition](stdlib/time.md#timers-and-composition)
+for bounded fan-in, race and select. Existing pair operations keep their
+current lifecycle. The proposed ordered outputs use fixed arrays.
 
 ### Pure time values and explicit providers
 
-**Draft — candidate**, with proposed Duration/TimeError types:
-
-```text
-Duration {
-    from_millis(value: u64) -> Result<Duration, TimeError>
-    from_secs(value: u64) -> Result<Duration, TimeError>
-    as_secs(self) -> u64
-    subsec_nanos(self) -> u32
-    checked_add(self, other: Duration) -> Option<Duration>
-    checked_sub(self, other: Duration) -> Option<Duration>
-}
-```
-
-**Host-provided draft** — Clock, Timer, Instant and Timestamp are proposed types,
-not installed services:
-
-```text
-Clock {
-    monotonic_now(self) -> Instant
-    wall_now(self) -> Result<Timestamp, TimeError>
-}
-Timer {
-    sleep(self, duration: Duration) -> Future<Result<(), TimeError>>
-}
-Instant {
-    checked_duration_since(self, earlier: Instant) -> Option<Duration>
-}
-```
-
-Monotonic instants and wall timestamps are not interchangeable. Provider identity,
-precision, test clocks and wait cleanup need contracts. Timezones/calendars remain
-optional separately scoped packages.
+[Time and tasks](stdlib/time.md) separates pure Duration, Timestamp and
+calendar values from installed clocks, timers and rule databases. The
+new types and services are proposals.
 
 ### Randomness
 
@@ -1231,33 +1211,11 @@ cryptographic RNG is not installed by this module.
 explicit `ToJson` / `FromJson` conversions. JSON values are ordinary script data,
 not Runtime reflection values or host-side Serde DTOs.
 
-**Draft — candidate** — these codec modules and `DecodeError` are not installed:
-
-```text
-hex {
-    encode<I: Iterable<Item = u8>>(bytes: I) -> String
-    decode(text: String) -> Result<Vec<u8>, DecodeError>
-}
-base64 {
-    encode<I: Iterable<Item = u8>>(bytes: I) -> String
-    decode(text: String) -> Result<Vec<u8>, DecodeError>
-}
-```
-
-Codec alphabet/padding, strict versus lenient decoding and error offsets need
-rules before these codecs are installed.
-
-Remaining families are intentionally a scope list rather than fabricated APIs:
-
-| Family | Status / decision still needed |
-| --- | --- |
-| TOML, CSV and configuration formats | Candidate; application demand and data model. |
-| UUID/identifiers | Candidate; parsing/formatting versus entropy-backed generation. |
-| Checksums/content digests | Candidate; stable algorithm separate from lookup Hash. |
-| Compression, cryptography, regex, URL processing | Deferred independent dependency, resource and security review. |
-| Normalization, grapheme/locale services | Deferred Unicode version and text-unit contracts. |
-| Vector/matrix/geometry/statistics | Optional domain libraries unless recurring workloads justify standardization. |
-| Decimal/big integer/rational | Candidate precision/range products; no scalar semantic change. |
+See the [shared conversion proposal](stdlib/data.md#shared-conversion-model)
+before introducing additional JSON-specific implementations. [Format
+adapters](stdlib/data.md#text-formats), [byte operations](stdlib/data.md#bytes-codecs-and-matching),
+[URL and UUID](stdlib/services.md#url-and-identifiers) and
+[optional products](stdlib/packages.md) remain drafts.
 
 Persisted hashes and serialized ordering must not depend accidentally on runtime
 lookup hashes or unspecified hash-container traversal. Code identity and arbitrary
@@ -1276,24 +1234,17 @@ without replacement. Existing Rust Host and debugger inspection remains separate
 
 **Separately installed text output:** `std::io::print(message: String)` writes
 without adding a newline; `std::io::println(message: String)` adds one. Both
-return Unit. An embedding supplies the sink; CLI and browser adapters install
-one explicitly. The standard bundle does not install `std::io`, and neither
-function is in the prelude.
+return unit. Neither function is in the prelude. The SDK's
+[`with_stdlib()`](spec/embedding-api.md#build-features-and-installation)
+selects the output group with a default stdout sink. In contrast, direct
+Runtime clients using [`portable::installation`](../crates/kagari-stdlib/src/portable.rs)
+need to supply an output binding. Neither path implicitly grants input,
+network or filesystem access.
 
-**Host-provided / deferred signature design:**
-
-| Family | Required boundary before fixing signatures |
-| --- | --- |
-| Reader/writer/streams | Byte storage, partial IO, async waits, errors and explicit close/flush. |
-| Filesystem and paths | Host authority, platform paths, traversal rules and resource ownership. |
-| Network/HTTP | Provider installation, limits, streaming and cancellation cleanup. |
-| Environment/process access | Explicit host exposure, never implicit engine authority. |
-| Persistence/database/assets/game services | Application-owned transactions and typed interfaces. |
-| Logging | Sink installation, levels/structured values and output-failure policy. |
-| Assertions/approximate comparison | Candidate library helpers; diagnostics and failure semantics. |
-| Deterministic clocks/RNG fixtures | Candidate test providers, not production global state. |
-| Source test discovery/runner | Separate script-testing design, not implied by assertion functions. |
-| Debugger/reflection/profiling extensions | Separate tooling/runtime owners. |
+The [application index](#application-api-index) records proposed modules.
+[Script testing](script-testing-design.md) owns discovery and the runner.
+Keep Rust profiling, debugger inspection and editor exports with their
+respective toolchain owners.
 
 GC timing is not a close, flush or transaction boundary. Standardizing an interface
 does not require bundling every provider or enabling it in every embedding.
@@ -1302,8 +1253,9 @@ does not require bundling every provider or enabling it in every embedding.
 
 This is one catalog, not a second implementation queue. Before implementing a draft:
 
-1. Select the canonical owner, default/optional/provider layer, dependencies and
-   prelude policy; verify source-free installation.
+1. Select the canonical owner, [Cargo feature](stdlib-expansion-plan.md#rules-for-library-owners),
+   prerequisites and prelude policy. Verify source-free installation and
+   exclusion from a host that did not select the library.
 2. Approve exact bounds, returns, units, eager/lazy behavior, callback order/count,
    normal errors versus traps and completed effects on failure. Do not weaken
    assertions or translate engine faults into arbitrary Result values.
