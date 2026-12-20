@@ -284,21 +284,19 @@ ownership studies to 05–06. Leave macOS AOT porting out of this run.
 Record compiler defects with minimal reproductions and owners. Continue
 independent cases. Do not commit or push unless asked.
 
-**Execution order and time budget.** Use the deadline supplied to Goal.
-If none is given, plan for up to eight hours from start. Reserve the last
-30 minutes for checks, the report and recovery instructions. Finish early
-when complete. On a shorter run protect reporting time and reduce optional
-repetitions first. Reassess remaining time after each phase and major size
-using measured sample costs. Avoid starting a case that cannot finish
-before wrap-up. Checkpoint throughout, including during tool development.
+**Execution order and completion.** Work through the supported 04 scope
+until the acceptance criteria are met or all remaining paths have concrete
+blockers. Checkpoint after each stage and sample. Keep the report and
+recovery instructions current throughout the run, including during tool
+development. Continue after an overnight session if work remains.
 
 1. Complete 04-0, then 04-A. Prove each of 04-B through 04-D on a small case
    before scaling that route. Use the four-package control for C and D.
 2. Run one valid pass of the coverage matrix, smallest sizes first.
    Cover all ready routes at each size before advancing. If one route
-   stalls, move the others forward. Do not spend the night filling one cell.
+   stalls, diagnose it and move the others forward.
 3. Run the 04-E and F controls. Repeat the main comparisons in paired
-   order, then consider larger sizing probes if time and resources permit.
+   order, then consider larger sizing probes when the machine can support them.
 4. Always perform 04-G. An interrupted or blocked run is a partial result.
    Resume from the first missing prerequisite or sample on the next run.
 
@@ -308,7 +306,7 @@ before wrap-up. Checkpoint throughout, including during tool development.
   native architecture and translation status, available CPU count and
   performance/efficiency core counts where exposed, RAM, free disk, power
   source, memory pressure and swap. Record Rust host and toolchain, Cargo,
-  Python, uv, features, profiles, provider selection and job budget.
+  Python, uv, features, profiles, provider selection and actual worker counts.
   Keep the machine on AC and awake for the run when possible. Use only
   process-scoped sleep prevention. No persistent system changes.
 - Start with `cargo build --locked --release -p kagari-cli --bin kg --bin kgc`.
@@ -338,8 +336,8 @@ before wrap-up. Checkpoint throughout, including during tool development.
 - Test [child resource accounting](../scripts/hot_startup.py) on macOS.
   The current driver calls `communicate()` before `wait4`, which can reap
   the child twice. Give one owner responsibility for draining output,
-  timeout, status and reaping. Check a known successful child with touched
-  memory, a nonzero exit, output larger than a pipe and a timeout. Convert
+  cancellation, status and reaping. Check a known successful child with touched
+  memory, a nonzero exit, output larger than a pipe and cancellation. Convert
   Darwin `ru_maxrss` from bytes. Label single-process peaks separately
   from simultaneous tree measurements. Report unavailable metrics as such.
 - Smoke-test clean, warm and deliberately failed samples, then interrupt
@@ -357,16 +355,17 @@ fingerprint starts a separate series. Keep old evidence readable.
 Write one result atomically under `samples/` per attempt, including its
 command, inputs, cache state, jobs, timing, counts, result oracle, status
 and log paths. Rebuild `progress.json` and `summary.json` from those results
-after each attempt. Distinguish pending, running, passed, failed, timed out,
+after each attempt. Distinguish pending, running, passed, failed, interrupted,
 resource blocked and unsupported. Only a matching validated sample counts
 as passed. On restart reconcile interrupted attempts, preserve diagnostics,
 restore clean inputs and skip matching successes. Store failure details
 under `failures/` and optional profiles under `traces/`. Keep the exact
 resume command and current phase visible even if the session ends early.
 
-Use configurable per-case timeouts based on the pilot and remaining time.
-Stop and reap only this run's workers on timeout. Retry a transient failure
-once after addressing its cause. Preserve the first failing stage for
+On cancellation stop and reap only this run's workers. Diagnose stalled
+cases using process state and progress evidence. A long-running sample
+that is still advancing should finish. Retry transient failures after
+addressing their cause. Preserve the first failing stage for
 reproducible errors. Check free disk, memory pressure, swap growth and
 thermal or power changes between runs and during large samples. Pause
 escalation under sustained pressure, mark affected timings separately and
@@ -449,9 +448,9 @@ are blocked.
 
 For quantitative comparisons aim for at least three valid paired samples.
 Prioritize clean KAPP, unchanged builds, a leaf edit and shared supplier
-reuse at 100k and 500k. Report sample counts, medians and ranges. Label single observations and
-incomplete comparisons. Optional 2M, 5M and 10M runs are capacity probes
-after core coverage, subject to resources. Stop that route at the first
+reuse at 100k and 500k. Report sample counts, medians and ranges. Label
+single observations and incomplete comparisons. Optional 2M, 5M and 10M
+runs are capacity probes after core coverage, subject to resources. Stop that route at the first
 blocker. A generated input or a short checksum run cannot establish support.
 
 **04-G · Handoff and acceptance.** Update the existing
@@ -471,8 +470,9 @@ The final handoff must distinguish completed work, blocked routes and
 unattempted cases, identify the first blocker and next concrete action,
 and include the exact resume command. Mark only measured scope complete.
 Keep Windows AOT and any missing acceptance visible in this roadmap.
-An overnight pass is complete when its evidence and recovery state are
-saved. Full 04 acceptance still requires the applicable route matrix,
+Finish the Mac run once all supported measurements and checks are
+complete or remaining blockers are documented and independent work is
+exhausted. Full 04 acceptance still requires the applicable route matrix,
 validated results and a supported Windows AOT run. Stop after 04-G.
 
 #### Cross-package build measurements
