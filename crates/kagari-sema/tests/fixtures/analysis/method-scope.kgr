@@ -1,0 +1,30 @@
+use pkg::types::Factory as _;
+use pkg::types::Player;
+
+struct Local {}
+
+impl Local {
+    fn make() -> i32 {
+        3
+    }
+}
+
+fn imported() -> Player {
+    Player::make()
+}
+
+fn contextual() -> Player {
+    pkg::types::Factory::make()
+}
+
+fn explicit() -> Player {
+    <Player as pkg::types::Factory>::make()
+}
+
+fn inherent() -> i32 {
+    Local::make()
+}
+
+fn unrelated() -> i32 {
+    4
+}

@@ -360,15 +360,26 @@ impl<'a> BodyResolver<'a> {
             }
             ExprKind::Call { callee, args, .. } => {
                 self.resolve_expr(*callee);
+                // Both p.make() and Player::make() can consult imported traits.
+                // An explicit <Player as Factory>::make has no path owner here.
+                match &self.module.expr(*callee).kind {
+                    ExprKind::Field { name, .. } => {
+                        self.resolved.record_method_call(expr_id, name);
+                    }
+                    ExprKind::Name { path } => {
+                        if let Some((_, name)) = path.names(&self.module.nodes).owner_and_member()
+                            && self.resolved.may_use_method_scope(*callee)
+                        {
+                            self.resolved.record_method_call(expr_id, name);
+                        }
+                    }
+                    _ => {}
+                }
                 for arg in args.iter() {
                     self.resolve_expr(arg);
                 }
             }
-            ExprKind::Field { receiver, name } => {
-                let owner = self.scopes.last().expect("active body").owner;
-                self.resolved.record_lookup(owner, name, Lookup::Method);
-                self.resolve_expr(*receiver);
-            }
+            ExprKind::Field { receiver, .. } => self.resolve_expr(*receiver),
             ExprKind::Index { receiver, index } => {
                 self.resolve_expr(*receiver);
                 self.resolve_expr(*index);

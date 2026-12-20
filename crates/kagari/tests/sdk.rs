@@ -261,6 +261,52 @@ fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Res
 }
 
 #[test]
+fn trait_scope_edits_match_fresh_selection_and_preserve_failed_replay() -> kagari::Result<()> {
+    let source = include_str!("fixtures/sdk/trait-scope.kgr");
+    let factory = "use crate::types::Factory;";
+    let other = "use crate::types::Other;";
+    let engine = Engine::builder().build()?;
+    let shared = engine.compile(source)?.into_shared();
+    let run = shared.bind::<(), i32>("run")?;
+    let mut actor = shared.actor();
+    let predecessor = shared.patch_predecessor().unwrap();
+    assert_eq!(actor.call(run, ())?, 100);
+
+    for (edit, ambiguous) in [(format!("{factory} {other}"), true), (String::new(), false)] {
+        let candidate = source.replace(factory, &edit);
+        let fresh = engine
+            .compile(&candidate)
+            .err()
+            .expect("invalid trait scope");
+        let rejected = shared.reload_source(&candidate).unwrap_err();
+        let diagnostics = fresh.diagnostics().unwrap().records();
+        assert!(!diagnostics.is_empty());
+        if ambiguous {
+            assert_eq!(diagnostics[0].code, "E0112");
+        }
+        assert_eq!(
+            rejected
+                .diagnostics()
+                .unwrap()
+                .records()
+                .iter()
+                .map(|d| &d.code)
+                .collect::<Vec<_>>(),
+            diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+        assert_eq!(shared.patch_predecessor(), Some(predecessor));
+        assert_eq!(actor.call(run, ())?, 100);
+    }
+
+    let candidate = source.replace(factory, other);
+    let fresh = engine.compile(&candidate)?;
+    assert_eq!(fresh.actor().call(fresh.bind::<(), i32>("run")?, ())?, 1);
+    shared.reload_source(&candidate)?;
+    assert_eq!(actor.call(run, ())?, 1);
+    Ok(())
+}
+
+#[test]
 fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<()> {
     let engine = Engine::builder().build()?;
     let program = engine.compile(V1)?;

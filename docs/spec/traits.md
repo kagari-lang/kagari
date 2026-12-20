@@ -853,8 +853,10 @@ Receiver semantics:
 
 This is intentionally not Rust borrowing.
 
-An unqualified ordinary trait method, such as `x.sin()`, uses traits declared in
-or imported into the calling module, including imports through its prelude.
+Implicit trait selection for `x.sin()` and `Player::make()` uses traits
+declared in or imported into the calling module, including its prelude.
+Changing those imports can change the selected method or introduce ambiguity
+even when the calling function's text is unchanged.
 `use std::math::FloatMath as _;` admits the trait's methods without binding its
 name. A reference to `std::num::ParseError` makes Std implementations participate
 in checking but does not import `FloatMath`. Imports affect candidate lookup,

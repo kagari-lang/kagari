@@ -23,13 +23,12 @@ use kagari_hir::{
 use smallvec::SmallVec;
 use std::sync::Arc;
 
-type LookupUses<K> = HashMap<K, SmallVec<[BodyOwner; 1]>>;
+type LookupUses<K, I = BodyOwner> = HashMap<K, SmallVec<[I; 1]>>;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Lookup {
     Root,
     Member,
-    Method,
 }
 
 pub(crate) mod body;
@@ -184,7 +183,8 @@ pub struct ResolvedNames {
     /// variant. A later addition can change what such a name denotes.
     lookups: Arc<LookupUses<String>>,
     members: Arc<LookupUses<String>>,
-    methods: Arc<LookupUses<String>>,
+    // Keep the site so update selection can exclude checked inherent calls.
+    methods: Arc<LookupUses<String, ExprId>>,
     constants: Arc<LookupUses<DefinitionId>>,
     qualified_members: HashMap<ExprId, QualifiedMember>,
     /// Only misspelled identifiers need a snapshot of the best in-scope alternative.
@@ -246,7 +246,6 @@ impl ResolvedNames {
         let index = Arc::make_mut(match kind {
             Lookup::Root => &mut self.lookups,
             Lookup::Member => &mut self.members,
-            Lookup::Method => &mut self.methods,
         });
         let users = match index.get_mut(name) {
             Some(users) => users,
@@ -261,9 +260,31 @@ impl ResolvedNames {
         let index = match kind {
             Lookup::Root => &self.lookups,
             Lookup::Member => &self.members,
-            Lookup::Method => &self.methods,
         };
         index.get(name).map_or(&[], |users| users.as_slice())
+    }
+
+    pub(crate) fn may_use_method_scope(&self, callee: ExprId) -> bool {
+        // A contextual Factory::make() already names the trait. Self and
+        // applied receiver types can defer owner resolution to type checking.
+        match self.qualified_member(callee).map(|member| &member.owner) {
+            Some(ResolvedName::Trait(_)) => false,
+            Some(ResolvedName::Definition(id)) => id.kind() != Some(DefinitionKind::Trait),
+            Some(_) => true,
+            None => self.expr_resolution(callee).is_none(),
+        }
+    }
+
+    pub(crate) fn record_method_call(&mut self, call: ExprId, name: &str) {
+        let methods = Arc::make_mut(&mut self.methods);
+        match methods.get_mut(name) {
+            Some(calls) => calls.push(call),
+            None => methods.entry(name.into()).or_default().push(call),
+        }
+    }
+
+    pub(crate) fn method_calls(&self, name: &str) -> &[ExprId] {
+        self.methods.get(name).map_or(&[], |calls| calls.as_slice())
     }
 
     pub(crate) fn constant_users(&self) -> impl Iterator<Item = (&DefinitionId, &[BodyOwner])> {

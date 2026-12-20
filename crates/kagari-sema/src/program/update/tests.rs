@@ -71,6 +71,46 @@ fn new_import_competitor_rechecks_the_untouched_client() {
 }
 
 #[test]
+fn anonymous_trait_import_only_rechecks_implicit_calls() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let initial = include_str!("../../../tests/fixtures/analysis/method-scope.kgr");
+    let root = insert_import_test_source(&mut sources, "app", initial);
+    insert_import_test_source(
+        &mut sources,
+        "types",
+        include_str!("../../../tests/fixtures/analysis/method-scope-types.kgr"),
+    );
+    let old = db
+        .snapshot(with_foundation_sources(sources.snapshot()), &cancel)
+        .unwrap();
+    let baseline = old.check_program(root, &cancel).unwrap();
+    sources
+        .set(
+            "mem://app",
+            initial.replace("Factory as _", "Other as _"),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let next = old
+        .source_reuse()
+        .snapshot(
+            &mut db,
+            with_foundation_sources(sources.snapshot()),
+            &cancel,
+        )
+        .unwrap();
+    let (_, changes) = next.check_update(root, &baseline, &cancel).unwrap();
+    let selected = changes
+        .changed
+        .iter()
+        .map(|id| id.name().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(selected, ["imported"]);
+}
+
+#[test]
 fn qualified_constant_edits_reach_only_affected_users() {
     let cancel = CancellationToken::default();
     let mut db = SemanticDb::default();

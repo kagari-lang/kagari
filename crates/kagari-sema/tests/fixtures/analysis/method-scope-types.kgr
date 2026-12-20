@@ -1,0 +1,21 @@
+pub trait Factory {
+    fn make() -> Self;
+}
+
+pub trait Other {
+    fn make() -> Self;
+}
+
+pub struct Player {}
+
+impl Factory for Player {
+    fn make() -> Self {
+        Player {}
+    }
+}
+
+impl Other for Player {
+    fn make() -> Self {
+        Player {}
+    }
+}

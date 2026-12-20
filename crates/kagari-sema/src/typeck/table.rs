@@ -1128,6 +1128,18 @@ impl TypeTable {
         self.bodies.get(id)?.places.get(id.index())
     }
 
+    /// A callable field can become a method when a trait enters scope.
+    /// Only a direct function binding preempts implicit method selection.
+    pub(crate) fn depends_on_method_scope(&self, id: ExprId) -> bool {
+        !matches!(
+            self.bodies
+                .get(id)
+                .and_then(|body| body.calls.get(&id.relative()))
+                .map(|call| &call.target),
+            Some(CallTarget::Function(_) | CallTarget::SourceFunction(_))
+        )
+    }
+
     /// Borrow the selected definition without projecting local slots or cloning substitutions.
     pub(super) fn call_definition(&self, id: ExprId) -> Option<&DefinitionId> {
         match &self.bodies.get(id)?.calls.get(&id.relative())?.target {

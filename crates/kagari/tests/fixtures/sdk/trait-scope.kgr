@@ -1,0 +1,32 @@
+mod types {
+    pub trait Factory {
+        fn make() -> i32;
+    }
+
+    pub trait Other {
+        fn make() -> i32;
+    }
+
+    pub struct Player {
+        pub val x: i32,
+    }
+
+    impl Factory for Player {
+        fn make() -> i32 {
+            100
+        }
+    }
+
+    impl Other for Player {
+        fn make() -> i32 {
+            1
+        }
+    }
+}
+
+use crate::types::Player;
+use crate::types::Factory;
+
+pub fn run() -> i32 {
+    Player::make()
+}

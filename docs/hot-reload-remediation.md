@@ -141,4 +141,24 @@ required acceptance. Never claim unobserved CI results.
 
 ## Progress
 
-HR1 active. HR2–HR7 pending.
+HR1 passed locally. HR2 active. HR3–HR7 pending.
+
+* The SDK differential failed on H7 with an accepted ambiguous edit.
+  Index method candidates by call site, including static receivers and
+  callable-field fallback. Use the checked target to exclude inherent calls.
+  Explicit projections and named trait factories do not depend on the
+  implicit scope. The independent review prompted the contextual control.
+  Existing glob, constant, initializer and retained application cases cover
+  distinct dependencies. Associated constants use bounds and qualification.
+* With 1,000 unrelated constant-returning functions appended to the
+  [scope fixture](../crates/kagari-sema/tests/fixtures/analysis/method-scope.kgr),
+  change Factory as _ to Other as _. Time ProjectView::check_update after
+  source reuse in a fresh DB. Release Sema library, default features, host
+  above, warm files, 16 alternating H7/HR1 process pairs. Count requested
+  allocation bytes during that call. Changed owners 0 (wrong) to 1 (imported
+  only), 2,534,165 to 2,548,077 bytes. Instrumented medians 3.010 to
+  3.046 ms, paired ratio 1.017 (0.928–1.268, bootstrap 95% 0.992–1.050).
+  No timing improvement claimed.
+* Local update tests (6 Sema, 9 SDK, 3 compiler demand tests), fixture
+  formatting, structure, workspace formatting, Clippy and diff checks
+  passed. Full matrices remain with CI.

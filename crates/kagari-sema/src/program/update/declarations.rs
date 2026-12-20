@@ -6,6 +6,7 @@ use crate::{
     db::signatures::SignedModule,
     declarations::Declarations,
     resolver::resolved::{Lookup, ResolvedName},
+    semantic::body_slots::BodyNode,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -246,7 +247,12 @@ impl Lookups {
                 != names.imports.includes_method_trait(&declaration.id)
             {
                 for method in &declaration.methods {
-                    include(old, &method.name, Lookup::Method, changed, cancel)?;
+                    for &call in old.names.method_calls(&method.name) {
+                        check(cancel)?;
+                        if old.typed.type_table().depends_on_method_scope(call) {
+                            changed.insert(owner_key(old, call.body().expect("call body")).clone());
+                        }
+                    }
                 }
             }
         }
