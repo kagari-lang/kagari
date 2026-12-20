@@ -176,3 +176,7 @@ required-features = ["source"]
 [[example]]
 name = "value_interop"
 required-features = ["source", "derive"]
+
+[[example]]
+name = "mega_scale"
+required-features = ["source", "stdlib", "jit"]
