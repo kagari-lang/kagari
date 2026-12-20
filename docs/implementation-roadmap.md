@@ -7,11 +7,17 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is 04.** Time a clean build, an unchanged rebuild and one edit
-on the same 100k mixed application in all three [package configurations](#cross-package-build-measurements).
-Measure cache reuse (15) in those builds. Use the same revision for
-compiler memory (05) and deployment (06). Repeat at 250k and 500k,
-then attempt 1M and record any blocker.
+**Next up is 04.** Preserve the [trait-order and two-root cases](scale-audit/evidence.md)
+as controls on the baseline revision. Time a clean build, an unchanged
+rebuild and one edit on the same 100k mixed application in all three
+[package configurations](#cross-package-build-measurements). Measure
+cache work in those builds. Use the same revision for compiler memory
+(05) and deployment (06). Repeat at 250k and 500k, then attempt 1M.
+
+The [scale audit](scale-audit/README.md) informs steps 04–23. Correct
+order-dependent acceptance and reduce serial work before adding workers.
+Reuse measurements start in 04. Broader persistence waits for evidence
+that a checked answer can be reused safely and profitably.
 
 Use the step numbers below for project scheduling. Codes such as NA05,
 VL3 and W5 locate designs, workloads or acceptance criteria inside a step.
@@ -22,10 +28,12 @@ key retains its identity.
 | Steps | Work in default order | Decision or result |
 | --- | --- | --- |
 | 01–03 | [Import reuse, archive allocation and incremental updates](#incremental-build-follow-ups) | Implemented on main. Keep the measured controls. |
-| 04–06 | [Build speed, compiler memory and deployment](#0406-measure-before-changing-ownership) | Locate the critical path, peak overlap and retained working set. |
-| 07–11 | [Compiler lifetimes, verification, installed data and source acquisition](#0711-reduce-peak-and-retained-memory) | Reduce peak and retained bytes before multiplying workers. |
-| 12–14 | [Parallel compilation](#1214-bound-parallel-work) | Measure useful concurrency under one memory and job budget. |
-| 15–19 | [Incremental and separate compilation](#1519-reuse-work-across-processes) | Reuse checked interfaces and implementations across processes and roots. Measure 15 alongside 04. |
+| 04–06 | [Build speed, cache reuse and memory](#0406-measure-before-changing-ownership) | Separate work avoided, peak overlap and retained memory. |
+| 07 | [Semantic correctness and compiler lifetimes](#compiler-correctness-and-lifetimes) | Resolve the trait-order case and reduce unnecessary intermediate data. |
+| 08–10 | [Verification, installed data and backend preparation](#deployment-and-runtime-memory) | Reduce transient and persistent costs without losing required execution facts. |
+| 11–12 | [Input acquisition and supplier validation](#inputs-and-supplier-validation) | Eliminate repeated work within a single build before parallelizing it. |
+| 13–15 | [Parallel compilation](#1315-bound-parallel-work) | Schedule ready work within measured memory and job budgets. |
+| 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
 | 24–26 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Remove unnecessary objects, then measure the cost of the survivors. |
 | 27–30 | [Interpreter, synchronous JIT, async JIT and integrated acceptance](#execution-performance-and-integration) | Meet the execution and reload targets on the integrated product. |
@@ -148,9 +156,34 @@ exercises a different dimension from 10 million source lines.
 
 | Step | Work | Decision it enables |
 | --- | --- | --- |
-| **04 · Build speed** | Extend the [mixed workload](../scripts/mega_scale.py) with check-only, clean KBC/KAPP, offline AOT, unchanged and edited CLI builds. Time provider setup, parsing, HIR, signatures, traits, constants, bodies, instance planning, MIR passes, verification, serialization, native generation, link and publication separately. | Rank wall time, CPU time, available independent work and worker idle time. Distinguish fixed setup from costs that grow with the program. |
+| **04 · Build speed and reuse** | Extend the [mixed workload](../scripts/mega_scale.py) with check-only, clean KBC/KAPP, offline AOT, unchanged and edited CLI builds. Time provider setup, parsing, HIR, signatures, traits, constants, bodies, instance planning, MIR passes, verification, serialization, native generation, link and publication separately. | Rank wall time, CPU time, available independent work and worker idle time. Distinguish fixed setup from costs that grow with the program. |
 | **05 · Compiler memory** | Capture live allocations and process peaks at stage boundaries and at the actual high-water mark. For the largest allocations identify producer, sharing, last reader and release. Compare check-only, offline export, editor and reloadable SDK lifetimes. | Identify required program facts, temporary scratch and data retained solely for edits or tools. Select the first lifetime change from the peak overlap. |
 | **06 · Runtime memory** | Reproduce the [artifact experiment](performance-baseline.md#mixed-package-aot-memory) on current main. Compare VM and AOT on the same KBC, then tiered and eager controls. Sample after read, verification, link, first call, warm execution, reload, retirement and release. | Separate transient verifier and linker costs, installed metadata, mapped code, application state and live old revisions. Count distinct entered bodies and actual backend transfers. |
+
+**Cache accounting in 04.** Compare [exact hits and partial sessions](spec/toolchain-tools.md#exact-build-reuse)
+against forced builds on the [four-package control](../benchmarks/README.md#incremental-builds-and-source-reload)
+and the mixed projects. After an exact miss, `kg build` can recover
+selected checked functions and MIR instances from local sessions.
+`kgc --incremental DIR` only reuses exact products today. Track hits,
+unsupported records, evictions, validation, IO and avoided work by stage.
+Identify which consumers force full upstream replay.
+
+**Isolate the measurements.** The [current worker](scale-audit/d-pipeline.md)
+builds, reloads and executes in one process. Keep it as a control.
+Measure a build-only process through file publication and a fresh
+source-free host through first result. Include disk reads and independent
+verification once in the end-to-end total. Separate provider setup from
+linking. Record live allocations by owner at the simultaneous peak,
+including completed tasks, source snapshots, analysis rows, native
+projections and output buffers. Do not add independent high-water marks.
+
+**Adversarial controls.** Reproduce [both orders of the same empty traits](scale-audit/evidence.md#trait-assumptions)
+and [the stale middle pairs](scale-audit/evidence.md#two-applications-sharing-a-diamond)
+before changing the compiler. For fixed business work vary import prefix
+length, disjoint trait providers, live reference count, package fanout and
+root count separately. Count pair probes, closure visits, actual body
+checks and encoded records. Use the [cross-layer cost model](scale-audit/architecture.md)
+to separate derived counts from measured time and memory.
 
 Start with 100k, 250k and 500k, then attempt the same mixed 1M case.
 Retain a small control. Use the existing seed 1234567, six archetypes
@@ -220,18 +253,66 @@ as small controls. When a representative application checkout is available,
 repeat clean and edited builds on its actual package graph and report it
 separately from generated projects. Keep input generation outside the timer.
 
-### 07–11 Reduce peak and retained memory
+### Compiler correctness and lifetimes
 
-The compiler work starts from 05 and the deployment work from 06.
-They can proceed independently. Use 04 to prioritize input preparation.
+**07 · Restore order-independent checking and shorten compiler lifetimes.**
+Use the 04–05 baseline. Resolve the first item before parallel checking.
+The remaining changes depend on observed work and live ownership.
+
+1. **Trait assumptions.** [The CLI probe](scale-audit/evidence.md#trait-assumptions)
+   accepted one parent order and rejected the other at 1,366, 2,000 and
+   2,048 traits. Trace requirements and fixed-point iterations. Test
+   canonical ordering before the first comparison. Require both orders
+   to agree at every probe size and on normalized associated types.
+   Preserve conflicts, cycle and expansion protection. Review the
+   [charging contract](sema-engine-redesign-plan.md#3-explicit-search-budget-contract-intentional-contract-update)
+   before changing it. Check the separate duplicate-pop case independently.
+2. **Source and declarations.** [Share grouped import prefixes](scale-audit/a-frontend.md)
+   while retaining leaf sites and aliases. Compare distinct live revisions
+   before and after releasing editor views. In [Sema](scale-audit/b-sema.md)
+   prune disjoint receiver heads before forming provider pairs and reuse
+   the trait index during inference. Keep wildcard candidates, ambiguous
+   lookups, ordered diagnostics and cancellation. Check flat candidate
+   buckets separately from runaway recursive demand.
+3. **Compiler handoff.** Define the [library handoff](#library-units-and-reuse)
+   before releasing inputs. Share immutable declarations and keep update
+   evidence, exact origins, retained calls and diagnostics for their actual
+   consumers. Compare releasing the checked owner before session encoding
+   on the one-shot path with the resident SDK and inspector.
+4. **MIR.** Compare [four and five live references](scale-audit/c-mir.md)
+   at fixed width with a dense control. Test sparse versus dense retained
+   rows and count scanned words separately. Release unused pre-pass facts
+   while preserving ordered verification and the global update check.
+   Measure intrinsic bridge lookup before indexing. Recheck suspension,
+   Watch visibility and logical roots against independent results.
+
+### Deployment and Runtime memory
+
+Start from 06. This work can proceed independently of 07. Compare the
+same artifacts on VM and reloadable AOT before changing backend defaults.
 
 | Step | Owner and change | Evidence before moving on |
 | --- | --- | --- |
-| **07 · Compiler lifetimes** | Define the [library handoff](#library-units-and-reuse) first. Identify which checked facts outlive the producer and how a consumer requests a new instance. Share immutable declarations between Sema and the compiler. Release body scratch and obsolete MIR facts after their last consumer. Retain replay, diagnostics and tooling inputs only for consumers that require them. | Show which allocations no longer overlap. Recheck exact origins, logical roots, retained calls and cancellation on identical inputs. |
 | **08 · Compact load and link** | Shorten decoded-body and flow lifetimes, share operands and Switch tables, and stream both fingerprint domains. Follow the [five-limit sequence](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload) before [24](#value-layout-and-allocation). | Compare load and link peaks. Keep full verification of cold bodies, independent malformed inputs, ordered failures, atomic publication and the existing threshold controls. |
 | **09 · Installed metadata** | Runtime first measures exact PC range or delta maps and sparse frame-site indexes. Then inspect duplicate function indexes and repeated root sets. | Compare installed bytes, lookup latency, trap locations, debug stepping, GC roots and async resume at sparse and dense sites. |
 | **10 · Backend preparation** | Separate shared execution facts from interpreter preparation and optional debug products. Trace native returns, faults, fallback, GC and suspended calls before deferring any data. | Compare first use and steady execution at low and high coverage. Exercise old and new generations together. Preserve fallback capabilities. |
-| **11 · Input acquisition** | Package and SDK owners separate physical reads from capture construction. Evaluate complete host change sets and measure provider preparation independently. | Match fresh discovery on moves, additions, deletions, ambiguous children and provider changes. Fall back to full acquisition on missing events or uncertain coverage. |
+
+- **08.** Keep ordered Switch arms for dispatch. Carry distinct targets
+  through [VM predecessor and root recording](scale-audit/i-verifier.md)
+  before relaxing expansion admission. Compare repeated and distinct
+  targets, including a second use at a different PC. Measure retained
+  Await maps separately from non-overlapping forward and backward scratch.
+  Validate scalar-only Watch locations without allocating reference demand
+  where unnecessary. Release optional rows on downgrade. Preserve program
+  masks, checked allocation, cancellation and the four threshold pairs.
+- **09.** Compare [exact span runs and sparse access sites](scale-audit/j-residency.md)
+  at low and high density. Confirm every original PC and range. Count
+  shared images separately from per-actor static cells and root banks.
+- **10.** [Tiering can retain SSA before a call](scale-audit/k-backends.md).
+  Compare delayed projection with the bytes of verified inputs it would
+  keep alive. Count first-call latency, grouped roots and actual fallback
+  transfers. Native returns and traps still consume prepared records.
+  Reject deferral that increases total cost or loses supported coverage.
 
 At 500k, decoded instructions and verified flow accounted for 164.64
 and 79.03 MiB during artifact loading. After execution PC origins alone
@@ -241,29 +322,70 @@ ranges and keep distinct instruction identities. Compare the full mapping
 before and after compression. A low native entry count alone cannot prove
 that metadata is unused.
 
-### 12–14 Bound parallel work
+### Inputs and supplier validation
+
+**11 · Share coherent input capture.** [Discovery](scale-audit/h-inputs.md)
+can revisit a common supplier for every selected root. Count reads,
+negative child probes and provider setup separately from capture and
+parsing. Test sharing one request-local discovery only for the same
+immutable view, directory, limits, supplier and resolution policy.
+Keep visibility and diagnostics per root. Compare an ownership index
+for batched additions against [per-document scans](scale-audit/a-frontend.md).
+Measure the editable-file count on a single SDK replacement.
+
+Match fresh acquisition on moves, additions, deletions, provider and
+manifest changes, ambiguous children, closing overlays and failed edits.
+Require authoritative complete changes to skip unrelated reads. Return
+to full acquisition when event coverage is uncertain.
+
+**12 · Remove repeated supplier work.** Keep the current pair format.
+[Library checking](scale-audit/g-libraries.md) can visit every physical
+file once per unit. Group documents by owner once per immutable capture,
+preserving original order and root lookup. Compare stars, diamonds and
+chains at equal file count. Separate owner scans, closure traversal and
+body checking. Require orphan rejection, alias errors, cancellation and
+the same first diagnostic. Measure syntax reconstruction before exact
+hits. Share an already validated parse only under matching inputs.
+
+Trace the combined scope and alias ceilings across construction,
+projection and default imports. Test common defaults versus distinct
+aliases around each boundary. Bound actual growth and preserve explicit
+Host policy, conflicts and cycle checks before retiring a ceiling.
+Retest with separately built units in 19.
+
+### 13–15 Bound parallel work
 
 [Project workers](spec/toolchain-tools.md#project-check-workers) already
 schedule ready packages. The [scheduler](../crates/kagari-sema/src/db/views/schedule.rs)
 does not divide a single package between workers. The [SDK check path](../crates/kagari/src/engine/source/analysis.rs)
 defaults to one job. Measure both entry points before changing defaults.
 
--  **12 · Shared scheduling.** Reuse the caller's job limit across package,
+-  **13 · Shared scheduling.** Reuse the caller's job limit across package,
    module and backend work, including concurrent library producers.
-   Use 05 and 07 to bound simultaneous scratch.
+   Use 05 and 07 to bound simultaneous scratch. Include the calling
+   worker and child producers in one allowance. A waiting producer must
+   release its permit or drain ready work. Count prepared inputs and
+   completed results waiting for ordered publication as well as workers.
    Compare 1, 2, 4, 8 and 16 jobs, including fewer workers than packages
    and many files in one package. Keep a serial control. Report speedup,
    CPU cost, peak memory, contention and cancellation latency.
--  **13 · Single-package checking.** After signatures and constant
+-  **14 · Single-package checking.** After signatures and constant
    prerequisites settle, distribute independent module checks from
    [the current body preparation boundary](../crates/kagari-sema/src/db/views.rs).
-   Partition further only if a few large modules dominate. Keep diagnostic
-   order, selected definitions and publication deterministic.
--  **14 · MIR and offline code generation.** Keep one owner for concrete
+   First split ready packages into file tasks under the current join.
+   Keep the serial residual for cyclic snapshots. Change readiness only
+   after measuring idle time and updating the scheduling contract. Release
+   a consumer after its suppliers finish. Test prechecked suppliers,
+   cancellation and a slow earlier error against serial diagnostics.
+-  **15 · MIR and offline code generation.** Keep one owner for concrete
    demand discovery and recursive growth checks. Schedule independent
    function work as inputs settle. Merge by stable identities, preserving
    origin, trap order and output reproducibility. Verify serial and
-   parallel results and report work repeated by workers.
+   parallel results and report work repeated by workers. Compare consuming
+   completed offline bodies after global transforms with retaining both
+   projected and working graphs. Keep fallback originals where required.
+   Follow the [scheduling controls](scale-audit/e-parallel.md) and
+   [offline ownership review](scale-audit/k-backends.md).
 
 [Rust's parallel compiler experiment](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)
 coordinates nested jobs and reports higher peak memory under concurrency.
@@ -272,10 +394,11 @@ prioritizes long functions to reduce the tail. Kagari should test that
 ordering against scratch overlap. Recommend the fastest measured setting
 within the memory goal, retaining explicit host control.
 
-### 15–19 Reuse work across processes
+### 16–19 Reuse work across processes
 
-Measure 15 alongside 04. Define the compiler handoff in 07 before
-releasing old representations. Use the [cross-package measurements](#cross-package-build-measurements)
+Use the 04 cache evidence, 07 handoff and 12 supplier controls.
+Keep external admission independent of local cache ownership.
+Use the [cross-package measurements](#cross-package-build-measurements)
 to choose the implementation and judge its net cost.
 
 #### Library units and reuse
@@ -299,14 +422,6 @@ owner and validation rule.
 | [Local sessions](architecture.md#local-compiler-sessions) | The build driver owns disposable query, body, MIR and eventually AOT records. A missing or evicted record triggers recomputation. A required external input that is absent or invalid fails the build. |
 | KBC, KAPP and AOT | The linker resolves current demands. Runtime verifies executable inputs and installed providers independently. Compiler records carry no installation or reload authority. |
 
-**15 · Audit reuse.** Compare [exact hits and partial sessions](spec/toolchain-tools.md#exact-build-reuse)
-against forced builds on the [four-package control](../benchmarks/README.md#incremental-builds-and-source-reload)
-and the mixed projects. After an exact miss, `kg build` can recover
-selected checked functions and MIR instances from local sessions.
-`kgc --incremental DIR` only reuses exact products today. Track hits,
-unsupported records, evictions, validation, IO and avoided work by stage.
-Identify which consumers force full upstream replay.
-
 **16 · Invalidation.** Share the dependency facts used by incremental
 builds and resident updates. Keep live compatibility checks at publication.
 Track interface answers separately from implementation reads, including
@@ -315,7 +430,12 @@ dependencies. On a changed input, recompute the affected answer and
 compare it with the previous one. Stop propagation along that edge if
 the answer is unchanged. Track code and source origins separately so a
 reused type check cannot hide a changed body or stale diagnostic range.
-Retain conservative checks where the read set is incomplete.
+A [broad workspace key](scale-audit/f-incremental.md) can exclude
+candidates before checking recorded answers. Test locating by stable
+owner and body within the current domain only for query families with
+complete dependencies. Retain conservative checks for all others.
+Compare unchanged callers after an unrelated declaration edit, a new
+candidate, a changed constant and an origin-only move with fresh builds.
 
 For example, changing the body of `rules.damage` requires new code and
 a new linked product. Combat can reuse a checked ordinary call if its
@@ -331,6 +451,13 @@ with a lowered representation for new generic demands. Resolve stable
 references to current owners and rebind source locations. Document the
 pair contract and reader changes before migrating producers and consumers.
 
+Use the [two-root experiment](scale-audit/evidence.md#two-applications-sharing-a-diamond)
+to distinguish a reusable caller from a linkable product. Keep stale
+pairs rejected under the existing contract. After a private helper edit
+both rebuilt applications must return 43 instead of 23. Count checked
+callers separately from rewritten files. Exercise a new generic demand
+with a private helper and no upstream source tree.
+
 A matching digest establishes consistency only. Reuse checked facts within
 a trusted compiler-owned store under the current toolchain, policy, target,
 provider contracts and dependency inputs. Preserve independent validation
@@ -338,11 +465,15 @@ for external pairs until an equivalent admission rule is demonstrated.
 Reject mismatched pairs, stale dependencies and invalid declarations even
 after recomputing checksums. Keep these paths separate in measurements.
 
-**18 · Persistent records and generated code.** Where 15 shows lost
-reuse, compare bounded, independently readable records with the current
-`sessions.bin`. Preserve complete input keys, atomic replacement and
-damage recovery. Extend MIR reuse first, retaining full parent identities
-for adapters. Measure AOT object reuse including relocation and linking.
+**18 · Persistent records and generated code.** Measure [duplicate retained keys](scale-audit/f-incremental.md)
+across both generations, work spent encoding later evictions, frame
+reads and publication lock time. Skip encoding only for keys already
+excluded by a monotone ceiling and recheck on insertion. Where 04
+shows lost reuse, compare independently readable bounded records with
+`sessions.bin`. Test concurrent cleanup and interrupted publication.
+Preserve complete input keys, atomic replacement and damage recovery.
+Extend MIR reuse first, retaining full parent identities for adapters.
+Measure AOT object reuse including relocation and linking.
 Defer Compact fragments until origin rebinding, retained updates and
 measured savings justify them.
 
@@ -368,6 +499,14 @@ inputs in the compiler boundary.
 | **21 · 2M and 5M sizing** | Increase one dimension at a time. Carry all three build routes forward. At the first failure report owner, stage, representation or allocation, work, peak and retained bytes. Repair and retest that boundary before claiming a larger successful route. |
 | **22 · 10M demonstration** | Build actual mixed sources and exercise the resulting artifacts. Publish the target table with measured values for each build route and execution mode, including misses, blocked and unrun cells. Distinguish a successful build from meeting the resource goals. |
 | **23 · Sustained operation** | At each viable size run repeated edits with fixed live game state, then vary actor count, coverage and heap independently. Hold and release old frames, closures and Futures. Record a memory time series across GC, rollback, retirement and teardown. Explain retained growth after owners disappear. |
+
+In 23 compare synchronized and staggered adoption at fixed live state.
+[Idle actors, selected units and source replay](scale-audit/l-reload.md)
+retain different data. Hold a queued invocation, closure, cold Future
+and suspended frame across edits. Change a lexical child and an ordinary
+callee separately. Verify selection, stale drafts and retry after a failed
+adoption. Measure unique live bytes before and after releasing each pin,
+collection, native retirement and teardown. Count shared pages once.
 
 Use 2M and 5M in place of the earlier single 3M probe to narrow the
 first failing interval between 1M and 10M. Keep larger sizing work
@@ -432,7 +571,7 @@ is a separate post-30 question requiring live-heap evidence.
 
 | Area | How it enters the schedule |
 | --- | --- |
-| Compiler and loader studies | Use [syntax](#typed-ast-performance-follow-up), [Sema](#sema-catalog-and-body-checking-performance), [parallelism](parallel-compilation-design.md) and [small-input loading](bytecode-size-and-loading-plan.md#open-result-for-small-inputs) as controls in 04–14. Reproduce current costs before adopting a proposal. |
+| Compiler and loader studies | Use [syntax](#typed-ast-performance-follow-up), [Sema](#sema-catalog-and-body-checking-performance), [parallelism](parallel-compilation-design.md) and [small-input loading](bytecode-size-and-loading-plan.md#open-result-for-small-inputs) as controls in 04–15. Reproduce current costs before adopting a proposal. |
 | Earlier performance gates | Keep [interpreter](#interpreter-performance-follow-up), [bytecode](#bytecode-optimization) and [collection](#collection-follow-ups) misses with their owners. Reuse relevant cases in 24–28. A new suite cannot close an older failed gate. |
 | Backend and product delivery | Existing [Cranelift AOT](#cranelift-aot-deployment) participates in scale tests. [New LLVM delivery](llvm-aot-design.md#implementation-and-evidence) has independent acceptance. Keep [Host integration](#host-integration-follow-ups), [tools](#toolchain-distribution-and-modes) and [documentation](#language-documentation-website) scoped separately. |
 | Verification and maintenance | Track [open CI results](#verification-and-open-ci-acceptance), [continuous verification](#continuous-verification-and-automated-testing), [test cost](#test-execution-cost) and [dependencies](#dependency-maintenance) continuously. Correctness and reload failures take priority at their owner. |
@@ -982,7 +1121,7 @@ current baseline. Their open acceptance conditions still apply.
    covers implicit lookup, sparse updates, actor entry and startup.
 
 Follow the [implementation order](#implementation-order) for remaining work.
-[08](#0711-reduce-peak-and-retained-memory) covers verifier storage.
+[08](#deployment-and-runtime-memory) covers verifier storage.
 [24–26](#value-layout-and-allocation) cover P2c and P2d. [27–30](#execution-performance-and-integration)
 cover interpreter and JIT acceptance. Use the [P2b-S inputs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
 for JIT isolation in 28 and sustained execution and reload in 30. Keep
@@ -2635,7 +2774,7 @@ and admission. Keep the independent solve and fresh update comparisons.
   remaining reference scans, partial-solve declaration indexing and
   membership-driven searches for constant and member users. Isolate
   signature assembly and admission before adding reverse indexes.
-- **15–19.** On the [four-package workload](../benchmarks/README.md#incremental-builds-and-source-reload)
+- **04, 16–19.** On the [four-package workload](../benchmarks/README.md#incremental-builds-and-source-reload)
   provider setup dominated a complete hit. Partial hits reduced work
   without a consistent latency gain. Measure the cost of revalidation
   and source reprojection before widening persistence.
@@ -2984,6 +3123,12 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Cross-layer audit follow-ups
 
+The [large-project review](scale-audit/README.md) and its [cross-layer
+design](scale-audit/architecture.md) supply the evidence for 04–23.
+Use the [reproductions](scale-audit/evidence.md) to distinguish observed
+compiler outcomes from proposed causes. The project steps above own the
+work and acceptance. Chapter letters only identify findings.
+
 The [implementation order](#implementation-order) schedules work
 from these [A01–A12 findings](architecture-audit/README.md). The notes
 below record the evidence and conditions for changing each owner.
@@ -3017,7 +3162,7 @@ sequence in 08 before [24](#value-layout-and-allocation).
    before relaxing forward admission. Index Watch changes per word.
    Recheck the four threshold pairs and isolate the masked backward limit.
    Keep optional Watch failure separate from required verification.
-- **19 · Package environment.** [A11.1](#package-acceptance-and-follow-ups)
+- **12, 19 · Package environment.** [A11.1](#package-acceptance-and-follow-ups)
    caps construction at 4,096 packages and 16,384 aliases. Bound actual growth
    across fresh construction, lookup, owner insertion and default imports.
    Preserve explicit caller policy, alias validity and cycle checks.
