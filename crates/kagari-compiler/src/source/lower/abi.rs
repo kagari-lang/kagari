@@ -15,6 +15,7 @@ use crate::source::{
     admission::CheckedModule,
     lower::{MirLoweringError, statics::static_contract},
 };
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::{
     declarations::{
         ConstDef, FnDecl,
@@ -32,6 +33,7 @@ use kagari_hir::hir::item::{
 };
 use kagari_sema::{
     aggregates::{CatalogView, traits::MethodDefault},
+    compile_input::declarations::ImplementationInput,
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
     typeck::{GenericBounds, scalar::ScalarValue},
@@ -70,13 +72,14 @@ pub(super) fn collect_module_abi(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
 ) -> Result<ModuleContract, MirLoweringError> {
-    project(module, catalog, false)
+    project(module, catalog, None, true)
 }
 
 pub(super) fn project(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
-    sparse: bool,
+    demand: Option<&[DefinitionId]>,
+    initial: bool,
 ) -> Result<ModuleContract, MirLoweringError> {
     let headers = module.headers();
     let environment = module.environment();
@@ -86,7 +89,11 @@ pub(super) fn project(
     // Admission already indexed the authorized provider functions. Preserve
     // source order without inspecting every script signature on each edit.
     let mut natives = Vec::new();
-    for native in module.admitted_natives() {
+    for native in initial
+        .then(|| module.admitted_natives())
+        .into_iter()
+        .flatten()
+    {
         let Some(ResolvedName::Function(id)) = environment
             .declarations()
             .definition_target(&native.declaration)
@@ -99,25 +106,29 @@ pub(super) fn project(
     }
     natives.sort_unstable_by_key(|(id, _)| id.index());
     let mut selected = Vec::new();
-    let items = if sparse {
-        // Free script functions and static contracts are projected once the
-        // concrete closure is known. Member contracts are needed during discovery.
-        selected.extend(headers.structs.iter().map(|it| Item::Struct(it.id)));
-        selected.extend(
-            headers
-                .native_types
-                .iter()
-                .map(|it| Item::NativeType(it.id)),
-        );
-        selected.extend(headers.enums.iter().map(|it| Item::Enum(it.id)));
-        selected.extend(headers.traits.iter().map(|it| Item::Trait(it.id)));
-        selected.extend(
-            headers
-                .consts
-                .iter()
-                .filter(|it| it.owner.is_none())
-                .map(|it| Item::Const(it.id)),
-        );
+    let mut implementations = Vec::new();
+    let items = if let Some(demand) = demand {
+        let declarations = environment.declarations();
+        for owner in demand {
+            let item = if owner.kind() == Some(DefinitionKind::Impl) {
+                let id = declarations
+                    .impl_target(owner)
+                    .ok_or(MirLoweringError::MissingBinding("source implementation"))?;
+                implementations.push(&headers.impls[id.index()]);
+                Item::Impl(id)
+            } else {
+                match declarations.definition_target(owner) {
+                    Some(ResolvedName::Struct(id)) => Item::Struct(id),
+                    Some(ResolvedName::NativeType(id)) => Item::NativeType(id),
+                    Some(ResolvedName::Enum(id)) => Item::Enum(id),
+                    Some(ResolvedName::Trait(id)) => Item::Trait(id),
+                    Some(ResolvedName::Const(id)) => Item::Const(id),
+                    Some(ResolvedName::TypeAlias(id)) => Item::TypeAlias(id),
+                    _ => return Err(MirLoweringError::MissingBinding("source declaration")),
+                }
+            };
+            selected.push(item);
+        }
         selected.extend(
             natives
                 .iter()
@@ -175,10 +186,19 @@ pub(super) fn project(
             Item::Module(_) | Item::Impl(_) | Item::TypeAlias(_) => {}
         }
     }
-    for header in &headers.impls {
+    let mut named_declarations =
+        named::collect(module, catalog, demand.map(|_| selected.as_slice()));
+    for header in implementations.into_iter().chain(
+        demand
+            .is_none()
+            .then_some(&headers.impls)
+            .into_iter()
+            .flatten(),
+    ) {
         let input = module
             .implementation(header.id)
-            .expect("admitted implementation");
+            .map_err(|_| MirLoweringError::MissingBinding("checked implementation"))?;
+        named_declarations.push(named::implementation(&input, catalog));
         let Some(_) = input.interface else {
             let methods = header
                 .methods
@@ -211,7 +231,7 @@ pub(super) fn project(
             continue;
         };
         public_items.push(PublicItem::InterfaceTable(Box::new(implementation_table(
-            module, catalog, header,
+            module, catalog, header, &input,
         ))));
     }
 
@@ -226,7 +246,7 @@ pub(super) fn project(
         }
     }
     Ok(ModuleContract {
-        named_declarations: named::collect(module, catalog, sparse.then_some(&selected)),
+        named_declarations,
         function_origins: Vec::new(),
         // Requirements are linked against checked owners after MIR uses are known.
         native_declarations,
@@ -240,11 +260,9 @@ fn implementation_table(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
     header: &Impl,
+    input: &ImplementationInput<'_>,
 ) -> InterfaceTable {
     let environment = module.environment();
-    let input = module
-        .implementation(header.id)
-        .expect("checked implementation");
     let interface = input.interface.expect("checked trait implementation");
     let trait_type = Ty::interface(interface.clone());
     InterfaceTable {
@@ -273,7 +291,7 @@ fn implementation_table(
         bounds: checked_bounds(catalog, &input.bounds),
         trait_type: trait_type.map_children(|ty| catalog.canonical_value_type(ty)),
         for_type: abi_type(catalog, input.receiver),
-        methods: implementation_methods_abi(module, catalog, header),
+        methods: implementation_methods_abi(module, catalog, header, input),
     }
 }
 
@@ -281,10 +299,8 @@ fn implementation_methods_abi(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
     item: &Impl,
+    owner: &ImplementationInput<'_>,
 ) -> Vec<FnDecl> {
-    let owner = module
-        .implementation(item.id)
-        .expect("admitted implementation");
     let mut result = item
         .methods
         .iter()

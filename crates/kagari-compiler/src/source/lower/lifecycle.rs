@@ -11,9 +11,12 @@ use crate::source::{
     },
 };
 use kagari_base::identity::{
-    ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
 };
-use kagari_exec::{exec_types::named::FunctionOrigin, updates::BodyClassification};
+use kagari_exec::{
+    exec_types::{ModuleContract, named::FunctionOrigin},
+    updates::BodyClassification,
+};
 use kagari_hir::hir::item::{Item, function::FunctionKind};
 use kagari_mir::function::MirFunction;
 use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
@@ -68,6 +71,34 @@ impl<'a> ModuleLowering<'a> {
             failed_in: None,
             ready: false,
         })
+    }
+
+    /// Project each requested header once, then follow only its new dependencies.
+    pub(in crate::source) fn extend_abi(
+        &mut self,
+        declarations: &[DefinitionId],
+        inputs: &ModuleLoweringInputs<'_>,
+        options: &MirLoweringOptions,
+        observe: impl FnOnce(&ModuleContract) -> Result<(), DefinitionReferenceError>,
+    ) -> Result<(), MirLoweringError> {
+        let scoped = inputs.scope_module(self.owner, &options.cancel)?;
+        self.layouts.pending_enums.extend(
+            declarations
+                .iter()
+                .filter(|id| id.kind() == Some(DefinitionKind::Enum))
+                .cloned(),
+        );
+        let delta = abi::project(self.owner, scoped.view(), Some(declarations), !self.ready)?;
+        if self.ready {
+            observe(&delta)?;
+            self.abi.public_items.extend(delta.public_items);
+            self.abi.named_declarations.extend(delta.named_declarations);
+            self.abi.private_types.extend(delta.private_types);
+            self.abi.trait_contracts.extend(delta.trait_contracts);
+        } else {
+            self.abi = delta;
+        }
+        Ok(())
     }
 
     /// Admit demand deltas and finish the local body/layout/bridge fixed point.
@@ -141,7 +172,6 @@ impl<'a> ModuleLowering<'a> {
     ) -> Result<(), MirLoweringError> {
         if !self.ready {
             if let Some(changes) = planner.changes {
-                self.abi = abi::project(module, planner.module_catalog, true)?;
                 changes.seed(module, planner)?;
             } else {
                 seed(module, planner)?;
@@ -256,6 +286,10 @@ impl<'a> ModuleLowering<'a> {
         self.functions.push(function);
     }
 
+    pub(in crate::source) fn has_pending_schemas(&self) -> bool {
+        !self.layouts.pending_enums.is_empty()
+    }
+
     pub fn is_ready(&self) -> bool {
         self.ready
     }
@@ -329,6 +363,11 @@ fn lower_body(
             }
         }
     };
+    if let Some(source) = &source
+        && planner.changes.is_some()
+    {
+        planner.reserve_local_cells(source, &function.instance)?;
+    }
     planner.check()?;
     planner.span_origin = None;
     #[cfg(test)]

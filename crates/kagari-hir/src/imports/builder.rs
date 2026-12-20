@@ -160,21 +160,10 @@ fn index_modules<'a>(
             .map(Vec::as_slice);
         // Reordered implementations require fresh identities. The default
         // ordering also needs a fresh inventory after a previous permutation.
-        let mut retained = prior
+        let retained = prior
             .filter(|_| order.is_none())
-            .and_then(|old| old.source_declarations(&old.unit_for_lowering(module)?));
-        if let Some(previous) = retained {
-            for (slot, item) in module.module.headers.impls.iter().enumerate() {
-                cancel.check()?;
-                let occurrence = previous
-                    .impl_identity(item.id)
-                    .and_then(|id| id.occurrence());
-                if occurrence.map(|id| id as usize) != Some(slot) {
-                    retained = None;
-                    break;
-                }
-            }
-        }
+            .and_then(|old| old.source_declarations(&old.unit_for_lowering(module)?))
+            .filter(|previous| !previous.reordered_impls());
         let records = match retained {
             Some(old) => Arc::clone(old),
             None => Arc::new(SourceDeclarations::collect(module, order, cancel)?),

@@ -2,11 +2,8 @@
 use super::{Result, SourceChanges, check, reject};
 use crate::program::ProgramCheckError;
 use crate::{
-    CheckedAnalysis,
-    db::signatures::SignedModule,
-    declarations::Declarations,
-    resolver::resolved::{Lookup, ResolvedName},
-    semantic::body_slots::BodyNode,
+    CheckedAnalysis, db::signatures::SignedModule, declarations::Declarations,
+    resolver::resolved::ResolvedName, semantic::body_slots::BodyNode,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -28,7 +25,7 @@ use kagari_hir::{
     },
 };
 use kagari_types::{names::NameNamespace, ty::TyKind};
-use std::sync::Arc;
+use std::{hash::Hash, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Lookups {
@@ -223,8 +220,14 @@ impl Lookups {
     ) -> Result<()> {
         let names = new.names.facts();
         let before = &old.names;
-        for name in before.items.spellings().chain(names.items.spellings()) {
+        let existing = before.items.spellings().map(|name| (name, false));
+        let incoming = names.items.spellings().map(|name| (name, true));
+        for (name, incoming) in existing.chain(incoming) {
             check(cancel)?;
+            // A spelling has a single entry containing all namespaces.
+            if incoming && before.items.entry(name, NameNamespace::Value).is_some() {
+                continue;
+            }
             for ns in NameNamespace::ALL {
                 let prev = target(&before.items, &before.catalog, name, ns);
                 let next = target(&names.items, &names.catalog, name, ns);
@@ -232,10 +235,16 @@ impl Lookups {
                     // A client can reach this binding through a module alias
                     // without ever binding its final name locally.
                     self.members.insert(name.to_owned());
-                    include(old, name, Lookup::Root, changed, cancel)?;
+                    for &owner in before.root_users(name) {
+                        check(cancel)?;
+                        changed.insert(owner_key(old, owner).clone());
+                    }
                     break;
                 }
             }
+        }
+        if !before.has_method_calls() {
+            return Ok(());
         }
         let catalog = old
             .aggregates
@@ -265,57 +274,78 @@ impl Lookups {
         changed: &mut HashSet<DefinitionId>,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        for old in modules.clone() {
-            check(cancel)?;
-            for name in &self.members {
+        if !self.members.is_empty() {
+            for old in modules.clone() {
                 check(cancel)?;
-                include(old, name, Lookup::Member, changed, cancel)?;
+                intersect(&self.members, old.names.member_users(), cancel, |owners| {
+                    for &owner in owners {
+                        check(cancel)?;
+                        changed.insert(owner_key(old, owner).clone());
+                    }
+                    Ok(())
+                })?;
             }
         }
-        // Constants can be folded through other constants, aliases and
-        // qualified paths. Propagate by checked identity, not spelling.
-        let mut pending = changed
-            .iter()
-            .filter(|id| id.kind() == Some(DefinitionKind::Const))
-            .cloned()
-            .collect::<Vec<_>>();
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let mut consumers = HashMap::<_, Vec<_>>::default();
-        for old in modules {
+        // Follow the checked identity across aliases and qualified paths.
+        // Close local chains before looking for consumers in other modules.
+        let mut pending = HashSet::default();
+        for id in changed.iter() {
             check(cancel)?;
-            for (constant, owners) in old.names.constant_users() {
-                check(cancel)?;
-                consumers.entry(constant).or_default().push((old, owners));
+            if id.kind() == Some(DefinitionKind::Const) {
+                pending.insert(id.clone());
             }
         }
-        while let Some(constant) = pending.pop() {
-            check(cancel)?;
-            for (old, owners) in consumers.remove(&constant).unwrap_or_default() {
-                for owner in owners {
-                    check(cancel)?;
-                    let key = owner_key(old, *owner);
-                    if changed.insert(key.clone()) && matches!(owner, BodyOwner::Const(_)) {
-                        pending.push(key.clone());
+        let mut local = Vec::new();
+        while !pending.is_empty() {
+            let mut next = HashSet::default();
+            for old in modules.clone() {
+                check(cancel)?;
+                let users = old.names.constant_users();
+                intersect(&pending, users, cancel, |owners| {
+                    local.push(owners);
+                    Ok(())
+                })?;
+                while let Some(owners) = local.pop() {
+                    for &owner in owners {
+                        check(cancel)?;
+                        let key = owner_key(old, owner);
+                        if changed.insert(key.clone()) && matches!(owner, BodyOwner::Const(_)) {
+                            if let Some(more) = users.get(key) {
+                                local.push(more.as_slice());
+                            }
+                            next.insert(key.clone());
+                        }
                     }
                 }
             }
+            pending = next;
         }
         Ok(())
     }
 }
 
-fn include(
-    old: &CheckedAnalysis,
-    name: &str,
-    kind: Lookup,
-    changed: &mut HashSet<DefinitionId>,
+// Probe the smaller set. Neither a single edit in a large module nor a
+// broad rename with a small importer requires walking the larger side.
+fn intersect<'a, K: Eq + Hash, V: AsRef<[BodyOwner]>>(
+    keys: &HashSet<K>,
+    users: &'a HashMap<K, V>,
     cancel: &CancellationToken,
+    mut visit: impl FnMut(&'a [BodyOwner]) -> Result<()>,
 ) -> Result<()> {
-    for owner in old.names.lookup_users(name, kind) {
-        check(cancel)?;
-        changed.insert(owner_key(old, *owner).clone());
+    if keys.len() < users.len() {
+        for key in keys {
+            check(cancel)?;
+            if let Some(owners) = users.get(key) {
+                visit(owners.as_ref())?;
+            }
+        }
+    } else {
+        for (key, owners) in users {
+            check(cancel)?;
+            if keys.contains(key) {
+                visit(owners.as_ref())?;
+            }
+        }
     }
     Ok(())
 }

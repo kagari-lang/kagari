@@ -316,7 +316,9 @@ impl HirNodes {
         parent.alloc_local_static_stmt(span, slot)
     }
 
-    pub(crate) fn local_statics(&self, owner: BodyOwner) -> &[StaticId] {
+    /// Local static declarations directly owned by this body, in source order.
+    /// The owner and returned slots belong to the same module arena.
+    pub fn local_statics(&self, owner: BodyOwner) -> &[StaticId] {
         self.local_statics.get(&owner).map_or(&[], Vec::as_slice)
     }
 

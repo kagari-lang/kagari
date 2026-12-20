@@ -388,12 +388,28 @@ impl ProjectView {
             }
             _ => Arc::new(ProgramExports::collect(&program, plan.as_ref(), cancel)?),
         };
+        // A missing pending row now also proves reuse of the exact impl
+        // arena and semantic environment. A fresh arena with no changed
+        // executable body still needs its own header admission.
+        let mut pending = HashMap::<_, Vec<_>>::default();
+        if let Some(edit) = &plan
+            && baseline.is_some_and(|prior| prior.admitted.get().is_some())
+        {
+            for module in program.modules() {
+                cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+                let file = module.lowered.source.id();
+                if !module.lowered.module.headers.impls.is_empty()
+                    && !edit.reuses_implementations(file, module)
+                {
+                    pending.insert(file, Vec::new());
+                }
+            }
+        }
         let changes = match plan {
             Some(plan) => plan.finish(&program, cancel)?,
             None => SourceChanges::default(),
         };
         if baseline.is_some_and(|prior| prior.admitted.get().is_some()) {
-            let mut pending = HashMap::<_, Vec<_>>::default();
             for id in &changes.changed {
                 cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
                 let module = program.member(id.module()).expect("checked edit owner");

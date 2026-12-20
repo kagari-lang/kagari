@@ -5,6 +5,7 @@ use crate::source::lower::{
     instances::{Instance, InstanceKey, InterfaceBridgeRequest, lexical_sites::LexicalSites},
     layouts::LayoutRoot,
 };
+use indexmap::IndexMap;
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
@@ -19,7 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 #[derive(Default)]
 pub(in crate::source::lower) struct InstanceState {
     pub instances: Vec<Instance>,
-    pub static_slots: Vec<StaticDescriptor<InstanceId>>,
+    pub static_slots: IndexMap<DefinitionId, StaticDescriptor<InstanceId>>,
     pub layout_roots: Vec<LayoutRoot>,
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,

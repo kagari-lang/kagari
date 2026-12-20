@@ -19,7 +19,7 @@ use kagari_exec::{
     },
 };
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct SourceInputs {
     pub sources: Vec<SourceRecord>,
@@ -28,11 +28,11 @@ pub(super) struct SourceInputs {
 
 pub(super) fn collect(
     program: &CheckedCompilation<'_>,
-    states: &[ScheduledModule<'_>],
+    states: &BTreeMap<usize, ScheduledModule<'_>>,
     cancel: &CancellationToken,
 ) -> Result<SourceInputs, DefinitionReferenceError> {
     let mut evidence = SourceEvidence::default();
-    for (module, state) in program.modules().iter().zip(states) {
+    for (module, state) in program.modules().iter().zip(states.values()) {
         check_cancel(cancel)?;
         let inventory = state.state.products().abi;
         let collected = update_source::collect(module, &inventory.named_declarations, cancel)?;
@@ -43,7 +43,7 @@ pub(super) fn collect(
     }
     evidence.canonical_order(cancel)?;
     let declarations = states
-        .iter()
+        .values()
         .flat_map(|state| &state.state.products().abi.named_declarations);
     lower(evidence, declarations, cancel)
 }

@@ -1,6 +1,6 @@
 //! Route foreign table obligations, not synthetic method applications, to the owner.
 use crate::source::{
-    admission::CheckedModule,
+    admission::CheckedCompilation,
     program::{SourceProgramError, update_requests::RequestQueue},
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
@@ -9,7 +9,7 @@ use kagari_mir::program::{ProgramError, ProgramErrorKind};
 use kagari_types::ty::Ty;
 
 pub(super) struct ForeignInterfaces<'a> {
-    pub modules: &'a [CheckedModule<'a>],
+    pub compilation: &'a CheckedCompilation<'a>,
     pub root: &'a ModuleIdentity,
     pub cancel: &'a CancellationToken,
 }
@@ -34,10 +34,10 @@ impl ForeignInterfaces<'_> {
             kind: ProgramErrorKind::Cancelled,
         })?;
         if !arguments.iter().all(Ty::is_concrete)
-            || !self
-                .modules
-                .iter()
-                .any(|module| module.source().module_identity() == implementation.module())
+            || self
+                .compilation
+                .module_index(implementation.module())
+                .is_none()
         {
             return Err(ProgramError {
                 module: Box::new(root.clone()),

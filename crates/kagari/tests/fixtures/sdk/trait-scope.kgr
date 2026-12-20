@@ -1,3 +1,11 @@
+mod hidden {
+    pub trait Marker<T> {}
+
+    pub type Alias = Marker<bool>;
+
+    pub fn installed(value: Marker<i32>) {}
+}
+
 mod types {
     pub trait Factory {
         fn make() -> i32;

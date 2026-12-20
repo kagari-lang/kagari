@@ -174,9 +174,7 @@ impl<'a> CheckedCompilation<'a> {
                 cancel,
             )
             .map_err(AdmissionError::invalid_evidence)?;
-        }
-        for module in compilation.modules() {
-            for body in &module.provenance.bodies {
+            for body in &compilation.modules[index].provenance.bodies {
                 let input = compilation.static_input(body, cancel)?;
                 if let Some(old) = baseline.statics.get(&body.declaration) {
                     if input != *old {
@@ -188,8 +186,7 @@ impl<'a> CheckedCompilation<'a> {
                     next.statics.insert_mut(body.declaration.clone(), input);
                 }
             }
-        }
-        for module in &mut compilation.modules {
+            let module = &mut compilation.modules[index];
             let added = |id: &DefinitionId| !baseline.statics.contains_key(id);
             module
                 .provenance
@@ -254,6 +251,13 @@ fn implementation_symbols(
         .aggregates()
         .scope(cancel)
         .map_err(|_| AdmissionError::Cancelled)?;
-    let declarations = named::implementations(module, &catalog);
+    let mut declarations = Vec::new();
+    for header in &module.headers().impls {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        declarations.push(named::implementation(
+            module.implementation(header.id)?.as_ref(),
+            &catalog,
+        ));
+    }
     Symbols::new(declarations.iter(), cancel).map_err(AdmissionError::invalid_evidence)
 }

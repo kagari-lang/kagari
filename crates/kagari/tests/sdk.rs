@@ -303,6 +303,12 @@ fn trait_scope_edits_match_fresh_selection_and_preserve_failed_replay() -> kagar
     assert_eq!(fresh.actor().call(fresh.bind::<(), i32>("run")?, ())?, 1);
     shared.reload_source(&candidate)?;
     assert_eq!(actor.call(run, ())?, 1);
+
+    // A newly exported closed alias can be the sole edge to its owner.
+    let previous = shared.patch_predecessor();
+    shared.reload_source(&format!("{candidate}\npub use crate::hidden::Alias;"))?;
+    assert_ne!(shared.patch_predecessor(), previous);
+    assert_eq!(actor.call(run, ())?, 1);
     Ok(())
 }
 

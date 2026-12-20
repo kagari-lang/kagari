@@ -786,7 +786,7 @@ pub(crate) fn check_bodies_controlled(
             let owner = BodyOwner::Function(function.id);
             if shared_valid
                 && let Some(previous) =
-                    prior.and_then(|prior| prior.function(function.id, declarations))
+                    prior.and_then(|prior| prior.function(function, declarations))
             {
                 // The declaration comparison already established that every
                 // installed local target is present in the candidate.

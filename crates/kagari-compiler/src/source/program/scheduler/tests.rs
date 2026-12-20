@@ -387,10 +387,9 @@ fn requested_bridge_products_materialize_in_the_exact_supplying_module() {
         Default::default(),
     )
     .unwrap();
-    scheduler.initialize_modules().unwrap();
-    scheduler.close().unwrap();
+    scheduler.close_program(Default::default()).unwrap();
     assert!(
-        scheduler.states[provider]
+        scheduler.states[&provider]
             .state
             .products()
             .functions
@@ -399,7 +398,7 @@ fn requested_bridge_products_materialize_in_the_exact_supplying_module() {
     );
     assert!(scheduler.requests.function(closed.clone()).unwrap());
     scheduler.close().unwrap();
-    let products = scheduler.states[provider].state.products();
+    let products = scheduler.states[&provider].state.products();
     let closed = products
         .functions
         .iter()
@@ -448,7 +447,7 @@ fn requested_bridge_products_materialize_in_the_exact_supplying_module() {
             .unwrap()
     );
     scheduler.close().unwrap();
-    let provider = scheduler.states[provider].state.products();
+    let provider = scheduler.states[&provider].state.products();
     for application in applications {
         assert!(provider.interface_instances.contains(&application));
         let wrapper = application.key.wrapper(&member).unwrap();

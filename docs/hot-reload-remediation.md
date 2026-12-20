@@ -141,7 +141,7 @@ required acceptance. Never claim unobserved CI results.
 
 ## Progress
 
-HR1–HR4 passed locally. HR5 active. HR6 and HR7 pending.
+HR1–HR5 passed locally. HR6 active. HR7 pending.
 
 * The SDK differential failed on H7 with an accepted ambiguous edit.
   Index method candidates by call site, including static receivers and
@@ -289,3 +289,45 @@ structure, formatting, workspace Clippy and diff checks passed.
   Focused tests passed (18 bytecode, seven Runtime, ten SDK/JIT), including
   cross-block branch rejection, independent vectors, compressed and split
   products. Structure, fmt, Clippy and diff checks passed.
+
+### HR5 evidence
+
+* Reuse natural impl ordinals in an unchanged arena. Keep an inverse
+  permutation only for reordered impls. Reuse header admission under the
+  same semantic inputs. Intersect changed spellings and constant identities
+  with existing use indexes and follow constants transitively.
+* Schedule only newly active owners or owners with demand. Follow ABI
+  references through later rounds, including default placements, closed
+  aliases, DTO methods and enum schemas. A first view without independent
+  evidence remains invalid under P4. Static grants include new applications
+  before the first read. The three-revision control failed on the last
+  read before the fix and returned 0, 0, 7 afterward.
+* Growing the unchanged graph from 2 to 18 modules, or independently
+  adding 16 impls, constants or sets of types, aliases and functions
+  preserves two initialized owners, two lowered and scanned bodies and
+  one named and one public provider record. Growing the requested
+  applications from one to three yields four bodies. The control initially
+  found 16 unrelated private types through unconditional layout roots.
+  File parsing, signature invalidation, module identity and provider
+  pairing, and a fresh arena's own header admission can still be linear.
+* In eight H7 pairs the 100k source time was 1299 / 1344 ms (1.033).
+  Body selection and reuse both reverse-resolved even unchanged free
+  functions. Match same-module free slots and spellings directly. Preserve
+  canonical lookup for movement, locals and methods. New measurements on
+  the same setup below use 12 alternating process pairs. Run hot_reload
+  in scale-100000 with source scale 2 and binary vm scale 101 and in
+  generic-100 with source generic 6. Compare process medians before first
+  call. The 100k source first call was 28 / 32 us with wide variation.
+
+| Edit | H7 / HR5 | Ratio | Range | Bootstrap 95% |
+| --- | --- | ---: | --- | --- |
+| 100k source | 1252.20 / 1220.13 ms | .972 | .938–1.013 | .959–.983 |
+| 100k one slot | 8.70 / 8.50 us | .977 | .933–1.000 | .966–.988 |
+| 100 applications | 9.86 / 9.72 ms | .983 | .951–1.039 | .968–1.020 |
+
+* Independent review caught the closed alias and local cell cases.
+  After timing, replace linear slot lookup with one insertion-ordered
+  inventory to avoid quadratic work for many cells. Recheck edits in HR7.
+  Eight Sema and 16 compiler tests passed. SDK checks included source
+  and decoded generics, static storage, default and explicit methods,
+  rejected replay and type exports. Structure, fmt, Clippy and diff passed.

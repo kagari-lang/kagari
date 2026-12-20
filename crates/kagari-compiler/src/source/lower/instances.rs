@@ -9,6 +9,7 @@ use crate::source::{
         scope_module_catalog,
     },
 };
+use indexmap::IndexMap;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
@@ -252,7 +253,7 @@ pub(super) struct InstancePlanner<'a> {
     pub(super) changes: Option<&'a Applications<'a>>,
     pub options: &'a MirLoweringOptions,
     pub instances: Vec<Instance>,
-    pub static_slots: Vec<StaticDescriptor<InstanceId>>,
+    pub static_slots: IndexMap<DefinitionId, StaticDescriptor<InstanceId>>,
     pub layout_roots: Vec<LayoutRoot>,
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,

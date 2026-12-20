@@ -256,12 +256,16 @@ impl ResolvedNames {
         }
     }
 
-    pub(crate) fn lookup_users(&self, name: &str, kind: Lookup) -> &[BodyOwner] {
-        let index = match kind {
-            Lookup::Root => &self.lookups,
-            Lookup::Member => &self.members,
-        };
-        index.get(name).map_or(&[], |users| users.as_slice())
+    pub(crate) fn root_users(&self, name: &str) -> &[BodyOwner] {
+        self.lookups.get(name).map_or(&[], |users| users.as_slice())
+    }
+
+    pub(crate) fn member_users(&self) -> &LookupUses<String> {
+        &self.members
+    }
+
+    pub(crate) fn has_method_calls(&self) -> bool {
+        !self.methods.is_empty()
     }
 
     pub(crate) fn may_use_method_scope(&self, callee: ExprId) -> bool {
@@ -287,10 +291,8 @@ impl ResolvedNames {
         self.methods.get(name).map_or(&[], |calls| calls.as_slice())
     }
 
-    pub(crate) fn constant_users(&self) -> impl Iterator<Item = (&DefinitionId, &[BodyOwner])> {
-        self.constants
-            .iter()
-            .map(|(id, users)| (id, users.as_slice()))
+    pub(crate) fn constant_users(&self) -> &LookupUses<DefinitionId> {
+        &self.constants
     }
 
     pub(crate) fn insert_expr(&mut self, id: ExprId, resolved: ResolvedName) {

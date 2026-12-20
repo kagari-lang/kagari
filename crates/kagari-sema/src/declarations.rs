@@ -445,6 +445,18 @@ impl Declarations {
         TypeConstructor::declaration(declaration.clone(), self.parameters_of(declaration).len())
     }
 
+    pub(crate) fn reordered_impls(&self) -> bool {
+        self.module
+            .source
+            .as_ref()
+            .is_some_and(|s| s.inventory.reordered_impls())
+    }
+
+    /// Maps a stable installed implementation to its current local slot.
+    pub fn impl_target(&self, owner: &DefinitionId) -> Option<ImplId> {
+        self.module.source.as_ref()?.inventory.impl_target(owner)
+    }
+
     /// Borrows the semantic identity assigned to a local implementation block.
     pub fn impl_identity(&self, id: ImplId) -> Option<&DefinitionId> {
         self.module.source.as_ref()?.inventory.impl_identity(id)

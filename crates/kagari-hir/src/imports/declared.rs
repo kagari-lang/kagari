@@ -49,6 +49,7 @@ pub struct SourceDeclarations {
     root: DefinitionId,
     records: DeclarationRecords,
     implementations: HashMap<ImplId, DefinitionId>,
+    reordered_impls: Option<Vec<ImplId>>,
     members: MemberNames,
 }
 
@@ -127,6 +128,7 @@ impl SourceDeclarations {
                 root: root.clone(),
                 records: DeclarationRecords::default(),
                 implementations: HashMap::default(),
+                reordered_impls: None,
                 members: MemberNames::default(),
             },
             occurrences: HashMap::default(),
@@ -315,6 +317,7 @@ impl SourceDeclarations {
             check_cancel(cancel)?;
             let owner = if let Some(order) = impl_order {
                 let occurrence = order[slot];
+
                 let members = &mut builder.result.members;
                 if occurrence as usize >= order.len()
                     || members
@@ -322,6 +325,13 @@ impl SourceDeclarations {
                         .is_some()
                 {
                     return Err(DefinitionReferenceError::InvalidContract);
+                }
+                if occurrence as usize != slot || builder.result.reordered_impls.is_some() {
+                    let inverse = builder
+                        .result
+                        .reordered_impls
+                        .get_or_insert_with(|| (0..order.len()).map(ImplId::new).collect());
+                    inverse[occurrence as usize] = item.id;
                 }
                 members.insert(&root, DefinitionKind::Impl, "", occurrence)?
             } else {
@@ -543,6 +553,24 @@ impl SourceDeclarations {
             .targets
             .iter()
             .map(|(key, record)| (*key, record))
+    }
+
+    /// True when an installed anonymous impl has moved from its source ordinal.
+    pub fn reordered_impls(&self) -> bool {
+        self.reordered_impls.is_some()
+    }
+
+    /// Resolve the installed occurrence against this specific source arena.
+    pub fn impl_target(&self, owner: &DefinitionId) -> Option<ImplId> {
+        let index = owner.occurrence()? as usize;
+        if index >= self.implementations.len() {
+            return None;
+        }
+        let id = self
+            .reordered_impls
+            .as_ref()
+            .map_or_else(|| ImplId::new(index), |order| order[index]);
+        (self.impl_identity(id) == Some(owner)).then_some(id)
     }
 
     pub fn impl_identity(&self, id: ImplId) -> Option<&DefinitionId> {

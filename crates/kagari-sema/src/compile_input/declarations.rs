@@ -33,6 +33,7 @@ pub struct ConstantValue<'a> {
 ///
 /// For `impl<T: Read> Box<T>`, `receiver` is `Box<T>`, `interface` is `None`, and
 /// `bounds` retains the `T: Read` requirement under the impl's binder identity.
+#[derive(Clone)]
 pub struct ImplementationInput<'a> {
     /// Canonical identity of the implementation, not a member method.
     pub declaration: DefinitionId,

@@ -22,8 +22,8 @@ use kagari_base::{
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{
-        ids::{BodyOwner, FunctionId, HirOwner, StaticId},
-        item::function::FunctionKind,
+        ids::{BodyOwner, HirOwner, StaticId},
+        item::function::{Function, FunctionKind},
     },
     lower::LoweredModule,
 };
@@ -65,6 +65,23 @@ pub(crate) struct RetainedBody {
     pub(crate) facts: Arc<BodyCheckResult>,
 }
 
+// In a checked module free functions have unique names. A matching
+// slot, kind and spelling therefore identify the same declaration.
+// Reordering or insertion can move slots. Methods and locals additionally
+// depend on their parent. Use the canonical map in all those cases.
+fn aligned_free(old: &CheckedAnalysis, current: &Function) -> bool {
+    current.kind == FunctionKind::User
+        && old
+            .lowered
+            .module
+            .headers
+            .functions
+            .get(current.id.index())
+            .is_some_and(|previous| {
+                previous.kind == FunctionKind::User && previous.name == current.name
+            })
+}
+
 impl<'a> PriorBodies<'a> {
     pub(crate) fn unchanged(self, new: &SignedModule) -> Option<&'a CheckedAnalysis> {
         (self.same_inputs && Arc::ptr_eq(&self.old.lowered, &new.lowered)).then_some(self.old)
@@ -72,14 +89,21 @@ impl<'a> PriorBodies<'a> {
 
     pub(crate) fn function(
         self,
-        id: FunctionId,
+        function: &Function,
         declarations: &Declarations,
     ) -> Option<RetainedBody> {
+        let id = function.id;
         let key = declarations.definition(ResolvedName::Function(id))?;
         if self.changed.contains(key) {
             return None;
         }
-        let ResolvedName::Function(previous) = self.old.declarations.definition_target(key)? else {
+        let previous = if aligned_free(self.old, function) {
+            id
+        } else if let ResolvedName::Function(previous) =
+            self.old.declarations.definition_target(key)?
+        {
+            previous
+        } else {
             return None;
         };
         let owner = BodyOwner::Function(previous);
@@ -296,6 +320,12 @@ impl<'a> UpdatePlan<'a> {
         self.baseline.exports().namespaces().get(owner)
     }
 
+    pub(super) fn reuses_implementations(&self, file: FileId, module: &CheckedAnalysis) -> bool {
+        self.prior(file).is_some_and(|prior| {
+            prior.same_inputs && Arc::ptr_eq(&prior.old.lowered, &module.lowered)
+        })
+    }
+
     pub(crate) fn prior(&self, file: FileId) -> Option<PriorBodies<'_>> {
         let old = *self.prior.get(&file)?;
         Some(PriorBodies {
@@ -383,11 +413,18 @@ fn select_bodies(
         let Some(body) = module.function_body(id) else {
             continue;
         };
-        let key = new
-            .declarations
-            .definition(ResolvedName::Function(id))
-            .expect("signed function");
-        let Some(ResolvedName::Function(previous)) = old.declarations.definition_target(key) else {
+        let key = || {
+            new.declarations
+                .definition(ResolvedName::Function(id))
+                .expect("signed function")
+        };
+        let previous = if aligned_free(old, function) {
+            id
+        } else if let Some(ResolvedName::Function(previous)) =
+            old.declarations.definition_target(key())
+        {
+            previous
+        } else {
             continue;
         };
         let enclosing_changed = if let FunctionKind::Local { block } = function.kind {
@@ -424,7 +461,7 @@ fn select_bodies(
                 != module.body_content_hash(BodyOwner::Function(id))
         };
         if enclosing_changed {
-            changed.insert(key.clone());
+            changed.insert(key().clone());
         }
     }
     for item in &module.headers.statics {

@@ -8,8 +8,11 @@ use crate::source::lower::{
     statics::static_contract,
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::statics::StaticDescriptor;
-use kagari_hir::hir::{ids::StaticId, item::Item};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, statics::StaticDescriptor};
+use kagari_hir::hir::{
+    ids::{BodyOwner, StaticId},
+    item::Item,
+};
 use kagari_mir::ids::{InstanceId, ModuleSlotId};
 use kagari_sema::resolver::resolved::ResolvedName;
 
@@ -71,10 +74,13 @@ impl InstancePlanner<'_> {
             closure: None,
             protocol: None,
         });
-        self.static_slots.push(StaticDescriptor {
-            contract,
-            initializer: id,
-        });
+        self.static_slots.insert(
+            contract.declaration.clone(),
+            StaticDescriptor {
+                contract,
+                initializer: id,
+            },
+        );
         self.record_layout_root(
             &module.environment().signatures().statics()[&item],
             &Default::default(),
@@ -83,16 +89,57 @@ impl InstancePlanner<'_> {
         Ok(())
     }
 
+    // A new application inherits access to the lexical family's cells
+    // even if its first body never reads them. A later replacement can
+    // start reading them, but cannot extend its installed permissions.
+    pub(crate) fn reserve_local_cells(
+        &mut self,
+        source: &DefinitionId,
+        application: &ConcreteFunctionIdentity,
+    ) -> Result<(), MirLoweringError> {
+        let supplier = self
+            .declaration_module(source)
+            .ok_or(MirLoweringError::MissingBinding("authored source"))?;
+        if supplier.headers().statics.is_empty() {
+            return Ok(());
+        }
+        let environment = supplier.environment();
+        let mut current = Some(source);
+        let mut fresh = false;
+        while let Some(id) = current {
+            self.check()?;
+            current = id.parent();
+            let Some(ResolvedName::Function(owner)) =
+                environment.declarations().definition_target(id)
+            else {
+                continue;
+            };
+            for &cell in supplier.local_statics(BodyOwner::Function(owner)) {
+                if !fresh {
+                    if self
+                        .changes
+                        .expect("source update")
+                        .installed(application, &self.options.cancel)?
+                    {
+                        return Ok(());
+                    }
+                    fresh = true;
+                }
+                let declaration = environment
+                    .definition(ResolvedName::Static(cell))
+                    .ok_or(MirLoweringError::MissingBinding("local static owner"))?;
+                self.static_slot(declaration.clone())?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn static_slot(
         &mut self,
         declaration: DefinitionId,
     ) -> Result<ModuleSlotId, MirLoweringError> {
         self.check()?;
-        if let Some(index) = self
-            .static_slots
-            .iter()
-            .position(|slot| slot.contract.declaration == declaration)
-        {
+        if let Some(index) = self.static_slots.get_index_of(&declaration) {
             return Ok(ModuleSlotId::new(index));
         }
         let supplier =
@@ -134,10 +181,13 @@ impl InstancePlanner<'_> {
         }
         let slot = ModuleSlotId::new(self.static_slots.len());
         self.span_origin = previous;
-        self.static_slots.push(StaticDescriptor {
-            contract,
-            initializer: InstanceId::new(initializer),
-        });
+        self.static_slots.insert(
+            contract.declaration.clone(),
+            StaticDescriptor {
+                contract,
+                initializer: InstanceId::new(initializer),
+            },
+        );
         Ok(slot)
     }
 }

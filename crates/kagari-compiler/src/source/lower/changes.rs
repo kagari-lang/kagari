@@ -77,31 +77,25 @@ impl<'a> ModuleLoweringInputs<'a> {
         }
         // An inherited body is installed by the implementing module, which
         // may be outside the edited trait's source dependency closure.
-        if !defaults.is_empty() {
-            for module in self.compilation.modules() {
-                cancel.check()?;
-                if module.headers().impls.is_empty() {
-                    continue;
-                }
-                let owner = module.source().module_identity();
-                let scoped = self.scope_module(module, cancel)?;
-                let catalog = scoped.view();
-                for implementation in catalog.implementations_in(owner) {
-                    let Some(methods) = defaults.get(&implementation.trait_type.declaration) else {
-                        continue;
-                    };
-                    for &method in methods {
-                        cancel.check()?;
-                        if !implementation.methods.contains_key(method)
-                            && let Some(placement) =
-                                catalog.implementation_method_target(implementation, method)
-                        {
-                            activate(owner);
-                            roots
-                                .entry(owner.clone())
-                                .or_default()
-                                .push(placement.clone());
-                        }
+        for (trait_id, methods) in defaults {
+            for implementation in self
+                .catalog
+                .declared_trait_implementations(trait_id, cancel)
+            {
+                let implementation = implementation?;
+                for method in &methods {
+                    cancel.check()?;
+                    if !implementation.methods.contains_key(*method)
+                        && let Some(placement) = self
+                            .catalog
+                            .implementation_method_target(implementation, method)
+                    {
+                        let owner = implementation.id.module();
+                        activate(owner);
+                        roots
+                            .entry(owner.clone())
+                            .or_default()
+                            .push(placement.clone());
                     }
                 }
             }
@@ -131,6 +125,10 @@ impl<'a> ModuleLoweringInputs<'a> {
 }
 
 impl Applications<'_> {
+    pub(super) fn roots(&self, owner: &ModuleIdentity) -> &[DefinitionId] {
+        self.roots.get(owner).map_or(&[], Vec::as_slice)
+    }
+
     pub(super) fn installed(
         &self,
         id: &ConcreteFunctionIdentity,
@@ -155,7 +153,7 @@ impl Applications<'_> {
                 planner.static_slot(declaration.clone())?;
             }
         }
-        for declaration in self.roots.get(owner).into_iter().flatten() {
+        for declaration in self.roots(owner) {
             planner.check()?;
             if declaration.kind() == Some(DefinitionKind::Impl)
                 && let Some(implementation) =
@@ -239,7 +237,7 @@ impl Applications<'_> {
                 state
                     .instances
                     .static_slots
-                    .iter()
+                    .values()
                     .filter_map(|slot| slot.contract.local_owner()),
             )
             .chain(self.aliases.get(owner).into_iter().flatten().copied())
@@ -272,7 +270,7 @@ impl Applications<'_> {
             }
             state.abi.named_declarations.push(named);
         }
-        for slot in &state.instances.static_slots {
+        for slot in state.instances.static_slots.values() {
             cancel.check()?;
             if &slot.contract.supplier == owner && slot.contract.visibility == Visibility::Public {
                 state

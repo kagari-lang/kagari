@@ -68,7 +68,7 @@ impl ModuleLowering<'_> {
             enumerations: self.layouts.enumerations,
             identity: module.source().module_identity().clone(),
             source_name: module.source().name().to_owned(),
-            module_slots: self.instances.static_slots,
+            module_slots: self.instances.static_slots.into_values().collect(),
             abi: self.abi,
             functions: self.functions,
         };

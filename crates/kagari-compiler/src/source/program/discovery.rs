@@ -1,7 +1,6 @@
 //! Delta use extraction and contract-owned construction closure over retained summaries.
 
 use crate::source::{
-    admission::CheckedModule,
     lower::{
         MirLoweringError, ModuleLoweringInputs, ModuleLoweringProducts,
         instances::MirLoweringOptions,
@@ -38,7 +37,7 @@ use kagari_mir::program::construction::{
 };
 use kagari_types::ty::{Ty, substitution::TypeTransformError};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     mem,
 };
 
@@ -134,7 +133,7 @@ enum NativeSection {
 #[derive(Default)]
 pub(super) struct Discovery {
     pub views: Views,
-    cursors: Vec<ProductCursor>,
+    cursors: HashMap<usize, ProductCursor>,
     materialized: HashSet<ConcreteFunctionIdentity>,
     interfaces: HashSet<InterfaceTableApplication>,
     foreign: HashSet<(usize, InterfaceTableApplication)>,
@@ -145,17 +144,16 @@ pub(super) struct Discovery {
 impl Discovery {
     pub fn scan(
         &mut self,
-        states: &mut [ScheduledModule<'_>],
+        states: &mut BTreeMap<usize, ScheduledModule<'_>>,
+        processed: &[usize],
         inputs: &ModuleLoweringInputs<'_>,
         requests: &mut RequestQueue,
         required: &mut Requirements,
-        root: &ModuleIdentity,
         options: &MirLoweringOptions,
     ) -> Result<(), SourceProgramError> {
         let compilation = inputs.compilation;
         let sources = compilation.modules();
-        self.cursors
-            .resize_with(states.len(), ProductCursor::default);
+        let root = compilation.root();
         let error = |error| lowering_error(root, error);
         let boxing_error = |error| SourceProgramError::Update {
             stage: "discover nested boxing demands",
@@ -163,12 +161,11 @@ impl Discovery {
         };
         // Register the whole new output batch before routing uses. Otherwise a
         // generated adapter in a later module could be mistaken for a source root.
-        for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
-            if !retained.state.is_ready() {
-                continue;
-            }
+        for &index in processed {
+            let source = &sources[index];
+            let retained = &states[&index];
             let products = retained.state.products();
-            let cursor = self.cursors[index];
+            let cursor = self.cursors.get(&index).copied().unwrap_or_default();
             let owner = source.source().module_identity();
             cursor
                 .activate(owner, &products, required, &mut self.views, &options.cancel)
@@ -237,25 +234,36 @@ impl Discovery {
             }
         }
         let foreign = ForeignInterfaces {
-            modules: sources,
+            compilation,
             root,
             cancel: &options.cancel,
         };
-        for (index, source) in sources.iter().take(states.len()).enumerate() {
-            if !states[index].state.is_ready() {
-                continue;
-            }
-            let mut foreign_calls = mem::take(&mut states[index].state.foreign_calls);
-            let products = states[index].state.products();
-            let cursor = self.cursors[index];
+        for &index in processed {
+            let source = &sources[index];
+            let mut foreign_calls = mem::take(
+                &mut states
+                    .get_mut(&index)
+                    .expect("processed module")
+                    .state
+                    .foreign_calls,
+            );
+            let products = states[&index].state.products();
+            let cursor = self.cursors.get(&index).copied().unwrap_or_default();
             let caller = source.source().module_identity();
             if !cursor.activated {
                 for demand in compilation.collection_demands(index) {
                     let provider = compilation
                         .module_index(demand.provider())
-                        .and_then(|i| states.get(i));
-                    self.request_collection(demand, provider, requests, required, &options.cancel)
-                        .map_err(|cause| lowering_error(caller, cause))?;
+                        .and_then(|i| states.get(&i));
+                    self.request_collection(
+                        demand,
+                        provider,
+                        inputs,
+                        requests,
+                        required,
+                        &options.cancel,
+                    )
+                    .map_err(|cause| lowering_error(caller, cause))?;
                 }
             }
             for (bridge, function_index, function) in products.functions[cursor.functions..]
@@ -379,19 +387,22 @@ impl Discovery {
                     }
                 }
             }
-            self.cursors[index] = ProductCursor {
-                functions: products.functions.len(),
-                bridges: products.bridge_functions.len(),
-                natives: products.native_targets.len(),
-                interfaces: products.interface_instances.len(),
-                boxing_proofs: products.boxing_proofs.len(),
-                activated: true,
-                proof_owners: products.proof_owners.len(),
-                structures: products.structures.len(),
-                enumerations: products.enumerations.len(),
-                classifications: products.classifications.len(),
-                sources: products.source_bodies.len(),
-            };
+            self.cursors.insert(
+                index,
+                ProductCursor {
+                    functions: products.functions.len(),
+                    bridges: products.bridge_functions.len(),
+                    natives: products.native_targets.len(),
+                    interfaces: products.interface_instances.len(),
+                    boxing_proofs: products.boxing_proofs.len(),
+                    activated: true,
+                    proof_owners: products.proof_owners.len(),
+                    structures: products.structures.len(),
+                    enumerations: products.enumerations.len(),
+                    classifications: products.classifications.len(),
+                    sources: products.source_bodies.len(),
+                },
+            );
         }
         Ok(())
     }
@@ -402,6 +413,7 @@ impl Discovery {
         &self,
         demand: &CollectionDemand,
         provider: Option<&ScheduledModule<'_>>,
+        inputs: &ModuleLoweringInputs<'_>,
         requests: &mut RequestQueue,
         required: &mut Requirements,
         cancel: &CancellationToken,
@@ -420,7 +432,7 @@ impl Discovery {
         required.evidence(owner, &demand.collection, cancel)?;
         required.evidence(owner, &demand.entries, cancel)?;
         for operation in operations {
-            if !self.materialized.contains(&operation) {
+            if !self.materialized.contains(&operation) && !inputs.installed(&operation, cancel)? {
                 requests.function(operation)?;
             }
         }
@@ -448,19 +460,17 @@ impl Discovery {
 
     pub fn close_constructions(
         &self,
-        states: &[ScheduledModule<'_>],
-        sources: &[CheckedModule<'_>],
+        states: &BTreeMap<usize, ScheduledModule<'_>>,
         requests: &mut RequestQueue,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
     ) -> Result<bool, SourceProgramError> {
         let views = states
-            .iter()
-            .zip(sources)
-            .map(|(retained, source)| {
+            .values()
+            .map(|retained| {
                 let products = retained.state.products();
                 ConstructionModule {
-                    identity: source.source().module_identity(),
+                    identity: retained.identity,
                     functions: products.functions,
                     bridge_functions: products.bridge_functions,
                     native_targets: products.native_targets,

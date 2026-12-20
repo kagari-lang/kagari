@@ -19,6 +19,7 @@ use std::collections::HashSet;
 fn static_grants_follow_one_owner_and_cells_survive_rejection() -> Result<()> {
     let before = include_str!("../../../tests/fixtures/local-static-before.kgr");
     let added = include_str!("../../../tests/fixtures/local-static-added.kgr");
+    let inactive = include_str!("../../../tests/fixtures/local-static-inactive.kgr");
     let updated = include_str!("../../../tests/fixtures/local-static-updated.kgr");
     let engine = Engine::builder().build()?;
     let program = engine.compile(before)?.into_shared();
@@ -28,6 +29,10 @@ fn static_grants_follow_one_owner_and_cells_survive_rejection() -> Result<()> {
     assert_eq!(actor.call(run, (false,))?, 0);
     program.reload_source(added)?;
     assert_eq!(actor.call(run, (false,))?, 1);
+    // next<i64> first appears while count is unused. Its replacement
+    // must inherit the grant when it starts accessing the existing cell.
+    program.reload_source(inactive)?;
+    assert_eq!(actor.call(run, (true,))?, 42);
     program.reload_source(updated)?;
     assert_eq!(actor.call(run, (true,))?, 3);
     assert_eq!(idle.call(run, (true,))?, 2);

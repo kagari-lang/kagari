@@ -3,7 +3,11 @@ use crate::source::{
     admission::CheckedModule,
     lower::{MirLoweringError, instances::InstancePlanner, interface_bridges::InterfaceBridges},
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+    span::Span,
+};
 use kagari_exec::{
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
     slots::FunctionTypeFacts,
@@ -31,6 +35,7 @@ pub(super) struct Layouts {
     pub enumerations: Vec<EnumLayout>,
     seen: HashSet<Ty>,
     seeded: bool,
+    pub pending_enums: Vec<DefinitionId>,
     functions: usize,
     bridges: usize,
     native_targets: usize,
@@ -86,7 +91,7 @@ impl Layouts {
             max_checks: planner.options.max_type_nodes,
             max_depth: planner.options.max_type_depth,
         };
-        if !self.seeded {
+        if !self.seeded || !self.pending_enums.is_empty() {
             // Seed declaration-owned layouts in stable order. A foreign type
             // visible during resolution needs storage only when a closed use
             // below (including a field or a selected adapter) demands it.
@@ -100,8 +105,22 @@ impl Layouts {
                     &planner.options.cancel,
                 )?;
             }
-            for structure in catalog
-                .structures_in(owner)
+            // Only new structs and concrete uses require storage. Each
+            // projected enum also owns its schema, including open templates
+            // reached from a signature in a later discovery round.
+            let roots = planner.changes.map(|changes| {
+                if self.seeded {
+                    &[][..]
+                } else {
+                    changes.roots(owner)
+                }
+            });
+            let full = roots.is_none().then_some(catalog);
+            let changed = roots.into_iter().flatten();
+            for structure in full
+                .into_iter()
+                .flat_map(|catalog| catalog.structures_in(owner))
+                .chain(changed.filter_map(|id| catalog.structure(id)))
                 .filter(|item| item.generic_params.is_empty())
             {
                 planner.check()?;
@@ -118,7 +137,15 @@ impl Layouts {
                         .map(|span| (owner.clone(), span)),
                 ));
             }
-            for enumeration in catalog.enumerations_in(owner) {
+            for enumeration in full
+                .into_iter()
+                .flat_map(|catalog| catalog.enumerations_in(owner))
+                .chain(
+                    mem::take(&mut self.pending_enums)
+                        .iter()
+                        .filter_map(|id| catalog.enumeration(id)),
+                )
+            {
                 planner.check()?;
                 let nominal = NominalTy {
                     associated_types: Default::default(),

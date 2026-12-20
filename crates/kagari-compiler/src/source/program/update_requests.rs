@@ -8,10 +8,15 @@ use indexmap::IndexSet;
 use kagari_base::identity::{ModuleIdentity, references::DefinitionReferenceError};
 use kagari_exec::exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication};
 use kagari_types::ty::{Ty, TyKind};
-use std::{collections::HashMap, mem};
+use std::{
+    collections::{BTreeSet, HashMap},
+    mem,
+};
 
-pub(super) struct RequestQueue {
-    modules: HashMap<ModuleIdentity, ModuleRequests>,
+pub(super) struct RequestQueue<'a> {
+    compilation: &'a CheckedCompilation<'a>,
+    modules: HashMap<usize, ModuleRequests>,
+    pending: BTreeSet<usize>,
 }
 
 #[derive(Default)]
@@ -41,29 +46,25 @@ impl RequestCursor {
             boxes: requests.boxes.len(),
         }
     }
-
-    fn has_pending(&self, requests: &ModuleRequests) -> bool {
-        self.functions < requests.functions.len()
-            || self.constructions < requests.constructions.len()
-            || self.layouts < requests.layouts.len()
-            || self.boxes < requests.boxes.len()
-    }
 }
 
-impl RequestQueue {
-    pub fn new(compilation: &CheckedCompilation<'_>) -> Self {
+impl<'a> RequestQueue<'a> {
+    pub fn new(compilation: &'a CheckedCompilation<'a>) -> Self {
         Self {
-            modules: compilation
-                .modules()
-                .iter()
-                .map(|module| {
-                    (
-                        module.source().module_identity().clone(),
-                        ModuleRequests::default(),
-                    )
-                })
-                .collect(),
+            compilation,
+            modules: HashMap::new(),
+            pending: BTreeSet::new(),
         }
+    }
+
+    fn index(&self, owner: &ModuleIdentity) -> Result<usize, MirLoweringError> {
+        self.compilation
+            .module_index(owner)
+            .ok_or(MirLoweringError::MissingBinding("requested output module"))
+    }
+
+    pub fn take_batch(&mut self) -> BTreeSet<usize> {
+        mem::take(&mut self.pending)
     }
 
     /// Deliver only newly appended requests; retain the inventory for deduplication.
@@ -71,7 +72,11 @@ impl RequestQueue {
         &mut self,
         owner: &ModuleIdentity,
     ) -> Result<LoweringRequests, MirLoweringError> {
-        let module = self.module_mut(owner)?;
+        let index = self.index(owner)?;
+        self.pending.remove(&index);
+        let Some(module) = self.modules.get_mut(&index) else {
+            return Ok(LoweringRequests::default());
+        };
         let cursor = &module.delivered;
         let delta = LoweringRequests {
             functions: module.functions.as_slice()[cursor.functions..]
@@ -97,18 +102,7 @@ impl RequestQueue {
     }
 
     pub fn has_pending(&self) -> bool {
-        self.modules
-            .values()
-            .any(|module| module.delivered.has_pending(module))
-    }
-
-    fn module_mut(
-        &mut self,
-        owner: &ModuleIdentity,
-    ) -> Result<&mut ModuleRequests, MirLoweringError> {
-        self.modules
-            .get_mut(owner)
-            .ok_or(MirLoweringError::MissingBinding("requested output module"))
+        !self.pending.is_empty()
     }
 
     pub fn function(
@@ -123,8 +117,12 @@ impl RequestQueue {
         instance: ConcreteFunctionIdentity,
         origin: Option<ForeignCallOrigin>,
     ) -> Result<bool, MirLoweringError> {
-        let module = self.module_mut(instance.module())?;
+        let owner = self.index(instance.module())?;
+        let module = self.modules.entry(owner).or_default();
         let (index, inserted) = module.functions.insert_full(instance);
+        if inserted {
+            self.pending.insert(owner);
+        }
         if inserted && let Some(origin) = origin {
             module
                 .function_origins
@@ -141,20 +139,34 @@ impl RequestQueue {
         &mut self,
         instance: InterfaceTableApplication,
     ) -> Result<bool, MirLoweringError> {
-        Ok(self
-            .module_mut(instance.key.module())?
+        let owner = self.index(instance.key.module())?;
+        let inserted = self
+            .modules
+            .entry(owner)
+            .or_default()
             .constructions
-            .insert(instance))
+            .insert(instance);
+        if inserted {
+            self.pending.insert(owner);
+        }
+        Ok(inserted)
     }
 
     pub fn boxing(
         &mut self,
         instance: InterfaceTableApplication,
     ) -> Result<bool, MirLoweringError> {
-        Ok(self
-            .module_mut(instance.key.module())?
+        let owner = self.index(instance.key.module())?;
+        let inserted = self
+            .modules
+            .entry(owner)
+            .or_default()
             .boxes
-            .insert(instance))
+            .insert(instance);
+        if inserted {
+            self.pending.insert(owner);
+        }
+        Ok(inserted)
     }
 
     pub fn layout(&mut self, ty: Ty) -> Result<bool, MirLoweringError> {
@@ -163,10 +175,12 @@ impl RequestQueue {
                 "requested aggregate layout",
             ));
         };
-        Ok(self
-            .module_mut(nominal.declaration.module())?
-            .layouts
-            .insert(ty))
+        let owner = self.index(nominal.declaration.module())?;
+        let inserted = self.modules.entry(owner).or_default().layouts.insert(ty);
+        if inserted {
+            self.pending.insert(owner);
+        }
+        Ok(inserted)
     }
 }
 

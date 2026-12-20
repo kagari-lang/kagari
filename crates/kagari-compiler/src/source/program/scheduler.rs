@@ -47,10 +47,10 @@ pub(super) struct Scheduler<'a> {
     root: &'a ModuleIdentity,
     options: &'a MirLoweringOptions,
     inputs: ModuleLoweringInputs<'a>,
-    states: Vec<ScheduledModule<'a>>,
-    requests: RequestQueue,
+    states: BTreeMap<usize, ScheduledModule<'a>>,
+    requests: RequestQueue<'a>,
     discovery: Discovery,
-    requirements: Requirements,
+    requirements: Requirements<'a>,
 }
 
 impl<'a> Scheduler<'a> {
@@ -58,8 +58,8 @@ impl<'a> Scheduler<'a> {
         compilation: &'a CheckedCompilation<'a>,
         root: &'a ModuleIdentity,
         options: &'a MirLoweringOptions,
-        requests: RequestQueue,
-        requirements: Requirements,
+        requests: RequestQueue<'a>,
+        requirements: Requirements<'a>,
     ) -> Result<Self, SourceProgramError> {
         let inputs = ModuleLoweringInputs::new(compilation, &options.cancel)
             .map_err(|error| lowering_error(root, error))?;
@@ -68,7 +68,7 @@ impl<'a> Scheduler<'a> {
             root,
             options,
             inputs,
-            states: Vec::new(),
+            states: BTreeMap::new(),
             requests,
             discovery: Discovery::default(),
             requirements,
@@ -91,12 +91,11 @@ impl<'a> Scheduler<'a> {
                 &self.options.cancel,
             )
             .map_err(|e| lowering_error(self.root, e))?;
-        self.initialize_modules()?;
         loop {
             self.close()?;
             let exports = exports::for_changes(
                 self.compilation,
-                self.states.iter().map(|module| module.state.products()),
+                self.states.values().map(|module| module.state.products()),
                 base,
                 changes,
                 &self.options.cancel,
@@ -145,12 +144,19 @@ impl<'a> Scheduler<'a> {
     }
 
     fn initialize_modules(&mut self) -> Result<(), SourceProgramError> {
-        for module in self.compilation.modules() {
-            let identity = module.source().module_identity();
-            let state = ModuleLowering::initialize(module, &self.inputs, self.options)
-                .map_err(|error| lowering_error(identity, error))?;
-            self.states.push(ScheduledModule { identity, state });
+        for index in 0..self.compilation.modules().len() {
+            self.initialize(index)?;
         }
+        Ok(())
+    }
+
+    fn initialize(&mut self, index: usize) -> Result<(), SourceProgramError> {
+        let module = &self.compilation.modules()[index];
+        let identity = module.source().module_identity();
+        let state = ModuleLowering::initialize(module, &self.inputs, self.options)
+            .map_err(|error| lowering_error(identity, error))?;
+        self.states
+            .insert(index, ScheduledModule { identity, state });
         Ok(())
     }
 
@@ -166,10 +172,10 @@ impl<'a> Scheduler<'a> {
             let processed = self.process_pending()?;
             self.discovery.scan(
                 &mut self.states,
+                &processed,
                 &self.inputs,
                 &mut self.requests,
                 &mut self.requirements,
-                self.root,
                 self.options,
             )?;
             self.discovery
@@ -182,11 +188,8 @@ impl<'a> Scheduler<'a> {
                     &mut self.requests,
                 )
                 .map_err(|e| lowering_error(self.root, e))?;
-            let newly_required = self.states.iter().any(|module| {
-                !module.state.is_ready() && !self.requirements.dormant(module.identity)
-            });
-            if newly_required || self.requests.has_pending() {
-                if !processed {
+            if self.requirements.has_pending() || self.requests.has_pending() {
+                if processed.is_empty() {
                     return Err(lowering_error(
                         self.root,
                         MirLoweringError::MissingBinding("requested output module"),
@@ -196,7 +199,6 @@ impl<'a> Scheduler<'a> {
             }
             if self.discovery.close_constructions(
                 &self.states,
-                self.compilation.modules(),
                 &mut self.requests,
                 self.root,
                 self.options,
@@ -206,27 +208,65 @@ impl<'a> Scheduler<'a> {
         }
     }
 
-    fn process_pending(&mut self) -> Result<bool, SourceProgramError> {
-        let mut processed = false;
-        for retained in &mut self.states {
+    fn process_pending(&mut self) -> Result<Vec<usize>, SourceProgramError> {
+        // Compilation indices, not arrival order, determine processing order.
+        // A request can wake a dormant owner or extend a ready one.
+        let modules = self.compilation.modules();
+        let mut batch = self.requests.take_batch();
+        for &index in &batch {
+            self.requirements
+                .activate(modules[index].source().module_identity());
+        }
+        while let Some(owner) = self.requirements.next_owner() {
+            let index = self.compilation.module_index(&owner).ok_or_else(|| {
+                lowering_error(&owner, MirLoweringError::MissingBinding("activated module"))
+            })?;
+            for demand in self.compilation.collection_demands(index) {
+                self.requirements
+                    .collection(demand, self.inputs.catalog(), &self.options.cancel)
+                    .map_err(|e| lowering_error(&owner, e.into()))?;
+            }
+            batch.insert(index);
+        }
+        let mut declarations = self.requirements.take_declarations();
+        for owner in declarations.iter().flat_map(|items| items.keys()) {
+            batch.insert(self.compilation.module_index(owner).expect("checked owner"));
+        }
+        let mut processed = Vec::with_capacity(batch.len());
+        for index in batch {
+            if !self.states.contains_key(&index) {
+                self.initialize(index)?;
+            }
+            let retained = self.states.get_mut(&index).expect("initialized module");
             let identity = retained.identity;
             let delta = self
                 .requests
                 .take_pending(identity)
                 .map_err(|error| lowering_error(identity, error))?;
-            if !delta.is_empty() {
-                self.requirements.activate(identity);
+            if let Some(pending) = &mut declarations {
+                let mut items = pending.remove(identity).unwrap_or_default();
+                if !retained.state.is_ready() || !items.is_empty() {
+                    items.sort_unstable();
+                    retained
+                        .state
+                        .extend_abi(&items, &self.inputs, self.options, |abi| {
+                            self.requirements.observe(abi, &self.options.cancel)
+                        })
+                        .map_err(|e| lowering_error(identity, e))?;
+                }
             }
-            if self.requirements.dormant(identity) {
+            if retained.state.is_ready()
+                && delta.is_empty()
+                && !retained.state.has_pending_schemas()
+            {
+                processed.push(index);
                 continue;
             }
-            if !retained.state.is_ready() || !delta.is_empty() {
-                retained
-                    .state
-                    .process(&delta, &self.inputs, self.options)
-                    .map_err(|error| lowering_error(retained.state.failure_module(), error))?;
-                processed = true;
-            }
+            retained
+                .state
+                .process(&delta, &self.inputs, self.options)
+                .map_err(|error| lowering_error(retained.state.failure_module(), error))?;
+            processed.push(index);
         }
         Ok(processed)
     }
@@ -240,8 +280,8 @@ impl<'a> Scheduler<'a> {
             classifications: Vec::new(),
             source_bodies: Vec::new(),
         };
-        for (source, retained) in self.compilation.modules().iter().zip(self.states) {
-            let identity = source.source().module_identity();
+        for retained in self.states.into_values() {
+            let identity = retained.identity;
             if !retained.state.is_ready() {
                 continue;
             }

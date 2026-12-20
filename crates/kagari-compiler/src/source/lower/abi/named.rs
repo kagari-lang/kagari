@@ -12,7 +12,10 @@ use kagari_hir::hir::item::{
     Item,
     function::{Function, FunctionImplementation, FunctionKind},
 };
-use kagari_sema::{aggregates::CatalogView, resolver::resolved::ResolvedName};
+use kagari_sema::{
+    aggregates::CatalogView, compile_input::declarations::ImplementationInput,
+    resolver::resolved::ResolvedName,
+};
 use kagari_types::{ty::Ty, visibility::Visibility};
 
 pub(super) fn collect(
@@ -30,35 +33,60 @@ pub(super) fn collect(
             .expect("admitted authored declaration")
     };
     let mut records = Vec::new();
+    let (mut functions, mut constants, mut aliases) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(selected) = selected {
-        let free = selected.iter().filter_map(|item| match item {
-            Item::Function(id) => Some(*id),
-            _ => None,
-        });
-        let required = headers
-            .traits
-            .iter()
-            .flat_map(|item| item.methods.iter().map(|method| method.function));
-        let provided = headers
-            .impls
-            .iter()
-            .flat_map(|item| item.methods.iter().map(|method| method.function));
-        for id in free.chain(required).chain(provided) {
-            records.push(function_record(
-                module,
-                catalog,
-                &headers.functions[id.index()],
-            ));
+        for item in selected {
+            match *item {
+                Item::Function(id) => functions.push(&headers.functions[id.index()]),
+                Item::Const(id) => constants.push(&headers.consts[id.index()]),
+                Item::TypeAlias(id) => aliases.push(&headers.type_aliases[id.index()]),
+                Item::Trait(id) => {
+                    let header = &headers.traits[id.index()];
+                    functions.extend(
+                        header
+                            .methods
+                            .iter()
+                            .map(|method| &headers.functions[method.function.index()]),
+                    );
+                    constants.extend(
+                        header
+                            .associated_consts
+                            .iter()
+                            .filter_map(|member| member.initializer)
+                            .map(|id| &headers.consts[id.index()]),
+                    );
+                }
+                Item::Impl(id) => {
+                    let header = &headers.impls[id.index()];
+                    functions.extend(
+                        header
+                            .methods
+                            .iter()
+                            .map(|method| &headers.functions[method.function.index()]),
+                    );
+                    constants.extend(
+                        header
+                            .associated_consts
+                            .iter()
+                            .filter_map(|member| member.initializer)
+                            .map(|id| &headers.consts[id.index()]),
+                    );
+                }
+                _ => {}
+            }
         }
-    } else {
-        records.extend(
-            headers
-                .functions
-                .iter()
-                .map(|function| function_record(module, catalog, function)),
-        );
     }
-    for item in &headers.consts {
+    let full = selected.is_none().then_some(headers);
+    for function in functions
+        .into_iter()
+        .chain(full.into_iter().flat_map(|h| &h.functions))
+    {
+        records.push(function_record(module, catalog, function));
+    }
+    for item in constants
+        .into_iter()
+        .chain(full.into_iter().flat_map(|h| &h.consts))
+    {
         let constant = environment
             .local_constant(item.id)
             .expect("admitted constant");
@@ -72,7 +100,10 @@ pub(super) fn collect(
             }),
         });
     }
-    for alias in &headers.type_aliases {
+    for alias in aliases
+        .into_iter()
+        .chain(full.into_iter().flat_map(|h| &h.type_aliases))
+    {
         let declaration = definition(ResolvedName::TypeAlias(alias.id));
         let template = declarations
             .imported_types()
@@ -89,7 +120,6 @@ pub(super) fn collect(
             }),
         });
     }
-    records.extend(implementations(module, catalog));
     records
 }
 
@@ -118,28 +148,20 @@ pub(in crate::source::lower) fn function_record(
     }
 }
 
-pub(in crate::source) fn implementations(
-    module: &CheckedModule<'_>,
+pub(in crate::source) fn implementation(
+    implementation: &ImplementationInput<'_>,
     catalog: &CatalogView<'_>,
-) -> Vec<NamedDeclaration> {
-    let mut records = Vec::new();
-    let headers = module.headers();
-    for header in &headers.impls {
-        let implementation = module
-            .implementation(header.id)
-            .expect("admitted implementation");
-        records.push(NamedDeclaration {
-            declaration: implementation.declaration.clone(),
-            visibility: Visibility::Private,
-            contract: NamedContract::Implementation(ImplementationContract {
-                generic_params: abi_parameters(&implementation.generic_params),
-                bounds: checked_bounds(catalog, &implementation.bounds),
-                receiver: abi_type(catalog, implementation.receiver),
-                trait_type: implementation
-                    .interface
-                    .map(|interface| Ty::interface(constraint_abi(catalog, interface.clone()))),
-            }),
-        });
+) -> NamedDeclaration {
+    NamedDeclaration {
+        declaration: implementation.declaration.clone(),
+        visibility: Visibility::Private,
+        contract: NamedContract::Implementation(ImplementationContract {
+            generic_params: abi_parameters(&implementation.generic_params),
+            bounds: checked_bounds(catalog, &implementation.bounds),
+            receiver: abi_type(catalog, implementation.receiver),
+            trait_type: implementation
+                .interface
+                .map(|interface| Ty::interface(constraint_abi(catalog, interface.clone()))),
+        }),
     }
-    records
 }

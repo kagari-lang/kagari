@@ -120,7 +120,8 @@ fn qualified_constant_edits_reach_only_affected_users() {
         "app",
         "use pkg::provider; pub use pkg::other; fn read() -> i32 { provider::N } static val SAVED: i32 = provider::N;",
     );
-    let initial = "pub(crate) const N: i32 = 1;";
+    let initial = "const SEED: i32 = 1; const MID: i32 = SEED; pub(crate) const N: i32 = MID; const UNTOUCHED: i32 = 8; fn keep() -> i32 { UNTOUCHED }";
+    let revised = initial.replace("= 1", "= 2");
     insert_import_test_source(&mut sources, "provider", initial);
     let other = insert_import_test_source(
         &mut sources,
@@ -130,17 +131,20 @@ fn qualified_constant_edits_reach_only_affected_users() {
     let old = db.snapshot(sources.snapshot(), &cancel).unwrap();
     let baseline = old.check_program(root, &cancel).unwrap();
     sources
-        .set(
-            "mem://provider",
-            initial.replace("= 1", "= 2"),
-            SourceLayer::Overlay,
-        )
+        .set("mem://provider", revised.clone(), SourceLayer::Overlay)
         .unwrap();
     let value_edit = old
         .source_reuse()
         .snapshot(&mut db, sources.snapshot(), &cancel)
         .unwrap();
-    let (edited, _) = value_edit.check_update(root, &baseline, &cancel).unwrap();
+    let (edited, delta) = value_edit.check_update(root, &baseline, &cancel).unwrap();
+    let mut affected = delta
+        .changed
+        .iter()
+        .map(|id| id.name().unwrap())
+        .collect::<Vec<_>>();
+    affected.sort_unstable();
+    assert_eq!(affected, ["MID", "N", "SAVED", "SEED", "read"]);
     // The consumer needs new values, but the same arena and header inputs
     // still own both its written and normalized callable signatures.
     let before = baseline.root();
@@ -165,7 +169,7 @@ fn qualified_constant_edits_reach_only_affected_users() {
     sources
         .set(
             "mem://provider",
-            "pub(crate) const N: i32 = 2; pub fn added() -> i32 { N }".into(),
+            format!("{revised} pub fn added() -> i32 {{ N }}"),
             SourceLayer::Overlay,
         )
         .unwrap();
@@ -229,8 +233,9 @@ fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
     let cancel = CancellationToken::default();
     let mut db = SemanticDb::default();
     let mut sources = SourceDatabase::default();
-    let initial = "trait Mark {} struct Old {} struct Original {} impl Mark for Original {} fn unused<T: Mark>(x:T)->T { x }";
+    let initial = "use pkg::other; trait Mark {} struct Old {} struct Original {} impl Mark for Original {} fn unused<T: Mark>(x:T)->T { x }";
     let root = insert_import_test_source(&mut sources, "owner", initial);
+    insert_import_test_source(&mut sources, "other", "pub fn value() -> i32 { 1 }");
     let view = db
         .snapshot(with_foundation_sources(sources.snapshot()), &cancel)
         .unwrap();
@@ -247,7 +252,8 @@ fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
                 &cancel,
             )
             .unwrap();
-        next.check_update(root, &baseline, &cancel)
+        let (program, changes) = next.check_update(root, &baseline, &cancel)?;
+        Ok((next, program, changes))
     };
     for (text, reason) in [
         (initial.replace(": Mark", ""), "changed installed"),
@@ -261,7 +267,7 @@ fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
         };
         assert!(error.contains(reason), "{error}");
     }
-    let (next, changes) = update(format!(
+    let (reordered, next, changes) = update(format!(
         "pub struct Fresh {{}} impl Mark for Fresh {{}} {initial}"
     ))
     .unwrap();
@@ -284,6 +290,32 @@ fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
             .any(|id| id.name() == Some("Fresh"))
     );
     assert!(!changes.changed.iter().any(|id| id.name() == Some("unused")));
+
+    // The next edit reuses the owner's arena, whose source order now
+    // differs from the installed occurrence order.
+    sources
+        .set(
+            "mem://other",
+            "pub fn value() -> i32 { 2 }".into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let edited = reordered
+        .source_reuse()
+        .snapshot(
+            &mut db,
+            with_foundation_sources(sources.snapshot()),
+            &cancel,
+        )
+        .unwrap();
+    let (latest, changes) = edited.check_update(root, &next, &cancel).unwrap();
+    assert!(Arc::ptr_eq(&next.root().lowered, &latest.root().lowered));
+    assert_eq!(
+        latest.root().declarations.impl_identity(moved),
+        Some(identity)
+    );
+    assert_eq!(changes.changed.len(), 1);
+    assert!(changes.changed.iter().any(|id| id.name() == Some("value")));
 }
 
 #[test]

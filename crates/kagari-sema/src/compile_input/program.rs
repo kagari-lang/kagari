@@ -30,6 +30,7 @@ use kagari_hir::{
     },
 };
 use kagari_source::source::SourceFile;
+use std::borrow::Cow;
 
 /// Failure to form compiler-facing source inputs from a checked program.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,15 +144,31 @@ impl<'a> CheckedSourceModule<'a> {
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
         let mut modules = Vec::with_capacity(program.modules().len());
         for module in program.modules() {
-            let contains = program
-                .definition_scope_from(module, cancel)
-                .map_err(|_| SourceInputError::Cancelled)?;
-            let pending = program.pending.as_ref().map(|owners| {
-                owners
-                    .get(&module.lowered.source.id())
-                    .map_or(&[][..], Vec::as_slice)
-            });
-            modules.push(Self::check(module, &contains, pending, cancel)?);
+            let file = module.lowered.source.id();
+            let fresh = program
+                .pending
+                .as_ref()
+                .is_none_or(|owners| owners.contains_key(&file));
+            let pending = program
+                .pending
+                .as_ref()
+                .map(|owners| owners.get(&file).map_or(&[][..], Vec::as_slice));
+            let scope = if pending.is_some_and(<[_]>::is_empty) {
+                None
+            } else {
+                Some(
+                    program
+                        .definition_scope_from(module, cancel)
+                        .map_err(|_| SourceInputError::Cancelled)?,
+                )
+            };
+            modules.push(Self::check(
+                module,
+                &|id| scope.as_ref().is_some_and(|contains| contains(id)),
+                pending,
+                fresh,
+                cancel,
+            )?);
         }
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
         let _ = program.admitted.set(());
@@ -162,6 +179,7 @@ impl<'a> CheckedSourceModule<'a> {
         module: &'a CheckedAnalysis,
         contains: &impl Fn(&DefinitionId) -> bool,
         pending: Option<&[BodyOwner]>,
+        fresh: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, SourceInputError> {
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
@@ -185,7 +203,13 @@ impl<'a> CheckedSourceModule<'a> {
             implementations: HashMap::default(),
             environment: CheckedEnvironment::new(module),
         };
-        result.check_implementations(cancel)?;
+        if fresh {
+            for header in &module.lowered.module.headers.impls {
+                cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+                let input = result.project_implementation(header.id)?;
+                result.implementations.insert(header.id, input);
+            }
+        }
         if let Some(owners) = pending {
             for &owner in owners {
                 cancel.check().map_err(|_| SourceInputError::Cancelled)?;
@@ -220,35 +244,37 @@ impl<'a> CheckedSourceModule<'a> {
         Ok(result)
     }
 
-    fn check_implementations(
-        &mut self,
-        cancel: &CancellationToken,
-    ) -> Result<(), SourceInputError> {
+    fn project_implementation(
+        &self,
+        id: ImplId,
+    ) -> Result<ImplementationInput<'a>, SourceInputError> {
         let module = self.analysis;
-        for implementation in &module.lowered.module.headers.impls {
-            cancel.check().map_err(|_| SourceInputError::Cancelled)?;
-            let input = if implementation.trait_ref.is_some() {
-                let declaration = module.declarations.impl_identity(implementation.id).ok_or(
-                    SourceInputError::InvalidModule("implementation has no declaration identity"),
-                )?;
-                let signature = module
-                    .aggregates
-                    .implementation_signature(declaration)
-                    .ok_or(SourceInputError::InvalidModule(
-                        "implementation has no checked signature",
-                    ))?;
-                ImplementationInput::trait_implementation(signature)
-            } else {
-                ImplementationInput::inherent(
-                    &module.lowered.module,
-                    implementation,
-                    &module.declarations,
-                    module.typed.type_table().signature_facts(),
-                )?
-            };
-            self.implementations.insert(implementation.id, input);
-        }
-        Ok(())
+        let implementation = module
+            .lowered
+            .module
+            .headers
+            .impls
+            .get(id.index())
+            .ok_or(SourceInputError::InvalidModule("unknown implementation"))?;
+        Ok(if implementation.trait_ref.is_some() {
+            let declaration = module.declarations.impl_identity(implementation.id).ok_or(
+                SourceInputError::InvalidModule("implementation has no declaration identity"),
+            )?;
+            let signature = module
+                .aggregates
+                .implementation_signature(declaration)
+                .ok_or(SourceInputError::InvalidModule(
+                    "implementation has no checked signature",
+                ))?;
+            ImplementationInput::trait_implementation(signature)
+        } else {
+            ImplementationInput::inherent(
+                &module.lowered.module,
+                implementation,
+                &module.declarations,
+                module.typed.type_table().signature_facts(),
+            )?
+        })
     }
 
     fn check_function(
@@ -387,6 +413,11 @@ impl<'a> CheckedSourceModule<'a> {
         &self.analysis.lowered.module.headers
     }
 
+    /// Function-local cells in this source arena, independent of current reads.
+    pub fn local_statics(&self, owner: BodyOwner) -> &'a [StaticId] {
+        self.analysis.lowered.module.nodes.local_statics(owner)
+    }
+
     /// Returns a declaration's authored source extent, or `None` for an absent local slot.
     ///
     /// Plain item IDs require this module's context; they cannot detect a coincident
@@ -395,12 +426,20 @@ impl<'a> CheckedSourceModule<'a> {
         Some(self.analysis.lowered.module.get_item_site(item)?.full)
     }
 
-    /// Borrows the checked receiver/binder contract of a local implementation header.
+    /// Returns the checked receiver/binder contract of a local implementation header.
     ///
     /// Includes inherent implementations with no methods. `ImplId` is module-local;
     /// use the returned canonical declaration identity when crossing module boundaries.
-    pub fn implementation(&self, id: ImplId) -> Option<&ImplementationInput<'a>> {
-        self.implementations.get(&id)
+    /// An unchanged input projects the requested header from its original
+    /// checked facts on demand. Unknown or incomplete headers are rejected.
+    pub fn implementation(
+        &self,
+        id: ImplId,
+    ) -> Result<Cow<'_, ImplementationInput<'a>>, SourceInputError> {
+        match self.implementations.get(&id) {
+            Some(checked) => Ok(Cow::Borrowed(checked)),
+            None => self.project_implementation(id).map(Cow::Owned),
+        }
     }
 
     /// Finds a source body; callers inspect the signature implementation for bodyless declarations.

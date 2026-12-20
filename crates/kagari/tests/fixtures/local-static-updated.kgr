@@ -1,6 +1,6 @@
 pub fn run(flag: bool) -> i32 {
     if flag {
-        next(true)
+        next(1i64)
     } else {
         next(1)
     }

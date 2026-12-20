@@ -14,10 +14,12 @@ use crate::source::{
     provenance::{collect_body_sources, update::SourceEvidence},
     source_package::manifest,
 };
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::patch::Directory;
 use kagari_exec::updates::{CallRequirement, UpdateEvidence};
 use kagari_mir::program::{MirChanges, records::MirProgram};
 use kagari_sema::program::{exports::TypeExport, update::SourceChanges};
+use std::collections::BTreeSet;
 
 pub(super) fn lower(
     program: &CheckedCompilation<'_>,
@@ -30,11 +32,19 @@ pub(super) fn lower(
     let error = |cause| lowering_error(root, cause);
     let mut requirements = Requirements::for_changes(program);
     let mut sources = SourceEvidence::default();
+    let mut static_owners = BTreeSet::new();
     for id in changes.changed.iter().chain(&changes.new_exports) {
         cancel
             .check()
             .map_err(|_| error(MirLoweringError::Cancelled))?;
-        requirements.activate(id.module());
+        requirements.require(id);
+        if id.kind() == Some(DefinitionKind::Static) && changes.changed.contains(id) {
+            static_owners.insert(
+                program
+                    .module_index(id.module())
+                    .ok_or_else(|| error(MirLoweringError::MissingBinding("static owner")))?,
+            );
+        }
     }
     for (owner, namespace) in &changes.export_paths {
         requirements.activate(owner);
@@ -45,7 +55,8 @@ pub(super) fn lower(
             requirements.activate(supplier);
         }
     }
-    for module in program.modules() {
+    for index in static_owners {
+        let module = &program.modules()[index];
         cancel
             .check()
             .map_err(|_| error(MirLoweringError::Cancelled))?;
@@ -70,6 +81,11 @@ pub(super) fn lower(
             TypeExport::Closed(ty) => Some(ty),
             _ => None,
         });
+    for ty in aliases.clone() {
+        requirements
+            .observe(ty, cancel)
+            .map_err(|e| error(e.into()))?;
+    }
     for ty in exports::requested_types(aliases, cancel).map_err(|e| error(e.into()))? {
         if !base.has_layout(&ty) {
             requests.layout(ty).map_err(error)?;
@@ -131,19 +147,49 @@ mod tests {
         },
         tests::common::{bare_compilation, source_free_compact},
     };
-    use kagari_base::cancellation::CancellationToken;
+    use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
     use kagari_bytecode::patch::Directory;
-    use kagari_mir::instruction::{CallTarget, Instruction};
+    use kagari_mir::{
+        instruction::{CallTarget, Instruction},
+        program::MirChanges,
+    };
     use kagari_sema::db::SemanticDb;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
     use kagari_types::{scalar::BuiltinType, ty::Ty};
     use std::fmt::Write;
 
-    #[test]
-    fn changed_template_retains_removed_application_and_discovers_only_new_products() {
+    fn lower_edit(
+        mut files: SourceDatabase,
+        initial: String,
+        edited: String,
+    ) -> (MirChanges, usize) {
         let cancel = CancellationToken::default();
         let mut db = SemanticDb::default();
-        let mut files = SourceDatabase::default();
+        let root = files.set("edit.kgr", initial, SourceLayer::Base).unwrap();
+        let view = db.snapshot(files.snapshot(), &cancel).unwrap();
+        let old = view.check_program(root, &cancel).unwrap();
+        let input = bare_compilation(&old);
+        let baseline = input.baseline(&cancel).unwrap();
+        let full = lower_program(&input, &Default::default()).unwrap();
+        let stripped = source_free_compact(&full, &cancel);
+        let base = Directory::new(&stripped, &cancel).unwrap().unwrap();
+
+        files.set("edit.kgr", edited, SourceLayer::Base).unwrap();
+        let (candidate, changes) = view
+            .source_reuse()
+            .snapshot(&mut db, files.snapshot(), &cancel)
+            .unwrap()
+            .check_update(root, &old, &cancel)
+            .unwrap();
+        let admitted =
+            CheckedCompilation::for_changes(&candidate, &baseline, &changes, &cancel).unwrap();
+        work_metrics::reset();
+        let output = lower_changes(&admitted, &Default::default(), &base, &changes).unwrap();
+        (output, old.modules().len())
+    }
+
+    #[test]
+    fn changed_template_retains_removed_application_and_discovers_only_new_products() {
         let mut source = String::from(
             "pub fn next<T>(value: T) -> i32 { 1 }\npub mod facade { pub use crate::next as view; }\n",
         );
@@ -152,30 +198,9 @@ mod tests {
         }
         let initial = source.clone()
             + "fn retained<T>(x: T) -> i32 { 0 } pub fn run() -> i32 { retained(2i32) }";
-        let root = files.set("edit.kgr", initial, SourceLayer::Base).unwrap();
-        let old = db
-            .snapshot(files.snapshot(), &cancel)
-            .unwrap()
-            .check_program(root, &cancel)
-            .unwrap();
-        let input = bare_compilation(&old);
-        let baseline = input.baseline(&cancel).unwrap();
-        let full = lower_program(&input, &Default::default()).unwrap();
-        let stripped = source_free_compact(&full, &cancel);
-        let base = Directory::new(&stripped, &cancel).unwrap().unwrap();
-
         source
             .push_str("fn retained<T>(x: T) -> i32 { next(x) } pub fn run() -> i32 { stable7() }");
-        let root = files.set("edit.kgr", source, SourceLayer::Base).unwrap();
-        let (candidate, changes) = db
-            .snapshot(files.snapshot(), &cancel)
-            .unwrap()
-            .check_update(root, &old, &cancel)
-            .unwrap();
-        let admitted =
-            CheckedCompilation::for_changes(&candidate, &baseline, &changes, &cancel).unwrap();
-        work_metrics::reset();
-        let output = lower_changes(&admitted, &Default::default(), &base, &changes).unwrap();
+        let (output, _) = lower_edit(SourceDatabase::default(), initial, source);
         let metrics = work_metrics::snapshot();
         assert_eq!((metrics.bodies, metrics.scanned_bodies), (3, 3));
         let manifest = output.update_evidence().source_manifest.as_ref().unwrap();
@@ -224,5 +249,94 @@ mod tests {
             Instruction::Call { callee: CallTarget::SourceFunction(target), .. }
                 if target.declaration.name() == Some("stable7")
         )));
+    }
+
+    #[test]
+    fn new_applications_project_only_the_requested_supplier_contracts() {
+        // The edited file is fixed across growth controls. The unedited
+        // supplier must wake for next<T>, without projecting its other items.
+        let mut modules = String::new();
+        let mut implementations = String::new();
+        let mut declarations = String::new();
+        let mut constants = String::new();
+        for i in 0..16 {
+            writeln!(
+                modules,
+                "pub mod extra{i} {{ pub fn value() -> i32 {{ {i} }} }}"
+            )
+            .unwrap();
+            writeln!(
+                implementations,
+                "impl Item {{ fn value{i}() -> i32 {{ {i} }} }}"
+            )
+            .unwrap();
+            writeln!(
+                declarations,
+                "struct Extra{i} {{}} enum Choice{i}<T> {{ Value(T) }} type Alias{i} = i32; fn value{i}() -> i32 {{ {i} }}"
+            )
+            .unwrap();
+            writeln!(constants, "const EXTRA{i}: i32 = {i};").unwrap();
+        }
+        let measure = |extra: &str, calls: &str, expected: &[BuiltinType]| {
+            let mut files = SourceDatabase::default();
+            for (path, module) in [("edit.kgr", "app"), ("provider.kgr", "provider")] {
+                files
+                    .bind_module(path, ModuleIdentity::new("pkg", [module]).unwrap())
+                    .unwrap();
+            }
+            let provider =
+                format!("pub fn next<T>(value: T) -> i32 {{ 1 }} struct Item {{}}\n{extra}");
+            files
+                .set("provider.kgr", provider, SourceLayer::Base)
+                .unwrap();
+            let initial = "use pkg::provider; pub fn run() -> i32 { 0 }";
+            let (output, owners) = lower_edit(files, initial.into(), initial.replace('0', calls));
+            let metrics = work_metrics::snapshot();
+            assert_eq!(metrics.initializations, 2);
+            assert_eq!(metrics.bodies, expected.len() + 1);
+            assert_eq!(metrics.scanned_bodies, metrics.bodies);
+            assert_eq!(output.modules().len(), 2);
+            let provider = output
+                .modules()
+                .iter()
+                .find(|m| m.identity.path_eq(&["provider"]))
+                .unwrap();
+            assert_eq!(provider.functions.len(), expected.len());
+            for &ty in expected {
+                assert!(
+                    provider
+                        .functions
+                        .iter()
+                        .any(|f| f.instance.declaration.name() == Some("next")
+                            && f.instance.arguments == [Ty::builtin(ty)])
+                );
+            }
+            let abi = &provider.abi;
+            let projection = [
+                abi.named_declarations.len(),
+                abi.public_items.len(),
+                abi.private_types.len(),
+                abi.trait_contracts.len(),
+                abi.native_declarations.len(),
+                provider.structures.len(),
+                provider.enumerations.len(),
+            ];
+            (projection, owners)
+        };
+        let single = |extra: &str| measure(extra, "provider::next(1i32)", &[BuiltinType::I32]);
+        let (baseline, owners) = single("");
+        assert_eq!(owners, 2);
+        assert_eq!(single(&modules), (baseline, 18));
+        assert_eq!(single(&implementations).0, baseline);
+        assert_eq!(single(&constants).0, baseline);
+        let fanout = measure(
+            "",
+            "provider::next(true); provider::next(2i64); provider::next(1i32)",
+            &[BuiltinType::Bool, BuiltinType::I64, BuiltinType::I32],
+        );
+        assert_eq!(fanout.0, baseline);
+        assert_eq!(single(&declarations).0, baseline);
+        // One named signature and one public binding for next.
+        assert_eq!(baseline, [1, 1, 0, 0, 0, 0, 0]);
     }
 }

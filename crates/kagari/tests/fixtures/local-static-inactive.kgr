@@ -1,0 +1,12 @@
+fn next<T>(unused: T) -> i32 {
+    static var count: i32 = 0;
+    42
+}
+
+pub fn run(flag: bool) -> i32 {
+    if flag {
+        next(1i64)
+    } else {
+        next(1)
+    }
+}

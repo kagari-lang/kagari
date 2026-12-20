@@ -25,9 +25,12 @@ impl ProjectView {
                 continue;
             };
             let current = &file.lowered().module;
+            let same = ptr::eq(before, current);
+            if same && !old.declarations.reordered_impls() {
+                continue;
+            }
             let mut prior = HashMap::default();
             let mut order = Vec::with_capacity(current.headers.impls.len());
-            let same = ptr::eq(before, current);
             for item in installed {
                 check(cancel)?;
                 let occurrence = old
