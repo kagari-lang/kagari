@@ -71,9 +71,19 @@ reviewable, with explicit ownership and the plan's migration/build boundaries.
   definition before adding a layer, cache, policy or configuration surface.
   Remove unused producers, copies, validators and counters with their last consumer.
 - Give each fact one authoritative representation. Derive dependent facts from
-  the final input. Reuse checked results only for the same inputs, assumptions
-  and lifetime. Revalidate affected facts after edits and check independent
-  inputs at their trust boundary. Keep execution, publication and tooling separate.
+  the final input. Keep execution, publication and tooling separate.
+- **Reuse established facts by default.** A producer's guarantees carry through
+  functions, modules and crates while inputs, assumptions and lifetimes hold.
+  Before repeating a check, identify its owner, what can invalidate the fact
+  and why the existing guarantee is insufficient. Without such a gap, consume
+  the checked result directly. Prefer existing types, private construction and
+  borrows over new wrappers, stamps or caches.
+- Validate independent inputs at their trust boundary. After an edit, invalidate
+  and recheck only affected facts and their dependents. Verify new output for
+  properties the transformation can change. Preserve dynamic checks where
+  authority, liveness, generation or resource use can change. Keep independent
+  test oracles even when production can reuse a result. Debug assertions cannot
+  replace checks needed for correctness or safety in release builds.
 - Before adding a limit, identify the resource, the operation that can exhaust
   it and the gap in existing protection. Fix repeated scans, unnecessary expansion
   and excessive retention first. Bound unavoidable work at its owner. Avoid

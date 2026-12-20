@@ -557,18 +557,24 @@ follow in execution order.
    and [remaining costs](#host-api-and-update-execution).
    [HR7 acceptance](performance-baseline.md#hr7-paired-acceptance)
    covers implicit lookup, sparse updates, actor entry and startup.
-7. **P2c — VL3 temporary elimination.** Eliminate private cursors,
+7. **[Compact verifier storage](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).**
+   Start after H7. Share mixed argument layouts and Switch tables, then
+   reduce suspension maps and both dataflow workspaces. Store Watch
+   changes per word. Retire each of the five per-body byte ceilings only
+   when its replacement bounds the remaining work and storage. H0–H7
+   keep the existing guards.
+8. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
    remain deferred beyond NA09.
-8. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
+9. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
    Separate substring reuse, copies and calls. Measure remaining
    allocations, slow reservations, page reuse and GC costs before
    changing the heap. W6 remains an NA07 study.
-9. **[Integrated scale follow-up](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
-   Keep optional work bounded from P0-1. Verify JIT isolation at NA07
-   and sustained execution and reload at NA09 using the P2b-S inputs.
-   No separate resource policy hierarchy or configuration migration.
+10. **[Integrated scale follow-up](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
+    Keep optional work bounded from P0-1. Verify JIT isolation at NA07
+    and sustained execution and reload at NA09 using the P2b-S inputs.
+    No separate resource policy hierarchy or configuration migration.
 
 Use the physics demos to guide three matched workloads. H0 and H7 measured
 [small rule edits](performance-baseline.md#concurrent-source-edits),
@@ -1402,6 +1408,23 @@ Any future shortcut must preserve [key semantics](spec/value-semantics.md#hash-c
 current-call selection, cancellation and completed effects. Attribute costs on
 current Script workloads before changing storage or dispatch. Earlier Native
 lane measurements cannot establish a bottleneck in the new implementation.
+
+**Deferred array and Buffer capacity.** Keep standard sequence positions and
+lengths as `u64`. The [Buffer allocator](../crates/kagari-runtime/src/vm/native/buffer.rs)
+and [GC array layout](../crates/kagari-runtime/src/heap/storage/arrays.rs) currently
+limit a single backing store to `u32::MAX` elements. For example, a 4 GiB
+`Vec<u8>` needs one more element than that count can represent. This follow-up
+is independent of source indexing rules and has no scheduled milestone.
+
+When revisited, keep the shared 8-byte GC header and ordinary array footprint.
+Evaluate storing a full length only for oversized arrays. Compare prefix and
+tail placement for allocator ownership, tracing and native element offsets.
+Preserve checked host-size and layout arithmetic, heap limits and cancellation.
+Review growth, VM and Host transfers, string consumers, JIT/AOT length loads
+and [range proofs](../crates/kagari-codegen/src/compact/guards/interval.rs)
+together. Exercise both sides of `2^32` with zero-width elements, then check
+real payload addressing, reference tracing, allocation failure and ordinary
+access costs before claiming larger capacity.
 
 ## Test execution cost
 

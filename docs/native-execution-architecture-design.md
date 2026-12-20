@@ -6597,7 +6597,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
     separates cold KAPP activation, warm execution, publication,
     adoption and reclamation. Keep the [reload performance criteria](#hot-reload-acceptance)
     for later native work.
-13. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
+13. **[Compact verifier storage](#compact-verifier-storage-after-hot-reload).**
+    Start after H7. Reuse its body ownership model and baseline. Remove
+    repeated expansion and bound backward analysis before relaxing the
+    forward flow limit. Replace Watch snapshots with per-word changes.
+14. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
    Eliminate private cursors, adapters and temporary aggregates after
    Route B. Include the [VL3 collision result comparison](value-layout-design.md#vl3-eliminate-temporary-aggregates).
    Keep an escaping and a genuinely dynamic control. Preserve
@@ -6662,14 +6666,14 @@ concurrent builds or tracing. Keep historical Windows results separate.
    and warm-page reuse in P2. After Route B, separate residual dynamic
    dispatch from direct result transport above and apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
-14. **P2d — strings, remaining allocations and GC.** Run the [string
+15. **P2d — strings, remaining allocations and GC.** Run the [string
     controls](#na05-e-string-costs) before changing string representation.
     Recount necessary allocations, slow reservations, collections, page
     reuse and retained bytes after elimination. Include the 512→520 B
     transition to individual blocks. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
     before changing constructors. Keep W3 settings until matched evidence
     justifies a change. W6 remains an NA07 generational GC study.
-15. **Integrated scale follow-up.** Reuse the [P2b-S inputs](#large-project-acceptance).
+16. **Integrated scale follow-up.** Reuse the [P2b-S inputs](#large-project-acceptance).
     NA07 checks JIT isolation and NA09 checks sustained execution and
     live publication. Capacity fixes and initial scale validation belong
     to P2b-S above.
@@ -9351,6 +9355,11 @@ should include a blocks-times-locals term from copies.
 
 ###### P2b-S verification
 
+The limits retained here remain in force through H7. The
+[post-reload storage review](#compact-verifier-storage-after-hot-reload)
+covers window and Switch expansion, forward and backward scratch,
+retained suspension maps and optional Watch analysis.
+
 **P2 — Keep one worklist per analysis.**
 [Rust 1.100.0 MIR](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_dataflow/src/framework/mod.rs#L284-L354)
 processes dirty blocks in flow order. Keep Kagari's changed-block queues.
@@ -10083,6 +10092,192 @@ references and array size in [ObjectInputFilter](https://github.com/openjdk/jdk/
 and checks [C2 node consumption](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/compile.cpp#L2834)
 inside compilation. Kagari must also bound decompressed linked graphs,
 prove all Compact bodies and honor explicit JIT entry requirements.
+
+#### Compact verifier storage after hot reload
+
+**Queued after [H7](performance-baseline.md#incremental-reload-and-tiered-startup), before P2c.**
+Use H7's code ownership and measurements as the baseline. Keep the
+[P2b-S protections](#p2b-s-verification) during reload work. The goal is to
+retire five fixed per-body byte ceilings by eliminating the allocations
+they protect or bounding the remaining expansion at its consumer.
+[Verification](spec/bytecode.md#verification-requirements) and
+[F7](spec/bytecode/encoding.md#limits-and-invalidation) still apply to
+independent input and changed bodies. Keep derived state out of the file.
+Specify any change to rejection rules before implementation.
+
+**Why the two 32 MiB dataflow checks overlap today.** In
+[function verification](../crates/kagari-bytecode/src/verify/structure.rs),
+forward flow finishes and releases its snapshots before backward analysis
+starts. Let `B` count reachable blocks, `R` reference locals and `S` scalar
+locals. The formulas below count bitmap payload. Forward flow charges
+additional storage for the outgoing window.
+
+| Owner | Bytes charged today | Lifetime |
+| --- | --- | --- |
+| [Forward flow](../crates/kagari-bytecode/src/verify/flow.rs), `MAX_STATE_BYTES` | At least `8 × (B + 1) × ceil((R + S) / 64)`, plus the working window, written indices and per-entry definite slot/type pairs | One working state and a snapshot per reached block until CFG construction finishes |
+| [Backward liveness](../crates/kagari-bytecode/src/verify/liveness.rs), `MAX_LIVE_STATE_BYTES` | `8 × (B + 1) × ceil(R / 64)` for a body with any Await | One working row and one live-out row per reached block, reused with fresh facts for Watch |
+
+For example, 8,192 reachable blocks and 32,768 reference locals fill
+32 MiB with the block rows alone. The working row adds 4 KiB. Forward
+flow fails first even with one Await and no live references at suspension.
+Today a successful forward check implies the backward row check passes.
+Neither counter covers predecessor lists or the entire CFG. Reducing
+forward storage breaks the implication. **Bound backward storage before
+relaxing forward admission.** Deleting the duplicate check alone saves
+no rows and admits no additional bodies.
+
+**1. Remove repeated expansion (`expanded_bytes`, 16 MiB).**
+
+- Keep homogeneous runs. For mixed [windows](../crates/kagari-bytecode/src/verify/structure.rs)
+  derive relative slots from the existing signature, fields or captures.
+  Migrate [sealed operands](../crates/kagari-bytecode/src/verify/operands.rs)
+  and their VM and Native readers together. Share ordered layouts where
+  they must survive verification. Keep use-specific bases, ancestor,
+  exact Value/Cell types, root exemplars and initialization checks.
+- Validate Switch choices once per table. Resolve every relative target
+  at every use under V-EDGE, including unreachable uses. Share ordered
+  offsets, iterate distinct destinations for propagation and preserve
+  parallel edges for consumers that need arm identity. Replace per-use
+  target arrays through `Control`, `VerifiedFlow` and
+  [Runtime dispatch](../crates/kagari-runtime/src/code/control.rs).
+  Sort keys once per used table and measure resolving the selected offset
+  with `Starts` against prelinked dispatch. Editing between two uses can
+  split a table. Never share absolute targets by table ID alone.
+- Delete the debit after both migrations. Account for real predecessor
+  edges, repeated enumeration, checked range ends, edge offsets and
+  Native SSA IDs at their owners. Keep optional Native expansion isolated
+  from executable admission and honor required entry.
+
+**2. Bound backward scratch and retained suspension maps separately.**
+
+- Keep the changed-block queue. Start live-out empty, share unchanged
+  words and propagate only changes. Seed all reachable blocks, including
+  no-exit cycles. Avoid allocating dense rows for blocks with no demand.
+  For dense, distinct states, solve independent groups of reference words
+  with reusable block scratch. For a group of `k` words, the row payload
+  is at most `8 × (B + 1) × k` bytes. Release each group before the next.
+  Index relevant reads, kills and Watch events once. Skip untouched groups
+  and keep ranges compact. Count repeated edge visits and range expansion
+  against the existing work protection. Retire `MAX_LIVE_STATE_BYTES`
+  only after bounding total scratch, including indexes and predecessors.
+- Record only PC and ordinal during the scan. Emit exact sets at Await
+  during the final backward traversal. Share empty and equal maps within
+  the selected body. For 16,384 sites and 32,768 slots the old program
+  bitmaps alone cost 64 MiB, even for a single shared live set. If every
+  site changes one word, whole-map deduplication still copies and hashes
+  full rows. Track changed words and compare indexed deltas with shared
+  chunks. Bound reconstruction for arbitrary sites by starting a fresh
+  snapshot when replay would cost a full row. Emit directly from grouped
+  analysis without assembling a site-by-slot matrix. Bound genuinely
+  distinct output against verified input and charged expansion before
+  removing `park_bytes` (64 MiB each for program and Watch budgets).
+- Migrate [parking and inspection](../crates/kagari-runtime/src/vm/parking.rs)
+  with the [suspension contract](spec/bytecode.md#current-suspension-data).
+  Keep unreachable sets empty, kill the old result, root the pending
+  operand independently and retain disjoint debugger-only demand.
+  Preserve aggregate root locations, ordered saved references and old
+  frames across publication. Release indexes after construction and
+  maps with the last body owner. Discard optional Watch demand on
+  resource exhaustion and propagate cancellation. Step 4 covers the
+  temporary index that supplies Watch demand to both analyses.
+
+**3. Retire the forward limit (`MAX_STATE_BYTES`, 32 MiB).** Pass state
+through single-predecessor acyclic paths and keep snapshots at merges
+and cyclic entries while they can change. Preserve reachability and
+the staged reference prefix needed by sealing even after releasing a row.
+Share unchanged initialization words and definite window entries. An
+intersection can lose an exact type while a staged root remains possible.
+Keep scalar-only dirtiness distinct from clean. Consume resets the whole
+window and every back edge requires a clean window.
+
+For dense joins with unrelated facts, partition initialization words
+and exact window slots separately. Each position depends only on that
+position in the incoming states and the block's writes and resets. Track
+possible dirtiness and the maximum staged reference prefix across the
+whole window independently. Preserve entry seeds, reads before writes,
+pre-step watches and convergence on late back edges. As in the backward
+pass, release one group before processing the next. Include live window
+pairs and grouping costs in the peak. Keep ordinary acyclic paths to one
+pass. Sparse storage alone cannot justify deleting either guard.
+
+**4. Replace Watch snapshots (`MAX_WATCH_BYTES`, 32 MiB).** The
+[Watch sweep](../crates/kagari-bytecode/src/verify/origins.rs) charges two
+events per interval, one alias count per local and a mask containing
+every active word whenever any slot changes visibility. It omits empty
+words but repeatedly copies unchanged ones. The counter excludes tree
+nodes and spare vector capacity. This scratch overlaps forward analysis
+and debug liveness. It is independent of both 32 MiB row checks above,
+the [Watch work budget](../crates/kagari-bytecode/src/verify.rs) of
+33,554,432 units and the retained Watch roots in step 2.
+
+For a sizing example, watch one slot in each of 512 words throughout
+4,097 one-word instructions. Also watch a second slot in the first word
+at each odd PC for one instruction. The 2,560 intervals yield 4,097
+masks with 2,097,664 word entries. At 16 bytes per entry the requested
+payload alone exceeds 32 MiB. Recording only changed words needs 512
+initial values and 4,096 updates, excluding terminal events in both
+counts. Measure peak bytes separately.
+
+- Reuse checked half-open intervals. Sort endpoints by bitmap word, PC
+  and bit. Process one word with 64 checked alias counts. Combine ends
+  and starts at the same PC before emitting one changed `(pc, bits)`
+  value, including transitions to zero. For `N` intervals there are at
+  most `2N` changes and at most one directory entry per touched word.
+  Reserve fallibly, release events after construction and drop the index
+  after verification. Preserve names, ranges and ambiguity rules in
+  [Runtime binding](../crates/kagari-runtime/src/vm/debug.rs).
+- Seek each relevant word at block entry for forward flow or the last
+  instruction for reverse flow, then walk changes in traversal order.
+  Reposition on worklist revisits. Check definite initialization at
+  block entry for active watches and on activation before the instruction
+  writes. Within a block initialization only grows. Test interval overlap
+  with unreachable blocks even when no Await exists. In reverse, include
+  active pre-step watches after killing writes, including a watched old
+  Await destination. Exclude scalar bits sharing the last reference word.
+  Bound seeks, sorting and revisits under optional work accounting. Avoid
+  replaying from PC zero or materializing a block-by-word index.
+- Remove `Step.watch`, full snapshots and the byte counter together
+  once all three consumers migrate. Preserve [F6](spec/bytecode/encoding.md#optional-sections).
+  Invalid positions discard diagnostic metadata. Unprovable watches or
+  optional resource exhaustion drop watches across the product, including
+  prior debug-only roots, while retaining valid origins and program roots.
+  Cancellation and mandatory failures propagate. Check overlapping aliases,
+  adjacent intervals, reverse visits and late failure against direct interval
+  membership. Measure peak live storage and work on the sizing example.
+
+**Reference mechanisms.** [LLVM 19.1.7 live ranges](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/include/llvm/CodeGen/LiveInterval.h#L242-L270)
+support indexed seeks and sequential traversal. Kagari needs both for
+out-of-order block visits and must combine overlapping debug aliases
+before querying a word. [wasmparser 0.225](https://github.com/bytecodealliance/wasm-tools/blob/v1.225.0/crates/wasmparser/src/validator/operators.rs#L999-L1024)
+borrows call types and [iterates branch targets](https://github.com/bytecodealliance/wasm-tools/blob/v1.225.0/crates/wasmparser/src/validator/operators.rs#L1854-L1884).
+Compact uses banked windows and shared PC-relative tables.
+[Rust 1.92 dataflow](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_mir_dataflow/src/framework/mod.rs#L247-L280)
+requeues changed joins and [chunked bitsets](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_index/src/bit_set.rs#L426-L474)
+compress uniform chunks. Width partitioning addresses Kagari's additional
+need to bound dense analysis of independent bytecode.
+[HotSpot 21 build 35](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/compiler/oopMap.cpp#L711-L739)
+shares empty and consecutive equal maps. [Go 1.24](https://github.com/golang/go/blob/go1.24.0/src/cmd/compile/internal/liveness/plive.go#L824-L885)
+indexes unique maps per function. [V8 15.0](https://github.com/v8/v8/blob/branch-heads/15.0/src/codegen/safepoint-table.cc#L416-L435)
+encodes XOR changes and [.NET 9](https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/gcinfo/gcinfoencoder.cpp#L1914-L1967)
+indexes chunks of lifetime transitions. Kagari must also recover debugger
+demand and resume the exact leased body after reload.
+
+**Exit evidence.** Compare each change with the same H7 inputs. Vary
+shared Switch uses, mixed calls, block count, slot width, staged writes
+and Await count independently across the old thresholds. Isolate the
+backward solver while forward admission masks its old limit, then repeat
+end to end. Include sparse, identical and dense distinct states, diamonds
+and no-exit loops. Cross-check small cases against an
+independent dense solver, including [partial joins](../crates/kagari-bytecode/src/verify/tests/park_cases.rs)
+and [loop and Watch cases](../crates/kagari-bytecode/src/verify/tests/async_cases.rs).
+Sample source and independent split bytecode, malformed targets and
+windows, VM and actual Native execution, GC during suspension and a patch
+with a retained frame. Report first blocker, peak scratch, retained bytes,
+edges visited, words copied and time for verification, linking, dispatch
+and parking separately. Preserve checked arithmetic, fallible allocation,
+Host limits, cancellation and work bounds on amplification. Keep any
+guard whose replacement lacks worst-case evidence and record the gap here.
+Full workspace tests and exhaustive backend and platform coverage stay in CI.
 
 #### Towers reconstruction baseline
 
