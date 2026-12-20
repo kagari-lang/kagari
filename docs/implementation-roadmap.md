@@ -555,6 +555,10 @@ follow in execution order.
    [patches](spec/bytecode/patches.md) share one verification and publication
    path. See [measurements](performance-baseline.md#incremental-reload-and-tiered-startup)
    and [remaining costs](#host-api-and-update-execution).
+   **Next, complete [HR1–HR7](hot-reload-remediation.md)** before
+   verifier storage and P2c. Fix source invalidation first, then measure
+   and simplify execution, startup and sparse updates. Check retirement
+   and concurrent publication before final acceptance.
 7. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
@@ -2312,8 +2316,9 @@ covers P2b-S, repeated replacement, append, background publication and
 concurrent hosts. Further source work should separate reacquiring an
 entire edited file and rebuilding its syntax and declaration environment
 from checking individual bodies. Source startup remains separate.
-NA07 should profile initial native projection, the single-actor short-call
-regression and contention during high fanout. NA09 owns sustained
+The [remediation plan](hot-reload-remediation.md) owns the single-actor
+short-call and VM startup regressions and source invalidation. NA07
+retains broader projection and high-fanout profiling. NA09 owns sustained
 application validation. Full workspace tests, DLL deployment and
 exhaustive backend, platform and feature matrices remain with CI.
 

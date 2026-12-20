@@ -1,0 +1,144 @@
+# Hot reload remediation
+
+Follow the [roadmap](implementation-roadmap.md#host-api-and-update-execution)
+after H7, before Compact verifier storage and P2c. Execute HR1 through
+HR7 in order. Each stage requires its predecessor's acceptance. Review
+independently, resolve findings, run [local checks](../AGENTS.md#validation-and-execution)
+including focused regressions and workspace Clippy, then commit with a
+`Phase: HRn` trailer. CI owns workspace tests and exhaustive matrices.
+
+Keep [publication](architecture/runtime/reload.md), [call selection](spec/module-activation.md#live-installations-and-call-selection),
+[patches](spec/bytecode/patches.md) and [JIT](spec/jit.md) semantics.
+Reuse checked results under unchanged inputs, assumptions and lifetimes.
+Delete unnecessary work before adding indexes. Keep live identity, host
+authority, generation, GC, cancellation, resource and commit checks.
+Preserve format, ABI and existing guards. Exclude general incremental
+parsing, R13 as a whole, allocator rewrites, new backends and policy layers.
+
+Reuse H0's comparisons. [Rust 1.90 collection](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
+follows instance requirements. Kagari also needs installed applications
+with no remaining source caller. [OpenJDK 25 dependencies](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/code/dependencyContext.cpp)
+identify compiled consumers. Kagari freezes an actor view across reentry
+and retains exact code for escaped computations.
+
+## Measurement and gates
+
+Rebuild H0 (`688ad383c`, production baseline `f1819d554`), H7
+(`56135f889`) and the candidate on the same host. Use the
+[H7 workloads](performance-baseline.md#incremental-reload-and-tiered-startup),
+[startup harness](../scripts/hot_startup.py) and [edit harness](../scripts/hot_reload.py).
+Record machine, OS, toolchain, workspace release profile, default features
+plus `jit-entry-counts`, default parallelism and cache state. Separate
+builds and source production from execution. Use byte-identical KAPP, warm
+file cache, fresh processes and balanced order within paired blocks.
+Use at least eight pairs per comparison and twelve for final gates.
+Report absolute medians, median paired ratios, spread and 95% intervals
+over independent process pairs. Expand sampling on ambiguous thresholds.
+Separate probe runs, phase times, work counts, cumulative and live
+allocation and peak working set.
+
+Review medians below used Windows 11, i9-12900K, 64 GB and Rust 1.100.1
+MSVC. Gate on contemporaneous results per row. Time 100,000 prebound
+calls per actor after 128 warmups. Check values and actual backend entry.
+
+| Workload | H0 | H7 | Candidate maximum |
+| --- | ---: | ---: | --- |
+| 100k single VM, ns | 145.4 | 201.6 | 1.05 × H0 |
+| 100k single tiered, ns | 172.9 | 244.2 | 1.05 × H0 |
+| 100k single eager, ns | 155.7 | 246.2 | 1.05 × H0 |
+| 1M single tiered, ns | 223.4 | 284.5 | 1.05 × H0 |
+| 1M single eager, ns | 198.9 | 278.2 | 1.05 × H0 |
+| Four actors, tiered and eager on both inputs | | | 1.05 × H7 per-thread latency |
+| 1M VM launch, ms | 178.25 | 195.07 | 1.05 × H0 |
+| 1M VM link, ms | 28.83 | 47.31 | about 32 ms on reference host |
+| 100k VM launch, ms | 418.93 | 478.41 | 1.05 × H0 |
+| 100k tiered launch, ms | 504.90 | 556.16 | 1.05 × H0 |
+| 1M tiered launch, ms | 302.00 | 301.79 | 1.05 × H0 |
+
+Preserve zero steady JIT refresh captures. Record conversion to shared,
+first update and memory to detect shifted costs. Diagnose any miss
+architecturally before more tuning. Bring measured unavoidable costs to
+the user for review before changing a gate.
+
+## HR1 — Incremental checking
+
+Reproduce an import edit changing the trait supplying `Player::make()`.
+Track participation in implicit selection at its semantic owner. Audit
+qualified names, aliases, glob imports, shadowing, constant dependencies,
+generic applications and initializer selection. Restrict invalidation to
+affected owners. Exit when fresh and incremental results agree on replacement
+(100 to 1), ambiguity (E0112) and removal. Rejection preserves the result,
+revision and replay. A legal edit updates the original handle. Check
+unrelated reuse, owner counts, Sema time and allocation.
+
+## HR2 — Attribution
+
+Trace checked names and declarations, decoded instructions, installation
+slots, adopted bodies, native entries and predecessor through consumers.
+Separate deletions, migrations and mandatory checks. Compare fixed/shared
+VM leaf and wrapper controls (review deltas about 42 and 62 ns). Isolate
+binding, unit resolution, frame preparation, sampling and dispatch.
+Split verification, canonicalization, relocation, buffers, digest, installed
+records, VM preparation, units and JIT projection. The review measured
+18.7 ms for the 1M directory. Exit with reproducible controls, isolated
+experiments and bounded decisions for HR3–HR5. Keep probes off live paths.
+
+## HR3 — Execution
+
+Reuse the resolved index and borrowed definition within one frozen drive.
+Share frame and native selection inputs. Skip unnecessary sampling preparation
+when no queue exists. Revisit page and unit layout only on measured residuals.
+No per-actor full table, cross-drive raw reference or second version protocol.
+Exit at the single and four-actor gates. Check direct and wrapped fixed/shared
+calls, first adoption, closures, futures, reentry, traps and cancellation.
+No new steady allocation, refresh lock or directory clone.
+
+## HR4 — Startup
+
+Consume verified instructions in initial P2 encoding. Reduce buffers and
+duplicate dictionary or relocation work. Preserve independent input checks,
+canonical F4/F5 order, checked 03 and first-use maps. Evaluate deferral only
+after measuring remaining cost and retained backing. Remeasure tiered overlap.
+Exit at all startup gates with no repeated decode of checked bodies, identical
+predecessor vectors across memory, compressed, independent and split inputs,
+malformed, boundary and cancellation tests, no retained duplicate program
+and no hidden first-update penalty.
+
+## HR5 — Sparse source work
+
+Reuse unchanged implementation occurrences and declaration inputs under
+the same arena and environment. Follow checked name and constant users.
+Activate lowering from changed owners and instance requests. Reuse ABI
+facts and preserve installed applications. Hold edited file size fixed
+while independently growing unrelated modules, impls, declarations and
+constants. Compare visits, ABI items, owners and emitted bodies. Vary
+generic fanout separately. Exit with no corresponding unrelated rebuilds.
+Keep single-file 100k and one-slot binary edits at least as good as H7.
+Account separately for parsing the edited file.
+
+## HR6 — Retirement and competing writers
+
+Measure no owner, old closure, suspended future, native frame, multiple
+old versions and one survivor of a large eager batch. Distinguish live
+definitions, allocation groups, metadata and roots. Give edit 10,000 a
+distinct final value. Cancel after private native staging and commit again.
+Reproduce whether a failed batch excludes a viable sibling. Limit permanent
+exclusion to demonstrated failures and avoid unbounded retries.
+Exit with correct old bodies and current calls, release after last owners
+and documented pruning, intact revision, cursor, sampling and entry on
+failure, successful retry and VM fallback. Check both worker orders, shared
+pages, static prefixes and synchronous reentry.
+
+## HR7 — Integration
+
+Rerun all final performance gates and representative source, binary,
+generic, scale, retention and concurrency controls. Independently review
+dependencies, executable verification, lifetime and publication, and
+measurement validity. Resolve correctness findings. Record evidence,
+unrun CI and gaps at their owners. Move lasting contracts to architecture
+and spec, update the baseline and roadmap and retire this plan after
+required acceptance. Never claim unobserved CI results.
+
+## Progress
+
+HR1 active. HR2–HR7 pending.
