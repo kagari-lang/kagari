@@ -141,7 +141,7 @@ required acceptance. Never claim unobserved CI results.
 
 ## Progress
 
-HR1–HR5 passed locally. HR6 active. HR7 pending.
+HR1–HR6 passed locally. HR7 active.
 
 * The SDK differential failed on H7 with an accepted ambiguous edit.
   Index method candidates by call site, including static receivers and
@@ -331,3 +331,42 @@ structure, formatting, workspace Clippy and diff checks passed.
   Eight Sema and 16 compiler tests passed. SDK checks included source
   and decoded generics, static storage, default and explicit methods,
   rejected replay and type exports. Structure, fmt, Clippy and diff passed.
+
+### HR6 evidence
+
+* A declined group permanently suppressed even a viable callee. Retry
+  each member only when independently hot. Keep definitive singleton
+  failures excluded. Independent review found partial text headroom
+  (2 bytes left for a 4-byte job) also discarded the projection.
+  Defer compilation until capacity permits or the destination or kind
+  changes. A missing page may be populated by another job. The wait
+  record is private to that projection and names its snapshot weakly.
+* Cancelling after private staging leaves the semantic root, bindability,
+  actor prefix and native cursor unchanged. Restaging the same private
+  eager draft exposed a missing initial batch charge on the next
+  retirement. Public updates are consumed once. Restore the initial
+  charge and weak template registrations when rebuilding a private index.
+  Three successive groups of 1,024 test entries each kept one exact
+  survivor. Sibling definitions expired. Each allocation expired after
+  its own final survivor. Native frame owners and retained weak rows
+  follow [native publication](architecture/runtime/reload.md#native-publication).
+* Run the edit harness with --cases history --sizes 100000 --history 10000.
+  A separate final 24 catches either stale 22 or 23. The closure returns
+  46 and the resumed Future 53. VM none, closure, Future, both and tiered
+  both passed (peak 255459328, 251674624, 255279104, 255705088 and
+  366919680 bytes). Warm tiered transfer was observed before and after.
+  A separate VM System allocator control counted requested bytes after
+  edit 1 and every 1,000. Each row stayed flat through 10,000. Subsequent
+  edits requested 14,087 bytes each, including harness output.
+
+| VM owners | Live at edit 1 and 10k | After resume | After actor drop | After program drop |
+| --- | ---: | ---: | ---: | ---: |
+| None | 128513719 | 128513719 | 128513623 | 1281656 |
+| Closure | 128516030 | 128516030 | 128511562 | 1281819 |
+| Future | 128524877 | 128524201 | 128513729 | 1281578 |
+| Both | 128533799 | 128533123 | 128522503 | 1281656 |
+
+* Nineteen selected runtime cases, the affected tier and publication
+  rerun and 16 SDK native tests passed, including both worker orders,
+  same-page neighbors, synchronous reentry and roots across collection.
+  Structure, fmt, Clippy and diff checks passed.

@@ -12,7 +12,10 @@ use kagari_base::cancellation::CancellationToken;
 #[cfg(test)]
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
-use crate::code::{NamedEntry, ProgramImage, StagedProgram};
+use crate::{
+    code::{NamedEntry, ProgramImage, StagedProgram},
+    compact::jit::tier::Commit,
+};
 
 use super::Fault;
 
@@ -73,7 +76,7 @@ impl SharedProgram {
         cancel: &CancellationToken,
     ) -> Result<(), Fault> {
         let draft = candidate.image.clone();
-        let mut backend = if let Some(next) = draft.code.compiled().backend() {
+        let backend = if let Some(next) = draft.code.compiled().backend() {
             let base = self.snapshot();
             if candidate.base_image_id() != Some(base.image_id()) {
                 return Err(Fault::StaleImage);
@@ -85,6 +88,17 @@ impl SharedProgram {
         } else {
             None
         };
+        self.commit(candidate, backend, cancel)
+    }
+
+    // Native pages are still private. Recheck the semantic predecessor
+    // and cancellation together before either destination can change.
+    fn commit(
+        &self,
+        candidate: StagedProgram,
+        mut backend: Option<Commit<'_>>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Fault> {
         let mut current = self.lock();
         if candidate.base_image_id() != Some(current.image.image_id()) {
             return Err(Fault::StaleImage);
@@ -171,6 +185,27 @@ mod tests {
             .identity
             .clone();
         let b = patch::edit(&shared.committed(), URI, initial, SOURCE, &cancel);
+        let staged = b.image.code.compiled().backend().unwrap();
+        let prior = a.code.compiled().backend().unwrap();
+        let interrupted = CancellationToken::default();
+        let prepared = staged.stage(prior, &interrupted).unwrap().unwrap();
+        interrupted.cancel();
+        assert!(matches!(
+            shared.commit(b.clone(), Some(prepared), &interrupted),
+            Err(Fault::Cancelled)
+        ));
+        assert!(Arc::ptr_eq(&a, &shared.snapshot()));
+        assert!(shared.changed(&a).is_none());
+        assert!(shared.bind_named(&read).is_none());
+        assert_eq!(captures(&a), 0);
+        cold_prefix(&mut vm, 0);
+        // A second stage must still find the original worker destination.
+        drop(
+            staged
+                .stage(prior, &cancel)
+                .unwrap()
+                .expect("still current"),
+        );
         let b = {
             let image = Arc::clone(&b.image);
             shared.publish(b).unwrap();

@@ -15,8 +15,9 @@ use kagari_exec::{
         native_call::JIT_STATUS_OK,
         representation::{SlotType, ValueType},
     },
+    ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget,
+        CallArgs, CallSite, CallTarget, DirectCall,
         Home::{Root, Scalar},
         JitBlock, JitEntry, JitSlot, JitVmCtx, JumpKind, NativeSsa, ScalarSnapshot, Selection,
     },
@@ -188,6 +189,71 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     assert!(owners[1..].iter().all(|weak| weak.upgrade().is_some()));
     drop((actor, racing));
     assert!(owners.iter().all(|weak| weak.upgrade().is_none()));
+}
+
+#[test]
+fn a_declined_batch_does_not_disqualify_an_independent_callee() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let mut caller = empty();
+    caller.blocks[0].terminator = ScalarTerminator::Jump {
+        target: 0,
+        kind: JumpKind::BackEdge(1),
+    };
+    caller.blocks[0]
+        .instructions
+        .push(JitInstruction::Direct(Box::new(DirectCall {
+            slot: Some(FunctionRef::new(1)),
+            scalar_receiver: false,
+            captures: None,
+            pc: 0,
+            target: 1,
+            result: JitSlot::Empty,
+            args: CallArgs::default(),
+        })));
+    let prior = Tiered::new(queue, vec![]);
+    let cancel = CancellationToken::default();
+    let changes = Changes::prepare(
+        2,
+        vec![],
+        vec![Some(caller), Some(empty())],
+        1,
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let tier = Tiered::build(prior.queue.clone(), Some(&prior), changes, &cancel).unwrap();
+    drop(tier.stage(&prior, &cancel).unwrap().unwrap());
+    let mut commit = tier.stage(&prior, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    assert!(tier.state.read().retained.needs(Some(LeafExport::Slot(1))));
+    let sample = |index| {
+        for _ in 0..COLD {
+            tier.sample(index);
+        }
+        receiver.try_recv().ok()
+    };
+    let decline = ProjectionOnly::default();
+    sample(0).unwrap().run(&decline, &clock);
+    assert_eq!(tier.epoch(), 0);
+    assert_eq!(
+        tier.stats().first_error.as_deref(),
+        Some("no native entry for selected body")
+    );
+    // The failed group gets one chance per independently hot root.
+    sample(0)
+        .expect("caller should be retried alone")
+        .run(&decline, &clock);
+    assert!(sample(0).is_none());
+    let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    sample(1)
+        .expect("callee should remain eligible")
+        .run(&compiler, &clock);
+    assert!(tier.image(0, tier.epoch()).is_none());
+    assert!(tier.image(1, tier.epoch()).is_some());
+    assert_eq!((tier.epoch(), tier.stats().entries), (1, 1));
+    assert!(sample(1).is_none());
 }
 
 #[test]
@@ -402,7 +468,7 @@ fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
     let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
     commit.switch();
     commit.finish();
-    next.limit(|state| state.text_limit = 4 * BATCHES);
+    next.limit(|state| state.text_limit = 4 * BATCHES + 2);
     let attempt = || {
         for _ in 0..COLD {
             next.sample(BATCHES);
@@ -412,13 +478,62 @@ fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
     };
     assert!(next.image(0, next.epoch()).is_none());
     assert!(tier.image(0, cutoff).is_some());
+    // The directory now has two bytes free, but this entry needs four.
+    let before = backend.0.load(Ordering::Relaxed);
     assert!(!attempt());
+    assert_eq!(backend.0.load(Ordering::Relaxed), before + 1);
     let escaped = tier.state.read().body(0).unwrap().clone();
     drop(tier);
     assert!(!attempt());
+    assert_eq!(backend.0.load(Ordering::Relaxed), before + 1);
     assert!(escaped.general(cutoff).is_some());
     drop(escaped);
     assert!(attempt());
+}
+
+#[test]
+fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
+    const COUNT: usize = 1024;
+    let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    let cancel = CancellationToken::default();
+    let prepare = |group, retire: bool| {
+        let bodies = vec![Some(empty()); COUNT];
+        let image = compiler.prepare(&bodies, &cancel).unwrap();
+        let retired = if retire {
+            (0..COUNT as u32).collect()
+        } else {
+            Vec::new()
+        };
+        Changes::prepare(COUNT, retired, bodies, group, Some(image), &cancel).unwrap()
+    };
+    let mut tier = Tiered::build(None, None, prepare(0, false), &cancel).unwrap();
+    let mut saved = Vec::new();
+    for group in 1..=3 {
+        let before = tier.state.read();
+        let exact = before.body(0).unwrap().clone();
+        let sibling = Arc::downgrade(before.body(1).unwrap());
+        drop(before);
+        let next = Tiered::build(None, Some(&tier), prepare(group, true), &cancel).unwrap();
+        // A successful private stage can still be discarded before switch.
+        drop(next.stage(&tier, &cancel).unwrap().unwrap());
+        let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
+        commit.switch();
+        commit.finish();
+        tier = next;
+        assert!(sibling.upgrade().is_none());
+        assert_eq!((tier.stats().entries, tier.stats().batches), (COUNT, 1));
+        saved.push(exact);
+    }
+    let owners = compiler.1.lock().unwrap();
+    for (i, exact) in saved.into_iter().enumerate() {
+        assert!(owners[i].upgrade().is_some());
+        assert!(exact.general(0).is_some());
+        drop(exact);
+        assert!(owners[i].upgrade().is_none());
+    }
+    assert!(owners.last().unwrap().upgrade().is_some());
+    drop(tier);
+    assert!(owners.last().unwrap().upgrade().is_none());
 }
 
 #[test]

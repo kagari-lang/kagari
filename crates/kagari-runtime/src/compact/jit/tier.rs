@@ -256,10 +256,34 @@ pub(crate) struct Body {
     export: Option<LeafExport>,
     sample: AtomicU8,
     hot: OnceLock<Box<Hot>>,
-    input: Mutex<Option<Box<JitBody>>>,
+    input: Mutex<Option<Box<Projection>>>,
     // The exact definition can outlive every root containing it. Only
     // its general implementation can cross an arbitrary replacement.
     pub(crate) initial: OnceLock<Installed>,
+}
+
+// Only the worker reads this decision. It expires with the projection.
+#[derive(Debug)]
+struct Projection {
+    body: JitBody,
+    retry: Retry,
+}
+
+#[derive(Debug)]
+enum Retry {
+    Group,
+    Alone,
+    Waiting(Box<Pressure>),
+}
+
+// A missing page may be filled by another compilation. Its cost is
+// meaningful only for the same destination and selection kind.
+#[derive(Debug)]
+struct Pressure {
+    snapshot: Weak<Snapshot>,
+    retained: bool,
+    text: usize,
+    tables: usize,
 }
 
 impl Body {
@@ -270,7 +294,12 @@ impl Body {
             export: input.as_ref().and_then(|b| b.export_leaf),
             sample: AtomicU8::new(sample),
             hot: OnceLock::new(),
-            input: Mutex::new(input.map(Box::new)),
+            input: Mutex::new(input.map(|body| {
+                Box::new(Projection {
+                    body,
+                    retry: Retry::Group,
+                })
+            })),
             initial: OnceLock::new(),
         })
     }
@@ -476,6 +505,37 @@ impl Changes {
 }
 
 impl Body {
+    fn waiting(
+        &self,
+        snapshot: &Arc<Snapshot>,
+        retained: bool,
+        text: usize,
+        tables: usize,
+    ) -> bool {
+        let mut input = self.input.lock().expect("projection cost");
+        let Some(projection) = input.as_mut() else {
+            return false;
+        };
+        let Retry::Waiting(cost) = &projection.retry else {
+            return false;
+        };
+        if cost.retained == retained
+            && cost.snapshot.as_ptr() == Arc::as_ptr(snapshot)
+            && (text < cost.text || tables < cost.tables)
+        {
+            return true;
+        }
+        projection.retry = Retry::Alone;
+        false
+    }
+
+    fn retry(&self, retry: Retry, counter: &AtomicU8) {
+        if let Some(input) = self.input.lock().expect("deferred projection").as_mut() {
+            input.retry = retry;
+            counter.store(LOOP, Ordering::Relaxed);
+        }
+    }
+
     fn finish(&self, entry: Option<&Installed>, retained: &Retained) {
         let mut input = self.input.lock().expect("projection");
         if let Some(entry) = entry {
@@ -707,14 +767,14 @@ impl Job {
                 return;
             };
             let snapshot = state.read();
-            if cursor.live.text.load(Ordering::Relaxed) >= state.text_limit
-                || cursor
-                    .live
-                    .tables
-                    .load(Ordering::Relaxed)
-                    .saturating_add(snapshot.directory_bytes(&state))
-                    >= state.table_limit
-            {
+            let text = state
+                .text_limit
+                .saturating_sub(cursor.live.text.load(Ordering::Relaxed));
+            let tables = state
+                .table_limit
+                .saturating_sub(cursor.live.tables.load(Ordering::Relaxed))
+                .saturating_sub(snapshot.directory_bytes(&state));
+            if text == 0 || tables == 0 || root.waiting(&snapshot, self.retained, text, tables) {
                 self.counter(&root).store(LOOP, Ordering::Relaxed);
                 return state.fail("tiered image budget reached");
             }
@@ -771,7 +831,11 @@ impl Job {
         let fail = |reason: &str| {
             if !self.retained {
                 for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                    body.input.lock().expect("failed projection").take();
+                    if selection.selected.len() > 1 {
+                        body.retry(Retry::Alone, &body.sample);
+                    } else {
+                        body.input.lock().expect("failed projection").take();
+                    }
                 }
             }
             state.fail(reason);
@@ -784,9 +848,32 @@ impl Job {
             return fail("tiered publication counter exhausted");
         };
         let batch = Batch::new(image, selection.origins.clone(), generation);
+        // Temporary pressure does not invalidate a projection. Avoid
+        // invoking the backend again until there is room for the observed
+        // single-body cost. A smaller independent batch may still fit.
+        let text = batch.text;
+        let tables = batch.table_bytes();
+        let postpone = |reason: &str, growth: usize| {
+            if (!selection.retained && selection.selected.len() > 1)
+                || text > state.text_limit
+                || tables > state.table_limit
+            {
+                return fail(reason);
+            }
+            if let Some(root) = self.root.upgrade() {
+                let cost = Pressure {
+                    snapshot: Arc::downgrade(&previous),
+                    retained: self.retained,
+                    text,
+                    tables: tables.saturating_add(growth),
+                };
+                root.retry(Retry::Waiting(Box::new(cost)), self.counter(&root));
+            }
+            state.fail(reason);
+        };
         let batch = match batch.charge(&cursor.live, &state) {
             Ok(batch) => batch,
-            Err(reason) => return fail(reason),
+            Err(reason) => return postpone(reason, 0),
         };
         let mut next = (*previous).clone();
         let exact = if selection.retained {
@@ -808,7 +895,10 @@ impl Job {
             .saturating_add(next.directory_bytes(&state))
             > state.table_limit
         {
-            return fail("tiered table budget reached");
+            let growth = next
+                .directory_bytes(&state)
+                .saturating_sub(previous.directory_bytes(&state));
+            return postpone("tiered table budget reached", growth);
         }
         next.cutoff = generation;
         if let Some(body) = exact {
@@ -823,7 +913,13 @@ impl Job {
             }
         } else {
             for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                body.finish(next.index.get(body.address), &next.retained);
+                if let Some(entry) = next.index.get(body.address) {
+                    body.finish(Some(entry), &next.retained);
+                } else {
+                    // An optional sibling may have been omitted even though
+                    // the selected root received a valid entry.
+                    body.retry(Retry::Alone, &body.sample);
+                }
             }
         }
         *state.latest.lock().expect("worker publication") = Arc::new(next);

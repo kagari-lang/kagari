@@ -136,7 +136,9 @@ def main():
                 write(directory / f"{name}.kgr", text)
             if case != "history":
                 run(directory, "source", case, args.rounds)
-            run(directory, "strip")
+            else:
+                write(directory / "final.kgr", history(count, 24))
+            run(directory, "strip", case)
             if case == "history":
                 for retain in ["none", "closure", "future", "both"]:
                     run(directory, "binary", "vm", retain, args.history)

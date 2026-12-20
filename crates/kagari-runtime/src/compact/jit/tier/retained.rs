@@ -38,15 +38,15 @@ pub(super) struct Hot {
     versions: Mutex<HashMap<u64, Pin>>,
     // Multiple live loops can use one ordinary slot. Keep its template
     // demand alive without retaining any implementation or publication.
-    _uses: Box<[Arc<()>]>,
+    uses: Box<[(u32, Arc<()>)]>,
 }
 
 impl Hot {
-    fn new(uses: Box<[Arc<()>]>) -> Box<Self> {
+    fn new(uses: Box<[(u32, Arc<()>)]>) -> Box<Self> {
         Box::new(Self {
             sample: AtomicU8::new(LOOP),
             versions: Mutex::default(),
-            _uses: uses,
+            uses,
         })
     }
 }
@@ -131,21 +131,31 @@ fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
 
 impl Retained {
     pub(super) fn register(&mut self, body: &Arc<Body>) {
+        // A cancelled draft may be staged again. Its exact loop already
+        // owns these leases, but the new destination starts at the prior root.
+        if let Some(hot) = body.hot.get() {
+            for (slot, lease) in &hot.uses {
+                self.templates.insert_mut(*slot, Arc::downgrade(lease));
+            }
+            return;
+        }
         let input = body.input.lock().expect("loop projection");
-        let Some(slots) = input.as_deref().and_then(ordinary_targets) else {
+        let Some(slots) = input.as_deref().and_then(|p| ordinary_targets(&p.body)) else {
             return;
         };
         let uses = slots
             .into_iter()
             .map(|slot| {
-                self.templates
+                let lease = self
+                    .templates
                     .get(&slot)
                     .and_then(Weak::upgrade)
                     .unwrap_or_else(|| {
                         let lease = Arc::new(());
                         self.templates.insert_mut(slot, Arc::downgrade(&lease));
                         lease
-                    })
+                    });
+                (slot, lease)
             })
             .collect();
         body.hot.get_or_init(|| Hot::new(uses));
@@ -264,7 +274,7 @@ impl Selection {
     pub(super) fn detached(snapshot: &Snapshot, root: &Arc<Body>) -> Option<Self> {
         root.sample.store(SKIP, Ordering::Relaxed);
         let input = root.input.lock().expect("detached projection");
-        let body = input.as_deref()?;
+        let body = &input.as_deref()?.body;
         charge(body, WORK_LIMIT)?;
         let mut caller = body.clone();
         caller.export_leaf = None;
@@ -290,7 +300,7 @@ impl Selection {
         };
         let (mut caller, mut remaining) = {
             let input = root.input.lock().expect("exact projection");
-            let body = input.as_deref()?;
+            let body = &input.as_deref()?.body;
             let remaining = charge(body, WORK_LIMIT)?;
             (body.clone(), remaining)
         };
@@ -317,7 +327,7 @@ impl Selection {
                         return None;
                     }
                     let input = body.input.lock().expect("leaf projection");
-                    let leaf = input.as_deref()?;
+                    let leaf = &input.as_deref()?.body;
                     remaining = charge(leaf, remaining)?;
                     if leaf.blocks.iter().flat_map(|b| &b.instructions).any(|op| {
                         matches!(

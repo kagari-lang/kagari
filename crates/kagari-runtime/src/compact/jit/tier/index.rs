@@ -180,7 +180,14 @@ impl Snapshot {
             // The first general entry remains executable even after the
             // active shortcut is detached. Count its allocation once while
             // either the entry page or an installed definition uses it.
-            if body.initial.get().is_none() {
+            // Restaging a cancelled eager draft rebuilds the index from
+            // its predecessor. This same initial batch needs its own
+            // reference in each new index, even if the body was prepared.
+            if body
+                .initial
+                .get()
+                .is_none_or(|entry| Arc::ptr_eq(&entry.batch, batch))
+            {
                 self.index.acquire(batch);
             }
             self.index.insert(address, installed);

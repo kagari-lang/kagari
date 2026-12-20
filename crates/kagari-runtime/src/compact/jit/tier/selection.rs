@@ -1,6 +1,6 @@
 //! A worker request visits only the bounded set of direct inputs. The
 //! caller's linked instructions continue to own the ordinary fallback.
-use super::{BODY_LIMIT, Body, LOOP, SKIP, Snapshot, WORK_LIMIT, charge};
+use super::{BODY_LIMIT, Body, LOOP, Retry, SKIP, Snapshot, WORK_LIMIT, charge};
 use kagari_exec::{
     ids::FunctionRef,
     jit::{CallTarget, Constructor, ConstructorKind, JitBody, JitInstruction, ScalarTerminator},
@@ -87,9 +87,14 @@ impl Selection {
                 continue;
             }
             let mut input = body.input.lock().expect("private projection");
-            let Some(projected) = input.as_deref() else {
+            let Some(projection) = input.as_deref() else {
                 continue;
             };
+            let isolated = !matches!(projection.retry, Retry::Group);
+            if i != root.address && isolated {
+                continue;
+            }
+            let projected = &projection.body;
             let Some(left) = charge(projected, budget) else {
                 if i == root.address {
                     input.take();
@@ -100,7 +105,8 @@ impl Selection {
             };
             budget = left;
             for op in projected.blocks.iter().flat_map(|b| &b.instructions) {
-                if let JitInstruction::Direct(site) = op
+                if !isolated
+                    && let JitInstruction::Direct(site) = op
                     && site.target != u32::MAX as usize
                 {
                     pending.push(site.target as u32);

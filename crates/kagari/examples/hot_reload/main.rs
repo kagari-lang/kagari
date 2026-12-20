@@ -75,10 +75,13 @@ fn source(case: &str, rounds: usize) -> Result<()> {
 
 // Build stripped independent patch templates outside the measured process.
 // Only the final flat leaf or the concrete apply<T> instances change.
-fn strip() -> Result<()> {
+fn strip(history: bool) -> Result<()> {
     let compiler = engine("vm")?;
     let cancel = CancellationToken::default();
-    for name in ["before", "after"] {
+    for name in ["before", "after"]
+        .into_iter()
+        .chain(history.then_some("final"))
+    {
         let text = fs::read_to_string(format!("{name}.kgr"))?;
         let bytes = compiler.export_bytes(&text)?;
         if name == "before" {
@@ -153,7 +156,11 @@ fn binary(mode: &str, retain: &str, rounds: usize) -> Result<()> {
         "eager" => with_jit(base)?,
         _ => panic!("unknown binary mode {mode}"),
     };
-    let mut inputs = [fs::read("before.patch")?, fs::read("after.patch")?];
+    let mut inputs = vec![fs::read("before.patch")?, fs::read("after.patch")?];
+    let history = matches!(retain, "none" | "closure" | "future" | "both");
+    if history {
+        inputs.push(fs::read("final.patch")?);
+    }
     let initial = decode(&fs::read("before.kbc")?, &cancel)?;
     let graph = initial.program();
     let owners = [graph.modules[graph.root.index()].identity.clone()].into();
@@ -186,8 +193,15 @@ fn binary(mode: &str, retain: &str, rounds: usize) -> Result<()> {
     };
     let mut expected = 22;
     for round in 1..=rounds {
-        expected = if round % 2 == 1 { 23 } else { 22 };
-        let input = &mut inputs[round % 2];
+        // Neither a stale initial result nor the preceding edit may
+        // satisfy the last assertion when resuming a parked computation.
+        let revision = if history && round == rounds {
+            2
+        } else {
+            round % 2
+        };
+        expected = [22, 23, 24][revision];
+        let input = &mut inputs[revision];
         // P3 places the pinned predecessor immediately before the core.
         let base = program.patch_base();
         input[..32].copy_from_slice(&base.directory()?.predecessor());
@@ -411,7 +425,7 @@ fn main() -> Result<()> {
     let rounds = || args.last().unwrap().parse::<usize>().unwrap();
     match args[1].as_str() {
         "source" => source(&args[2], rounds()),
-        "strip" => strip(),
+        "strip" => strip(args.get(2).is_some_and(|arg| arg == "history")),
         "append" => append(),
         "binary" => binary(&args[2], &args[3], rounds()),
         "demos" => demos::run(&args[2], &args[3], rounds()),
