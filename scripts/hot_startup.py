@@ -5,6 +5,8 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import random
+from statistics import median
 import subprocess
 import sys
 import time
@@ -88,11 +90,11 @@ def finish(child):
     return usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
-def run(case, mode):
+def run(case, mode, exe=None):
     path = ROOT / f"{case}.kapp"
     path.read_bytes()  # Warm file cache, unchanged for every launch.
     start = time.perf_counter_ns()
-    with subprocess.Popen([EXE, mode, path], stdout=subprocess.PIPE, text=True) as child:
+    with subprocess.Popen([exe or EXE, mode, path], stdout=subprocess.PIPE, text=True) as child:
         marker = child.stdout.readline()
         launch = time.perf_counter_ns() - start
         output = child.stdout.read()
@@ -102,16 +104,63 @@ def run(case, mode):
     return dict(case=case, mode=mode, launch_ns=launch, peak_bytes=peak, **json.loads(output))
 
 
+def paired_summary(base, candidate):
+    ratios = [b / a for a, b in zip(base, candidate, strict=True)]
+    rng = random.Random(71)
+    distribution = sorted(median(rng.choices(ratios, k=len(ratios))) for _ in range(5000))
+    return dict(base=median(base), candidate=median(candidate), ratio=median(ratios),
+                range=[min(ratios), max(ratios)], ci95=[distribution[124], distribution[4874]])
+
+
+def compare(case, mode, binaries, runs):
+    """Rotate the first process and reverse each complete rotation."""
+    for exe in binaries:
+        run(case, mode, exe)
+    rows = [[] for _ in binaries]
+    for block in range(runs):
+        cycle, offset = divmod(block, len(binaries))
+        order = list(range(len(binaries)))
+        order = order[offset:] + order[:offset]
+        if cycle % 2:
+            order.reverse()
+        for i in order:
+            result = run(case, mode, binaries[i])
+            print(json.dumps(dict(block=block, exe=str(binaries[i]), **result)), flush=True)
+            rows[i].append({key: result[key] for key in ("launch_ns", "verify_ns", "link_ns", "peak_bytes")}
+                           | dict(single_ns=result["steady_ns"][0], four_ns=result["steady_ns"][1]))
+    for i, base in enumerate(rows[:-1]):
+        summary = {
+            key: paired_summary([r[key] for r in base], [r[key] for r in rows[-1]])
+            for key in base[0]
+        }
+        print(json.dumps(dict(case=case, mode=mode, baseline=str(binaries[i]),
+                              candidate=str(binaries[-1]), pairs=runs, summary=summary)), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int)
     parser.add_argument("--reuse", action="store_true", help="reuse prepared KAPP files")
     parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--compare", nargs="+", type=Path, metavar="EXE",
+                        help="use prepared inputs and prebuilt executables, candidate last")
     cases = ["functions", "lines"]
     modes = ["vm", "eager", "tiered", "gate"]
     parser.add_argument("--cases", nargs="+", default=cases, choices=cases)
     parser.add_argument("--modes", nargs="+", default=modes, choices=modes)
     args = parser.parse_args()
+    if args.runs is None:
+        args.runs = 12 if args.compare else 3
+    if args.compare:
+        if len(args.compare) < 2 or args.runs < 8 or args.prepare_only:
+            parser.error("comparison requires at least two binaries and eight runs")
+        if all(mode == "gate" for mode in args.modes):
+            parser.error("the gated control is separate from timing")
+        for case in args.cases:
+            for mode in args.modes:
+                if mode != "gate":
+                    compare(case, mode, args.compare, args.runs)
+        return
     subprocess.run(
         ["cargo", "build", "--release", "-p", "kagari", "--features",
          "jit-entry-counts", "--example", "hot_startup"],

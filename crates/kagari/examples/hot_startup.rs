@@ -105,6 +105,45 @@ fn steady(program: &SharedProgram, actors: usize, native: bool) -> f64 {
     elapsed as f64 / (actors * CALLS) as f64
 }
 
+/// Separate outer VM entry from one ordinary script call on the flat graph.
+fn vm_entry(path: &Path) {
+    let cancel = CancellationToken::default();
+    let engine = core_engine(&cancel).unwrap();
+    let bytes = fs::read(path).unwrap();
+    let verified = verify_executable(&bytes, &[], &cancel).unwrap();
+    let program = engine.link(verified, &cancel).unwrap();
+    let leaf = program.bind::<(), i32>("f000000").unwrap();
+    let wrapper = program.bind::<(), i32>("low").unwrap();
+    let mut fixed = program.runtime(Default::default());
+    let shared = program.into_shared();
+    let mut current = shared.runtime(Default::default());
+    let mut samples = [[0.0; 8]; 4];
+    for round in 0..8 {
+        for offset in 0..4 {
+            let i = (round + offset) % 4;
+            let actor = if i < 2 { &mut fixed } else { &mut current };
+            let handle = if i % 2 == 0 { leaf } else { wrapper };
+            for _ in 0..128 {
+                assert_eq!(actor.call(handle, ()).unwrap(), 20);
+            }
+            let start = Instant::now();
+            for _ in 0..100_000 {
+                assert_eq!(actor.call(handle, ()).unwrap(), 20);
+            }
+            samples[i][round] = start.elapsed().as_nanos() as f64 / 100_000.0;
+            assert_eq!(actor.jit_entries(), 0);
+        }
+    }
+    let results = samples.map(|mut row| {
+        row.sort_unstable_by(f64::total_cmp);
+        (row[3] + row[4]) / 2.0
+    });
+    println!(
+        "{}",
+        json!({"fixed_ns": &results[..2], "shared_ns": &results[2..]})
+    );
+}
+
 fn measure(mode: &str, path: &Path) {
     let start = Instant::now();
     let cancel = CancellationToken::default();
@@ -221,6 +260,8 @@ fn main() {
     let args: Vec<_> = env::args().collect();
     if args[1] == "prepare" {
         prepare(Path::new(&args[2]), Path::new(&args[3]));
+    } else if args[1] == "vm-entry" {
+        vm_entry(Path::new(&args[2]));
     } else {
         measure(&args[1], Path::new(&args[2]));
     }

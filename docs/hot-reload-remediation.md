@@ -141,7 +141,7 @@ required acceptance. Never claim unobserved CI results.
 
 ## Progress
 
-HR1 passed locally. HR2 active. HR3–HR7 pending.
+HR1 and HR2 passed locally. HR3 active. HR4–HR7 pending.
 
 * The SDK differential failed on H7 with an accepted ambiguous edit.
   Index method candidates by call site, including static receivers and
@@ -162,3 +162,46 @@ HR1 passed locally. HR2 active. HR3–HR7 pending.
 * Local update tests (6 Sema, 9 SDK, 3 compiler demand tests), fixture
   formatting, structure, workspace formatting, Clippy and diff checks
   passed. Full matrices remain with CI.
+
+### HR2 evidence
+
+Run the release example with `vm-entry target/h0-startup/functions.kapp`
+for the fixed/shared VM leaf and wrapper control. HR1 smoke readings were
+117/155 and 170/210 ns. Eight rotating batches are one process sample.
+Use prepared inputs and prebuilt executables with
+`uv run python scripts/hot_startup.py --runs 12 --cases functions --modes vm tiered --compare H0.exe H7.exe candidate.exe`.
+The harness warms each binary, rotates the order and resamples whole
+process ratios 5,000 times.
+
+Isolate reads in an H7 archive. Replace only the vector above the 64-slot
+binding pages with Vec for one build. In another replace only Addresses.rows
+with Vec. Both would copy the table on edit. Reject that layout for production.
+Eight paired 100k runs in the configuration above gave these single-actor
+results. Independent review checked raw pairs. The effects do not add.
+
+| Changed lookup | Mode | H7 / probe median ns | Paired ratio | Range | Bootstrap 95% |
+| --- | --- | --- | --- | --- | --- |
+| Binding pages | VM | 204.61 / 163.29 | .793 | .752–.888 | .765–.860 |
+| Binding pages | Tiered | 239.29 / 230.08 | .964 | .913–1.015 | .935–.969 |
+| Native addresses | Tiered | 241.07 / 219.30 | .905 | .881–.939 | .890–.920 |
+
+* HR3 should reuse the definition across bank sizing, entry, input import,
+  first dispatch, sampling and native selection. The adopted image owns
+  that borrow until drive exit. Retained frames need their own lease. Keep
+  dynamic stack and binding checks. Direct transfer and local return already
+  pass resolved bodies. Measure residual page costs before replacing rpds
+  1.2.1 variable-height walks with fixed-width path copying.
+* In an isolated release bytecode build, time canonical encoding over an
+  already verified input. Drop one warmup then take eight medians. On 1M,
+  directory 19.27 ms, body encoding 15.82 including write_words 15.18,
+  framed copies 1.15, other function and map work 0.68, modules and final
+  manifest 0.04, digest 1.10. On 100k body encoding took 33.51 including
+  words 6.02, modules 19.29 and other function work 25.22. Timers inside
+  loops affect these costs. The word interval includes decoding, relocation
+  and emission. H7's [breakdown](performance-baseline.md#precompiled-startup)
+  separates VM preparation, units and projection. HR4 should reuse checked
+  decoding before considering buffering changes.
+* HR5 should migrate unchanged implementation ordering and input consumers
+  to existing checked modules. Separate discovery from ABI projection.
+  Preserve identity validation on changed arenas. Release harness, paired
+  comparisons, structure, formatting, Clippy and diff checks passed.
