@@ -18,14 +18,39 @@ cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/expressions.kgr
 ```
 
 `check` validates language rules without executing source. `run` compiles and
-calls the program's separate `main` entry. This example returns `42`; the default
-runner exits with zero and does not print that return value. See the
-<a href={source('examples/syntax/expressions.kgr')}>complete expression program</a>.
+calls the program's `main`. This <a href={source('examples/syntax/expressions.kgr')}>example</a>
+returns `42`, so expect process status 42 and no printed value.
 
-A returned top-level `Result::Err` is different: the CLI reports it on stderr
-and exits with status 1. A handled inner `Err`, `Ok` or `None` does not by itself
-produce that failure report. Traps such as checked overflow also fail execution;
-`?` does not catch a trap or undo completed effects.
+## Entry and exit status
+
+Declare a free `fn main()` in the root module. It may be private. Parameters
+and generic type arguments are not supported. For a project, place it in the
+selected package's root module. A library can be checked and built without
+an entry. If a compiled package lacks one, rebuild it from a runnable root.
+
+```kgr
+fn main() -> i32 {
+    42
+}
+```
+
+Check `$LASTEXITCODE` in PowerShell or `$?` in a POSIX shell immediately after
+`kg run`. A shell treats a nonzero status as failure even when the script chose
+it deliberately. Use 0 through 255 for portable status codes. Windows preserves
+the full signed value. Common Unix shells report the low eight bits.
+
+| Outcome | Exit status | Diagnostic |
+| --- | --- | --- |
+| Direct `i32`, including 1 or 2 | The returned number | None |
+| `()`, `String`, `u32`, `Option`, `Ok(42)` or any other ordinary value | 0 | None |
+| Outer Core `Err(e)` | 1 | `Result::Err` and the error payload |
+| Missing or invalid entry, compilation error or trap | 1 | Error on stderr |
+| Invalid CLI arguments | 2 | Usage error |
+
+Use `std::io::println` to display data. The same status rules apply to a source
+file, project, bytecode package, application and trusted AOT bundle. The AOT
+runner also reports the native return value. Embedding hosts receive the
+typed result and choose their own policy.
 
 ## Select a command by task
 
@@ -52,8 +77,8 @@ cargo run --locked -p kagari-cli --bin kg -- build examples/syntax/expressions.k
 cargo run --locked -p kagari-cli --bin kg -- run target/expressions.kbc
 ```
 
-`build` reports the written path. The following execution has the same successful,
-unprinted return value as source execution. Bare file paths are not commands;
+`build` reports the written path. Running the artifact exits with status 42,
+just like the source. Bare file paths are not commands;
 use `kg run` for both `.kgr` and `.kbc` files.
 
 ## Select a project rather than a file
@@ -132,10 +157,9 @@ mode uses defaults and flags, without ancestor configuration discovery. Only
 
 ## Native modes and precise references
 
-The default CLI features are empty. `kg run --jit file.kgr` requests source JIT
-from a binary built with Cargo feature `jit`; not every function compiles
-natively. `.kbc` artifacts are bytecode-only until MC03. `kg run --jit output.kbc`
-exits 2 instead of falling back; `kg run output.kbc` still interprets the artifact.
+Use `kg run --jit=eager file.kgr` to require a native entry or
+`kg run --jit=tiered output.kbc` to start in the interpreter and compile
+on demand. Both modes require the `jit` Cargo feature. The default is `--jit=off`.
 
 With Cargo feature `aot`, `kg build --aot file.kgr -o bundle` builds from source,
 not from a `.kbc` file. `kg run --aot bundle` loads the trusted native bundle;

@@ -16,7 +16,7 @@ This chapter builds on <a href={page('language/patterns')}>enum patterns</a>.
 <SourceExample
   path="examples/syntax/result-option.kgr"
   command="cargo run -p kagari-cli -- run examples/syntax/result-option.kgr"
-  result="main returns 42; the non-JIT CLI exits successfully without printing the value."
+  result="main returns 42. kg exits with status 42 without printing the value."
 />
 
 `lookup(true)` yields `Some(20)`; `lookup(false)` yields `None`. In `compute`, a
@@ -97,7 +97,7 @@ A complete advanced example, useful after the
 <SourceExample
   path="examples/syntax/try-protocols.kgr"
   command="cargo run -p kagari-cli -- run examples/syntax/try-protocols.kgr"
-  result="main returns 42 by forwarding Outcome::Value(40) and adding two through ControlFlow. The non-JIT CLI prints no return value."
+  result="main returns 42 by forwarding Outcome::Value(40) and adding two through ControlFlow. kg exits with status 42 without printing the value."
 />
 
 ## Errors as values are not traps

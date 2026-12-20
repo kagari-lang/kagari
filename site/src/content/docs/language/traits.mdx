@@ -18,7 +18,7 @@ behind a chosen contract. Start with
 <SourceExample
   path="examples/syntax/where-bounds.kgr"
   command="cargo run -p kagari-cli -- run examples/syntax/where-bounds.kgr"
-  result="main returns 42; the non-JIT CLI exits successfully without printing the value."
+  result="main returns 42. kg exits with status 42 without printing the value."
 />
 
 `Read` promises a `read(self) -> i32` method. `Number` implements it explicitly.
@@ -42,7 +42,7 @@ an expected parent interface type without copying its underlying object.
 <SourceExample
   path="examples/syntax/associated-types.kgr"
   command="cargo run -p kagari-cli -- run examples/syntax/associated-types.kgr"
-  result="main returns 42 by adding the four reads 20, 20, 1 and 1; the non-JIT CLI prints no return value."
+  result="main returns 42 by adding the four reads 20, 20, 1 and 1; kg exits with status 42 without printing the value."
 />
 
 Reader's `type Item: Eq + Hash` is an **associated output**. The implementation for

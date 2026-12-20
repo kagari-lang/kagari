@@ -35,39 +35,42 @@ use std::{
     process::ExitCode,
 };
 
-/// Run the project and tool commands for the current process.
-pub fn kg() -> ExitCode {
+/// Return the process status after running the requested command.
+/// A script returning `i32` supplies the full signed status, including nonzero values.
+pub fn kg() -> i32 {
     let cli = Cli::parse(env::args_os()).unwrap_or_else(|error| error.exit());
     let output = cli.output;
-    finish(run_cli(cli), output)
+    run_cli(cli).unwrap_or_else(|error| i32::from(report_error(error, output)))
 }
 
 /// Compile one explicit root without discovering a workspace.
 pub fn kgc() -> ExitCode {
     let (result, output) = standalone::compiler();
-    finish(result, output)
-}
-
-fn finish(result: Result<(), CliError>, output: OutputOptions) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(CliError::Reported(code)) => ExitCode::from(code),
-        Err(CliError::Source(diagnostics)) => {
+        Err(error) => ExitCode::from(report_error(error, output)),
+    }
+}
+
+fn report_error(error: CliError, output: OutputOptions) -> u8 {
+    match error {
+        CliError::Reported(code) => code,
+        CliError::Source(diagnostics) => {
             if let Err(error) =
                 Report::write_source_failure("", &diagnostics, &Request::new("", output))
             {
                 let _ = writeln!(io::stderr().lock(), "failed to write diagnostics: {error}");
             }
-            ExitCode::FAILURE
+            1
         }
-        Err(CliError::Message { code, message }) => {
+        CliError::Message { code, message } => {
             let _ = writeln!(io::stderr().lock(), "{message}");
-            ExitCode::from(code)
+            code
         }
     }
 }
 
-fn run_cli(cli: Cli) -> Result<(), CliError> {
+fn run_cli(cli: Cli) -> Result<i32, CliError> {
     compact::require_jit_feature(cli.jit)?;
     match cli.command {
         Command::FormatProject { project, options } => format_project::run(&project, &options),
@@ -80,10 +83,12 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
         } => aot::build(&source, &output, backend, script, cli.output),
         Command::RunAot { bundle } => {
             require_run_target(&bundle, true)?;
-            aot::run(&bundle)
+            return aot::run(&bundle);
         }
         Command::Clean { project, release } => project::clean(&project, release, &current_dir()?),
-        Command::Project { action, options } => project::run(action, options, cli.jit, cli.output),
+        Command::Project { action, options } => {
+            return project::run(action, options, cli.jit, cli.output);
+        }
         Command::SyntaxOnly { source } => {
             let request = Request::new("Checking", cli.output);
             checking::syntax_only(&source, &request).complete(&request)
@@ -115,26 +120,27 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
         } => standalone::single_file(source, output, kind, script, cli.output),
         Command::RunSource { source, script } => {
             require_run_target(&source, false)?;
-            compact::run_source(
+            return compact::run_source(
                 &source,
                 script,
                 cli.jit,
                 &Request::new("Compiling", cli.output),
-            )
+            );
         }
         Command::RunArtifact {
             artifact,
             dependencies,
         } => {
             require_run_target(&artifact, false)?;
-            compact::run_artifact(&artifact, &dependencies, cli.jit)
+            return compact::run_artifact(&artifact, &dependencies, cli.jit);
         }
         Command::Inspect {
             artifact,
             dependencies,
             mode,
         } => disassembly::run(&artifact, &dependencies, &mode),
-    }
+    }?;
+    Ok(0)
 }
 
 fn require_run_target(path: &Path, directory: bool) -> Result<(), CliError> {

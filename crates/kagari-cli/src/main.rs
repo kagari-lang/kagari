@@ -1,7 +1,10 @@
-use std::process::ExitCode;
-
 use kagari_cli::kg;
+use std::process;
 
-fn main() -> ExitCode {
-    kg()
+fn main() {
+    // Drop the runtime and finish CLI output before handing the full i32 to the OS.
+    let status = kg();
+    if status != 0 {
+        process::exit(status);
+    }
 }

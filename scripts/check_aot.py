@@ -99,7 +99,8 @@ def main() -> None:
         rejected = run(kg, "run", str(bundle), check=False, capture_output=True)
         assert rejected.returncode == 2 and not rejected.stdout, rejected
         assert "kg run --aot <BUNDLE_DIR>" in rejected.stderr, rejected.stderr
-        cli = run(kg, "run", "--aot", str(bundle), capture_output=True)
+        cli = run(kg, "run", "--aot", str(bundle), check=False, capture_output=True)
+        assert cli.returncode == 42, cli
         # Check CLI value rendering here; the standalone host proves native execution.
         assert cli.stdout.strip() == "Some(Native): 42", cli.stdout
 

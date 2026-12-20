@@ -176,7 +176,9 @@ Both CLI commands require a native normal entry. Plain `--aot` builds with
 Cranelift. `run --aot` is the only CLI
 route that loads the trusted bundle; `kg run <BUNDLE_DIR>` returns a usage
 error (exit 2) without probing it. `Some(Native): VALUE` describes the entry
-route, not the execution mode of every callee.
+route. The [exit status](packages.md#cli-entry-and-exit-status) follows the
+same rule as other `kg run` commands. Both runs above print `Some(Native): 42`
+and set PowerShell's `$LASTEXITCODE` to 42. Callees may use other backends.
 
 With the pinned tool paths set, `uv run --locked python scripts/check_aot.py`
 builds a separate compiler-free [host](../../crates/kagari/examples/aot_host.rs),

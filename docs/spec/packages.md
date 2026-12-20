@@ -410,14 +410,40 @@ through a private implementation module; ordinary host lookup cannot access the
 private path. `Program::bind` and `bind_async` resolve
 [public paths](embedding-api.md#installed-programs-and-public-paths) relative to
 the program root. `Runtime::run_entry` and `start_entry` select the separately
-verified zero-argument `main`. That convention grants no other private lookup.
-Libraries need no `main` to check, build or serve public host calls.
+verified zero-argument `main`. A source entry must be a non-generic free
+Script function defined in the root module. It may be private. That convention
+grants no other private lookup. Libraries need no `main` to check, build or
+serve public host calls.
 
 Executable reachability retains all these exports. MIR and bytecode carry canonical
 target identities, concrete slots and signatures; bounded source-free verification
 checks them before loading. Host calls use this verified evidence, not private
 bytecode display-name searches or source analysis. Calls still validate argument,
 result, runtime ownership and generation contracts.
+
+### CLI entry and exit status
+
+`kg run` requires an entry. Diagnose a missing or unsuitable source declaration
+before lowering. For a verified package or application without an entry, report
+that absence directly. A source-free artifact need not retain unused functions
+or explain why its producer omitted the entry.
+
+The CLI applies one policy to source files, projects, KBC, KAPP and trusted AOT
+bundles, independent of the selected execution backend. SDK callers keep the
+original typed value.
+
+| Outermost return | Process status |
+| --- | --- |
+| `i32` | Pass the returned value to the operating system. |
+| Core `Result::Err(e)` | Write the error payload to stderr and exit 1. |
+| All other values, including `()`, other integer types, `Option` and `Result::Ok(42)` | Exit 0 without unwrapping or converting the value. |
+
+A trap or failed entry selection exits 1 with a diagnostic. Invalid command
+usage exits 2. A script can return either number without triggering a CLI
+diagnostic. Ordinary runs do not print successful return values. The explicit
+AOT runner retains its native value report. Use 0 through 255 for portable
+statuses. Windows preserves all 32 bits, while common Unix shells observe only
+the low eight bits.
 
 ## Build inputs and updates
 

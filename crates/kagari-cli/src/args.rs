@@ -376,7 +376,7 @@ fn overflow_checks(value: &str) -> Result<bool, &'static str> {
 
 #[derive(Args)]
 #[command(
-    after_help = "Without a target, run the selected project's main entry. Bytecode runs without source. Use the dependency files reported for this root by the same build, e.g. kg run server.kbc --dep combat.kbc --dep rules.kbc. A .kapp already includes its application packages."
+    after_help = "Without a target, run the selected project's main entry. Define a non-generic fn main() in the root module. A direct i32 return sets the process exit status. An outer Result::Err exits 1. Other returns exit 0. Bytecode runs without source. Use the dependency files reported for this root by the same build, e.g. kg run server.kbc --dep combat.kbc --dep rules.kbc. A .kapp already includes its application packages."
 )]
 struct RunArgs {
     /// A .kgr source, .kbc package, .kapp application or trusted --aot directory.

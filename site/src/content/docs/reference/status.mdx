@@ -65,11 +65,10 @@ for untrusted code; see <a href={source('docs/spec/security.md')}>execution cont
 
 ## Native execution is a limited optional mode
 
-The interpreter is the default CLI path. The optional Cranelift JIT works from
-source and selects interpreter fallback before entry for unsupported functions.
-A successful source run with JIT requested is not proof that it ran natively.
-Source-free `.kbc` execution stays interpreter-only until MC03; explicitly asking
-for `--jit` on an artifact exits 2. The
+The interpreter is the default CLI path. The optional Cranelift JIT works
+with both source and compiled artifacts. `--jit=eager` requires a native
+entry, while `--jit=tiered` starts in the interpreter. Both follow the
+<a href={page('reference/cli#entry-and-exit-status')}>CLI exit rules</a>. The
 <a href={source('docs/spec/jit.md')}>JIT specification</a> owns current coverage
 and fallback rules.
 

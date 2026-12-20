@@ -131,7 +131,8 @@ no `--dep` arguments. Renaming a package to `.kapp` fails the header check.
 
 For one standalone file, `kg build --app main.kgr` writes `main.kapp` next
 to the source. Use `kg build main.kgr` to emit a package, including a library
-without an entry.
+without an entry. See [CLI entry and exit status](packages.md#cli-entry-and-exit-status)
+for runnable root signatures, returned values and command failures.
 
 ## Managed build products
 

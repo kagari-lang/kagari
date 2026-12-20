@@ -61,6 +61,7 @@ fn publish(
 ) -> Result<(), CliError> {
     let session = source_session(cancel)?;
     let checked = check_file(driver, &session, source, cancel)?;
+    entry::require_source(&checked)?;
     let artifact = export_artifact(driver, &checked, script, cancel)?;
     let missing_entry = || CliError::message(1, "no AOT body for the normal artifact entry");
     let backend = match backend {
@@ -80,7 +81,7 @@ fn publish(
 }
 
 #[cfg(feature = "aot")]
-pub(super) fn run(directory: &Path) -> Result<(), CliError> {
+pub(super) fn run(directory: &Path) -> Result<i32, CliError> {
     let cancel = CancellationToken::default();
     let directory = directory
         .canonicalize()
@@ -111,7 +112,7 @@ pub(super) fn build(
 }
 
 #[cfg(not(feature = "aot"))]
-pub(super) fn run(_: &Path) -> Result<(), CliError> {
+pub(super) fn run(_: &Path) -> Result<i32, CliError> {
     Err(CliError::message(
         2,
         "`kg run --aot` requires the aot Cargo feature",

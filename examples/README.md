@@ -6,6 +6,12 @@ Run a standalone program from the repository root with
 iteration see the [Script collection](../crates/kagari/tests/fixtures/embedding/installation/bag.kgr)
 and its [consumer](../crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr).
 
+Many examples deliberately return `42` from `fn main() -> i32`. Running
+them with `kg run` gives process status 42 without printing the number.
+A shell or CI job will treat this as a nonzero exit. Use `kg check` if you
+only need to check the source, or test for the expected status explicitly.
+See [entry and exit status](../docs/spec/packages.md#cli-entry-and-exit-status).
+
 Each syntax example has one row in the [contract inventory](../crates/kagari/tests/fixtures/language/contracts.txt).
 The [testing guide](../docs/testing.md#executable-language-inventory) describes
 the scalar, asynchronous, grammar and other contracts. Use the first command

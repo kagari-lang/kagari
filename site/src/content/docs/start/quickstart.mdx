@@ -29,9 +29,11 @@ source without running it; `run` compiles and executes it. The first build needs
 to acquire Rust dependencies. Website development uses Node separately; you do not
 need Node to run a Kagari program.
 
-On success, this program's `main` returns `42`. The current non-JIT CLI does not
-print ordinary return values; a successful run exits with status zero, **not** exit
-code 42. Compilation errors and execution failures produce diagnostics instead.
+This example deliberately returns `42` from `fn main() -> i32`. Expect
+**exit status 42** and no printed value. Cargo and CI may flag this nonzero
+status. To finish with status 0, return `0` or use `fn main()` with no value.
+Read the <a href={page('reference/cli#entry-and-exit-status')}>exit rules</a>
+before running the examples in a script.
 
 ## Read the complete program
 

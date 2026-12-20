@@ -150,6 +150,12 @@ Start with `kg --help`. For a standalone file, `kg build FILE.kgr` writes
 `FILE.kbc` next to the source. Add `--app` to write `FILE.kapp`, or use `-o`
 to choose an output path with the corresponding extension.
 
+`kg run` calls a non-generic `fn main()` in the root module. A direct `i32`
+return sets the process exit status. Return `()` or `0` for success. An outer
+Core `Err` reports the error and exits 1. Other values, including `Ok(42)`,
+exit 0. See the [entry contract](docs/spec/packages.md#cli-entry-and-exit-status)
+for platform behavior.
+
 Script builds check integer overflow by default. `kg build --release FILE.kgr`
 and `kg run --release FILE.kgr` wrap ordinary integer addition, subtraction,
 multiplication and signed negation. Use `--overflow-checks on` or `off` to

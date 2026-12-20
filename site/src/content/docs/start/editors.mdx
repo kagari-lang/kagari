@@ -87,8 +87,8 @@ cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/string-interp
 cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/string-interpolation.kgr
 ```
 
-The program checks its constructed strings and returns `42`. The default runner
-exits successfully without printing that return value. An editor theme may choose
+The program checks its constructed strings and returns `42`. The runner
+exits with status 42 without printing that value. An editor theme may choose
 different colors; the CLI, not the color scheme, determines whether the program
 is valid.
 

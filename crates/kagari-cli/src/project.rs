@@ -52,7 +52,7 @@ pub(crate) fn run(
     args: ProjectArgs,
     jit: JitMode,
     options: OutputOptions,
-) -> Result<(), CliError> {
+) -> Result<i32, CliError> {
     let request = Request::new(
         if matches!(action, ProjectAction::Run) {
             "Compiling"
@@ -82,7 +82,8 @@ pub(crate) fn run(
         }
         report.request_error(error);
     }
-    report.complete(&request)
+    report.complete(&request)?;
+    Ok(0)
 }
 
 fn run_from(
@@ -92,7 +93,7 @@ fn run_from(
     cwd: &Path,
     request: &Request,
     report: &mut Report,
-) -> Result<(), CliError> {
+) -> Result<i32, CliError> {
     let cancel = &request.cancel;
     let acquired = Acquisition::load(&args, cwd, request)?;
     let project = &acquired.project;
@@ -121,7 +122,7 @@ fn run_from(
                 );
             }
         }
-        return Ok(());
+        return Ok(0);
     }
     let session = acquired.session(&args, cwd, request)?;
     acquired.publish_lock(request)?;
@@ -195,7 +196,7 @@ fn run_from(
             ))
         })
     });
-    Ok(())
+    Ok(0)
 }
 
 fn build_roots<'a>(

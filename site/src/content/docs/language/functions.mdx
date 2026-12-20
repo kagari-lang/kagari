@@ -17,7 +17,7 @@ value that can retain names from its lexical surroundings. Build on
 <SourceExample
   path="examples/syntax/closures.kgr"
   command="cargo run -p kagari-cli -- run examples/syntax/closures.kgr"
-  result="main returns 42; the non-JIT CLI exits successfully without printing the value."
+  result="main returns 42. kg exits with status 42 without printing the value."
 />
 
 `make_counter` creates a local `var value = 40` and returns a closure. Its return

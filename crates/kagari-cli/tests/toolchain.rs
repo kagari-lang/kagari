@@ -288,17 +288,14 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
         })
     ));
 
-    let rejected = project.run(&["run", "--jit=eager", "single/output.kbc"]);
-    assert!(rejected.stdout.is_empty(), "artifact must not execute");
-    let diagnostic = String::from_utf8(rejected.stderr).unwrap();
+    let eager = project.run(&["run", "--jit=eager", "single/output.kbc"]);
     if cfg!(feature = "jit") {
-        assert_eq!(rejected.status.code(), Some(1));
-        assert!(
-            diagnostic.contains("native preparation failed"),
-            "{diagnostic}"
-        );
+        assert_eq!(eager.status.code(), Some(0), "{eager:?}");
+        assert_eq!(eager.stdout, artifact.stdout);
     } else {
-        assert_eq!(rejected.status.code(), Some(2));
+        assert!(eager.stdout.is_empty(), "artifact must not execute");
+        assert_eq!(eager.status.code(), Some(2));
+        let diagnostic = String::from_utf8(eager.stderr).unwrap();
         assert!(
             diagnostic.contains("without the `jit` feature"),
             "{diagnostic}"
@@ -339,22 +336,76 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     );
 }
 
+#[test]
+fn run_uses_only_a_direct_i32_as_the_process_status() {
+    let project = Project::new();
+    for (source, expected) in [
+        ("fn main() -> i32 { 2 }", 2),
+        (
+            "fn main() -> i32 { -7 }",
+            if cfg!(windows) { -7 } else { 249 },
+        ),
+        ("fn main() -> u32 { 42u32 }", 0),
+        ("fn main() -> Result<i32, String> { Ok(42) }", 0),
+    ] {
+        project.write("status.kgr", source);
+        let output = project.run(&["run", "status.kgr", "--quiet"]);
+        assert_eq!(output.status.code(), Some(expected), "{source}: {output:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn run_diagnoses_source_entries_but_allows_libraries_to_build() {
+    let project = Project::new();
+    for (source, reason) in [
+        (
+            "fn main(value: i32) -> i32 { value }",
+            "must take no arguments (found 1)",
+        ),
+        ("fn main<T>() {}", "cannot have generic parameters"),
+        ("pub fn answer() -> i32 { 42 }", "missing `main` function"),
+    ] {
+        project.write("library.kgr", source);
+        let output = project.run(&["run", "library.kgr"]);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            text.contains("library.kgr") && text.contains(reason) && text.contains("fn main()"),
+            "{text}"
+        );
+    }
+    let built = project.run(&["build", "--release", "library.kgr"]);
+    assert!(built.status.success(), "{built:?}");
+    fs::remove_file(project.0.join("library.kgr")).unwrap();
+    let output = project.run(&["run", "library.kbc"]);
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        text.contains("library.kbc") && text.contains("artifact has no executable entry"),
+        "{text}"
+    );
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn source_and_artifact_accept_explicit_jit() {
     let project = Project::new();
     project.write("scalar.kgr", include_str!("fixtures/scalar-main.kgr"));
     let output = project.run(&["run", "--jit=eager", "scalar.kgr"]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.status.code(), Some(42), "{output:?}");
     let built = project.run(&["build", "scalar.kgr"]);
     assert!(built.status.success(), "{built:?}");
     let app = project.run(&["build", "--app", "scalar.kgr"]);
     assert!(app.status.success(), "{app:?}");
     fs::remove_file(project.0.join("scalar.kgr")).unwrap();
     let tiered = project.run(&["run", "--jit=tiered", "scalar.kapp"]);
-    assert!(tiered.status.success(), "{tiered:?}");
+    assert_eq!(tiered.status.code(), Some(42), "{tiered:?}");
     let output = project.run(&["run", "--jit=eager", "scalar.kbc"]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.status.code(), Some(42), "{output:?}");
 
     let overflow = include_str!("fixtures/scalar-overflow.kgr");
     project.write("overflow.kgr", overflow);
@@ -987,7 +1038,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     assert!(!project.0.join("target/kagari/dev").exists());
 
     let run = project.run(&["run", "-p", "app"]);
-    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.status.code(), Some(43), "{run:?}");
     assert!(!project.0.join("target/kagari/dev").exists());
     let built = project.run(&["build", "-p", "app", "-o", "app.kbc", "--quiet"]);
     assert!(built.status.success(), "{built:?}");

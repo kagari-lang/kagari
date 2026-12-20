@@ -17,7 +17,7 @@ use std::{
 const RETURNED_ERROR: &str = include_str!("../../tests/fixtures/compact-returned-error.kgr");
 const SCALAR: &str = include_str!("../../tests/fixtures/scalar-main.kgr");
 
-fn cli(args: &[&OsStr]) -> Result<(), CliError> {
+fn cli(args: &[&OsStr]) -> Result<i32, CliError> {
     let args = std::iter::once(OsStr::new("kg")).chain(args.iter().copied());
     run_cli(Cli::parse(args).unwrap())
 }
@@ -246,7 +246,10 @@ fn scalar_tail_trap_reports_elided_callers() {
     .unwrap_err();
     assert!(matches!(checked, CliError::Message { code: 1, .. }));
     assert_eq!(checked.to_string(), trace);
-    cli(&["run".as_ref(), "--release".as_ref(), source.as_os_str()]).unwrap();
+    assert_eq!(
+        cli(&["run".as_ref(), "--release".as_ref(), source.as_os_str()]).unwrap(),
+        i32::MIN
+    );
 }
 
 #[test]
@@ -259,12 +262,13 @@ fn default_project_runs_without_export_and_build_publishes_compact() {
     fs::write(&source, SCALAR).unwrap();
     let products = dir.0.join("target/kagari/dev/deps");
 
-    cli(&[
+    let status = cli(&[
         "run".as_ref(),
         "--manifest-path".as_ref(),
         manifest.as_os_str(),
     ])
     .unwrap();
+    assert_eq!(status, 42);
     let lockfile = dir.0.join("Kagari.lock");
     let lock = fs::read(&lockfile).unwrap();
     assert!(!products.exists(), "project run must not export a product");
@@ -285,7 +289,7 @@ fn default_project_runs_without_export_and_build_publishes_compact() {
     assert_eq!(artifact.extension(), Some(OsStr::new("kbc")));
     assert!(fs::read(&artifact).unwrap().starts_with(b"KBCE"));
     fs::remove_dir_all(source.parent().unwrap()).unwrap();
-    cli(&["run".as_ref(), artifact.as_os_str()]).unwrap();
+    assert_eq!(cli(&["run".as_ref(), artifact.as_os_str()]).unwrap(), 42);
 
     // A correct printed result alone cannot detect a silently ignored mode.
     #[cfg(feature = "jit")]
@@ -363,5 +367,8 @@ fn aot_build_and_run_use_a_compact_bundle_without_source() {
     assert!(artifact.source_package().is_none());
     assert!(!artifact.program().program().overflow.is_checked());
     fs::remove_file(&source).unwrap();
-    cli(&["run".as_ref(), "--aot".as_ref(), bundle.as_os_str()]).unwrap();
+    assert_eq!(
+        cli(&["run".as_ref(), "--aot".as_ref(), bundle.as_os_str()]).unwrap(),
+        i32::MIN
+    );
 }

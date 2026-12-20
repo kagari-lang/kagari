@@ -46,6 +46,23 @@ pub enum TypeExport {
     OpenAlias { arity: u32 },
 }
 
+/// Why a valid library has no runnable source entry.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum EntryError {
+    /// No free function called `main` is declared in the root.
+    #[error("missing `main` function in the root module")]
+    Missing,
+    /// The declaration requires the given number of arguments.
+    #[error("`main` must take no arguments (found {0})")]
+    Parameters(usize),
+    /// A generic declaration needs type arguments to select an instance.
+    #[error("`main` cannot have generic parameters")]
+    Generic,
+    /// An installed function has no executable script body.
+    #[error("`main` must have a script body")]
+    Native,
+}
+
 /// A finite namespace graph rooted at the selected Program module.
 ///
 /// `pub use crate::internal::calculate as damage` records `damage` as a leaf
@@ -54,10 +71,19 @@ pub enum TypeExport {
 /// Function leaves are script free-function declarations, including unused generics.
 /// They do not imply an executable instance; member binding is separate. Type leaves
 /// preserve declarations, normalized closed aliases and rejection-only open aliases.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ProgramExports {
     namespaces: BTreeMap<ModuleIdentity, Arc<ExportNamespace>>,
-    entry: Option<DefinitionId>,
+    entry: Result<DefinitionId, EntryError>,
+}
+
+impl Default for ProgramExports {
+    fn default() -> Self {
+        Self {
+            namespaces: BTreeMap::new(),
+            entry: Err(EntryError::Missing),
+        }
+    }
 }
 
 impl ProgramExports {
@@ -69,7 +95,12 @@ impl ProgramExports {
     /// The root's zero-argument, non-generic script `main`, independently of visibility.
     /// This is a separate CLI capability and is absent from public lookup when private.
     pub fn entry(&self) -> Option<&DefinitionId> {
-        self.entry.as_ref()
+        self.entry.as_ref().ok()
+    }
+
+    /// Require an entry for execution, preserving the source selection failure.
+    pub fn require_entry(&self) -> Result<&DefinitionId, EntryError> {
+        self.entry.as_ref().map_err(|error| *error)
     }
 
     /// Resolves a relative public function path, including module/re-export aliases.
@@ -103,7 +134,7 @@ impl ProgramExports {
             .ok_or_else(|| ProgramCheckError::Exports("missing checked root source unit".into()))?;
         let mut pending = vec![NamespaceId::Module(unit)];
         let mut seen = HashSet::default();
-        let mut result = Self::default();
+        let mut namespaces = BTreeMap::new();
         while let Some(namespace) = pending.pop() {
             cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
             if !seen.insert(namespace) {
@@ -133,9 +164,7 @@ impl ProgramExports {
                             })?,
                     );
                 }
-                result
-                    .namespaces
-                    .insert(identity.clone(), Arc::clone(previous));
+                namespaces.insert(identity.clone(), Arc::clone(previous));
                 continue;
             }
             let mut exported = ExportNamespace::default();
@@ -188,36 +217,41 @@ impl ProgramExports {
                     }
                 }
             }
-            result
-                .namespaces
-                .insert(identity.clone(), Arc::new(exported));
+            namespaces.insert(identity.clone(), Arc::new(exported));
         }
-        result.entry = root
+        let entry = match root
             .lowered
             .module
             .headers
             .functions
             .iter()
-            .find_map(|function| {
+            .find(|function| function.kind == FunctionKind::User && function.name == "main")
+        {
+            None => Err(EntryError::Missing),
+            Some(function) if !function.params.is_empty() => {
+                Err(EntryError::Parameters(function.params.len()))
+            }
+            Some(function) => {
                 let source = SourceDeclRef {
                     unit,
                     item: SourceItem::Function(function.id),
                 };
-                (function.name == "main"
-                    && function.params.is_empty()
-                    && script_function(program, &source)
-                    && program
-                        .source_function(&source)
-                        .is_some_and(|(_, signature)| signature.generic_params.is_empty()))
-                .then(|| {
-                    catalog.source_definition(&source).cloned().ok_or_else(|| {
+                let (_, signature) = program.source_function(&source).ok_or_else(|| {
+                    ProgramCheckError::Exports("missing checked entry signature".into())
+                })?;
+                if !matches!(signature.implementation, FunctionImplementation::Script) {
+                    Err(EntryError::Native)
+                } else if !signature.generic_params.is_empty() {
+                    Err(EntryError::Generic)
+                } else {
+                    Ok(catalog.source_definition(&source).cloned().ok_or_else(|| {
                         ProgramCheckError::Exports("missing script entry identity".into())
-                    })
-                })
-            })
-            .transpose()?;
+                    })?)
+                }
+            }
+        };
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
-        Ok(result)
+        Ok(Self { namespaces, entry })
     }
 }
 

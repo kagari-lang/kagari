@@ -62,8 +62,8 @@ cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/expressions.kgr
 ```
 
 `check` enforces language rules without executing the program. `run` compiles it
-and calls its `main`. The example returns `42`; the default, non-JIT runner does
-**not** print that value and exits with status zero, not 42. Cargo's build/run
+and calls its `main`. This example deliberately returns `42`. Expect exit
+status 42 with no printed return value. Cargo may report a nonzero exit. Its
 messages are separate from script output. See <a href={source('examples/syntax/expressions.kgr')}>the expression program</a>
 for its checked arithmetic and short-circuit condition.
 

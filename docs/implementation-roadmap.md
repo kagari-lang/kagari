@@ -1317,6 +1317,26 @@ are implemented. CLI owns arguments and IO; formatting uses lossless syntax with
 dependency resolution, and check/lint share HIR analysis and strict language checks.
 Required diagnostics cannot be disabled through optional-rule policy.
 
+[CLI entry selection and exit status](spec/packages.md#cli-entry-and-exit-status)
+are shared across run modes. Sema retains the reason an entry was not selected.
+Only execution requires the checked entry. Standalone bytecode supplies a
+verified optional entry without source history. Keep the SDK's typed result
+intact and use its exact scalar accessor once at the CLI boundary. The old
+`Result<(), CliError>` path lost `42` even for a direct `i32` return. Passing
+the signed status to [Rust 1.100.1 process exit](https://doc.rust-lang.org/std/process/fn.exit.html)
+after command cleanup preserves the platform's available bits. Constructing
+a portable [ExitCode](https://doc.rust-lang.org/std/process/struct.ExitCode.html)
+from `u8` inside the command would discard high bits on Windows.
+
+Focused Windows checks covered source, project, source-free KBC and KAPP,
+Eager and Tiered JIT, and a source-free Cranelift AOT bundle. A direct
+`-7` survived process exit. `Ok(42)` and `42u32` exited 0. The SDK retains
+the typed result. The CLI IO test previously expected eager preparation to
+reject string interpolation. This fixture now runs natively at entry, so
+the test compares its exact output with VM execution and keeps the missing
+JIT feature rejection. Unix process behavior and broader matrices remain
+for CI.
+
 Deferred source-tool work includes on-type formatting, comment reflow, import sorting,
 skip regions, check/lint stdin overlays, watch/daemon,
 per-path configuration, custom rules, autofix and persistent caches. Further lint

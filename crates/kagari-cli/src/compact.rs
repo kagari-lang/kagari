@@ -85,7 +85,7 @@ pub(crate) fn run_source(
     script: ScriptBuild,
     jit: JitMode,
     request: &Request,
-) -> Result<(), CliError> {
+) -> Result<i32, CliError> {
     let cancel = &request.cancel;
     request.plan(1);
     let unit = request.unit(0, &path.display().to_string());
@@ -101,7 +101,7 @@ pub(crate) fn run_prepared(
     program: Result<Program, CliError>,
     request: &Request,
     context: &str,
-) -> Result<(), CliError> {
+) -> Result<i32, CliError> {
     request.finish()?;
     match program {
         Ok(program) => entry::run(&program, false, &request.cancel),
@@ -144,6 +144,7 @@ pub(crate) fn prepare_run(
     jit: JitMode,
     cancel: &CancellationToken,
 ) -> Result<Program, CliError> {
+    entry::require_source(checked)?;
     let program = driver
         .prepare(checked, &script.options(cancel).lowering)
         .map_err(embedding_error)?;
@@ -158,7 +159,7 @@ pub(crate) fn run_artifact(
     path: &Path,
     dependencies: &[PathBuf],
     jit: JitMode,
-) -> Result<(), CliError> {
+) -> Result<i32, CliError> {
     let cancel = CancellationToken::default();
     let input = Artifacts::read(path, dependencies)?;
     let (program, _) =
@@ -166,6 +167,15 @@ pub(crate) fn run_artifact(
             .map_err(|error| input.diagnostic("load", error))?
             .into_parts();
     drop(input);
+    if program.program().entry.is_none() {
+        return Err(CliError::message(
+            1,
+            format!(
+                "cannot run `{}`: artifact has no executable entry\nhelp: build a package with a non-generic `fn main()` in the root module",
+                path.display(),
+            ),
+        ));
+    }
     let engine = runtime_engine(&cancel)?;
     entry::run(&link(engine, program, jit, &cancel)?, false, &cancel)
 }

@@ -82,6 +82,10 @@ returns an empty snapshot.
 
 ## Reporting
 
+The [CLI entry contract](packages.md#cli-entry-and-exit-status) maps a
+direct `i32` return to the process status without emitting a diagnostic,
+including when the script returns 1 or 2.
+
 The CLI reports a returned outer Core `Err` as `Result::Err: <payload>` on
 stderr and exits with status 1. It prints no constructor location. Strings
 are previewed up to 4096 UTF-8 bytes at a character boundary with an ellipsis

@@ -17,7 +17,7 @@ available; they do not run code. This chapter assumes
 <SourceExample
   path="examples/syntax/inline-modules.kgr"
   command="cargo run -p kagari-cli -- run examples/syntax/inline-modules.kgr"
-  result="main returns 42; the non-JIT CLI exits successfully without printing the value."
+  result="main returns 42. kg exits with status 42 without printing the value."
 />
 
 `mod model { ... }` creates a child module in the same physical file.
@@ -118,7 +118,7 @@ Run the command against the manifest, from the repository root.
 <SourceExample
   path="examples/package-workspace/gameplay/src/lib.kgr"
   command="cargo run -p kagari-cli -- run --manifest-path examples/package-workspace/Kagari.toml -p gameplay"
-  result="main returns 42: on_login contributes damage(20) = 40 and tick contributes bonus(()) = 2. The non-JIT CLI prints no return value."
+  result="main returns 42: on_login contributes damage(20) = 40 and tick contributes bonus(()) = 2. kg exits with status 42 without printing the value."
 />
 
 The <a href={source('examples/package-workspace/gameplay/Kagari.toml')}>member manifest</a>

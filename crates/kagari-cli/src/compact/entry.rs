@@ -1,15 +1,26 @@
-//! Present the Compact actor's entry outcome without consulting source files.
+//! Require a runnable entry and map the actor's typed result to a process status.
 
 use crate::CliError;
+use kagari::engine::source::CheckedModule;
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{EntryValue, ExecutionError, Location, Program, Runtime};
 use std::fmt::Write;
+
+pub(crate) fn require_source(checked: &CheckedModule) -> Result<(), CliError> {
+    checked.program().exports().require_entry().map_err(|error| {
+        CliError::message(1, format!(
+            "invalid entry in `{}`: {error}\nhelp: define `fn main() {{ ... }}` in the root module",
+            checked.source_name,
+        ))
+    })?;
+    Ok(())
+}
 
 pub(crate) fn run(
     program: &Program,
     report_native_value: bool,
     cancel: &CancellationToken,
-) -> Result<(), CliError> {
+) -> Result<i32, CliError> {
     let mut runtime = program.runtime(Default::default());
     let value = runtime.run_entry(cancel).map_err(execution_error)?;
     if let Some(failure) = runtime.entry_failure(&value).map_err(execution_error)? {
@@ -19,7 +30,7 @@ pub(crate) fn run(
     if report_native_value {
         println!("Some(Native): {}", render_value(&runtime, &value)?);
     }
-    Ok(())
+    Ok(value.scalar::<i32>().unwrap_or(0))
 }
 
 fn execution_error(error: ExecutionError) -> CliError {

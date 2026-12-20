@@ -440,8 +440,10 @@ fn shifted_body_rebinds_traps_and_lint_warnings_across_processes() {
 fn project_build_freezes_the_script_overflow_policy() {
     let project = app(include_str!("fixtures/tail-trap.kgr"));
     let target = Project::new();
+    // The wrapped i32::MIN has zero in its low byte on Unix.
+    let expected = if cfg!(windows) { i32::MIN } else { 0 };
     let run = project.run(&["run", "--overflow-checks", "off"]);
-    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.status.code(), Some(expected), "{run:?}");
 
     let build = |options: &[&str]| build_app(&project, &target, options);
     let checked = build(&["--no-incremental"]);
@@ -470,7 +472,7 @@ fn project_build_freezes_the_script_overflow_policy() {
         assert!(!message.contains("kg explain"), "{message}");
     }
     let run = project.run(&["run", &wrapping]);
-    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.status.code(), Some(expected), "{run:?}");
     clean_release(&project, &target, &checked, &release_last);
 }
 
