@@ -16352,3 +16352,90 @@ changes affect update checking outside this graph timer.
 The shared-body and addition ranges are disjoint. The leaf ranges overlap.
 The six-edit end-to-end measurements above use the original addition
 without a simultaneous import removal.
+
+### Mixed package AOT memory
+
+The [source runs](#rebinding-and-declaration-invalidation) at `544ef06a1`
+measured whole-process peaks of 2,429.9 MiB for VM, 2,443.0 MiB for KAPP
+production and 2,642.3 MiB for eager JIT at 494,852 lines. Stage attribution
+is open. The following separate experiment at `76167f898` predates the
+[directory reader change](#directory-allocation-and-verification). It
+measures a host starting from disk artifacts. Source compilation, offline
+AOT production and JIT compilation are outside this host.
+
+Use the [mixed generator](#local-stage-isolation), seed 1234567, six
+archetypes and 97,490 / 247,708 / 494,852 lines. Export the checked package
+and a matching Cranelift Reloadable DLL. Install standard providers, load
+the trusted bundle with `AllowFallback`, link and call `main_checksum(1234567)`.
+Verify results 976577927 / 1956299864 / 110860058 against VM on the same KBC.
+Windows 11 x64, i9-12900K, 24 logical processors, 64 GiB, Rust 1.100.1 MSVC,
+workspace release, default parallelism, `--no-default-features --features stdlib,aot-load`.
+No cache flush. The machine was shared. Timing medians cover five fresh
+processes through the first checksum, excluding teardown and tracing.
+
+| Artifact and host metric | 100k | 250k | 500k |
+| --- | ---: | ---: | ---: |
+| KBC / DLL / manifest, MiB | 2.75 / 5.95 / 0.11 | 6.93 / 14.94 / 0.27 | 13.78 / 29.98 / 0.55 |
+| Startup, ms | 274.80 | 613.40 | 1194.92 |
+| Peak working set, MiB | 101.48 | 228.46 | 435.54 |
+| Working set after call, MiB | 57.78 | 122.12 | 213.21 |
+| Rust heap peak during load, MiB | 81.60 | 199.87 | 393.51 |
+| Rust heap at load return, MiB | 74.02 | 181.75 | 356.84 |
+| Rust heap peak during link, MiB | 87.36 | 213.66 | 420.37 |
+| Rust heap after link, MiB | 36.23 | 82.90 | 159.80 |
+| Rust heap after call, MiB | 36.27 | 82.94 | 159.84 |
+| Rust heap after actor and program release, MiB | 4.25 | 4.25 | 4.25 |
+
+Working sets are medians of three fresh validation processes using
+`GetProcessMemoryInfo`. Separately, one profiling build with symbols per
+size tracked live requested bytes by allocation stack, replacing the old
+size on successful resize and retiring frees. Exclude profiler storage.
+Independent counters agreed within 0.03 MiB. The heap excludes mapped code
+and allocator slack. The two peaks can occur at different times.
+
+**Load and link.** At 500k, link added 63.53 MiB while 356.84 MiB was
+still live. The largest groups were [decoded instructions](../crates/kagari-bytecode/src/verify.rs#L400-L420)
+at 164.64 MiB and verified flow at 79.03 MiB. The former includes 59.59 MiB
+of unused vector capacity for 1,951,936 records in 3,067,652 slots.
+The latter includes 52.12 MiB of [operand records](../crates/kagari-bytecode/src/verify/operands.rs#L115-L135).
+[Link preparation](../crates/kagari-bytecode/src/verify.rs#L611-L650) still
+borrows verified data as frame plans (23.04 MiB), the reload directory
+(9.16 MiB) and [publication fingerprint buffers](../crates/kagari-bytecode/src/wire/archive/emit.rs#L434-L517)
+(31.15 MiB) overlap. The executable fingerprint used 31.13 MiB at a
+different peak during load. A separate `RequireEntry` control reached
+393.51 MiB peak and 154.44 MiB after the same checksum. It disables patch
+preparation and changes update capabilities.
+
+**Installed program.** The VM control retained 157.43 MiB at 500k.
+The AOT host prepared 35,407 Compact functions before the first call.
+Its largest allocations after the call were as follows.
+
+| Live requested MiB | 100k | 250k | 500k |
+| --- | ---: | ---: | ---: |
+| PC origins | 7.51 | 18.95 | 37.77 |
+| Value frame plans | 4.43 | 11.33 | 22.51 |
+| Prepared instructions | 4.44 | 11.20 | 22.34 |
+| Function and body index boxes | 3.28 | 8.01 | 15.94 |
+| Definition identities and method versions | 2.47 | 5.70 | 11.10 |
+| Local GC root maps | 1.88 | 4.78 | 9.52 |
+| Reload directory and exports | 2.21 | 4.85 | 9.16 |
+| Debug locals, names and Watch types | 1.55 | 3.89 | 7.72 |
+| Native entries, mounted bodies and addresses | 1.44 | 3.49 | 6.94 |
+
+At 500k, 908,953 of 1,947,452 [PC origins](../crates/kagari-runtime/src/code.rs#L1012-L1018)
+repeat the preceding span under distinct PC keys. Only 16.93% of the
+6.16 MiB [frame site index](../crates/kagari-bytecode/src/verify/frame.rs#L235-L354)
+refers to an access. [Native returns](../crates/kagari-runtime/src/vm/jit.rs#L537-L564)
+still consume prepared instructions. These figures describe storage.
+Savings require comparisons including lookup costs and all consumers.
+
+**Coverage.** A separate native entry trace counted 285 of 28,599 bodies
+at 500k (0.9965% by distinct entry). After the call, `QueryWorkingSetEx`
+found 368 KiB of 29.15 MiB DLL text resident, including 157.33 KiB of
+unentered bodies sharing pages with entered code. Loading hashes the
+whole DLL. Mapped page counts cannot measure file cache use. The other
+28,314 native bodies account for 27.87 MiB of PC origins, 16.47 MiB of
+prepared instructions and 12.75 MiB of function boxes. Some of those
+57.09 MiB may still serve other consumers. The study covers one short
+execution per process. Long-running application heaps and retained reload
+generations remain separate [measurement tasks](implementation-roadmap.md#cross-layer-audit-follow-ups).

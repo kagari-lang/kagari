@@ -1,8 +1,9 @@
 # General value layout
 
-**Active design, 2026-12-18.** VL1 is the first layout step after the
-native P0 controls. VL2–VL4 follow for existing values. The [roadmap](implementation-roadmap.md#general-value-layout)
-owns activation. This plan replaces the deferred enum-only proposal.
+**Scope.** Follow the [implementation order](implementation-roadmap.md#implementation-order).
+Preserve the VL1 and VL2 controls. [Steps 24–26](implementation-roadmap.md#value-layout-and-allocation)
+cover remaining work on existing values. Step 30 checks the integrated
+product. This plan replaces the deferred enum-only proposal.
 It defines target behavior for the implementation, with current behavior
 identified separately below. No new syntax, public Native API or collector
 is required. [User-declared value structs](#future-value-structs) remain deferred.
@@ -3478,7 +3479,7 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 
 ### Future value structs
 
-VL5 is a deferred language decision after NA09. A user-defined value
+[Step 31](implementation-roadmap.md#value-struct-decision) reviews VL5 after NA09. A user-defined value
 struct could use the tuple field layout with a distinct nominal identity.
 First decide mutable field writes, copy costs, recursive types, interface
 conversion, reflection and Host mapping. VL1–VL4 need no such declaration.

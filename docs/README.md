@@ -91,7 +91,10 @@ below; the public Pages site has not been activated by this work.
 
 ## Active and queued work
 
-The [roadmap](implementation-roadmap.md) owns activation and dependencies.
+Start with the [implementation order](implementation-roadmap.md#implementation-order).
+It gives the next step and the sequence across projects. The links below
+are organized by topic. Phase names in individual designs identify local
+work and acceptance criteria.
 
 - [HIR acceptance and follow-ups](implementation-roadmap.md#hir-storage-and-attribute-refactor):
   HR00–HR08 implementation is complete on owned ID-linked tables; required acceptance remains
@@ -112,11 +115,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   and actor execution model. [Runtime follow-ups](implementation-roadmap.md#compact-runtime-follow-ups)
   track remaining capability and CI work.
 
-- [General value layout](value-layout-design.md) is active for enums and
-  tuples. VL1 starts with direct managed payloads. VL2–VL4 cover grouped
-  arguments and results, temporary elimination and persistent storage.
-  [Explicit value structs](implementation-roadmap.md#deferred-value-structs)
-  remain a separate language decision.
+- [Value layout and allocation](implementation-roadmap.md#value-layout-and-allocation)
+  cover existing enums and tuples in steps 24–26. The [layout design](value-layout-design.md#delivery-sequence)
+  records the direct payload and call controls. Step 31 reserves a separate
+  [value struct decision](implementation-roadmap.md#value-struct-decision) after integrated acceptance.
 
 - [Actor heap and GC](spec/runtime.md#gc-heap) owns the current heap and traced
   storage contract. [Collector characterization](implementation-roadmap.md#gc-library-redesign)
@@ -191,7 +193,8 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Unified native execution architecture](native-execution-architecture-design.md)
   defines the [final native model](native-execution-architecture-design.md#final-architecture)
   and staged migration NA00–NA09. [NA05](native-execution-architecture-design.md#na05-execution-order)
-  is active. [NA06](native-execution-architecture-design.md#na06-llvm-integration)
+  remains open through [interpreter acceptance](implementation-roadmap.md#execution-performance-and-integration).
+  [NA06](native-execution-architecture-design.md#na06-llvm-integration)
   checks existing LLVM consumers of shared contracts. NA07 covers
   synchronous JIT performance, NA08 delivers shared continuations and
   compiled JIT entry and resume, and NA09 requires

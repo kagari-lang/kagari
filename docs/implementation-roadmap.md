@@ -5,6 +5,42 @@ plans own their finite implementation contracts; current behavior belongs in
 [architecture](architecture.md) and [specifications](README.md#language-and-execution-specifications).
 Completed phases and command logs belong in Git history, not this queue.
 
+## Implementation order
+
+**Next up is 04.** Time a clean build, an unchanged rebuild and one edit
+on the same 100k mixed application in all three [package configurations](#cross-package-build-measurements).
+Measure cache reuse (15) in those builds. Use the same revision for
+compiler memory (05) and deployment (06). Repeat at 250k and 500k,
+then attempt 1M and record any blocker.
+
+Use the step numbers below for project scheduling. Codes such as NA05,
+VL3 and W5 locate designs, workloads or acceptance criteria inside a step.
+For example, step 24 uses the VL3 rules for temporary values and the W5
+workload to check that a rejected key avoids allocation while an accepted
+key retains its identity.
+
+| Steps | Work in default order | Decision or result |
+| --- | --- | --- |
+| 01–03 | [Import reuse, archive allocation and incremental updates](#incremental-build-follow-ups) | Implemented on main. Keep the measured controls. |
+| 04–06 | [Build speed, compiler memory and deployment](#0406-measure-before-changing-ownership) | Locate the critical path, peak overlap and retained working set. |
+| 07–11 | [Compiler lifetimes, verification, installed data and source acquisition](#0711-reduce-peak-and-retained-memory) | Reduce peak and retained bytes before multiplying workers. |
+| 12–14 | [Parallel compilation](#1214-bound-parallel-work) | Measure useful concurrency under one memory and job budget. |
+| 15–19 | [Incremental and separate compilation](#1519-reuse-work-across-processes) | Reuse checked interfaces and implementations across processes and roots. Measure 15 alongside 04. |
+| 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
+| 24–26 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Remove unnecessary objects, then measure the cost of the survivors. |
+| 27–30 | [Interpreter, synchronous JIT, async JIT and integrated acceptance](#execution-performance-and-integration) | Meet the execution and reload targets on the integrated product. |
+| 31 | [Review explicit `value struct`](#value-struct-decision) | Deferred until 30 passes. Decide semantics and scope before scheduling implementation. |
+
+This is the default order of work. Hard dependencies are stated at the
+owning step. A blocker found at scale returns to the owner of the cost.
+For example, if live objects dominate the 1M working set, measure those
+objects immediately and use that evidence in 25–26. Keep the failed
+scale result open until the same workload passes.
+
+[Independent work and open acceptance](#independent-work-and-open-acceptance)
+continue under their own contracts. The sections after that index hold
+topic-specific details. Their order in this file carries no priority.
+
 ## Current baseline
 
 The checked source-to-MIR/bytecode pipeline, source-free loading, explicit native
@@ -22,6 +58,385 @@ establish membership; the binary codecs still use file-local references. Retaine
 source snapshots and generation-pinned execution remain separate contracts. See
 [definition identity ownership](architecture.md#definition-identity-ownership).
 These capabilities are foundations to reuse, not migrations to replay.
+
+## Large project roadmap
+
+**Goal.** Compile and deploy 10 million lines of mixed business code on
+one development workstation. A small fix should remain practical while
+that program is running. Compare one large package, a split source workspace
+and [separately built libraries](#cross-package-build-measurements) on
+the same application. Keep a single deployable application per root.
+No route should require splits to bypass a compiler or loader quota.
+
+**Start with 04–06.** Establish compilation, allocation and deployment
+baselines on the same revision before selecting implementation changes.
+[01–03](#incremental-build-follow-ups) are the starting point.
+[Audit findings](#cross-layer-audit-follow-ups) supply constraints for
+the steps below. The existing [scale contract](native-execution-architecture-design.md#large-project-acceptance),
+[execution scorecard](native-execution-architecture-design.md#scorecard)
+and [reload criteria](native-execution-architecture-design.md#hot-reload-acceptance)
+still apply.
+
+### Proposed operating targets
+
+These are provisional engineering targets for **10M source lines** on
+the [reference workstation](performance-baseline.md#local-stage-isolation)
+(Windows x64, i9-12900K, 24 logical CPUs, 64 GiB RAM, local storage).
+The initial goal is a planning threshold. The preferred goal leaves room
+for a game host, editor and build tools. Lower is better throughout.
+No target changes input validity, sets a language limit or establishes
+support. Review the targets after 04–06 and again at 1M. Record any
+revision with its reason and keep the original comparison.
+
+| Measured operation | Initial goal | Preferred |
+| --- | ---: | ---: |
+| Clean source to verified KAPP on disk | ≤ 5 min | ≤ 3 min |
+| Peak build memory on that path | ≤ 16 GiB | ≤ 12 GiB |
+| Clean source to published reloadable Cranelift AOT bundle, including bytecode production | ≤ 10 min | ≤ 6 min |
+| Peak build memory on the full AOT path | ≤ 24 GiB | ≤ 16 GiB |
+| Fresh process rebuilding one leaf body to verified KAPP with a primed local cache | ≤ 30 s | ≤ 15 s |
+| Resident SDK leaf replacement through publication, supplied file edit | ≤ 500 ms | ≤ 200 ms |
+| Deployment from local artifacts through the first correct result | ≤ 10 s | ≤ 5 s |
+| Deployment peak through that result | ≤ 3 GiB | ≤ 2 GiB |
+| Installed program working set after warm execution and quiescence | ≤ 1.5 GiB | ≤ 1 GiB |
+
+The clean KAPP goal requires about 33–56 thousand lines/s, counting
+source discovery through output verification and writing. The 16 GiB
+goal uses one quarter of the reference host's RAM, roughly 1.68 KiB
+per line. Offline native production has another 8 GiB for code generation
+and linking. These are allocation priorities for a shared workstation.
+Track source bytes, functions, concrete instances and Compact words too.
+Line count alone cannot distinguish a long expression from many small
+functions. Time offline AOT compilation separately from host startup.
+An incremental build starts in a new process. A resident edit keeps its
+checked predecessor. Never substitute one for the other.
+
+Use the same release configuration and worker count for the time and
+memory goals of each route. Clean builds start with empty product and
+compiler caches. Record the filesystem cache state separately. Measure
+wall time to completion, including validation, write and publication.
+For edits, also report the first call after publication. A change that
+only moves work to that call does not establish an end-to-end gain.
+
+Apply the deployment rows separately to a source-free VM and a
+reloadable AOT host with fallback, on equivalent checked inputs. Use a
+minimal host, one actor, fixed providers and a bounded live workload.
+Count the entire process working set, including resident mapped code.
+Also report private commit, live Rust allocations, GC heap, retained
+generations and mapped pages separately. They overlap. Report peak
+concurrent memory across the build process tree, counting shared pages
+once where possible. Identify any sampling or sharing limitations.
+Freeze the entry mix, live data volume, warmup and sampling window
+in 06. Report median and maximum working set over that window without
+forcing a working-set trim. Use the maximum for the memory goal. Recheck after repeated reloads. A short
+first call alone cannot establish steady-state memory.
+
+### Where the current measurements stop
+
+| Mixed workload at 494,852 lines | Observation | What remains unknown |
+| --- | --- | --- |
+| [Source runs at `544ef06a1`](performance-baseline.md#rebinding-and-declaration-invalidation) | VM startup 47.89 s, KAPP production 47.97 s. VM process peak 2,429.9 MiB. | The VM run includes installation and updates. KAPP production excludes the subsequent independent verification. Isolate build-only memory and time. |
+| VM source stages | Candidate checking 33.10 s, lowering plus baseline 10.94 s. | Separate signature preparation, body checks, solver work, specialization and MIR passes before assuming they parallelize. |
+| [Artifact host at `76167f898`](performance-baseline.md#mixed-package-aot-memory) | AOT startup 1.195 s, peak working set 435.54 MiB, 213.21 MiB after the call, 159.84 MiB live Rust heap. | Older reader and a short trace entering only 285 of 28,599 native bodies. Remeasure broader execution, later revisions and offline production. |
+| [Resident updates](performance-baseline.md#rebinding-and-declaration-invalidation) | VM file edits took 76.58 ms for a leaf, 87.00 ms for a shared body and 99.30 ms for an addition. The package addition took 324.25 ms, including 220.01 ms of discovery. | Separate provider reads, declaration work and retirement from code generation. Cross-process rebuilds need their own measurements. |
+
+These observations locate pressure points. Do not extrapolate them into
+a capacity claim. The [10 million Compact words case](native-execution-architecture-design.md#large-project-acceptance)
+exercises a different dimension from 10 million source lines.
+
+### 04–06 Measure before changing ownership
+
+| Step | Work | Decision it enables |
+| --- | --- | --- |
+| **04 · Build speed** | Extend the [mixed workload](../scripts/mega_scale.py) with check-only, clean KBC/KAPP, offline AOT, unchanged and edited CLI builds. Time provider setup, parsing, HIR, signatures, traits, constants, bodies, instance planning, MIR passes, verification, serialization, native generation, link and publication separately. | Rank wall time, CPU time, available independent work and worker idle time. Distinguish fixed setup from costs that grow with the program. |
+| **05 · Compiler memory** | Capture live allocations and process peaks at stage boundaries and at the actual high-water mark. For the largest allocations identify producer, sharing, last reader and release. Compare check-only, offline export, editor and reloadable SDK lifetimes. | Identify required program facts, temporary scratch and data retained solely for edits or tools. Select the first lifetime change from the peak overlap. |
+| **06 · Runtime memory** | Reproduce the [artifact experiment](performance-baseline.md#mixed-package-aot-memory) on current main. Compare VM and AOT on the same KBC, then tiered and eager controls. Sample after read, verification, link, first call, warm execution, reload, retirement and release. | Separate transient verifier and linker costs, installed metadata, mapped code, application state and live old revisions. Count distinct entered bodies and actual backend transfers. |
+
+Start with 100k, 250k and 500k, then attempt the same mixed 1M case.
+Retain a small control. Use the existing seed 1234567, six archetypes
+and six edits. Add a broad entry trace alongside the checksum path.
+Run the [cross-package comparison](#cross-package-build-measurements)
+from this first baseline, recording missed dependencies and wasted work.
+Change file count, body size, generic demand and package shape one at a
+time. Run workloads serially, vary compiler jobs within a run, and keep
+allocation tracing out of timing samples. Record revision, hardware,
+toolchain, profile, features, worker counts, cache state and exact inputs
+in the [performance baseline](performance-baseline.md). Use paired runs
+and report medians and ranges. Label one-off sizing samples explicitly.
+
+#### Cross-package build measurements
+
+Start in 04–05, before changing the [library unit reader](../crates/kagari/src/engine/source/units.rs).
+The [generator](../scripts/mega_scale.py) currently writes one package.
+Extend it to partition the same six business workloads along dependency
+edges. Use a diamond in the split graph. Combat and inventory both
+import shared rules, and the game imports both consumers. Add a second
+executable using the same suppliers. Vary fanout and depth separately
+at fixed total business code. Record actual lines, glue, files, packages,
+edges and instantiated bodies. Count shared sources once.
+
+| Build route | What to run | What the comparison measures |
+| --- | --- | --- |
+| Single package | Build all sources together with `kg build --app`. | Cost of one large compilation. |
+| Split source workspace | Build the same logic with package dependencies through `kg build --app`. | Cost of boundaries and available package parallelism. |
+| Explicit library units | Produce each `kgc --kind lib` pair, then build downstream libraries and `kgc --kind app` roots with [`--extern` and `--dep-unit`](spec/toolchain-tools.md#library-units) and upstream source trees unavailable. | Current reconstruction and rechecking cost. Repeat after 17–19 with the same topology and compiler options. |
+
+Run each scenario in a fresh process with the same effective options,
+providers and job budget. Report per-root and combined totals.
+
+- **Clean build.** Time the full graph through verified KAPP output.
+  Charge all library producer invocations, serialization, IO, downstream
+  work and final linking to the total. Break out process startup and
+  frontend and provider setup costs for `kg` and `kgc`.
+- **Prebuilt libraries.** Start with the upstream pairs and empty local
+  caches. Time each consumer, isolating pair reads, syntax reconstruction
+  and upstream checks. Repeat with primed caches on identical inputs.
+- **Incremental build.** Enable incremental reuse explicitly for each CLI.
+  Measure an unchanged rebuild and each edit below against forced builds.
+  Include regeneration of affected suppliers. Separate exact delivery
+  hits from partial reuse and report the work left in each stage.
+
+Edit a private helper in the shared supplier, a public signature with
+its callers, a constant, a generic template and a trait candidate.
+Include a leaf edit confined to one consumer and a new specialization
+requested only by the second root. Restore the baseline between cases.
+Compare each incremental result with an independent clean build of the
+same layout. Across layouts compare observable results, diagnostics,
+visibility and selected implementations. Package identities can differ.
+
+Report wall time, CPU, concurrent process-tree peak, retained bytes
+after each supplier, pair and cache bytes read/written, and packages,
+modules, bodies and instances parsed, checked, rebound or regenerated.
+Count repeat visits to a shared supplier and show which dependents
+actually rebuilt. Record jobs, critical path and output sizes. Run each
+application without compiler inputs and check its result. Report blocked
+routes and the first failing stage. Unchanged cache hits and small
+fixtures alone cannot demonstrate separate compilation at scale.
+
+Run all three routes at 100k, 250k, 500k and 1M. Carry them into the
+2M, 5M and 10M studies. Keep the [workspace example](../examples/package-workspace/Kagari.toml)
+and [source-removal tests](../crates/kagari-cli/tests/libraries.rs)
+as small controls. When a representative application checkout is available,
+repeat clean and edited builds on its actual package graph and report it
+separately from generated projects. Keep input generation outside the timer.
+
+### 07–11 Reduce peak and retained memory
+
+The compiler work starts from 05 and the deployment work from 06.
+They can proceed independently. Use 04 to prioritize input preparation.
+
+| Step | Owner and change | Evidence before moving on |
+| --- | --- | --- |
+| **07 · Compiler lifetimes** | Define the [library handoff](#library-units-and-reuse) first. Identify which checked facts outlive the producer and how a consumer requests a new instance. Share immutable declarations between Sema and the compiler. Release body scratch and obsolete MIR facts after their last consumer. Retain replay, diagnostics and tooling inputs only for consumers that require them. | Show which allocations no longer overlap. Recheck exact origins, logical roots, retained calls and cancellation on identical inputs. |
+| **08 · Compact load and link** | Shorten decoded-body and flow lifetimes, share operands and Switch tables, and stream both fingerprint domains. Follow the [five-limit sequence](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload) before [24](#value-layout-and-allocation). | Compare load and link peaks. Keep full verification of cold bodies, independent malformed inputs, ordered failures, atomic publication and the existing threshold controls. |
+| **09 · Installed metadata** | Runtime first measures exact PC range or delta maps and sparse frame-site indexes. Then inspect duplicate function indexes and repeated root sets. | Compare installed bytes, lookup latency, trap locations, debug stepping, GC roots and async resume at sparse and dense sites. |
+| **10 · Backend preparation** | Separate shared execution facts from interpreter preparation and optional debug products. Trace native returns, faults, fallback, GC and suspended calls before deferring any data. | Compare first use and steady execution at low and high coverage. Exercise old and new generations together. Preserve fallback capabilities. |
+| **11 · Input acquisition** | Package and SDK owners separate physical reads from capture construction. Evaluate complete host change sets and measure provider preparation independently. | Match fresh discovery on moves, additions, deletions, ambiguous children and provider changes. Fall back to full acquisition on missing events or uncertain coverage. |
+
+At 500k, decoded instructions and verified flow accounted for 164.64
+and 79.03 MiB during artifact loading. After execution PC origins alone
+held 37.77 MiB. [HotSpot JDK 17](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/oops/method.hpp)
+encodes bytecode index and line deltas. Kagari must recover exact source
+ranges and keep distinct instruction identities. Compare the full mapping
+before and after compression. A low native entry count alone cannot prove
+that metadata is unused.
+
+### 12–14 Bound parallel work
+
+[Project workers](spec/toolchain-tools.md#project-check-workers) already
+schedule ready packages. The [scheduler](../crates/kagari-sema/src/db/views/schedule.rs)
+does not divide a single package between workers. The [SDK check path](../crates/kagari/src/engine/source/analysis.rs)
+defaults to one job. Measure both entry points before changing defaults.
+
+-  **12 · Shared scheduling.** Reuse the caller's job limit across package,
+   module and backend work, including concurrent library producers.
+   Use 05 and 07 to bound simultaneous scratch.
+   Compare 1, 2, 4, 8 and 16 jobs, including fewer workers than packages
+   and many files in one package. Keep a serial control. Report speedup,
+   CPU cost, peak memory, contention and cancellation latency.
+-  **13 · Single-package checking.** After signatures and constant
+   prerequisites settle, distribute independent module checks from
+   [the current body preparation boundary](../crates/kagari-sema/src/db/views.rs).
+   Partition further only if a few large modules dominate. Keep diagnostic
+   order, selected definitions and publication deterministic.
+-  **14 · MIR and offline code generation.** Keep one owner for concrete
+   demand discovery and recursive growth checks. Schedule independent
+   function work as inputs settle. Merge by stable identities, preserving
+   origin, trap order and output reproducibility. Verify serial and
+   parallel results and report work repeated by workers.
+
+[Rust's parallel compiler experiment](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)
+coordinates nested jobs and reports higher peak memory under concurrency.
+[Go's compiler](https://go.dev/src/cmd/compile/internal/gc/compile.go)
+prioritizes long functions to reduce the tail. Kagari should test that
+ordering against scratch overlap. Recommend the fastest measured setting
+within the memory goal, retaining explicit host control.
+
+### 15–19 Reuse work across processes
+
+Measure 15 alongside 04. Define the compiler handoff in 07 before
+releasing old representations. Use the [cross-package measurements](#cross-package-build-measurements)
+to choose the implementation and judge its net cost.
+
+#### Library units and reuse
+
+**Current boundary.** A [library unit](spec/artifacts.md#compiler-inputs)
+pairs `unit.kmeta` with `unit.kimpl`. The [reader](../crates/kagari/src/engine/source/units/syntax.rs)
+reconstructs syntax and [checks the supplied libraries](../crates/kagari/src/engine/source/units.rs)
+against the consumer environment. Metadata alone cannot satisfy
+`--extern`. The [interface digest](../crates/kagari/src/engine/source/units/wire.rs)
+can stay stable across an ordinary helper edit while the complete pair
+and transitive input keys change. Do not use a hash of the whole
+`.kmeta` file as the interface identity.
+
+**Planned ownership.** Evolve the existing pair. Give each product an explicit
+owner and validation rule.
+
+| Product | Owner and intended use |
+| --- | --- |
+| `.kmeta` | The producer projects checked declarations under stable package and definition identities. Sema consumes public names and re-exports, signatures, types, traits and implementation candidates, bounds, constants, dependency edges and interface fingerprints. Keep private dependencies resolvable without exposing private names. |
+| `.kimpl` | The compiler indexes relocatable checked implementations by owner. Read the bodies required for specialization, constant evaluation, inlining or code generation, including private helpers. Preserve origins and symbolic dependencies. An ordinary call can use a symbol only when the final link supplies matching code. |
+| [Local sessions](architecture.md#local-compiler-sessions) | The build driver owns disposable query, body, MIR and eventually AOT records. A missing or evicted record triggers recomputation. A required external input that is absent or invalid fails the build. |
+| KBC, KAPP and AOT | The linker resolves current demands. Runtime verifies executable inputs and installed providers independently. Compiler records carry no installation or reload authority. |
+
+**15 · Audit reuse.** Compare [exact hits and partial sessions](spec/toolchain-tools.md#exact-build-reuse)
+against forced builds on the [four-package control](../benchmarks/README.md#incremental-builds-and-source-reload)
+and the mixed projects. After an exact miss, `kg build` can recover
+selected checked functions and MIR instances from local sessions.
+`kgc --incremental DIR` only reuses exact products today. Track hits,
+unsupported records, evictions, validation, IO and avoided work by stage.
+Identify which consumers force full upstream replay.
+
+**16 · Invalidation.** Share the dependency facts used by incremental
+builds and resident updates. Keep live compatibility checks at publication.
+Track interface answers separately from implementation reads, including
+missing names, candidate sets, constants, specialization demand and inline
+dependencies. On a changed input, recompute the affected answer and
+compare it with the previous one. Stop propagation along that edge if
+the answer is unchanged. Track code and source origins separately so a
+reused type check cannot hide a changed body or stale diagnostic range.
+Retain conservative checks where the read set is incomplete.
+
+For example, changing the body of `rules.damage` requires new code and
+a new linked product. Combat can reuse a checked ordinary call if its
+observed interface still matches. A caller that inlined the formula
+must regenerate that code. Inventory can retain unrelated results.
+Changing a signature or trait candidate reopens affected lookups even
+if the consumer source is byte-identical.
+
+**17 · Checked interfaces and on-demand implementations.** Prove that
+a downstream compilation can use an admitted interface without rebuilding
+the supplier's syntax or checking all its bodies. Compare a typed body
+with a lowered representation for new generic demands. Resolve stable
+references to current owners and rebind source locations. Document the
+pair contract and reader changes before migrating producers and consumers.
+
+A matching digest establishes consistency only. Reuse checked facts within
+a trusted compiler-owned store under the current toolchain, policy, target,
+provider contracts and dependency inputs. Preserve independent validation
+for external pairs until an equivalent admission rule is demonstrated.
+Reject mismatched pairs, stale dependencies and invalid declarations even
+after recomputing checksums. Keep these paths separate in measurements.
+
+**18 · Persistent records and generated code.** Where 15 shows lost
+reuse, compare bounded, independently readable records with the current
+`sessions.bin`. Preserve complete input keys, atomic replacement and
+damage recovery. Extend MIR reuse first, retaining full parent identities
+for adapters. Measure AOT object reuse including relocation and linking.
+Defer Compact fragments until origin rebinding, retained updates and
+measured savings justify them.
+
+**19 · Separate compilation.** Schedule ready suppliers once per selected
+graph under the shared job budget. Release private analysis after the
+last consumer. Close each root's concrete demands, including previously
+unseen instantiations, and deliver one application per root. Demonstrate
+on the shared-supplier case that eligible downstream builds avoid upstream
+body checking and that an unrelated edit preserves reuse. Report net
+time and peak memory against the split-source control.
+
+[Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+propagate changed answers. [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html)
+combines module summaries before backend work. Kagari also needs explicit
+provider identity, source rebinding and current root demand. Keep these
+inputs in the compiler boundary.
+
+### Scale and sustained operation
+
+| Step | Required evidence |
+| --- | --- |
+| **20 · 1M integration** | Compare clean and edited outputs on [all three build routes](#cross-package-build-measurements). Repeat the full source, independent KBC, KAPP, actual VM and JIT, AOT, first call, sustained work and retained-update checks. Preserve [NA09's integration criteria](native-execution-architecture-design.md#delivery-and-acceptance-across-decoupled-checkpoints). |
+| **21 · 2M and 5M sizing** | Increase one dimension at a time. Carry all three build routes forward. At the first failure report owner, stage, representation or allocation, work, peak and retained bytes. Repair and retest that boundary before claiming a larger successful route. |
+| **22 · 10M demonstration** | Build actual mixed sources and exercise the resulting artifacts. Publish the target table with measured values for each build route and execution mode, including misses, blocked and unrun cells. Distinguish a successful build from meeting the resource goals. |
+| **23 · Sustained operation** | At each viable size run repeated edits with fixed live game state, then vary actor count, coverage and heap independently. Hold and release old frames, closures and Futures. Record a memory time series across GC, rollback, retirement and teardown. Explain retained growth after owners disappear. |
+
+Use 2M and 5M in place of the earlier single 3M probe to narrow the
+first failing interval between 1M and 10M. Keep larger sizing work
+separate from the 1M integration gate. At every size compare the five
+successful updates against fresh builds and check that rejection keeps
+the installed result and state. Preserve the small-program regression
+controls. Report time to first result,
+background completion and warm calls separately. Large deployments
+prioritize offline AOT. Keep eager JIT as a complete preparation control,
+with no workload-specific fast paths. A missed goal calls for diagnosis
+at the responsible stage. Never relax a safety check to hit a number.
+
+## Value layout and allocation
+
+The [value layout design](#general-value-layout) covers enums, tuples,
+arguments, results and stored elements. Preserve direct payloads, real
+calls with inlining off and the [iterator controls](native-runtime-workloads-plan.md#w2-route-b-integration).
+Step 08 owns the [five verifier limits](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload)
+and precedes 24. Reuse the broad execution trace and heap measurements
+from 06 and 23.
+
+| Step | Work and evidence | Existing owner |
+| --- | --- | --- |
+| **24 · Eliminate temporary values** | Trace private cursors, adapters, map pairs, rejected keys and collision results. Remove allocations only when identity and escape allow it. Compare real calls, surviving wrappers and dynamic dispatch separately. Keep an escaping result and an erased iterator as controls. | [P2c and VL3](value-layout-design.md#vl3-eliminate-temporary-aggregates), [W5](native-runtime-workloads-plan.md#w5-guarded-direct-arguments-2026-12-17) |
+| **25 · Reduce persistent storage and string costs** | Measure arrays, Buffer, enum payloads, captures and parked values after 24. Count retained bytes including spare capacity. Separate string calls, copies and substring reuse. Preserve shared identity and exact GC roots across updates. | [P2d and VL4](value-layout-design.md#measurement-gates), [string workloads](native-execution-architecture-design.md#na05-e-string-costs) |
+| **26 · Characterize allocation and GC** | Count surviving allocations, slow reservations, page reuse, sparse pages, collection pauses and destructor tails under equal live roots. Include the 512 to 520 byte transition. Use matched evidence to decide whether heap changes are warranted. | [W3](native-runtime-workloads-plan.md#w3-reduce-allocation-and-page-churn), [collector](#gc-library-redesign) |
+
+For example, a loop can consume a temporary pair without storing it.
+Step 24 can remove the pair. If the script appends that pair to an
+array, 25 measures the stored representation and 26 measures the heap
+under the resulting live workload. All three work with existing language constructs.
+
+## Execution performance and integration
+
+Run [shared regression checks](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
+on affected changes throughout. Check existing [LLVM consumers](native-execution-architecture-design.md#na06-llvm-integration)
+whenever shared facts, layouts, roots or call contracts change. Fix a
+regression at that checkpoint. Carry the evidence into 30.
+
+| Step | Work and evidence | Existing owner |
+| --- | --- | --- |
+| **27 · Interpreter and shared execution** | With JIT off, isolate frame transfers, calls, collection operations, JSON, field loops and cancellation costs. Recheck retained bindings, actual work, code size and matched VM timings. Preserve required polls and report individual regressions. | [NA05](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance), [W4](native-runtime-workloads-plan.md#w4-separate-cancellation-from-collection-and-dispatch) |
+| **28 · Synchronous JIT** | Isolate current and retained calls, closure and interface dispatch, and actual native coverage. Compare matched hand-written Cranelift and warmed HotSpot controls. Include sustained ticks, tiered publication and reload latency. Evaluate young collections separately using 26. | [NA07 scorecard](native-execution-architecture-design.md#scorecard), [W6 study](native-runtime-workloads-plan.md#w6-evaluate-young-collections-in-na07) |
+| **29 · Async JIT** | Deliver shared continuations and compiled entry and resume. Observe native execution through real suspension, GC, cancellation, traps and reload on stripped bytecode. Keep synchronous calls free of suspension bookkeeping. | [NA08](native-execution-architecture-design.md#async-native-lowering) |
+| **30 · Integrated acceptance** | Combine interpreter and native results, recheck affected scale cases from 20–23, run the sustained server and retained-update scenarios, and require independent review and platform CI. Keep misses visible by workload and platform. | [NA09](native-execution-architecture-design.md#closing-the-plan), [reload](native-execution-architecture-design.md#hot-reload-acceptance) |
+
+Steps 20–23 establish scale on the current execution paths. Step 30 checks
+that the integrated changes preserve it. Reuse valid evidence on unchanged
+paths. Keep offline AOT build time separate from warm JIT throughput.
+
+## Value struct decision
+
+**31 · Review nominal value types.** After 30, use a small `PlayerId`
+wrapper to compare a shared object and an inline copy. Measure arrays,
+calls and generic use. Decide field mutation, recursive layout, copy
+cost, identity, reflection, GC, Host conversion and reload before accepting
+a [language proposal](#deferred-value-structs). Ordinary `struct` keeps its
+shared identity. The [storage of scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
+is a separate post-30 question requiring live-heap evidence.
+
+## Independent work and open acceptance
+
+| Area | How it enters the schedule |
+| --- | --- |
+| Compiler and loader studies | Use [syntax](#typed-ast-performance-follow-up), [Sema](#sema-catalog-and-body-checking-performance), [parallelism](parallel-compilation-design.md) and [small-input loading](bytecode-size-and-loading-plan.md#open-result-for-small-inputs) as controls in 04–14. Reproduce current costs before adopting a proposal. |
+| Earlier performance gates | Keep [interpreter](#interpreter-performance-follow-up), [bytecode](#bytecode-optimization) and [collection](#collection-follow-ups) misses with their owners. Reuse relevant cases in 24–28. A new suite cannot close an older failed gate. |
+| Backend and product delivery | Existing [Cranelift AOT](#cranelift-aot-deployment) participates in scale tests. [New LLVM delivery](llvm-aot-design.md#implementation-and-evidence) has independent acceptance. Keep [Host integration](#host-integration-follow-ups), [tools](#toolchain-distribution-and-modes) and [documentation](#language-documentation-website) scoped separately. |
+| Verification and maintenance | Track [open CI results](#verification-and-open-ci-acceptance), [continuous verification](#continuous-verification-and-automated-testing), [test cost](#test-execution-cost) and [dependencies](#dependency-maintenance) continuously. Correctness and reload failures take priority at their owner. |
+| Proposals awaiting selection | [Language reviews](#review-follow-up-order), [collections and debugger](#other-queued-designs), [live operations](#transient-live-ops-scripts), [artifact protection](#deferred-bytecode-protection-and-obfuscation) and [FFI](#c-abi-and-cross-language-bindings) retain their own decisions. No delivery order is implied by their local numbers. |
 
 ## Compact module identities: pending CI
 
@@ -441,8 +856,10 @@ uses actual execution storage and machine stack capacity across the
 interpreter, JIT and AOT. Eliminated calls consume no extra Scratch.
 [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
-landed independently. [NA05 is active](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance).
-Follow the [single-machine execution order](native-execution-architecture-design.md#na05-execution-order).
+landed independently. [NA05](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
+remains open. The [implementation order](#implementation-order) schedules
+the remaining work. The [native sequence](native-execution-architecture-design.md#na05-execution-order)
+defines local dependencies and regression controls.
 The first three P0 repairs cover tiered publication, MIR reachability
 and forwarded closures. Keep their [automated controls](native-execution-architecture-design.md#na05-optimization-stability).
 The VM now uses ordinary frame admission for calls. General VM inlining remains deferred.
@@ -451,10 +868,10 @@ layout and workload steps.
 
 The surviving-call, shared binding, [VL1](#general-value-layout),
 integer iteration, VL2 and [inline budget](native-execution-architecture-design.md#na05-c-jit-inline-budget-allocation)
-controls remain regression checks. The P0 checkpoints and queued work
-follow in execution order.
+controls remain regression checks. These earlier checkpoints supply the
+current baseline. Their open acceptance conditions still apply.
 
-1. **[P0 — Shared native SSA (`P0-1` → `P0-5`, Option A+)](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).**
+-  **[P0 — Shared native SSA (`P0-1` → `P0-5`, Option A+)](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).**
    P0-1 delivered the baseline, editable checked graph, explicit polls and
    independent observation. P0-2 separated [logical values, transport and
    storage](value-layout-design.md#layout-consistency-review-2026-12-17).
@@ -472,7 +889,7 @@ follow in execution order.
    Both independent reviews are complete. See the [P0 exit controls](native-execution-architecture-design.md#p0-exit-controls)
    and the [14-case baseline](native-execution-architecture-design.md#checked-awfy-baseline-for-route-b)
    for interpreter costs, warmed handler ratios and measured JIT gaps.
-2. **[P0-R — Post-consolidation performance repair](native-execution-architecture-design.md#na05-c-post-consolidation-performance-repair).**
+-  **[P0-R — Post-consolidation performance repair](native-execution-architecture-design.md#na05-c-post-consolidation-performance-repair).**
    [R1](native-execution-architecture-design.md#p0-r1-matched-comparison)
    paired the original and P0-5 workers on identical full-size inputs.
    [R2](native-execution-architecture-design.md#p0-r2-vm-frame-transfers)
@@ -488,7 +905,7 @@ follow in execution order.
    Keep the VM projection costs, surviving call and subscription gaps
    visible. The warmed retained handlers passed in both modes. The
    independent review closed P0-R.
-3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2, locally complete.**
+-  **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2, locally complete.**
    The R4 worker and [cursor controls](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
    are frozen. Compare rebuilt products with `--compare-producers`.
    Erased map export now preserves default method origins without assigning
@@ -528,7 +945,7 @@ follow in execution order.
    [language inventory](testing.md#executable-language-inventory) checks
    283 input contracts and 520 stripped execution records in CI. Two
    string interpolation cases remain interpreted on the JIT engine.
-4. **[P2b-V — Compact verification](native-execution-architecture-design.md#na05-c-p2b-v-compact-verification).**
+-  **[P2b-V — Compact verification](native-execution-architecture-design.md#na05-c-p2b-v-compact-verification).**
    [V0 inventory and controls](native-execution-architecture-design.md#v0-consumer-audit-and-controls)
    and the initial [V1 specification](spec/bytecode.md) completed
    [independent review](native-execution-architecture-design.md#v1-specification-review).
@@ -546,7 +963,7 @@ follow in execution order.
    [published contracts](spec/module-activation.md#compatible-declaration-changes),
    installed provider authority and source-only diagnostics in P2b-S.
    Cross-installation linking remains deferred.
-5. **[P2b-S — Large project scalability](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
+-  **[P2b-S — Large project scalability](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
    [S1–S3](native-execution-architecture-design.md#p2b-s-implementation-sequence)
    passed the local [scale cases](native-execution-architecture-design.md#large-project-acceptance),
    including VM and actual JIT entry. The
@@ -556,32 +973,20 @@ follow in execution order.
    reload ownership and on-demand visibility.
    Recursive specialization and real expansion bounds remain. Windows AOT and LLVM
    execution and the full workspace matrix remain in CI scope.
-6. **[Incremental hot reload and tiered JIT](architecture/runtime/reload.md).**
+-  **[Incremental hot reload and tiered JIT](architecture/runtime/reload.md).**
    H0–H7 and HR1–HR7 passed local checks. Source edits and independent
    [patches](spec/bytecode/patches.md) share one verification and publication
    path. See [measurements](performance-baseline.md#incremental-reload-and-tiered-startup)
    and [remaining costs](#host-api-and-update-execution).
    [HR7 acceptance](performance-baseline.md#hr7-paired-acceptance)
    covers implicit lookup, sparse updates, actor entry and startup.
-7. **[Compact verifier storage](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).**
-   HR7 has passed local checks. Share mixed argument layouts and Switch
-   tables, then reduce suspension maps and both dataflow workspaces.
-   Bound VM root preparation before relaxing forward admission, including
-   JIT-disabled loads and patches. Store Watch changes per word. Retire
-   each of the five byte ceilings only after bounding its remaining costs.
-   See the [paired results](architecture-audit/README.md#priorities-on-main).
-8. **P2c — VL3 temporary elimination.** Eliminate private cursors,
-   adapters and aggregates after Route B. Keep VL4 array, Buffer and
-   enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
-   remain deferred beyond NA09.
-9. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
-   Separate substring reuse, copies and calls. Measure remaining
-   allocations, slow reservations, page reuse and GC costs before
-   changing the heap. W6 remains an NA07 study.
-10. **[Integrated scale follow-up](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
-    Keep optional work bounded from P0-1. Verify JIT isolation at NA07
-    and sustained execution and reload at NA09 using the P2b-S inputs.
-    No separate resource policy hierarchy or configuration migration.
+
+Follow the [implementation order](#implementation-order) for remaining work.
+[08](#0711-reduce-peak-and-retained-memory) covers verifier storage.
+[24–26](#value-layout-and-allocation) cover P2c and P2d. [27–30](#execution-performance-and-integration)
+cover interpreter and JIT acceptance. Use the [P2b-S inputs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
+for JIT isolation in 28 and sustained execution and reload in 30. Keep
+optional work bounded under the existing resource policy.
 
 Use the physics demos to guide three matched workloads. H0 and H7 measured
 [small rule edits](performance-baseline.md#concurrent-source-edits),
@@ -2199,262 +2604,41 @@ when changing these boundaries.
 
 ### Incremental build follow-ups
 
-**01 — HIR import visibility.** The [mixed package investigation](performance-baseline.md#mixed-package-scaling-and-import-resolution)
-isolated repeated scans before incremental body checking. Each of 9,379
-queries at 500k searched all namespaces. The [solver](../crates/kagari-hir/src/imports/solver.rs#L147-L165)
-now groups declarations by target once per solve. A name table indexes a
-spelling within one namespace. A target can have several declaring bindings
-or none, and the spelling at the import site may be an alias. A lookup in
-just the destination module would miss declarations in its parent.
+See the [large project roadmap](#large-project-roadmap) for execution
+order and [operating targets](#proposed-operating-targets). The earlier
+changes established three reusable boundaries.
 
-[Rust 1.92.0 import resolution](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_resolve/src/imports.rs#L282-L296)
-compares the requested visibility with the resolved binding's visibility
-when building an import. Kagari retains its own [scope rule](../crates/kagari-types/src/visibility.rs#L25-L37)
-over **all original declarations** of the selected target. Named and glob
-imports share [the same borrowed lookup](architecture/hir.md#an-alias-through-a-public-glob).
-A changed exporter or requested scope gets a new decision. Draft import
-reservations and retries never change original declarations.
-The index expires with the solve. Cancellation, ambiguity, pending globs
-and convergence checks still belong to their existing operations.
+| Completed work | Result and remaining cost |
+| --- | --- |
+| [01 · Import visibility](performance-baseline.md#01-paired-import-visibility-measurements) | Index original declarations once per solve. Preserve visibility over every declaring binding, including aliases, synthetic namespaces and glob imports. |
+| [02 · Archive directories](performance-baseline.md#directory-allocation-and-verification) | Grow lists fallibly as items decode. Preserve forward references, malformed input, cancellation and allocation errors. See the [audit controls](#cross-layer-audit-follow-ups). |
+| [03 · Snapshots and bindings](performance-baseline.md#rebinding-and-declaration-invalidation) | Share matching physical parses and exact lowering identities. Rebind only rows referencing replaced units. Separate import dependencies from qualified uses and reuse eligible signatures and exports. |
 
-[Paired runs](performance-baseline.md#01-paired-import-visibility-measurements)
-show 500k leaf medians changing from 11,039 to 339 ms via file replacement
-and 13,572 to 3,165 ms via package discovery. Initial compilation benefits
-less and process peaks are essentially unchanged. These figures precede 03.
+[HIR](architecture/hir.md#reusing-import-decisions-after-an-edit)
+records misses, ancestor access, prelude and glob reads. Only changed
+lookup inputs and affected readers re-enter the solver. A consumer's
+unchanged lowering alone cannot authenticate a previous scope. Retain
+full preparation for changed membership, package bindings, recovery,
+implementation permutations and explicit budgets. The [update checker](../crates/kagari-sema/src/program/update.rs)
+still checks constant propagation, normalized aliases, method selection
+and admission. Keep the independent solve and fresh update comparisons.
 
-Local checks covered HIR imports and the six solver workloads, the type
-scope rule, Sema imports and visibility revisions, and an SDK reload with
-a retained async body. The glob test checks both public and package-wide
-exports of the same restricted alias alongside a public member. Temporary
-differential checks agreed on 16,942 decisions and all 15 accepted edit
-states matched fresh VM builds. Structure, formatting, workspace Clippy
-and diff checks passed. Full workspace tests and platform matrices remain
-CI work.
+**Remaining work by step**
 
-**03 — Source snapshots and import paths.** At 500k, 01 still visited
-11,860,408 module keys in 69.7 ms of a 196.8 ms unchanged solve.
-[Dependency collection](../crates/kagari-hir/src/imports/catalog.rs#L1071-L1093)
-now probes the package root and actual path prefixes in the existing
-module index. Relative paths and aliases use the same normalization as
-lookup. A missing component does not stop discovery of deeper installed
-modules. No negative lookup cache is needed.
-
-[Rust 1.92.0](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_middle/src/dep_graph/dep_node.rs#L130-L150)
-[recovers current IDs](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
-from stable definition paths across sessions. Kagari needs fresh source
-sites, import provenance and exact lowering identities even in one process.
-Use [one live predecessor](architecture/hir.md#reusing-import-decisions-after-an-edit)
-and compare the actual lookup inputs before translating its decisions.
-Keep HIR responsible for requalifying references. The new catalog owns
-the existing per-unit facts index and shares those facts with graph nodes.
-A weak predecessor reference cannot keep past revisions alive. A changed
-import, module surface, package environment or participation input takes
-the normal solve path. Explicit solver limits still apply.
-
-Package discovery remains authoritative for additions, removals, staged
-paths and changed contents. Only matching physical documents share source
-products. The existing SDK test covers reuse on reacquisition and a separate
-fresh capture with different file and arena IDs. A new import test reproduced
-a fallback on editing a function next to an enum. Comparing the old variant
-ID directly rejected the new arena. Validate owner and slot against the new
-member table before translating references. Re-exporting a restricted
-declaration still fails. A rejected signature change after import reuse
-must fail in update checking.
-
-See the [mixed workload results](performance-baseline.md#02-and-03-mixed-package-measurements)
-for paired timings, memory, fallback cases and remaining costs.
-At 500k, file replacement reached 144 ms and VM package replay took
-921 ms, including 743 ms of discovery. Projection still builds current
-tables for the whole graph. Adding a declaration still costs 631 ms by
-file replacement. Prioritize discovery and current graph construction
-over patch emission, which took under 1 ms with preparation on leaf edits.
-
-Local 02 and 03 validation covered 19 wire tests, HIR imports and the
-separate solver workload, 56 Sema import and update cases, SDK capture
-reuse and three SDK integration cases for replay, publication and package
-dependencies. All 18 projected graphs matched fresh solves and all 15
-accepted states matched independent VM builds. Structure, formatting,
-workspace all-targets Clippy and diff checks passed. Full workspace tests
-and platform matrices remain with CI.
-
-**03 follow-up — discovery, module sharing and declaration invalidation**
-
-The [03 baseline](performance-baseline.md#02-and-03-mixed-package-measurements)
-measures 743 ms in package discovery, 103 MiB of graph construction on a
-leaf edit and 388 ms in update checking on a new declaration at 500k.
-Work in ownership order.
-
-1. Separate physical reads from parsing. Keep discovery authoritative for
-   both child locations, aliases, syntax diagnostics, byte limits and staged
-   roots. Reuse the installed parse for matching bytes. Retain no failed
-   capture and never infer equality from a timestamp.
-2. Share immutable HIR scope and import facts where the source and all
-   referenced handles remain valid. Requalify edited units and their users.
-   Fall back on changed lookup inputs. Compare projected and freshly
-   resolved namespaces, current sites, stale handles and allocation deltas.
-3. Separate package membership edges from evidence of changed declarations.
-   Bound invalidation by the contract that changed. Keep whole-workspace
-   checks for nonlocal effects without a sound narrower dependency set.
-   Exercise additions, shadowing, rejection, rollback and retained code.
-
-[Rust Analyzer's VFS in Rust 1.92.0](https://github.com/rust-lang/rust/blob/1.92.0/src/tools/rust-analyzer/crates/vfs/src/lib.rs)
-separates file contents from file-set changes. Kagari's package API has
-no authoritative watcher stream and must reacquire the tree on every call.
-[Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
-propagate changed results along dependency edges. Kagari additionally
-binds site and arena identities and must check the installed interface
-before publication. Compare the three mixed sizes with 03 on both reload
-routes, full builds, KAPP parity and VM and eager execution.
-
-**Implementation and checks for the 03 follow-up**
-
-[The SDK](../crates/kagari/src/engine/source/replay/package.rs) borrows
-one parse per physical document from the published replay. A temporary
-origin index dies at the end of acquisition. Remove repeated parsing
-only on a clean byte and [parser settings](../crates/kagari-syntax/src/parser.rs)
-match. Retain all reads, limits, manifest decisions and canonical paths.
-A focused test supplies valid syntax under relaxed limits and then a
-same-length edit changing a child. Discovery must honor its own limit
-and the new child.
-
-[HIR](architecture/hir.md#reusing-import-decisions-after-an-edit) keeps
-a previous unit and its immutable facts only if all embedded addresses
-in its scope are still current. Mark changed arenas and follow actual
-reverse references through directives, re-exports, support, associated
-members and foreign declarations. The temporary reverse map lasts one
-comparison. No dependency on the previous catalog survives publication.
-The enum and glob test now retains unchanged arenas, checks an independent
-sibling's shared allocation and rejects stale handles along the entire
-relay. Full import solving remains the fallback on a changed surface.
-
-[Sema](../crates/kagari-sema/src/db/semantic_cache.rs) compares the
-installed and current type environment on a full workspace miss.
-Ordinary free script functions can change value lookup independently
-of sibling type signatures. Retain exact-arena signature tables after
-proving the remaining inputs equal. Only the real workspace key can
-publish cached results. Elide written and resolved contract comparisons
-on identical owner and signature tables. Keep binding, export, constant,
-body, aggregate and installation checks. A constant propagation case
-asserts retained signatures while an unchanged client consumes a new
-constant value alongside a function addition. The existing competing
-glob and shadowing cases still require rejection.
-
-[Three-size measurements](performance-baseline.md#discovery-shared-module-tables-and-declaration-updates)
-show 500k VM leaf medians of 80 ms by file and 327 ms by package.
-Compared with 03, checking the added declaration fell from 388 to
-124 ms and the leaf graph allocation delta fell from 103 to 1.56 MiB.
-The high-fanout file edit regressed from 129 to 148 ms. Independent
-paired graph runs confirmed the direction. No process peak reduction
-is established.
-
-Local checks covered physical input and parser limits, HIR import
-provenance and header fingerprints, Sema signatures, imports and
-updates, SDK reacquisition, publication, trait scope and dependencies.
-The first limit witness already diagnosed the nested expression under
-relaxed settings. A left-associative chain isolated the intended tree
-depth failure and passed the focused rerun. All 18 graph comparisons,
-15 fresh VM states, source and KAPP and eager checksums, six reload
-outcomes and retained closures agreed. Structure, formatting, workspace
-all-targets Clippy and diff checks passed. Full workspace and platform
-matrices remain CI work.
-
-**03 follow-up — high fanout and namespace changes**
-
-In `d56def4d8` a shared helper edit relocated 1,206 complete scopes
-and a new declaration discarded every solved scope. [HIR](architecture/hir.md#reusing-import-decisions-after-an-edit)
-now retains exact units for unchanged lowerings. Only replaced owners
-need new addresses. Copy affected spelling rows and update directive
-results, derivations and references while keeping old snapshots usable.
-Require the exact current scope on catalog lookup, since a consumer's
-unchanged lowering alone no longer proves its imports.
-
-Keep two kinds of reads. Imports can change further bindings. Qualified
-uses and implicit types affect participation in their own module. The
-first prototype combined these edges. In the 500k case a leaf used
-its own enum, so adding a helper put 1,191 modules back in the solver.
-Splitting the edges reduced that to one. Include misses, ancestor access,
-whole namespace expansion and cycles. Use the existing solver from
-current declarations for invalidated modules and settled scopes for
-unaffected dependencies. Keep full preparation for changed membership,
-package bindings, previous import diagnostics, implementation permutations
-and explicit solver budgets.
-
-Sema uses the shared scope to skip binding comparisons and reuse eligible
-public namespaces, including unchanged re-exports. Still normalize closed
-type aliases and follow constant and qualified users. Reachability alone
-does not invalidate a binding. No changes to patch admission or publication.
-
-[Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
-separate changes to dependencies from changes to query results.
-[Rust 1.92.0 import resolution](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_resolve/src/imports.rs)
-propagates new bindings to glob importers. Kagari must also release
-withdrawn bindings and track negative reads through aliases. Preserve
-the existing nonmonotone solver, diagnostics and cancellation rules.
-
-[Eager preparation](../crates/kagari-runtime/src/code/compiled.rs)
-submits the supplied batch once and limits initial secondary leaf entries
-to call targets with consumers. [Patch preparation](../crates/kagari-runtime/src/code/patch.rs)
-passes its projected bodies and the installed backend. Retained callers
-can still need rebinding. Preserve these boundaries and avoid workload
-specialization. Prioritize AOT for large deployments with startup
-constraints. This is a design direction, not an AOT performance result.
-
-[Measurements and reproduction](performance-baseline.md#rebinding-and-declaration-invalidation)
-compare the same mixed 100k / 250k / 500k sources. The 500k shared
-function edit took 87.00 ms by file (148.36 previously), and adding
-one declaration took 99.30 ms (365.16 previously). VM package replay
-took 315.64 and 324.25 ms respectively. Discovery alone took 220.01 ms
-for the addition. The new graph uses 117.06 MiB initially versus
-105.48 MiB. Incremental live bytes for the high-fanout edit fell from
-101.89 to 14.20 MiB. Measure this tradeoff on larger programs.
-
-Focused validation covered HIR imports and the opt-in solver workload,
-Sema updates, package environment changes, signatures and imports, SDK
-file and package replay, rejection and retained JIT dispatch. Strengthen
-the existing source-unit assertions to distinguish stable slots from
-a changed import table. Cover new value bindings under a type spelling,
-glob cycles, negative qualified reads and sharing an unaffected re-export.
-The initial mixed-edge prototype over-invalidated self references.
-Separate import and reference observations fixed that issue. Full
-solves matched 42 mixed projections and 45 targeted combinations.
-VM, KAPP and eager checksums agreed. All 15 successful updates matched
-independent VM builds, with retained closure and rollback checks on both
-backends. Structure, formatting, workspace all-targets Clippy and diff checks
-passed. Workspace tests and the platform matrix remain CI-only.
-
-**Remaining measurements and source-scale work**
-
-1. Physical reads dominate discovery. Evaluate complete host change sets
-   for file-set and content changes, including missed events, moves and
-   ambiguous child paths. Keep full discovery for untracked changes.
-   Separate snapshot copying from actual provider reads.
-2. Graph projection still inspects references across modules, and a
-   partial solve indexes original declarations for re-export checks.
-   Direct users of a replaced unit still require current handles.
-   Measure these costs before introducing a persistent index.
-3. Package membership still broadens the search for constant and member
-   users. Separate body preparation, signature workspace assembly and
-   admission from that search. Preserve independent invalidation for
-   implementations and normalized type surfaces.
-4. Use the next million-line case to locate the next bottleneck. Compare
-   VM, tiered and eager on matched execution coverage, including actual
-   machine entries and background completion. Separate projection, backend
-   compilation and cold code from warm calls. For larger sizing probes
-   vary file count and body size independently. Measure single and split
-   packages before selecting a storage or package migration. Keep
-   [integrated acceptance](native-execution-architecture-design.md#large-project-acceptance)
-   distinct from any ten-million-line projection.
-
-The [four-package measurements](../benchmarks/README.md#incremental-builds-and-source-reload)
-show substantial provider setup even on a complete CLI hit. Partial hits
-reduce work counts without a consistent latency gain on this graph.
-Measure a larger representative game and separate provider preparation,
-declaration checks, candidate validation and admission before extending
-[local compiler sessions](architecture.md#local-compiler-sessions).
-Keep the clean comparison, source reprojection and current demand checks.
-Only consider persisting generated adapters with full parent instance
-identity. Require relocation, origin and retained-update evidence and a
-measured gain before considering Compact fragments.
+- **04, 11.** Physical reads dominate [package discovery](performance-baseline.md#discovery-controls).
+  Distinguish file-set changes from content changes as in
+  [rust-analyzer's VFS](https://github.com/rust-lang/rust/blob/1.92.0/src/tools/rust-analyzer/crates/vfs/src/lib.rs).
+  Kagari cannot assume an authoritative watcher or infer equality from
+  timestamps. Retain the last successful capture across failed edits.
+- **05, 07, 16.** [Sharing a scope](performance-baseline.md#direct-references-and-observed-names)
+  reduces relocation costs but increases fresh graph storage. Count
+  remaining reference scans, partial-solve declaration indexing and
+  membership-driven searches for constant and member users. Isolate
+  signature assembly and admission before adding reverse indexes.
+- **15–19.** On the [four-package workload](../benchmarks/README.md#incremental-builds-and-source-reload)
+  provider setup dominated a complete hit. Partial hits reduced work
+  without a consistent latency gain. Measure the cost of revalidation
+  and source reprojection before widening persistence.
 
 ### Host integration follow-ups
 
@@ -2800,17 +2984,15 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Cross-layer audit follow-ups
 
-This section combines [A01–A12 after HR7](architecture-audit/README.md)
-and the [mixed package measurements](performance-baseline.md#mixed-package-scaling-and-import-resolution).
-The priorities below apply to this review. The linked plans own implementation
-and acceptance. Keep the Compact sequence before P2c.
+The [implementation order](#implementation-order) schedules work
+from these [A01–A12 findings](architecture-audit/README.md). The notes
+below record the evidence and conditions for changing each owner.
+[01–03](#incremental-build-follow-ups) are complete. Keep the Compact
+sequence in 08 before [24](#value-layout-and-allocation).
 
-**P0 — Two independent changes**
+**Existing archive controls**
 
-1. **HIR import visibility.** [01](#incremental-build-follow-ups) now
-   groups declarations once per solve. The [paired measurements](performance-baseline.md#01-paired-import-visibility-measurements)
-   isolate the remaining source work for 03. No re-export rule changed.
-2. **Archive directory allocation.** [02](architecture-audit/README.md#fix-directory-growth-first)
+- **Archive directory allocation.** [02](architecture-audit/README.md#fix-directory-growth-first)
    moved function records and both nested list readers to one [fallible
    collector](../crates/kagari-bytecode/src/wire/io.rs#L181-L201). The count
    remains available for forward references. The first successful decode
@@ -2827,51 +3009,58 @@ and acceptance. Keep the Compact sequence before P2c.
    found 4.60 MiB of temporary spare directory capacity at 500k. Track
    this cost separately from the process peak and persistent storage.
 
-**P1 — Remove repeated work and replace incidental limits**
+**Correctness constraints**
 
-3. **Source snapshots and import paths.** [03](#incremental-build-follow-ups)
-   now projects settled import decisions for compatible edits and looks up
-   actual prefixes on a fresh solve. The [measurements](performance-baseline.md#02-and-03-mixed-package-measurements)
-   separate file replacement, package discovery, publication and retirement.
-4. **Compact and VM storage.** Follow the [five-limit plan](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).
+- **08 · Compact and VM storage.** Follow the [five-limit plan](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).
    Share mixed operands and Switch offsets, bound backward scratch and
    retained Await maps, then bound VM root solving and predecessor storage
    before relaxing forward admission. Index Watch changes per word.
    Recheck the four threshold pairs and isolate the masked backward limit.
    Keep optional Watch failure separate from required verification.
-5. **Package environment.** [A11.1](#package-acceptance-and-follow-ups)
+- **19 · Package environment.** [A11.1](#package-acceptance-and-follow-ups)
    caps construction at 4,096 packages and 16,384 aliases. Bound actual growth
    across fresh construction, lookup, owner insertion and default imports.
    Preserve explicit caller policy, alias validity and cycle checks.
-6. **Repeated proofs and lookups.** Start with [parameter types and verified
+- **07–10 · Repeated proofs and lookups.** Start with [parameter types and verified
    field coverage](architecture-audit/README.md#smaller-changes-with-a-narrow-proof).
    Then review closure signatures, URI clipping, VM entry and task resume
    at their owners. Count work removed and compare error order. Reuse ends
    when the input, placement, authority or selected image can change.
 
-**P2 — Collect evidence before choosing a redesign**
+**Measurements at the owning steps**
 
-7. **Compiler memory.** Record peak and retained bytes by stage during the
-   P0 rerun. Separate source, HIR, Sema, MIR point facts, Compact and Native
-   copies. Investigate [logical roots and pre-edit lifetimes](architecture-audit/README.md#changes-that-need-evidence-or-consumer-migration)
+- **05, 07 · Compiler memory.** The [source runs](performance-baseline.md#rebinding-and-declaration-invalidation)
+   report whole-process peaks. Isolate build, first call and reload lifetimes
+   before assigning costs. Record peak and retained bytes for source, HIR,
+   Sema, MIR point facts, Compact and Native copies. Measure offline AOT
+   production separately from loading its output.
+   Investigate [logical roots and pre-edit lifetimes](architecture-audit/README.md#changes-that-need-evidence-or-consumer-migration)
    first. Keep physical GC and suspension roots independent. Compare single
    and split packages before committing to a package migration.
-8. **Execution mode and Native preparation.** Compare VM, tiered and eager
+- **06, 08–10 · Execution mode and Native preparation.** Compare VM, tiered and eager
    under equal execution coverage. Separate source work, projection, backend
    compilation, background completion and actual machine entries. Measure
    unchanged graph copies and standalone guard reuse. Keep independent
    artifact verification and fallback behavior.
-9. **Runtime traversal.** Count Host graph visits for identical Watch aliases
+   Use the [artifact-only baseline](performance-baseline.md#mixed-package-aot-memory)
+   to track two distinct costs on the same KBC and DLL.
+   - **Load and link peak.** Trace the last consumers of decoded bodies and
+     verified flow in step 08. Test shorter per-function lifetimes and
+     bounded fingerprint buffers. Verify cold bodies and preserve cancellation,
+     both digest domains, malformed input rejection and atomic publication.
+   - **Installed program.** Measure exact PC map compression and sparse frame
+     indexes first. Identify return, fault, GC, async and fallback consumers
+     before deferring interpreter preparation. Vary native entry coverage,
+     verify old frames and closures after reload, then measure after release.
+     Track application heap growth and retained revisions separately.
+- **23 · Runtime traversal.** Count Host graph visits for identical Watch aliases
    and header reads for Buffer prefixes. Test overlapping graphs with different
    borrow permissions, holes within capacity, cancellation and collection
    before sharing decisions or processing spans.
 
-**Scale acceptance.** Repeat 100k, 250k and 500k on fresh inputs with
-matched edits. Report the first blocker, phase costs, peak memory and retained
-bytes. Check exact outcomes against fresh builds, the intended rejection,
-rollback and retained closures. Then run the [million-line integration case](native-execution-architecture-design.md#large-project-acceptance).
-Use 3M and 10M as staged sizing probes, varying file count and body size
-independently. Report only the sizes and routes actually exercised.
+**Scale acceptance.** Follow the [staged measurements](#scale-and-sustained-operation)
+and report the first blocker for every uncompleted route. A large
+source count does not replace the independent Compact and Native tests.
 
 The [old module sweeps, whole-image successor, duplicate slot indexes
 and per-request tier vector](architecture-audit/README.md#superseded-findings)
@@ -2962,7 +3151,7 @@ inside the limit. IP17 retains the open performance gate and its follow-up.
 General Compact callable adapter and associated
 output vtable support remain separate from this work.
 
-**Active user-authorized change:** [IP15 allocation-driven GC and opt-in cancellation](interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
+**Local implementation with open acceptance.** [IP15 allocation-driven GC and opt-in cancellation](interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
 removes non-allocation GC polling and entry/Return polls, retains the unlimited
 quota zero-estimate path, and makes automatic execution cancellation opt-in.
 The same work owns native return-PC publication and a minimal AOT mode bit.
@@ -2975,7 +3164,7 @@ removes cancellation-only chunking as the affected owners migrate. Keep runaway
 loop and recursion coverage, not a maximum interruption latency. The collection
 migration uses the same bulk operations in both feature modes.
 
-**Active user-authorized change (2026-12-11):**
+**IP14 local scope (2026-12-11).**
 [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
 removes transfer slicing and budgeted drive APIs across Runtime, Bytecode savepoint
 facts, consumers and Playground. Ordinary loops/calls no longer park to rotate
@@ -3889,23 +4078,19 @@ and [layout acceptance criteria](value-layout-design.md#layout-acceptance-criter
 separates the [remaining cursor costs](value-layout-design.md#vl4-full-width-fields-and-managed-returns-2026-12-17)
 from the [managed tuple fallback](value-layout-design.md#layout-consistency-review-2026-12-17).
 
-**Active since 2026-12-16.** The [value layout design](value-layout-design.md)
-replaces the deferred enum proposal and owns VL1–VL4 for existing enums
-(including Option and Result) and tuples. Start with
-[VL1](value-layout-design.md#vl1-direct-managed-payloads). Establish direct
-storage for proven managed payloads such as Buffer without changing the
-one-word ABI. Preserve current immediates, direct struct and array cases,
-checked fallback and independent source-free verification.
+**Resume at [24–26](#value-layout-and-allocation).** Preserve the
+[VL1 and VL2 controls](value-layout-design.md#delivery-sequence) for
+direct payloads and values crossing real calls, including calls without
+inlining. Keep the one-word ABI for eligible direct managed payloads.
+Existing VL3 and VL4 results cover selected cases. Finish
+temporary elimination in 24 and measure persistent layouts, strings and
+remaining heap costs in 25–26. Keep fallback, independent source-free
+verification and [measurement gates](value-layout-design.md#measurement-gates).
+Final acceptance is in [30](#execution-performance-and-integration).
 
-Then deliver multi-component calls, temporary elimination and persistent
-layouts with compositional niches in the [specified order](value-layout-design.md#delivery-sequence).
 Share representation facts across VM, Cranelift and LLVM. NA05-A owns
 dispatch, B/C own shared optimization and NA06 checks existing LLVM
 consumers. LA owns additional LLVM layout support.
-Follow the [single-machine sequence](native-execution-architecture-design.md#na05-execution-order).
-Recheck the combined product at NA09. The [measurement gates](value-layout-design.md#measurement-gates)
-require wrapper counts, retained storage, preparation and execution evidence.
-The historical model alone cannot close these steps.
 
 ## Deferred value structs
 
@@ -3927,7 +4112,8 @@ host conversion and reload contracts. Scalar-only and nested value-struct payloa
 are an initial scope candidate, not a frozen restriction. Reject invalid declarations
 during checked compilation and preserve independent executable validation.
 
-Revisit [VL5](value-layout-design.md#future-value-structs) after NA09.
+[31](#value-struct-decision) revisits [VL5](value-layout-design.md#future-value-structs)
+after integrated acceptance in 30 (NA09).
 It can reuse the layout and transport rules built for existing values.
 VL1–VL4 do not depend on new language syntax.
 
@@ -3964,9 +4150,10 @@ calls). Compilation reuses `SemanticDb` with opt-in `bypass_visibility` (no
 `ReadOnly` effect system and no throwaway `.kapp -> Sema` bridge), supporting
 both in-process source-backed intranet servers and offline `kg patch build`
 delivery to source-free `.kapp` production servers. Phase 2 (`TS05`, Option B)
-adds a `.kmeta` compiler symbol source once incremental build / `kgc` metadata
-lands, leaving the runtime overlay contract unchanged. No implementation phase
-is activated by this record.
+remains deferred until [checked library interfaces](#library-units-and-reuse)
+can supply `.kmeta` symbols without replaying upstream syntax. Keep the
+runtime overlay contract unchanged. No implementation phase is activated
+by this record.
 
 ## Continuous verification and automated testing
 

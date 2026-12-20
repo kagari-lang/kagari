@@ -2,8 +2,9 @@
 
 **Active architecture and acceptance plan, NA00–NA09.** [NA00](#na00-baseline-and-attribution)
 started on 2026-12-15 at `e6f933387`. The design reference was `d68388753`.
-The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
-assigns shared execution and performance acceptance to this plan.
+The [implementation order](implementation-roadmap.md#implementation-order)
+schedules work across the project. This plan owns shared execution
+and performance acceptance.
 The [execution contract](spec/execution.md), [backend contract](spec/codegen-backend.md)
 and [JIT ABI](spec/jit.md) describe the running system until the corresponding
 migrations land. The [product decisions](#product-decisions) govern the target.
@@ -6491,6 +6492,11 @@ verified Compact facts and the existing native SSA projection. C defines
 the shared boundary for [LLVM](llvm-aot-design.md#implementation-and-evidence).
 
 #### NA05 execution order
+
+The numbers below are local checkpoints. The [project schedule](implementation-roadmap.md#implementation-order)
+places checkpoint 13 in step 08, checkpoints 14–15 in [24–26](implementation-roadmap.md#value-layout-and-allocation)
+and the follow-up in checkpoint 16 in [28 and 30](implementation-roadmap.md#execution-performance-and-integration).
+Keep the earlier controls when resuming.
 
 **Single machine, 2026-12-18.** Work from the integrated tree in the
 order below. Steps 1–7 supply regression controls. Step 8 pairs the
