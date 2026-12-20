@@ -120,13 +120,14 @@ fn qualified_constant_edits_reach_only_affected_users() {
         "app",
         "use pkg::provider; pub use pkg::other; fn read() -> i32 { provider::N } static val SAVED: i32 = provider::N;",
     );
+    insert_import_test_source(&mut sources, "utils", "pub fn helper() {}");
     let initial = "const SEED: i32 = 1; const MID: i32 = SEED; pub(crate) const N: i32 = MID; const UNTOUCHED: i32 = 8; fn keep() -> i32 { UNTOUCHED }";
     let revised = initial.replace("= 1", "= 2");
     insert_import_test_source(&mut sources, "provider", initial);
     let other = insert_import_test_source(
         &mut sources,
         "other",
-        "const N: i32 = 3; pub fn read() -> i32 { N }",
+        "pub use pkg::utils::helper; const N: i32 = 3; pub fn read() -> i32 { N }",
     );
     let old = db.snapshot(sources.snapshot(), &cancel).unwrap();
     let baseline = old.check_program(root, &cancel).unwrap();
@@ -153,7 +154,10 @@ fn qualified_constant_edits_reach_only_affected_users() {
         &before.declarations.authored().unwrap(),
         &after.declarations.authored().unwrap()
     ));
-    assert_ne!(
+    // The source unit denotes the consumer's lowering. Its binding to
+    // the replaced provider must still move to the new catalog.
+    assert!(!Arc::ptr_eq(&before.names.items, &after.names.items));
+    assert_eq!(
         before.names.items.source_unit(),
         after.names.items.source_unit()
     );

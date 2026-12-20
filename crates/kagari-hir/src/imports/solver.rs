@@ -239,15 +239,13 @@ pub(super) fn solve(
                     .or_default()
                     .insert(index);
             }
-            if changed {
-                catalog
-                    .namespaces
-                    .get_mut(&ns)
-                    .expect("seeded namespace")
-                    .names = next.scope.clone();
-                if let Some(readers) = watchers.get(&Observation::Namespace(ns)) {
-                    queue.extend(readers);
-                }
+            catalog
+                .namespaces
+                .get_mut(&ns)
+                .expect("seeded namespace")
+                .names = next.scope.clone();
+            if changed && let Some(readers) = watchers.get(&Observation::Namespace(ns)) {
+                queue.extend(readers);
             }
             facts[index] = Arc::new(next);
             if work.module_visits.is_multiple_of(sources.len().max(1)) && !queue.is_empty() {

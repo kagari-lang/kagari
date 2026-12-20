@@ -7,7 +7,11 @@ mod implementations;
 mod tests;
 
 use self::declarations::Lookups;
-use super::{CheckedProgram, ProgramCheckError, exports::ExportNamespace, preparation_error};
+use super::{
+    CheckedProgram, ProgramCheckError,
+    exports::{ExportNamespace, TypeExport},
+    preparation_error,
+};
 use crate::{
     CheckedAnalysis,
     db::{ProjectView, semantic_cache::Fingerprint, signatures::SignedModule},
@@ -48,8 +52,8 @@ pub(crate) struct UpdatePlan<'a> {
     prior: HashMap<FileId, &'a CheckedAnalysis>,
     affected: HashSet<ModuleIdentity>,
     changes: SourceChanges,
-    // Absent when every header is shared. A declaration edit can affect
-    // lookup only in that owner and its transitive importers.
+    // Conservative reachability for member and constant users. Package
+    // membership alone does not imply a changed local scope.
     headers: Option<HashSet<FileId>>,
 }
 
@@ -301,21 +305,22 @@ impl<'a> UpdatePlan<'a> {
         file: FileId,
         program: &CheckedProgram,
     ) -> Option<&Arc<ExportNamespace>> {
+        let previous = self.baseline.exports().namespaces().get(owner)?;
         if self.headers.as_ref()?.contains(&file) {
-            // Package participation joins siblings through a synthetic hub.
-            // Local declarations alone cannot acquire a new public name
-            // through that edge. Re-exports and normalized aliases can.
             let old = self.prior.get(&file)?;
             let current = program.member(owner)?;
-            let headers = &old.lowered.module.headers;
-            if !Arc::ptr_eq(&old.lowered, &current.lowered)
-                || !headers.imports.is_empty()
-                || !headers.type_aliases.is_empty()
+            // Public targets come from these candidates. A closed alias
+            // additionally depends on normalization in its defining module.
+            if !Arc::ptr_eq(&old.names.items, &current.names.items)
+                || previous
+                    .types
+                    .values()
+                    .any(|ty| matches!(ty, TypeExport::Closed(_)))
             {
                 return None;
             }
         }
-        self.baseline.exports().namespaces().get(owner)
+        Some(previous)
     }
 
     pub(super) fn reuses_implementations(&self, file: FileId, module: &CheckedAnalysis) -> bool {

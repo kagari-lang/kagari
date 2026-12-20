@@ -16216,3 +16216,139 @@ vs 48.82–52.71 ms). The added declaration took 167.16 vs 177.09 ms
 with overlapping samples. These timers cover graph construction only.
 They support a high-fanout regression in relocation work but cannot
 attribute the entire end-to-end change to it.
+
+### Rebinding and declaration invalidation
+
+Compare `d56def4d8` with the HIR and Sema changes in this checkout.
+Repeat the [three-size protocol](#02-and-03-mixed-package-measurements)
+and [stage instrumentation](#local-stage-isolation) on the same Windows
+11 host, i9-12900K, 64 GiB, rustc 1.100.1 MSVC, workspace release,
+default jobs and features plus `source,stdlib,jit`. Reuse the same
+seed 1234567 mixed workloads (97,490 / 247,708 / 494,852 lines).
+Run VM files, KAPP and eager package in ascending size order, then VM
+package in descending order. Start a fresh process per route and restore
+the files between runs. Do not flush OS caches. Use the recorded
+baseline. Exclude an intermediate HIR-only trial stopped before the
+final Sema run. No builds or fresh compilation checks overlap the final
+timings.
+
+A leaf time is the median of three consecutive edits. The other edits
+each have one sample. Values describe these runs only. Startup includes
+source preparation. Warm calls and reload timers are separate. Peak
+memory covers the process lifetime. KAPP production uses its own process.
+
+| Metric, d56def4d8 → current | 100k | 250k | 500k |
+| --- | ---: | ---: | ---: |
+| VM source startup, s | 7.97 → 7.91 | 21.85 → 21.67 | 48.81 → 47.89 |
+| KAPP production, s | 8.06 → 7.95 | 21.71 → 21.56 | 49.27 → 47.97 |
+| Eager source startup, s | 21.55 → 21.53 | 58.99 → 58.05 | 134.83 → 129.74 |
+| VM peak, MiB | 522.2 → 522.0 | 1240.2 → 1234.1 | 2437.9 → 2429.9 |
+| KAPP process peak, MiB | 525.5 → 522.0 | 1248.2 → 1241.8 | 2452.3 → 2443.0 |
+| Eager peak, MiB | 641.5 → 641.8 | 1394.3 → 1368.3 | 2664.5 → 2642.3 |
+| KAPP verification, ms | 111.6 → 109.5 | 271.4 → 271.1 | 562.0 → 553.1 |
+| KAPP link, ms | 68.2 → 72.2 | 160.4 → 158.8 | 316.0 → 314.3 |
+| VM warm call, ms | 0.408 → 0.406 | 0.424 → 0.636 | 0.405 → 0.381 |
+| Eager warm call, ms | 0.253 → 0.258 | 0.248 → 0.268 | 0.282 → 0.286 |
+
+| Reload in ms | Leaf median | Shared body | Added declaration | Rejected signature |
+| --- | ---: | ---: | ---: | ---: |
+| 100k VM files | 16.19 → 15.17 | 24.65 → 16.31 | 65.93 → 20.32 | 12.75 → 14.23 |
+| 250k VM files | 38.55 → 33.79 | 68.11 → 40.26 | 160.08 → 44.45 | 27.24 → 26.81 |
+| 500k VM files | 80.24 → 76.58 | 148.36 → 87.00 | 365.16 → 99.30 | 56.46 → 58.59 |
+| 100k VM package | 65.29 → 63.89 | 82.18 → 62.75 | 128.36 → 71.74 | 64.18 → 67.96 |
+| 250k VM package | 159.92 → 167.42 | 200.11 → 159.29 | 305.38 → 165.62 | 161.41 → 147.47 |
+| 500k VM package | 326.86 → 301.76 | 389.53 → 315.64 | 599.53 → 324.25 | 312.66 → 285.28 |
+| 100k eager package | 68.58 → 66.75 | 75.58 → 67.27 | 117.04 → 65.71 | 64.82 → 63.31 |
+| 250k eager package | 163.44 → 155.72 | 188.79 → 164.88 | 283.12 → 155.61 | 151.75 → 145.56 |
+| 500k eager package | 322.92 → 309.68 | 405.52 → 309.43 | 591.02 → 326.38 | 319.74 → 279.41 |
+
+| Final leaf medians in ms | Total | Replace or discover | Analyze | Check update | Emit + prepare | Publish | Retire | First checksum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k VM files | 15.17 | 0.31 | 4.65 | 7.70 | 0.13 | 0.00 | 1.30 | 0.57 |
+| 250k VM files | 33.79 | 0.75 | 10.10 | 17.93 | 0.14 | 0.00 | 2.76 | 0.57 |
+| 500k VM files | 76.58 | 1.47 | 20.91 | 40.97 | 0.13 | 0.01 | 6.93 | 0.62 |
+| 100k VM package | 63.89 | 44.86 | 4.78 | 7.39 | 0.10 | 0.00 | 1.30 | 0.57 |
+| 250k VM package | 167.42 | 119.56 | 10.06 | 18.03 | 0.11 | 0.00 | 2.95 | 0.59 |
+| 500k VM package | 301.76 | 214.16 | 19.45 | 35.94 | 0.11 | 0.01 | 6.42 | 0.71 |
+| 100k Eager package | 66.75 | 48.23 | 4.85 | 7.61 | 0.40 | 0.03 | 1.43 | 0.48 |
+| 250k Eager package | 155.72 | 112.08 | 10.17 | 17.74 | 0.41 | 0.03 | 3.13 | 0.49 |
+| 500k Eager package | 309.68 | 220.22 | 19.27 | 36.48 | 0.38 | 0.04 | 7.68 | 0.66 |
+
+At 500k the shared edit reduced VM file analysis from 64.45 to
+26.30 ms and predecessor retirement from 33.83 to 11.81 ms. Checking
+took 42.29 ms versus 43.46 ms. On addition, analysis fell from
+198.38 to 28.96 ms, checking from 124.04 to 56.31 ms and retirement
+from 35.88 to 7.03 ms. The remaining 56.31 ms is over half of the
+file reload. Emission plus patch preparation took 0.14 ms.
+
+For the same addition via package replay, file discovery took 220.01 ms
+in the VM and 219.41 ms in eager JIT. These are 68% and 67% of the
+totals. This path must account for unreported changes on disk. The
+250k VM package leaf median rose by 7.50 ms. Discovery alone rose by
+3.89 ms. Rejection times also rose on some routes. These are single
+sequences, with independent stage medians and small unreported setup
+steps. Neither a uniform improvement nor a stable regression follows.
+
+The VM cold 500k candidate check took 33.10 s and lowering plus baseline
+construction 10.94 s. The eager initial link stage took 83.00 s and
+includes native preparation. Eager code generation was unchanged.
+No cold-start, run-time or process-peak improvement is inferred. All
+three checksums matched for every size. Each eager run recorded 3,430
+machine entries. KAPP bytes matched the baseline exactly. All three
+reload routes agreed on values, retained closures, the five admissions
+and the rejected signature with rollback. In separate source trees,
+apply each prefix of the five accepted edits. Start the uninstrumented
+VM in a new process for each tree. All 15 fresh checksums agreed with
+the corresponding update.
+
+#### Direct references and observed names
+
+Repeat the [allocation control](#sharing-and-allocation-controls) on the
+six standard edits and separately with the additional dependency edit.
+For each projection retain current physical IDs but discard all resolved
+facts and scopes in the control. Seed the entire input again and compare
+every solved namespace and module fact, including negative reads, sites
+and support. All 42 comparisons matched (three sizes, each with six
+edits, seven edits, and an unchanged input in both sequences).
+
+The standard sequence has zero pending modules on shared-body edits
+and exactly one on addition, for all sizes. Both a leaf change and an
+addition share all but three complete module facts. At 500k a shared
+body still changes 1,193 records. Only rows carrying replaced handles
+need new candidates, and addresses of the consumers themselves remain
+stable.
+
+Live requested heap MiB with the previous graph retained, measured
+across construction only. Fresh graph rows have no predecessor. The old
+addition control also removed an extra import. Its old full solve was
+on the same resulting sources. These are allocation deltas, separate
+from the process peaks above.
+
+| Size | Fresh graph | First leaf | Shared body | Addition |
+| --- | ---: | ---: | ---: | ---: |
+| 100k | 23.90 → 26.16 | 0.81 → 0.48 | 21.12 → 3.04 | 19.40 → 0.45 |
+| 250k | 54.65 → 60.42 | 1.13 → 0.80 | 51.51 → 7.33 | 45.56 → 0.73 |
+| 500k | 105.48 → 117.06 | 1.56 → 1.06 | 101.89 → 14.20 | 88.81 → 0.92 |
+
+A separate ten-module differential probe used nine provider states and
+five relay states against the same clean predecessor. Edits included
+new values with an existing type spelling, missing members, shifted
+function and variant slots, visibility restrictions, glob cycles,
+re-exports and qualified uses. The 45 projections agreed with fresh
+solves, including all 40 cases that produced import diagnostics.
+
+After all timed runs and fresh checks, alternate old and new HIR probes
+in four pairs on the same 500k tree. Both include the extra dependency
+edit. The addition therefore removes that import too. Use the same
+counting allocator with the independent solves disabled. The final Sema
+changes affect update checking outside this graph timer.
+
+| 500k graph only, ms | Previous median | Current median | Previous range | Current range |
+| --- | ---: | ---: | ---: | ---: |
+| First leaf | 13.000 | 12.985 | 12.83–13.42 | 12.47–13.71 |
+| Shared body | 50.140 | 20.755 | 49.28–51.20 | 20.28–21.44 |
+| Addition with import removal | 176.525 | 19.955 | 172.98–180.95 | 19.21–21.13 |
+
+The shared-body and addition ranges are disjoint. The leaf ranges overlap.
+The six-edit end-to-end measurements above use the original addition
+without a simultaneous import removal.

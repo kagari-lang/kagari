@@ -54,7 +54,7 @@ pub struct NameTable {
     /// Source owner for localizing targets; absent for synthetic namespace tables.
     pub(crate) unit: Option<SourceUnit>,
     /// Ordered local spellings and all tiered binding candidates.
-    pub(crate) entries: BTreeMap<LocalName, PerNamespace<NameEntry>>,
+    pub(crate) entries: BTreeMap<LocalName, Arc<PerNamespace<NameEntry>>>,
 }
 
 impl NameTable {
@@ -88,7 +88,7 @@ impl NameTable {
         candidate: BindingCandidate,
     ) {
         self.contributions += 1;
-        let entry = &mut self.entries.entry(name).or_default()[namespace];
+        let entry = &mut Arc::make_mut(self.entries.entry(name).or_default())[namespace];
         match candidate.origin {
             BindingOrigin::GlobImport(_) => entry.globs.push(candidate),
             BindingOrigin::Package(_) | BindingOrigin::Prelude(_) => entry.implicit.push(candidate),

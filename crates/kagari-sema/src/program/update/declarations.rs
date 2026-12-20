@@ -224,6 +224,12 @@ impl Lookups {
     ) -> Result<()> {
         let names = new.names.facts();
         let before = &old.names;
+        // HIR shares a scope only when all candidates, their targets and
+        // trait introductions remain valid. Qualified and constant users
+        // still participate in affect_users independently of this table.
+        if Arc::ptr_eq(&before.items, &names.items) {
+            return Ok(());
+        }
         let existing = before.items.spellings().map(|name| (name, false));
         let incoming = names.items.spellings().map(|name| (name, true));
         for (name, incoming) in existing.chain(incoming) {

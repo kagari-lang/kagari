@@ -127,9 +127,10 @@ pub(super) fn resolve_imports(
         .unit_for_lowering(module)
         .expect("indexed source module");
     let prelude = catalog.source_prelude(module.source.module_identity())?;
+    let reads = RefCell::default();
     let context = ImportContext {
         seed,
-        lookup: LookupContext::draft(&unit, observations, pending_globs),
+        lookup: LookupContext::draft(&unit, observations, pending_globs).recording(&reads),
         catalog,
         unit: &unit,
         cancel,
@@ -327,6 +328,7 @@ pub(super) fn resolve_imports(
             &mut dependencies,
         )?;
     }
+    result.import_reads = Arc::new(reads.into_inner());
     result.dependencies = dependencies.into_iter().collect();
     result.scope = Arc::new(names);
     Ok((result, next_pending_globs))
@@ -349,7 +351,7 @@ fn expand_glob(
     } = context;
     let ns = catalog.namespace_of(ctx, &hit.target, cancel)?;
     if let NamespaceResult::Found(namespace) = &ns {
-        ctx.observe(Observation::Namespace(*namespace));
+        catalog.observe_member(ctx, *namespace, None);
     }
     let target = match ns {
         NamespaceResult::Found(ns) => catalog
@@ -435,7 +437,7 @@ fn diagnose_bindings(
     for (name, slots) in &mut names.entries {
         context.cancel.check()?;
         for namespace in NameNamespace::ALL {
-            let entry = &mut slots[namespace];
+            let entry = &slots[namespace];
             let strong_conflict = entry.strong.len() > 1
                 && entry
                     .strong
@@ -466,7 +468,14 @@ fn diagnose_bindings(
                     context.cancel,
                 )?);
             }
-            for candidate in &mut entry.strong {
+            if !strong_conflict
+                && !entry.strong.iter().any(|binding| {
+                    matches!(binding.origin, BindingOrigin::ModuleDeclaration { .. })
+                })
+            {
+                continue;
+            }
+            for candidate in &mut Arc::make_mut(slots)[namespace].strong {
                 if strong_conflict
                     && let BindingOrigin::NamedImport(id) = &candidate.origin
                     && let DirectiveResolution::Named(outcomes) =
@@ -525,7 +534,7 @@ fn add_prelude(
     let ns = NamespaceId::Module(source);
     let ctx = ctx.public_only();
     // Even an empty draft can gain exports when a re-export or glob settles.
-    ctx.observe(Observation::Namespace(ns));
+    catalog.observe_member(&ctx, ns, None);
     for name in catalog.namespace_names(&ns, &catalog.namespaces[&ns].names) {
         for namespace in NameNamespace::ALL {
             if let Some(hit) = catalog

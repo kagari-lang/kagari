@@ -191,7 +191,7 @@ pub struct DirectiveId {
 
 /// A single validated binding name, never a `::`-qualified path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct LocalName(String);
+pub struct LocalName(Arc<str>);
 
 impl LocalName {
     /// Accepts a nonempty identifier-like spelling; rejects path separators and invalid characters.
@@ -347,6 +347,12 @@ pub struct NameEntry {
 /// Dependencies describe analysis/program relationships, not function-call edges.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleImportFacts {
+    /// Names consulted during resolution, including absent members. A whole
+    /// namespace read also observes declarations which do not exist yet.
+    pub(crate) import_reads: Arc<catalog::Reads>,
+    /// Qualified uses and implicit types affect participation only. They cannot
+    /// contribute new bindings to a downstream importer's scope.
+    pub(crate) reference_reads: Arc<catalog::Reads>,
     /// One record per flattened use leaf, preserving source order.
     pub directives: Vec<ImportDirective>,
     /// Shared module-level binding table, including declarations and implicit bindings.

@@ -2358,22 +2358,84 @@ outcomes and retained closures agreed. Structure, formatting, workspace
 all-targets Clippy and diff checks passed. Full workspace and platform
 matrices remain CI work.
 
+**03 follow-up — high fanout and namespace changes**
+
+In `d56def4d8` a shared helper edit relocated 1,206 complete scopes
+and a new declaration discarded every solved scope. [HIR](architecture/hir.md#reusing-import-decisions-after-an-edit)
+now retains exact units for unchanged lowerings. Only replaced owners
+need new addresses. Copy affected spelling rows and update directive
+results, derivations and references while keeping old snapshots usable.
+Require the exact current scope on catalog lookup, since a consumer's
+unchanged lowering alone no longer proves its imports.
+
+Keep two kinds of reads. Imports can change further bindings. Qualified
+uses and implicit types affect participation in their own module. The
+first prototype combined these edges. In the 500k case a leaf used
+its own enum, so adding a helper put 1,191 modules back in the solver.
+Splitting the edges reduced that to one. Include misses, ancestor access,
+whole namespace expansion and cycles. Use the existing solver from
+current declarations for invalidated modules and settled scopes for
+unaffected dependencies. Keep full preparation for changed membership,
+package bindings, previous import diagnostics, implementation permutations
+and explicit solver budgets.
+
+Sema uses the shared scope to skip binding comparisons and reuse eligible
+public namespaces, including unchanged re-exports. Still normalize closed
+type aliases and follow constant and qualified users. Reachability alone
+does not invalidate a binding. No changes to patch admission or publication.
+
+[Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+separate changes to dependencies from changes to query results.
+[Rust 1.92.0 import resolution](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_resolve/src/imports.rs)
+propagates new bindings to glob importers. Kagari must also release
+withdrawn bindings and track negative reads through aliases. Preserve
+the existing nonmonotone solver, diagnostics and cancellation rules.
+
+[Eager preparation](../crates/kagari-runtime/src/code/compiled.rs)
+submits the supplied batch once and limits initial secondary leaf entries
+to call targets with consumers. [Patch preparation](../crates/kagari-runtime/src/code/patch.rs)
+passes its projected bodies and the installed backend. Retained callers
+can still need rebinding. Preserve these boundaries and avoid workload
+specialization. Prioritize AOT for large deployments with startup
+constraints. This is a design direction, not an AOT performance result.
+
+[Measurements and reproduction](performance-baseline.md#rebinding-and-declaration-invalidation)
+compare the same mixed 100k / 250k / 500k sources. The 500k shared
+function edit took 87.00 ms by file (148.36 previously), and adding
+one declaration took 99.30 ms (365.16 previously). VM package replay
+took 315.64 and 324.25 ms respectively. Discovery alone took 220.01 ms
+for the addition. The new graph uses 117.06 MiB initially versus
+105.48 MiB. Incremental live bytes for the high-fanout edit fell from
+101.89 to 14.20 MiB. Measure this tradeoff on larger programs.
+
+Focused validation covered HIR imports and the opt-in solver workload,
+Sema updates, package environment changes, signatures and imports, SDK
+file and package replay, rejection and retained JIT dispatch. Strengthen
+the existing source-unit assertions to distinguish stable slots from
+a changed import table. Cover new value bindings under a type spelling,
+glob cycles, negative qualified reads and sharing an unaffected re-export.
+The initial mixed-edge prototype over-invalidated self references.
+Separate import and reference observations fixed that issue. Full
+solves matched 42 mixed projections and 45 targeted combinations.
+VM, KAPP and eager checksums agreed. All 15 successful updates matched
+independent VM builds, with retained closure and rollback checks on both
+backends. Structure, formatting, workspace all-targets Clippy and diff checks
+passed. Workspace tests and the platform matrix remain CI-only.
+
 **Remaining measurements and source-scale work**
 
 1. Physical reads dominate discovery. Evaluate complete host change sets
    for file-set and content changes, including missed events, moves and
    ambiguous child paths. Keep full discovery for untracked changes.
    Separate snapshot copying from actual provider reads.
-2. The [high-fanout control](performance-baseline.md#sharing-and-allocation-controls)
-   relocates 1,206 of 1,256 modules. Investigate separating stable binding
-   targets from revision-specific sites before adding reverse indexes.
-   Measure both sparse and dense edits, graph retirement and peak memory.
-3. Adding a value still changes the solved namespace. Track which lookups
-   actually observed a changed spelling, including negative and glob
-   lookups. Membership hubs still broaden binding comparisons. Preserve
-   independent invalidation for implementations and type surfaces.
-   Separate body preparation, aggregate assembly and admission in the
-   remaining 43 ms leaf check.
+2. Graph projection still inspects references across modules, and a
+   partial solve indexes original declarations for re-export checks.
+   Direct users of a replaced unit still require current handles.
+   Measure these costs before introducing a persistent index.
+3. Package membership still broadens the search for constant and member
+   users. Separate body preparation, signature workspace assembly and
+   admission from that search. Preserve independent invalidation for
+   implementations and normalized type surfaces.
 4. Use the next million-line case to locate the next bottleneck. Compare
    VM, tiered and eager on matched execution coverage, including actual
    machine entries and background completion. Separate projection, backend

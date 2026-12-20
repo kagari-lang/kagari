@@ -64,16 +64,23 @@ impl ModuleGraph {
         impl_orders: Option<&HashMap<FileId, Vec<u32>>>,
         prior: Option<&NamespaceCatalog>,
     ) -> Result<Self, ImportSolveError> {
-        let (units, mut base) = index_modules(sources, packages, impl_orders, prior, cancel)?;
+        let (mut units, mut base) = index_modules(sources, packages, impl_orders, prior, cancel)?;
 
         if let Some(previous) = prior
             && limits.is_none()
             && impl_orders.is_none()
             && project::reuse(&units.sources, previous, &mut base, cancel)?
         {
-            return publish(base, Default::default(), cancel).map_err(Into::into);
+            units.sources.retain(|module| {
+                let unit = base.unit_for_lowering(module).expect("indexed module");
+                !base.source_facts.contains_key(&unit)
+            });
+            if units.sources.is_empty() {
+                return publish(base, Default::default(), cancel).map_err(Into::into);
+            }
+        } else {
+            seed_namespaces(&units.sources, &mut base, cancel)?;
         }
-        seed_namespaces(&units.sources, &mut base, cancel)?;
         let solved = solve(&units.sources, base, cancel, limits)?;
         Ok(finish_graph(units, solved, cancel)?)
     }
@@ -191,7 +198,7 @@ pub(super) fn seed_namespaces(
     for module in sources {
         if !catalog
             .source_unit(module.source.module_identity())
-            .is_some_and(|unit| catalog.source_facts.contains_key(&unit))
+            .is_some_and(|unit| catalog.namespaces.contains_key(&NamespaceId::Module(unit)))
         {
             add_declarations(catalog, module, cancel)?;
         }
@@ -582,7 +589,7 @@ pub(super) fn add_declarations(
     for entry in names
         .entries
         .values_mut()
-        .flat_map(|slots| slots.values_mut())
+        .flat_map(|slots| Arc::make_mut(slots).values_mut())
     {
         entry
             .strong

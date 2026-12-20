@@ -4,7 +4,7 @@ use crate::{
     imports::scope::{NameTable, lookup_named_fields},
     imports::{
         BindingOrigin, ImportKind, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceItem,
-        catalog::{LookupHit, NamespaceCatalog},
+        catalog::{LookupHit, NamespaceCatalog, Reads},
     },
     lower::LoweredModule,
 };
@@ -14,7 +14,7 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_types::{language::binding, names::NameNamespace};
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 pub(super) fn add_references(
     module: &LoweredModule,
@@ -35,6 +35,14 @@ pub(super) fn add_references(
         }
     }
     let (constructs_future, paths) = references(module, cancel)?;
+    let mut reads = Reads::default();
+    if constructs_future {
+        reads
+            .entry(binding::future_declaration().module().clone())
+            .or_default()
+            .clear();
+    }
+    let reads = RefCell::new(reads);
     // Async introduces a nominal return type without a written path. Require an
     // actual source unit, not a retained identity or a namespace prefix.
     if constructs_future
@@ -46,7 +54,7 @@ pub(super) fn add_references(
             .extend(catalog.module_for_unit(&unit).cloned());
     }
     facts.participation_fingerprint = fingerprint(constructs_future, paths, cancel, |path| {
-        if let Some(hit) = path.lookup(catalog, &facts.scope, cancel)? {
+        if let Some(hit) = path.lookup(catalog, &facts.scope, &reads, cancel)? {
             if let ResolvedTarget::Source(source) = hit.target
                 && Some(&source.unit) != facts.scope.source_unit()
             {
@@ -62,6 +70,7 @@ pub(super) fn add_references(
         }
         Ok(())
     })?;
+    facts.reference_reads = Arc::new(reads.into_inner());
     Ok(())
 }
 
@@ -175,13 +184,21 @@ impl ReferencePath<'_> {
         self,
         catalog: &NamespaceCatalog,
         scope: &NameTable,
+        reads: &RefCell<Reads>,
         cancel: &CancellationToken,
     ) -> Result<Option<LookupHit>, Cancelled> {
         let Self(path, lookup) = self;
         let hit = match lookup {
-            PathRole::Name(namespace) => catalog.lookup_path(scope, path, namespace, cancel)?.hit(),
+            PathRole::Name(namespace) => catalog
+                .lookup_path_recording(scope, path, namespace, Some(reads), cancel)?
+                .hit(),
             PathRole::NamedFields => lookup_named_fields(
-                |namespace| catalog.resolve_path(scope, path, namespace, cancel),
+                |namespace| {
+                    catalog
+                        .lookup_path_recording(scope, path, namespace, Some(reads), cancel)
+                        .ok()?
+                        .hit()
+                },
                 |hit| matches!(hit.target, ResolvedTarget::Source(source) if matches!(source.item, SourceItem::Variant(_))),
             ),
         };
@@ -189,7 +206,13 @@ impl ReferencePath<'_> {
             return Ok(hit);
         }
         // Associated members are selected by type checking, not the namespace catalog.
-        let owner = catalog.lookup_path(scope, path.qualifier(), NameNamespace::Type, cancel)?;
+        let owner = catalog.lookup_path_recording(
+            scope,
+            path.qualifier(),
+            NameNamespace::Type,
+            Some(reads),
+            cancel,
+        )?;
         Ok(owner
             .hit()
             .filter(|hit| matches!(hit.target, ResolvedTarget::Source(_))))

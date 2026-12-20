@@ -903,46 +903,61 @@ diagnostic locations. Provider assembly and admission still use the new inputs.
 
 [SourceReuse](../../crates/kagari-sema/src/db.rs) holds a weak reference to the
 last catalog. The [builder](../../crates/kagari-hir/src/imports/builder.rs)
-indexes the current source set and reconstructs package prefixes. An expired catalog, an explicit solver budget or an implementation
-permutation takes the ordinary solve path. Detached inputs cannot pin a
-chain of previous graphs.
+indexes the current source set and reconstructs package prefixes.
+[Projection](../../crates/kagari-hir/src/imports/project.rs) requires a live
+catalog with clean import results, the same package bindings, and the same
+unique logical modules. Changed membership, explicit solver limits and
+implementation permutations use a full solve. Reused data holds no chain
+of previous catalogs.
 
-[Projection](../../crates/kagari-hir/src/imports/project.rs) requires the same
-package bindings, unique logical module set and clean import results.
-For a changed lowering, compare the ordered import leaves, strong declaration
-and associated member slots, spelling, visibility and canonical scope traits.
-Compare the existing participation fingerprint for qualified paths and implicit
-Future references. A mismatch discards the reuse attempt before installing any
-binding. The ordinary solver then handles the entire draft, including new names
-that could shadow earlier candidates. Ambiguity and missing names are diagnosed
-against that draft.
+### Which addresses changed?
 
-For example, editing a function next to `enum Mode { Ready, Done }` creates
-a new lowering. A re-export of `Mode::Ready` still names the same member if
-the owner, name and slot agree. Its variant ID must belong to the **new**
-arena. Project each target, foreign reference, directive, support edge and
-prelude to the fresh catalog, using current use sites for source ranges.
-Changing the member's name or making its parent private forces a new solve.
-The original catalog continues to serve its original references.
+A source unit identifies a file, revision and lowering arena within a
+catalog lineage. Changing a function next to `enum Mode { Ready, Done }`
+replaces that unit. A relay importing `Mode::Ready` needs the variant
+ID in the **new** arena even if its name and slot are unchanged.
+The relay's own declarations still occupy the same slots. A client
+importing an unrelated function from the relay can keep its old binding.
 
-After proving that the lookup decisions still apply, compute which
-**addresses** must move. Start with changed lowerings. Follow reverse
-references from directives, selected foreign sources, child namespaces,
-prelude origins, candidates and their derivations until no new user
-needs a fresh address. Associated member tables refer only to their own
-owner. A package membership edge by itself embeds no source address.
+The builder adopts unchanged units before seeding declarations, so child
+module handles already point to the right lowerings. It compares changed
+declarations by spelling, category, slot, visibility and canonical trait
+identity. After proving a lookup is reusable, it translates the affected
+targets, origins, directive results, support edges and foreign references.
+Changed files supply current source ranges. In a retained file only rows
+containing replaced handles need new candidates. The name table shares
+the remaining rows by spelling. The original snapshot is immutable.
 
-For example, a relay importing the edited enum and a client importing the
-relay's glob both need current handles. An unrelated sibling keeps its
-original unit, name tables and import facts by shared ownership. The new
-catalog indexes that exact unit. Neither the previous enum handle nor a
-unit from an independent build is valid in the new catalog. No shared
-table owns the preceding catalog. A high-fanout edit can still require
-nearly every table to move.
+The unit alone cannot authenticate a previous scope. Catalog lookups use
+the exact published name table for that unit. An old table with a stale
+alias is rejected even when the relay's own source is unchanged. A unit
+from an independent build or a replaced lowering is also invalid.
 
-The scan examines references across the graph. It skips new binding
-allocations for the closed set of unchanged owners. Import reuse alone
-cannot authorize body reuse, admit an update or publish a program.
+### Which answers could change?
+
+During import resolution the catalog records consulted module members,
+including misses and checks of ancestor access. Globs, associated tables
+and prelude expansion observe an entire logical owner. Qualified references
+and the implicit Future type record separate reads when graph participation
+is computed after resolution. The fixed-point solver still tracks its own
+transient observations while answers are pending.
+
+For example, adding `api::Token` as a value can change a named import
+that previously found only a type. A glob of `api` can also gain that
+value. An explicit import of `api::stable` is independent if its slot
+and visibility still match. The first edge uses the changed spellings.
+A changed import list or associated namespace invalidates the owner's
+entire surface. Beyond an affected import, aliases and re-exports can
+rename or hide results. Follow all its readers, including cycles, before
+running the solver. A qualified call in a function body ends propagation.
+Package membership hubs carry no evidence of a lookup.
+
+Only affected modules enter the ordinary solver, starting from current
+declarations against the other modules' settled scopes. This permits
+withdrawals as well as additions. The pass still inspects graph metadata
+and the solver indexes original declarations for re-export visibility.
+Import reuse cannot authorize a typed body, admit an update or publish
+a program.
 
 ## An alias through a public glob
 
@@ -1273,8 +1288,11 @@ must still match. Only the full current key can address a cache.
 
 The installed signatures then apply to exact, unchanged lowering arenas.
 Edited owners still resolve their declarations. The [update checker](../../crates/kagari-sema/src/program/update.rs)
-continues to compare value bindings, aliases and exports, follow constant
-users and reject changes to installed contracts. For example, a newly
+skips local binding comparison for the exact same published scope.
+Public namespace entries can reuse that proof too, except that a closed
+alias depends on normalization in its defining module. The checker still
+follows qualified and constant users across unchanged scopes and rejects
+changes to installed contracts. For example, a newly
 added function shadowing a glob can change the result type of a call
 in an untouched module. The caller's declared return type can be shared
 while its body must be checked again.

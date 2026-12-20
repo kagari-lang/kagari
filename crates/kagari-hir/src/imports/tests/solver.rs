@@ -81,12 +81,14 @@ fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
         .get_mut(&NamespaceId::Module(unit(late)))
         .unwrap()
         .names;
-    Arc::make_mut(late_scope)
-        .entries
-        .get_mut(&LocalName::new("fixed").unwrap())
-        .unwrap()
-        .values
-        .strong[0]
+    Arc::make_mut(
+        Arc::make_mut(late_scope)
+            .entries
+            .get_mut(&LocalName::new("fixed").unwrap())
+            .unwrap(),
+    )
+    .values
+    .strong[0]
         .resolution = LookupOutcome::Pending;
     let mut base = (*graph.catalog).clone();
     let mut pending_globs = PendingGlobs::default();
@@ -152,7 +154,7 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
     insert(
         &mut db,
         "relay",
-        "pub use pkg::api::value as alias; pub use pkg::api::Mode::Ready;",
+        "pub use pkg::api::value as alias; pub use pkg::api::Mode::Ready; pub fn own() {}",
     );
     insert(&mut db, "client", "use pkg::relay::*;");
     let lower = |sources: &SourceDatabase| {
@@ -200,8 +202,24 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
         let old_unit = before.scope.source_unit().unwrap();
         assert_eq!(
             revised.catalog.module_for_unit(old_unit).is_some(),
-            name == "independent"
+            name != "api"
         );
+        if matches!(name, "relay" | "client") {
+            assert_eq!(
+                revised
+                    .catalog
+                    .lookup_name(&before.scope, "alias", NameNamespace::Value, &cancel)
+                    .unwrap(),
+                LookupResult::StaleSource
+            );
+        }
+        if name == "relay" {
+            let own = LocalName::new("own").unwrap();
+            assert!(Arc::ptr_eq(
+                &before.scope.entries[&own],
+                &after.scope.entries[&own]
+            ));
+        }
     }
     let lookup = |g: &ModuleGraph, module, name| {
         g.node(&identity(module))
@@ -256,6 +274,89 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
         DiagnosticKind::ImportNotPublic { .. }
     ));
     assert_eq!(lookup(&restricted, "client", "alias"), None);
+}
+
+#[test]
+fn added_value_reaches_negative_reads_and_glob_cycles_only() {
+    let mut db = SourceDatabase::default();
+    let cancel = CancellationToken::default();
+    let source =
+        "pub type Token = i32; pub enum State { On } pub fn stable() { val s = State::On; }";
+    let provider = insert(&mut db, "api", source);
+    insert(&mut db, "named", "use pkg::api::Token;");
+    insert(
+        &mut db,
+        "left",
+        "pub use pkg::api::*; pub use pkg::right::*;",
+    );
+    insert(&mut db, "right", "pub use pkg::left::*;");
+    insert(&mut db, "caller", "fn call() { pkg::api::Token(); }");
+    insert(&mut db, "other", "use pkg::api::stable;");
+    let initial = db
+        .snapshot()
+        .files()
+        .map(|file| lower_module(file))
+        .collect::<Vec<_>>();
+    let old = ModuleGraph::build(&initial, &cancel).unwrap();
+    for (_, node) in old.modules() {
+        assert!(
+            node.imports.diagnostics.is_empty(),
+            "{:?}",
+            node.imports.diagnostics
+        );
+    }
+    db.set(
+        "mem://api",
+        format!("{source} pub fn Token() {{}}"),
+        SourceLayer::Overlay,
+    )
+    .unwrap();
+    let changed = lower_module(db.snapshot().files().find(|s| s.id() == provider).unwrap());
+    let next = initial.iter().map(|m| {
+        if m.source.id() == provider {
+            &changed
+        } else {
+            m
+        }
+    });
+    let new = ModuleGraph::build_with_limits(
+        next,
+        &Default::default(),
+        &cancel,
+        None,
+        None,
+        Some(&old.catalog),
+    )
+    .unwrap();
+    let value = |graph: &ModuleGraph, name| {
+        graph
+            .node(&identity(name))
+            .unwrap()
+            .imports
+            .scope
+            .lookup("Token", NameNamespace::Value)
+            .and_then(|hit| hit.target())
+    };
+    let Some(ResolvedTarget::Source(added)) = value(&new, "api") else {
+        panic!("missing added function")
+    };
+    for name in ["named", "left", "right"] {
+        assert_eq!(value(&old, name), None);
+        assert_eq!(value(&new, name), Some(ResolvedTarget::Source(added)));
+    }
+    assert!(
+        new.node(&identity("caller"))
+            .unwrap()
+            .imports
+            .foreign_sources
+            .contains(&added)
+    );
+    let other = identity("other");
+    assert!(Arc::ptr_eq(
+        &new.node(&other).unwrap().imports.import_reads,
+        &old.node(&other).unwrap().imports.import_reads
+    ));
+    assert_eq!(value(&new, "other"), None);
 }
 
 #[test]

@@ -24,7 +24,7 @@ use smallvec::SmallVec;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    iter,
+    iter, ptr,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -146,6 +146,10 @@ struct DraftLookup<'a> {
     pending_globs: &'a PendingGlobs,
 }
 
+/// Logical inputs survive relocation of physical source handles. Empty
+/// spelling sets mean the reader enumerated the entire namespace.
+pub(super) type Reads = HashMap<ModuleIdentity, HashSet<String>>;
+
 /// Importer-relative access context supplied without mutating catalog tables.
 #[derive(Clone, Copy)]
 pub struct LookupContext<'a> {
@@ -153,6 +157,7 @@ pub struct LookupContext<'a> {
     pub importer: &'a SourceUnit,
     avoid: Option<(DirectiveId, NameNamespace)>,
     draft: Option<DraftLookup<'a>>,
+    reads: Option<&'a RefCell<Reads>>,
     public_only: bool,
 }
 
@@ -161,6 +166,7 @@ impl<'a> LookupContext<'a> {
         Self {
             importer,
             draft: None,
+            reads: None,
             avoid: None,
             public_only: false,
         }
@@ -191,6 +197,11 @@ impl<'a> LookupContext<'a> {
         self
     }
 
+    pub(super) fn recording(mut self, reads: &'a RefCell<Reads>) -> Self {
+        self.reads = Some(reads);
+        self
+    }
+
     pub(super) fn observe(&self, observation: Observation) {
         if let Some(draft) = &self.draft {
             draft.observations.borrow_mut().insert(observation);
@@ -205,6 +216,33 @@ impl<'a> LookupContext<'a> {
 }
 
 impl NamespaceCatalog {
+    pub(super) fn observe_member(
+        &self,
+        ctx: &LookupContext<'_>,
+        namespace: NamespaceId,
+        name: Option<&str>,
+    ) {
+        ctx.observe(Observation::Namespace(namespace));
+        let Some(reads) = ctx.reads else { return };
+        let Some(owner) = self.module_for_namespace(&namespace) else {
+            return;
+        };
+        let mut reads = reads.borrow_mut();
+        if let Some(name) = name
+            && matches!(namespace, NamespaceId::Module(_))
+        {
+            if let Some(names) = reads.get_mut(owner) {
+                if !names.is_empty() && !names.contains(name) {
+                    names.insert(name.to_owned());
+                }
+            } else {
+                reads.insert(owner.clone(), [name.to_owned()].into_iter().collect());
+            }
+        } else {
+            reads.entry(owner.clone()).or_default().clear();
+        }
+    }
+
     /// Whether the package aliases and implicit lookup environments agree.
     pub fn same_packages(&self, other: &Self) -> bool {
         self.packages == other.packages
@@ -224,6 +262,7 @@ impl NamespaceCatalog {
     pub fn scope_spellings<'a>(&'a self, names: &'a NameTable) -> impl Iterator<Item = &'a str> {
         names
             .source_unit()
+            .filter(|unit| self.current_scope(unit, names))
             .into_iter()
             .flat_map(|unit| self.namespace_names(&NamespaceId::Module(*unit), names))
     }
@@ -308,8 +347,8 @@ impl NamespaceCatalog {
         retained.matches(lowered, self).then_some(retained)
     }
 
-    /// Adopt a proven closed set before any scope in this draft is published.
-    pub(super) fn share_unit(&mut self, draft: SourceUnit, unit: SourceUnit, old: &Self) {
+    /// Retain the identity of an unchanged lowering before publishing its scope.
+    pub(super) fn share_unit(&mut self, draft: SourceUnit, unit: SourceUnit) {
         let owners = Arc::get_mut(&mut self.unit_owners).expect("unpublished catalog");
         let owner = owners.remove(&draft).expect("indexed source");
         self.modules.get_mut(&owner).expect("unique module")[0] = unit;
@@ -319,8 +358,6 @@ impl NamespaceCatalog {
             .remove(&draft)
             .expect("indexed declarations");
         self.declarations.insert(unit, declarations);
-        self.source_facts
-            .insert(unit, old.source_facts[&unit].clone());
     }
 
     /// Resolves a source key only if this catalog contains the exact owning unit.
@@ -384,6 +421,16 @@ impl NamespaceCatalog {
         self.module_for_unit(unit).is_some()
     }
 
+    // A consumer can keep its physical slots across changes to its imports.
+    // Only the current scope can be paired with this catalog's lookup answers.
+    fn current_scope(&self, unit: &SourceUnit, names: &NameTable) -> bool {
+        self.valid(unit)
+            && self
+                .source_facts
+                .get(unit)
+                .is_none_or(|facts| ptr::eq(names, facts.scope.as_ref()))
+    }
+
     /// Resolves a syntax-owned Native type directly by its canonical source owner.
     /// This does not expose the type to written paths or add a package alias.
     pub fn language_native_source(
@@ -443,7 +490,7 @@ impl NamespaceCatalog {
         {
             return Ok(LookupResult::StaleSource);
         }
-        ctx.observe(Observation::Namespace(*ns));
+        self.observe_member(ctx, *ns, Some(name));
         if let NamespaceId::Module(unit) = ns
             && !self.valid(unit)
         {
@@ -712,7 +759,7 @@ impl NamespaceCatalog {
                 for unit in units {
                     cancel.check()?;
                     let namespace = NamespaceId::Module(*unit);
-                    ctx.observe(Observation::Namespace(namespace));
+                    self.observe_member(ctx, namespace, Some(name));
                     let Some(table) = self.namespaces.get(&namespace) else {
                         continue;
                     };
@@ -742,7 +789,11 @@ impl NamespaceCatalog {
         definition: &DefinitionId,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
-        let Some(unit) = names.unit.as_ref().filter(|unit| self.valid(unit)) else {
+        let Some(unit) = names
+            .unit
+            .as_ref()
+            .filter(|unit| self.current_scope(unit, names))
+        else {
             return Ok(false);
         };
         let ctx = LookupContext::new(unit);
@@ -813,7 +864,7 @@ impl NamespaceCatalog {
         // A nonempty textual suffix selects the type namespace even if traversal
         // skips all of its components.
         let suffix = (!suffix.is_empty()).then(|| suffix.split("::"));
-        self.lookup_components(names, root, suffix, namespace, cancel)
+        self.lookup_components(names, root, suffix, namespace, None, cancel)
     }
 
     /// Resolves borrowed names, including paths whose terminal is stored separately.
@@ -834,10 +885,21 @@ impl NamespaceCatalog {
         namespace: NameNamespace,
         cancel: &CancellationToken,
     ) -> Result<LookupResult, Cancelled> {
+        self.lookup_path_recording(names, path, namespace, None, cancel)
+    }
+
+    pub(super) fn lookup_path_recording(
+        &self,
+        names: &NameTable,
+        path: PathNames<'_>,
+        namespace: NameNamespace,
+        reads: Option<&RefCell<Reads>>,
+        cancel: &CancellationToken,
+    ) -> Result<LookupResult, Cancelled> {
         let mut segments = path.iter();
         let root = segments.next().unwrap_or_default();
         let suffix = (segments.len() != 0).then_some(segments);
-        self.lookup_components(names, root, suffix, namespace, cancel)
+        self.lookup_components(names, root, suffix, namespace, reads, cancel)
     }
 
     fn lookup_components<'a>(
@@ -846,15 +908,17 @@ impl NamespaceCatalog {
         root: &'a str,
         suffix: Option<impl Iterator<Item = &'a str>>,
         namespace: NameNamespace,
+        reads: Option<&RefCell<Reads>>,
         cancel: &CancellationToken,
     ) -> Result<LookupResult, Cancelled> {
         let Some(unit) = &names.unit else {
             return Ok(LookupResult::Missing);
         };
-        if !self.valid(unit) {
+        if !self.current_scope(unit, names) {
             return Ok(LookupResult::StaleSource);
         }
-        let ctx = LookupContext::new(unit);
+        let mut ctx = LookupContext::new(unit);
+        ctx.reads = reads;
         let root_namespace = if suffix.is_some() {
             NameNamespace::Type
         } else {
