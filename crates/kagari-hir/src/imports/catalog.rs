@@ -6,8 +6,8 @@ use crate::{
     imports::declared::SourceDeclarations,
     imports::scope::NameTable,
     imports::{
-        BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName, NamespaceId,
-        ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
+        BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName,
+        ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
         builder::candidate,
         solver::{ImportSolveError, Observation, PendingGlobs},
@@ -82,7 +82,9 @@ pub struct NamespaceCatalog {
     /// Namespace identity to owner, shared name table and glob policy.
     pub(crate) namespaces: HashMap<NamespaceId, NamespaceTable>,
     /// One package projection, shared with the solver's draft catalog.
-    packages: Arc<PackageEnvironment>,
+    pub(super) packages: Arc<PackageEnvironment>,
+    /// Published once after solving. Draft catalogs contain no finished facts.
+    pub(super) source_facts: HashMap<SourceUnit, Arc<ModuleImportFacts>>,
 }
 
 /// A canonical target plus the selected binding origins along its lookup path.
@@ -293,6 +295,7 @@ impl NamespaceCatalog {
             prefixes: HashMap::default(),
             namespaces: HashMap::default(),
             packages: Arc::new(packages.clone()),
+            source_facts: HashMap::default(),
         }
     }
 
@@ -1078,12 +1081,12 @@ impl NamespaceCatalog {
         else {
             return;
         };
-        for owner in self.modules.keys() {
-            if owner.package() == package
-                && owner
-                    .segments()
-                    .eq(components.iter().copied().take(owner.path_len()))
-            {
+        // Missing intermediate modules can still have installed descendants.
+        for end in 0..=components.len() {
+            let Ok(prefix) = ModuleIdentity::new(package.clone(), &components[..end]) else {
+                break;
+            };
+            if let Some((owner, _)) = self.modules.get_key_value(&prefix) {
                 dependencies.insert(owner.clone());
             }
         }

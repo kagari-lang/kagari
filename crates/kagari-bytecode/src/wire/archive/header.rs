@@ -10,7 +10,7 @@ use crate::{
     wire::{
         COUNT, Error, WRAPPING, check_cancel,
         decode::{Reader, Tables},
-        io::{Budget, Input},
+        io::{Budget, Input, read_list},
         names,
         relocation::{Maps, Relocation},
         require,
@@ -184,17 +184,15 @@ impl Header {
             functions: count,
         };
         let mut entries = Reader::new(input, &tables, Relocation::global());
-        let mut functions = Vec::with_capacity(count);
-        for _ in 0..count {
-            check_cancel(cancel)?;
+        let functions = read_list(count, cancel, || {
             let (identity, access) = entries.entry()?;
             let location = Location::read(&mut entries.input)?;
-            functions.push(FunctionEntry {
+            Ok(FunctionEntry {
                 identity,
                 access,
                 location,
-            });
-        }
+            })
+        })?;
         let mut input = entries.input;
         let entry = input
             .flag()?

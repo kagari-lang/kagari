@@ -10,8 +10,8 @@ use crate::{
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
         catalog::{CatalogId, NamespaceCatalog, NamespaceTable},
-        participation,
-        solver::{ImportSolveError, SolvedImports, SolverLimits, solve},
+        participation, project,
+        solver::{ImportSolveError, SolvedImports, SolverLimits, SolverWork, solve},
     },
     lower::LoweredModule,
 };
@@ -67,13 +67,20 @@ impl ModuleGraph {
         let (units, mut base) = index_modules(sources, packages, impl_orders, prior, cancel)?;
 
         seed_namespaces(&units.sources, &mut base, cancel)?;
+        if let Some(previous) = prior
+            && limits.is_none()
+            && impl_orders.is_none()
+            && project::reuse(&units.sources, previous, &mut base, cancel)?
+        {
+            return publish(base, Default::default(), cancel).map_err(Into::into);
+        }
         let solved = solve(&units.sources, base, cancel, limits)?;
         Ok(finish_graph(units, solved, cancel)?)
     }
 
     /// Returns facts for an exact source unit, retaining duplicate logical modules separately.
     pub fn imports_for(&self, unit: &SourceUnit) -> Option<&Arc<ModuleImportFacts>> {
-        self.source_facts.get(unit)
+        self.catalog.source_facts.get(unit)
     }
 
     /// Finds the representative graph node for a logical identity, or `None` if absent.
@@ -194,12 +201,10 @@ fn finish_graph(
 ) -> Result<ModuleGraph, Cancelled> {
     let IndexedModules { sources, members } = units;
     let SolvedImports {
-        catalog,
+        mut catalog,
         facts: mut resolved,
         work: _work,
     } = solved;
-    let mut nodes = BTreeMap::new();
-    let mut source_facts = HashMap::default();
     for module in sources {
         cancel.check()?;
         let unit = catalog
@@ -228,24 +233,33 @@ fn finish_graph(
                     name: identity.to_string(),
                 }));
         }
-        let facts = Arc::new(facts);
-        if unit == units[0] {
-            nodes.insert(
-                identity.clone(),
-                ModuleNode {
-                    file: unit.file,
-                    revision: unit.revision,
-                    imports: facts.clone(),
-                },
-            );
-        }
-        source_facts.insert(unit, facts);
+        catalog.source_facts.insert(unit, Arc::new(facts));
+    }
+    publish(catalog, _work, cancel)
+}
+
+fn publish(
+    catalog: NamespaceCatalog,
+    _work: SolverWork,
+    cancel: &CancellationToken,
+) -> Result<ModuleGraph, Cancelled> {
+    let mut nodes = BTreeMap::new();
+    for (identity, units) in &catalog.modules {
+        cancel.check()?;
+        let unit = units[0];
+        nodes.insert(
+            identity.clone(),
+            ModuleNode {
+                file: unit.file,
+                revision: unit.revision,
+                imports: catalog.source_facts[&unit].clone(),
+            },
+        );
     }
     cancel.check()?;
 
     Ok(ModuleGraph {
         nodes,
-        source_facts,
         catalog: Arc::new(catalog),
         #[cfg(test)]
         work: _work,

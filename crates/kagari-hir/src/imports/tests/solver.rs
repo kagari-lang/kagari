@@ -3,7 +3,7 @@ use crate::{
     collections::HashSet,
     imports::scope::NameTable,
     imports::{
-        DirectiveResolution, LocalName, ModuleGraph, NamespaceId,
+        DirectiveResolution, LocalName, ModuleGraph, NamespaceId, ResolvedTarget,
         bindings::LookupOutcome,
         catalog::{LookupContext, LookupResult},
         resolve::{ImportSeed, ResolutionInputs, resolve_imports},
@@ -144,10 +144,111 @@ fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
 }
 
 #[test]
+fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
+    let mut db = SourceDatabase::default();
+    let cancel = CancellationToken::default();
+    let source = "pub enum Mode { Ready, Done } pub fn value() -> i32 { 1 }";
+    let provider = insert(&mut db, "api", source);
+    insert(
+        &mut db,
+        "relay",
+        "pub use pkg::api::value as alias; pub use pkg::api::Mode::Ready;",
+    );
+    insert(&mut db, "client", "use pkg::relay::*;");
+    let lower = |sources: &SourceDatabase| {
+        sources
+            .snapshot()
+            .files()
+            .map(|source| lower_module(source))
+            .collect::<Vec<_>>()
+    };
+    let initial = lower(&db);
+    let graph = ModuleGraph::build(&initial, &cancel).unwrap();
+    let edit = |db: &mut SourceDatabase, text: &str, old: &ModuleGraph| {
+        db.set("mem://api", text.into(), SourceLayer::Overlay)
+            .unwrap();
+        let next = lower(db);
+        let graph = ModuleGraph::build_with_limits(
+            &next,
+            &Default::default(),
+            &cancel,
+            None,
+            None,
+            Some(&old.catalog),
+        )
+        .unwrap();
+        let unit = graph.catalog.source_unit(&identity("api")).unwrap();
+        assert_eq!(unit.file, provider);
+        assert!(unit.matches(
+            next.iter().find(|m| m.source.id() == provider).unwrap(),
+            &graph.catalog
+        ));
+        graph
+    };
+    let longer = source.replace("{ 1 }", "{ 1234 }");
+    let revised = edit(&mut db, &longer, &graph);
+    assert_eq!(revised.work.module_visits, 0);
+    let lookup = |g: &ModuleGraph, module, name| {
+        g.node(&identity(module))
+            .unwrap()
+            .imports
+            .scope
+            .lookup(name, NameNamespace::Value)
+            .and_then(|hit| hit.target())
+    };
+    let target = lookup(&revised, "api", "value").unwrap();
+    assert_eq!(lookup(&revised, "client", "alias"), Some(target));
+    assert_ne!(lookup(&graph, "client", "alias"), Some(target));
+    let ready = lookup(&revised, "client", "Ready").unwrap();
+    let ResolvedTarget::Source(variant) = ready else {
+        panic!("expected an enum member")
+    };
+    assert!(revised.catalog.source_definition(&variant).is_some());
+    assert!(graph.catalog.source_definition(&variant).is_none());
+    let relay = &revised.node(&identity("relay")).unwrap().imports;
+    let client = &revised.node(&identity("client")).unwrap().imports;
+    let candidate = &client
+        .scope
+        .entry("alias", NameNamespace::Value)
+        .unwrap()
+        .globs[0];
+    assert!(
+        candidate
+            .support
+            .contains(&(relay.directives[0].id, NameNamespace::Value))
+    );
+    assert_eq!(candidate.location, client.directives[0].span);
+    // A new qualified path changes participation even with unchanged imports.
+    let qualified = edit(
+        &mut db,
+        &longer.replace("1234", "pkg::relay::alias()"),
+        &revised,
+    );
+    assert!(qualified.work.module_visits > 0);
+    let restricted = edit(
+        &mut db,
+        &longer.replace("pub fn", "pub(crate) fn"),
+        &revised,
+    );
+    assert!(restricted.work.module_visits > 0);
+    assert!(matches!(
+        restricted
+            .node(&identity("relay"))
+            .unwrap()
+            .imports
+            .diagnostics[0]
+            .kind,
+        DiagnosticKind::ImportNotPublic { .. }
+    ));
+    assert_eq!(lookup(&restricted, "client", "alias"), None);
+}
+
+#[test]
 fn failed_relative_imports_observe_access_to_successful_prefixes() {
     let mut sources = SourceDatabase::default();
     let tree = insert(&mut sources, "tree", "pub mod middle;");
     insert(&mut sources, "tree::middle", "pub mod leaf;");
+    insert(&mut sources, "tree::virtual_parent::child", "");
     let leaf = insert(
         &mut sources,
         "tree::middle::leaf",
@@ -193,6 +294,24 @@ fn failed_relative_imports_observe_access_to_successful_prefixes() {
     );
     assert!(pending.is_empty());
     assert!(facts.directives[0].resolution.targets().next().is_none());
+    // A missing terminal still depends on all physical prefixes, even
+    // when a source-less namespace separates two of them.
+    let mut dependencies = Default::default();
+    graph.catalog.path_dependencies(
+        &graph.catalog.unit_for_lowering(module).unwrap(),
+        &[
+            "super".into(),
+            "super".into(),
+            "virtual_parent".into(),
+            "child".into(),
+            "missing".into(),
+        ],
+        &mut dependencies,
+    );
+    assert_eq!(
+        dependencies,
+        [identity("tree"), identity("tree::virtual_parent::child")].into()
+    );
     // The full underflowing lookup reads only InputUniverse. The shorter `super`
     // prefix must still watch the parent's access binding, even without editor hits.
     assert_eq!(

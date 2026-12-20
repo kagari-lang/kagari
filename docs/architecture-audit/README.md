@@ -13,22 +13,18 @@ The [mixed package investigation](../performance-baseline.md#mixed-package-scali
 found a separate whole-catalog scan in import visibility. At 500k it
 took 10.24 s within a 10.71 s isolated import solve. [01](../implementation-roadmap.md#incremental-build-follow-ups)
 replaced the per-query scan with [a solver-local index](../../crates/kagari-hir/src/imports/resolve.rs#L30-L86).
-Source reuse still rebuilds the graph. Path dependency enumeration and
-snapshot reuse remain under 03. The A01.1 compiler scheduling finding
-remains retired.
+[03](../implementation-roadmap.md#incremental-build-follow-ups) replaces
+path scans with prefix lookups. Eligible replacements now [project the
+settled bindings](../architecture/hir.md#reusing-import-decisions-after-an-edit)
+into a fresh catalog. Projection and retirement still scale with the size
+of the graph. The A01.1 compiler scheduling finding remains retired.
 
 ### Fix directory growth first
 
-[A05.1](a05.md) still applies. [Header::read](../../crates/kagari-bytecode/src/wire/archive/header.rs#L179-L197)
-reserves `count` full function records before reading the first identity.
-[Input::count](../../crates/kagari-bytecode/src/wire/io.rs#L156-L185) proves
-only that at least one byte remains per record. A truncated directory
-can therefore request the full reservation even if the first entry fails.
-Keep the count for forward references. Follow the existing list reader's
-small, fallible initial reservation and grow after decoding each record.
-Check a valid large directory, early truncation, allocation refusal and
-cancellation. The allocation path is confirmed by inspection. Allocation
-failure was not induced.
+[A05.1](a05.md) is resolved in 02. [Header::read](../../crates/kagari-bytecode/src/wire/archive/header.rs#L179-L197)
+keeps the count for forward references. The [shared list reader](../../crates/kagari-bytecode/src/wire/io.rs#L181-L201)
+waits for a decoded entry before requesting storage. See the [allocation
+controls](../implementation-roadmap.md#cross-layer-audit-follow-ups).
 
 ### Finish the Compact storage plan across its consumers
 

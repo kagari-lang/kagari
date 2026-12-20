@@ -6,7 +6,7 @@ mod sections;
 
 use super::{
     COUNT, Error, SHORT, check_cancel,
-    io::{Input, reserve},
+    io::{Input, read_list, reserve},
     names,
     relocation::Relocation,
     require,
@@ -70,17 +70,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         mut f: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
         let n = self.input.count(max)?;
-        let mut result = Vec::new();
-        reserve(&mut result, n.min(4096))?;
-        for i in 0..n {
-            if i % 256 == 0 {
-                check_cancel(self.input.cancel)?;
-            }
-            let item = f(self)?;
-            reserve(&mut result, 1)?;
-            result.push(item);
-        }
-        Ok(result)
+        read_list(n, self.input.cancel, || f(self))
     }
 
     fn text(&mut self) -> Result<String, Error> {

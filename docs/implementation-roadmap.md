@@ -2220,8 +2220,7 @@ and convergence checks still belong to their existing operations.
 [Paired runs](performance-baseline.md#01-paired-import-visibility-measurements)
 show 500k leaf medians changing from 11,039 to 339 ms via file replacement
 and 13,572 to 3,165 ms via package discovery. Initial compilation benefits
-less and process peaks are essentially unchanged. The implementation still
-rebuilds the graph on a body edit.
+less and process peaks are essentially unchanged. These figures precede 03.
 
 Local checks covered HIR imports and the six solver workloads, the type
 scope rule, Sema imports and visibility revisions, and an SDK reload with
@@ -2232,19 +2231,59 @@ states matched fresh VM builds. Structure, formatting, workspace Clippy
 and diff checks passed. Full workspace tests and platform matrices remain
 CI work.
 
+**03 — Source snapshots and import paths.** At 500k, 01 still visited
+11,860,408 module keys in 69.7 ms of a 196.8 ms unchanged solve.
+[Dependency collection](../crates/kagari-hir/src/imports/catalog.rs#L1071-L1093)
+now probes the package root and actual path prefixes in the existing
+module index. Relative paths and aliases use the same normalization as
+lookup. A missing component does not stop discovery of deeper installed
+modules. No negative lookup cache is needed.
+
+[Rust 1.92.0](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_middle/src/dep_graph/dep_node.rs#L130-L150)
+[recovers current IDs](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+from stable definition paths across sessions. Kagari needs fresh source
+sites, import provenance and exact lowering identities even in one process.
+Use [one live predecessor](architecture/hir.md#reusing-import-decisions-after-an-edit)
+and compare the actual lookup inputs before translating its decisions.
+Keep HIR responsible for requalifying references. The new catalog owns
+the existing per-unit facts index and shares those facts with graph nodes.
+A weak predecessor reference cannot keep past revisions alive. A changed
+import, module surface, package environment or participation input takes
+the normal solve path. Explicit solver limits still apply.
+
+Package discovery remains authoritative for additions, removals, staged
+paths and changed contents. Only matching physical documents share source
+products. The existing SDK test covers reuse on reacquisition and a separate
+fresh capture with different file and arena IDs. A new import test reproduced
+a fallback on editing a function next to an enum. Comparing the old variant
+ID directly rejected the new arena. Validate owner and slot against the new
+member table before translating references. Re-exporting a restricted
+declaration still fails. A rejected signature change after import reuse
+must fail in update checking.
+
+See the [mixed workload results](performance-baseline.md#02-and-03-mixed-package-measurements)
+for paired timings, memory, fallback cases and remaining costs.
+At 500k, file replacement reached 144 ms and VM package replay took
+921 ms, including 743 ms of discovery. Projection still builds current
+tables for the whole graph. Adding a declaration still costs 631 ms by
+file replacement. Prioritize discovery and current graph construction
+over patch emission, which took under 1 ms with preparation on leaf edits.
+
+Local 02 and 03 validation covered 19 wire tests, HIR imports and the
+separate solver workload, 56 Sema import and update cases, SDK capture
+reuse and three SDK integration cases for replay, publication and package
+dependencies. All 18 projected graphs matched fresh solves and all 15
+accepted states matched independent VM builds. Structure, formatting,
+workspace all-targets Clippy and diff checks passed. Full workspace tests
+and platform matrices remain with CI.
+
 **Remaining measurements and source-scale work**
 
-1. [Path dependency enumeration](../crates/kagari-hir/src/imports/catalog.rs#L1069-L1091)
-   still visited 11,860,408 module keys in 69.7 ms of a 196.8 ms unchanged
-   solve at 500k. Probe actual path prefixes in the existing index. Keep package
-   roots, relative paths, aliases and dependencies on missing terminals.
-   Count keys visited independently of solver iterations.
-2. For 03, repeat the paired workloads with the same backend on both
-   routes to isolate discovery from backend differences. Separate
-   publication from cleanup and record retained bytes by owner. Compare
-   a dependency graph change with the existing body edit, added declaration
-   and rejected signature. Keep the fresh-build checks on each edited state.
-3. Use the next million-line case to locate the next bottleneck. Compare
+1. Isolate the cost of creating and retiring current source tables. Measure
+   their allocations separately from provider assembly and checked bodies
+   before changing any retained identity. For package reload, separate
+   module discovery reads from parsing and tree validation.
+2. Use the next million-line case to locate the next bottleneck. Compare
    VM, tiered and eager on matched execution coverage, including actual
    machine entries and background completion. Separate projection, backend
    compilation and cold code from warm calls. For larger sizing probes
@@ -2618,18 +2657,29 @@ and acceptance. Keep the Compact sequence before P2c.
 1. **HIR import visibility.** [01](#incremental-build-follow-ups) now
    groups declarations once per solve. The [paired measurements](performance-baseline.md#01-paired-import-visibility-measurements)
    isolate the remaining source work for 03. No re-export rule changed.
-2. **Archive directory allocation.** [A05.1](architecture-audit/README.md#fix-directory-growth-first)
-   reserves all function records before decoding the first identity. Grow
-   fallibly as entries decode. Preserve forward references and cancellation.
-   Exercise valid large directories, early truncation and allocation refusal.
+2. **Archive directory allocation.** [02](architecture-audit/README.md#fix-directory-growth-first)
+   moved function records and both nested list readers to one [fallible
+   collector](../crates/kagari-bytecode/src/wire/io.rs#L181-L201). The count
+   remains available for forward references. The first successful decode
+   permits reservation for up to 4,096 items. Further growth follows decoded
+   items. This changes neither the format nor the set of valid counts.
+   [Rust 1.92.0 Vec](https://github.com/rust-lang/rust/blob/1.92.0/library/alloc/src/vec/mod.rs#L1352-L1385)
+   reports capacity and allocation failures through `try_reserve`. The codec
+   translates both to `Limit("allocation")`. A temporary allocator refused
+   the initial request and the next growth separately. Both returned that
+   error. A failing first read requested no vector storage. Mid-list
+   cancellation, a truncated directory from the independent chapter 14
+   fixture and the large KAPP directories exercise the other boundaries.
+   [Isolated verification](performance-baseline.md#directory-allocation-and-verification)
+   found 4.60 MiB of temporary spare directory capacity at 500k. Track
+   this cost separately from the process peak and persistent storage.
 
 **P1 — Remove repeated work and replace incidental limits**
 
-3. **Source snapshots and import paths.** Use the [package and file results](#incremental-build-follow-ups)
-   to separate snapshot work from discovery and publication.
-   Replace per-path module scans with prefix lookups, including missing
-   terminals. Count unrelated visits and use the residual cost to decide
-   which declaration facts can survive an edit. Preserve dependency changes.
+3. **Source snapshots and import paths.** [03](#incremental-build-follow-ups)
+   now projects settled import decisions for compatible edits and looks up
+   actual prefixes on a fresh solve. The [measurements](performance-baseline.md#02-and-03-mixed-package-measurements)
+   separate file replacement, package discovery, publication and retirement.
 4. **Compact and VM storage.** Follow the [five-limit plan](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).
    Share mixed operands and Switch offsets, bound backward scratch and
    retained Await maps, then bound VM root solving and predecessor storage

@@ -2,7 +2,10 @@
 use super::{Edit, Origin, SourceSession};
 use crate::{
     Error, Result,
-    engine::source::discovery::{self, Sources, display_name},
+    engine::source::{
+        discovery::{self, Sources, display_name},
+        driver::Driver,
+    },
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -56,6 +59,7 @@ impl Location {
     pub(super) fn acquire(
         self,
         session: &SourceSession,
+        driver: Driver<'_>,
         cancel: &CancellationToken,
     ) -> Result<Edit> {
         let tree = Tree {
@@ -73,7 +77,7 @@ impl Location {
         };
         let inputs = complete(root, cancel)?;
         Ok(Edit(
-            session.analyze_package(&inputs, cancel)?,
+            driver.analyze_package(session, &inputs, cancel)?,
             Origin::Package(self),
         ))
     }

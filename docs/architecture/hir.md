@@ -892,6 +892,44 @@ model (rolling nightly API documentation consulted on 2026-10-19). Kagari instea
 owns its snapshot resolution facts and uses owner-local name pools for node syntax,
 not a global interner or Rust arena lifetimes. This comparison establishes no speedup.
 
+## Reusing import decisions after an edit
+
+A package reload still discovers all files and validates the current package
+environment. [Document sharing](../../crates/kagari/src/engine/source/inputs.rs)
+selects only whole authored files with the same logical owner, physical
+display path and text. The new capture decides membership. Changing directories
+may therefore preserve the package family while changing file identities and
+diagnostic locations. Provider assembly and admission still use the new inputs.
+
+[SourceReuse](../../crates/kagari-sema/src/db.rs) holds a weak reference to the
+last catalog. The [builder](../../crates/kagari-hir/src/imports/builder.rs)
+always creates current source addresses, declaration tables and package
+prefixes. An expired catalog, an explicit solver budget or an implementation
+permutation takes the ordinary solve path. Detached inputs cannot pin a
+chain of previous graphs.
+
+[Projection](../../crates/kagari-hir/src/imports/project.rs) requires the same
+package bindings, unique logical module set and clean import results.
+For a changed lowering, compare the ordered import leaves, strong declaration
+and associated member slots, spelling, visibility and canonical scope traits.
+Compare the existing participation fingerprint for qualified paths and implicit
+Future references. A mismatch discards the reuse attempt before installing any
+binding. The ordinary solver then handles the entire draft, including new names
+that could shadow earlier candidates. Ambiguity and missing names are diagnosed
+against that draft.
+
+For example, editing a function next to `enum Mode { Ready, Done }` creates
+a new lowering. A re-export of `Mode::Ready` still names the same member if
+the owner, name and slot agree. Its variant ID must belong to the **new**
+arena. Project each target, foreign reference, directive, support edge and
+prelude to the fresh catalog, using current use sites for source ranges.
+Changing the member's name or making its parent private forces a new solve.
+The original catalog continues to serve its original references.
+
+This saves the fixed-point search and reference lookups. It still constructs
+current tables and translates bindings across the graph. Neither path can
+authorize body reuse, admit an update or publish a program by itself.
+
 ## An alias through a public glob
 
 Bind these source units using `SourceDatabase::bind_module` with package

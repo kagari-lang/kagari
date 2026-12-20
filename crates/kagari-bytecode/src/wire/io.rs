@@ -173,18 +173,29 @@ impl<'a, 'c> Input<'a, 'c> {
         mut read: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
         let n = self.count(max)?;
-        let mut items = Vec::new();
-        reserve(&mut items, n.min(4096))?;
-        for i in 0..n {
-            if i % 256 == 0 {
-                check_cancel(self.cancel)?;
-            }
-            let item = read(self)?;
-            reserve(&mut items, 1)?;
-            items.push(item);
-        }
-        Ok(items)
+        read_list(n, self.cancel, || read(self))
     }
+}
+
+/// A framed count bounds references, but does not prove that the records
+/// exist. Decode the first item before reserving even the initial batch.
+pub(super) fn read_list<T>(
+    count: usize,
+    cancel: &CancellationToken,
+    mut read: impl FnMut() -> Result<T, Error>,
+) -> Result<Vec<T>, Error> {
+    let mut items = Vec::new();
+    for i in 0..count {
+        if i % 256 == 0 {
+            check_cancel(cancel)?;
+        }
+        let item = read()?;
+        if items.len() == items.capacity() {
+            reserve(&mut items, if i == 0 { count.min(4096) } else { 1 })?;
+        }
+        items.push(item);
+    }
+    Ok(items)
 }
 
 pub(crate) struct Output<'c> {

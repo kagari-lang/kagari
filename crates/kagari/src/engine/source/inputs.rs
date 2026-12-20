@@ -40,7 +40,7 @@ pub(crate) struct CheckedInputs {
     // Detached results are an optimization shared by candidates, never a
     // source of inputs or evidence that a candidate was published.
     pub(super) semantic_reuse: SemanticReuse,
-    source_reuse: SourceReuse,
+    pub(super) source_reuse: SourceReuse,
     pub(super) source_providers: Arc<SourceProviders>,
     root: ModuleIdentity,
     pub(super) libraries: Option<LibraryContext>,
@@ -94,6 +94,41 @@ impl CheckedInputs {
             edited: false,
             compiler_contract: COMPILER_FINGERPRINT,
         }))
+    }
+
+    /// The new capture owns membership and package scopes. Only whole
+    /// documents with identical logical and physical inputs can keep their
+    /// parse, lowering and source locations across reacquisition.
+    pub(super) fn share_documents(
+        &self,
+        captured: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceSnapshot> {
+        let mut previous = BTreeMap::new();
+        for file in self.sources.files() {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            if file.inline_range().is_none() && file.copied_sources().next().is_none() {
+                previous.insert(file.module_identity(), file);
+            }
+        }
+        let mut retained = Vec::new();
+        let changed = captured.project_modules(
+            |file| {
+                let owner = file.module_identity();
+                if let Some(&old) = previous.get(owner)
+                    && old.name() == file.name()
+                    && old.text() == file.text()
+                {
+                    retained.push(old.clone());
+                    None
+                } else {
+                    Some(owner.clone())
+                }
+            },
+            captured.packages().clone(),
+            cancel,
+        )?;
+        Ok(changed.include_files(retained, cancel)?)
     }
 
     #[cfg(test)]

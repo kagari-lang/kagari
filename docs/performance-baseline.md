@@ -15935,3 +15935,150 @@ changed 1,256 entries and counted 69,580 units of candidate work. Prefix
 lookups could address part of that cost. They cannot remove the rest of
 the graph construction or package discovery. This replay is a diagnostic
 control, separate from the end-to-end edited workloads.
+
+### 02 and 03 mixed package measurements
+
+Use [the same host, toolchain and generated inputs](#01-paired-import-visibility-measurements)
+as the 01 observation. The baseline is `76167f898` with the recorded
+descending-size results from 01. Build the new release runner with
+the [same features and parallelism](#local-stage-isolation). Use the same
+physical paths, seed 1234567, restoration and per-process timers. Run
+VM files, KAPP and eager package in ascending size order, followed by
+VM package in descending size order to compare both routes on the same
+backend. Each configuration is a single run with unflushed caches.
+No build time is included. The comparison shows observed changes, with
+timing noise and order effects. It cannot establish steady-state speedups.
+
+An earlier trial overlapped other builds and exposed an unnecessary
+fallback when the edited file contained enum members. The final sequence
+uses the corrected variant mapping at all sizes. No trial data is mixed
+into this comparison. In the temporary runner, time `publish_with_cancel`
+and dropping the local predecessor replay separately inside
+[revision preparation](../crates/kagari/src/program/reload.rs#L89-L112).
+The revision still holds the predecessor during publication. Retirement
+measures that final local drop, including any destruction it triggers.
+The first checksum follows the reload timer. Stage medians are independent
+and omit small setup and capture steps.
+
+The final 500k eager native link overlapped an unrelated Cargo build.
+The 104.39 s link (83.48 s in 01) explains most of that startup delta.
+The run cannot isolate its cause. VM and KAPP production also took longer
+in these samples. VM input analysis at 500k took 0.97 s (1.02 s in 01),
+checking took 34.30 s (33.40 s) and lowering with baseline construction
+took 12.61 s (11.05 s). No cold-start or peak memory improvement is
+claimed. Package rows in the paired reload table use eager JIT. The third
+table also measures package discovery with the VM. Values below 0.005 ms
+round to zero.
+
+| Metric, 01 → 03 | 100k | 250k | 500k |
+| --- | ---: | ---: | ---: |
+| VM source startup, s | 7.97 → 8.33 | 22.43 → 23.04 | 48.39 → 50.99 |
+| KAPP production, s | 8.00 → 8.47 | 21.94 → 25.80 | 48.08 → 51.09 |
+| Eager source startup, s | 21.53 → 22.03 | 58.93 → 60.05 | 130.89 → 153.64 |
+| VM peak, MiB | 522.3 → 523.8 | 1239.5 → 1239.9 | 2437.6 → 2439.1 |
+| KAPP process peak, MiB | 525.3 → 526.0 | 1244.4 → 1247.6 | 2452.6 → 2452.8 |
+| Eager peak, MiB | 643.1 → 643.1 | 1378.3 → 1378.7 | 2663.6 → 2661.7 |
+| KAPP verification, ms | 108.0 → 111.0 | 277.7 → 286.7 | 550.7 → 588.0 |
+| KAPP link, ms | 66.0 → 69.2 | 173.2 → 166.0 | 325.1 → 352.7 |
+| VM warm call, ms | 0.462 → 0.433 | 0.430 → 0.442 | 0.394 → 0.469 |
+| Eager warm call, ms | 0.231 → 0.245 | 0.245 → 0.256 | 0.331 → 0.364 |
+
+| Reload in ms | Leaf median | Shared body | Added declaration | Rejected signature |
+| --- | ---: | ---: | ---: | ---: |
+| 100k files | 55.8 → 28.5 | 50.9 → 25.5 | 105.0 → 108.8 | 90.5 → 64.5 |
+| 250k files | 148.4 → 69.9 | 137.1 → 64.7 | 266.8 → 264.0 | 214.8 → 156.1 |
+| 500k files | 339.2 → 143.8 | 309.1 → 128.6 | 639.1 → 630.9 | 534.6 → 316.5 |
+| 100k package | 464.3 → 170.4 | 467.9 → 157.2 | 508.4 → 249.6 | 402.5 → 199.2 |
+| 250k package | 1245.0 → 419.2 | 1291.8 → 411.8 | 1361.1 → 613.2 | 1074.6 → 478.0 |
+| 500k package | 3164.6 → 985.7 | 3524.6 → 904.3 | 3531.7 → 1351.0 | 2845.1 → 1157.2 |
+
+| After 03, leaf medians in ms | Total | Replace or discover | Analyze | Check update | Emit + prepare | Publish | Retire | First checksum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k VM files | 28.50 | 0.36 | 12.99 | 9.08 | 0.12 | 0.00 | 6.48 | 0.62 |
+| 250k VM files | 69.86 | 0.74 | 28.65 | 22.87 | 0.12 | 0.00 | 16.16 | 0.59 |
+| 500k VM files | 143.76 | 1.64 | 56.86 | 48.70 | 0.33 | 0.01 | 30.54 | 0.63 |
+| 100k VM package | 188.40 | 151.66 | 13.24 | 9.21 | 0.11 | 0.00 | 6.93 | 0.57 |
+| 250k VM package | 550.36 | 440.98 | 40.90 | 27.41 | 0.17 | 0.01 | 19.54 | 0.64 |
+| 500k VM package | 921.40 | 742.76 | 66.00 | 40.56 | 0.11 | 0.01 | 41.70 | 0.64 |
+| 100k Eager package | 170.44 | 137.93 | 12.66 | 8.28 | 0.38 | 0.03 | 4.52 | 0.50 |
+| 250k Eager package | 419.21 | 345.35 | 29.43 | 18.59 | 0.45 | 0.03 | 16.25 | 0.61 |
+| 500k Eager package | 985.73 | 822.83 | 63.80 | 43.88 | 0.43 | 0.04 | 33.92 | 0.53 |
+
+At 500k the VM spent 743 ms discovering the package on a 921 ms leaf
+update. File replacement took 144 ms overall. Its largest remaining
+stages were input analysis (57 ms), update checking (49 ms) and dropping
+the previous replay (31 ms). Actual emission and patch preparation
+together took less than 1 ms. The additive file edit forced a new solve
+and 388 ms of update checking, with little overall improvement.
+The signature edit preserved lookup decisions but still failed admission.
+
+All three initial checksums agreed at each size, actual eager execution
+reported 3,430 native entries and the KAPP bytes matched 01 exactly.
+All three edit routes agreed with 01 on all six outcomes and retained
+closure values. The sixth edit failed with the expected installed
+declaration change and preserved the last accepted checksum. For each
+of the five accepted states, apply all edits through that state to a
+fresh copy of the original package and run a separate VM build without
+replay. All 15 resulting checksums matched.
+
+#### Directory allocation and verification
+
+To isolate 02, compile the bytecode crate twice using the same release
+dependencies and `rustc -Copt-level=3`, once with the three wire readers
+from `76167f898` and once with the new readers. Call `verify_executable`
+on the same in-memory KAPP bytes with no extra providers. After one warmup
+pair, alternate order for six pairs per size. Stop timing before dropping
+the result. Record the largest function directory in a separate run.
+
+| Size | Median verification ms, 01 → 02 | Records | Capacity, 01 → 02 | Spare capacity MiB, 02 |
+| --- | ---: | ---: | ---: | ---: |
+| 100k | 114.6 → 115.9 | 7,281 | 7,281 → 8,192 | 0.14 |
+| 250k | 299.5 → 324.2 | 17,797 | 17,797 → 32,768 | 2.28 |
+| 500k | 588.4 → 554.6 | 35,407 | 35,407 → 65,536 | 4.60 |
+
+The 250k median rose by 8%. Samples overlapped at each size and the
+direction varied. These runs establish no consistent verification gain.
+The old reader reserved the entire declared directory before seeing a
+record. The new one waits for successful decoding and grows fallibly.
+Geometric growth left unused slots of 160 bytes each on this target.
+This temporary capacity is a cost of incremental allocation. It does
+not measure resident memory or change the archive's size.
+
+#### Isolated graph controls
+
+In a separate temporary release build, start with the SDK's assembled
+physical sources. Retain the preceding view and apply the generated
+replacements through `SourceReuse::snapshot` with fresh identities for
+edited documents. After leaf 3 also insert `use crate::l0::c001 as added_dependency;`
+in that leaf. Assert its new dependency edge. Keep that edit through
+the shared body change. The generated additive replacement supersedes it.
+This control ends at import resolution. In particular a signature edit
+can preserve all lookup inputs while still failing later update checks.
+
+Compare each projected result to a fresh solve over a clone of the same
+seed, including every namespace, source fact, derivation and physical
+site. All six projections at each size agreed. On fresh solves also
+compare path-prefix selection with the old enumeration. Disable these
+comparisons for timing. Count one existing-index probe per representable
+prefix including the root. Projection does no path dependency probes.
+These counts exclude other lookups made by the solver.
+
+| Size | Old module key visits | New prefix probes | Fresh graph, ms | Unchanged graph, ms | Leaf 1 graph, ms | Added dependency graph, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k | 755,688 | 8,348 | 55.69 | 11.16 | 9.48 | 42.37 |
+| 250k | 3,370,528 | 16,802 | 134.81 | 24.77 | 23.01 | 91.87 |
+| 500k | 11,860,408 | 30,884 | 239.78 | 48.49 | 48.37 | 193.99 |
+
+Measure the change in live requested heap bytes across graph construction
+with a counting system allocator in the isolated process. Keep the input
+lowerings and prior graph alive. This includes lazy data initialized during
+construction and excludes pre-existing shared allocations. Values are
+allocation deltas, not total object sizes or process peaks. The counters
+add overhead. The two right columns are alternative paths on different
+edits. They do not measure the same allocation twice.
+
+| Size | Fresh graph MiB | Leaf 1 after seeding MiB | Leaf 1 after projection MiB | Added dependency after solve MiB |
+| --- | ---: | ---: | ---: | ---: |
+| 100k | 23.90 | 8.54 | 22.34 | 19.40 |
+| 250k | 54.65 | 19.73 | 52.73 | 45.56 |
+| 500k | 105.48 | 38.03 | 103.10 | 88.81 |

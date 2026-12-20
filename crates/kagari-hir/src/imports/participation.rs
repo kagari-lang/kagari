@@ -34,18 +34,7 @@ pub(super) fn add_references(
             facts.dependencies.push(hub.clone());
         }
     }
-    let (mut constructs_future, paths) = module.module.nodes.qualified_paths(cancel)?;
-    if !constructs_future {
-        for function in &module.module.headers.functions {
-            cancel.check()?;
-            if function.is_async {
-                constructs_future = true;
-                break;
-            }
-        }
-    }
-    let mut hash = Hasher::new_derive_key("kagari hir import participation v1");
-    hash.update(&[u8::from(constructs_future)]);
+    let (constructs_future, paths) = references(module, cancel)?;
     // Async introduces a nominal return type without a written path. Require an
     // actual source unit, not a retained identity or a namespace prefix.
     if constructs_future
@@ -56,10 +45,7 @@ pub(super) fn add_references(
             .dependencies
             .extend(catalog.module_for_unit(&unit).cloned());
     }
-    for (path, role) in paths {
-        cancel.check()?;
-        let path = ReferencePath(path, role);
-        path.fingerprint(&mut hash);
+    facts.participation_fingerprint = fingerprint(constructs_future, paths, cancel, |path| {
         if let Some(hit) = path.lookup(catalog, &facts.scope, cancel)? {
             if let ResolvedTarget::Source(source) = hit.target
                 && Some(&source.unit) != facts.scope.source_unit()
@@ -74,10 +60,53 @@ pub(super) fn add_references(
                 }
             }
         }
-    }
-
-    facts.participation_fingerprint = *hash.finalize().as_bytes();
+        Ok(())
+    })?;
     Ok(())
+}
+
+pub(super) fn reference_fingerprint(
+    module: &LoweredModule,
+    cancel: &CancellationToken,
+) -> Result<[u8; 32], Cancelled> {
+    let (future, paths) = references(module, cancel)?;
+    fingerprint(future, paths, cancel, |_| Ok(()))
+}
+
+fn references<'a>(
+    module: &'a LoweredModule,
+    cancel: &CancellationToken,
+) -> Result<(bool, impl Iterator<Item = ReferencePath<'a>>), Cancelled> {
+    let (mut constructs_future, paths) = module.module.nodes.qualified_paths(cancel)?;
+    if !constructs_future {
+        for function in &module.module.headers.functions {
+            cancel.check()?;
+            if function.is_async {
+                constructs_future = true;
+                break;
+            }
+        }
+    }
+    Ok((
+        constructs_future,
+        paths.map(|(path, role)| ReferencePath(path, role)),
+    ))
+}
+
+fn fingerprint<'a>(
+    constructs_future: bool,
+    paths: impl Iterator<Item = ReferencePath<'a>>,
+    cancel: &CancellationToken,
+    mut visit: impl FnMut(ReferencePath<'a>) -> Result<(), Cancelled>,
+) -> Result<[u8; 32], Cancelled> {
+    let mut hash = Hasher::new_derive_key("kagari hir import participation v1");
+    hash.update(&[u8::from(constructs_future)]);
+    for path in paths {
+        cancel.check()?;
+        path.fingerprint(&mut hash);
+        visit(path)?;
+    }
+    Ok(*hash.finalize().as_bytes())
 }
 
 /// Retain direct declaration bindings and lexical method traits from the same lookup.

@@ -1,6 +1,6 @@
 //! Immutable import syntax, scope bindings and qualified namespace identities.
 use crate::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     hir::ids::{
         ConstId, EnumId, FunctionId, LoweringId, ModuleId, NativeTypeId, StaticId, StructId,
         TraitId, TypeAliasId, VariantId,
@@ -28,6 +28,7 @@ pub mod collect;
 pub mod declared;
 
 mod participation;
+mod project;
 mod resolve;
 pub mod scope;
 pub mod solver;
@@ -400,8 +401,8 @@ impl ModuleNode {
 /// ```text
 /// ModuleGraph
 /// +-- nodes: ModuleIdentity -> ModuleNode -> Arc<ModuleImportFacts>
-/// +-- source_facts: SourceUnit -> Arc<ModuleImportFacts>
 /// `-- catalog: Arc<NamespaceCatalog>
+///     +-- source_facts: SourceUnit -> Arc<ModuleImportFacts>
 ///     `-- namespaces: NamespaceId -> NamespaceTable -> Arc<NameTable>
 ///                                                    ^ same Arc as facts.scope
 /// ```
@@ -413,8 +414,6 @@ impl ModuleNode {
 pub struct ModuleGraph {
     /// One representative node per logical identity, with duplicates diagnosed.
     nodes: BTreeMap<ModuleIdentity, ModuleNode>,
-    /// Facts retained separately for every exact source unit.
-    source_facts: HashMap<SourceUnit, Arc<ModuleImportFacts>>,
     /// Shared canonical namespace tables used by all lookup consumers.
     pub catalog: Arc<catalog::NamespaceCatalog>,
     #[cfg(test)]

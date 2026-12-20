@@ -4,6 +4,7 @@ mod patch;
 use super::{
     ArtifactOptions, CheckedModule, SourceSession,
     analysis::SourceAnalysis,
+    driver::Driver,
     exports,
     inputs::{CheckedInputs, SourceEdit, copy_source_text, source_error},
 };
@@ -143,7 +144,7 @@ impl Engine {
         cancel.check()?;
         let location = Location::new(manifest, None)?;
         location
-            .acquire(&self.source_session(Some("/"))?, cancel)?
+            .acquire(&self.source_session(Some("/"))?, Driver::default(), cancel)?
             .check(cancel)
     }
 
@@ -294,7 +295,7 @@ impl Replay {
             .analysis
             .get_mut()
             .set_semantic_reuse(&self.inputs.semantic_reuse);
-        let candidate = location.acquire(&session, cancel)?;
+        let candidate = location.acquire(&session, Driver::replay(&self.inputs), cancel)?;
         if candidate.0.inputs().root() != self.inputs.root() {
             return Err(Error::Configuration(
                 "staged package changed the selected root".into(),
@@ -348,15 +349,32 @@ mod tests {
         let edit = second.package(None, &cancel)?;
         let (update, acquired) =
             second.prepare_change(edit, runtime.patch_base(), policy, &cancel)?;
+        runtime.publish(update)?;
+        assert_eq!(actor.call(score, ())?, 42);
+        // A separately captured edit still exercises cross-arena body reuse.
+        let mut session = engine.source_session(Some("/"))?;
+        session
+            .analysis
+            .get_mut()
+            .set_semantic_reuse(&acquired.inputs.semantic_reuse);
+        let fresh =
+            Location::new(&manifest, None)?.acquire(&session, Driver::default(), &cancel)?;
+        let (_, independent) =
+            acquired.prepare_change(fresh, runtime.patch_base(), policy, &cancel)?;
         let first = &first.program;
         let second = &second.program;
         let acquired = &acquired.program;
+        let independent = &independent.program;
         assert!(Arc::ptr_eq(&first.root().lowered, &second.root().lowered));
-        let before = &second.root().lowered;
-        let after = &acquired.root().lowered;
+        assert!(Arc::ptr_eq(
+            &second.root().lowered,
+            &acquired.root().lowered
+        ));
+        let before = &acquired.root().lowered;
+        let after = &independent.root().lowered;
         assert_ne!(before.source.id(), after.source.id());
         assert_ne!(before.module.nodes.arena(), after.module.nodes.arena());
-        for (old, new) in [(first, second), (second, acquired)] {
+        for (old, new) in [(first, second), (second, acquired), (acquired, independent)] {
             // Recomputing an equal result would give it a different allocation.
             assert!(ptr::eq(score_body(old), score_body(new)));
             assert!(ptr::eq(old.exports(), new.exports()));
@@ -366,8 +384,6 @@ mod tests {
                 .unwrap();
             assert_eq!(new.function_definition(id).unwrap().name, "score");
         }
-        runtime.publish(update)?;
-        assert_eq!(actor.call(score, ())?, 42);
         Ok(())
     }
 }

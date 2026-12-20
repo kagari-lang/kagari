@@ -541,9 +541,11 @@ identity nor enable cross-request reuse on their own. See
 HIR import solving publishes one immutable `NamespaceCatalog` owned by
 `ModuleGraph`. Each module's `ModuleImportFacts.scope` shares the catalog's exact
 `Arc<NameTable>`; declaration and body resolution use that table. The catalog
-owns unfiltered namespace candidates and never points back to the graph, import
-facts, declarations or lowerings. Lookup supplies the importer, host declarations
-and cancellation token, then checks visibility at each path component.
+owns unfiltered namespace candidates and the finished facts by source unit.
+Nodes share the same facts through an `Arc`. Neither the facts nor the catalog
+point back to the graph, the semantic view or the lowerings. Lookup supplies
+the importer, host declarations and cancellation token, then checks visibility
+at each path component.
 
 `SourceUnit` records the file, revision, lowering and owning catalog. The catalog
 maps it to the logical module. `SourceDeclRef` pairs it with a declaration item;
@@ -577,8 +579,9 @@ executable lowering consumes qualified checked declarations and graph dependenci
 not syntax provenance. Source-free artifact loading and native backends do not
 consume the HIR catalog. Signature projections follow declarations reachable from
 the local scope and use the checked callee signatures prepared in that request.
-Older snapshots retain their immutable catalogs and continue answering old queries
-without participating in new analysis.
+Older snapshots retain their immutable catalogs and continue answering old queries.
+A replacement can [project settled import decisions](architecture/hir.md#reusing-import-decisions-after-an-edit)
+from its live predecessor into its own catalog.
 
 Checked imported constants are source-owned prerequisites, not alias-owned
 initializer syntax. During body-environment preparation, Sema checks constants

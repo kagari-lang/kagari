@@ -4,7 +4,7 @@ use super::{
     decode,
     decode::{Reader, Tables},
     encode,
-    io::{Budget, Input},
+    io::{Budget, Input, reserve},
     relocation::Relocation,
     types::RawTypes,
 };
@@ -128,6 +128,15 @@ fn independent_mutations_reach_their_own_admission_layer() {
     assert!(matches!(
         read(&original[..161]),
         CompactArtifactError::Codec(Error::Invalid("truncated executable section"))
+    ));
+    // The second directory entry starts inside the original entry point.
+    // Its module and symbol are readable, but its arguments are truncated.
+    let mut truncated = original.clone();
+    truncated[0x49] = 2;
+    truncated[0x56..0x59].copy_from_slice(&[0, 1, 0x80]);
+    assert!(matches!(
+        read(&truncated),
+        CompactArtifactError::Codec(Error::Invalid("truncated fixed field"))
     ));
     for (offset, value, why) in [
         (0x9a, 43, "archive section digest"),
@@ -338,6 +347,11 @@ fn type_expansion_counts_repeated_edges_before_resolution() {
 
 #[test]
 fn bounded_fields_and_cancellation_precede_adoption() {
+    // Deterministic capacity refusal without depending on physical memory.
+    assert!(matches!(
+        reserve(&mut Vec::<u32>::new(), usize::MAX),
+        Err(Error::Limit("allocation"))
+    ));
     let cancel = CancellationToken::default();
     let budget = Budget::new(32);
     let mut count = Input::new(&[0xff; 5], &cancel, &budget);

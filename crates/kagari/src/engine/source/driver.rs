@@ -26,7 +26,7 @@ use super::{
     analysis_error,
     compilation::lower_mir,
     exports::{artifact, compact_error, source_documents},
-    inputs,
+    inputs::{self, CheckedInputs},
     observer::{CompileObserver, CompileStage},
 };
 
@@ -47,6 +47,7 @@ pub struct Driver<'a> {
     discovery_parsed: bool,
     jobs: Option<NonZeroUsize>,
     bodies: Option<&'a BodySession>,
+    prior: Option<&'a CheckedInputs>,
 }
 
 impl<'a> Driver<'a> {
@@ -56,6 +57,14 @@ impl<'a> Driver<'a> {
             discovery_parsed: false,
             jobs: None,
             bodies: None,
+            prior: None,
+        }
+    }
+
+    pub(super) fn replay(prior: &'a CheckedInputs) -> Self {
+        Self {
+            prior: Some(prior),
+            ..Self::default()
         }
     }
 
@@ -93,7 +102,10 @@ impl<'a> Driver<'a> {
     ) -> CompileResult<ProjectView> {
         let mut db = session.analysis.borrow_mut();
         let before = self.observer.map(|_| db.source_cache_stats());
-        let snapshot = db.snapshot_with_session(source, self.bodies, cancel);
+        let snapshot = match self.prior {
+            Some(prior) => prior.source_reuse.snapshot(&mut db, source, cancel),
+            None => db.snapshot_with_session(source, self.bodies, cancel),
+        };
         // Per-document parsing and HIR lowering interleave during preparation.
         // Only report actual work, after giving up the session's exclusive borrow.
         if let Some(before) = before {
@@ -131,6 +143,10 @@ impl<'a> Driver<'a> {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         let source = inputs.source_snapshot(&mut session.sources.borrow_mut(), cancel)?;
+        let source = match self.prior {
+            Some(prior) => prior.share_documents(source, cancel)?,
+            None => source,
+        };
         let root = ModuleIdentity::root(inputs.root().family.package_id());
         let file = source
             .module(&root)

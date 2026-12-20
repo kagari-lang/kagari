@@ -102,6 +102,15 @@ pub(super) struct ResolutionInputs<'a, 'seed> {
     pub pending_globs: &'a PendingGlobs,
 }
 
+pub(super) fn import_kind(leaf: &ImportLeaf) -> ImportKind {
+    match leaf {
+        ImportLeaf::Named { alias } => ImportKind::Named {
+            alias: alias.as_deref().and_then(LocalName::new),
+        },
+        ImportLeaf::Glob => ImportKind::Glob,
+    }
+}
+
 pub(super) fn resolve_imports(
     module: &LoweredModule,
     inputs: &ResolutionInputs<'_, '_>,
@@ -135,16 +144,10 @@ pub(super) fn resolve_imports(
             unit,
             slot: u32::try_from(slot).expect("import capacity"),
         };
-        let kind = match &import.kind {
-            ImportLeaf::Named { alias } => ImportKind::Named {
-                alias: alias.as_deref().and_then(LocalName::new),
-            },
-            ImportLeaf::Glob => ImportKind::Glob,
-        };
         let mut directive = ImportDirective {
             id,
             segments: import.segments.clone(),
-            kind,
+            kind: import_kind(&import.kind),
             span: source_location(module, Some(site.leaf)),
             root_span: source_location(module, Some(site.root)),
             visibility: import.visibility,
