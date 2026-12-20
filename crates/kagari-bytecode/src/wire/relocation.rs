@@ -69,7 +69,22 @@ impl Dictionary<'_> {
         match self {
             Self::Global => Ok(id),
             Self::Local(ids, map) => {
-                if let Some(&index) = map.get(&id) {
+                // Small first-use lists are already their own reverse index.
+                // Build the lookup only once, when a longer list needs it.
+                const LINEAR: usize = 8;
+                if ids.len() <= LINEAR {
+                    if let Some(i) = ids.iter().position(|&slot| slot == id) {
+                        return Ok(i as u32);
+                    }
+                    if ids.len() < LINEAR {
+                        reserve(ids, 1)?;
+                        ids.push(id);
+                        return Ok((ids.len() - 1) as u32);
+                    }
+                    map.try_reserve(LINEAR)
+                        .map_err(|_| Error::Limit("allocation"))?;
+                    map.extend(ids.iter().enumerate().map(|(i, &slot)| (slot, i as u32)));
+                } else if let Some(&index) = map.get(&id) {
                     return Ok(index);
                 }
                 let index =
@@ -139,7 +154,7 @@ impl<'a> Relocation<'a> {
         };
         for op in decoded {
             check_cancel(cancel)?;
-            if let Some(target) = function_target(&mut op.operands) {
+            if let Some(target) = op.operands.script_target_mut() {
                 *target = map.function(*target)?;
             }
         }
@@ -188,9 +203,30 @@ impl<'a> Relocation<'a> {
         output: &mut Output<'_>,
     ) -> Result<(), Error> {
         if let Some(decoded) = decoded {
-            for &op in decoded {
+            // Reserve the complete word range once. Only function operands
+            // can change during F5 relocation, in encounter order.
+            let size = words
+                .len()
+                .checked_mul(4)
+                .ok_or(Error::Limit("word bytes"))?;
+            reserve(&mut output.bytes, size)?;
+            let start = output.bytes.len();
+            for chunk in words.chunks(4096) {
                 check_cancel(output.cancel)?;
-                self.write_instruction(op, words, output)?;
+                output
+                    .bytes
+                    .extend(chunk.iter().flat_map(|word| word.0.to_le_bytes()));
+            }
+            let bytes = &mut output.bytes[start..];
+            for chunk in decoded.chunks(1024) {
+                check_cancel(output.cancel)?;
+                for op in chunk {
+                    if let Some(target) = op.operands.script_target() {
+                        let last = op.next_pc - 1;
+                        let extension = self.relocated(target, words[last])?;
+                        bytes[last * 4..op.next_pc * 4].copy_from_slice(&extension.0.to_le_bytes());
+                    }
+                }
             }
             return Ok(());
         }
@@ -247,21 +283,16 @@ impl<'a> Relocation<'a> {
         Ok(())
     }
 
-    fn extension(&mut self, mut operands: Operands, word: CompactOp) -> Result<CompactOp, Error> {
-        if let Some(target) = function_target(&mut operands) {
-            let id = self.function(*target)?;
-            require(id <= MAX_INDEX24, "relocated function index")?;
-            return Ok(CompactOp((word.0 & !MAX_INDEX24) | id));
+    fn extension(&mut self, operands: Operands, word: CompactOp) -> Result<CompactOp, Error> {
+        if let Some(target) = operands.script_target() {
+            return self.relocated(target, word);
         }
         Ok(word)
     }
-}
 
-fn function_target(operands: &mut Operands) -> Option<&mut u32> {
-    match operands {
-        Operands::CallDirect { target, .. }
-        | Operands::MakeClosure { target, .. }
-        | Operands::MakeFuture { target, .. } => Some(target),
-        _ => None,
+    fn relocated(&mut self, target: u32, word: CompactOp) -> Result<CompactOp, Error> {
+        let id = self.function(target)?;
+        require(id <= MAX_INDEX24, "relocated function index")?;
+        Ok(CompactOp((word.0 & !MAX_INDEX24) | id))
     }
 }

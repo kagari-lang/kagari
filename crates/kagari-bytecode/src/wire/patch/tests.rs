@@ -36,7 +36,8 @@ fn chapter_14_publication_chain_and_branch() {
     let cancel = CancellationToken::default();
     let mut program = wire::decode(&standalone(), &cancel).unwrap();
     program.reload = Some(Reload::default());
-    let predecessor = base(&program, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let predecessor = base(&verified, &cancel).unwrap();
     let mut bytes = vector();
     assert_eq!(bytes[..32], predecessor);
     let (mut patch, next, _) = decode(&bytes, predecessor, &cancel).unwrap();

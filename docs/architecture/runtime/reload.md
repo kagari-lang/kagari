@@ -95,7 +95,7 @@ retired code and protects tables that can still be read by native frames.
 Interning uses weak references. Live objects keep layout and diagnostic
 facts without holding unrelated executable units.
 
-## Initial native link
+## Initial link
 
 On the two [precompiled controls](../../performance-baseline.md#precompiled-startup)
 initial directory construction and JIT projection were independent
@@ -110,6 +110,25 @@ thread has a stack and scheduling cost for each concurrent tiered load.
 There is no pool or dependency on the engine's compiler queue. That
 queue can be paused by an unrelated compilation. Patches never fork
 this work.
+
+For reloadable input, the [directory](../../../crates/kagari-bytecode/src/patch.rs)
+also overlaps initial P2 encoding with independent contract capture
+from 4,096 functions onward. This scheduling threshold amortizes a
+second stack on the large directory control. It has no validity effect.
+A VM link can use one temporary thread and a tiered link up to two.
+All join before the seal is consumed, with serial fallback at each
+spawn. Only the resulting digest and installed contracts survive.
+P2 uses original verified instructions and first-use relocation order.
+The verifier flags bodies containing script targets while checking
+operands, so an operand-free word range needs only a little-endian copy.
+Independent editable inputs still require decoding and range checks.
+
+The [instruction map](../../../crates/kagari-bytecode/src/verify/positions.rs)
+that validates branch targets moves into the execution projection.
+Relocation preserves each instruction's width. An extension can name a
+debug location but cannot become a branch target. Direct native method
+relocation records the importer's member witness on the draft, including
+for a new site using an existing import.
 
 ## Native publication
 

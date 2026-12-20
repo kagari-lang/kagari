@@ -10,6 +10,7 @@ mod lifetimes;
 mod liveness;
 pub(crate) mod operands;
 mod origins;
+pub mod positions;
 mod product;
 mod receiver;
 pub(crate) mod roots;
@@ -23,6 +24,7 @@ use self::{
     iteration::Iteration,
     layout::{EnumStorage, ModuleLayout},
     origins::Diagnostics,
+    positions::InstructionStarts,
     product::Product,
     structure::{VerifiedBody, verify_function},
 };
@@ -258,6 +260,8 @@ pub struct VerifiedCompactProgram {
     layout_definitions: HashMap<Ty, Row>,
     enum_storage: HashMap<Ty, EnumStorage>,
     decoded: Vec<Vec<DecodedInstruction>>,
+    starts: Vec<InstructionStarts>,
+    relocates: Vec<bool>,
     known_receivers: Vec<KnownReceiver>,
     length_bindings: Vec<(u32, u32)>,
     flow: Vec<flow::VerifiedFlow>,
@@ -290,6 +294,8 @@ pub struct VerifiedCompactParts {
     pub enum_storage: HashMap<Ty, EnumStorage>,
     /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
     pub decoded: Vec<Vec<DecodedInstruction>>,
+    /// The original instruction boundaries for each decoded body.
+    pub starts: Vec<InstructionStarts>,
     /// Receiver sources in function and instruction order. No wire metadata.
     pub known_receivers: Vec<KnownReceiver>,
     /// Owning module of each program-wide `FunctionRef`.
@@ -464,6 +470,8 @@ impl VerifiedCompactProgram {
         if !sections.reload {
             program.reload = None;
         }
+        let mut relocates = allocate(program.functions.len(), "relocation flags")?;
+        let mut starts = allocate(program.functions.len(), "instruction maps")?;
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
         let mut length_bindings = Vec::new();
@@ -481,6 +489,8 @@ impl VerifiedCompactProgram {
                     .map(|pc| (index as u32, pc)),
             );
             flow.push(verified.flow);
+            relocates.push(verified.relocates);
+            starts.push(verified.starts);
             decoded.push(verified.decoded);
             owners.push(ModuleRef::new(verified.owner));
             if diagnostics != Diagnostics::Complete {
@@ -539,6 +549,8 @@ impl VerifiedCompactProgram {
             enum_storage: HashMap::new(),
             program,
             decoded,
+            starts,
+            relocates,
             known_receivers,
             length_bindings,
             flow,
@@ -649,6 +661,7 @@ impl VerifiedCompactProgram {
             layout_definitions: self.layout_definitions,
             enum_storage: self.enum_storage,
             decoded: self.decoded,
+            starts: self.starts,
             known_receivers: self.known_receivers,
             owners: self.owners,
             vtable_abis: self.vtable_abis,
@@ -686,6 +699,16 @@ impl VerifiedCompactProgram {
             .get(&function)
             .map(|input| input.decoded.as_slice())
             .or_else(|| self.instructions(function))
+    }
+
+    /// Only bodies naming script functions have word operands to translate.
+    /// Keep the flag until link and drop it with the other verification scratch.
+    pub(crate) fn relocation_candidates(&self, id: FunctionRef) -> &[DecodedInstruction] {
+        if self.relocates[id.index()] {
+            &self.decoded[id.index()]
+        } else {
+            &[]
+        }
     }
 
     /// Instructions in word-PC order, excluding prefix and extension words.

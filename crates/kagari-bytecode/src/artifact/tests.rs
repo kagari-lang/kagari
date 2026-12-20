@@ -1,6 +1,7 @@
 use super::{CompactArtifact, CompactArtifactError, encode_unverified, framing};
 use crate::{
     disassembly::{DisassemblyError, PreparedDisassembly},
+    patch::Directory,
     program::ConstantOperand,
     program::ModuleRef,
     program::{CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, TypedConstant},
@@ -200,6 +201,13 @@ fn closure_relocation_follows_the_target_after_reordering() {
     }
 }
 
+fn predecessor(artifact: &CompactArtifact, cancel: &CancellationToken) -> [u8; 32] {
+    Directory::new(artifact.program(), cancel)
+        .unwrap()
+        .unwrap()
+        .predecessor()
+}
+
 #[test]
 fn package_and_application_preserve_opaque_owners_and_quoted_symbols() {
     let cancel = CancellationToken::default();
@@ -230,7 +238,9 @@ fn package_and_application_preserve_opaque_owners_and_quoted_symbols() {
             .unwrap();
     let application = artifact.to_application_bytes(&cancel).unwrap();
     let packed = CompactArtifact::from_bytes(&application, &cancel).unwrap();
+    let expected = predecessor(&artifact, &cancel);
     for image in [&linked, &packed] {
+        assert_eq!(predecessor(image, &cancel), expected);
         let decoded = image.program().program();
         assert_eq!(decoded.modules[1].identity, foreign);
         assert_eq!(
@@ -315,6 +325,10 @@ fn canonicality_does_not_depend_on_the_compressors_match_choices() {
     assert_eq!(
         loaded.executable_fingerprint(),
         artifact.executable_fingerprint()
+    );
+    assert_eq!(
+        predecessor(&loaded, &cancel),
+        predecessor(&artifact, &cancel)
     );
     assert_eq!(loaded.to_bytes(&cancel).unwrap(), original);
 }

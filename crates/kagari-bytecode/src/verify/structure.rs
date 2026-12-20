@@ -13,6 +13,7 @@ use super::{
     flow::{self, Inputs},
     liveness::{Analysis as ParkAnalysis, Demand, await_site},
     origins::Diagnostics,
+    positions::InstructionStarts,
     product::Product,
     receiver::{self, Receivers},
     tail,
@@ -33,6 +34,8 @@ use std::collections::HashMap;
 #[derive(Debug)]
 pub(super) struct VerifiedBody {
     pub decoded: Vec<DecodedInstruction>,
+    pub starts: InstructionStarts,
+    pub relocates: bool,
     pub owner: usize,
     pub calls: Vec<KnownReceiver>,
     pub length_bindings: Vec<u32>,
@@ -97,6 +100,7 @@ pub(super) fn verify_function<'a>(
     let mut steps = allocate(decoded.len(), "verification steps")?;
     let mut parks = Vec::new();
     let mut inspect_receivers = false;
+    let mut relocates = false;
     let mut watch = 0;
     for (index, instruction) in decoded.iter().enumerate() {
         budget.check()?;
@@ -104,6 +108,7 @@ pub(super) fn verify_function<'a>(
         let mut step = checker
             .instruction(instruction, next, budget)
             .map_err(|error| error.at_pc(instruction.start_pc))?;
+        relocates |= instruction.operands.script_target().is_some();
         inspect_receivers |= receiver::constructor(instruction.opcode);
         match instruction.operands {
             Operands::CallInterface { .. } => {
@@ -186,6 +191,8 @@ pub(super) fn verify_function<'a>(
         Receivers::default()
     };
     Ok(VerifiedBody {
+        starts: starts.positions,
+        relocates,
         decoded,
         flow: flow.seal(
             &steps,

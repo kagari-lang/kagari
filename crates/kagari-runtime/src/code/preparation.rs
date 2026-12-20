@@ -22,7 +22,7 @@ pub(super) struct Batch<'a> {
     pub(super) statics: &'a StaticSlots,
     pub(super) interfaces: &'a mut InterfaceLink,
     pub(super) modules: Vec<LinkModule>,
-    pub(super) natives: &'a AdmittedNatives,
+    pub(super) natives: &'a mut AdmittedNatives,
     pub(super) projection: ProjectionFacts,
 }
 
@@ -66,6 +66,7 @@ impl Batch<'_> {
             iterations,
             groups,
             decoded,
+            starts,
             owners,
             closures,
             packed_enums,
@@ -85,10 +86,11 @@ impl Batch<'_> {
         bodies
             .try_reserve_exact(count)
             .map_err(|_| LinkError::Allocation("prepared bodies"))?;
-        for (i, ((body, owner), parks)) in functions
+        for (i, (((body, owner), parks), positions)) in functions
             .into_iter()
             .zip(owners)
             .zip(mem::take(park_liveness))
+            .zip(mem::take(starts))
             .enumerate()
         {
             poll(cancel)?;
@@ -96,6 +98,7 @@ impl Batch<'_> {
             bodies.push(PreparedFunc::link(
                 body,
                 BodyFacts {
+                    starts: positions,
                     wire: FunctionRef::new(i),
                     iteration: iterations.get(&FunctionRef::new(i)),
                     groups: groups.get(&FunctionRef::new(i)),
@@ -123,7 +126,7 @@ impl Batch<'_> {
                     packed_enums,
                     owner,
                     interfaces: self.interfaces,
-                    natives: &self.natives.imports[owner],
+                    natives: self.natives,
                 },
                 cancel,
             )?);

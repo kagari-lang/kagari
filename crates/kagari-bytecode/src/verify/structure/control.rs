@@ -3,27 +3,21 @@
 use super::Checker;
 use crate::{
     program::CompactFunction,
-    verify::{Budget, Rule, VerifyError, allocate},
+    verify::{Budget, Rule, VerifyError, allocate, positions::InstructionStarts},
     word::{DecodedInstruction, is_switch_type},
 };
 use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::ty::TyKind;
 use std::collections::HashSet;
 
-const NOT_START: u32 = u32::MAX;
-
 pub(in crate::verify) struct Starts {
-    pcs: Vec<u32>,
+    pub(super) positions: InstructionStarts,
     entry_pc: usize,
 }
 
 impl Starts {
     fn instruction(&self, pc: usize) -> Option<usize> {
-        self.pcs
-            .get(pc)
-            .copied()
-            .filter(|&index| index != NOT_START)
-            .map(|index| index as usize)
+        self.positions.instruction(pc).map(|i| i as usize)
     }
 
     pub(in crate::verify) fn contains(&self, pc: usize) -> bool {
@@ -49,15 +43,8 @@ pub(super) fn scan(
     entry_pc: usize,
     budget: &Budget<'_>,
 ) -> Result<Starts, VerifyError> {
-    let words = &function.words;
-    let mut starts = allocate(words.len(), "instruction starting positions")?;
-    starts.resize(words.len(), NOT_START);
-    for (ordinal, instruction) in decoded.iter().enumerate() {
-        budget.check()?;
-        starts[instruction.start_pc] = ordinal as u32;
-    }
     Ok(Starts {
-        pcs: starts,
+        positions: InstructionStarts::scan(function.words.len(), decoded, budget)?,
         entry_pc,
     })
 }

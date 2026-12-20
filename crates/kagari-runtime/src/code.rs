@@ -17,7 +17,7 @@ use kagari_bytecode::{
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, contract::BodyRole},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, frame::Frame,
-        groups::Groups, iteration::Iteration, layout::ModuleLayout,
+        groups::Groups, iteration::Iteration, layout::ModuleLayout, positions::InstructionStarts,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -534,7 +534,6 @@ impl StagedProgram {
             )?,
             cancel,
         )?;
-        natives.require_calls(&parts.program, &parts.owners, &parts.decoded, cancel)?;
         let interfaces =
             interface_link.resolve(&parts.program.modules, &natives.imports, cancel)?;
 
@@ -544,7 +543,7 @@ impl StagedProgram {
             statics: &static_slots,
             interfaces: &mut interface_link,
             modules,
-            natives: &natives,
+            natives: &mut natives,
             projection,
         }
         .prepare(&mut parts, 0, cancel)?;
@@ -688,6 +687,7 @@ struct BodyFacts<'a> {
     groups: Option<&'a Groups>,
     values: Option<Box<Frame>>,
     native_roots: Option<Arc<LocalRoots>>,
+    starts: InstructionStarts,
     decoded: &'a [DecodedInstruction],
     closure: Option<&'a ClosureEntry>,
     parks: Box<[ParkLiveness]>,
@@ -707,7 +707,7 @@ struct BodyLink<'a> {
     packed_enums: &'a PackedEnums,
     owner: usize,
     interfaces: &'a mut InterfaceLink,
-    natives: &'a [NativeAdmission],
+    natives: &'a mut AdmittedNatives,
 }
 
 /// Instruction ordinal local to one linked body. A call or await stays at
@@ -824,9 +824,7 @@ impl PreparedFunc {
             let last = &mut body.words[instruction.next_pc - 1];
             match instruction.operands {
                 Operands::CallNative { import, .. } => {
-                    let NativeAdmission::Ordinary(slot) = link.natives[import as usize] else {
-                        unreachable!("verified ordinary native operand and linked import");
-                    };
+                    let slot = link.natives.direct_call(link.owner, link.module, import);
                     *last = Extension(*last)
                         .replace_function_target(slot)
                         .ok_or(LinkError::NativeSlotLimit)?;
@@ -926,7 +924,8 @@ impl PreparedFunc {
                 operands => {
                     let site = match operands {
                         Operands::RangeBound { import, layout, .. } => {
-                            let NativeAdmission::RangeBound(kind) = link.natives[import as usize]
+                            let NativeAdmission::RangeBound(kind) =
+                                link.natives.imports[link.owner][import as usize]
                             else {
                                 unreachable!("verified fixed RangeBound import");
                             };

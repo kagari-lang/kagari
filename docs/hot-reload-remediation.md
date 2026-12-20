@@ -141,7 +141,7 @@ required acceptance. Never claim unobserved CI results.
 
 ## Progress
 
-HR1–HR3 passed locally. HR4 active. HR5–HR7 pending.
+HR1–HR4 passed locally. HR5 active. HR6 and HR7 pending.
 
 * The SDK differential failed on H7 with an accepted ambiguous edit.
   Index method candidates by call site, including static receivers and
@@ -248,3 +248,44 @@ The 34 focused Runtime and eight SDK tests (including actual JIT with
 stdlib, snapshot capture, reentry across publication, retained computation,
 initializers, stack limits, cancellation and guard cleanup) passed. Local
 structure, formatting, workspace Clippy and diff checks passed.
+
+### HR4 evidence
+
+* Reuse checked operands, emit word ranges into the F5 output, promote
+  short first-use lists on the ninth distinct id. Independent editable
+  readers keep their own checks. Eight paired VM runs still gave 41.07 ms
+  link on 1M and a 1.133 launch ratio on 100k. The release directory
+  probe over a preverified graph took about 6 and 129 ms respectively.
+* Share the instruction rank map with Runtime and collect direct native
+  method witnesses during relocation. Overlap contract capture and P2 on
+  large directories as described in [initial link](architecture/runtime/reload.md#initial-link).
+  The next eight pairs measured 34.98 ms on 1M. Skip searching decoded
+  operands when verification found no script target. This costs one
+  boolean per body until link. It uses the exact same operand selector
+  as F5. No work moves into actor construction or patch preparation.
+* Same host and setup, 12 H0/HR4 pairs per row. Absolute launch and link
+  medians in ms. Ratios, spread and bootstrap intervals refer to launch.
+  The 1M VM link ratio was 1.099 (0.909–1.490, 1.061–1.117).
+
+| Input | Launch | Link including conversion | Ratio | Range | Bootstrap 95% | Peak MiB |
+| --- | --- | --- | ---: | --- | --- | --- |
+| 1M VM | 179.10 / 180.27 | 29.22 / 31.69 | 1.010 | .967–1.060 | .985–1.028 | 125.6 / 125.8 |
+| 1M tiered | 306.29 / 296.43 | 154.69 / 146.34 | .964 | .932–1.018 | .941–.977 | 224.8 / 224.8 |
+| 100k VM | 458.26 / 452.39 | 171.51 / 165.60 | .985 | .937–1.102 | .968–1.002 | 290.2 / 241.4 |
+| 100k tiered | 515.61 / 510.82 | 248.39 / 240.18 | .989 | .938–1.036 | .967–1.014 | 455.6 / 350.0 |
+
+* A separate VM probe used scale-100000 before.kbc and after.patch,
+  verified the same prebound high changed from 22 to 23 and included
+  predecessor copying. Twelve alternating H7/HR4 process pairs measured
+  conversion 1.15 / 1.20 us, first preparation 111.2 / 109.4 us,
+  publish 3.60 / 2.75 us and first call 11.30 / 10.25 us. Total update
+  126.65 / 122.50 us, paired .958 (.846–1.647, 95% .949–1.031).
+* Cancel directory capture after 1 ms and retry against the same seal
+  with a fresh token. H7 and HR4 reported cancellation, then agreed on
+  all 32 predecessor bytes and all 100,005 and 2,003 ordinary slots.
+  Independent review prompted the first direct P3 native member case.
+  Keep the public export and original import while removing just the
+  direct site. The draft cannot authorize lookup until commit.
+  Focused tests passed (18 bytecode, seven Runtime, ten SDK/JIT), including
+  cross-block branch rejection, independent vectors, compressed and split
+  products. Structure, fmt, Clippy and diff checks passed.

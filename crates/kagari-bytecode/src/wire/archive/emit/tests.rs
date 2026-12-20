@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     artifact::{CompactArtifact, framing},
-    program::{ConstantOperand, ModuleRef, TypedConstant},
+    program::{ConstantOperand, ModuleRef, TypedConstant, sections::Reload},
     verify::{VerifiedCompactProgram, VerifyError},
     wire::{self, chapter_14::standalone},
     word::{Opcode, Operands, ResultSlot, encode as instruction},
@@ -132,6 +132,57 @@ fn installed_caller_checks_relocated_operands_and_transitive_local_tables() {
 }
 
 #[test]
+fn publication_reuses_first_use_ordinals_across_short_and_long_maps() {
+    let cancel = CancellationToken::default();
+    let mut program = application(&cancel);
+    program.reload = Some(Reload::default());
+    let root = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
+    for i in 3..=10 {
+        let mut body = program.functions[2].clone();
+        body.identity.declaration = root.child(DefinitionKind::Function, "extra", i).unwrap();
+        program.functions.push(body);
+    }
+    let caller = &mut program.functions[0];
+    let end = caller.words.pop().unwrap();
+    caller.words.clear();
+    for target in [10, 3, 4, 5, 6, 7, 8, 9, 3, 1, 2, 10] {
+        let call = instruction(
+            Opcode::CallDirect,
+            Operands::CallDirect {
+                target,
+                ref_base: 0,
+                scalar_base: 0,
+                result: ResultSlot::Scalar(0),
+            },
+        )
+        .unwrap();
+        caller.words.extend_from_slice(call.as_words());
+    }
+    caller.words.push(end);
+    let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let program = verified.program();
+    let mut graph = Graph::build(program, Delivery::Application, &cancel).unwrap();
+    let pools = graph
+        .partition(Delivery::Application, &Catalog::new(&[]))
+        .unwrap();
+    assert_eq!(
+        graph.header.functions[0].location.maps.functions,
+        [10, 3, 4, 5, 6, 7, 8, 9, 1, 2]
+    );
+    let manifest = graph.manifest(program).unwrap();
+    let material = [b"KBC2\x02\0".as_slice(), &manifest, &pools[0]].concat();
+    assert_eq!(
+        canonical(Canonical::Publication(&verified), &cancel).unwrap(),
+        blake3::derive_key("kagari compact publication base", &material)
+    );
+    cancel.cancel();
+    assert!(matches!(
+        canonical(Canonical::Publication(&verified), &cancel),
+        Err(Error::Cancelled)
+    ));
+}
+
+#[test]
 fn package_access_uses_the_directory_even_for_qualified_local_names() {
     let cancel = CancellationToken::default();
     let mut program = application(&cancel);
@@ -154,7 +205,7 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     let context = "kagari compact executable";
     let material = [b"KBC2\x02\0".as_slice(), &manifest, &pools[0]].concat();
     assert_eq!(
-        canonical(&program, None, context, &cancel).unwrap(),
+        canonical(Canonical::Executable(&program), &cancel).unwrap(),
         blake3::derive_key(context, &material)
     );
     // Independent local spelling, without the Kagari writer's quotation.

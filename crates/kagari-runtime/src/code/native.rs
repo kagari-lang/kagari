@@ -17,10 +17,9 @@ use kagari_base::{
 use kagari_bytecode::{
     evidence::Import,
     program::{
-        CompactProgram, CompactTarget, ModuleRef,
+        CompactModule, CompactProgram, CompactTarget,
         contract::{ExportTarget, Layout, Native},
     },
-    word::{DecodedInstruction, Operands},
 };
 use kagari_exec::{
     abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
@@ -184,35 +183,18 @@ impl AdmittedNatives {
         Self::link(program, providers, targets, cancel)
     }
 
-    /// Only direct method sites also expose a retained member handle.
-    pub(super) fn require_calls(
-        &mut self,
-        program: &CompactProgram,
-        owners: &[ModuleRef],
-        decoded: &[Vec<DecodedInstruction>],
-        cancel: &CancellationToken,
-    ) -> Result<(), LinkError> {
-        for (&owner, instructions) in owners.iter().zip(decoded) {
-            let owner = owner.index();
-            for op in instructions.iter() {
-                poll(cancel)?;
-                let Operands::CallNative { import, .. } = op.operands else {
-                    continue;
-                };
-                let id = &program.modules[owner].native_imports[import as usize]
-                    .instance
-                    .declaration;
-                if let NativeAdmission::Ordinary(slot) = self.imports[owner][import as usize]
-                    && id.kind() == Some(DefinitionKind::Method)
-                    && !self.slots.retained_members.contains(&slot)
-                {
-                    // Keep the importer-owned witness even if a later
-                    // replacement removes the direct call site.
-                    self.slots.retained_members.insert_mut(slot);
-                }
-            }
+    /// Register the importer-owned witness while relocating the call.
+    /// A later replacement may remove the site while the handle survives.
+    pub(super) fn direct_call(&mut self, owner: usize, module: &CompactModule, import: u32) -> u32 {
+        let NativeAdmission::Ordinary(slot) = self.imports[owner][import as usize] else {
+            unreachable!("verified ordinary native operand and linked import");
+        };
+        let id = &module.native_imports[import as usize].instance.declaration;
+        if id.kind() == Some(DefinitionKind::Method) && !self.slots.retained_members.contains(&slot)
+        {
+            self.slots.retained_members.insert_mut(slot);
         }
-        Ok(())
+        slot
     }
 
     pub(super) fn link(

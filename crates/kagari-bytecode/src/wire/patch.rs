@@ -6,7 +6,10 @@ mod tests;
 
 use super::{
     Error, ISA_VERSION, MAGIC,
-    archive::{emit, manifest},
+    archive::{
+        emit::{self, Canonical},
+        manifest,
+    },
     check_cancel,
     decode::Reader,
     encode::Writer,
@@ -15,8 +18,8 @@ use super::{
 };
 use crate::{
     patch::{Error as PatchError, Function, Patch},
-    program::{CompactFunction, CompactProgram, Origin},
-    verify::{self, Record, VerifyError},
+    program::{CompactFunction, Origin},
+    verify::{self, Record, VerifiedCompactProgram, VerifyError},
     word::DecodedInstruction,
 };
 use blake3::Hasher;
@@ -72,19 +75,10 @@ pub(crate) fn check_source(patch: &mut Patch, cancel: &CancellationToken) -> Res
 }
 
 pub(crate) fn base(
-    program: &CompactProgram,
+    verified: &VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<[u8; 32], Error> {
-    let reload = program
-        .reload
-        .as_ref()
-        .ok_or(Error::Invalid("missing publication evidence"))?;
-    emit::canonical(
-        program,
-        Some(reload),
-        "kagari compact publication base",
-        cancel,
-    )
+    emit::canonical(Canonical::Publication(verified), cancel)
 }
 
 fn digest(

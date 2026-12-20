@@ -175,9 +175,13 @@ impl<'p, 'c> Writer<'p, 'c> {
         Ok(())
     }
 
-    pub(super) fn body(mut self, body: &CompactFunction) -> Result<Output<'c>, Error> {
+    pub(super) fn body(
+        mut self,
+        body: &CompactFunction,
+        decoded: Option<&[DecodedInstruction]>,
+    ) -> Result<Output<'c>, Error> {
         self.out.b(1)?;
-        self.payload(body, None)?;
+        self.payload(body, decoded)?;
         Ok(self.out)
     }
 

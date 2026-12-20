@@ -630,9 +630,13 @@ fn a_branch_cannot_target_a_wide_primary_or_an_extension_word() {
     ] {
         let mut program = fixture(&[], &[BuiltinType::I32; 257], BuiltinType::Unit);
         let body = &mut program.functions[0];
+        // The second word of a two-word instruction starts a new bitmap block.
+        for _ in 0..30 {
+            emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 0 });
+        }
         emit(body, Opcode::Jump, Operands::Jump { offset: 2 });
-        assert_eq!(emit(body, opcode, operands), 1);
-        assert_eq!(with_origin(body, Opcode::ReturnUnit, Operands::None), 3);
+        assert_eq!(emit(body, opcode, operands), 31);
+        assert_eq!(with_origin(body, Opcode::ReturnUnit, Operands::None), 33);
         assert_matches!(
             check(&program),
             Err(VerifyError::InvalidProduct {
@@ -641,17 +645,17 @@ fn a_branch_cannot_target_a_wide_primary_or_an_extension_word() {
             })
         );
 
-        program.functions[0].words[0] = encode(Opcode::Jump, Operands::Jump { offset: 1 })
+        program.functions[0].words[30] = encode(Opcode::Jump, Operands::Jump { offset: 1 })
             .unwrap()
             .as_words()[0];
-        let decoded = check(&program).unwrap();
-        assert_eq!(
-            decoded
-                .iter()
-                .map(|instruction| instruction.start_pc)
-                .collect::<Vec<_>>(),
-            [0, 1, 3]
-        );
+        let checked = check_body(&program, 0).unwrap();
+        assert_eq!(checked.decoded[31].start_pc, 31);
+        assert_eq!(checked.starts.instruction(31), Some(31));
+        assert_eq!(checked.starts.instruction(32), None);
+        assert_eq!(checked.starts.containing(32), Some(31));
+        assert_eq!(checked.starts.word(32), Some(33));
+        assert_eq!(checked.starts.instruction(34), None);
+        assert_eq!(checked.starts.word(33), None);
     }
 }
 

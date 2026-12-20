@@ -11,7 +11,11 @@ use crate::{
     vm::native::NativeCtx,
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_bytecode::{evidence::Target, program::contract::BodyRole, word::Opcode};
+use kagari_bytecode::{
+    evidence::Target,
+    program::contract::BodyRole,
+    word::{Opcode, Operands},
+};
 use kagari_exec::{
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     ids::FunctionRef,

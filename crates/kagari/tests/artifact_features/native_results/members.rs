@@ -267,6 +267,16 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
             if declaration == echo_import.instance.declaration
     ));
+    let echo_site = original
+        .program()
+        .functions
+        .iter()
+        .position(|body| {
+            body.identity.module() == &client && body.identity.declaration.name() == Some("echo")
+        })
+        .unwrap();
+    let mut import_only = original.program().clone();
+    let (introduce, writers) = replacement(original.program(), echo_site, &cancel);
     let program = engine.link(original, &cancel).unwrap().into_shared();
     let construct = program
         .bind_native_associated_function::<Player, (i32,), NativeRoot<Player>>(
@@ -379,15 +389,13 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         })
         .unwrap();
     let (patch, owners) = replacement(code, index, &cancel);
-    let mut candidate = code.clone();
-    let imports = &mut candidate.modules[code.root.index()].native_imports;
-    assert!(
-        imports
-            .iter()
-            .all(|import| import.instance != echo_import.instance)
-    );
-    imports.push(echo_import);
-    let verified = VerifiedCompactProgram::new(candidate, &cancel).unwrap();
+    // Preserve the original public export and exact import. Remove only
+    // the script witness, so a missing export cannot mask a bad binding.
+    let mut no_call = code.functions[index].clone();
+    assert_eq!(no_call.identity, import_only.functions[echo_site].identity);
+    no_call.debug = Default::default();
+    import_only.functions[echo_site] = no_call;
+    let verified = VerifiedCompactProgram::new(import_only, &cancel).unwrap();
     let bytes = CompactArtifact::from_verified(verified, &cancel)
         .unwrap()
         .to_bytes(&cancel)
@@ -397,6 +405,34 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         new_lineage.bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[]),
         Err(NativeMemberBindError::Missing)
     ));
+    // An import alone has no direct-call witness. The draft owns the
+    // first such site until publication, independently of the other lineage.
+    let new_lineage = new_lineage.into_shared();
+    let patch_bytes = introduce
+        .encode(new_lineage.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
+    let draft = new_lineage
+        .patch_base()
+        .prepare_bytes(&patch_bytes, &writers, &cancel)
+        .unwrap();
+    assert!(matches!(
+        new_lineage.bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[]),
+        Err(NativeMemberBindError::Missing)
+    ));
+    new_lineage.publish(draft).unwrap();
+    let added = new_lineage
+        .bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[])
+        .unwrap();
+    let mut fresh = new_lineage.runtime(Default::default());
+    let create = new_lineage.bind::<(), NativeRoot<Player>>("make").unwrap();
+    let other = fresh.call_with_cancel(create, (), &cancel).unwrap();
+    assert_eq!(
+        fresh
+            .call_native_method(&other, &added, (23,), &cancel)
+            .unwrap(),
+        23
+    );
+
     // The patch omits both records. The original import and public lookup survive.
     let bytes = patch
         .encode(program.patch_predecessor().unwrap(), &cancel)

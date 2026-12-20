@@ -64,8 +64,9 @@ Publishing a later method keeps earlier bindings alive and cannot
 change a call in an activation that has already started.
 
 The engine shares one compilation worker and a bounded queue across its
-images. [Initial linking](../architecture/runtime/reload.md#initial-native-link)
-can use one temporary thread to build the directory independently.
+images. [Initial linking](../architecture/runtime/reload.md#initial-link)
+can use one temporary thread for the directory and a second for initial
+publication encoding on large directories.
 Workers own immutable projected input. They cannot borrow an actor,
 enter script or publish to an unchecked destination. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.

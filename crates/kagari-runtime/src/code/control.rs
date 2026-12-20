@@ -3,7 +3,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::{KnownReceiver, ParkLiveness, iteration::Action},
+    verify::{KnownReceiver, ParkLiveness, iteration::Action, positions::InstructionStarts},
     word::{
         CompactOp, DecodedInstruction, MAX_FUNCTION_WORDS, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -132,89 +132,17 @@ fn aggregate_site(
     }
 }
 
-/// Rank of the first start in a 32-word block, and one bit per start. No
-/// reverse table per instruction. Single-word bodies need no index at all.
-#[derive(Debug, Default, Clone, Copy)]
-struct Block {
-    first: u32,
-    starts: u32,
-}
-
-#[derive(Debug)]
-struct Starts(Box<[Block]>);
-
-impl Starts {
-    fn link(
-        decoded: &[DecodedInstruction],
-        words: usize,
-        cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        if decoded.len() == words {
-            return Ok(Self(Box::default()));
-        }
-        let mut blocks = vec![Block::default(); words.div_ceil(32)];
-        for (index, op) in decoded.iter().enumerate() {
-            poll(cancel)?;
-            let block = &mut blocks[op.start_pc / 32];
-            if block.starts == 0 {
-                block.first = index as u32;
-            }
-            block.starts |= 1 << (op.start_pc % 32);
-        }
-        // A final extension can occupy a block by itself. It has no start
-        // to select, but still belongs to the previous instruction.
-        if let Some(last) = blocks.last_mut()
-            && last.starts == 0
-        {
-            last.first = decoded.len() as u32;
-        }
-        Ok(Self(blocks.into_boxed_slice()))
-    }
-
-    fn containing(&self, word: usize) -> ExecPc {
-        if self.0.is_empty() {
-            return ExecPc(u32::try_from(word).expect("verified word PC"));
-        }
-        let block = self.0[word / 32];
-        let through_word = block.starts & (u32::MAX >> (31 - word % 32));
-        ExecPc(block.first + through_word.count_ones() - 1)
-    }
-
-    fn start(&self, word: usize) -> ExecPc {
-        self.try_start(word).expect("verified instruction start")
-    }
-
-    // A single-word projection has no bitmap. Its caller must still check
-    // the record count when accepting an externally supplied PC.
-    fn try_start(&self, word: usize) -> Option<ExecPc> {
-        if self.0.is_empty() {
-            return Some(ExecPc(u32::try_from(word).ok()?));
-        }
-        let block = self.0.get(word / 32)?;
-        (block.starts & (1 << (word % 32)) != 0).then(|| self.containing(word))
-    }
-
-    fn word(&self, pc: ExecPc) -> usize {
-        if self.0.is_empty() {
-            return pc.0 as usize;
-        }
-        let index = self.0.partition_point(|block| block.first <= pc.0) - 1;
-        let Block { first, mut starts } = self.0[index];
-        for _ in first..pc.0 {
-            starts &= starts - 1;
-        }
-        index * 32 + starts.trailing_zeros() as usize
-    }
-
-    fn target(&self, base: usize, offset: i64) -> ExecPc {
-        let word = usize::try_from(base as i64 + offset).expect("verified relative target");
-        self.start(word)
-    }
+fn start(starts: &InstructionStarts, word: usize) -> ExecPc {
+    ExecPc(
+        starts
+            .instruction(word)
+            .expect("verified instruction start"),
+    )
 }
 
 #[derive(Debug)]
 pub(super) struct Projection {
-    starts: Starts,
+    starts: InstructionStarts,
     records: Box<[PreparedInstruction]>,
     switches: Box<[PreparedSwitch]>,
     parks: Box<[ParkLiveness]>,
@@ -352,7 +280,7 @@ impl Projection {
         link: &mut BodyLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<LinkedProjection, LinkError> {
-        let starts = Starts::link(facts.decoded, body.words.len(), cancel)?;
+        let starts = facts.starts;
         let mut records = Vec::with_capacity(facts.decoded.len());
         let mut switches = Vec::new();
         let mut numeric_sites = Vec::new();
@@ -413,7 +341,7 @@ impl Projection {
                 record.relocate_switch(switches.len() as u32);
                 switches.push(PreparedSwitch::link(op.start_pc, table, &starts, cancel)?);
             } else if op.branch_offset_base().is_some() {
-                record.relocate_branch(starts.start(record.branch_target()).0);
+                record.relocate_branch(start(&starts, record.branch_target()).0);
             }
             if let Operands::Numeric { op, .. } | Operands::NumericImm { op, .. } = op.operands {
                 let operation = op.contract().expect("verified numeric contract").evaluation;
@@ -423,7 +351,7 @@ impl Projection {
         }
         for candidate in facts.tail_calls {
             poll(cancel)?;
-            records[starts.start(candidate.call_pc).0 as usize].certify_self_tail();
+            records[start(&starts, candidate.call_pc).0 as usize].certify_self_tail();
         }
         for (site, park) in facts.parks.iter().enumerate() {
             poll(cancel)?;
@@ -442,7 +370,7 @@ impl Projection {
     }
 
     pub(super) fn start(&self, word: usize) -> ExecPc {
-        self.starts.start(word)
+        start(&self.starts, word)
     }
 }
 
@@ -501,7 +429,10 @@ impl PreparedFunc {
 
     /// Only the selected lease can translate a frame PC back to source words.
     pub(crate) fn word_pc(&self, pc: ExecPc) -> usize {
-        self.projection.starts.word(pc)
+        self.projection
+            .starts
+            .word(pc.0)
+            .expect("admitted instruction")
     }
 
     /// Import a verified word start from the external execution projection.
@@ -514,14 +445,19 @@ impl PreparedFunc {
         &self,
         word: usize,
     ) -> Option<(ExecPc, &PreparedInstruction)> {
-        let pc = self.projection.starts.try_start(word)?;
+        let pc = ExecPc(self.projection.starts.instruction(word)?);
         Some((pc, self.projection.records.get(pc.0 as usize)?))
     }
 
     /// Lookup by original word, including interior origin keys. This does not
     /// grant permission to execute at an interior word.
     pub(crate) fn instruction(&self, word: usize) -> PreparedInstruction {
-        *self.record(self.projection.starts.containing(word))
+        *self.record(ExecPc(
+            self.projection
+                .starts
+                .containing(word)
+                .expect("verified word"),
+        ))
     }
 
     #[inline]
@@ -559,9 +495,14 @@ impl PreparedSwitch {
     fn link(
         base: usize,
         table: &SwitchTable,
-        starts: &Starts,
+        starts: &InstructionStarts,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
+        let target = |offset: i32| {
+            let word =
+                usize::try_from(base as i64 + i64::from(offset)).expect("verified relative target");
+            start(starts, word)
+        };
         let mut cases = Vec::with_capacity(table.cases.len());
         for case in &table.cases {
             poll(cancel)?;
@@ -569,13 +510,13 @@ impl PreparedSwitch {
                 .choice
                 .scalar_bits()
                 .expect("verified scalar switch choice");
-            cases.push((bits, starts.target(base, i64::from(case.offset))));
+            cases.push((bits, target(case.offset)));
         }
         cases.sort_unstable_by_key(|&(bits, _)| bits);
         poll(cancel)?;
         Ok(Self {
             cases: cases.into_boxed_slice(),
-            default: starts.target(base, i64::from(table.default)),
+            default: target(table.default),
         })
     }
 

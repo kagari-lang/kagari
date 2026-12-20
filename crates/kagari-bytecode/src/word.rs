@@ -650,6 +650,23 @@ pub enum DecodeError {
     InvalidFlags { opcode: Opcode, flags: u8 },
 }
 
+impl Operands {
+    /// The full script target relocated by F5 or an Edit. Native imports
+    /// and interface calls use their own module tables.
+    pub(crate) fn script_target_mut(&mut self) -> Option<&mut u32> {
+        match self {
+            Self::CallDirect { target, .. }
+            | Self::MakeClosure { target, .. }
+            | Self::MakeFuture { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn script_target(mut self) -> Option<u32> {
+        self.script_target_mut().copied()
+    }
+}
+
 /// Word span for a single encoded instruction (one to three words).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncodedInstruction {

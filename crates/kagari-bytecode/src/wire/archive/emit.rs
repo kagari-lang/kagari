@@ -13,7 +13,8 @@ use super::{
     manifest,
 };
 use crate::{
-    program::{CompactProgram, sections::Reload},
+    program::CompactProgram,
+    verify::VerifiedCompactProgram,
     wire::{
         COUNT, Error, ISA_VERSION, MAGIC, WRAPPING, check_cancel,
         decode::Tables,
@@ -27,6 +28,7 @@ use crate::{
 };
 use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::ids::FunctionRef;
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -167,7 +169,7 @@ impl<'c> Graph<'c> {
             function_keys.push(key.out.bytes);
             let mut location = Location::default();
             let bytes = Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel)
-                .body(body)?
+                .body(body, None)?
                 .bytes;
             validate(&location, &pool, program)?;
             functions.push(FunctionEntry {
@@ -418,17 +420,37 @@ pub(in crate::wire) fn fingerprint(
     program: &CompactProgram,
     cancel: &CancellationToken,
 ) -> Result<u64, Error> {
-    let hash = canonical(program, None, "kagari compact executable", cancel)?;
+    let hash = canonical(Canonical::Executable(program), cancel)?;
     Ok(u64::from_le_bytes(hash[..8].try_into().unwrap()))
 }
 
-/// P2 and the executable fingerprint share the same local record ordering.
+pub(in crate::wire) enum Canonical<'a> {
+    Executable(&'a CompactProgram),
+    Publication(&'a VerifiedCompactProgram),
+}
+
+/// P2 uses the original verified instructions and the checked 03 from
+/// the same seal. Editable fingerprints still need the raw word reader.
 pub(in crate::wire) fn canonical(
-    program: &CompactProgram,
-    publication: Option<&Reload>,
-    context: &str,
+    input: Canonical<'_>,
     cancel: &CancellationToken,
 ) -> Result<[u8; 32], Error> {
+    let (program, verified, publication, context) = match input {
+        Canonical::Executable(program) => (program, None, None, "kagari compact executable"),
+        Canonical::Publication(verified) => {
+            let program = verified.program();
+            let reload = program
+                .reload
+                .as_ref()
+                .ok_or(Error::Invalid("missing publication evidence"))?;
+            (
+                program,
+                Some(verified),
+                Some(reload),
+                "kagari compact publication base",
+            )
+        }
+    };
     let Modules {
         mut pool,
         mut modules,
@@ -460,9 +482,14 @@ pub(in crate::wire) fn canonical(
             .ok_or(Error::Limit("record ordinal"))?;
         current.maps.clear();
         record.bytes.clear();
-        record =
-            Writer::append(&mut pool, Relocation::local(&mut current.maps), record).body(body)?;
-        validate(&current, &pool, program)?;
+        let decoded = verified.map(|seal| seal.relocation_candidates(FunctionRef::new(i)));
+        record = Writer::append(&mut pool, Relocation::local(&mut current.maps), record)
+            .body(body, decoded)?;
+        // P2 targets were checked at admission. All other indices come
+        // directly from this pool. Editable input still needs bounds checks.
+        if verified.is_none() {
+            validate(&current, &pool, program)?;
+        }
         location(&mut functions, &current)?;
         framed.blob(&record.bytes)?;
     }

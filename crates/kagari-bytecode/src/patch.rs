@@ -33,7 +33,9 @@ use kagari_types::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    panic,
     sync::Arc,
+    thread::{self, Builder},
 };
 use thiserror::Error;
 
@@ -237,9 +239,28 @@ impl Directory {
         if program.reload.is_none() {
             return Ok(None);
         }
-        let predecessor = codec::base(program, cancel)?;
-        let owners = Arc::new(directory::owners(program, cancel)?);
-        let installed = Records::initial(program, cancel)?;
+        let digest = || codec::base(verified, cancel);
+        let records = || {
+            let owners = Arc::new(directory::owners(program, cancel)?);
+            Ok::<_, Error>((owners, Records::initial(program, cancel)?))
+        };
+        // Both passes borrow the same immutable product. Amortize an
+        // optional thread only on large directories. A single large body
+        // mostly costs encoding and has very few contracts to overlap.
+        let (predecessor, (owners, installed)) = if program.functions.len() >= 4096 {
+            thread::scope(|scope| -> Result<_, Error> {
+                let Ok(worker) = Builder::new().spawn_scoped(scope, digest) else {
+                    return Ok((digest()?, records()?));
+                };
+                let records = records();
+                let digest = worker
+                    .join()
+                    .unwrap_or_else(|cause| panic::resume_unwind(cause));
+                Ok((digest?, records?))
+            })?
+        } else {
+            (digest()?, records()?)
+        };
         Ok(Some(Self {
             predecessor,
             overflow: program.overflow,

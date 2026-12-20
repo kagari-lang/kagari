@@ -210,7 +210,6 @@ impl StagedProgram {
             )?,
             cancel,
         )?;
-        natives.require_calls(&parts.program, &parts.owners, &parts.decoded, cancel)?;
         let tables = interfaces.resolve(&parts.program.modules, &natives.imports, cancel)?;
 
         let mut prepared = preparation::Batch {
@@ -219,7 +218,7 @@ impl StagedProgram {
             statics: &static_slots,
             interfaces: &mut interfaces,
             modules,
-            natives: &natives,
+            natives: &mut natives,
             projection,
         }
         .prepare(&mut parts, epoch, cancel)?;
