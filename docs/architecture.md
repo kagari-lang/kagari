@@ -46,13 +46,12 @@ Retain a second representation only for a specific consumer with a defined
 lifetime. Keep independently editable inputs verifiable without compiler
 history. Changing an input invalidates the decisions that depend on it.
 
-For example, a struct operand already names its type in the file. Today
-[decoding](../crates/kagari-bytecode/src/wire/decode.rs) clones its layout
-and [catalog validation](../crates/kagari-bytecode/src/catalog/definitions.rs)
-compares that copy with the definition. The target resolves the operand to
-one checked definition and shares it. Unknown types, wrong kinds, duplicate
-operands and unauthorized uses still fail. The copy and the comparison
-disappear together.
+For example, [decoding](../crates/kagari-bytecode/src/wire/decode.rs)
+reads struct and enum operands as shared type handles. The
+[catalog](../crates/kagari-bytecode/src/catalog/definitions.rs) checks operand
+kinds and uniqueness. The [layout index](../crates/kagari-bytecode/src/catalog/graph.rs)
+resolves each type to its checked definition. Unknown types, wrong kinds,
+duplicate operands and unauthorized uses still fail.
 
 | Boundary | Retained responsibility |
 | --- | --- |
@@ -62,9 +61,9 @@ disappear together.
 | Resource owners | Check representation and allocation before growth. Bound recursion, expansion and algorithms whose cost can exceed the input size. Keep actor stack, heap, Native stack, Host conversion and cancellation at their existing owners. |
 
 Do not impose one policy hierarchy across these domains. For example,
-file bytes cannot bound the memory of expanded references. Once references
-share layouts, remove the charge for eliminated clones and keep bounds on
-the remaining expansion. A declined optional optimization leaves a valid
+a short dictionary reference can expand into a large owned signature.
+Account for the data that [decoding](../crates/kagari-bytecode/src/wire/io.rs)
+actually expands. A declined optional optimization leaves a valid
 execution path where permitted. Failure of a required check blocks the
 operation. Performance targets guide measurement and never determine
 executable validity.
@@ -850,12 +849,12 @@ feed one stable compaction of each affected block's instructions, spans and scop
 One keep decision controls all columns; retained order and exact provenance survive.
 This follows [stable filtering](https://doc.rust-lang.org/std/vec/struct.Vec.html#method.retain)
 rather than repeated suffix shifts, adapted for aligned metadata and fallible work.
-Preparation, retained/dead traversal, moves and bounded tail destruction are charged.
-No-removal input needs no compaction scratch; editing consumes the old seal and
-required reverification rebuilds facts before publication. Budget/cancellation errors
-discard unpublished raw state. Fewer redundant visits can admit previously
-budget-exhausted valid programs, while newly charged work can exhaust a smaller pass
-budget; semantic validation and limit values are unchanged.
+[Compaction](../crates/kagari-mir/src/passes/compaction.rs) polls
+[cancellation](../crates/kagari-mir/src/passes.rs) during traversal and
+bounded tail destruction. No-removal input needs no compaction scratch.
+Editing consumes the old seal. Required reverification rebuilds facts before
+publication and owns its analysis limits. Cancellation or verification
+failure discards unpublished edits.
 
 ### Verified handoff references
 

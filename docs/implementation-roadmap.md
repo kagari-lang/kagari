@@ -286,6 +286,12 @@ comparison, reproducible probe, allocation evidence and timing limitations.
 
 ## Package acceptance and follow-ups
 
+[The package environment audit](architecture-audit/README.md#remove-the-hidden-package-ceilings-at-their-owner)
+reproduced independent package and alias ceilings below the default
+acquisition policy. Remove those hidden totals at the source environment
+owner after covering lookup construction, incremental owner insertion and
+default aliases. Keep explicit acquisition limits and graph validity checks.
+
 The [source name resolver](../crates/kagari-source/src/source_database.rs)
 can join a `/` session root and `add.kgr` as `//add.kgr` and reject that
 as UNC. Correct the join without admitting UNC names. In-memory callers
@@ -558,11 +564,12 @@ follow in execution order.
    [HR7 acceptance](performance-baseline.md#hr7-paired-acceptance)
    covers implicit lookup, sparse updates, actor entry and startup.
 7. **[Compact verifier storage](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).**
-   Start after H7. Share mixed argument layouts and Switch tables, then
-   reduce suspension maps and both dataflow workspaces. Store Watch
-   changes per word. Retire each of the five per-body byte ceilings only
-   when its replacement bounds the remaining work and storage. H0–H7
-   keep the existing guards.
+   HR7 has passed local checks. Share mixed argument layouts and Switch
+   tables, then reduce suspension maps and both dataflow workspaces.
+   Bound VM root preparation before relaxing forward admission, including
+   JIT-disabled loads and patches. Store Watch changes per word. Retire
+   each of the five byte ceilings only after bounding its remaining costs.
+   See the [paired results](architecture-audit/README.md#priorities-on-main).
 8. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
@@ -2544,6 +2551,37 @@ require a concrete task; implemented foundations are not prerequisites to replay
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work
+
+### Cross-layer audit follow-ups
+
+The [post-HR7 review](architecture-audit/README.md) reconciles A01–A12
+against `2a9b5244a`. Use these priorities within the existing owners.
+
+1. **Archive reader** · Fix [A05.1](architecture-audit/README.md#fix-directory-growth-first)
+   independently. Reserve and grow the function directory fallibly as
+   entries decode. Keep forward references, cancellation, truncation errors
+   and valid large inputs. Verify allocation refusal at the reader.
+2. **Compact storage** · Keep [the existing sequence before P2c](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).
+   Include downstream root solving and predecessor storage in its exit
+   criteria. The four observed threshold pairs and the backward implication
+   belong to this single change sequence.
+3. **Package scale** · Address [A11.1](architecture-audit/README.md#remove-the-hidden-package-ceilings-at-their-owner)
+   in the [package follow-ups](#package-acceptance-and-follow-ups).
+   Cover fresh and incremental environments, including default aliases,
+   before removing either graph-wide cap. Preserve caller policy.
+4. **Local simplification** · Start with [parameter lowering and sealed
+   field coverage](architecture-audit/README.md#smaller-changes-with-a-narrow-proof).
+   Group closure, entry, resume and URI reuse with their owning changes.
+   Demonstrate the work removed on the same inputs and compare error order.
+5. **Measure first** · For [MIR retention, Native copies, Watch aliases and
+   Buffer occupancy](architecture-audit/README.md#changes-that-need-evidence-or-consumer-migration),
+   require allocation or traversal counts before changing representations.
+   Keep each proof within its actual owner and lifetime.
+
+The [old module sweeps, whole-image successor, duplicate slot indexes
+and per-request tier vector](architecture-audit/README.md#superseded-findings)
+are retired findings. The [explorer](../tools/architecture-viewer/README.md#project-coverage-plan)
+is paused at P2 and has no bearing on implementation acceptance.
 
 ### Runtime execution model review
 

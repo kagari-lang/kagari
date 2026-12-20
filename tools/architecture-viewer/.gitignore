@@ -1,0 +1,4 @@
+dist/
+src/snapshot.json
+src/project/inventory.json
+*.tsbuildinfo

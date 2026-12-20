@@ -1,0 +1,26 @@
+{
+  "name": "kagari-architecture-explorer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "snapshot": "node --experimental-strip-types scripts/snapshot.mjs",
+    "dev": "npm run snapshot && vite",
+    "build": "npm run snapshot && tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "lucide-react": "^0.562.0",
+    "@fontsource-variable/inter": "^5.2.8",
+    "@fontsource-variable/jetbrains-mono": "^5.2.8"
+  },
+  "devDependencies": {
+    "vite": "^7.2.4",
+    "vite-plugin-singlefile": "^2.3.0",
+    "@lezer/rust": "^1.0.2",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.3"
+  }
+}

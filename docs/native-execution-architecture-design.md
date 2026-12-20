@@ -6593,14 +6593,15 @@ concurrent builds or tracing. Keep historical Windows results separate.
     Follow [S1–S3](#p2b-s-implementation-sequence) after V6. Complete the
     [scale cases](#large-project-acceptance) before H0.
 12. **[Incremental hot reload](architecture/runtime/reload.md).**
-    Implemented through H7. The [scale and startup comparison](performance-baseline.md#incremental-reload-and-tiered-startup)
+    Local acceptance through [HR7](performance-baseline.md#hr7-paired-acceptance).
+    The [scale and startup comparison](performance-baseline.md#incremental-reload-and-tiered-startup)
     separates cold KAPP activation, warm execution, publication,
     adoption and reclamation. Keep the [reload performance criteria](#hot-reload-acceptance)
     for later native work.
 13. **[Compact verifier storage](#compact-verifier-storage-after-hot-reload).**
-    Start after H7. Reuse its body ownership model and baseline. Remove
-    repeated expansion and bound backward analysis before relaxing the
-    forward flow limit. Replace Watch snapshots with per-word changes.
+    Use the post-HR7 baseline. Remove repeated expansion and bound
+    backward analysis and VM root solving before relaxing the forward
+    flow limit. Replace Watch snapshots with per-word changes.
 14. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
    Eliminate private cursors, adapters and temporary aggregates after
    Route B. Include the [VL3 collision result comparison](value-layout-design.md#vl3-eliminate-temporary-aggregates).
@@ -10095,9 +10096,10 @@ prove all Compact bodies and honor explicit JIT entry requirements.
 
 #### Compact verifier storage after hot reload
 
-**Queued after [H7](performance-baseline.md#incremental-reload-and-tiered-startup), before P2c.**
-Use H7's code ownership and measurements as the baseline. Keep the
-[P2b-S protections](#p2b-s-verification) during reload work. The goal is to
+**Queued after [HR7](performance-baseline.md#hr7-paired-acceptance), before P2c.**
+Use current reload ownership and the [replayed threshold pairs](architecture-audit/README.md#priorities-on-main)
+as the baseline. Keep the [P2b-S protections](#p2b-s-verification) until
+each replacement is verified. The goal is to
 retire five fixed per-body byte ceilings by eliminating the allocations
 they protect or bounding the remaining expansion at its consumer.
 [Verification](spec/bytecode.md#verification-requirements) and
@@ -10200,6 +10202,26 @@ pass, release one group before processing the next. Include live window
 pairs and grouping costs in the peak. Keep ordinary acyclic paths to one
 pass. Sparse storage alone cannot justify deleting either guard.
 
+**Downstream requirement for step 3.** [Root preparation](../crates/kagari-bytecode/src/native/jit.rs#L67-L113)
+can call the [local root solver](../crates/kagari-bytecode/src/verify/roots.rs#L44-L111)
+for an ordinary function with references even without JIT or Await.
+It propagates one word at a time but keeps `input` and `killed` for every
+block and word. At 8,192 blocks and 32,768 references, admitting the
+example above would expose `8,192 × 512 × 16 = 64 MiB` of lanes alone.
+The current rejection precedes this allocation.
+
+Before increasing accepted widths, bound live lanes, predecessor storage,
+the reverse recording pass and repeated edge visits together. Evaluate
+reusing step 2's word grouping strategy for this independent solver.
+Preserve exact roots before and after each instruction and at suspended
+calls, usage counts where requested and placement-specific maps. Account for checked growth and cancellation.
+Measure peak simultaneous lanes and retained runs on chains, joins and
+cycles. Compare maps to a small independent solution. Exercise
+[complete installations](../crates/kagari-runtime/src/code/compiled.rs#L169-L208)
+and [patches](../crates/kagari-bytecode/src/patch.rs#L210-L226) with JIT
+off, canonical Native placement and changed placement. Verify a collection
+at an active frame and a suspended frame independently.
+
 **4. Replace Watch snapshots (`MAX_WATCH_BYTES`, 32 MiB).** The
 [Watch sweep](../crates/kagari-bytecode/src/verify/origins.rs) charges two
 events per interval, one alias count per local and a mask containing
@@ -10262,7 +10284,7 @@ encodes XOR changes and [.NET 9](https://github.com/dotnet/runtime/blob/v9.0.0/s
 indexes chunks of lifetime transitions. Kagari must also recover debugger
 demand and resume the exact leased body after reload.
 
-**Exit evidence.** Compare each change with the same H7 inputs. Vary
+**Exit evidence.** Compare each change with the same post-HR7 inputs. Vary
 shared Switch uses, mixed calls, block count, slot width, staged writes
 and Await count independently across the old thresholds. Isolate the
 backward solver while forward admission masks its old limit, then repeat
