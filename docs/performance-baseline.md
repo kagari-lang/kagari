@@ -15697,3 +15697,128 @@ alternates between retained and ordinary code. The final local selection passed
 28 tests across Sema, the compiler, bytecode, Runtime, SDK and actual JIT.
 Full workspace tests, deployment and exhaustive feature, platform and
 backend combinations remain for CI.
+
+## Mixed package scaling and import resolution
+
+The first measured superlinear cost in source updates is in
+[HIR import resolution](../crates/kagari-hir/src/imports/resolve.rs#L516-L544).
+Each visibility query enumerates strong bindings across all namespaces
+to recover declarations for one target. At 494,852 generated lines this
+walk took 10.24 s within a 10.71 s instrumented import solve. The
+[roadmap](implementation-roadmap.md#incremental-build-follow-ups) owns the
+follow-up. The experiment changed no production code.
+
+### Reported end-to-end measurements
+
+The supplied run used the six [mixed archetypes](../scripts/mega_scale.py)
+and the [SDK runner](../crates/kagari/examples/mega_scale.rs). These are
+reported figures. The original raw report, host, toolchain, parallelism,
+cache state and repetitions were unavailable for independent confirmation.
+The generator and runner are at `2a9b5244a`. The generator counts newlines
+and files including the manifest.
+
+| Reported metric | 100k | 500k |
+| --- | ---: | ---: |
+| Files / lines / MiB | 247 / 97,490 / 2.97 | 1,207 / 494,852 / 15.25 |
+| VM source startup / process peak MiB | 9.08 s / 522.3 | 83.82 s / 2,438.1 |
+| KAPP production / artifact MiB | 14.46 s / 2.75 | 91.65 s / 13.78 |
+| KAPP verification / link, ms | 195.2 / 141.2 | 1,073.2 / 692.7 |
+| Eager source startup / process peak MiB | 30.87 s / 641.5 | 220.66 s / 2,660.8 |
+| VM / eager warm call, ms | 0.446 / 0.406 | 0.822 / 0.394 |
+| Three leaf replacements, s | 1.009 / 0.974 / 0.855 | 17.64 / 17.57 / 17.96 |
+| Shared helper / new declaration / rejected edit, s | 0.938 / 0.989 / 0.834 | 17.30 / 19.02 / 18.64 |
+
+The three initial checksums agreed for one seed. The [orchestrator](../scripts/mega_scale.py#L1085-L1167)
+passes the six edits only to the eager process. Five succeed and one must
+be rejected. The checks cover changed or unchanged checksum and a retained
+capture calling the current leaf. They do not compare exact post-edit
+values on all three routes. The invalid edit changes the installed
+signature. The original check accepts any rejection. The shared helper
+changes a body, without requiring every caller to be recompiled.
+
+The [router](../scripts/mega_scale.py#L827-L865) visits 13 of 197 or 997
+L2 modules plus the stress paths. It does not measure function coverage.
+The VM and eager timers include engine creation through shared installation.
+Their 136.84 s difference at 500k cannot be attributed solely to Cranelift.
+KAPP production includes its own source build, serialization and file write.
+Verification starts after reading the bytes. Link includes provider setup.
+Peaks cover the child process, including reloads for eager. The observed
+ratios do not establish a complexity class, a default execution mode or a
+ten-million-line capacity.
+
+### Local stage isolation
+
+Windows 11 x64 10.0.26300, i9-12900K, 24 logical processors, about 64 GiB
+RAM, rustc 1.100.1 MSVC. Main `ab8c95cd3` has the same Rust sources as
+`2a9b5244a`. Use the workspace release build and default parallelism,
+default features plus `source,stdlib,jit`. Temporary timing copies of
+the SDK and then HIR and Sema used the same dependencies and rustc
+optimization level 3. Build time excluded. Run one process per size in
+ascending order, local files recently generated, no cache flush or warmup
+repetitions for the stage probes. These single observations isolate work.
+They are unsuitable for stable speedup estimates.
+
+```text
+cargo build --release --locked -p kagari --features source,stdlib,jit --example mega_scale
+uv run python -B scripts/mega_scale.py --steps 100k 250k 500k --generate-only --out-dir target/mixed-review
+```
+
+**VM path.** In a temporary runner, keep the file writes and closure
+assertions. Apply leaf 1 and 3 via [package reload](../crates/kagari/src/program/reload.rs#L142-L151)
+and leaf 2 via [file replacement](../crates/kagari/src/program/reload.rs#L125-L141)
+in the same VM installation. Then submit the generated invalid content on
+both routes, restoring the file after each rejection. Skip the separate
+shared and additive steps for this probe. Both rejections reported a
+changed installed source declaration. Time acquisition and preparation in
+[revise](../crates/kagari/src/program/reload.rs#L87-L112), and split
+[check, admission, lowering, emission and patch preparation](../crates/kagari/src/engine/source/replay/patch.rs#L52-L89).
+The edits and order differ, so these rows are diagnostic comparisons.
+
+| VM measurements in ms | 97,490 lines | 247,708 lines |
+| --- | ---: | ---: |
+| Package leaf 1 / 3 total | 770 / 805 | 3,225 / 2,938 |
+| Package discovery for leaf 1 | 128 | 314 |
+| Package analysis for leaf 1 | 500 | 2,536 |
+| File leaf 2 total | 395 | 1,921 |
+| File leaf 2 replacement / analysis / update check | 0.34 / 379 / 9.84 | 0.75 / 1,877 / 22.78 |
+| Rejection via package / files | 729 / 381 | 2,815 / 2,183 |
+
+Patch emission and preparation together took under 1 ms per successful
+leaf in this probe. [File analysis](../crates/kagari/src/engine/source/inputs.rs#L315-L343)
+can share parsed documents but still enters [declaration preparation](../crates/kagari-sema/src/db/declarations.rs#L85-L125).
+That work precedes the check that rejects a changed signature.
+
+**Snapshot path.** Use `ProjectInputs::load`, a standard source session
+and `analyze_package`. Take the assembled physical sources from the view.
+Time [graph construction](../crates/kagari-hir/src/imports/builder.rs#L58-L72)
+inside a fresh `SemanticDb::snapshot`, then replay identical inputs through
+`SourceReuse::snapshot` in a new database with the first view alive.
+The first probe used the leaf-edited inputs at 100k and 250k and the
+original input at 500k. Unchanged replays spent 326, 1,829 and 10,901 ms
+in [solve](../crates/kagari-hir/src/imports/solver.rs#L147-L325).
+At 500k, source preparation itself took 0.35 ms on this replay. A separate
+prefix lookup experiment removed 11,860,408 module key visits from
+[path dependencies](../crates/kagari-hir/src/imports/catalog.rs#L1069-L1091)
+but solver time remained above 10 s.
+
+**Visibility experiment.** Regenerate all inputs before this comparison.
+Build a temporary map from each resolved target to all original strong
+declaration and module-declaration owner/visibility pairs at solver entry.
+Compare every query with the original full scan, including the empty set
+case. Then run a fresh snapshot using only the map, followed by unchanged
+replay. Keep the existing path dependency scan in all three. Times below
+include index construction in both fresh solves. The scan column is
+nested within the comparison solve. Fixed order and instrumentation can
+affect the results.
+
+| Lines | Logical modules | Visibility decisions | Original scans, ms | Comparison solve, ms | Indexed fresh solve, ms | Indexed unchanged solve, ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 97,490 | 296 | 2,489 | 293 | 343 | 33 | 33 |
+| 247,708 | 656 | 5,074 | 1,724 | 1,866 | 93 | 99 |
+| 494,852 | 1,256 | 9,379 | 10,237 | 10,708 | 213 | 199 |
+
+All 16,942 comparisons agreed. The three variants matched on module
+visits, changed entries and candidate work per size. At 500k these were
+1,354, 1,256 and 69,580. These counters omit the scan inside each query.
+This probe stops at the import graph. It does not demonstrate correctness
+for all re-exports, a production memory bound, or an end-to-end reload time.

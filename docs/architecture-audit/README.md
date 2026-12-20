@@ -7,6 +7,16 @@ stays at P2 on its separate `a792f802e` snapshot.
 
 ## Priorities on main
 
+### Address source reload scaling in HIR
+
+The [mixed package investigation](../performance-baseline.md#mixed-package-scaling-and-import-resolution)
+found a separate whole-catalog scan in [import visibility](../../crates/kagari-hir/src/imports/resolve.rs#L516-L544).
+At 500k, scanning every declaration for each target took 10.24 s within
+a 10.71 s isolated import solve. Source reuse still rebuilds this graph.
+The [incremental build follow-up](../implementation-roadmap.md#incremental-build-follow-ups)
+owns the change and end-to-end verification. The A01.1 compiler scheduling
+finding remains retired.
+
 ### Fix directory growth first
 
 [A05.1](a05.md) still applies. [Header::read](../../crates/kagari-bytecode/src/wire/archive/header.rs#L179-L197)

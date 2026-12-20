@@ -2199,6 +2199,43 @@ when changing these boundaries.
 
 ### Incremental build follow-ups
 
+**First source-scale priority — HIR import visibility.** The
+[mixed package measurements](performance-baseline.md#mixed-package-scaling-and-import-resolution)
+show repeated work before incremental body checking. A single modified
+leaf remains slow even through `reload_files`. At 500k, 9,379
+[visibility decisions](../crates/kagari-hir/src/imports/resolve.rs#L516-L544)
+each scan every namespace. This is separate from the retired module
+sweeps in the compiler's generic worklist.
+
+1. Resolve declaration visibility by target in the current HIR catalog.
+   Prefer an existing declaration or scope lookup. Where multiple owners
+   are possible, compare a solver-local grouping with direct lookup.
+   Keep the [scope rule](../crates/kagari-types/src/visibility.rs#L25-L37)
+   at each use. Prove which declaration contributions stay stable while
+   draft bindings change. Cover multiple and missing candidates, private,
+   parent and package scopes, aliases, re-export chains, globs, cycles,
+   conflicts, cancellation and source revision changes. Compare to the
+   original decisions on temporary controls. Keep convergence checks.
+2. Separately measure [path dependency enumeration](../crates/kagari-hir/src/imports/catalog.rs#L1069-L1091).
+   Probe actual path prefixes in the existing module index. Keep package
+   roots, relative paths, aliases and dependencies on missing terminals.
+   Count keys visited independently of solver iterations.
+3. Repeat mixed 100k, 250k and 500k in alternating order on fresh copies.
+   Compare the same leaf and rejection via package and file reload, with
+   discovery, snapshot, checking, patch, publication and first call split.
+   Compare a body edit with an actual dependency or interface change.
+   Check the intended error, last good behavior, retained closure and exact
+   post-edit results against a fresh build. Measure peak and retained
+   memory by owner. Repeat cold compilation and KAPP production separately.
+4. Use the next million-line case to locate the next bottleneck. Compare
+   VM, tiered and eager on matched execution coverage, including actual
+   machine entries and background completion. Separate projection, backend
+   compilation and cold code from warm calls. For larger sizing probes
+   vary file count and body size independently. Measure single and split
+   packages before selecting a storage or package migration. Keep
+   [integrated acceptance](native-execution-architecture-design.md#large-project-acceptance)
+   distinct from any ten-million-line projection.
+
 The [four-package measurements](../benchmarks/README.md#incremental-builds-and-source-reload)
 show substantial provider setup even on a complete CLI hit. Partial hits
 reduce work counts without a consistent latency gain on this graph.
@@ -2554,29 +2591,69 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Cross-layer audit follow-ups
 
-The [post-HR7 review](architecture-audit/README.md) reconciles A01–A12
-against `2a9b5244a`. Use these priorities within the existing owners.
+This section combines [A01–A12 after HR7](architecture-audit/README.md)
+and the [mixed package measurements](performance-baseline.md#mixed-package-scaling-and-import-resolution).
+The priorities below apply to this review. The linked plans own implementation
+and acceptance. Keep the Compact sequence before P2c.
 
-1. **Archive reader** · Fix [A05.1](architecture-audit/README.md#fix-directory-growth-first)
-   independently. Reserve and grow the function directory fallibly as
-   entries decode. Keep forward references, cancellation, truncation errors
-   and valid large inputs. Verify allocation refusal at the reader.
-2. **Compact storage** · Keep [the existing sequence before P2c](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).
-   Include downstream root solving and predecessor storage in its exit
-   criteria. The four observed threshold pairs and the backward implication
-   belong to this single change sequence.
-3. **Package scale** · Address [A11.1](architecture-audit/README.md#remove-the-hidden-package-ceilings-at-their-owner)
-   in the [package follow-ups](#package-acceptance-and-follow-ups).
-   Cover fresh and incremental environments, including default aliases,
-   before removing either graph-wide cap. Preserve caller policy.
-4. **Local simplification** · Start with [parameter lowering and sealed
+**P0 — Two independent changes**
+
+1. **HIR import visibility.** [Resolve declarations by target](#incremental-build-follow-ups).
+   In the 500k probe, 9,379 queries spent 10.24 s scanning all namespaces.
+   The temporary index matched 16,942 decisions across three sizes. Verify
+   re-export rules across changing scopes and measure complete compilation,
+   leaf edits and rejected edits on both reload routes before claiming a gain.
+2. **Archive directory allocation.** [A05.1](architecture-audit/README.md#fix-directory-growth-first)
+   reserves all function records before decoding the first identity. Grow
+   fallibly as entries decode. Preserve forward references and cancellation.
+   Exercise valid large directories, early truncation and allocation refusal.
+
+**P1 — Remove repeated work and replace incidental limits**
+
+3. **Source snapshots and import paths.** After the visibility fix, measure
+   [package and file reload](#incremental-build-follow-ups) separately.
+   Replace per-path module scans with prefix lookups, including missing
+   terminals. Count unrelated visits and use the residual cost to decide
+   which declaration facts can survive an edit. Preserve dependency changes.
+4. **Compact and VM storage.** Follow the [five-limit plan](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload).
+   Share mixed operands and Switch offsets, bound backward scratch and
+   retained Await maps, then bound VM root solving and predecessor storage
+   before relaxing forward admission. Index Watch changes per word.
+   Recheck the four threshold pairs and isolate the masked backward limit.
+   Keep optional Watch failure separate from required verification.
+5. **Package environment.** [A11.1](#package-acceptance-and-follow-ups)
+   caps construction at 4,096 packages and 16,384 aliases. Bound actual growth
+   across fresh construction, lookup, owner insertion and default imports.
+   Preserve explicit caller policy, alias validity and cycle checks.
+6. **Repeated proofs and lookups.** Start with [parameter types and verified
    field coverage](architecture-audit/README.md#smaller-changes-with-a-narrow-proof).
-   Group closure, entry, resume and URI reuse with their owning changes.
-   Demonstrate the work removed on the same inputs and compare error order.
-5. **Measure first** · For [MIR retention, Native copies, Watch aliases and
-   Buffer occupancy](architecture-audit/README.md#changes-that-need-evidence-or-consumer-migration),
-   require allocation or traversal counts before changing representations.
-   Keep each proof within its actual owner and lifetime.
+   Then review closure signatures, URI clipping, VM entry and task resume
+   at their owners. Count work removed and compare error order. Reuse ends
+   when the input, placement, authority or selected image can change.
+
+**P2 — Collect evidence before choosing a redesign**
+
+7. **Compiler memory.** Record peak and retained bytes by stage during the
+   P0 rerun. Separate source, HIR, Sema, MIR point facts, Compact and Native
+   copies. Investigate [logical roots and pre-edit lifetimes](architecture-audit/README.md#changes-that-need-evidence-or-consumer-migration)
+   first. Keep physical GC and suspension roots independent. Compare single
+   and split packages before committing to a package migration.
+8. **Execution mode and Native preparation.** Compare VM, tiered and eager
+   under equal execution coverage. Separate source work, projection, backend
+   compilation, background completion and actual machine entries. Measure
+   unchanged graph copies and standalone guard reuse. Keep independent
+   artifact verification and fallback behavior.
+9. **Runtime traversal.** Count Host graph visits for identical Watch aliases
+   and header reads for Buffer prefixes. Test overlapping graphs with different
+   borrow permissions, holes within capacity, cancellation and collection
+   before sharing decisions or processing spans.
+
+**Scale acceptance.** Repeat 100k, 250k and 500k on fresh inputs with
+matched edits. Report the first blocker, phase costs, peak memory and retained
+bytes. Check exact outcomes against fresh builds, the intended rejection,
+rollback and retained closures. Then run the [million-line integration case](native-execution-architecture-design.md#large-project-acceptance).
+Use 3M and 10M as staged sizing probes, varying file count and body size
+independently. Report only the sizes and routes actually exercised.
 
 The [old module sweeps, whole-image successor, duplicate slot indexes
 and per-request tier vector](architecture-audit/README.md#superseded-findings)
