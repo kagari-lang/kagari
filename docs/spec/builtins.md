@@ -33,7 +33,8 @@ identities, including associated members, constructors, documentation and naviga
 | `core::ops` | Operator traits, Index, Fn, Try, FromResidual, ControlFlow, RangeBounds, range types and Bound |
 | `core::cmp` | PartialEq, Eq, PartialOrd, Ord and Ordering |
 | `core::hash` | Hash |
-| `core::fmt` | Debug and Display |
+| `core::fmt` | Debug, Display, Number, Radix and Real |
+| `core::panic` | `panic`, `assert`, `assert_eq`, `assert_ne`, `assert_with`, `assert_eq_with` and `assert_ne_with`. See [explicit failures](failure-semantics.md#explicit-script-failures). |
 | `core::convert` | From, Into, TryFrom and TryInto |
 | `core::iter` | Iterator, Iterable, IteratorExt, FromIterator, Sum, Product and authored lazy adapter types |
 | `core::str` | FromStr |
@@ -51,6 +52,7 @@ identities, including associated members, constructors, documentation and naviga
 | `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
 | [`std::debug`](error-reporting.md#explicit-script-backtraces) | `Backtrace::capture()` saves the current script stack as text; import `Backtrace` explicitly |
 | [`std::json`](json.md) | Bounded JSON DOM, parser, formatter and explicit conversion traits |
+| [`std::log`](embedding-api.md#build-features-and-installation) | Structured events for an explicitly installed sink |
 | `std::io` | Host-backed `print(String)` and `println(String)`, installed separately |
 
 Corresponding `std::ops`, `std::cmp`, `std::hash`, `std::fmt`, `std::convert`,
@@ -70,7 +72,8 @@ supplies source, not Runtime bindings.
 
 `std::prelude` explicitly exports Vec, Iterator, Iterable, IteratorExt, FromIterator, PartialEq,
 Eq, PartialOrd, Ord, From, Into, TryFrom, TryInto, Default, Fn, Option, Result, Some, None,
-Ok, Err, String, Future, Task, TaskScope, SpawnError and FloatMath. `join` and `try_join`
+Ok, Err, String, Future, Task, TaskScope, SpawnError, FloatMath, panic, assert,
+assert_eq, assert_ne, assert_with, assert_eq_with and assert_ne_with. `join` and `try_join`
 require an explicit import or qualified call. Iterable is a retained Kagari extension.
 The selected prelude participates as a module dependency. Its public type and value
 names are weak private bindings, not written imports or implicit re-exports. Local
@@ -118,7 +121,7 @@ cycle checks, bounds, shared Task waits and cancellation ownership.
 
 ## Foundation trait inventory
 
-Core supplies 35 traits without optional stdlib. Stdlib adds six collection
+Core supplies 38 traits without optional stdlib. Stdlib adds six collection
 interfaces and the `FloatMath` extension trait. Declaration availability does not
 by itself imply a matching executable binding.
 
@@ -133,14 +136,14 @@ by itself imply a matching executable binding.
 | Unary operators | Neg, Not |
 | Indexing and calls | Index, Fn |
 | Ranges | RangeBounds |
-| Formatting | Debug, Display |
+| Formatting | Debug, Display, Number, Radix, Real |
 | Conversion | From, Into, TryFrom, TryInto |
 | Propagation | Try, FromResidual |
 | Parsing | FromStr |
 | Construction and aggregation | Default, FromIterator, Sum, Product |
 
 The [foundation ownership partition](../architecture.md#core-trait-inventory) has
-26 compiler-recognized core traits, nine ordinary core traits and six optional
+26 compiler-recognized core traits, twelve ordinary core traits and six optional
 collection interfaces. `FloatMath` is an ordinary std extension trait, not a
 language role. Sema checks role identity and shape on the authored declarations.
 Providers can reference these traits and supply closed Native implementations
@@ -514,7 +517,9 @@ even for an empty result. Repeated references preserve object identity.
 
 String is an immutable value. Ordinary cooked strings support
 [identifier-only interpolation](syntax.md#interpolated-strings): `{name}` selects
-Display and `{name:?}` selects Debug through checked formatting contracts. Each
+Display and `{name:?}` selects Debug through checked formatting contracts.
+Static layout uses Display text. Numeric options select Number, Radix or Real
+through ordinary Core calls with constant arguments. Each
 occurrence reads then formats its value before the next name is read, including
 repeated names and statics with lazy initialization. Primitive formatting is
 language-supplied: explicit `Debug` and `Display` impls for primitive types are

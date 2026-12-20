@@ -79,7 +79,20 @@ under their respective features.
 | `std-random` | `StdModule::Random` | Collections |
 | `std-debug` | `StdModule::Debug` | |
 | `std-io` | `StdModule::Io` | |
-| `stdlib` | `with_stdlib()` | All six groups |
+| `stdlib` | `with_stdlib()` | All six groups above |
+| `std-log` | `with_log_sink(sink)` | Selects Log and supplies the destination |
+
+A host implements [`kagari::log::Sink`](../../crates/kagari-stdlib/src/log.rs).
+The sink is shared by that installation. `enabled` filters by level and
+target. `write` receives an owned `Event` with ordered, potentially repeated
+keys and typed values. Returning false yields `Err(LogError::Rejected)`.
+Filtered writes return `Ok(())`. Script arguments are evaluated eagerly.
+Use `std::log::enabled` before constructing expensive arguments.
+
+`with_stdlib()` preserves explicit selections in either order. Selecting
+`StdModule::Log` without a sink fails engine construction. The CLI
+`full-stdlib` build explicitly installs a stderr sink. Neither enabling a
+feature nor loading an artifact grants another engine that destination.
 
 For example, a host built with `stdlib` may still create one engine with
 `Engine::builder().with_std_modules([StdModule::Math]).build()?` and another
@@ -87,7 +100,7 @@ with all six groups. Selections form a union. The math-only engine sees
 `std::math::gcd` and has no `Vec` in either the prelude or the explicit
 collections namespace. No other group opts into I/O. `with_output` accepts a
 shared sink taking the borrowed message and the suffix (`""` or `"\\n"`).
-Building with a sink requires I/O. Its default sink writes to stdout.
+Building with an output sink requires I/O. Its default sink writes to stdout.
 `with_json_limits` sets the adapter's byte limits. The selected documents,
 aliases, prelude and installed bindings agree for checking and linking.
 Each group has a [verified product and map](../../crates/kagari-stdlib/image).
@@ -99,6 +112,10 @@ Initialization can fail at build time. `link_aot` takes a previously authenticat
 and loaded bundle, a policy and a cancellation token. See the
 [trusted host](../../crates/kagari/examples/aot_host.rs). Native deployment
 requires separate trust in executable code.
+
+The [Core failure contract](failure-semantics.md#explicit-script-failures)
+defines the `ExecutionError::kind()` outcomes for explicit Script failures.
+Use `location()` to inspect the reported frame and `code()` for its diagnostic.
 
 ## Ownership models
 

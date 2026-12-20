@@ -3,7 +3,33 @@
 use alloc::string::String;
 
 /// Write text to the installed output sink without a newline.
+///
+/// Successive calls append to the same line. Use `println` to finish it.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::io::print;
+///
+/// fn main() {
+///     print("Loading ");
+///     print("42%");
+/// }
+/// ```
 pub native fn print(message: String);
 
 /// Write text followed by a newline to the installed output sink.
+///
+/// Use `std::log` when the host should filter messages by level or inspect fields.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::io::println;
+///
+/// fn main() {
+///     val count = 3;
+///     println("Loaded {count} records.");
+/// }
+/// ```
 pub native fn println(message: String);

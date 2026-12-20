@@ -86,6 +86,8 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "iter"),
             #[cfg(feature = "json")]
             module!("std", "json"),
+            #[cfg(feature = "log")]
+            module!("std", "log"),
             #[cfg(feature = "math")]
             module!("std", "math"),
             #[cfg(feature = "math")]

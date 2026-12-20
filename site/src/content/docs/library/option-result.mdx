@@ -1,0 +1,91 @@
+---
+title: Option and Result
+description: Handle absence, preserve errors and choose between eager and lazy fallbacks with tested library examples.
+---
+
+import { page } from '@site/links.mjs';
+import LibraryExamples from '@components/LibraryExamples.astro';
+
+Use `Option<T>` for a lookup that may miss. Use `Result<T, E>` when the
+caller needs to know why an operation failed. The standard prelude supplies
+both types and the constructors `Some`, `None`, `Ok` and `Err`.
+
+## Choose the return type
+
+A store may have zero items in stock. Treating a missing record as zero
+would hide a misspelled product code. Here the lookup reports absence
+and the checkout policy supplies the error.
+
+```kgr
+use std::collections::HashMap;
+
+fn stock(items: HashMap<String, i32>, code: String) -> Result<i32, String> {
+    items.get(code).ok_or_else(|| "unknown item: {code}")
+}
+
+fn main() {
+    val items = HashMap::from_entries([("tea", 0), ("coffee", 4)]);
+    assert_eq(stock(items, "tea").unwrap(), 0);
+    assert_eq(stock(items, "milk").unwrap_err(), "unknown item: milk");
+}
+```
+
+For early returns, see <a href={page('language/error-handling')}>propagation with `?`</a>.
+Expand a signature below for its behavior, a runnable example and the declaration.
+
+## Test a condition
+
+`is_some_and` only calls the predicate on a present value. If the next
+step needs the value too, `match` gives you the payload in the same branch.
+
+<LibraryExamples owner="Option" path="library/core/core/option.kgr" methods={['is_some', 'is_none', 'is_some_and']} />
+<LibraryExamples owner="Result" path="library/core/core/result.kgr" methods={['is_ok', 'is_err', 'is_ok_and', 'is_err_and']} />
+
+## Transform or chain
+
+| Callback result | Start with `Option<T>` | Start with `Result<T, E>` |
+| --- | --- | --- |
+| An ordinary value `U` | `map` gives `Option<U>` | `map` gives `Result<U, E>` |
+| Another lookup or fallible operation | `and_then` passes on `None` | `and_then` passes on `Err(e)` |
+| A decision about the existing value | `filter` keeps a match | Use `match` to supply a failure reason |
+| A new error type | `ok_or_else` explains absence | `map_err` converts only the error |
+
+<LibraryExamples owner="Option" path="library/core/core/option.kgr" methods={['map', 'and_then', 'filter', 'ok_or', 'ok_or_else']} />
+<LibraryExamples owner="Result" path="library/core/core/result.kgr" methods={['map', 'and_then', 'map_err']} />
+
+## Supply a fallback
+
+`unwrap_or(load())` calls `load` even when a value is present. Use
+`unwrap_or_else` when the fallback is expensive, can fail or changes state.
+For `Option` the callback takes no arguments. For `Result` it receives the error.
+Use `or_else` if recovery can itself miss or fail.
+
+<LibraryExamples owner="Option" path="library/core/core/option.kgr" methods={['unwrap_or', 'unwrap_or_else', 'unwrap_or_default', 'or_else']} />
+<LibraryExamples owner="Result" path="library/core/core/result.kgr" methods={['unwrap_or', 'unwrap_or_else', 'unwrap_or_default', 'or_else']} />
+
+## Combine layers
+
+`flatten` removes one repeated outer type. `transpose` swaps two different
+layers. For example, reading an optional configuration value gives three
+possible outcomes after `Option<Result<T, E>>.transpose()`.
+
+| Input | Output | Meaning |
+| --- | --- | --- |
+| `None` | `Ok(None)` | No setting supplied |
+| `Some(Ok(v))` | `Ok(Some(v))` | A usable setting |
+| `Some(Err(e))` | `Err(e)` | Invalid setting. Propagate the error with `?` |
+
+Converting to `Option` with `ok` or `err` discards the opposite payload.
+
+<LibraryExamples owner="Option" path="library/core/core/option.kgr" methods={['flatten', 'transpose']} />
+<LibraryExamples owner="Result" path="library/core/core/result.kgr" methods={['flatten', 'transpose', 'ok', 'err']} />
+
+## Assert an invariant
+
+Use `expect` to explain why a value must exist. A wrong variant stops
+execution. Returning `Err` allows the caller to recover from bad input.
+See <a href={page('library/overview#assertions')}>assertions and panic helpers</a>
+for checks that do not extract a payload.
+
+<LibraryExamples owner="Option" path="library/core/core/option.kgr" methods={['expect', 'unwrap']} />
+<LibraryExamples owner="Result" path="library/core/core/result.kgr" methods={['expect', 'expect_err', 'unwrap', 'unwrap_err']} />

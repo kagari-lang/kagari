@@ -229,10 +229,10 @@ test('update bases retain ordinary captures before identifier interpolation', ()
 });
 
 test('attribute paths and interpolation delimiters win over generic names and punctuation', () => {
-  const text = '#[tool::meta] fn main() { "{x:?}" }';
+  const text = '#[tool::meta] fn main() { "{x:?} {id:04X}" }';
   const found = captures(text);
   for (const name of ['tool', 'meta']) assert.equal(effectiveCapture(found, text.indexOf(name)), 'attribute');
-  for (const needle of ['{x', ':?', '?}', '}"']) {
+  for (const needle of ['{x', ':?', '?}', ':04', '4X', '}"']) {
     assert.equal(effectiveCapture(found, text.indexOf(needle)), 'punctuation.special', needle);
   }
 });

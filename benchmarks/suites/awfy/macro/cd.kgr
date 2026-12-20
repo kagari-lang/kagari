@@ -26,8 +26,9 @@ struct TreeNode<K, V> {
     var left: Option<TreeNode<K, V>>,
     var right: Option<TreeNode<K, V>>,
     var parent: Option<TreeNode<K, V>>,
-    var red: bool
+    var red: bool,
 }
+
 // Compare links by node identity, never by key or by the contents of a subtree.
 impl<K, V> PartialEq for TreeNode<K, V> {
     fn eq(self, other: Self) -> bool {
@@ -38,18 +39,14 @@ impl<K, V> PartialEq for TreeNode<K, V> {
 fn require_node<K, V>(link: Option<TreeNode<K, V>>) -> TreeNode<K, V> {
     match link {
         Some(node) => node,
-        None => {
-            // A missing required link violates the tree invariants. Raise a bounds trap.
-            val empty: [TreeNode<K, V>] = [];
-            empty[0]
-        }
+        None => core::panic::panic("missing required tree node"),
     }
 }
 
 fn is_red<K, V>(link: Option<TreeNode<K, V>>) -> bool {
     match link {
         Some(node) => node.red,
-        None => false
+        None => false,
     }
 }
 
@@ -95,16 +92,16 @@ impl<K, V> TreeNode<K, V> {
 
 struct TreeEntry<K, V> {
     val key: K,
-    val value: V
+    val value: V,
 }
 
 enum InsertResult<K, V> {
     Inserted(TreeNode<K, V>),
-    Replaced(V)
+    Replaced(V),
 }
 
 struct RedBlackTree<K, V> {
-    var root: Option<TreeNode<K, V>>
+    var root: Option<TreeNode<K, V>>,
 }
 
 impl<K: Comparable, V> RedBlackTree<K, V> {
@@ -128,7 +125,7 @@ impl<K: Comparable, V> RedBlackTree<K, V> {
         Some(self.find_node(key)?.value)
     }
 
-    fn for_each(self, action: fn(TreeEntry<K, V>) ->()) {
+    fn for_each(self, action: fn(TreeEntry<K, V>) -> ()) {
         if val Some(root) = self.root {
             var current = Some(root.minimum());
             while val Some(node) = current {
@@ -189,7 +186,7 @@ impl<K: Comparable, V> RedBlackTree<K, V> {
             InsertResult::Inserted(added) => added,
             InsertResult::Replaced(old) => {
                 return Some(old);
-            }
+            },
         };
         while val Some(parent) = node.parent {
             if !parent.red {
@@ -222,11 +219,11 @@ impl<K: Comparable, V> RedBlackTree<K, V> {
         val target = self.find_node(key)?;
         val removed = match (target.left, target.right) {
             (Some(_), Some(_)) => require_node(target.successor()),
-            _ => target
+            _ => target,
         };
         val child = match removed.left {
             Some(_) => removed.left,
-            None => removed.right
+            None => removed.right,
         };
         self.replace_node(removed, child);
         if !removed.red {
@@ -289,7 +286,7 @@ impl<K: Comparable, V> RedBlackTree<K, V> {
 }
 
 struct CallSign {
-    val value: i32
+    val value: i32,
 }
 
 impl Comparable for CallSign {
@@ -306,7 +303,7 @@ impl Comparable for CallSign {
 
 struct Vector2D {
     val x: f64,
-    val y: f64
+    val y: f64,
 }
 
 impl Vector2D {
@@ -348,7 +345,7 @@ impl Comparable for Vector2D {
 struct Vector3D {
     val x: f64,
     val y: f64,
-    val z: f64
+    val z: f64,
 }
 
 impl Vector3D {
@@ -379,19 +376,19 @@ impl Vector3D {
 
 struct Aircraft {
     val callsign: CallSign,
-    val position: Vector3D
+    val position: Vector3D,
 }
 
 struct Collision {
     val aircraft_a: CallSign,
     val aircraft_b: CallSign,
-    val position: Vector3D
+    val position: Vector3D,
 }
 
 struct Motion {
     val callsign: CallSign,
     val pos_one: Vector3D,
-    val pos_two: Vector3D
+    val pos_two: Vector3D,
 }
 
 impl Motion {
@@ -433,7 +430,10 @@ impl Motion {
             val result1 = init1.plus(vec1.times(v));
             val result2 = init2.plus(vec2.times(v));
             val result = result1.plus(result2).times(0.5);
-            if result.x >= MIN_X && result.x <= MAX_X && result.y >= MIN_Y && result.y <= MAX_Y &&
+            if result.x >= MIN_X &&
+                result.x <= MAX_X &&
+                result.y >= MIN_Y &&
+                result.y <= MAX_Y &&
                 result.z >= MIN_Z &&
                 result.z <= MAX_Z {
                 return Some(result);
@@ -477,20 +477,24 @@ fn is_in_voxel(voxel: Vector2D, motion: Motion) -> bool {
     }
     // Each axis must overlap the frame, and the two time intervals must overlap.
     return (
-        (xv == 0.0 && vx <= x0 + r && x0 - r <= vx + size) || (low_x <= 1.0 && 1.0 <= high_x) ||
+        (xv == 0.0 && vx <= x0 + r && x0 - r <= vx + size) ||
+            (low_x <= 1.0 && 1.0 <= high_x) ||
             (low_x <= 0.0 && 0.0 <= high_x) ||
             (0.0 <= low_x && high_x <= 1.0)
     ) &&
         (
-        (yv == 0.0 && vy <= y0 + r && y0 - r <= vy + size) || (low_y <= 1.0 && 1.0 <= high_y) ||
-            (low_y <= 0.0 && 0.0 <= high_y) ||
-            (0.0 <= low_y && high_y <= 1.0)
-    ) &&
+            (yv == 0.0 && vy <= y0 + r && y0 - r <= vy + size) ||
+                (low_y <= 1.0 && 1.0 <= high_y) ||
+                (low_y <= 0.0 && 0.0 <= high_y) ||
+                (0.0 <= low_y && high_y <= 1.0)
+        ) &&
         (
-        xv == 0.0 || yv == 0.0 || (low_y <= high_x && high_x <= high_y) ||
-            (low_y <= low_x && low_x <= high_y) ||
-            (low_x <= low_y && high_y <= high_x)
-    );
+            xv == 0.0 ||
+                yv == 0.0 ||
+                (low_y <= high_x && high_x <= high_y) ||
+                (low_y <= low_x && low_x <= high_y) ||
+                (low_x <= low_y && high_y <= high_x)
+        );
 }
 
 fn voxel_hash(position: Vector3D) -> Vector2D {
@@ -514,7 +518,7 @@ fn put_into_map(voxel_map: VoxelMap, voxel: Vector2D, motion: Motion) {
             val fresh: SomVector<Motion> = SomVector::new();
             voxel_map.put(voxel, fresh);
             fresh
-        }
+        },
     };
     bucket.append(motion);
 }
@@ -546,18 +550,16 @@ fn reduce_collision_set(motions: SomVector<Motion>) -> SomVector<SomVector<Motio
     val voxel_map: VoxelMap = RedBlackTree::new();
     motions.for_each(|motion| draw_motion_on_voxel_map(voxel_map, motion));
     val result: SomVector<SomVector<Motion>> = SomVector::new();
-    voxel_map.for_each(
-        |entry| {
-            if entry.value.size() > 1 {
-                result.append(entry.value);
-            }
+    voxel_map.for_each(|entry| {
+        if entry.value.size() > 1 {
+            result.append(entry.value);
         }
-    );
+    });
     result
 }
 
 struct CollisionDetector {
-    val state: RedBlackTree<CallSign, Vector3D>
+    val state: RedBlackTree<CallSign, Vector3D>,
 }
 
 impl CollisionDetector {
@@ -568,64 +570,56 @@ impl CollisionDetector {
     fn handle_new_frame(self, frame: SomVector<Aircraft>) -> SomVector<Collision> {
         val motions: SomVector<Motion> = SomVector::new();
         val seen: RedBlackTree<CallSign, bool> = RedBlackTree::new();
-        frame.for_each(
-            |aircraft| {
-                val old = self.state.put(aircraft.callsign, aircraft.position);
-                val pos_two = aircraft.position;
-                seen.put(aircraft.callsign, true);
-                // Newly introduced aircraft are stationary for their first frame.
-                val pos_one = match old {
-                    Some(position) => position,
-                    None => pos_two
-                };
-                motions.append(Motion { callsign: aircraft.callsign, pos_one, pos_two });
-            }
-        );
+        frame.for_each(|aircraft| {
+            val old = self.state.put(aircraft.callsign, aircraft.position);
+            val pos_two = aircraft.position;
+            seen.put(aircraft.callsign, true);
+            // Newly introduced aircraft are stationary for their first frame.
+            val pos_one = match old {
+                Some(position) => position,
+                None => pos_two,
+            };
+            motions.append(Motion { callsign: aircraft.callsign, pos_one, pos_two });
+        });
         val to_remove: SomVector<CallSign> = SomVector::new();
-        self.state.for_each(
-            |entry| {
+        self
+            .state
+            .for_each(|entry| {
                 if val None = seen.get(entry.key) {
                     to_remove.append(entry.key);
                 }
-            }
-        );
-        to_remove.for_each(
-            |callsign| {
-                self.state.remove(callsign);
-            }
-        );
+            });
+        to_remove.for_each(|callsign| {
+            self.state.remove(callsign);
+        });
         val all_reduced = reduce_collision_set(motions);
         val collisions: SomVector<Collision> = SomVector::new();
         // A pair colliding in multiple voxels contributes once per voxel.
-        all_reduced.for_each(
-            |reduced| {
-                var i = 0;
-                while i < reduced.size() {
-                    val first = reduced.at(i);
-                    var j = i + 1;
-                    while j < reduced.size() {
-                        val second = reduced.at(j);
-                        if val Some(position) = first.find_intersection(second) {
-                            collisions.append(
-                                Collision {
-                                    aircraft_a: first.callsign,
-                                    aircraft_b: second.callsign,
-                                    position
-                                }
-                            );
-                        }
-                        j += 1;
+        all_reduced.for_each(|reduced| {
+            var i = 0;
+            while i < reduced.size() {
+                val first = reduced.at(i);
+                var j = i + 1;
+                while j < reduced.size() {
+                    val second = reduced.at(j);
+                    if val Some(position) = first.find_intersection(second) {
+                        collisions.append(Collision {
+                            aircraft_a: first.callsign,
+                            aircraft_b: second.callsign,
+                            position,
+                        });
                     }
-                    i += 1;
+                    j += 1;
                 }
+                i += 1;
             }
-        );
+        });
         collisions
     }
 }
 
 struct Simulator {
-    val aircraft: SomVector<CallSign>
+    val aircraft: SomVector<CallSign>,
 }
 
 impl Simulator {
@@ -643,18 +637,14 @@ impl Simulator {
         val frame: SomVector<Aircraft> = SomVector::new();
         var i = 0;
         while i + 1 < self.aircraft.size() {
-            frame.append(
-                Aircraft {
-                    callsign: self.aircraft.at(i),
-                    position: Vector3D { x: time, y: time.cos() * 2.0 + (i * 3) as f64, z: 10.0 }
-                }
-            );
-            frame.append(
-                Aircraft {
-                    callsign: self.aircraft.at(i + 1),
-                    position: Vector3D { x: time, y: time.sin() * 2.0 + (i * 3) as f64, z: 10.0 }
-                }
-            );
+            frame.append(Aircraft {
+                callsign: self.aircraft.at(i),
+                position: Vector3D { x: time, y: time.cos() * 2.0 + (i * 3) as f64, z: 10.0 },
+            });
+            frame.append(Aircraft {
+                callsign: self.aircraft.at(i + 1),
+                position: Vector3D { x: time, y: time.sin() * 2.0 + (i * 3) as f64, z: 10.0 },
+            });
             i += 2;
         }
         frame
@@ -684,7 +674,7 @@ pub fn run(n: i32) -> i32 {
         100 => actual == 4305,
         10 => actual == 390,
         2 => actual == 42,
-        _ => false
+        _ => false,
     };
     verified as i32
 }

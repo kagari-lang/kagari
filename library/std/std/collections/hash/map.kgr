@@ -1,3 +1,7 @@
+//! Use `std::collections::HashMap` for key-based lookup. Import `Map` or
+//! `MutableMap` to accept a read-only or writable view in a function.
+//! All three access paths share one table.
+
 use super::{HashTable, table_eq};
 
 use crate::collections::{Map, MutableMap};
@@ -16,7 +20,26 @@ use core::iter::{FromIterator, Iterable, Iterator};
 
 use core::option::{Option, Some, None};
 
-/// A shared hash table with no traversal-order guarantee.
+/// A shared table that maps each distinct key to one value.
+///
+/// Keys must implement `Eq` and `Hash`. Equal keys must hash alike. Keep
+/// the fields used by both operations stable while a key is stored.
+/// There is no iteration order guarantee. For an independent list of pairs
+/// use `to_entries`. Assigning the map to another variable shares it.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::HashMap;
+///
+/// fn main() {
+///     val prices: HashMap<String, i32> = HashMap::new();
+///     val checkout = prices;
+///     prices.insert("tea", 3);
+///     assert_eq(checkout.get("tea"), Some(3));
+///     assert(checkout.get("coffee").is_none());
+/// }
+/// ```
 pub struct HashMap<K, V> where K: Eq + Hash {
     val table: HashTable<K, V>,
 }
@@ -29,19 +52,55 @@ pub struct HashMapIter<K, V> where K: Eq + Hash {
 }
 
 impl<K, V> HashMap<K, V> where K: Eq + Hash {
-    /// Constructs an empty map.
+    /// Creates an empty map. Give its key and value types when they cannot be inferred.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val stock: HashMap<String, i32> = HashMap::new();
+    ///     assert(stock.is_empty());
+    /// }
+    /// ```
     pub fn new() -> Self {
         HashMap::with_capacity(0u64)
     }
 
-    /// Creates an empty table with room for at least capacity entries.
+    /// Creates an empty map with space for at least `capacity` distinct keys.
+    /// Use `reserve` to grow an existing table. Capacity and length count entries.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val ids: HashMap<i32, bool> = HashMap::with_capacity(8);
+    ///     assert_eq(ids.len(), 0u64);
+    ///     assert(ids.capacity() >= 8u64);
+    /// }
+    /// ```
     pub fn with_capacity(capacity: u64) -> Self {
         val table: HashTable<K, V> = HashTable::with_capacity(capacity);
         HashMap<K, V> { table }
     }
 
-    /// Inserts pairs in array order into independent map storage. Equal keys
-    /// retain the first key and the last value, as with repeated insertions.
+    /// Inserts pairs in array order into a new map. Repeated equal keys
+    /// keep the first key object and the last value.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val prices = HashMap::from_entries([("tea", 3), ("tea", 5)]);
+    ///     assert_eq(prices.len(), 1u64);
+    ///     assert_eq(prices.get("tea"), Some(5));
+    /// }
+    /// ```
     pub fn from_entries(entries: [(K, V)]) -> Self {
         val map: HashMap<K, V> = HashMap::new();
         val length = entries.len();
@@ -54,8 +113,21 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
         map
     }
 
-    /// Returns a shallow snapshot in unspecified order. The array and its
-    /// pairs are independent of the table. Referenced objects remain shared.
+    /// Copies the current pairs to an array in unspecified order. Later table
+    /// edits leave the array unchanged. Objects inside the pairs remain shared.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val prices = HashMap::from_entries([("tea", 3)]);
+    ///     val copy = prices.to_entries();
+    ///     prices.clear();
+    ///     assert_eq(copy[0], ("tea", 3));
+    /// }
+    /// ```
     pub fn to_entries(self) -> [(K, V)] {
         val table = self.table;
         // The guarded length stays valid because copying rows invokes no user code.
@@ -70,12 +142,26 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
         entries.to_array(length)
     }
 
-    /// Guaranteed total entries before another rebuild, accounting for deleted buckets.
+    /// Returns the total number of entries guaranteed to fit before another
+    /// rebuild. Deleted buckets can reduce the available space.
     pub fn capacity(self) -> u64 {
         self.table.capacity()
     }
 
-    /// Reserves room for additional entries without calling key code or invalidating cursors.
+    /// Ensures space for `additional` more entries. Rebuilds use stored hashes,
+    /// so reserving does not call your key code or invalidate live cursors.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val prices = HashMap::from_entries([("tea", 3)]);
+    ///     prices.reserve(10);
+    ///     assert(prices.capacity() >= 11u64);
+    /// }
+    /// ```
     pub fn reserve(self, additional: u64) {
         self.table.reserve(additional);
     }
@@ -90,7 +176,20 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
         self.table.len() == 0u64
     }
 
-    /// Returns the value associated with `key`, if present.
+    /// Looks up an equal key. Returns `None` on a miss without modifying the map.
+    /// Use `contains_key` when you only need to know whether the key exists.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val stock = HashMap::from_entries([("tea", 0)]);
+    ///     assert_eq(stock.get("tea"), Some(0));
+    ///     assert_eq(stock.get("coffee"), None);
+    /// }
+    /// ```
     pub fn get(self, key: K) -> Option<V> {
         self.table.get(key)
     }
@@ -100,21 +199,64 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
         self.table.contains(key)
     }
 
-    /// Inserts or replaces a value and returns this map. An equal stored key is retained.
-    pub fn insert(self, key: K, value: V) -> Self {
-        self.table.insert(key, value, true);
-        self
+    /// Stores `value` and returns the previous value, or `None` for a new key.
+    /// Replacing a value keeps the original key and live cursors. Adding a key
+    /// invalidates existing cursors. Use the result to avoid a second lookup.
+    ///
+    /// # Panics
+    ///
+    /// A hash or equality callback cannot write to this table during a probe.
+    /// If the probe fails, the replacement has not committed.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val prices: HashMap<String, i32> = HashMap::new();
+    ///     assert(prices.insert("tea", 3).is_none());
+    ///     assert_eq(prices.insert("tea", 5), Some(3));
+    ///     assert_eq(prices.get("tea"), Some(5));
+    /// }
+    /// ```
+    pub fn insert(self, key: K, value: V) -> Option<V> {
+        self.table.insert(key, value, true)
     }
 
-    /// Removes an entry and returns its value, if present.
+    /// Removes an equal key and returns its value. A missing key leaves
+    /// the table and existing cursors unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val prices = HashMap::from_entries([("tea", 3)]);
+    ///     assert_eq(prices.remove("tea"), Some(3));
+    ///     assert(prices.remove("tea").is_none());
+    /// }
+    /// ```
     pub fn remove(self, key: K) -> Option<V> {
         self.table.remove(key)
     }
 
-    /// Removes all entries, retains the backing capacity, and returns this map.
-    pub fn clear(self) -> Self {
+    /// Removes every entry while retaining storage for reuse.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashMap;
+    ///
+    /// fn main() {
+    ///     val counts = HashMap::from_entries([("tea", 1)]);
+    ///     counts.clear();
+    ///     assert(counts.is_empty());
+    /// }
+    /// ```
+    pub fn clear(self) {
         self.table.clear();
-        self
     }
 }
 
@@ -176,8 +318,8 @@ impl<K, V> Map<K, V> for HashMap<K, V> where K: Eq + Hash {
 }
 
 impl<K, V> MutableMap<K, V> for HashMap<K, V> where K: Eq + Hash {
-    fn insert(self, key: K, value: V) {
-        self.table.insert(key, value, true);
+    fn insert(self, key: K, value: V) -> Option<V> {
+        self.table.insert(key, value, true)
     }
 
     fn remove(self, key: K) -> Option<V> {

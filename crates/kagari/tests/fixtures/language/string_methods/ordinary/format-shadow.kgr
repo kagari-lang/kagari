@@ -1,0 +1,12 @@
+mod core {
+    pub mod fmt {
+        pub fn integer() -> i32 {
+            0
+        }
+    }
+}
+
+fn main() -> bool {
+    val id = 255;
+    "{id:04X}" == "00FF"
+}

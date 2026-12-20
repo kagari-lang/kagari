@@ -23,6 +23,8 @@ use kagari_runtime::{
 };
 #[cfg(feature = "std-io")]
 use kagari_stdlib::io;
+#[cfg(feature = "std-log")]
+use kagari_stdlib::log;
 #[cfg(feature = "std-modules")]
 use kagari_stdlib::{
     portable::{self, InstallationOptions},
@@ -217,7 +219,7 @@ impl EngineBuilder {
     /// Select all six Std groups.
     #[cfg(feature = "stdlib")]
     pub fn with_stdlib(mut self) -> Self {
-        self.selection = Selection::all();
+        self.selection.extend(Selection::standard().iter());
         self
     }
 
@@ -225,6 +227,14 @@ impl EngineBuilder {
     #[cfg(feature = "std-modules")]
     pub fn with_std_modules(mut self, modules: impl IntoIterator<Item = StdModule>) -> Self {
         self.selection.extend(modules);
+        self
+    }
+
+    /// Select structured logging and attach its sole event sink.
+    #[cfg(feature = "std-log")]
+    pub fn with_log_sink(mut self, sink: impl log::Sink + 'static) -> Self {
+        self.selection.extend([StdModule::Log]);
+        self.options.log = Some(Arc::new(sink));
         self
     }
 

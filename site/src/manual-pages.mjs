@@ -19,6 +19,18 @@ export const manualPages = Object.freeze([
     description: 'Use the installed foundation, distinguish implicit prelude names from imports, and find current library contracts.',
   }),
   Object.freeze({
+    path: 'library/option-result',
+    group: 'Standard library',
+    title: 'Option and Result',
+    description: 'Handle absence, preserve errors and choose between eager and lazy fallbacks with tested library examples.',
+  }),
+  Object.freeze({
+    path: 'library/json-log',
+    group: 'Standard library',
+    title: 'JSON and logging',
+    description: 'Read typed fields, preserve exact integers, serialize shared data and send structured events to an installed sink.',
+  }),
+  Object.freeze({
     path: 'library/collections',
     group: 'Standard library',
     title: 'Collections and access',

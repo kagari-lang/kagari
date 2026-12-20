@@ -51,7 +51,8 @@ use crate::{
 };
 
 use super::{
-    Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value, Vm,
+    Argument, CallFrame, Execution, ExecutionError, Fault, Location, Returned, TypedRoot, Value,
+    Vm,
     backtrace::ErrorTrace,
     call::{CallHandoff, Reply},
     driver::TaskOrigin,
@@ -131,6 +132,23 @@ pub struct NativeCtx<'call, 'vm> {
 }
 
 impl<'call, 'vm> NativeCtx<'call, 'vm> {
+    /// Attribute explicit failures to the requesting frame while it is still live.
+    pub(crate) fn script_failure(&self, fault: Fault) -> NativeFault {
+        let execution = &self.execution;
+        let location = execution
+            .scratch
+            .frames
+            .iter()
+            .rev()
+            .copied()
+            .find_map(|frame| {
+                let function = &execution.body(frame).symbols.version.function;
+                (function.declaration.module().package().as_str() != "kagari-core")
+                    .then(|| Location::frame(execution.frame_lease(frame), frame))
+            });
+        NativeFault::Execution(Arc::new(ExecutionError { fault, location }))
+    }
+
     /// Capture up to 128 active script frames, innermost first.
     ///
     /// The snapshot owns only versioned symbols and word PCs, not script values.

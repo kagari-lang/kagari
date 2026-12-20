@@ -1,3 +1,7 @@
+//! Use `std::collections::HashSet` for membership, deduplication and
+//! first-visit checks. `Set` and `MutableSet` let a function accept other
+//! implementations of the same operations.
+
 use super::{HashTable, table_eq};
 
 use crate::collections::{Set, MutableSet};
@@ -14,7 +18,22 @@ use core::iter::{FromIterator, Iterable, Iterator};
 
 use core::option::{Option, Some, None};
 
-/// A shared set with no traversal-order guarantee.
+/// A shared set that keeps one representative of each equal value.
+/// Traversal order is unspecified. An element's equality and hash must
+/// stay stable while stored. Use `HashMap` to attach data to each member.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::HashSet;
+///
+/// fn main() {
+///     val tags = HashSet::from(["red", "blue"]);
+///     assert(!tags.insert("red"));
+///     assert(tags.insert("gold"));
+///     assert_eq(tags.len(), 3u64);
+/// }
+/// ```
 pub struct HashSet<T> where T: Eq + Hash {
     val table: HashTable<T, ()>,
 }
@@ -38,7 +57,19 @@ impl<T> HashSet<T> where T: Eq + Hash {
         HashSet<T> { table }
     }
 
-    /// Copies array elements into independent set storage, discarding equal duplicates.
+    /// Copies array elements into new set storage, keeping the first of each
+    /// group of equal elements. Use `Vec::dedup` for adjacent runs instead.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashSet;
+    ///
+    /// fn main() {
+    ///     val ids = HashSet::from([1, 2, 1]);
+    ///     assert_eq(ids.len(), 2u64);
+    /// }
+    /// ```
     pub fn from(source: [T]) -> Self {
         val values: HashSet<T> = HashSet::new();
         val length = source.len();
@@ -55,7 +86,20 @@ impl<T> HashSet<T> where T: Eq + Hash {
         self.table.capacity()
     }
 
-    /// Reserves room for additional entries without calling key code or invalidating cursors.
+    /// Makes room for additional members without invoking hash or equality
+    /// callbacks. Existing cursors remain valid.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashSet;
+    ///
+    /// fn main() {
+    ///     val tags = HashSet::from(["red", "blue"]);
+    ///     tags.reserve(8);
+    ///     assert(tags.capacity() >= 10u64);
+    /// }
+    /// ```
     pub fn reserve(self, additional: u64) {
         self.table.reserve(additional);
     }
@@ -70,26 +114,67 @@ impl<T> HashSet<T> where T: Eq + Hash {
         self.table.len() == 0u64
     }
 
-    /// Tests membership using the element's hash and equality protocols.
+    /// Tests membership without changing the set. Use `insert` directly
+    /// when you want to remember a value and find out whether it was new.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashSet;
+    ///
+    /// fn main() {
+    ///     val tags = HashSet::from(["red", "blue"]);
+    ///     assert(tags.contains("red"));
+    ///     assert(!tags.contains("green"));
+    /// }
+    /// ```
     pub fn contains(self, value: T) -> bool {
         self.table.contains(value)
     }
 
-    /// Inserts an element if absent and returns this set. An equal stored element is retained.
-    pub fn insert(self, value: T) -> Self {
-        self.table.insert(value, (), false);
-        self
+    /// Returns `true` when a new member is added. A duplicate returns `false`
+    /// and preserves the stored object. Only a new member invalidates live cursors.
+    ///
+    /// # Panics
+    ///
+    /// Hash and equality callbacks cannot mutate this set while probing it.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashSet;
+    ///
+    /// fn main() {
+    ///     val seen: HashSet<i32> = HashSet::new();
+    ///     assert(seen.insert(42));
+    ///     assert(!seen.insert(42));
+    /// }
+    /// ```
+    pub fn insert(self, value: T) -> bool {
+        self.table.insert(value, (), false).is_none()
     }
 
-    /// Removes an element and reports whether it was present.
+    /// Returns `true` if an equal element was removed. A miss leaves the set
+    /// and live cursors unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::HashSet;
+    ///
+    /// fn main() {
+    ///     val tags = HashSet::from(["red", "blue"]);
+    ///     assert(tags.remove("red"));
+    ///     assert(!tags.remove("red"));
+    /// }
+    /// ```
     pub fn remove(self, value: T) -> bool {
         self.table.remove_member(value)
     }
 
-    /// Removes all entries, retains the backing capacity, and returns this set.
-    pub fn clear(self) -> Self {
+    /// Removes all entries and retains the backing capacity.
+    pub fn clear(self) {
         self.table.clear();
-        self
     }
 }
 
@@ -146,8 +231,8 @@ impl<T> Set<T> for HashSet<T> where T: Eq + Hash {
 }
 
 impl<T> MutableSet<T> for HashSet<T> where T: Eq + Hash {
-    fn insert(self, value: T) {
-        self.table.insert(value, (), false);
+    fn insert(self, value: T) -> bool {
+        self.table.insert(value, (), false).is_none()
     }
 
     fn remove(self, value: T) -> bool {

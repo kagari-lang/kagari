@@ -318,6 +318,8 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
         options = [f'path = {json.dumps(str(ROOT / "crates" / name))}']
         if name == "kagari":
             options.append('default-features = false')
+        if name == "kagari-stdlib":
+            options.append('features = ["full"]')
         if name in {"kagari-source", "kagari-codegen", "kagari-mir", "kagari-codegen-cranelift"}:
             options.append('optional = true')
         lines.append(f'{name} = {{ {", ".join(options)} }}')
@@ -473,6 +475,7 @@ edition = "2024"
 [features]
 source = ["kagari/source"]
 std-math = ["kagari/std-math"]
+std-log = ["kagari/std-log"]
 stdlib = ["kagari/stdlib"]
 
 [dependencies]
@@ -489,6 +492,16 @@ use std::{env, fs};
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "stdlib")]
     let engine = Engine::builder().with_stdlib().build()?;
+    #[cfg(feature = "std-log")]
+    let engine = {
+        use kagari::log::{Event, Level, Sink};
+        struct Recorder;
+        impl Sink for Recorder {
+            fn enabled(&self, level: Level, _: &str) -> bool { level >= Level::Info }
+            fn write(&self, event: Event) -> bool { event.level != Level::Error }
+        }
+        Engine::builder().with_log_sink(Recorder).build()?
+    };
     #[cfg(feature = "std-math")]
     let engine = Engine::builder().with_std_modules([StdModule::Math]).build()?;
     let artifact = env::args_os().nth(1).unwrap();
@@ -498,6 +511,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         let program = engine.load_bytes(&fs::read(artifact)?)?;
         let mut actor = program.actor();
+        #[cfg(feature = "std-log")]
+        assert!(actor.call(program.bind::<(), bool>("report")?, ())?);
         #[cfg(feature = "std-math")]
         assert_eq!(actor.call(program.bind::<(), u64>("gcd_test")?, ())?, 4);
         #[cfg(feature = "stdlib")]
@@ -506,14 +521,16 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 """)
-    groups = {"collections", "math", "json", "random", "debug", "io"}
+    standard = {"collections", "math", "json", "random", "debug", "io"}
+    groups = standard | {"log"}
     image_dir = ROOT / "crates/kagari-stdlib/image"
     binary = ROOT / "target/debug" / ("kagari-std-consumer.exe" if os.name == "nt" else "kagari-std-consumer")
     args = ["--offline", "--manifest-path", str(manifest)]
     run = ["cargo", "run", *args, "--target-dir", str(ROOT / "target")]
     for feature, fixture, expected in [
         ("std-math", "sdk/gcd.kgr", {"math"}),
-        ("stdlib", "standard_methods.kgr", groups),
+        ("std-log", "sdk/structured-log.kgr", {"log"}),
+        ("stdlib", "standard_methods.kgr", standard),
     ]:
         graph = subprocess.check_output(
             ["cargo", "tree", *args, "--features", feature, "--edges", "normal,build", "--prefix", "none"],

@@ -40,6 +40,7 @@ const _: () = assert!(size_of::<StoredClosureParam>() == 8);
 #[derive(Debug, Clone, Copy)]
 pub(in crate::hir) enum StoredExprPath {
     Plain(IdRange<Symbol>),
+    Absolute(IdRange<Symbol>),
     Applied {
         application: TypeSlot,
         member: Option<Symbol>,
@@ -126,6 +127,7 @@ fn slice<T>(range: IdRange<T>, pool: &[T]) -> &[T] {
 impl ExprPools {
     fn path(id: ExprId, path: StoredExprPath, names: &NameStorage) -> ExprPath<'_> {
         match path {
+            StoredExprPath::Absolute(segments) => ExprPath::Absolute(names.path(segments)),
             StoredExprPath::Plain(segments) => ExprPath::Plain(names.path(segments)),
             StoredExprPath::Applied {
                 application,

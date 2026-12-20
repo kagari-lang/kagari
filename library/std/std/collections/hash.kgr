@@ -174,7 +174,7 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         self.lookup(key) != NO_BUCKET
     }
 
-    fn insert(self, key: K, value: V, replace_existing: bool) {
+    fn insert(self, key: K, value: V, replace_existing: bool) -> Option<V> {
         self.guard.check_write();
         // Clear retains storage. While empty no read consults positions, so
         // even an interrupted reset is safe to repeat before the first write.
@@ -192,15 +192,16 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         val slot = self.find_slot(key, hash);
         self.guard.leave();
         if self.positions[slot] > 1u32 {
-            if !replace_existing {
-                return;
-            }
-            // Re-admit the new value through Buffer, retaining the original key.
             val row = self.rows.read(slot);
-            self.rows.write(slot, HashRow<K, V> { hash: row.hash, key: row.key, value });
-            return;
+            val previous = Some(row.value);
+            if replace_existing {
+                self.rows.write(slot, HashRow<K, V> { hash: row.hash, key: row.key, value });
+            }
+            return previous;
         }
+        val previous: Option<V> = None;
         self.append(slot, HashRow<K, V> { hash, key, value });
+        previous
     }
 
     fn append(self, vacant: u64, row: HashRow<K, V>) {

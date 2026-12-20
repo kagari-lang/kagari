@@ -1,3 +1,9 @@
+//! Growable sequences. `Vec` is in the prelude when Collections is installed.
+//!
+//! Use a `List<T>` parameter for read access, `MutableList<T>` for edits,
+//! and `Vec<T>` for concrete operations such as `reserve`. Each view
+//! refers to the same storage. Structural edits invalidate live cursors.
+
 use super::{append_sequence_item, sequence_capacity};
 
 use crate::collections::{List, MutableList};
@@ -16,8 +22,25 @@ use core::ops::Index;
 
 use core::option::{Option, Some, None};
 
-/// A shared, growable sequence. Constructing from an array copies its structure,
-/// not the objects referenced by its elements.
+/// A shared sequence with zero-based `u64` indices. Grows as items are appended.
+///
+/// Use `get` for a position that may be missing. Indexing with `[]` requires
+/// an existing position. Assignments share storage. `Vec::from` copies
+/// the array structure, keeping references to any objects in its elements.
+///
+/// Use `VecDeque` for a queue that repeatedly removes its first item.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn main() {
+///     val cart = Vec::from(["tea"]);
+///     val checkout = cart;
+///     cart.push("rice");
+///     assert_eq(checkout.len(), 2u64);
+///     assert_eq(checkout[1], "rice");
+/// }
+/// ```
 pub struct Vec<T> {
     var buffer: Buffer<T>,
     var length: u64,
@@ -34,18 +57,50 @@ pub struct VecIter<T> {
 }
 
 impl<T> Vec<T> {
-    /// Constructs an empty vector.
+    /// Creates an empty vector. Use `with_capacity` if you already know the size.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val items: Vec<String> = Vec::new();
+    ///     assert(items.is_empty());
+    /// }
+    /// ```
     pub fn new() -> Self {
         Vec::with_capacity(0u64)
     }
 
-    /// Constructs an empty vector with room for at least this many elements.
+    /// Reserves space for at least the requested number of elements.
+    /// The vector stays empty until elements are added.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val items: Vec<i32> = Vec::with_capacity(10);
+    ///     assert_eq(items.len(), 0u64);
+    ///     assert(items.capacity() >= 10u64);
+    /// }
+    /// ```
     pub fn with_capacity(capacity: u64) -> Self {
         val buffer: Buffer<T> = Buffer::new(capacity);
         Vec<T> { buffer, length: 0u64, revision: 0u64, guard: Guard::new() }
     }
 
-    /// Copies the array's elements in order into independent vector storage.
+    /// Copies the elements of an array in order. Writing a slot in one
+    /// container leaves the other container's slots unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val original = [1, 2];
+    ///     val copy = Vec::from(original);
+    ///     copy.set(0, 9);
+    ///     assert_eq(original[0], 1);
+    /// }
+    /// ```
     pub fn from(source: [T]) -> Self {
         val length = source.len();
         val buffer: Buffer<T> = Buffer::new(length);
@@ -57,7 +112,18 @@ impl<T> Vec<T> {
         Vec<T> { buffer, length, revision: 0u64, guard: Guard::new() }
     }
 
-    /// Calls make once per index, in ascending order, directly into fresh storage.
+    /// Builds a vector by calling `make` once per index in ascending order.
+    /// Length zero skips the callback. Create objects inside the callback to
+    /// give each index its own object. Earlier callback effects survive a trap.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val offsets = Vec::from_fn(3, |i| i * 4u64);
+    ///     assert_eq(offsets.get(2), Some(8u64));
+    /// }
+    /// ```
     pub fn from_fn(length: u64, make: fn(u64) -> T) -> Self {
         val buffer: Buffer<T> = Buffer::new(length);
         var index = 0u64;
@@ -78,17 +144,48 @@ impl<T> Vec<T> {
         self.size() == 0u64
     }
 
-    /// Returns the element at `index`, or `None` if it is absent.
+    /// Returns the element at `index` or `None` if `index >= len()`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([7, 8]);
+    ///     assert_eq(ids.get(0), Some(7));
+    ///     assert(ids.get(2).is_none());
+    /// }
+    /// ```
     pub fn get(self, index: u64) -> Option<T> {
         self.lookup(index)
     }
 
-    /// Returns the first element, if present.
+    /// Looks up the first element without removing it. Empty vectors return `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([7, 8]);
+    ///     assert_eq(ids.first(), Some(7));
+    ///     assert_eq(ids.len(), 2u64);
+    /// }
+    /// ```
     pub fn first(self) -> Option<T> {
         self.lookup(0u64)
     }
 
-    /// Returns the last element, if present.
+    /// Looks up the last element without removing it. See `pop` to take it out.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([7, 8]);
+    ///     assert_eq(ids.last(), Some(8));
+    ///     ids.clear();
+    ///     assert(ids.last().is_none());
+    /// }
+    /// ```
     pub fn last(self) -> Option<T> {
         val length = self.size();
         if length == 0u64 {
@@ -98,28 +195,79 @@ impl<T> Vec<T> {
         }
     }
 
-    /// Appends one element and returns the same vector.
-    pub fn push(self, value: T) -> Self {
+    /// Appends one value and grows the buffer if needed. The length changes,
+    /// so previously created cursors will trap on their next read.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([7]);
+    ///     ids.push(8);
+    ///     assert_eq(ids.last(), Some(8));
+    /// }
+    /// ```
+    pub fn push(self, value: T) {
         self.guard.check_write();
         self.add_at(self.length, value);
-        self
     }
 
-    /// Removes the last element, or returns `None` when empty.
+    /// Removes the last element. On an empty vector it returns `None` without an edit.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([7]);
+    ///     assert_eq(ids.pop(), Some(7));
+    ///     assert(ids.pop().is_none());
+    /// }
+    /// ```
     pub fn pop(self) -> Option<T> {
         self.take_last()
     }
 
-    /// Replaces an existing element without invalidating cursors.
+    /// Replaces one element without changing the length or invalidating cursors.
+    /// A cursor that has not reached the slot will see the new value.
+    ///
+    /// # Panics
+    ///
+    /// Traps if `index >= len()`. Use `push` to add an element.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([7, 8]);
+    ///     val cursor = ids.iter();
+    ///     ids.set(0, 9);
+    ///     assert_eq(cursor.next(), Some(9));
+    /// }
+    /// ```
     pub fn set(self, index: u64, value: T) {
         self.replace_at(index, value);
     }
 
-    /// Inserts at `index`, or appends at the length. Returns the same vector.
-    pub fn insert(self, index: u64, value: T) -> Self {
+    /// Inserts before `index` and shifts the suffix right. At `len()` this appends.
+    /// Inserting near the front of a long vector moves many elements.
+    ///
+    /// # Panics
+    ///
+    /// Traps if `index > len()`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([1, 3]);
+    ///     ids.insert(1, 2);
+    ///     assert_eq(ids[1], 2);
+    ///     assert_eq(ids[2], 3);
+    /// }
+    /// ```
+    pub fn insert(self, index: u64, value: T) {
         self.guard.check_write();
         self.add_at(index, value);
-        self
     }
 
     /// Exchanges two existing elements. Different indices invalidate existing cursors.
@@ -139,12 +287,36 @@ impl<T> Vec<T> {
         }
     }
 
-    /// Removes an element at `index`, or returns `None` if it is absent.
+    /// Removes and returns the element at `index`, shifting later elements left.
+    /// A missing position returns `None` without changing the vector.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([1, 2, 3]);
+    ///     assert_eq(ids.remove(1), Some(2));
+    ///     assert_eq(ids[1], 3);
+    ///     assert(ids.remove(2).is_none());
+    /// }
+    /// ```
     pub fn remove(self, index: u64) -> Option<T> {
         self.take_at(index)
     }
 
-    /// Drops the suffix beyond length without changing the reserved capacity.
+    /// Keeps the first `length` elements and retains capacity. A length greater
+    /// than the current length leaves the vector unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([1, 2, 3]);
+    ///     ids.truncate(1);
+    ///     ids.truncate(5);
+    ///     assert_eq(ids.len(), 1u64);
+    /// }
+    /// ```
     pub fn truncate(self, length: u64) {
         self.guard.check_write();
         if length < self.length {
@@ -163,7 +335,19 @@ impl<T> Vec<T> {
         self.buffer.capacity()
     }
 
-    /// Reserves capacity for `additional` elements beyond the current length.
+    /// Reserves space for at least `additional` elements beyond the current length.
+    /// Existing cursors remain valid even if storage moves.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([1, 2]);
+    ///     ids.reserve(8);
+    ///     assert(ids.capacity() >= 10u64);
+    ///     assert_eq(ids.len(), 2u64);
+    /// }
+    /// ```
     pub fn reserve(self, additional: u64) {
         self.guard.check_write();
         val Some(needed) =
@@ -175,7 +359,17 @@ impl<T> Vec<T> {
         }
     }
 
-    /// Sorts in place by the element order, stably.
+    /// Stably sorts in place using `Ord`. Equal elements keep their original order.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([3, 1, 2]);
+    ///     ids.sort();
+    ///     assert_eq(ids.first(), Some(1));
+    /// }
+    /// ```
     pub fn sort(self) where T: Ord {
         self.order_by(|left, right| left.cmp(right));
     }
@@ -185,19 +379,57 @@ impl<T> Vec<T> {
         self.order_by(compare);
     }
 
-    /// Sorts in place by keys computed during each comparison, without caching.
+    /// Stably sorts by a derived key. The key function can run multiple times
+    /// per element during comparisons. Avoid side effects in it.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val names = Vec::from(["tea", "a", "jam"]);
+    ///     names.sort_by_key(|s| s.len());
+    ///     assert_eq(names[0], "a");
+    ///     assert_eq(names[1], "tea");
+    /// }
+    /// ```
     pub fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
         self.order_by(|left, right| key(left).cmp(key(right)));
     }
 
-    /// Keeps the elements accepted by `keep`, in their original order.
+    /// Keeps the elements accepted by `keep` in their original order.
+    /// Use a lazy `filter` instead to leave the original vector alone.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([1, 2, 3]);
+    ///     ids.retain(|n| n != 2);
+    ///     assert_eq(ids.len(), 2u64);
+    ///     assert_eq(ids[1], 3);
+    /// }
+    /// ```
     pub fn retain(self, keep: fn(T) -> bool) {
         self.guard.exclusive();
         self.compact(0u64, |kept, item| keep(item));
         self.guard.leave();
     }
 
-    /// Keeps the first element of each run of adjacent equal elements.
+    /// Keeps the first item of each run of adjacent equal elements.
+    /// To group equal values first, use `sort` when the type supports it.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = Vec::from([1, 1, 2, 1]);
+    ///     ids.dedup();
+    ///     assert_eq(ids.len(), 3u64);
+    ///     ids.sort();
+    ///     ids.dedup();
+    ///     assert_eq(ids.len(), 2u64);
+    /// }
+    /// ```
     pub fn dedup(self) where T: Eq {
         self.guard.exclusive();
         val buffer = self.buffer;

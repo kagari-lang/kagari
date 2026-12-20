@@ -121,6 +121,21 @@ fn interpolation_checks_name_resolution_and_each_format_protocol() {
         let analysis = analyze_with_standard(&source).unwrap();
         assert!(analysis.diagnostics().iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidCallTarget { type_name } if type_name.contains(&format!("interpolation requires {protocol}")))), "{:?}", analysis.diagnostics());
     }
+    for (ty, hole) in [("String", "{value:04x}"), ("i32", "{value:.2}")] {
+        let source = SourceFile::new(
+            "protocol.kgr",
+            format!(r#"fn render(value: {ty}) -> String {{ "{hole}" }}"#),
+        );
+        let analysis = analyze_with_standard(&source).unwrap();
+        assert!(
+            analysis
+                .diagnostics()
+                .iter()
+                .any(|d| d.kind.code() == "E0225"),
+            "{:?}",
+            analysis.diagnostics()
+        );
+    }
     let text = r#"fn render() -> String { "{e.message} {missing}" }"#;
     let source = SourceFile::new("missing.kgr", text);
     let analysis = analyze_with_standard(&source).unwrap();

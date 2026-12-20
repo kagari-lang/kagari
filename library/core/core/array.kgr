@@ -16,20 +16,72 @@ use core::option::{Option, Some, None};
 
 /// Build a fresh array by calling make once per index in ascending order.
 /// A zero count never calls make. Returning the same object preserves its identity.
+///
+/// # Examples
+///
+/// ```kgr
+/// use core::array::from_fn;
+///
+/// fn main() {
+///     val squares = from_fn(3, |i| i * i);
+///     assert_eq(squares[2], 4u64);
+/// }
+/// ```
 pub native fn from_fn<T>(count: u64, make: fn(u64) -> T) -> [T];
 
 impl<T> [T] {
     /// Replace every element with the same value, sharing any referenced objects.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val row = [1, 2, 3];
+    ///     row.fill(0);
+    ///     assert_eq(row, [0, 0, 0]);
+    /// }
+    /// ```
     pub native fn fill(self, value: T);
 
     /// Return a fresh array with the same elements and shared object references.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val data = [3, 4];
+    ///     val saved = data.copy();
+    ///     data[0] = 9;
+    ///     assert_eq(saved[0], 3);
+    /// }
+    /// ```
     pub native fn copy(self) -> [T];
 
     /// Replace all elements from source. Unequal lengths trap before any write.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val row = [1, 2];
+    ///     row.copy_from([3, 4]);
+    ///     assert_eq(row, [3, 4]);
+    /// }
+    /// ```
     pub native fn copy_from(self, source: [T]);
 
     /// Copy count elements within this array, allowing overlapping ranges.
     /// Both ranges must fit before any element changes.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val row = [1, 2, 3, 4];
+    ///     row.copy_within(0, 1, 3);
+    ///     assert_eq(row, [1, 1, 2, 3]);
+    /// }
+    /// ```
     pub native fn copy_within(self, source: u64, target: u64, count: u64);
 
     /// Return whether the collection has no entries.
@@ -37,7 +89,10 @@ impl<T> [T] {
     /// # Examples
     ///
     /// ```kgr
-    /// fn example(values: [i32]) { val result = values.is_empty(); }
+    /// fn main() {
+    ///     val empty: [i32] = [];
+    ///     assert(empty.is_empty());
+    /// }
     /// ```
     pub fn is_empty(self) -> bool {
         self.len() == 0u64
@@ -48,7 +103,9 @@ impl<T> [T] {
     /// # Examples
     ///
     /// ```kgr
-    /// fn example(values: [i32]) { val result = values.len(); }
+    /// fn main() {
+    ///     assert_eq([1, 2].len(), 2u64);
+    /// }
     /// ```
     pub native fn len(self) -> u64;
 }

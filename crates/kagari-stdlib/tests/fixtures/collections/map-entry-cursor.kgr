@@ -4,7 +4,8 @@ static var CURSOR: Option<HashMapIter<i32, String>> = None;
 
 pub fn start() {
     val map: HashMap<i32, String> = HashMap::new();
-    map.insert(-7, "old").insert(19, "second");
+    map.insert(-7, "old");
+    map.insert(19, "second");
     CURSOR = Some(map.iter());
     map.insert(-7, "current");
 }
@@ -13,7 +14,7 @@ pub fn read() -> Option<(i32, String)> {
     CURSOR?.next()
 }
 
-pub fn plain_pair() ->(i32, String) {
+pub fn plain_pair() -> (i32, String) {
     (-7, "current")
 }
 
@@ -35,6 +36,6 @@ pub fn read_wide() -> Option<(i32, (u64, String))> {
     WIDE?.next()
 }
 
-pub fn wide_pair() ->(i32, (u64, String)) {
+pub fn wide_pair() -> (i32, (u64, String)) {
     (-7, (99u64, "current"))
 }

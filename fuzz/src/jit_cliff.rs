@@ -109,7 +109,7 @@ fn kernel_source(kernel: Kernel, operand: i32, perturbation: Option<Perturbation
 
     let cold_stmt = match perturbation {
         Some(Perturbation::ColdFormat) => {
-            r#"        if cold { val msg = "err:{i}:{operand}"; acc = acc + (msg.len() as i32); };
+            r#"        if cold { val msg = "err:{i:04X}:{operand}"; acc = acc + (msg.len() as i32); };
 "#
         }
         Some(Perturbation::ColdFuture) => {

@@ -269,6 +269,7 @@ fn encode_path(
     names: &mut NameStorage,
 ) -> StoredExprPath {
     match path {
+        LoweredExprPath::Absolute(path) => StoredExprPath::Absolute(names.store_path(path)),
         LoweredExprPath::Plain(path) => StoredExprPath::Plain(names.store_path(path)),
         LoweredExprPath::Applied {
             application,

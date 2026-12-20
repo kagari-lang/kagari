@@ -14,10 +14,14 @@ function contained(root, path) {
 
 /** Read only regular .kgr/.rs examples, rejecting traversal and every symlink component. */
 export async function readExample(path, root = repositoryRoot) {
+  return readSource(path, root, exampleRoots, ['.rs', '.kgr']);
+}
+
+async function readSource(path, root, roots, extensions) {
   if (typeof path !== 'string' || !/^[\w-]+(?:\/[\w.-]+)+$/u.test(path) ||
       path.split('/').some((part) => part === '.' || part === '..') ||
-      !exampleRoots.some((allowed) => path.startsWith(`${allowed}/`)) ||
-      !['.kgr', '.rs'].includes(extname(path))) {
+      !roots.some((allowed) => path.startsWith(`${allowed}/`)) ||
+      !extensions.includes(extname(path))) {
     throw new Error(`Disallowed source example path: ${path}`);
   }
   const canonicalRoot = await realpath(root);
@@ -31,7 +35,7 @@ export async function readExample(path, root = repositoryRoot) {
     }
   }
   const canonicalFile = await realpath(cursor);
-  const allowed = exampleRoots.find((prefix) => path.startsWith(`${prefix}/`));
+  const allowed = roots.find((prefix) => path.startsWith(`${prefix}/`));
   if (!contained(resolve(canonicalRoot, allowed), canonicalFile)) {
     throw new Error(`Source example escaped its allowed root: ${path}`);
   }
@@ -40,4 +44,35 @@ export async function readExample(path, root = repositoryRoot) {
     code: (await readFile(canonicalFile, 'utf8')).replace(/\r\n/gu, '\n').trimEnd(),
     language: extname(path) === '.rs' ? 'rust' : 'kagari',
   };
+}
+
+/** Select unambiguous documented declarations in the guide's curated modules.
+ * Only single-line signatures with a standalone example are eligible.
+ * @param {string} path
+ * @param {string[]} names
+ * @returns {Promise<Array<{ signature: string, notes: string, body: string, line: number }>>}
+ */
+export async function libraryExamples(path, names) {
+  const { code } = await readSource(path, repositoryRoot, ['library/core', 'library/std'], ['.kgr']);
+  const lines = code.split('\n');
+  const entries = new Map();
+  for (const [index, line] of lines.entries()) {
+    const name = line.trim().match(/^(?:pub )?(?:native )?fn (\w+)/u)?.[1];
+    if (!name || !names.includes(name) || !lines[index - 1]?.trimStart().startsWith('///')) continue;
+    if (entries.has(name)) throw new Error(`Ambiguous declaration: ${path} ${name}`);
+    let start = index;
+    while (start && lines[start - 1].trimStart().startsWith('///')) start--;
+    const comment = lines.slice(start, index).map((text) => text.replace(/^\s*\/\/\/ ?/u, '')).join('\n');
+    const signature = line.trim().replace(/(?: \{|;)$/u, '');
+    const [notes, example] = comment.split('\n# Examples\n');
+    const body = example?.trim().match(/^```kgr\n([\s\S]+)\n```$/u)?.[1];
+    if (signature === line.trim() || !notes || !body) {
+      throw new Error(`Expected a complete signature and example: ${path} ${name}`);
+    }
+    entries.set(name, { signature, notes, body, line: index + 1 });
+  }
+  return names.map((name) => {
+    if (!entries.has(name)) throw new Error(`Missing declaration: ${path} ${name}`);
+    return entries.get(name);
+  });
 }

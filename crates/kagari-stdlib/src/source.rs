@@ -7,38 +7,64 @@ use crate::debug;
 use crate::io;
 #[cfg(feature = "json")]
 use crate::json;
+#[cfg(feature = "log")]
+use crate::log;
 #[cfg(feature = "math")]
 use crate::math;
 #[cfg(feature = "random")]
 use crate::random;
 use crate::{namespaces, portable::InstallationOptions, selection::StdModule};
 use kagari_base::identity::ModuleIdentity;
-use kagari_runtime::native::bundled::NativeModule;
+use kagari_runtime::native::bundled::{NativeModule, NativeResult};
 
 /// Register the selected group. Its independently checked image authorizes each adapter.
 pub fn registration(
     group: StdModule,
     options: &mut InstallationOptions,
-) -> (ModuleIdentity, NativeModule) {
+) -> NativeResult<(ModuleIdentity, NativeModule)> {
     let owner = namespaces::module("std", group.name()).expect("bundled Std module path fits");
     let mut module = NativeModule::new();
-    register(group, &mut module, options);
-    (owner, module)
+    register(group, &mut module, options)?;
+    Ok((owner, module))
 }
 
-fn register(group: StdModule, _module: &mut NativeModule, _options: &mut InstallationOptions) {
+fn register(
+    group: StdModule,
+    _module: &mut NativeModule,
+    _options: &mut InstallationOptions,
+) -> NativeResult<()> {
     match group {
         #[cfg(feature = "collections")]
-        StdModule::Collections => collections::register(_module),
+        StdModule::Collections => {
+            collections::register(_module);
+            Ok(())
+        }
         #[cfg(feature = "debug")]
-        StdModule::Debug => debug::register(_module),
+        StdModule::Debug => {
+            debug::register(_module);
+            Ok(())
+        }
         #[cfg(feature = "json")]
-        StdModule::Json => json::register(_module, _options.json),
+        StdModule::Json => {
+            json::register(_module, _options.json);
+            Ok(())
+        }
         #[cfg(feature = "math")]
-        StdModule::Math => math::register(_module),
+        StdModule::Math => {
+            math::register(_module);
+            Ok(())
+        }
         #[cfg(feature = "random")]
-        StdModule::Random => random::register(_module),
+        StdModule::Random => {
+            random::register(_module);
+            Ok(())
+        }
+        #[cfg(feature = "log")]
+        StdModule::Log => log::register(_module, _options.log.take()),
         #[cfg(feature = "io")]
-        StdModule::Io => _module.extend(_options.output.take().unwrap_or_else(io::stdout)),
+        StdModule::Io => {
+            _module.extend(_options.output.take().unwrap_or_else(io::stdout));
+            Ok(())
+        }
     }
 }

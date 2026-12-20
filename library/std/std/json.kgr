@@ -1,7 +1,13 @@
-//! Serde JSON parsing and serialization over an ordinary Kagari DOM.
+//! Read and write JSON documents. Enable `std-json` in the host.
+//! This also selects Collections for array and object storage.
 //!
-//! Arrays and objects share their backing collections. Serialization expands
-//! shared subtrees but rejects a reference back to an active ancestor.
+//! # Choosing an API
+//!
+//! Parse once with `parse`, then navigate using `get` and `get_index`.
+//! Use `and_then` to combine lookup with an exact type check. Keep the
+//! two steps separate if the caller must distinguish a missing field from
+//! a field of the wrong type. For application types, implement `FromJson`
+//! and `ToJson` to define the conversion explicitly.
 
 use alloc::string::{String, StringBuilder};
 
@@ -23,7 +29,12 @@ use core::result::{Err, Ok, Result};
 
 use crate::collections::{HashMap, Vec};
 
-/// JSON values with exact signed and unsigned integer storage.
+/// A JSON value. Integers are kept as `Int` or `Uint` and fractional
+/// values as `Float`. Use `as_i64` or `as_u64` for exact integer
+/// conversion. Use `to_f64_lossy` only if rounding is acceptable.
+///
+/// An explicit JSON null is `JsonValue::Null`. A lookup for a key that
+/// does not exist returns `None`.
 pub enum JsonValue {
     Null,
     Bool(bool),
@@ -89,12 +100,49 @@ native fn read_header(tape: String, offset: u64) -> (char, u64, u64);
 
 native fn format_tape(tape: String, limit: u64, pretty: bool, indent: u64) -> Option<String>;
 
-/// Parse a Serde JSON value, subject to the installed host's input limit, if any.
+/// Parses one JSON document with a default nesting limit of 128.
+/// Use `parse_with_limits` for a smaller byte or nesting allowance.
+///
+/// # Errors
+///
+/// Invalid input returns `JsonError`. Inspect `kind` and the optional
+/// source location. Host resource exhaustion and cancellation still stop
+/// execution independently of this result.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::json;
+///
+/// fn main() {
+///     val order = json::parse(r#"{"item":"tea","count":2}"#).unwrap();
+///     assert_eq(order.get("item").and_then(|v| v.as_str()), Some("tea"));
+///     assert_eq(order.get("count").and_then(|v| v.as_u64()), Some(2u64));
+/// }
+/// ```
 pub fn parse(text: String) -> Result<JsonValue, JsonError> {
     parse_with_limits(text, 128u64, 18446744073709551615u64)
 }
 
-/// Limit this input and its retained DOM depth without raising the host's input limit.
+/// Checks the UTF-8 input size and limits container nesting. The caller
+/// cannot raise the host's byte limit.
+///
+/// # Errors
+///
+/// An oversized input yields `SizeLimit` before parsing. Excessive nesting
+/// yields `DepthLimit`. Other parse errors follow `parse`.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::json;
+///
+/// fn main() {
+///     val rejected = json::parse_with_limits("[1,2]", 8, 4);
+///     assert(rejected.is_err());
+///     assert(json::parse_with_limits("[1,2]", 8, 5).is_ok());
+/// }
+/// ```
 pub fn parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result<
     JsonValue,
     JsonError
@@ -170,12 +218,45 @@ impl Reader {
     }
 }
 
-/// Serialize using Serde's compact formatter and the installed host's output limit, if any.
+/// Serializes a value as compact JSON text. The order of object keys
+/// is unspecified. Compare values by their fields when order is irrelevant.
+///
+/// # Errors
+///
+/// Reports cycles, unsupported numbers, excessive nesting and output size
+/// violations as `JsonError`.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::json;
+///
+/// fn main() {
+///     val values = json::parse("[1, true, null]").unwrap();
+///     assert_eq(json::stringify(values).unwrap(), "[1,true,null]");
+/// }
+/// ```
 pub fn stringify(value: JsonValue) -> Result<String, JsonError> {
     encode(value, false, 0u64)
 }
 
-/// Serialize using Serde's pretty formatter with 0–16 spaces per indentation level.
+/// Serializes with line breaks and `indent` spaces per level.
+///
+/// # Errors
+///
+/// An indent greater than 16 yields `InvalidIndent`. Other failures follow `stringify`.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::json;
+///
+/// fn main() {
+///     val data = json::parse("[1]").unwrap();
+///     assert_eq(json::stringify_pretty(data, 2).unwrap(), "[\n  1\n]");
+///     assert(json::stringify_pretty(data, 17).is_err());
+/// }
+/// ```
 pub fn stringify_pretty(value: JsonValue, indent: u64) -> Result<String, JsonError> {
     if indent > 16u64 {
         return Err(JsonError::new(JsonErrorKind::InvalidIndent));
@@ -305,6 +386,17 @@ impl Writer {
 }
 
 impl JsonValue {
+    /// Tests whether this value is the JSON literal `null`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     assert(json::parse("null").unwrap().is_null());
+    /// }
+    /// ```
     pub fn is_null(self) -> bool {
         match self {
             JsonValue::Null => true,
@@ -312,6 +404,18 @@ impl JsonValue {
         }
     }
 
+    /// Returns a JSON boolean without converting strings or numbers.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     assert_eq(json::parse("false").unwrap().as_bool(), Some(false));
+    ///     assert(json::parse("0").unwrap().as_bool().is_none());
+    /// }
+    /// ```
     pub fn as_bool(self) -> Option<bool> {
         match self {
             JsonValue::Bool(value) => Some(value),
@@ -320,6 +424,17 @@ impl JsonValue {
     }
 
     /// Accepts either integer tag when the value fits, but never a Float.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     assert_eq(json::parse("-8").unwrap().as_i64(), Some(-8i64));
+    ///     assert(json::parse("8.0").unwrap().as_i64().is_none());
+    /// }
+    /// ```
     pub fn as_i64(self) -> Option<i64> {
         match self {
             JsonValue::Int(value) => Some(value),
@@ -332,6 +447,17 @@ impl JsonValue {
     }
 
     /// Accepts either integer tag when the value fits, but never a Float.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     assert_eq(json::parse("8").unwrap().as_u64(), Some(8u64));
+    ///     assert(json::parse("-1").unwrap().as_u64().is_none());
+    /// }
+    /// ```
     pub fn as_u64(self) -> Option<u64> {
         match self {
             JsonValue::Uint(value) => Some(value),
@@ -344,6 +470,17 @@ impl JsonValue {
     }
 
     /// Returns only Float payloads, without rounding integer payloads.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     assert_eq(json::parse("8.0").unwrap().as_f64(), Some(8.0));
+    ///     assert(json::parse("8").unwrap().as_f64().is_none());
+    /// }
+    /// ```
     pub fn as_f64(self) -> Option<f64> {
         match self {
             JsonValue::Float(value) => Some(value),
@@ -353,6 +490,20 @@ impl JsonValue {
 
     /// Converts numeric payloads to f64, rounding integers when necessary.
     /// Returns None for all other tags.
+    ///
+    /// For exact identifiers, keep the integer representation.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     val id = json::parse("9007199254740993").unwrap();
+    ///     assert_eq(id.as_u64(), Some(9007199254740993u64));
+    ///     assert_eq(id.to_f64_lossy(), Some(9007199254740992.0));
+    /// }
+    /// ```
     pub fn to_f64_lossy(self) -> Option<f64> {
         match self {
             JsonValue::Int(value) => Some(value as f64),
@@ -362,6 +513,18 @@ impl JsonValue {
         }
     }
 
+    /// Returns the decoded contents of a JSON string. Other values yield `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     val text = json::parse(r#""tea""#).unwrap();
+    ///     assert_eq(text.as_str(), Some("tea"));
+    /// }
+    /// ```
     pub fn as_str(self) -> Option<String> {
         match self {
             JsonValue::String(value) => Some(value),
@@ -369,7 +532,20 @@ impl JsonValue {
         }
     }
 
-    /// Returns the existing backing collection, not a copy.
+    /// Returns the existing vector when this is an array. Changes through that
+    /// vector are visible through the JSON value.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     val data = json::parse("[1,2]").unwrap();
+    ///     data.as_array().unwrap().pop();
+    ///     assert(data.get_index(1).is_none());
+    /// }
+    /// ```
     pub fn as_array(self) -> Option<Vec<JsonValue>> {
         match self {
             JsonValue::Array(values) => Some(values),
@@ -377,7 +553,20 @@ impl JsonValue {
         }
     }
 
-    /// Returns the existing backing collection, not a copy.
+    /// Returns the backing map of an object. Removing an entry through the
+    /// map also removes the corresponding field.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     val row = json::parse(r#"{"id":7}"#).unwrap();
+    ///     row.as_object().unwrap().remove("id");
+    ///     assert(row.get("id").is_none());
+    /// }
+    /// ```
     pub fn as_object(self) -> Option<HashMap<String, JsonValue>> {
         match self {
             JsonValue::Object(values) => Some(values),
@@ -385,6 +574,20 @@ impl JsonValue {
         }
     }
 
+    /// Looks up a field. Returns `None` when the key is missing or the receiver
+    /// is not an object. A stored null yields `Some(JsonValue::Null)`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     val row = json::parse(r#"{"note":null}"#).unwrap();
+    ///     assert(row.get("note").unwrap().is_null());
+    ///     assert(row.get("absent").is_none());
+    /// }
+    /// ```
     pub fn get(self, key: String) -> Option<JsonValue> {
         match self {
             JsonValue::Object(values) => values.get(key),
@@ -392,6 +595,20 @@ impl JsonValue {
         }
     }
 
+    /// Looks up a zero-based array position. Non-arrays and out-of-range
+    /// indices yield `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::json;
+    ///
+    /// fn main() {
+    ///     val list = json::parse("[10,20]").unwrap();
+    ///     assert_eq(list.get_index(1).and_then(|v| v.as_i64()), Some(20i64));
+    ///     assert(list.get_index(2).is_none());
+    /// }
+    /// ```
     pub fn get_index(self, index: u64) -> Option<JsonValue> {
         match self {
             JsonValue::Array(values) => values.get(index),

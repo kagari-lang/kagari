@@ -33,6 +33,7 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             ordinary_modules: &[
                 module!("core", "cmp"),
                 module!("core", "option"),
+                module!("core", "panic"),
                 module!("core", "convert"),
                 module!("core", "default"),
                 module!("core", "ops"),

@@ -1,8 +1,9 @@
 # Standard library expansion plan
 
-**For review.** The [project schedule](implementation-roadmap.md#implementation-order)
-places application foundations next. The [everyday API pass](#everyday-apis-before-roadmap-step-04)
-is implemented. Everything in the [application design](#application-standard-library)
+**Current scope.** The [everyday API pass](#everyday-apis-before-roadmap-step-04)
+and the [application foundations](stdlib/essentials.md#before-04) are implemented.
+The [project schedule](implementation-roadmap.md#implementation-order) places
+measurement next. Everything in the [application design](#application-standard-library)
 and linked draft chapters is a proposal unless explicitly marked shipped.
 SL01–03 are implemented. SL04a–c are the existing design references for
 [files and tools](stdlib/io.md).
@@ -129,16 +130,10 @@ HTTP client still costs bytes, so delaying its initialization alone cannot
 meet the embedding goal.
 
 **Current baseline.** The [SDK](../crates/kagari/Cargo.toml) defaults to
-`source` and `native`. Neither activates Std. A source-free host can disable
-both. Separate `cargo tree --locked -p kagari -e normal,build` inspections
-at `64e855c21` with Cargo 1.100.1 showed only the foundation image by
-default and with `--no-default-features`. Adding `std-math` to the latter
-adds just the math group. Adding `std-json` instead adds JSON, collections
-and `serde_json`. The [provider](../crates/kagari-stdlib/Cargo.toml)
-defaults to `full` and the [authored sources](../library/std/Cargo.toml)
-default to all six groups. The SDK opts out of these defaults. Direct
-consumers can still activate them. These observations concern dependencies,
-not measured executable sizes.
+`source` and `native`. Neither activates Std. The [provider](../crates/kagari-stdlib/Cargo.toml)
+and [authored sources](../library/std/Cargo.toml) also default to no groups.
+Use `default-features = false` for a source-free host. The six-group
+`stdlib` profile includes JSON and its dependencies. `std-log` is independent.
 
 #### Rules for library owners
 
@@ -170,8 +165,8 @@ not measured executable sizes.
 
 #### Build selections
 
-The existing six SDK features retain their [current contracts](spec/embedding-api.md#build-features-and-installation).
-New names below are design targets. Each name denotes a separate choice.
+The six SDK groups and logging have [installation contracts](spec/embedding-api.md#build-features-and-installation).
+Later names below are design targets. Each name denotes a separate choice.
 Add a feature with its first implementation.
 
 | Area | Proposed selection | Boundary to demonstrate |
@@ -186,54 +181,38 @@ Add a feature with its first implementation.
 
 #### Migration and official binary
 
-1. Before adding groups, remove implicit all-group defaults from the
-   provider and authored-source crates. Move direct consumers, including
-   tools, image generation, tests, benchmarks and Web, to explicit selections
-   in the same change. Keep `kagari/stdlib` as the existing six-group bundle.
-   Keep `kagari-stdlib/full` scoped to those six for existing consumers. Leave
-   the SDK's compiler defaults unchanged. A minimal host can continue to
-   use `default-features = false` with just `features = ["std-math"]`.
-2. Fix [group selection](../crates/kagari-stdlib/src/selection.rs) before
-   expanding it. Today `Selection(u8)` has room for only two more groups
-   and the macro accepts a single prerequisite. Derive membership storage
-   from the compiled group list, for example one boolean per available
-   group. Allow several prerequisites and resolve in dependency order once
-   per selection. Keep indices local to the build. The source list, images
-   and Engine installation must agree on the resulting set. Exercise a
-   shared prerequisite selected twice. Exercise a full build beyond eight
-   groups when the ninth real group lands.
-   Where a feature spans modules, list their exact owners in the same
-   declaration. For example, `std-bytes` can own `std::bytes` and
-   `std::binary`. Put optional integrations such as JSON body decoding in
-   an extension that imports both groups. Keep the base HTTP image identical
-   across builds with and without JSON.
-3. Separate inventory from installation. Today the [builder](../crates/kagari/src/engine/builder.rs)
-   uses `Selection::all()` for `with_stdlib()`. Select the six named groups
-   there explicitly and preserve additional explicit selections in either
-   call order. Review the same shortcut in direct Runtime installation,
-   source sessions and image tooling. Only inventory and generation should
-   automatically see every compiled group. Adding a feature through another
-   dependency must never install an additional service in an existing engine.
-4. Put the aggregate `full-stdlib` on [kagari-cli](../crates/kagari-cli/Cargo.toml).
-   Include the six-group bundle and all delivered application features and
-   official adapters supported by the release target. Extend it with each
-   group. The CLI explicitly selects portable modules and installs services
-   according to the invoker's grants. Keep this aggregate off implicit
-   dependency paths to SDK, tooling and Web.
-   Build the official CLI separately with the following proposed command.
+Direct consumers explicitly request the groups they use. The SDK's
+`stdlib` and the provider's `full` select the original six groups.
+[Selection](../crates/kagari-stdlib/src/selection.rs) uses one boolean per
+compiled group. A compile-time pass computes dependency closures in
+topological order, including shared prerequisites such as Collections
+for Random and JSON. A group can depend on several earlier groups.
+The ordinal is local to the build. Exercise a ninth group when it exists.
 
-   `cargo build --locked --release -p kagari-cli --bin kg --features full-stdlib`
+[Engine construction](../crates/kagari/src/engine/builder.rs) unions
+explicit choices. `with_stdlib()` preserves earlier selections. Inventory
+and image tooling see all compiled groups. Loading an artifact checks
+the installed bindings. Explicit services such as logging require their
+own provider even when Cargo enabled the code through another dependency.
 
-   Keep JIT, AOT, diagnostics and instrumentation independent of this choice.
-   Cargo's `--all-features` would select unrelated switches. Provide working
-   stock implementations in the binary, with no extra Rust build, adapter
-   download or separately installed driver required. Check the packaged
-   executable on a clean target. Document OS prerequisites and target exclusions.
+The [CLI](../crates/kagari-cli/Cargo.toml) includes the six groups and
+selects a stderr sink under `full-stdlib`. Extend that aggregate with each
+delivered group and the official adapters for the release target.
+
+```text
+cargo build --locked --release -p kagari-cli --bin kg --features full-stdlib
+```
+
+JIT, AOT and instrumentation are separate switches. Keep optional
+integrations in extensions that import both groups. For example, an
+HTTP base image must be identical with or without a JSON adapter.
+Keep future services subject to invoker grants. Packaging still needs a
+clean-target check for OS prerequisites and companion files.
 
 #### Distribution acceptance
 
-Extend [the independent consumer check](../scripts/check_features.py)
-(`--std-modules-only`). Keep the existing math-only and six-group witnesses.
+[The independent consumer check](../scripts/check_features.py)
+(`--std-modules-only`) covers math, logging and the six-group profile.
 Build each consumer separately. [Cargo feature unification](https://doc.rust-lang.org/cargo/reference/resolver.html#features)
 under the workspace's resolver 3 combines normal dependency requests in
 a shared build. Another library can enable an optional dependency despite
@@ -257,6 +236,112 @@ what a standalone host ships.
 * Check the official binary against the delivered inventory, including each
   new group and a representative command with grants. Run the same command
   without grants to verify denial. Keep full CLI size separate from SDK cost.
+
+#### Local foundation measurements
+
+Windows 11 Pro 26300 x86-64 MSVC, i9-12900K, Rust and Cargo 1.100.1,
+Release defaults, warm dependency cache and Cargo default parallelism.
+Build a standalone host against `kagari` without default features.
+Read a stripped Core-only application, install the indicated providers
+and call `alert(i32, i32) -> bool` for 10,000 pairs `(i % 100, 75)`.
+Check each result against `i % 100 >= 75`. Each executable passed.
+Only the full host adds a stderr sink. Sizes exclude the input application,
+PDBs and OS libraries. Group bytes sum the additional checked-in `.kbc`
+and `.map` pairs. They are included in the executable.
+
+| SDK features and installation | Executable bytes | Delta from Core | Additional group bytes |
+| --- | ---: | ---: | ---: |
+| Core and Alloc only | 5,424,640 | 0 | 0 |
+| `std-math`, Math | 5,851,648 | 427,008 | 31,099 |
+| `stdlib`, six groups | 6,142,464 | 717,824 | 181,516 |
+| `stdlib,std-log`, six groups and sink | 6,247,424 | 822,784 | 206,119 |
+
+Core and Alloc include 98,476 bytes of image and map. The earlier
+`64e855c21` minimal host measured 5,368,832 bytes on the same workload.
+The 55,808-byte increase includes Core formatting and failures. Comparing
+the last two rows isolates 104,960 bytes for logging including the sink.
+The separate `full-stdlib` CLI without JIT was 23,186,944 bytes.
+A message with `{amount:#06x}`, `{pi:.2}` and `{name:-^8}` produced the
+same stderr event from source and a Release KAPP. These measurements
+cover file size and execution correctness only. Step 04 measures build
+time and memory independently.
+
+**Insertion cost.** On the same host and toolchain a temporary
+`verification` test used the existing fuzz differential compiler and
+`InvocationWork` in an optimized Cargo test build with a warm dependency
+cache. Link Core and Collections to Cranelift, seed `HashMap<i32,i32>`
+at key 0, replace that value in a loop, then read the final value. Compare
+a discarded return with assigning the previous value via `unwrap()` and
+including it in the checksum. Both actual-native runs at 16, 64 and 256
+replacements measured 23, 71 and 263 allocations respectively, totaling
+848, 2,384 and 8,528 bytes with no collection. The observed version added
+one helper per replacement. The common slope is 32 bytes per replacement.
+The counter does not identify the allocating instruction. Inspect row and
+enum representation in the value-layout work before optimizing either.
+Keep the single lookup and preserve allocation failure before mutation.
+
+**Local validation scope.** Independent consumers ran stripped Core and
+standard artifacts. The math-only, log-only and six-group hosts checked
+their dependency graphs and the exact image and map contents. The SDK
+tests covered overlapping selections, missing providers at compile and
+link time, missing sinks at installation, filtered and rejected events,
+ordered typed fields, trap origins, committed effects and actor reuse.
+A Release CLI sample mutated a Vec through its concrete and MutableList
+views and emitted one `items=002` event.
+
+Focused syntax, Sema, collection, alias, failure and interpolation tests
+passed, including stripped execution and the user-defined `mod core`
+shadowing case. The formatted cold branch passed the one-seed JIT cliff
+check (42 pairs, 520 runs, 12 taken checks). The CD benchmark verified its
+small cases. The image comparison, dependency boundaries, language input
+registration, structure, formatting, workspace Clippy, editor syntax and
+generated grammar checks passed locally. Full workspace tests, exhaustive
+backend and platform combinations, editor host checks and the optional
+Zed WASM build remain outside this sample.
+
+### Standard library reference
+
+Use the [rustdoc writing guide](https://doc.rust-lang.org/rustdoc/how-to-write-documentation.html)
+and the Rust 1.100.1 [Option](https://doc.rust-lang.org/std/option/enum.Option.html)
+and [HashMap](https://doc.rust-lang.org/std/collections/struct.HashMap.html)
+references as editorial models. Start with the choice a caller is making.
+For example, a stock lookup should distinguish `Some(0)` from `None`. Show
+the returned value, explain when a fallback runs, and link to the alternative
+for callers who need an error. Describe Kagari's live aliases, cursor progress,
+host installation and trap behavior using Kagari's contracts.
+
+- The authored `.kgr` module owns the overview, imports and operation choices.
+  Declaration comments own the result, observable effects and failure cases.
+  Include `# Errors` for recoverable failures and `# Panics` for relevant trap
+  conditions. Document order, callback invocation, shared state, invalidation
+  and cost where they affect the choice. Prefer a small independent `fn main`
+  with an assertion that distinguishes two plausible outcomes.
+- The [guide](../site/src/content/docs/library/overview.mdx) owns navigation,
+  decisions across APIs and end-to-end recipes. The [excerpt component](../site/README.md#standard-library-examples)
+  reads the declaration, notes and code during the static build. Keep one
+  copy of each method example. The guide covers selected methods and links
+  to the source for the wider API, including multiline declarations.
+- The [documentation test](../crates/kagari-stdlib/src/tests/documentation.rs)
+  type-checks independent `kgr` and `kagari` blocks from analyzer documentation
+  across Core, Alloc, selected Std modules and output. Run
+  `cargo test --locked -p kagari-stdlib --features full,log,source --lib -- standard_documentation_examples`.
+  Include imports even when a previous section already showed them.
+
+Local reference checks ran all 225 library blocks containing `fn main`
+independently with the full-stdlib CLI. The [assertion guide](../site/src/content/docs/library/overview.mdx#assertions)
+also ran in release script mode on the VM and eager JIT. With a limit of
+five, a request for three succeeds and six reports `need 6, have 5` at
+the same call site. The SDK failure fixture uses successive digits to
+distinguish operand evaluation, comparison and callback invocation. It
+also exercises a failing callback and reuse of the actor after cleanup.
+This execution sample complements the persistent semantic test. The site
+build and 27-route check cover links, examples and highlighting. The five
+library pages expose 100 selected declarations. Full workspace, platform and
+backend matrices remain in CI. The existing `kg fmt --check` differences in
+`buffer.kgr`, `array.kgr`, `num.kgr` and `random.kgr` reproduce on the sources
+before the documentation edit. Leave their unrelated body layout for a
+formatting pass. Future module work should extend the same guide and examples,
+including remaining per-type numeric and math operations.
 
 ### Installation and ownership
 

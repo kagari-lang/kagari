@@ -137,6 +137,7 @@ mod access;
 
 pub mod borrow;
 pub mod expr;
+pub mod format;
 pub mod item;
 pub mod misc;
 pub mod module;

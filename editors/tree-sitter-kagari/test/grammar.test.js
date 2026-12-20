@@ -441,11 +441,11 @@ test('source whitespace remains trivia before nested comments', () => {
 });
 
 test('ordinary interpolation contains names, not expressions or trivia', () => {
-  const source = String.raw`fn main() { "text\u{41} {{}} {name} {name:?}"; }`;
+  const source = String.raw`fn main() { "text\u{41} {{}} {name} {name:?} {id:04X} {price:.2} {name:🙂^6}"; }`;
   const tree = valid(source);
-  assert.deepEqual(nodes(tree.rootNode, 'interpolation').map(n => n.childForFieldName('name').text), ['name', 'name']);
-  assert.equal(nodes(tree.rootNode, 'interpolation_format').length, 1);
-  for (const hole of ['name + 1', 'name.field', 'read()', 'module::VALUE', ' name', 'name ', 'name: ?', 'name:/*c*/?', 'name:x', 'true']) {
+  assert.deepEqual(nodes(tree.rootNode, 'interpolation').map(n => n.childForFieldName('name').text), ['name', 'name', 'id', 'price', 'name']);
+  assert.equal(nodes(tree.rootNode, 'interpolation_format').length, 4);
+  for (const hole of ['name + 1', 'name.field', 'read()', 'module::VALUE', ' name', 'name ', 'name: ?', 'name:/*c*/?', 'name:q', 'true']) {
     assert.ok(parse('fn main() { "{' + hole + '}"; }').rootNode.hasError, hole);
   }
   for (const literal of ['f"old"', 'fr"old"', '"}"', String.raw`"\x80"`, String.raw`"\u{_41}"`, String.raw`"\u{0000000}"`]) {

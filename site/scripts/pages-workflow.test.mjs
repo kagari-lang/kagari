@@ -106,7 +106,7 @@ test('browser tool acquisition is explicit, version-locked and bounded', async (
   assert.deepEqual(versions, ['0.2.129'], 'Review the CLI acquisition pin with Cargo.lock');
 });
 
-test('upload consumes exactly the checked 25-page dist with no rebuild or other build jobs', async () => {
+test('upload consumes exactly the checked 27-page dist with no rebuild or other build jobs', async () => {
   assert.equal(build.steps.length, 8);
   const [, , , , , , compile, upload] = build.steps.map(withoutName);
   assert.deepEqual(compile, { 'timeout-minutes': 28, run: 'npm run build:pages' });

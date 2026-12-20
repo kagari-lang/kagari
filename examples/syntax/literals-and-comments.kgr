@@ -9,23 +9,28 @@ fn main() -> i32 {
     val hex = 0x0A;
     val separated = 1_0;
     val fractional = 1.25e1;
-    { val passed = fractional == 12.5; if !passed {val zero=0;1/zero;} };
-    { val passed = 1_2.5e0 == fractional; if !passed {val zero=0;1/zero;} };
-    { val passed = "\u{41}" == "A"; if !passed {val zero=0;1/zero;} };
-    { val passed = "\"" == "\u{22}"; if !passed {val zero=0;1/zero;} };
-    { val passed = "\\" == "\u{5c}"; if !passed {val zero=0;1/zero;} };
-    { val passed = "\n" == "\u{A}"; if !passed {val zero=0;1/zero;} };
-    { val passed = "\x41\u{4_2_}" == "AB"; if !passed {val zero=0;1/zero;} };
-    { val passed = "{{name}}" == r"{name}"; if !passed {val zero=0;1/zero;} };
-    { val passed = r##"literal \n {name} "#"## == "literal \\n {{name}} \"#"; if !passed {val zero=0;1/zero;} };
-    val multiline = "
+    assert(fractional == 12.5);
+    assert(1_2.5e0 == fractional);
+    assert("\u{41}" == "A");
+    assert("\"" == "\u{22}");
+    assert("\\" == "\u{5c}");
+    assert("\n" == "\u{A}");
+    assert("\x41\u{4_2_}" == "AB");
+    assert("{{name}}" == r"{name}");
+    assert(r##"literal \n {name} "#"## == "literal \\n {{name}} \"#");
+    val multiline =
+        "
   retained
 ";
-    val raw_multiline = r#"
+    val raw_multiline =
+        r#"
   retained
 "#;
-    { val passed = multiline == raw_multiline && multiline == "\n  retained\n"; if !passed {val zero=0;1/zero;} };
-    { val passed = "joined\
-        text" == "joinedtext"; if !passed {val zero=0;1/zero;} };
+    assert(multiline == raw_multiline && multiline == "\n  retained\n");
+    assert(
+        "joined\
+        text" ==
+            "joinedtext",
+    );
     TEN + octal + hex + separated + 2
 }

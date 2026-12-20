@@ -55,7 +55,7 @@ The [error-stack example](error-stack.kgr) intentionally returns Err: running
 | Nested iteration, aggregation, ordered extrema and fallible collection | [iterator-extensions.kgr](syntax/iterator-extensions.kgr) | `42` |
 | Struct fields, shorthand initialization, inherent methods, enum payloads, tuples, arrays and assignment targets | [data-model.kgr](syntax/data-model.kgr) | `42` |
 | Arithmetic (including `%`), comparison, unary and short-circuit logical operators | [expressions.kgr](syntax/expressions.kgr) | `42` |
-| Identifier-only String interpolation, Debug, literal braces and ordered intermediate strings | [string-interpolation.kgr](syntax/string-interpolation.kgr) | `42` |
+| Identifier-only String interpolation, static formats, Debug, literal braces and ordered intermediate strings | [string-interpolation.kgr](syntax/string-interpolation.kgr) | `42` |
 | Numeric bases and separators, exponents, cooked/raw multiline strings, continuations and nested block comments | [literals-and-comments.kgr](syntax/literals-and-comments.kgr) | `42` |
 | Unicode scalar characters, escapes, constants and character patterns | [char-literals.kgr](syntax/char-literals.kgr) | `()` |
 | Byte characters and cooked/raw multiline byte arrays | [byte-literals.kgr](syntax/byte-literals.kgr) | `1` |

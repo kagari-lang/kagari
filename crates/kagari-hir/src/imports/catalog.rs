@@ -867,6 +867,39 @@ impl NamespaceCatalog {
         self.lookup_components(names, root, suffix, namespace, None, cancel)
     }
 
+    /// Compiler-synthesized names start at the installed package alias.
+    /// Module accessibility and member visibility still apply.
+    pub fn resolve_absolute(
+        &self,
+        names: &NameTable,
+        path: PathNames<'_>,
+        namespace: NameNamespace,
+        cancel: &CancellationToken,
+    ) -> Option<LookupHit> {
+        self.lookup_absolute_recording(names, path, namespace, None, cancel)
+            .ok()?
+            .hit()
+    }
+
+    pub(super) fn lookup_absolute_recording(
+        &self,
+        names: &NameTable,
+        path: PathNames<'_>,
+        namespace: NameNamespace,
+        reads: Option<&RefCell<Reads>>,
+        cancel: &CancellationToken,
+    ) -> Result<LookupResult, Cancelled> {
+        let Some(unit) = &names.unit else {
+            return Ok(LookupResult::Missing);
+        };
+        if !self.current_scope(unit, names) {
+            return Ok(LookupResult::StaleSource);
+        }
+        let mut ctx = LookupContext::new(unit);
+        ctx.reads = reads;
+        self.absolute_components(&ctx, path.iter(), namespace, cancel)
+    }
+
     /// Resolves borrowed names, including paths whose terminal is stored separately.
     pub fn resolve_path(
         &self,

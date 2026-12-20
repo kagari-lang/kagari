@@ -59,7 +59,7 @@ jobs:
         working-directory: .
         run: cargo install wasm-bindgen-cli --version 0.2.129 --locked --root target/wasm-tools
 
-      - name: Build browser products and validate the exact 25-page site
+      - name: Build browser products and validate the exact 27-page site
         timeout-minutes: 28
         run: npm run build:pages
 

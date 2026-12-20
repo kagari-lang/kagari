@@ -61,7 +61,14 @@ fn json_program(bytes: &[u8], json: JsonLimits, cancel: &CancellationToken) -> P
         host_fields: vec![],
     };
     let (engine, _) = HostPackage::install_with_providers(
-        portable::installation(InstallationOptions { output: None, json }, cancel).unwrap(),
+        portable::installation(
+            InstallationOptions {
+                json,
+                ..Default::default()
+            },
+            cancel,
+        )
+        .unwrap(),
         &[provider],
         cancel,
         |package| package.bind_type::<u32>(&declaration),

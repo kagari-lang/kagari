@@ -60,6 +60,15 @@ impl char {
     pub native fn is_alphanumeric(self) -> bool;
 
     /// Returns whether the character is numeric in Unicode.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert('３'.is_numeric());
+    ///     assert(!'３'.is_ascii_digit());
+    /// }
+    /// ```
     pub native fn is_numeric(self) -> bool;
 
     /// Returns whether the character is Unicode whitespace.
@@ -75,15 +84,51 @@ impl char {
     pub native fn is_uppercase(self) -> bool;
 
     /// Number of bytes needed to encode this scalar in UTF-8.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq('é'.len_utf8(), 2u64);
+    ///     assert_eq('🙂'.len_utf8(), 4u64);
+    /// }
+    /// ```
     pub native fn len_utf8(self) -> u64;
 
     /// Number of 16-bit code units needed to encode this scalar in UTF-16.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq('é'.len_utf16(), 1u64);
+    ///     assert_eq('🙂'.len_utf16(), 2u64);
+    /// }
+    /// ```
     pub native fn len_utf16(self) -> u64;
 
     /// Decodes an ASCII digit, ignoring case. Invalid digits or radices outside 2..=36 give None.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq('F'.to_digit(16).unwrap(), 15u32);
+    ///     assert('F'.to_digit(10).is_none());
+    /// }
+    /// ```
     pub native fn to_digit(self, radix: u32) -> Option<u32>;
 
     /// Encodes a digit with lowercase letters. Invalid digits or radices outside 2..=36 give None.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq(char::from_digit(15, 16).unwrap(), 'f');
+    ///     assert(char::from_digit(16, 16).is_none());
+    /// }
+    /// ```
     pub native fn from_digit(digit: u32, radix: u32) -> Option<char>;
 
     /// Lowercases a single scalar. The mapping can yield several scalars.
@@ -92,6 +137,14 @@ impl char {
     }
 
     /// Uppercases a single scalar. The mapping can yield several scalars.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq('ß'.to_uppercase(), "SS");
+    /// }
+    /// ```
     pub fn to_uppercase(self) -> String {
         String::from_char(self).to_uppercase()
     }

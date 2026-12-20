@@ -1,7 +1,7 @@
 //! Sparse written paths and implicit Future participation from one HIR arena.
 
 use crate::hir::{
-    expr::ExprKind,
+    expr::{ExprKind, ExprPath},
     ids::{ExprId, PatternId, PlaceId, TypeRefId},
     nodes::HirNodes,
     path::PathNames,
@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 pub(crate) enum PathRole {
     Name(NameNamespace),
     NamedFields,
+    AbsoluteValue,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +86,9 @@ impl QualifiedPaths {
         for (id, expr) in nodes.expressions() {
             cancel.check()?;
             match expr.kind {
+                ExprKind::Name {
+                    path: ExprPath::Absolute(path),
+                } => record(path, PathRole::AbsoluteValue, PathNode::Expr(id)),
                 ExprKind::Name { path } => record(path.names(nodes), value, PathNode::Expr(id)),
                 ExprKind::StructInit { path, .. } => {
                     record(path.names(nodes), PathRole::NamedFields, PathNode::Expr(id));

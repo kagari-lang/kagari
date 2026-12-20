@@ -7,12 +7,14 @@ description = "Authored Kagari standard library sources for frontends"
 include = ["src/lib.rs", "**/*.kgr"]
 
 [features]
-default = ["collections", "math", "json", "random", "debug", "io"]
+default = []
+full = ["collections", "math", "json", "random", "debug", "io"]
 collections = []
 math = []
 json = ["collections"]
 random = ["collections"]
 debug = []
+log = []
 io = []
 
 [dependencies]

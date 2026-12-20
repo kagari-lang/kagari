@@ -2050,8 +2050,8 @@ grammar repository or machine-specific committed manifest is required.
 VS Code independently uses TextMate/Oniguruma contexts and standard scopes.
 Identifiers inside interpolation holes retain code scopes. Its VSIX packages the
 client and activates on Kagari documents. Both adapters support multiline
-cooked/raw text. Holes accept only
-`{name}` or `{name:?}` without whitespace or comments. Raw text never interpolates.
+cooked/raw text. Holes accept an identifier with an optional
+[static format suffix](spec/syntax.md#interpolated-strings). Raw text never interpolates.
 An unmatched String delimiter or block comment extends to EOF; a newline cannot
 establish an unterminated String or promise recovery to the next declaration.
 A small shared oracle asserts explicit code/string/comment regions independently
@@ -2192,7 +2192,7 @@ Explicit implementations take precedence where specified. The subsequent
 changes equality eligibility separately; it does not require moving every
 remaining intrinsic protocol implementation into a library.
 
-The other 15 foundation traits do not carry a language role:
+The other 18 foundation traits do not carry a language role:
 
 | Library traits | Count | Ownership reason |
 | --- | --- | --- |
@@ -2200,9 +2200,10 @@ The other 15 foundation traits do not carry a language role:
 | RangeBounds | 1 | Range syntax constructs a value; its bounds interface and implementations are authored in core |
 | Into, TryFrom, TryInto | 3 | Ordinary conversion APIs; Result FromResidual selects From |
 | FromStr | 1 | Parsing API |
+| Number, Radix, Real | 3 | Static interpolation lowers to ordinary Core calls with these bounds |
 | Default, FromIterator, Sum, Product | 4 | Construction and aggregation APIs |
 
-Only the six collection interfaces in this table require stdlib. The other nine
+Only the six collection interfaces in this table require stdlib. The other twelve
 are ordinary core traits available without installation. `core::convert` owns
 the [conditional `Into` and `TryInto` impls](spec/builtins.md#conversion-protocols).
 Sema selects the blanket method; lowering emits that Script body and its ordinary

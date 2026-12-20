@@ -31,7 +31,8 @@ impl PartialEq for Key {
 impl Eq for Key {}
 
 pub fn start() {
-    TABLE.insert(Key { number: 1 }, 10).insert(Key { number: 2 }, 42);
+    TABLE.insert(Key { number: 1 }, 10);
+    TABLE.insert(Key { number: 2 }, 42);
     LITERALS.insert("old image only: 魏");
 }
 

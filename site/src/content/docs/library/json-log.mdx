@@ -1,0 +1,88 @@
+---
+title: JSON and logging
+description: Read typed fields, preserve exact integers, serialize shared data and send structured events to an installed sink.
+---
+
+import { page, source } from '@site/links.mjs';
+import LibraryExamples from '@components/LibraryExamples.astro';
+
+Enable `std-json` for <a href={source('library/std/std/json.kgr')}>JSON</a>.
+It selects Collections for object and array storage. Logging has a separate
+`std-log` feature and needs a host sink. The `full-stdlib` CLI supplies both.
+
+## Parse one document
+
+`json::parse` returns `Result<JsonValue, JsonError>`. Use `?` to propagate
+a malformed document and `Option` for a field that can be absent. In this
+example, a missing field and a field of the wrong type both mean there
+is no usable count.
+
+```kgr
+use std::json;
+use std::json::JsonError;
+
+fn count(text: String) -> Result<Option<u64>, JsonError> {
+    val row = json::parse(text)?;
+    Ok(row.get("count").and_then(|value| value.as_u64()))
+}
+
+fn main() {
+    assert_eq(count(r#"{"count":0}"#).unwrap(), Some(0u64));
+    assert(count(r#"{}"#).unwrap().is_none());
+    assert(count(r#"{"count":-1}"#).unwrap().is_none());
+    assert(count("[").is_err());
+}
+```
+
+Use `parse_with_limits(text, max_depth, max_bytes)` for a caller-supplied
+nesting and UTF-8 byte budget. For example, `[1,2]` needs five bytes.
+A larger byte allowance cannot override the host limit. For diagnostics,
+read `error.kind` and, when present, `error.location`.
+
+<LibraryExamples owner="std::json" path="library/std/std/json.kgr" methods={['parse']} />
+
+## Distinguish missing, null and wrong type
+
+To report precise validation errors, check `as_object` first. For an object,
+`get("note")` returns `None` for an absent key. A present JSON `null` gives
+`Some(value)` with `value.is_null()` true. Only a string yields `Some(text)`
+from `as_str`. See <a href={page('library/option-result')}>Option and Result</a>
+for turning each case into an application error.
+
+<LibraryExamples owner="JsonValue" path="library/std/std/json.kgr" methods={['get', 'get_index', 'is_null', 'as_str', 'as_bool']} />
+
+## Keep identifiers exact
+
+| JSON text | `as_i64` | `as_u64` | `as_f64` |
+| --- | --- | --- | --- |
+| `-1` | `Some(-1)` | `None` | `None` |
+| `8` | `Some(8)` | `Some(8)` | `None` |
+| `8.0` | `None` | `None` | `Some(8.0)` |
+
+Use `to_f64_lossy` for a measurement where rounding is acceptable. The
+integer 9007199254740993 rounds to 9007199254740992 as an `f64`.
+
+<LibraryExamples owner="JsonValue" path="library/std/std/json.kgr" methods={['as_i64', 'as_u64', 'as_f64', 'to_f64_lossy']} />
+
+## Edit and serialize
+
+`as_array` and `as_object` return handles to the original containers.
+Changes are visible to the next serialization. A cycle cannot be represented
+in JSON, and object key order is unspecified. Choose compact output for
+transport and `stringify_pretty` for inspection.
+
+<LibraryExamples owner="JsonValue" path="library/std/std/json.kgr" methods={['as_array', 'as_object']} />
+<LibraryExamples owner="std::json" path="library/std/std/json.kgr" methods={['stringify', 'stringify_pretty']} />
+
+## Send a structured event
+
+Install a destination with `Engine::builder().with_log_sink(sink)` in Rust.
+For a plain message use `trace`, `debug`, `info`, `warn` or `error`.
+Use `write` with a target and ordered `Field` values when consumers need
+to filter or aggregate events. `Value::Uint` preserves a large order ID.
+
+Check `enabled` before building expensive arguments. A filtered event
+returns `Ok(())`. A rejected write returns `Err(LogError::Rejected)`.
+Success does not guarantee that a buffered sink has flushed.
+
+<LibraryExamples owner="std::log" path="library/std/std/log.kgr" methods={['enabled', 'write', 'info', 'warn', 'error', 'debug', 'trace']} />

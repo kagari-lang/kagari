@@ -6,13 +6,14 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["full"]
+default = []
 full = ["collections", "math", "json", "random", "debug", "io"]
 collections = ["kagari-image-data/collections", "kagari-std-source?/collections"]
 math = ["kagari-image-data/math", "kagari-std-source?/math"]
 json = ["kagari-image-data/json", "collections", "dep:serde", "dep:serde_json", "kagari-std-source?/json"]
 random = ["kagari-image-data/random", "collections", "kagari-std-source?/random"]
 debug = ["kagari-image-data/debug", "kagari-std-source?/debug"]
+log = ["kagari-image-data/log", "kagari-std-source?/log"]
 io = ["kagari-image-data/io", "kagari-std-source?/io"]
 source = ["dep:kagari-std-source", "dep:kagari-source"]
 cancellation = ["kagari-runtime/cancellation", "kagari-exec/cancellation"]
@@ -32,7 +33,7 @@ kagari-source = { workspace = true, optional = true }
 
 [dev-dependencies]
 kagari-core-source.workspace = true
-kagari-std-source.workspace = true
+kagari-std-source = { workspace = true, features = ["full"] }
 kagari-analyzer.workspace = true
 kagari-runtime = { workspace = true, features = ["serde"] }
 kagari-derive.workspace = true

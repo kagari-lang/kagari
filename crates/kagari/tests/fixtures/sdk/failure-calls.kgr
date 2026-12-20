@@ -1,0 +1,75 @@
+use core::cmp::PartialEq;
+use core::fmt as _;
+use core::panic::{panic, assert, assert_eq, assert_ne, assert_with, assert_eq_with, assert_ne_with};
+use core::option::{None, Option, Some};
+use core::result::{Result, Ok, Err};
+
+static var completed: i32 = 0;
+
+pub fn check(kind: i32) -> i32 {
+    completed += 1;
+    val missing: Option<i32> = None;
+    val result: Result<i32, i32> = Err(2);
+    if kind == 0 {
+        panic("bad input");
+    }
+    if kind == 1 {
+        assert_eq(completed, 0);
+    }
+    if kind == 2 {
+        return missing.expect("missing input");
+    }
+    if kind == 3 {
+        return result.unwrap();
+    }
+    assert(true);
+    assert_ne(completed, 0);
+    val other: Result<i32, i32> = Ok(4);
+    completed +
+        Some(1).unwrap() +
+        result.expect_err("expected failure") +
+        result.unwrap_err() +
+        other.expect("expected success")
+}
+
+static var trace: i32 = 0;
+
+struct Probe {
+    val value: i32,
+}
+
+fn operand(value: i32) -> Probe {
+    trace = trace * 10 + value;
+    Probe { value }
+}
+
+impl PartialEq for Probe {
+    fn eq(self, other: Self) -> bool {
+        trace = trace * 10 + 3;
+        self.value == other.value
+    }
+}
+
+pub fn diagnostic(kind: i32) -> i32 {
+    if kind == 0 {
+        assert_with(true, || panic("unexpected condition message"));
+        assert_eq_with(1, 1, || panic("unexpected equality message"));
+        assert_ne_with(1, 2, || panic("unexpected inequality message"));
+    }
+    if kind == 1 {
+        assert_with(false, || "quota exceeded: {kind}");
+    }
+    if kind == 2 {
+        assert_eq_with(operand(1), operand(2), || {
+            trace = trace * 10 + 4;
+            "failed at {trace}"
+        });
+    }
+    if kind == 3 {
+        assert_ne_with(kind, 3, || "reserved ID {kind}");
+    }
+    if kind == 4 {
+        assert_with(false, || panic("message failed"));
+    }
+    trace
+}

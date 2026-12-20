@@ -1,0 +1,176 @@
+//! Stop execution when a program invariant fails. The host receives
+//! a typed execution error. Earlier writes remain visible. The next
+//! call on the actor can proceed after normal trap cleanup.
+//!
+//! Use `Result` and `?` for recoverable failures. A script cannot catch
+//! a panic by matching on `Err`. The standard prelude includes these
+//! functions. Core-only code imports them from `core::panic`.
+//!
+//! # Choosing a diagnostic
+//!
+//! Use `assert`, `assert_eq` or `assert_ne` for a fixed diagnostic. Use the
+//! corresponding `_with` form to explain an invariant in the caller's terms.
+//! The callback is an ordinary argument. Its body runs once on failure, so
+//! put formatting and other diagnostic work inside it. No assertion adds a
+//! `Debug` bound or prints operands automatically. If the callback itself
+//! traps, that failure reaches the host.
+
+use alloc::string::String;
+
+use core::cmp::PartialEq;
+
+/// Stops the current execution with `ScriptPanic`. Its return type `!`
+/// allows it to stand in for an expression of any type. The host receives
+/// up to 4096 UTF-8 bytes of the message, ending on a character boundary.
+///
+/// Use a `Result` for a condition the caller can handle.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn main() {
+///     val count = Some(4);
+///     val size = match count {
+///         Some(n) => n,
+///         None => panic("validated header has no count"),
+///     };
+///     assert_eq(size, 4);
+/// }
+/// ```
+pub native fn panic(message: String) -> !;
+
+native fn failed_assertion(message: String) -> !;
+
+/// Checks a condition in debug and release builds.
+///
+/// Use `assert_with` to supply a diagnostic on failure.
+///
+/// # Panics
+///
+/// A false condition reports `AssertionFailed`. Effects of evaluating
+/// the condition are preserved.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn main() {
+///     val limit = 8;
+///     val used = 5;
+///     assert(used <= limit);
+/// }
+/// ```
+pub fn assert(condition: bool) {
+    if !condition {
+        failed_assertion("assertion failed");
+    }
+}
+
+/// Checks equality through `PartialEq`. Evaluates each operand once, left to right.
+///
+/// Use `assert_eq_with` to supply a diagnostic on failure.
+///
+/// # Panics
+///
+/// Unequal operands report `AssertionFailed` without formatting their contents.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn main() {
+///     val label = "  tea  ";
+///     assert_eq(label.trim(), "tea");
+/// }
+/// ```
+pub fn assert_eq<T: PartialEq>(left: T, right: T) {
+    if left != right {
+        failed_assertion("assert_eq failed");
+    }
+}
+
+/// Checks inequality through `PartialEq`. Use `!==` inside `assert`
+/// when you need to compare object identity.
+///
+/// Use `assert_ne_with` to supply a diagnostic on failure.
+///
+/// # Panics
+///
+/// Equal operands report `AssertionFailed`. Neither operand needs `Debug`.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn main() {
+///     val reserved = 0;
+///     val assigned = 42;
+///     assert_ne(assigned, reserved);
+/// }
+/// ```
+pub fn assert_ne<T: PartialEq>(left: T, right: T) {
+    if left == right {
+        failed_assertion("assert_ne failed");
+    }
+}
+
+/// Checks a condition and builds a custom diagnostic only when it is false.
+///
+/// # Panics
+///
+/// Reports `AssertionFailed` with the string returned by `message`. Put
+/// interpolation inside the callback to skip formatting on success.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn main() {
+///     val used = 5;
+///     val limit = 8;
+///     assert_with(used <= limit, || "quota exceeded: {used} of {limit}");
+/// }
+/// ```
+pub fn assert_with(condition: bool, message: fn() -> String) {
+    if !condition {
+        failed_assertion(message());
+    }
+}
+
+/// Checks equality once through `PartialEq`. Bind computed operands to
+/// names first if the message should show the same values.
+///
+/// # Panics
+///
+/// Unequal operands report `AssertionFailed` with the callback's text.
+/// Equal operands skip the callback body.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn main() {
+///     val actual = "  tea  ".trim();
+///     val expected = "tea";
+///     assert_eq_with(actual, expected, || "expected {expected:?}, got {actual:?}");
+/// }
+/// ```
+pub fn assert_eq_with<T: PartialEq>(left: T, right: T, message: fn() -> String) {
+    assert_with(left == right, message);
+}
+
+/// Checks inequality once through `PartialEq`. Use `assert_with` with
+/// `!==` to check object identity instead.
+///
+/// # Panics
+///
+/// Equal operands report `AssertionFailed` with the callback's text.
+/// Unequal operands skip the callback body.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn main() {
+///     val assigned = 42;
+///     val reserved = 0;
+///     assert_ne_with(assigned, reserved, || "reserved ID {reserved} was assigned");
+/// }
+/// ```
+pub fn assert_ne_with<T: PartialEq>(left: T, right: T, message: fn() -> String) {
+    assert_with(left != right, message);
+}

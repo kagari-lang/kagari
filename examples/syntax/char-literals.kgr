@@ -21,8 +21,8 @@ fn main() {
     val ascii = ['\x00', '\x7F'];
     val unicode = ['\u{0}', '\u{D7FF}', '\u{E000}', LAST];
     val label = "{scalar} {FIRST:?}";
-    if label != "🙂 'a'" || classify(FIRST) != 1 || classify('\n') != 2 || classify(accented) != 0 {
-        val zero = 0;
-        1 / zero;
-    }
+    assert_eq(label, "🙂 'a'");
+    assert_eq(classify(FIRST), 1);
+    assert_eq(classify('\n'), 2);
+    assert_eq(classify(accented), 0);
 }

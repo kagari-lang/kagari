@@ -1,5 +1,19 @@
-//! Use `Result<T, E>` when a caller needs either a value or a reason for failure.
-//! If there is no reason to report, `Option<T>` is enough.
+//! Use `Result<T, E>` when an operation can fail and the caller needs a reason.
+//! For example, an invalid port number is an error. An optional port omitted
+//! from a configuration can instead use `Option<T>`.
+//!
+//! # Working with failures
+//!
+//! - Match `Ok(value)` and `Err(error)` to handle both outcomes locally.
+//! - Use `?` to return early from a fallible function. Earlier effects remain committed.
+//! - Use `map` for a successful value and `map_err` for its error.
+//! - Chain a second operation with `and_then` or attempt recovery with `or_else`.
+//! - An explicit `expect` or `unwrap` turns an unexpected variant into an execution failure.
+//!
+//! The standard prelude supplies `Result`, `Ok` and `Err`. Core-only code
+//! imports them from `core::result`.
+
+use alloc::string::String;
 
 use core::convert::From;
 
@@ -46,8 +60,103 @@ pub enum Result<T, E> {
 
 pub use self::Result::{Ok, Err};
 
+native fn wrong_variant(message: String) -> !;
+
 impl<T, E> Result<T, E> {
-    /// Returns true for `Ok`.
+    /// Returns the value in `Ok`. Use `?` when the caller can recover.
+    ///
+    /// # Panics
+    ///
+    /// An `Err` stops execution with `WrongVariant`. The error payload is not formatted.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Ok(7);
+    ///     assert_eq(saved.unwrap(), 7);
+    /// }
+    /// ```
+    pub fn unwrap(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(_) => wrong_variant("Result.unwrap on Err"),
+        }
+    }
+
+    /// Returns the successful value. Evaluate the message before checking the variant.
+    ///
+    /// # Panics
+    ///
+    /// On `Err`, reports `WrongVariant` with the supplied explanation. The payload stays private.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Ok(7);
+    ///     assert_eq(saved.expect("the write already committed"), 7);
+    /// }
+    /// ```
+    pub fn expect(self, message: String) -> T {
+        match self {
+            Ok(value) => value,
+            Err(_) => wrong_variant(message),
+        }
+    }
+
+    /// Returns the error in `Err`. Useful when testing a rejected operation.
+    ///
+    /// # Panics
+    ///
+    /// An `Ok` stops execution with `WrongVariant`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert_eq(failed.unwrap_err(), "busy");
+    /// }
+    /// ```
+    pub fn unwrap_err(self) -> E {
+        match self {
+            Err(value) => value,
+            Ok(_) => wrong_variant("Result.unwrap_err on Ok"),
+        }
+    }
+
+    /// Returns the error in `Err`. The message argument is eager.
+    ///
+    /// # Panics
+    ///
+    /// On `Ok`, reports `WrongVariant` with the supplied explanation.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert_eq(failed.expect_err("the file is locked"), "busy");
+    /// }
+    /// ```
+    pub fn expect_err(self, message: String) -> E {
+        match self {
+            Err(value) => value,
+            Ok(_) => wrong_variant(message),
+        }
+    }
+
+    /// Returns `true` for any successful result, including `Ok(false)`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val found: Result<bool, String> = Ok(false);
+    ///     assert(found.is_ok());
+    /// }
+    /// ```
     pub fn is_ok(self) -> bool {
         match self {
             Ok(_) => true,
@@ -55,7 +164,16 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Returns true for `Err`.
+    /// Tests whether the operation failed. Use `err` to keep the reason.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert(failed.is_err());
+    /// }
+    /// ```
     pub fn is_err(self) -> bool {
         match self {
             Ok(_) => false,
@@ -63,7 +181,18 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Tests the success payload once. Errors return false.
+    /// Checks a successful value once. Errors return `false` without invoking the predicate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Ok(7);
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert(saved.is_ok_and(|n| n > 0));
+    ///     assert(!failed.is_ok_and(|n| n > 0));
+    /// }
+    /// ```
     pub fn is_ok_and(self, predicate: fn(T) -> bool) -> bool {
         match self {
             Ok(value) => predicate(value),
@@ -71,7 +200,16 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Tests the error once. Success returns false.
+    /// Checks the error once. Success returns `false` without invoking the predicate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert(failed.is_err_and(|reason| reason == "busy"));
+    /// }
+    /// ```
     pub fn is_err_and(self, predicate: fn(E) -> bool) -> bool {
         match self {
             Ok(_) => false,
@@ -79,7 +217,19 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Transforms a success once, passing errors through unchanged.
+    /// Transforms a successful value once, passing errors through unchanged.
+    /// For a step that can itself fail, use `and_then`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Ok(7);
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert_eq(saved.map(|n| n * 2).unwrap(), 14);
+    ///     assert_eq(failed.map(|n| n * 2).unwrap_err(), "busy");
+    /// }
+    /// ```
     pub fn map<U>(self, transform: fn(T) -> U) -> Result<U, E> {
         match self {
             Ok(value) => Ok(transform(value)),
@@ -87,7 +237,18 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Transforms an error once, passing successes through unchanged.
+    /// Transforms only the error. Use this to add context or translate error
+    /// types at a module boundary before applying `?`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     val annotated = failed.map_err(|reason| "save: {reason}");
+    ///     assert_eq(annotated.unwrap_err(), "save: busy");
+    /// }
+    /// ```
     pub fn map_err<F>(self, transform: fn(E) -> F) -> Result<T, F> {
         match self {
             Ok(value) => Ok(value),
@@ -95,7 +256,18 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Runs the next fallible step only on success.
+    /// Runs the next fallible step on success. Both operations share the same
+    /// error type. The first error skips all remaining steps.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Ok(7);
+    ///     val checked: Result<i32, String> = saved.and_then(|n| if n < 5 { Ok(n) } else { Err("full") });
+    ///     assert_eq(checked.unwrap_err(), "full");
+    /// }
+    /// ```
     pub fn and_then<U>(self, transform: fn(T) -> Result<U, E>) -> Result<U, E> {
         match self {
             Ok(value) => transform(value),
@@ -103,7 +275,18 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Runs recovery only on failure. Recovery can change the error type.
+    /// Runs recovery only on failure. The recovery function can return a
+    /// different error type. Use `unwrap_or_else` if recovery always succeeds.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     val retry: Result<i32, i32> = failed.or_else(|reason| if reason == "busy" { Ok(0) } else { Err(1) });
+    ///     assert_eq(retry.unwrap(), 0);
+    /// }
+    /// ```
     pub fn or_else<F>(self, recover: fn(E) -> Result<T, F>) -> Result<T, F> {
         match self {
             Ok(value) => Ok(value),
@@ -111,7 +294,18 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Returns the success payload or the already evaluated fallback.
+    /// Returns the successful value or an already evaluated fallback. Discards the error.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Ok(7);
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert_eq(saved.unwrap_or(0), 7);
+    ///     assert_eq(failed.unwrap_or(0), 0);
+    /// }
+    /// ```
     pub fn unwrap_or(self, fallback: T) -> T {
         match self {
             Ok(value) => value,
@@ -120,6 +314,17 @@ impl<T, E> Result<T, E> {
     }
 
     /// Computes the fallback from the error only on failure.
+    /// The callback may inspect the reason and choose a different value for each case.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     val delay = failed.unwrap_or_else(|reason| if reason == "busy" { 10 } else { 0 });
+    ///     assert_eq(delay, 10);
+    /// }
+    /// ```
     pub fn unwrap_or_else(self, fallback: fn(E) -> T) -> T {
         match self {
             Ok(value) => value,
@@ -127,7 +332,19 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Keeps only the successful value.
+    /// Keeps the success as `Some(value)`. Drops the reason for failure.
+    /// Prefer `?` if the caller needs that information.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Ok(7);
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert_eq(saved.ok(), Some(7));
+    ///     assert(failed.ok().is_none());
+    /// }
+    /// ```
     pub fn ok(self) -> Option<T> {
         match self {
             Ok(value) => Some(value),
@@ -135,7 +352,18 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Keeps only the error.
+    /// Keeps the error as `Some(error)`. A success becomes `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Ok(7);
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert(saved.err().is_none());
+    ///     assert_eq(failed.err(), Some("busy"));
+    /// }
+    /// ```
     pub fn err(self) -> Option<E> {
         match self {
             Ok(_) => None,
@@ -143,7 +371,16 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Computes the payload type's default only on error.
+    /// Returns the successful value or calls `T::default()` once for `Err`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val failed: Result<i32, String> = Err("busy");
+    ///     assert_eq(failed.unwrap_or_default(), 0);
+    /// }
+    /// ```
     pub fn unwrap_or_default(self) -> T where T: Default {
         match self {
             Ok(value) => value,
@@ -153,7 +390,17 @@ impl<T, E> Result<T, E> {
 }
 
 impl<T, E> Result<Result<T, E>, E> {
-    /// Returns the inner result on success or the original outer error.
+    /// Removes one nested `Result` layer when both error types agree.
+    /// An outer error passes through, otherwise the inner result is returned.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val nested: Result<Result<i32, String>, String> = Ok(Err("late"));
+    ///     assert_eq(nested.flatten().unwrap_err(), "late");
+    /// }
+    /// ```
     pub fn flatten(self) -> Result<T, E> {
         match self {
             Ok(value) => value,
@@ -163,7 +410,19 @@ impl<T, E> Result<Result<T, E>, E> {
 }
 
 impl<T, E> Result<Option<T>, E> {
-    /// Moves absence outside the result. Errors become `Some(Err(error))`.
+    /// Converts `Result<Option<T>, E>` to `Option<Result<T, E>>`.
+    /// Only `Ok(None)` disappears. Even an error produces a present item.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val empty: Result<Option<i32>, String> = Ok(None);
+    ///     val failed: Result<Option<i32>, String> = Err("bad row");
+    ///     assert(empty.transpose().is_none());
+    ///     assert_eq(failed.transpose().unwrap().unwrap_err(), "bad row");
+    /// }
+    /// ```
     pub fn transpose(self) -> Option<Result<T, E>> {
         match self {
             Ok(value) => match value {

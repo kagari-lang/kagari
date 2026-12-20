@@ -10,6 +10,20 @@
 //! Operands must match the declared types. Receiver and argument are evaluated
 //! once, left to right. Runtime and allocation errors still propagate.
 //!
+//! # Choosing an overflow policy
+//!
+//! When incrementing a counter, report overflow to the caller with `checked_add`,
+//! stop at the maximum with `saturating_add`, or restart at zero with `wrapping_add`.
+//!
+//! ```kgr
+//! fn main() {
+//!     val edge = 255u8;
+//!     assert(edge.checked_add(1u8).is_none());
+//!     assert_eq(edge.saturating_add(1u8), 255u8);
+//!     assert_eq(edge.wrapping_add(1u8), 0u8);
+//! }
+//! ```
+//!
 //! # Examples
 //!
 //! ```kgr

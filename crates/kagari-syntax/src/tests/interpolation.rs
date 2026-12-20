@@ -73,7 +73,12 @@ fn interpolation_rejects_expressions_whitespace_keywords_and_old_prefixes() {
         "true",
         "if",
         "1",
-        "value:04",
+        "value:04d",
+        "value:4294967296",
+        "value:.2x",
+        "value:0>+04",
+        "value:.",
+        "value:width$",
         "value:",
         "value:?x",
         "Point { .. }",
@@ -84,7 +89,7 @@ fn interpolation_rejects_expressions_whitespace_keywords_and_old_prefixes() {
         );
         let parsed = parse(&source, ParseOptions::default(), &Default::default())
             .expect("fresh cancellation token");
-        assert!(parsed.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLiteral { reason } if reason.contains("bind expressions outside"))), "{hole:?}: {:?}", parsed.diagnostics());
+        assert!(parsed.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLiteral { reason } if reason.contains("Bind expressions outside") || reason == "invalid static format specifier")), "{hole:?}: {:?}", parsed.diagnostics());
         assert_eq!(parsed.module().text().to_owned(), source.text());
         assert_eq!(parsed.module().items().count(), 2, "{hole:?}");
     }

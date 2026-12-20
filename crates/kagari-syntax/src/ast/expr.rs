@@ -12,6 +12,7 @@
 //! each named role rather than substituting another matching child.
 
 use crate::ast::{
+    format::Options,
     misc::{GenericArgList, Name, Path, TypeAnnotation},
     site::{Required, SeparatedList, SyntaxSite},
     stmt::Stmt,
@@ -654,7 +655,7 @@ node!(
     ///
     /// Present required slots are abbreviated. Text remains source-backed, with
     /// escapes and doubled braces undecoded; [`Interpolation`] owns each hole's
-    /// delimiters and optional debug marker. Raw/byte strings and cooked strings
+    /// delimiters and optional format suffix. Raw/byte strings and cooked strings
     /// without holes instead use [`Literal`].
     InterpolatedString {
         open: Token<tokens::FormatStart>,
@@ -674,10 +675,10 @@ pub enum StringPart {
 }
 
 node!(
-    /// A string hole containing a required path and optional debug marker.
+    /// A string hole containing a required path and optional format suffix.
     ///
     /// For `"{name:?}"`, `open`/`close` hold hole delimiter tokens, `expression`
-    /// holds `PathExpr(name)`, and `debug` is `Some(DebugMarker)`. The child is a
+    /// holds `PathExpr(name)`, and `marker` holds a question mark. The child is a
     /// path expression, not an unrestricted [`Expr`]; an absent marker is `None`.
     /// The lexer admits only a single non-keyword ASCII name, not a qualified path.
     /// For `"{a.b}"`, `expression` is missing and `a.b` is unexpected input owned
@@ -686,19 +687,18 @@ node!(
     Interpolation {
         open: Token<tokens::FormatOpen>,
         expression: Required<PathExpr>,
-        debug: Option<DebugMarker>,
+        marker: Option<FormatMarker>,
         close: Required<Token<tokens::FormatClose>>,
     }
 );
 
 group!(
-    /// The colon and required question mark of a debug-format hole suffix.
-    ///
-    /// In `"{name:?}"`, `colon` holds `:` and `question` holds `?`;
-    /// the enclosing [`Interpolation`] owns `name` and the hole delimiters.
-    DebugMarker {
+    /// `:?` retains a question mark. Other suffixes such as `:.2`
+    /// retain the option token. Both are absent for an incomplete `:`.
+    FormatMarker {
         pub colon: Token<tokens::Colon>,
-        pub question: Required<Token<tokens::Question>>,
+        pub question: Option<Token<tokens::Question>>,
+        pub options: Option<Options>,
     }
 );
 

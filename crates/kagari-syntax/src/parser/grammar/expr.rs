@@ -8,12 +8,13 @@ use crate::{
             AppliedPath, ArrayContents, ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BinaryOp,
             BindingCondition, BlockExpr, BreakExpr, CallApplication, CallExpr, CastExpr,
             ClosureExpr, ClosureParam, ClosureParamList, ClosureParams, Condition, ContinueExpr,
-            DebugMarker, ElseClause, Expr, FieldExpr, FieldInit, FieldInitList, FieldValue,
-            ForExpr, IfExpr, IndexExpr, InterpolatedString, Interpolation, Literal, LoopExpr,
+            ElseClause, Expr, FieldExpr, FieldInit, FieldInitList, FieldValue, ForExpr,
+            FormatMarker, IfExpr, IndexExpr, InterpolatedString, Interpolation, Literal, LoopExpr,
             MatchArm, MatchArmList, MatchExpr, MatchGuard, ParenExpr, PathExpr, PathMember,
             PrefixExpr, PrefixOp, PropagateExpr, RangeExpr, RangeOp, ReturnExpr, StringPart,
             StructEntry, StructExpr, StructUpdateBase, TupleExpr, WhileExpr,
         },
+        format::{Options, Spec},
         site::{ListEntry, Required},
         tokens,
     },
@@ -952,7 +953,7 @@ impl Parser<'_> {
                 let expression = if self.at(TokenKind::Ident) {
                     self.parse_path_expr().node
                 } else {
-                    self.error_here(DiagnosticKind::InvalidLiteral { reason: "interpolation requires {name} or {name:?} without whitespace; bind expressions outside the String".into() });
+                    self.error_here(DiagnosticKind::InvalidLiteral { reason: "interpolation requires a name with an optional format specifier. Bind expressions outside the String".into() });
                     while !self.at_any(&[
                         TokenKind::FormatClose,
                         TokenKind::FormatEnd,
@@ -963,9 +964,25 @@ impl Parser<'_> {
                     }
                     Required::Missing { at: self.anchor() }
                 };
-                let debug = self.eat(TokenKind::Colon).map(|colon| DebugMarker {
-                    colon,
-                    question: self.expect(TokenKind::Question, DiagnosticKind::UnexpectedToken),
+                let marker = self.eat(TokenKind::Colon).map(|colon| {
+                    let question = self.eat(TokenKind::Question);
+                    let options = if question.is_none() {
+                        let parsed = Spec::parse(self.current_text());
+                        if parsed.is_none() {
+                            self.error_here(DiagnosticKind::InvalidLiteral {
+                                reason: "invalid static format specifier".into(),
+                            });
+                        }
+                        self.eat(TokenKind::FormatText)
+                            .map(|text| Options { text, parsed })
+                    } else {
+                        None
+                    };
+                    FormatMarker {
+                        colon,
+                        question,
+                        options,
+                    }
                 });
                 let close = self.expect(
                     TokenKind::FormatClose,
@@ -978,7 +995,7 @@ impl Parser<'_> {
                     site,
                     open,
                     expression,
-                    debug,
+                    marker,
                     close,
                 }));
             } else {

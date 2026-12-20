@@ -56,6 +56,9 @@ pub use kagari_derive::KagariSchema;
 #[cfg(feature = "std-modules")]
 pub use kagari_stdlib::selection::StdModule;
 
+#[cfg(feature = "std-log")]
+pub use kagari_stdlib::log;
+
 #[cfg(feature = "source")]
 use crate::error::EmbeddingError;
 

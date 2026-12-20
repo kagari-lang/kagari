@@ -25,6 +25,7 @@ use kagari_syntax::ast::{
 
 use kagari_source::literal::decode_string_fragment_with_cancellation;
 
+mod format;
 mod literal;
 mod pattern;
 
@@ -150,13 +151,7 @@ impl Lowerer {
                                 continue;
                             };
                             let expr = self.lower_expr(&ExprView::PathExpr(path));
-                            parts.push(self.alloc_expr(
-                                syntax_span(&part),
-                                LoweredExpr::FormatPart {
-                                    expr,
-                                    debug: part.debug(),
-                                },
-                            ));
+                            parts.push(self.format_part(part, expr));
                         }
                     }
                 }

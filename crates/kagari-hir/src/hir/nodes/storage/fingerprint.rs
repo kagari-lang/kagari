@@ -135,6 +135,10 @@ impl BodyEncoder<'_, '_> {
 
     fn expr_path(&mut self, path: StoredExprPath) {
         match path {
+            StoredExprPath::Absolute(segments) => {
+                self.tag(3);
+                self.path(segments);
+            }
             StoredExprPath::Plain(segments) => {
                 self.tag(0);
                 self.path(segments);

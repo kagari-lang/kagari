@@ -8,8 +8,8 @@ the [specifications](README.md#language-and-execution-specifications).
 
 ## Application API index
 
-**Draft chapters for review.** Read these as proposed public contracts,
-including changes to existing signatures. Installed behavior remains in
+**Application foundations are implemented.** Later chapters describe proposed
+public contracts, including changes to existing signatures. Installed behavior remains in
 the numbered reference sections below. A draft name neither registers a
 provider nor changes the prelude. See the [feature table](stdlib-expansion-plan.md#build-selections)
 for proposed Cargo selections and the [release build](stdlib-expansion-plan.md#migration-and-official-binary)
@@ -214,10 +214,14 @@ once. Neither construction nor propagation captures a stack.
 is a Rust `NativeCtx` operation, not a script method. The combinators below use
 ordinary Script bodies and require no optional Std installation.
 
+Extraction on a wrong variant follows the [explicit failure contract](spec/failure-semantics.md#explicit-script-failures). See also [panic and assertions](stdlib/essentials.md#failures-and-extraction).
+
 **Implemented** — Option conveniences:
 
 ```text
 Option<T> {
+    unwrap(self) -> T
+    expect(self, message: String) -> T
     is_some(self) -> bool
     is_none(self) -> bool
     is_some_and(self, predicate: fn(T) -> bool) -> bool
@@ -239,6 +243,10 @@ Option<Result<T, E>> { transpose(self) -> Result<Option<T>, E> }
 
 ```text
 Result<T, E> {
+    unwrap(self) -> T
+    expect(self, message: String) -> T
+    unwrap_err(self) -> E
+    expect_err(self, message: String) -> E
     is_ok(self) -> bool
     is_err(self) -> bool
     is_ok_and(self, predicate: fn(T) -> bool) -> bool
@@ -541,7 +549,7 @@ trait Map<K, V> {
     get(self, key: K) -> Option<V>
 }
 trait MutableMap<K, V>: Map<K, V> {
-    insert(self, key: K, value: V) -> ()
+    insert(self, key: K, value: V) -> Option<V>
     remove(self, key: K) -> Option<V>
     clear(self) -> ()
 }
@@ -552,7 +560,7 @@ trait Set<T> {
     contains(self, value: T) -> bool
 }
 trait MutableSet<T>: Set<T> {
-    insert(self, value: T) -> ()
+    insert(self, value: T) -> bool
     remove(self, value: T) -> bool
     clear(self) -> ()
 }
@@ -562,9 +570,8 @@ Each of these six applied interfaces implements `Iterable` through
 `dyn_iter`. Concrete collections implement `Iterable` with their own
 cursor. A generic requiring both capabilities declares both bounds.
 Map/Set interfaces do **not** require Hash or Ord; concrete storage selects its
-membership requirements. Concrete fluent mutators below differ from interface
-unit-returning methods. The [proposed result migration](stdlib/essentials.md#collection-results)
-covers both the concrete and interface methods.
+membership requirements. [Mutation results](stdlib/essentials.md#collection-results)
+agree across concrete types and their mutable interfaces.
 
 **Draft — gap** — shared conveniences; final default-method versus extension
 ownership is not selected:
@@ -665,16 +672,15 @@ Vec<T> {
     iter(self) -> VecIter<T>
     reserve(self, additional: u64) -> ()
 
-    push(self, value: T) -> Vec<T>
-    insert(self, index: u64, value: T) -> Vec<T>
+    push(self, value: T) -> ()
+    insert(self, index: u64, value: T) -> ()
     set(self, index: u64, value: T) -> ()
     swap(self, left: u64, right: u64) -> ()
     clear(self) -> ()
 }
 ```
 
-`from(array)` is inherent, not an implementation of `From<[T]>`. Vec implements `Default` and conditional `Eq`. Concrete `push` and `insert` return the same receiver;
-the corresponding interface methods return unit. Read/removal methods have
+`from(array)` is inherent, not an implementation of `From<[T]>`. Vec implements `Default` and conditional `Eq`. Concrete and interface `push` and `insert` return unit. Read/removal methods have
 the signatures in section 5.
 
 **Draft — gap**:
@@ -693,8 +699,7 @@ Vec<T> {
 }
 ```
 
-ReserveError is proposed. New mutators above provisionally return unit; whether
-to match older fluent methods is an explicit API review item. Draft append moves
+ReserveError is proposed. Proposed mutators above return unit. Draft append moves
 source elements and empties the source; self-append and overlapping extend require
 an explicit alias rule, not accidental infinite iteration. Resize with one object
 shares that object; resize_with invokes a generator for each new element.
@@ -716,8 +721,8 @@ HashMap<K: Eq + Hash, V> {
     from_entries(entries: [(K, V)]) -> HashMap<K, V>
     to_entries(self) -> [(K, V)]
     from_iter<I: Iterable<Item = (K, V)>>(source: I) -> HashMap<K, V>
-    insert(self, key: K, value: V) -> HashMap<K, V>
-    clear(self) -> HashMap<K, V>
+    insert(self, key: K, value: V) -> Option<V>
+    clear(self) -> ()
     iter(self) -> HashMapIter<K, V>
 }
 HashSet<T: Eq + Hash> {
@@ -728,13 +733,13 @@ HashSet<T: Eq + Hash> {
     new() -> HashSet<T>
     from(array: [T]) -> HashSet<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> HashSet<T>
-    insert(self, value: T) -> HashSet<T>
-    clear(self) -> HashSet<T>
+    insert(self, value: T) -> bool
+    clear(self) -> ()
     iter(self) -> HashSetIter<T>
 }
 ```
 
-Insert/clear return the same receiver, **not** Rust's Option/bool insert result.
+Map insert returns the previous value, if any. Set insert reports new membership. Clear returns unit.
 Map remove returns Option<V>; set remove returns bool. Traversal order is unspecified;
 equal map keys keep the last inserted value. HashMap supports shallow array
 snapshots through `from_entries` and `to_entries`. Both hash collections
@@ -896,8 +901,8 @@ VecDeque<T> {
     front(self) -> Option<T>
     back(self) -> Option<T>
     get(self, index: u64) -> Option<T>
-    push_front(self, value: T) -> VecDeque<T>
-    push_back(self, value: T) -> VecDeque<T>
+    push_front(self, value: T) -> ()
+    push_back(self, value: T) -> ()
     pop_front(self) -> Option<T>
     pop_back(self) -> Option<T>
     clear(self) -> ()
@@ -1231,6 +1236,8 @@ a network stack or unrestricted Rust references.
 There is no script reflection module. The legacy compiler helpers were retired
 without replacement. Existing Rust Host and debugger inspection remains separate;
 [script reflection](spec/reflection.md#optional-script-reflection) needs its own design.
+
+**Structured logging.** [`std::log`](stdlib/essentials.md#structured-logs) uses an explicitly installed sink. It is independent of the six-group bundle.
 
 **Separately installed text output:** `std::io::print(message: String)` writes
 without adding a newline; `std::io::println(message: String)` adds one. Both

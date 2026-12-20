@@ -29,6 +29,7 @@ use crate::{
             storage::NativeStorageFault, typed,
         },
         managed::NativeTarget,
+        provider::{IntoCallback, Plain, ProviderIndex},
     },
     vm::{RuntimeLimits, driver::DriveStatus, native::NativeCtx},
 };
@@ -76,6 +77,22 @@ impl NativeModule {
     /// Register a closed function with inferred scalar carriers or a typed adapter.
     pub fn function<A>(&mut self, name: &str, operation: impl ModuleOperation<A>) {
         self.bind(Binding::function(name, operation));
+    }
+
+    /// Prepare a capturing callback using only self-contained value codecs.
+    /// No installed Host handle, user schema or receiver is available here.
+    pub fn callback<A>(
+        &mut self,
+        name: &str,
+        callback: impl IntoCallback<Plain, A>,
+    ) -> NativeResult<()> {
+        let binding = callback.prepare(&ProviderIndex::default()).ok_or_else(|| {
+            RuntimeError::module_validation(format!(
+                "bundled callback {name} requires self-contained codecs"
+            ))
+        })?;
+        self.function(name, binding.operation);
+        Ok(())
     }
 
     /// Register an associated or instance method under its authored impl

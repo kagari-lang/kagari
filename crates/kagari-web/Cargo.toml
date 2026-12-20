@@ -19,7 +19,7 @@ cancellation = [
 [dependencies]
 kagari-base.workspace = true
 kagari-bytecode.workspace = true
-kagari-stdlib.workspace = true
+kagari-stdlib = { workspace = true, features = ["full"] }
 kagari = { workspace = true, default-features = false, optional = true }
 kagari-runtime.workspace = true
 kagari-types.workspace = true

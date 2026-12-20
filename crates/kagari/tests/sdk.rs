@@ -4,6 +4,8 @@
 #[path = "support/patch.rs"]
 mod patch;
 
+#[cfg(all(feature = "std-log", feature = "stdlib"))]
+use kagari::log;
 use kagari::{
     ArtifactKind, Error, PackageBytes, RuntimeErrorKind,
     advanced::{CancellationToken, LinkError, PreparedUpdate},
@@ -803,5 +805,114 @@ fn custom_service_is_a_package_requirement_and_cannot_ship_in_an_application() -
         engine.export_app_bytes(source),
         Err(Error::Artifact(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn core_failures_preserve_commits_and_release_the_actor() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let program = engine.compile(include_str!("fixtures/sdk/failure-calls.kgr"))?;
+    let check = program.bind::<(i32,), i32>("check")?;
+    let mut actor = program.actor();
+    for (input, kind, text) in [
+        (0, RuntimeErrorKind::ScriptPanic, "bad input"),
+        (1, RuntimeErrorKind::AssertionFailed, "assert_eq failed"),
+        (2, RuntimeErrorKind::WrongVariant, "missing input"),
+        (3, RuntimeErrorKind::WrongVariant, "Result.unwrap on Err"),
+    ] {
+        let error = actor.call(check, (input,)).unwrap_err();
+        assert_eq!(error.kind(), kind, "{error:?}");
+        assert!(error.to_string().contains(text), "{error:?}");
+        assert_eq!(
+            error.location().unwrap().function().declaration.name(),
+            Some("check")
+        );
+    }
+    assert_eq!(actor.call(check, (4,))?, 14);
+
+    let diagnostic = program.bind::<(i32,), i32>("diagnostic")?;
+    assert_eq!(actor.call(diagnostic, (0,))?, 0);
+    for (input, text) in [
+        (1, "quota exceeded: 1"),
+        (2, "failed at 1234"),
+        (3, "reserved ID 3"),
+    ] {
+        let error = actor.call(diagnostic, (input,)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::AssertionFailed);
+        assert!(error.to_string().contains(text), "{error:?}");
+        assert_eq!(
+            error.location().unwrap().function().declaration.name(),
+            Some("diagnostic")
+        );
+    }
+    let error = actor.call(diagnostic, (4,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptPanic);
+    assert!(error.to_string().contains("message failed"), "{error:?}");
+    // Digits record the left and right operands, comparison and message, in order.
+    assert_eq!(actor.call(diagnostic, (0,))?, 1234);
+    Ok(())
+}
+
+#[cfg(all(feature = "std-log", feature = "stdlib"))]
+#[test]
+fn installed_log_is_independent_of_the_standard_profile() -> kagari::Result<()> {
+    struct Capture(Arc<Mutex<Vec<log::Event>>>);
+
+    impl log::Sink for Capture {
+        fn enabled(&self, level: log::Level, _: &str) -> bool {
+            level >= log::Level::Info
+        }
+
+        fn write(&self, event: log::Event) -> bool {
+            if event.level == log::Level::Error {
+                return false;
+            }
+            self.0.lock().unwrap().push(event);
+            true
+        }
+    }
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let engine = Engine::builder()
+        .with_log_sink(Capture(events.clone()))
+        .with_stdlib()
+        .build()?;
+    let source = include_str!("fixtures/sdk/structured-log.kgr");
+    let bytes = engine.export_bytes(source)?;
+    let standard = Engine::builder().with_stdlib().build()?;
+    assert!(matches!(
+        standard.compile(source),
+        Err(Error::Preparation(_))
+    ));
+    assert!(matches!(standard.load_bytes(&bytes), Err(Error::Link(_))));
+    let missing = Engine::builder().with_std_modules([StdModule::Log]).build();
+    assert!(
+        matches!(missing, Err(Error::Preparation(error)) if error.to_string().contains("installed sink"))
+    );
+    let logging = Engine::builder()
+        .with_log_sink(Capture(events.clone()))
+        .build()?;
+    let program = logging.load_bytes(&bytes)?;
+    assert!(
+        program
+            .actor()
+            .call(program.bind::<(), bool>("report")?, ())?
+    );
+    let captured = events.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    let event = &captured[0];
+    assert_eq!(event.level, log::Level::Info);
+    assert_eq!(event.target, "inventory");
+    assert_eq!(event.message, "hello Kagari");
+    assert_eq!(
+        event.fields,
+        [
+            ("v".into(), log::Value::Text("Kagari".into())),
+            ("v".into(), log::Value::Int(-3)),
+            ("v".into(), log::Value::Uint(4)),
+            ("f".into(), log::Value::Float(0.25)),
+            ("ok".into(), log::Value::Flag(true)),
+        ]
+    );
     Ok(())
 }

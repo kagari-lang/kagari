@@ -1,6 +1,29 @@
-//! In a cooked string, `"{name}"` uses `Display` and `"{name:?}"` uses `Debug`.
+//! Formatting values inside cooked strings.
+//!
+//! Use `"{name}"` for user-facing text (`Display`) and `"{name:?}"` to inspect
+//! a value (`Debug`). Bind a calculation to a local name before inserting it.
 //! Each occurrence reads and formats its value from left to right, even when
 //! the same name appears twice. Raw strings do not interpolate.
+//!
+//! # Choosing a format
+//!
+//! - Width counts Unicode scalars. It never truncates. Plain text aligns left.
+//!   Use `<`, `>` or `^` for left, right or center, optionally preceded by a fill.
+//! - For integers, choose `b`, `o`, `x` or `X` for binary, octal or hexadecimal.
+//!   Use `#` for a base prefix. Zero padding goes after any sign and prefix.
+//! - For floats, `.2` requests two fractional digits. Use `e` or `E` for an exponent.
+//!   Numeric conversions align right. Width and precision are literal digits.
+//!
+//! ```kgr
+//! fn main() {
+//!     val id = 255;
+//!     val price = 3.125;
+//!     val name = "é🙂";
+//!     assert_eq("{id:#06x}", "0x00ff");
+//!     assert_eq("{price:.2}", "3.12");
+//!     assert_eq("{name:·^5}", "·é🙂··");
+//! }
+//! ```
 
 use alloc::string::String;
 
@@ -46,4 +69,131 @@ pub trait Display {
     /// Returns the text to insert for `"{name}"`. If callers should be able to
     /// parse it back, implement `FromStr` for the same spelling and document it.
     fn display(self) -> String;
+}
+
+/// Numeric display supports explicit signs and sign-aware zero padding.
+pub trait Number: Display {}
+
+/// Static base conversion operates on the integer's own width.
+pub trait Radix: Number {
+    fn digits(self) -> u64;
+}
+
+/// Floating point precision is applied at the original scalar width.
+pub trait Real: Number {
+    fn render(self, width: u32, fill: u32, align: u32, plus: u32, mode: u32, precision: u32) -> String;
+}
+
+impl Number for i8 {}
+
+impl Radix for i8 {
+    fn digits(self) -> u64 {
+        self as u8 as u64
+    }
+}
+
+impl Number for i16 {}
+
+impl Radix for i16 {
+    fn digits(self) -> u64 {
+        self as u16 as u64
+    }
+}
+
+impl Number for i32 {}
+
+impl Radix for i32 {
+    fn digits(self) -> u64 {
+        self as u32 as u64
+    }
+}
+
+impl Number for i64 {}
+
+impl Radix for i64 {
+    fn digits(self) -> u64 {
+        self as u64
+    }
+}
+
+impl Number for u8 {}
+
+impl Radix for u8 {
+    fn digits(self) -> u64 {
+        self as u64
+    }
+}
+
+impl Number for u16 {}
+
+impl Radix for u16 {
+    fn digits(self) -> u64 {
+        self as u64
+    }
+}
+
+impl Number for u32 {}
+
+impl Radix for u32 {
+    fn digits(self) -> u64 {
+        self as u64
+    }
+}
+
+impl Number for u64 {}
+
+impl Radix for u64 {
+    fn digits(self) -> u64 {
+        self
+    }
+}
+
+impl Number for f32 {}
+
+impl Real for f32 {
+    native fn render(self, width: u32, fill: u32, align: u32, plus: u32, mode: u32, precision: u32) -> String;
+}
+
+impl Number for f64 {}
+
+impl Real for f64 {
+    native fn render(self, width: u32, fill: u32, align: u32, plus: u32, mode: u32, precision: u32) -> String;
+}
+
+/// Apply the scalar width, fill and alignment of a Display hole.
+pub native fn pad(text: String, width: u32, fill: u32, align: u32) -> String;
+
+native fn signed(text: String, width: u32, fill: u32, align: u32, plus: u32) -> String;
+
+native fn radix(bits: u64, width: u32, fill: u32, align: u32, plus: u32, mode: u32, prefix: u32) -> String;
+
+/// Apply numeric sign and padding to the default decimal representation.
+pub fn number<T: Number>(value: T, width: u32, fill: u32, align: u32, plus: u32) -> String {
+    signed("{value}", width, fill, align, plus)
+}
+
+/// Produce the requested integer representation and padding.
+pub fn integer<T: Radix>(
+    value: T,
+    width: u32,
+    fill: u32,
+    align: u32,
+    plus: u32,
+    mode: u32,
+    prefix: u32,
+) -> String {
+    radix(value.digits(), width, fill, align, plus, mode, prefix)
+}
+
+/// Produce the requested fixed or exponential decimal representation.
+pub fn real<T: Real>(
+    value: T,
+    width: u32,
+    fill: u32,
+    align: u32,
+    plus: u32,
+    mode: u32,
+    precision: u32,
+) -> String {
+    value.render(width, fill, align, plus, mode, precision)
 }

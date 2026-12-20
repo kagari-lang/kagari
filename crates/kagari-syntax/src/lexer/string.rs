@@ -177,7 +177,7 @@ fn push_text(
 
 /// Enters just after `{`, with `start` at the first content byte. Consumes a
 /// closing `}`, but leaves a quote unread for the enclosing string scanner.
-/// A valid name and optional `:?` become separate tokens; nonempty invalid
+/// A valid name and optional format suffix become separate tokens; nonempty invalid
 /// content becomes one `Unknown` token. Empty content emits no name token.
 /// Cancellation returns an error rather than classifying the name as invalid.
 fn scan_hole(
@@ -196,18 +196,25 @@ fn scan_hole(
     let end = chars.peek().map_or(input.len(), |(index, _)| *index);
     cancel.check()?;
     let content = &input[start..end];
-    let (name, debug) = match content.strip_suffix(":?") {
-        Some(name) => (name, true),
-        None => (content, false),
-    };
+    let (name, suffix) = content
+        .split_once(':')
+        .map_or((content, None), |(name, suffix)| (name, Some(suffix)));
     let valid = is_hole_name(name, cancel);
     // Preserve the boundary check even when validation observed cancellation.
     cancel.check()?;
     if valid? {
         tokens.push(token(TokenKind::Ident, start, start + name.len()));
-        if debug {
-            tokens.push(token(TokenKind::Colon, end - 2, end - 1));
-            tokens.push(token(TokenKind::Question, end - 1, end));
+        if let Some(suffix) = suffix {
+            let colon = start + name.len();
+            tokens.push(token(TokenKind::Colon, colon, colon + 1));
+            if !suffix.is_empty() {
+                let kind = if suffix == "?" {
+                    TokenKind::Question
+                } else {
+                    TokenKind::FormatText
+                };
+                tokens.push(token(kind, colon + 1, end));
+            }
         }
     } else if start != end {
         tokens.push(token(TokenKind::Unknown, start, end));

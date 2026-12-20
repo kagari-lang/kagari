@@ -113,6 +113,15 @@ pub(super) enum Fault {
     #[error("clamp requires ordered bounds with min <= max")]
     InvalidClampBounds,
 
+    #[error("script panic: {0}")]
+    ScriptPanic(Arc<str>),
+
+    #[error("assertion failed: {0}")]
+    AssertionFailed(Arc<str>),
+
+    #[error("wrong variant: {0}")]
+    WrongVariant(Arc<str>),
+
     #[error("compact trap")]
     Trap,
 

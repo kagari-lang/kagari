@@ -28,6 +28,7 @@ use kagari_stdlib::selection::Selection;
 use crate::{
     CliError,
     args::{OutputOptions, ScriptBuild, file_path},
+    compact,
     contracts::Contracts,
     delivery::Delivery,
     embedding_error,
@@ -166,7 +167,7 @@ pub(super) fn single_file(
         },
         single_file: true,
         name: None,
-        providers: Selection::all(),
+        providers: compact::groups(),
         contracts: Contracts::default(),
         libraries: Libraries::default(),
         emit: Vec::new(),

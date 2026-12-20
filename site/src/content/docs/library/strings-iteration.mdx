@@ -3,6 +3,7 @@ title: Strings and iteration
 description: Build immutable text, use checked UTF-8 byte ranges, and consume ordinary lazy iterators without assuming Rust borrowing.
 ---
 
+import LibraryExamples from '@components/LibraryExamples.astro';
 import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
@@ -28,13 +29,27 @@ val message = "Hello {name}, score={score}";
 val diagnostic = "name={name:?}";
 ```
 
-`message` is `"Hello Kagari, score=42"`. A hole must be exactly `{name}` or
-`{name:?}`, with no internal whitespace. Fields, calls, arithmetic and paths such
+`message` is `"Hello Kagari, score=42"`. A hole takes one name and an
+optional static format after `:`. Fields, calls, arithmetic and paths such
 as `{player.name}`, `{compute()}` and `{module::VALUE}` are rejected; bind their
 results first. Names use normal resolution, including parameters, constants,
 accessible statics and imported aliases. Ordinary holes require `Display`, while
 `:?` requires `Debug`: the debug representation of `name` includes quotes.
 Doubled braces, `{{` and `}}`, produce literal braces.
+
+### Choose a format
+
+| With `id = 255`, `price = 3.125` and `name = "é🙂"` | Result | Rule |
+| --- | --- | --- |
+| `"{id:#06x}"` | `0x00ff` | Hexadecimal with a prefix. Zero padding follows the prefix. |
+| `"{id:04X}"` | `00FF` | Uppercase hexadecimal. Use `b` for binary and `o` for octal. |
+| `"{price:.2}"` | `3.12` | Two fractional digits. Use `e` or `E` for exponential notation. |
+| `"{name:·^5}"` | `·é🙂··` | Center in five Unicode scalars. The extra fill goes on the right. |
+
+Width sets a minimum. Use `<` or `>` to align left or right. Plain Display
+text defaults to left alignment and numeric conversions to right alignment.
+Widths and precisions are literal digits. See
+<a href={source('library/core/core/fmt.kgr')}>formatting traits and examples</a>.
 
 Each occurrence reads its name and formats it before reading the next name.
 Repeated names are not captured once at string entry. For example, in
@@ -138,6 +153,8 @@ These literals do not add String indexing or implicit text conversion.
 See the <a href={source('docs/spec/syntax.md#byte-literals')}>byte literal contract</a>
 for the exact lexical and typing rules.
 
+<LibraryExamples owner="array" path="library/core/core/array.kgr" methods={['from_fn', 'fill', 'copy', 'copy_within']} />
+
 ## Work with UTF-8 bytes deliberately
 
 `alloc::string` owns the `String` type and these methods; Runtime supplies their
@@ -163,6 +180,10 @@ String indexing, regex and locale APIs are not provided. The
 <a href={source('docs/spec/builtins.md#primitive-operations-and-formatting')}>string contract</a>
 defines the exact surface.
 
+
+### String methods
+
+<LibraryExamples owner="String" path="library/core/alloc/string.kgr" methods={['char_count', 'char_indices', 'slice', 'strip_prefix', 'split_once']} />
 
 ## Delay work until consumption
 
@@ -196,6 +217,18 @@ produces a `MapIterator<VecIter<i32>, String>`. A map on an erased
 They always give the destination the same cursor at its current position.
 Even if the destination requests another traversal, it resumes where the
 first stopped.
+
+### Build a lazy pipeline
+
+<LibraryExamples owner="IteratorExt" path="library/core/core/iter.kgr" methods={['map', 'filter', 'take', 'take_while', 'zip', 'enumerate']} />
+
+### Consume a cursor
+
+Use `find` to keep the matching item, `any` for a yes or no answer, and
+`try_fold` when accumulation can fail. The `find` and `any` examples show where
+the next read starts.
+
+<LibraryExamples owner="IteratorExt" path="library/core/core/iter.kgr" methods={['find', 'any', 'all', 'fold', 'try_fold', 'collect']} />
 
 ## Implement ordinary iteration
 

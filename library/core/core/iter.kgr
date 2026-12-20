@@ -1,4 +1,14 @@
-//! Lazy traversal of shared cursors and construction from their items.
+//! Lazy traversal of a sequence and construction of values from its items.
+//!
+//! An `Iterable` supplies a cursor. `Iterator.next` advances it by one item
+//! and reports exhaustion with `None`. Aliases of the cursor share its position.
+//! Use `IteratorExt` to build a pipeline. Creating a `map` or `filter` leaves
+//! the input untouched until something requests an item.
+//!
+//! Use `find` or `any` to stop at a match, `fold` to accumulate one value,
+//! and `collect` to build a collection via `FromIterator`. When resuming a
+//! cursor, account for the item that stopped the operation. For example,
+//! `take_while` consumes the first item that fails its predicate.
 
 use core::cmp::{Ord, Ordering, Less, Greater};
 
@@ -52,10 +62,32 @@ pub trait Iterator {
     type Item;
 
     /// Advances once. `None` ends a traversal, but a later call may yield again.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val items = [3, 4].iter();
+    ///     val same = items;
+    ///     assert_eq(items.next(), Some(3));
+    ///     assert_eq(same.next(), Some(4));
+    ///     assert(items.next().is_none());
+    /// }
+    /// ```
     fn next(self) -> Option<Self::Item>;
 
     /// Counts the remaining items up to the first `None`. An empty cursor gives
     /// `0`; a count that does not fit in `u64` traps rather than wrapping.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val items = [2, 3, 4].iter();
+    ///     items.next();
+    ///     assert_eq(items.count(), 2u64);
+    /// }
+    /// ```
     fn count(self) -> u64 {
         var n = 0u64;
         while val Some(_) = self.next() {
@@ -69,6 +101,16 @@ pub trait Iterator {
 
     /// Returns the first matching item, or `None` if no item matches before the
     /// traversal ends. The match is consumed; the next item is left for the caller.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val items = [3, 6, 9].iter();
+    ///     assert_eq(items.find(|n| n > 4), Some(6));
+    ///     assert_eq(items.next(), Some(9));
+    /// }
+    /// ```
     fn find(self, predicate: fn(Self::Item) -> bool) -> Option<Self::Item> {
         while val Some(item) = self.next() {
             if predicate(item) {
@@ -79,6 +121,16 @@ pub trait Iterator {
     }
 
     /// Stops at the first true result; empty input returns false.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val items = [3, 6, 9].iter();
+    ///     assert(items.any(|n| n == 6));
+    ///     assert_eq(items.next(), Some(9));
+    /// }
+    /// ```
     fn any(self, predicate: fn(Self::Item) -> bool) -> bool {
         while val Some(item) = self.next() {
             if predicate(item) {
@@ -89,6 +141,16 @@ pub trait Iterator {
     }
 
     /// Stops at the first false result; empty input returns true.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val empty: [i32] = [];
+    ///     assert(empty.iter().all(|n| n > 0));
+    ///     assert(![3, -1].iter().all(|n| n > 0));
+    /// }
+    /// ```
     fn all(self, predicate: fn(Self::Item) -> bool) -> bool {
         while val Some(item) = self.next() {
             if !predicate(item) {
@@ -99,6 +161,16 @@ pub trait Iterator {
     }
 
     /// Calls the action once per item in order, stopping at the first `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     var total = 0;
+    ///     [2, 3].iter().for_each(|n| { total += n; });
+    ///     assert_eq(total, 5);
+    /// }
+    /// ```
     fn for_each(self, action: fn(Self::Item) -> ()) {
         while val Some(item) = self.next() {
             action(item);
@@ -112,38 +184,105 @@ pub trait Iterator {
 pub trait IteratorExt: Iterator {
     /// Yields the original items for which `predicate` returns true. One `next` may
     /// inspect several items, but it stops at the first match or source `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val even = [1, 2, 3, 4].iter().filter(|n| n % 2 == 0);
+    ///     assert_eq(even.next(), Some(2));
+    ///     assert_eq(even.next(), Some(4));
+    /// }
+    /// ```
     fn filter(self, predicate: fn(Self::Item) -> bool) -> FilterIterator<Self> {
         FilterIterator<Self> { source: self, predicate }
     }
 
     /// Yields at most `limit` items. A source `None` does not use up the allowance;
     /// once the allowance reaches zero, `next` returns `None` without reading the source.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val rows = [3, 6, 9].iter();
+    ///     assert_eq(rows.take(2).count(), 2u64);
+    ///     assert_eq(rows.next(), Some(9));
+    /// }
+    /// ```
     fn take(self, limit: u64) -> TakeIterator<Self> {
         TakeIterator<Self> { source: self, remaining: limit }
     }
 
     /// Discards the first `count` items when pulled, then yields the rest. If the
     /// source returns `None` midway, the next pull resumes the unfinished skip.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val rows = ["header", "tea", "rice"].iter();
+    ///     assert_eq(rows.skip(1).next(), Some("tea"));
+    /// }
+    /// ```
     fn skip(self, count: u64) -> SkipIterator<Self> {
         SkipIterator<Self> { source: self, remaining: count }
     }
 
     /// Yields the matching prefix, consuming the first rejected item and stopping permanently.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val rows = [1, 2, 0, 3].iter();
+    ///     assert_eq(rows.take_while(|n| n > 0).count(), 2u64);
+    ///     assert_eq(rows.next(), Some(3));
+    /// }
+    /// ```
     fn take_while(self, predicate: fn(Self::Item) -> bool) -> TakeWhileIterator<Self> {
         TakeWhileIterator<Self> { source: self, predicate, done: false }
     }
 
     /// Skips the matching prefix and yields the first rejected item and every later item.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val rows = [0, 0, 2, 0].iter().skip_while(|n| n == 0);
+    ///     assert_eq(rows.next(), Some(2));
+    ///     assert_eq(rows.next(), Some(0));
+    /// }
+    /// ```
     fn skip_while(self, predicate: fn(Self::Item) -> bool) -> SkipWhileIterator<Self> {
         SkipWhileIterator<Self> { source: self, predicate, started: false }
     }
 
     /// Traverses inner iterables in order, creating their cursors only when needed.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val groups = [[2, 3], [5]];
+    ///     assert_eq(groups.iter().flatten().sum::<i32>(), 10);
+    /// }
+    /// ```
     fn flatten(self) -> FlattenIterator<Self, Self::Item> where Self::Item: Iterable {
         FlattenIterator<Self, Self::Item> { source: self, inner: None }
     }
 
     /// Maps each item to an iterable and lazily drains its items before mapping another.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val words = ["a b", "c"].iter().flat_map(|s| s.split_whitespace());
+    ///     assert_eq(words.count(), 3u64);
+    /// }
+    /// ```
     fn flat_map<R: Iterable>(self, transform: fn(Self::Item) -> R) -> FlattenIterator<
         MapIterator<Self, R>,
         R
@@ -153,18 +292,48 @@ pub trait IteratorExt: Iterator {
 
     /// Pairs each item with a zero-based `u64` index. If the increment overflows,
     /// the pull traps after consuming the item but before returning the pair.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val rows = ["tea", "rice"].iter().enumerate();
+    ///     assert_eq(rows.next(), Some((0u64, "tea")));
+    /// }
+    /// ```
     fn enumerate(self) -> EnumerateIterator<Self> {
         EnumerateIterator<Self> { source: self, index: 0u64 }
     }
 
     /// Applies `transform` to each item as it is requested. If `transform` traps,
     /// the input item stays consumed.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val source = [2, 3].iter();
+    ///     val doubled = source.map(|n| n * 2);
+    ///     assert_eq(doubled.next(), Some(4));
+    ///     assert_eq(source.next(), Some(3));
+    /// }
+    /// ```
     fn map<U>(self, transform: fn(Self::Item) -> U) -> MapIterator<Self, U> {
         MapIterator<Self, U> { source: self, transform }
     }
 
     /// If `transform` returns `Some(value)`, yields `value`. If it returns `None`,
     /// skips that input and continues the same pull.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val ids = ["id=1", "skip", "id=2"].iter().filter_map(|s| s.strip_prefix("id="));
+    ///     assert_eq(ids.next(), Some("1"));
+    ///     assert_eq(ids.next(), Some("2"));
+    /// }
+    /// ```
     fn filter_map<U>(self, transform: fn(Self::Item) -> Option<U>) -> FilterMapIterator<Self, U> {
         FilterMapIterator<Self, U> { source: self, transform }
     }
@@ -172,6 +341,18 @@ pub trait IteratorExt: Iterator {
     /// Pairs corresponding items. Calls `other.iter()` once at construction but
     /// pulls neither side yet. Each `next` tries the left first: a left `None`
     /// leaves the right untouched; a right `None` leaves the left item consumed.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val left = [1, 2, 3].iter();
+    ///     val pairs = left.zip(["a"]);
+    ///     assert_eq(pairs.next(), Some((1, "a")));
+    ///     assert(pairs.next().is_none());
+    ///     assert_eq(left.next(), Some(3));
+    /// }
+    /// ```
     fn zip<R: Iterable>(self, other: R) -> ZipIterator<Self, R::Iter> {
         val right = other.iter();
         ZipIterator<Self, R::Iter> { left: self, right }
@@ -179,6 +360,15 @@ pub trait IteratorExt: Iterator {
 
     /// Yields the left items followed by the right items. Calls `other.iter()` once
     /// at construction, but pulls the right only after the first left `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val combined = [1, 2].iter().chain([3, 4]);
+    ///     assert_eq(combined.sum::<i32>(), 10);
+    /// }
+    /// ```
     fn chain<R: Iterable<Item = Self::Item>>(self, other: R) -> ChainIterator<Self, R::Iter> {
         val right = other.iter();
         ChainIterator<Self, R::Iter> { left: self, right, switched: false }
@@ -186,12 +376,32 @@ pub trait IteratorExt: Iterator {
 
     /// Builds a destination from this cursor at its current position. Specify the
     /// result type or use `items.collect::<Last>()` as in the `FromIterator` example.
+    ///
+    /// This example collects into `Vec` and requires the Collections group.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val values: Vec<i32> = [1, 2, 3].iter().skip(1).collect();
+    ///     assert_eq(values.first(), Some(2));
+    /// }
+    /// ```
     fn collect<D: FromIterator<Self::Item>>(self) -> D {
         <D as FromIterator<Self::Item>>::from_iter(Current<Self> { cursor: self })
     }
 
     /// Replaces the accumulator with `step(accumulator, item)` for each item
     /// in order. Empty input returns `initial` without calling `step`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val total = [2, 3, 4].iter().fold(10, |acc, n| acc + n);
+    ///     assert_eq(total, 19);
+    /// }
+    /// ```
     fn fold<A>(self, initial: A, step: fn(A, Self::Item) -> A) -> A {
         var result = initial;
         while val Some(item) = self.next() {
@@ -201,6 +411,16 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Consumes up to the zero-based index and returns that item. Stops at the first None.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val values = [2, 4, 6].iter();
+    ///     assert_eq(values.nth(1), Some(4));
+    ///     assert_eq(values.next(), Some(6));
+    /// }
+    /// ```
     fn nth(self, index: u64) -> Option<Self::Item> {
         var remaining = index;
         while remaining > 0u64 {
@@ -211,6 +431,16 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Consumes the traversal and returns its final item, if any.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val values = [2, 4, 6].iter();
+    ///     assert_eq(values.last(), Some(6));
+    ///     assert(values.next().is_none());
+    /// }
+    /// ```
     fn last(self) -> Option<Self::Item> {
         var last = self.next()?;
         while val Some(item) = self.next() {
@@ -220,6 +450,16 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Returns the zero-based position of the first match in the remaining traversal.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val values = [2, 4, 6].iter();
+    ///     values.next();
+    ///     assert_eq(values.position(|n| n == 6), Some(1u64));
+    /// }
+    /// ```
     fn position(self, predicate: fn(Self::Item) -> bool) -> Option<u64> {
         var index = 0u64;
         while val Some(item) = self.next() {
@@ -235,12 +475,33 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Folds from the first item. Empty input returns None without calling combine.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val empty: [i32] = [];
+    ///     assert(empty.iter().reduce(|a, b| a + b).is_none());
+    ///     assert_eq([3, 4].iter().reduce(|a, b| a + b), Some(7));
+    /// }
+    /// ```
     fn reduce(self, combine: fn(Self::Item, Self::Item) -> Self::Item) -> Option<Self::Item> {
         val first = self.next()?;
         Some(self.fold(first, combine))
     }
 
     /// Consumes through the first failed step, leaving the rest of the cursor untouched.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val values = [2, -1, 5].iter();
+    ///     val total: Result<i32, String> = values.try_fold(0, |sum, n| if n < 0 { Err("negative") } else { Ok(sum + n) });
+    ///     assert_eq(total.unwrap_err(), "negative");
+    ///     assert_eq(values.next(), Some(5));
+    /// }
+    /// ```
     fn try_fold<A, E>(self, initial: A, step: fn(A, Self::Item) -> Result<A, E>) -> Result<A, E> {
         var result = initial;
         while val Some(item) = self.next() {
@@ -257,6 +518,17 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Runs actions in order until one returns an error or the cursor ends.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val values = [3, 0, 5].iter();
+    ///     val checked: Result<(), String> = values.try_for_each(|n| if n == 0 { Err("zero") } else { Ok(()) });
+    ///     assert(checked.is_err());
+    ///     assert_eq(values.next(), Some(5));
+    /// }
+    /// ```
     fn try_for_each<E>(self, action: fn(Self::Item) -> Result<(), E>) -> Result<(), E> {
         while val Some(item) = self.next() {
             if val Err(error) = action(item) {
@@ -267,11 +539,28 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Returns the first minimum, or None for empty input.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq([9, 3, 6].iter().min(), Some(3));
+    /// }
+    /// ```
     fn min(self) -> Option<Self::Item> where Self::Item: Ord {
         self.min_by(|left, right| left.cmp(right))
     }
 
     /// Selects the first minimum under the supplied comparison.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val shortest = ["tea", "a", "b"].iter().min_by(|a, b| a.len().cmp(b.len()));
+    ///     assert_eq(shortest, Some("a"));
+    /// }
+    /// ```
     fn min_by(self, compare: fn(Self::Item, Self::Item) -> Ordering) -> Option<Self::Item> {
         var best = self.next()?;
         while val Some(item) = self.next() {
@@ -283,6 +572,14 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Computes each key once, keeping the first item with the minimum key.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq(["aa", "bb", "ccc"].iter().min_by_key(|s| s.len()), Some("aa"));
+    /// }
+    /// ```
     fn min_by_key<K: Ord>(self, key: fn(Self::Item) -> K) -> Option<Self::Item> {
         var best = self.next()?;
         var best_key = key(best);
@@ -297,11 +594,28 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Returns the first maximum, or None for empty input.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq([9, 3, 6].iter().max(), Some(9));
+    /// }
+    /// ```
     fn max(self) -> Option<Self::Item> where Self::Item: Ord {
         self.max_by(|left, right| left.cmp(right))
     }
 
     /// Selects the first maximum under the supplied comparison.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val longest = ["tea", "jam"].iter().max_by(|a, b| a.len().cmp(b.len()));
+    ///     assert_eq(longest, Some("tea"));
+    /// }
+    /// ```
     fn max_by(self, compare: fn(Self::Item, Self::Item) -> Ordering) -> Option<Self::Item> {
         var best = self.next()?;
         while val Some(item) = self.next() {
@@ -313,6 +627,14 @@ pub trait IteratorExt: Iterator {
     }
 
     /// Computes each key once, keeping the first item with the maximum key.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq(["tea", "rice"].iter().max_by_key(|s| s.len()), Some("rice"));
+    /// }
+    /// ```
     fn max_by_key<K: Ord>(self, key: fn(Self::Item) -> K) -> Option<Self::Item> {
         var best = self.next()?;
         var best_key = key(best);
@@ -328,12 +650,28 @@ pub trait IteratorExt: Iterator {
 
     /// Sums the remaining items using the chosen result type's `Sum` implementation.
     /// For example, `items.sum::<Total>()` uses the addition rule in the `Sum` example.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq([1, 2, 3].iter().sum::<i32>(), 6);
+    /// }
+    /// ```
     fn sum<D: Sum<Self::Item>>(self) -> D {
         <D as Sum<Self::Item>>::sum(Current<Self> { cursor: self })
     }
 
     /// Multiplies the remaining factors using the chosen result type's `Product`
     /// implementation, which also determines what an empty product returns.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq([2, 3, 4].iter().product::<i32>(), 24);
+    /// }
+    /// ```
     fn product<D: Product<Self::Item>>(self) -> D {
         <D as Product<Self::Item>>::product(Current<Self> { cursor: self })
     }

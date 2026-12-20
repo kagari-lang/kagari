@@ -167,7 +167,8 @@ fn prepare_standard(
     let modules = selection
         .iter()
         .map(|group| source::registration(group, &mut options))
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(source_error)?;
     let std_owners = selection
         .iter()
         .flat_map(documents::owners)

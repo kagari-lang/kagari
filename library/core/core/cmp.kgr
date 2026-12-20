@@ -85,9 +85,20 @@ pub trait PartialOrd: PartialEq {
 /// `partial_cmp` to `cmp` so method calls and operators use one ordering rule:
 ///
 /// ```kagari
-/// use core::cmp::{Eq, PartialOrd, Ord, Ordering, Less, Equal, Greater};
+/// use core::cmp::{PartialEq, Eq, PartialOrd, Ord, Ordering, Less, Equal, Greater};
 ///
 /// use core::option::{Option, Some};
+///
+/// struct Point {
+///     val x: i32,
+///     val label: i32,
+/// }
+///
+/// impl PartialEq for Point {
+///     fn eq(self, other: Self) -> bool {
+///         self.x == other.x
+///     }
+/// }
 ///
 /// impl Eq for Point {}
 ///

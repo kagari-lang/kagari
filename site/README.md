@@ -1,7 +1,7 @@
 # Kagari documentation site
 
 This independent npm project builds a static Astro/Starlight language guide:
-25 substantive English guide/tool pages covering getting started, the language,
+27 substantive English guide/tool pages covering getting started, the language,
 standard library, host embedding, references and a local browser Playground. The learning sequence takes inspiration
 from the Rust Book while teaching Kagari's shared-value/GC semantics, not Rust's
 moves or borrow checker. [Specifications](../docs/README.md#language-and-execution-specifications)
@@ -22,12 +22,12 @@ npm run build:pages
 Install the Rust `wasm32-unknown-unknown` target and the exact wasm-bindgen CLI
 0.2.129 first; see the [product instructions](../crates/kagari-web/README.md#reproducible-products-and-focused-validation).
 `build:pages` explicitly builds both WASM modes and a native artifact fixture, then
-runs the site build and exact 25-route checks. Products use the workspace release
+runs the site build and exact 27-route checks. Products use the workspace release
 profile, default target and parallelism. Every child is bounded; failures/timeouts
 are reported, never replaced with cached success. CI acquires tools separately.
 
 With fresh verified products, `npm run build` performs only the site build;
-`npm run check -- --expected-pages 25` validates without rebuilding or invoking
+`npm run check -- --expected-pages 27` validates without rebuilding or invoking
 Cargo/Rust tools. Astro content rendering never starts Cargo.
 
 `build` runs Astro type/content checking and a clean static build, with each Astro
@@ -57,7 +57,7 @@ Useful focused commands:
 
 ```sh
 npm test
-npm run check -- --expected-pages 25
+npm run check -- --expected-pages 27
 ```
 
 The optional expected count asserts the current finite manual scope. Update the
@@ -224,7 +224,7 @@ main push and manual dispatch, without path filters. The build has read-only
 repository permissions and no stored checkout credentials. It uses Node 24,
 engine-strict locked installation, the visible high-threshold audit, build and
 explicit bounded Rust/target/binding-tool acquisition, WASM products and
-25-page output checks, then uploads that exact `site/dist/` with no rebuild.
+27-page output checks, then uploads that exact `site/dist/` with no rebuild.
 Official actions are pinned by reviewed commit SHA; workflow contract tests parse
 YAML rather than matching permission-related substrings.
 
@@ -319,6 +319,18 @@ fail the build. The component emits a canonical source link and the checker
 compares rendered code to the original file. Include only canonical tracked
 examples, not disposable developer files. Vite injects the config-derived checkout
 root for prerendering; no developer-specific path is committed or needed at runtime.
+
+### Standard library examples
+
+The guide groups methods by task. `LibraryExamples.astro` reads the selected
+declarations from the same `.kgr` inputs as the analyzer and the WASM build.
+For example, use `<LibraryExamples owner="Option" path="library/core/core/option.kgr" methods={['map', 'and_then']} />`.
+The guide owns the selection and order. The library owns the signature,
+behavior, failure notes and example. Use a unique documented name in the file,
+a one-line signature and a final `# Examples` section with a complete `kgr`
+block. A missing or ambiguous selection fails the build. For overloaded names
+or multiline signatures, link the module from the guide. This is a curated
+excerpt facility, with no attempt to resolve Kagari types or parse function bodies.
 
 ## Highlighting and dependencies
 

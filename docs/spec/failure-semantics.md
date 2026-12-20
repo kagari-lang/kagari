@@ -3,6 +3,29 @@
 This is the authoritative v1 failure contract. Execution cleanup is not business
 rollback. A failed call stops further execution but preserves completed effects.
 
+## Explicit script failures
+
+Core `panic(message)`, failed assertions (including the `_with` forms), and
+extraction of the wrong Option or Result variant stop the current execution.
+The SDK reports `ScriptPanic`, `AssertionFailed` and `WrongVariant` respectively.
+Identify the requesting Script frame outside the Core helper when available.
+A stripped or tail-elided frame has no invented source location. Keep up to
+4096 UTF-8 bytes of diagnostic text on a character boundary so a failure
+does not retain an arbitrary Script string after cleanup.
+
+Assertions remain active in Release. Evaluate operands once in source order
+and compare once using PartialEq. A failed comparison does not format
+operands implicitly. `assert_with`, `assert_eq_with` and `assert_ne_with`
+take a final `message: fn() -> String`. Ordinary argument evaluation includes
+the callback expression. Invoke its body once on failure and never on success.
+Use the returned text as the `AssertionFailed` diagnostic. A trap during
+comparison or message construction remains the original trap.
+
+`unwrap` and `expect` return the Some or Ok payload. `unwrap_err`
+and `expect_err` return the Err payload. Expect messages are eager. No implicit
+payload formatting or logging occurs. Completed effects and normal trap
+cleanup follow the same rules as other execution failures.
+
 ## Business-value propagation
 
 `Err(e)` is a normal return value, not an execution failure. It has no implicit

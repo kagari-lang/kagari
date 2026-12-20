@@ -7,7 +7,7 @@ use core::option::{None, Option, Some};
 use core::result::{Err, Ok};
 
 struct Text {
-    val text: String
+    val text: String,
 }
 
 fn fields(source: fn() -> String) -> Split {
@@ -22,25 +22,42 @@ fn split_keeps_fields_and_scalar_boundaries() -> bool {
     val combining = "é".split("");
     val empty_pattern = "".split("");
     val preserved = match (
-        fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next()
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
     ) {
         (Some(""), Some("é"), Some(""), Some("🙂"), Some(""), None) => true,
         _ => false,
     };
     val separated = match (
-        scalars.next(), scalars.next(), scalars.next(), scalars.next(), scalars.next()
+        scalars.next(),
+        scalars.next(),
+        scalars.next(),
+        scalars.next(),
+        scalars.next(),
     ) {
         (Some(""), Some("é"), Some("🙂"), Some(""), None) => true,
         _ => false,
     };
     val decomposed = match (
-        combining.next(), combining.next(), combining.next(), combining.next(), combining.next()
+        combining.next(),
+        combining.next(),
+        combining.next(),
+        combining.next(),
+        combining.next(),
     ) {
         (Some(""), Some("e"), Some("́"), Some(""), None) => true,
         _ => false,
     };
     val empty_fields = match (
-        empty.next(), empty.next(), empty_pattern.next(), empty_pattern.next(), empty_pattern.next()
+        empty.next(),
+        empty.next(),
+        empty_pattern.next(),
+        empty_pattern.next(),
+        empty_pattern.next(),
     ) {
         (Some(""), None, Some(""), Some(""), None) => true,
         _ => false,
@@ -49,7 +66,11 @@ fn split_keeps_fields_and_scalar_boundaries() -> bool {
     for field in "b,a,b".split(",") {
         ordered.push_str(field);
     }
-    preserved && separated && decomposed && empty_fields && source.text == "|é||🙂|" &&
+    preserved &&
+        separated &&
+        decomposed &&
+        empty_fields &&
+        source.text == "|é||🙂|" &&
         ordered.to_string() == "bab"
 }
 
@@ -80,7 +101,11 @@ fn builder_and_utf8_roundtrip() -> bool {
         Err(error) => error.valid_up_to() == 2u64 && error.error_len() == Some(1u64),
         Ok(_) => false,
     };
-    started_empty && cleared && bytes_written == 6u64 && snapshot == "é🙂" && builder.len() == 1u64 &&
+    started_empty &&
+        cleared &&
+        bytes_written == 6u64 &&
+        snapshot == "é🙂" &&
+        builder.len() == 1u64 &&
         alias.to_string() == "x" &&
         good &&
         truncated &&
@@ -89,11 +114,13 @@ fn builder_and_utf8_roundtrip() -> bool {
 
 fn scalars_and_edits() -> bool {
     val text = "aé🙂";
-    val ranges = text.char_count() == 3u64 && text.is_char_boundary(3u64) &&
-        !text.is_char_boundary(2u64) &&
-        !text.is_char_boundary(9u64) &&
-        text.get_slice(1u64, 3u64) == Some("é") &&
-        text.get_slice(2u64, 3u64) == None;
+    val ranges =
+        text.char_count() == 3u64 &&
+            text.is_char_boundary(3u64) &&
+            !text.is_char_boundary(2u64) &&
+            !text.is_char_boundary(9u64) &&
+            text.get_slice(1u64, 3u64) == Some("é") &&
+            text.get_slice(2u64, 3u64) == None;
     val first = match "é:🙂:é".split_once(":") {
         Some(("é", "🙂:é")) => true,
         _ => false,
@@ -102,7 +129,10 @@ fn scalars_and_edits() -> bool {
         Some(("é:🙂", "é")) => true,
         _ => false,
     };
-    ranges && first && last && "aaa".rfind("aa") == Some(1u64) &&
+    ranges &&
+        first &&
+        last &&
+        "aaa".rfind("aa") == Some(1u64) &&
         text.strip_prefix("a") == Some("é🙂") &&
         text.strip_suffix("🙂") == Some("aé") &&
         String::from_char('é').repeat(3u64).replacen("é", "🙂", 2u64) == "🙂🙂é" &&
@@ -112,7 +142,30 @@ fn scalars_and_edits() -> bool {
         "éAz".to_ascii_lowercase().to_ascii_uppercase() == "éAZ"
 }
 
+fn formats() -> bool {
+    val id = 255;
+    val name = "é🙂";
+    val n = -1i8;
+    val total = -45;
+    val price = 3.125;
+    val tiny = -0.0;
+    val f = 12.5f32;
+    val nan = f32::from_bits(2143289344u32);
+    val inf = f32::from_bits(2139095040u32);
+    val small = -9223372036854775808i64;
+    val long = "{price:.1100}";
+    "{id:04X}/{id:#06x}/{id:o}/{id:b}" == "00FF/0x00ff/377/11111111" &&
+        "{nan:+.3}/{inf:+.2E}/{small:x}" == "NaN/+inf/8000000000000000" &&
+        long.len() == 1102u64 &&
+        long.starts_with("3.1250") &&
+        "{n:x}/{total:06}/{id:+}" == "ff/-00045/+255" &&
+        "{price:.2}/{tiny:.1}/{f:.2E}" == "3.12/-0.0/1.25E1" &&
+        "[{name:🙂^5}][{name:<3}][{name:>3}]" == "[🙂é🙂🙂🙂][é🙂 ][ é🙂]"
+}
+
 fn main() -> bool {
-    split_keeps_fields_and_scalar_boundaries() && builder_and_utf8_roundtrip() &&
+    formats() &&
+        split_keeps_fields_and_scalar_boundaries() &&
+        builder_and_utf8_roundtrip() &&
         scalars_and_edits()
 }

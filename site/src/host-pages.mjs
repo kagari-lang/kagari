@@ -4,7 +4,7 @@ export const hostPages = Object.freeze([
     path: 'host/overview',
     group: 'Embedding',
     title: 'First Rust host',
-    description: 'Compile a script, prepare and load its artifact, and call a typed public entry from Rust.',
+    description: 'Compile a script, prepare and load its program, and call a typed public entry from Rust.',
   }),
   Object.freeze({
     path: 'host/native',
@@ -16,7 +16,7 @@ export const hostPages = Object.freeze([
     path: 'host/ownership',
     group: 'Embedding',
     title: 'Ownership and scoped access',
-    description: 'Separate script GC values, retained opaque payloads and scoped Rust borrows across calls and reentry.',
+    description: 'Separate owned conversions, retained opaque payloads and checked Host access across calls and reentry.',
   }),
   Object.freeze({
     path: 'host/reload',

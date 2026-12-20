@@ -301,7 +301,7 @@ and [signature inventory](standard-library-inventory.md).
    Expected types can guide an unsuffixed index, including a local used
    as a subscript. An explicitly typed i32 still needs a conversion.
    Map keys and tuple selection follow their own [access rules](spec/collection-access.md).
-2. **Interpolation.** Retain identifier-only `{name}` and `{name:?}` holes.
+2. **Interpolation.** Retain identifier-only holes with [static formats](spec/syntax.md#interpolated-strings).
    Bind calculations and field reads before interpolation. Use raw strings
    for literal braces. Arbitrary expressions are outside the language goal.
 3. **Zero built-in `#[derive(...)]`:**
@@ -320,21 +320,17 @@ and [signature inventory](standard-library-inventory.md).
      instead of a general `IndexSet<K, V>` trait, breaking `map[k] = v` and
      `deque[i] = v`.
    - Tuple indexing uses `t[0]` instead of `t.0`; no `AddAssign` or default
-     `Rhs = Self` on `Add`; no `expr is Pattern`; no default/named arguments;
-     no `panic()` / `assert()` / `assert_eq()` (forcing `empty[0]` in
-     [cd.kgr](../benchmarks/suites/awfy/macro/cd.kgr#L43-L44) and `1/zero` in
-     [standard-traits.kgr](../examples/syntax/standard-traits.kgr#L54)).
+     `Rhs = Self` on `Add`; no `expr is Pattern`; no default/named arguments.
+   - [Explicit failures](spec/failure-semantics.md#explicit-script-failures)
+     now replace deliberate bounds and division traps in the
+     [tree benchmark](../benchmarks/suites/awfy/macro/cd.kgr) and
+     [syntax examples](../examples/syntax/standard-traits.kgr).
 
 ### 5.3 Standard Library (`core` / `std`) Inconsistencies & Gaps
 
-- **Clashing mutator return types (concrete vs interface):**
-  `vec.push(x) -> Vec<T>` vs `mutable_list.push(x) -> ()`;
-  `map.insert(k, v) -> HashMap<K, V>` (hiding replaced values) vs
-  `mutable_map.insert(k, v) -> ()`; `HashMap::clear -> Self` vs
-  `VecDeque::clear -> ()`
-  ([vec.kgr](../library/std/std/collections/sequence/vec.kgr#L71-L96),
-  [map.kgr](../library/std/std/collections/hash/map.kgr#L89-L100),
-  [deque.kgr](../library/std/std/collections/sequence/deque.kgr#L74-L94)).
+- **Aligned results.** [Collection mutations](stdlib/essentials.md#collection-results)
+  agree across concrete types and interfaces. Map insertion reports the
+  replaced value. Set insertion reports whether membership changed.
 - **Implemented.** The [Core method inventory](standard-library-inventory.md#2-option-result-and-controlflow)
   covers Option, Result and ControlFlow. String supports addition and typed
   parsing. Characters have ASCII and Unicode tests, digit conversion, case
@@ -345,9 +341,8 @@ and [signature inventory](standard-library-inventory.md).
   containers now have Default, conditional Eq and capacity management.
   [Collection contracts](spec/collection-access.md#concrete-std-surface)
   preserve cursor and mutation rules. No content Hash is supplied.
-- **Remaining.** Keep the return-type decision above separate from additive
-  APIs. See the [Std follow-ups](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
-  for conversions, prelude scope, JSON, assertions, joins, reverse traversal
+- **Remaining.** See the [Std follow-ups](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
+  for conversions, prelude scope, JSON, approximate assertions, joins, reverse traversal
   and numeric constants.
 - **Examples and documentation.** [Error handling](../examples/error-stack.kgr)
   now maps the error text using String addition. Err carries its payload
@@ -549,7 +544,7 @@ replay. Key defects to address:
 | **P0-2** | Live bugs & config drift | Fix Playground `protocol.js` (`'char'`), `ui.js` double `\n`, `kagari-web` bounded `max_heap_bytes`, and `worker.js` `BrowserSession` reuse (~514 ms/run saved); wire `Kagari.tools.toml` into `kagari-analyzer` formatting & lint | Eliminates fatal Worker crash, OOM, output bug, and IDE-vs-CLI disagreement |
 | **P0-3** | Safety & CI blind spots | Expand Miri `gc-safety` filter (`heap::storage::native`, `heap::arrays`, `vm::native::buffer`, `vm::native::guard`); add `compact` fuzzer, `macos-15` `vm::dispatch::arm64` tests, Windows `storage`/`stdlib` tests, and headless WASM/browser smoke tests to CI; harden `ArrayKind` decode, `leaf()`, and `guard.rs` `assert_eq!`; add Rust/WASM caching to `pages.yml` | Closes the highest-risk `unsafe` and cross-platform regression blind spots; slashes `pages.yml` PR wait |
 | **P1-4** | Async & multi-actor scale | Lift `MAX_ACTIVE_TASKS = 256` and eliminate the 3 O(N²) loops (`CancellationToken::subscribe`, `Ticket::retire`, `check_dependency`); short-circuit `check_parkable` when `!access.has_issued_handles()`; add `Runtime::collect()`/`shrink()`, shard/size `PagePool`, reduce `publication` lock contention, and fix the 4 old-generation `CodeLease` leaks (`Cell::Cold`, dormant actor epoch, uncollected closures, `StringLiteralPool`) | Unlocks 1,000+ concurrent tasks/actor and 1,000+ shared-program actors without idle memory bloat or hot-reload leaks |
-| **P1-5** | Language, SDK and library usability | Track outstanding [API decisions](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04), readable SDK diagnostics and background reload guidance. Review derive, generalized indexed assignment and first-class module functions separately. | Reduces script and embedding boilerplate without expanding interpolation syntax. |
+| **P1-5** | Language, SDK and library usability | Track outstanding [API decisions](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04), readable SDK diagnostics and background reload guidance. Review derive, generalized indexed assignment and first-class module functions separately. | Reduces script and embedding boilerplate while keeping interpolation captures simple. |
 | **P1-6** | Tooling, WASM size & NA alignment | Rebase `debugger-design.md` onto `NA00`–`NA09` before `D01`; expose `Runtime::heap_stats()` + `NA03`/`NA04` profiler/event hooks; add `[profile.wasm-release]` + `wasm-opt` for `kagari-web`; fix `kagari-format` 4× lexing/layout bugs and upgrade `kagari-lint` with `LintPass` + autofix + `unused_must_use` | Prevents post-NA debugger rework, adds production observability, and trims the 16.3 MiB WASM bundle |
 
 ---

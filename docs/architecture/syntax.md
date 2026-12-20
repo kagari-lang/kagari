@@ -196,12 +196,12 @@ The [string scanner](../../crates/kagari-syntax/src/lexer/string.rs) recognizes
 holes in cooked ordinary strings before expression parsing. For `"hi {name:?}"`,
 it emits quote/text/open-brace/name/colon/question-mark/close-brace/quote tokens.
 The parser builds an `InterpolatedString` with a text token and an `Interpolation`
-node whose required expression is a plain `PathExpr(name)` and whose debug marker
-owns `:` and `?`. Text remains the original spelling, not a decoded value.
+node whose required expression is a plain `PathExpr(name)`. The format marker
+owns `:` and either `?` or a single format token with parsed options. Text remains the original spelling, not a decoded value.
 Raw strings, byte strings and cooked strings without holes remain literal tokens.
 
-A hole admits only one non-keyword ASCII identifier, with an optional exact `:?`
-suffix and no whitespace. For `"{value.field}"`, the whole nonempty hole content
+A hole admits only one non-keyword ASCII identifier, with an optional
+[static suffix](../spec/syntax.md#interpolated-strings). For `"{value.field}"`, the whole nonempty hole content
 is one `Unknown` token: the parser records it as unexpected input at the hole's
 `expression` field and leaves that required expression missing. Empty holes have
 no name token. Hole scanning consumes `}` when present but leaves a quote for the

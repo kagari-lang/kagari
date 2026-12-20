@@ -42,7 +42,7 @@ impl SourceProviders {
 
     #[cfg(feature = "stdlib")]
     pub(in crate::engine) fn load_standard(cancel: &CancellationToken) -> CompileResult<Arc<Self>> {
-        Self::load_selected(Selection::all(), cancel)
+        Self::load_selected(Selection::standard(), cancel)
     }
 
     #[cfg(feature = "std-modules")]

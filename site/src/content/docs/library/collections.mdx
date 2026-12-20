@@ -4,6 +4,7 @@ description: Choose arrays or growable storage, expose live read-only views, and
 ---
 
 
+import LibraryExamples from '@components/LibraryExamples.astro';
 import { page, source } from '@site/links.mjs';
 
 The optional standard library defines `Vec`, `VecDeque`, `HashMap`, `HashSet`
@@ -89,6 +90,26 @@ Indexing a list or array outside its bounds traps instead. Invalid list `set`
 or `insert` also traps; insertion at the current length is allowed. Prefer an
 explicit `get`/`match` when the caller should recover from absence rather than
 terminate the call.
+
+## Choose a mutation
+
+| Operation | Return value | What changes |
+| --- | --- | --- |
+| `Vec.push(value)` | `()` | Appends one element |
+| `Vec.pop()` | `Option<T>` | Removes the last element if present |
+| `VecDeque.push_front(value)` | `()` | Adds an item before the current front |
+| `HashMap.insert(key, value)` | `Option<V>` | Replaces an equal key's value and returns the previous value |
+| `HashSet.insert(value)` | `bool` | Adds the member only when it was absent |
+
+### Lists and queues
+
+<LibraryExamples owner="Vec" path="library/std/std/collections/sequence/vec.kgr" methods={['from_fn', 'push', 'pop', 'remove']} />
+<LibraryExamples owner="VecDeque" path="library/std/std/collections/sequence/deque.kgr" methods={['push_front', 'pop_back']} />
+
+### Maps and sets
+
+<LibraryExamples owner="HashMap" path="library/std/std/collections/hash/map.kgr" methods={['from_entries', 'insert', 'get', 'remove']} />
+<LibraryExamples owner="HashSet" path="library/std/std/collections/hash/set.kgr" methods={['insert', 'contains', 'remove']} />
 
 ## Choose keys deliberately
 

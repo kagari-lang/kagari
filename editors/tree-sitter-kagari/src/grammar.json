@@ -7858,32 +7858,11 @@
       ]
     },
     "interpolation_format": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "IMMEDIATE_TOKEN",
-          "content": {
-            "type": "STRING",
-            "value": ":"
-          }
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "IMMEDIATE_TOKEN",
-              "content": {
-                "type": "STRING",
-                "value": "?"
-              }
-            },
-            {
-              "type": "SYMBOL",
-              "name": "_hole_boundary"
-            }
-          ]
-        }
-      ]
+      "type": "IMMEDIATE_TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": ":(?:\\?|(?:[^\"\\\\{}\\x00-\\x1f\\x7f-\\x9f]?[<^>]\\+?#?[0-9]*|\\+#?[0-9]*|#[0-9]*|[0-9]+)(?:\\.[0-9]+)?[boxXeE]?|\\.[0-9]+[eE]?|[boxXeE])"
+      }
     },
     "identifier": {
       "type": "PATTERN",

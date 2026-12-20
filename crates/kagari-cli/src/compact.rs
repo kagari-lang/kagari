@@ -24,19 +24,54 @@ use kagari::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_runtime::compact::{Engine, LinkError, Program};
-use kagari_stdlib::portable;
+#[cfg(feature = "full-stdlib")]
+use kagari_stdlib::{log, selection::StdModule};
+use kagari_stdlib::{portable, selection::Selection};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "full-stdlib")]
+use std::{
+    io::{self, Write},
+    sync::Arc,
+};
 
 pub(crate) mod entry;
 
+pub(crate) fn groups() -> Selection {
+    let groups = Selection::standard();
+    #[cfg(feature = "full-stdlib")]
+    let groups = groups.iter().chain([StdModule::Log]).collect();
+    groups
+}
+
+#[cfg(feature = "full-stdlib")]
+struct Stderr;
+
+#[cfg(feature = "full-stdlib")]
+impl log::Sink for Stderr {
+    fn write(&self, event: log::Event) -> bool {
+        writeln!(
+            io::stderr().lock(),
+            "{:?} {:?} {:?} {:?}",
+            event.level,
+            event.target,
+            event.message,
+            event.fields
+        )
+        .is_ok()
+    }
+}
+
 pub(crate) fn source_session(cancel: &CancellationToken) -> Result<SourceSession, CliError> {
-    SourceSession::standard(None, cancel).map_err(embedding_error)
+    SourceSession::with_std_modules(None, groups().iter(), cancel).map_err(embedding_error)
 }
 
 pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliError> {
-    portable::installation(
+    portable::install(
+        groups(),
         portable::InstallationOptions {
             output: Some(output_bindings()),
+            #[cfg(feature = "full-stdlib")]
+            log: Some(Arc::new(Stderr)),
             ..Default::default()
         },
         cancel,

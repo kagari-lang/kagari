@@ -105,7 +105,8 @@ pub fn map(mode: i32, view: bool) -> String {
 }
 
 pub fn vec(mode: i32, view: bool) -> String {
-    ITEMS.push(Item { number: 1 }).push(Item { number: 2 });
+    ITEMS.push(Item { number: 1 });
+    ITEMS.push(Item { number: 2 });
     MODE = mode;
     if view {
         val items: MutableList<Item> = ITEMS;

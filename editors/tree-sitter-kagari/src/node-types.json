@@ -5179,11 +5179,6 @@
     }
   },
   {
-    "type": "interpolation_format",
-    "named": true,
-    "fields": {}
-  },
-  {
     "type": "loop_expression",
     "named": true,
     "fields": {
@@ -9115,6 +9110,10 @@
   },
   {
     "type": "integer_literal",
+    "named": true
+  },
+  {
+    "type": "interpolation_format",
     "named": true
   },
   {

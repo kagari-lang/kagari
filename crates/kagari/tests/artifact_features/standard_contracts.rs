@@ -76,7 +76,6 @@ fn assert_vec_script_routes(verified: &VerifiedCompactProgram) {
     );
     assert_eq!(&get.signature.params[0], receiver);
     assert_eq!(&push.signature.params[0], receiver);
-    assert_eq!(&push.signature.result, receiver);
 
     // Resolve the actual CallInterface slot against the applied Vec table.
     // A same-named member of another collection is not evidence for this route.
@@ -120,7 +119,7 @@ fn assert_vec_script_routes(verified: &VerifiedCompactProgram) {
     let (list_push, push_result) = dynamic("MutableList", "push");
     assert_ne!(push.identity.declaration, list_push.identity.declaration);
     assert_eq!(push.signature.params, list_push.signature.params);
-    assert_ne!(push.signature.result, list_push.signature.result);
+    assert_eq!(push.signature.result, list_push.signature.result);
     assert_eq!(push_result, ResultSlot::Unit);
 }
 

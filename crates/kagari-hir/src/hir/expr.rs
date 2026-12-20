@@ -421,6 +421,8 @@ pub struct MatchArm {
 #[derive(Debug, Clone, Copy)]
 pub enum ExprPath<'a> {
     Plain(PathNames<'a>),
+    /// Compiler-synthesized path rooted at an installed package alias.
+    Absolute(PathNames<'a>),
     Applied {
         application: TypeRefId,
         member: Option<&'a str>,
@@ -434,6 +436,7 @@ pub enum ExprPath<'a> {
 #[derive(Debug, Clone)]
 pub(crate) enum LoweredExprPath<'a> {
     Plain(Path<'a>),
+    Absolute(Path<'a>),
     Applied {
         application: TypeRefId,
         member: Option<String>,
@@ -447,7 +450,7 @@ pub(crate) enum LoweredExprPath<'a> {
 impl<'a> ExprPath<'a> {
     pub fn explicit_type(&self) -> Option<TypeRefId> {
         match self {
-            Self::Plain(_) => None,
+            Self::Plain(_) | Self::Absolute(_) => None,
             Self::Applied { application, .. } => Some(*application),
             Self::Qualified { projection, .. } => Some(*projection),
         }
@@ -455,7 +458,7 @@ impl<'a> ExprPath<'a> {
 
     pub fn constructor_application(&self) -> Option<TypeRefId> {
         match self {
-            Self::Plain(_) => None,
+            Self::Plain(_) | Self::Absolute(_) => None,
             Self::Applied { application, .. } => Some(*application),
             Self::Qualified {
                 constructor_application,
@@ -467,7 +470,7 @@ impl<'a> ExprPath<'a> {
     /// Written names used for lookup or diagnostics, without rendering `::` or type arguments.
     pub fn names(self, nodes: &'a HirNodes) -> PathNames<'a> {
         match self {
-            Self::Plain(path) => path,
+            Self::Plain(path) | Self::Absolute(path) => path,
             Self::Applied {
                 application,
                 member,

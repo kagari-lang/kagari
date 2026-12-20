@@ -1,9 +1,24 @@
-//! Collection interfaces, sequences, hash tables and content comparisons.
+//! Choose a container based on the operation you need most often.
+//!
+//! - `Vec` keeps items in order and supports indexing. Use `VecDeque`
+//!   for queues that frequently remove items from the front.
+//! - `HashMap` finds a value by key. `HashSet` remembers which values were seen.
+//! - `List`, `Map` and `Set` restrict the operations available through one
+//!   view. Their `Mutable` counterparts also permit edits. These views are
+//!   live and shallow. A read-only view is not a snapshot.
 //!
 //! # Examples
 //!
 //! ```kgr
-//! fn length(values: std::collections::List<i32>) -> u64 { values.len() }
+//! use std::collections::{List, MutableList};
+//!
+//! fn main() {
+//!     val data = Vec::from([2]);
+//!     val reader: List<i32> = data;
+//!     val writer: MutableList<i32> = data;
+//!     writer.push(3);
+//!     assert_eq(reader.get(1), Some(3));
+//! }
 //! ```
 
 mod comparison;
@@ -28,126 +43,184 @@ use core::ops::Index;
 
 use core::option::Option;
 
-/// A readonly sequence interface. Element types are invariant. A readonly view retains shared identity, so another alias can mutate the underlying sequence.
-///
-/// # Examples
-///
-/// ```kgr
-/// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
-/// ```
+/// A read-only sequence view. Another alias can edit the same sequence.
+/// Use `get` for a position that may be absent. Indexing outside the sequence traps.
 pub trait List<T>: Index<u64, Output = T> {
-    /// Opens a live cursor through this interface, erasing its implementation.
-    fn dyn_iter(self) -> Iterator<Item = T>;
-
-    /// Return the number of entries.
-    ///
-    /// See `List` for the behavioral contract and examples.
+    /// Opens a live cursor over the elements in index order. A structural edit
+    /// through another alias can make the next read trap.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
+    /// use std::collections::{List};
+    ///
+    /// fn main() {
+    ///     val view: List<i32> = Vec::from([2, 4]);
+    ///     val cursor = view.dyn_iter();
+    ///     assert_eq(cursor.next(), Some(2));
+    /// }
+    /// ```
+    fn dyn_iter(self) -> Iterator<Item = T>;
+
+    /// Counts elements in the current sequence.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::{List};
+    ///
+    /// fn main() {
+    ///     val view: List<i32> = Vec::from([2, 4]);
+    ///     assert_eq(view.len(), 2u64);
+    /// }
     /// ```
     fn len(self) -> u64;
 
-    /// Return whether the collection has no entries.
-    ///
-    /// See `List` for the behavioral contract and examples.
+    /// Tests whether the sequence contains no elements.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
+    /// use std::collections::{List};
+    ///
+    /// fn main() {
+    ///     val view: List<i32> = Vec::from([2, 4]);
+    ///     assert(!view.is_empty());
+    /// }
     /// ```
     fn is_empty(self) -> bool;
 
-    /// Return the requested value, or None if the index or key is absent.
-    ///
-    /// See `List` for the behavioral contract and examples.
+    /// Reads a zero-based position. Out-of-range access returns `None`.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
+    /// use std::collections::{List};
+    ///
+    /// fn main() {
+    ///     val view: List<i32> = Vec::from([2, 4]);
+    ///     assert_eq(view.get(1), Some(4));
+    ///     assert(view.get(2).is_none());
+    /// }
     /// ```
     fn get(self, index: u64) -> Option<T>;
 }
 
-/// A mutable sequence interface. Structural edits validate active borrows and invalidate existing cursors. Completed writes and callback effects survive later failures.
-///
-/// # Examples
-///
-/// ```kgr
-/// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
-/// ```
+/// A writable sequence view. Length-changing edits invalidate existing cursors.
+/// Each completed write remains visible through all aliases.
 pub trait MutableList<T>: List<T> {
-    /// Append one item. A guarded structural edit traps before committing the edit.
-    ///
-    /// See `MutableList` for the behavioral contract and examples.
+    /// Appends a value and returns unit.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// use std::collections::{MutableList};
+    ///
+    /// fn main() {
+    ///     val view: MutableList<i32> = Vec::from([2, 4]);
+    ///     view.push(6);
+    ///     assert_eq(view.get(2), Some(6));
+    /// }
     /// ```
     fn push(self, value: T);
 
-    /// Remove and return the last item, or None for an empty sequence.
-    ///
-    /// See `MutableList` for the behavioral contract and examples.
+    /// Removes the last item. An empty sequence returns `None`.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// use std::collections::{MutableList};
+    ///
+    /// fn main() {
+    ///     val view: MutableList<i32> = Vec::from([2, 4]);
+    ///     assert_eq(view.pop(), Some(4));
+    ///     assert_eq(view.len(), 1u64);
+    /// }
     /// ```
     fn pop(self) -> Option<T>;
 
-    /// Insert at the given position and shift later elements. An index beyond the length traps.
+    /// Inserts before the specified index. Insertion at the length appends.
     ///
-    /// See `MutableList` for the behavioral contract and examples.
+    /// # Panics
+    ///
+    /// An index greater than the length traps.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// use std::collections::{MutableList};
+    ///
+    /// fn main() {
+    ///     val view: MutableList<i32> = Vec::from([2, 4]);
+    ///     view.insert(1, 3);
+    ///     assert_eq(view.get(2), Some(4));
+    /// }
     /// ```
     fn insert(self, index: u64, value: T);
 
-    /// Remove and return the entry, or None if it is absent.
-    ///
-    /// See `MutableList` for the behavioral contract and examples.
+    /// Removes a position and shifts the suffix left. A missing position returns `None`.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// use std::collections::{MutableList};
+    ///
+    /// fn main() {
+    ///     val view: MutableList<i32> = Vec::from([2, 4]);
+    ///     assert_eq(view.remove(0), Some(2));
+    ///     assert_eq(view.get(0), Some(4));
+    /// }
     /// ```
     fn remove(self, index: u64) -> Option<T>;
 
-    /// Remove all entries after validating structural mutation guards.
-    ///
-    /// See `MutableList` for the behavioral contract and examples.
+    /// Removes all elements. The view and other aliases observe length zero.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// use std::collections::{MutableList};
+    ///
+    /// fn main() {
+    ///     val view: MutableList<i32> = Vec::from([2, 4]);
+    ///     view.clear();
+    ///     assert(view.is_empty());
+    /// }
     /// ```
     fn clear(self);
 
-    /// Replace the item at an existing index. An out-of-bounds index traps.
+    /// Replaces an existing element without changing the length.
     ///
-    /// See `MutableList` for the behavioral contract and examples.
+    /// # Panics
+    ///
+    /// An out-of-bounds index traps.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// use std::collections::{MutableList};
+    ///
+    /// fn main() {
+    ///     val view: MutableList<i32> = Vec::from([2, 4]);
+    ///     view.set(1, 7);
+    ///     assert_eq(view.get(1), Some(7));
+    /// }
     /// ```
     fn set(self, index: u64, value: T);
 
-    /// Sorts this sequence in place, preserving the order of elements that compare equal.
+    /// Sorts in place. Elements that compare equal keep their original order.
+    /// The comparator must be consistent and must leave the sequence unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::{MutableList};
+    ///
+    /// fn main() {
+    ///     val view: MutableList<i32> = Vec::from([2, 4]);
+    ///     view.sort_by(|a, b| b.cmp(a));
+    ///     assert_eq(view.get(0), Some(4));
+    /// }
+    /// ```
     fn sort_by(self, compare: fn(T, T) -> Ordering);
 }
 
@@ -169,100 +242,128 @@ impl<T> Iterable for MutableList<T> {
     }
 }
 
-/// A readonly key/value interface. Lookup returns `None` for a missing key. Readonly views share storage with other aliases.
-///
-/// # Examples
-///
-/// ```kgr
-/// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
-/// ```
+/// Read-only access to key and value pairs. The view shares the table with
+/// its writer. A missing key and a stored default value are distinct.
 pub trait Map<K, V> {
-    /// Opens a live cursor through this interface, erasing its implementation.
-    fn dyn_iter(self) -> Iterator<Item = (K, V)>;
-
-    /// Return the number of entries.
-    ///
-    /// See `Map` for the behavioral contract and examples.
+    /// Opens a cursor over key and value pairs. Do not depend on traversal order.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+    /// use std::collections::{Map, HashMap};
+    ///
+    /// fn main() {
+    ///     val view: Map<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     assert_eq(view.dyn_iter().next(), Some(("tea", 3)));
+    /// }
+    /// ```
+    fn dyn_iter(self) -> Iterator<Item = (K, V)>;
+
+    /// Counts distinct keys. Replacing an existing value preserves this count.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::{Map, HashMap};
+    ///
+    /// fn main() {
+    ///     val view: Map<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     assert_eq(view.len(), 1u64);
+    /// }
     /// ```
     fn len(self) -> u64;
 
-    /// Return whether the collection has no entries.
-    ///
-    /// See `Map` for the behavioral contract and examples.
+    /// Returns `true` when there are no keys.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+    /// use std::collections::{Map, HashMap};
+    ///
+    /// fn main() {
+    ///     val view: Map<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     assert(!view.is_empty());
+    /// }
     /// ```
     fn is_empty(self) -> bool;
 
-    /// Test membership without changing collection storage.
-    ///
-    /// See `Map` for the behavioral contract and examples.
+    /// Checks whether an equal key is present.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+    /// use std::collections::{Map, HashMap};
+    ///
+    /// fn main() {
+    ///     val view: Map<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     assert(view.contains_key("tea"));
+    ///     assert(!view.contains_key("milk"));
+    /// }
     /// ```
     fn contains_key(self, key: K) -> bool;
 
-    /// Return the requested value, or None if the index or key is absent.
-    ///
-    /// See `Map` for the behavioral contract and examples.
+    /// Returns the value for an equal key or `None` on a miss.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+    /// use std::collections::{Map, HashMap};
+    ///
+    /// fn main() {
+    ///     val view: Map<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     assert_eq(view.get("tea"), Some(3));
+    ///     assert(view.get("milk").is_none());
+    /// }
     /// ```
     fn get(self, key: K) -> Option<V>;
 }
 
-/// A mutable key/value interface. Insert replaces the value of an equal key. Hash and equality callbacks must not structurally mutate a collection under lookup.
-///
-/// # Examples
-///
-/// ```kgr
-/// fn put(values: std::collections::MutableMap<i32, String>) { values.insert(1, "one"); }
-/// ```
+/// A writable table view. Lookup callbacks may read the table, but a write
+/// to the table during an active probe traps.
 pub trait MutableMap<K, V>: Map<K, V> {
-    /// Insert a key/value entry, replacing the value of an equal key.
-    ///
-    /// See `MutableMap` for the behavioral contract and examples.
+    /// Stores a value and reports the previous one. Adding a key returns `None`.
+    /// An equal key retains the original stored key.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn put(values: std::collections::MutableMap<i32, String>) { values.insert(1, "one"); }
+    /// use std::collections::{MutableMap, HashMap};
+    ///
+    /// fn main() {
+    ///     val view: MutableMap<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     assert_eq(view.insert("tea", 5), Some(3));
+    ///     assert(view.insert("milk", 2).is_none());
+    /// }
     /// ```
-    fn insert(self, key: K, value: V);
+    fn insert(self, key: K, value: V) -> Option<V>;
 
-    /// Remove and return the entry, or None if it is absent.
-    ///
-    /// See `MutableMap` for the behavioral contract and examples.
+    /// Removes the entry for an equal key and returns its previous value.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn put(values: std::collections::MutableMap<i32, String>) { values.insert(1, "one"); }
+    /// use std::collections::{MutableMap, HashMap};
+    ///
+    /// fn main() {
+    ///     val view: MutableMap<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     assert_eq(view.remove("tea"), Some(3));
+    ///     assert(view.remove("tea").is_none());
+    /// }
     /// ```
     fn remove(self, key: K) -> Option<V>;
 
-    /// Remove all entries after validating structural mutation guards.
-    ///
-    /// See `MutableMap` for the behavioral contract and examples.
+    /// Removes every key and value.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn put(values: std::collections::MutableMap<i32, String>) { values.insert(1, "one"); }
+    /// use std::collections::{MutableMap, HashMap};
+    ///
+    /// fn main() {
+    ///     val view: MutableMap<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     view.clear();
+    ///     assert(view.is_empty());
+    /// }
     /// ```
     fn clear(self);
 }
@@ -285,89 +386,112 @@ impl<K, V> Iterable for MutableMap<K, V> {
     }
 }
 
-/// A readonly membership interface. Equal values represent the same member. Readonly views share storage with other aliases.
-///
-/// # Examples
-///
-/// ```kgr
-/// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
-/// ```
+/// A read-only membership view. Equal values represent one member.
+/// Other aliases can still add or remove members.
 pub trait Set<T> {
-    /// Opens a live cursor through this interface, erasing its implementation.
-    fn dyn_iter(self) -> Iterator<Item = T>;
-
-    /// Return the number of entries.
-    ///
-    /// See `Set` for the behavioral contract and examples.
+    /// Opens a live cursor that yields each distinct member once.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
+    /// use std::collections::{Set, HashSet};
+    ///
+    /// fn main() {
+    ///     val view: Set<i32> = HashSet::from([2, 2]);
+    ///     assert_eq(view.dyn_iter().count(), 1u64);
+    /// }
+    /// ```
+    fn dyn_iter(self) -> Iterator<Item = T>;
+
+    /// Counts distinct members.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::{Set, HashSet};
+    ///
+    /// fn main() {
+    ///     val view: Set<i32> = HashSet::from([2, 2]);
+    ///     assert_eq(view.len(), 1u64);
+    /// }
     /// ```
     fn len(self) -> u64;
 
-    /// Return whether the collection has no entries.
-    ///
-    /// See `Set` for the behavioral contract and examples.
+    /// Checks whether the set has any members.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
+    /// use std::collections::{Set, HashSet};
+    ///
+    /// fn main() {
+    ///     val view: Set<i32> = HashSet::from([2, 2]);
+    ///     assert(!view.is_empty());
+    /// }
     /// ```
     fn is_empty(self) -> bool;
 
-    /// Test membership without changing collection storage.
-    ///
-    /// See `Set` for the behavioral contract and examples.
+    /// Tests membership by equality.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
+    /// use std::collections::{Set, HashSet};
+    ///
+    /// fn main() {
+    ///     val view: Set<i32> = HashSet::from([2, 2]);
+    ///     assert(view.contains(2));
+    ///     assert(!view.contains(1));
+    /// }
     /// ```
     fn contains(self, value: T) -> bool;
 }
 
-/// A mutable membership interface. Insertion retains one representative of each equal value. Structural edits honor active borrow and lookup guards.
-///
-/// # Examples
-///
-/// ```kgr
-/// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
-/// ```
+/// A writable membership view. Equal values share a single stored representative.
+/// Only actual changes in membership invalidate a live hash set cursor.
 pub trait MutableSet<T>: Set<T> {
-    /// Insert a member, preserving the uniqueness of equal members.
-    ///
-    /// See `MutableSet` for the behavioral contract and examples.
+    /// Returns `true` for a new member. An equal value leaves the stored member unchanged.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
+    /// use std::collections::{MutableSet, HashSet};
+    ///
+    /// fn main() {
+    ///     val view: MutableSet<i32> = HashSet::from([2]);
+    ///     assert(!view.insert(2));
+    ///     assert(view.insert(3));
+    /// }
     /// ```
-    fn insert(self, value: T);
+    fn insert(self, value: T) -> bool;
 
-    /// Remove a member and report whether it was present.
-    ///
-    /// See `MutableSet` for the behavioral contract and examples.
+    /// Returns `true` if an equal member was present and removed.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
+    /// use std::collections::{MutableSet, HashSet};
+    ///
+    /// fn main() {
+    ///     val view: MutableSet<i32> = HashSet::from([2]);
+    ///     assert(view.remove(2));
+    ///     assert(!view.remove(2));
+    /// }
     /// ```
     fn remove(self, value: T) -> bool;
 
-    /// Remove all entries after validating structural mutation guards.
-    ///
-    /// See `MutableSet` for the behavioral contract and examples.
+    /// Removes all members.
     ///
     /// # Examples
     ///
     /// ```kgr
-    /// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
+    /// use std::collections::{MutableSet, HashSet};
+    ///
+    /// fn main() {
+    ///     val view: MutableSet<i32> = HashSet::from([2]);
+    ///     view.clear();
+    ///     assert(view.is_empty());
+    /// }
     /// ```
     fn clear(self);
 }

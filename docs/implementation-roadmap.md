@@ -7,10 +7,11 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is library feature selection and application foundations, then 04–06.** The
+**Next up is 04–06, build speed, reuse and memory.** The
 [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
-landed in `64e855c21`. Complete the foundation changes below
-before measuring. Freeze the resulting revision, toolchain, features,
+landed in `64e855c21`. [Application foundations](stdlib/essentials.md) and
+[local measurements](stdlib-expansion-plan.md#local-foundation-measurements)
+now define the library baseline. Freeze the revision, toolchain, features,
 provider selections, image pairs and fixture inputs for all three steps.
 
 The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
@@ -39,7 +40,7 @@ key retains its identity.
 | Steps | Work in default order | Decision or result |
 | --- | --- | --- |
 | 01–03 | [Import reuse, archive allocation and incremental updates](#incremental-build-follow-ups) | Implemented on main. Keep the measured controls. |
-| **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Make dependencies opt-in for Rust hosts and define the full official CLI build. Then align mutations, define failures, extend identifier interpolation with [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers), and add an explicit log sink. |
+| **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Implemented feature isolation, aligned mutation results, explicit failures, [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers) and an installed log sink. |
 | 04–06 | [Build speed, cache reuse and memory](#0406-measure-before-changing-ownership) | Separate work avoided, peak overlap and retained memory. |
 | After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
 | After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |
@@ -75,14 +76,11 @@ owns dependency boundaries, proposals and acceptance. Its historical SL04a–c
 labels locate the path, stream and filesystem portions of **Files and tools**.
 They have no relation to the build-speed measurement in step 04.
 
-* **Before 04**, [separate feature selection from installation](stdlib-expansion-plan.md#migration-and-official-binary).
-  Make direct library consumers explicit, remove the eight-group storage
-  limit and check minimal, selected and full builds. Record the standalone
-  binary sizes. Then deliver the [foundation surface](stdlib/essentials.md#before-04).
-  Migrate callers, examples, tools and fixtures in the same checkpoint.
-  Require a working source build, matching stripped images, a captured
-  assertion and a captured log record. Keep the full test runner, schema
-  derivation, literal syntax, disk access and network providers out of this gate.
+* **Before 04**, the [library baseline](stdlib-expansion-plan.md#local-foundation-measurements)
+  separates installed services from compiled features. Keep its image pairs,
+  executable sizes and collection allocation sample for comparison. Leave the
+  test runner, schema derivation, literal syntax, disk access and networking
+  in their own steps.
 * **Every library addition** ships behind its [feature boundary](stdlib-expansion-plan.md#rules-for-library-owners).
   Include supported features in the official `kg` build and run
   [distribution checks](stdlib-expansion-plan.md#distribution-acceptance).
@@ -117,7 +115,7 @@ The checked source-to-MIR/bytecode pipeline, source-free loading, explicit nativ
 registration, nominal enums/propagation, runtime-owned roots, pinned reload,
 typed host access and host-driven async execution are implemented. Builtin `[T]`
 arrays have construction-time fixed length. The [authored language core](../library/core/)
-provides 26 language protocols, nine ordinary traits, `Option` and `Result` without
+provides 26 language protocols, twelve ordinary traits, `Option` and `Result` without
 stdlib. `Iterable` supplies `iter`; `Iterator` supplies lazy adapters and terminals.
 Third-party collections can support direct `for` and `collect` with their own storage.
 Native operations require a matching installed provider, not just a declaration.
@@ -1409,7 +1407,7 @@ editor/web integration are outside the delivered scope.
 ## Language documentation website
 
 The independent [Astro/Starlight language guide](../site/README.md) is implemented:
-25 substantive English guide/tool pages, shared editor grammar, canonical source includes,
+27 substantive English guide/tool pages, shared editor grammar, canonical source includes,
 static-output checks and a default-disabled least-privilege Pages workflow.
 Specifications remain the semantic authority; site maintenance and publication
 setup belong in its README, not a second execution ledger.

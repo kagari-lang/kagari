@@ -229,6 +229,13 @@ reason = "Hosts import the SDK installation, result and handle types or derive m
 evidence = "docs/spec/embedding-api.md"
 
 [[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_stdlib::log;"
+reason = "The SDK builder takes log::Sink and delivers log::Event through the single kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
 path = "crates/kagari/src/prelude.rs"
 rule = "reexport-whitelist"
 declaration = "pub use crate::{ ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Executable, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedProgram, SharedSet, Task, TypedFunc, ValType, Value, };"

@@ -13,7 +13,7 @@ jit-dump = ["jit-call-controls", "dep:kagari-codegen-cranelift", "kagari-codegen
 [dependencies]
 kagari-base.workspace = true
 kagari-source.workspace = true
-kagari-stdlib.workspace = true
+kagari-stdlib = { workspace = true, features = ["full"] }
 kagari-bytecode.workspace = true
 kagari-codegen-cranelift = { workspace = true, optional = true }
 kagari-exec.workspace = true

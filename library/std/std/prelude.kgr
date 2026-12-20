@@ -37,6 +37,16 @@ pub use core::option::Option;
 
 pub use core::option::Option::{None, Some};
 
+pub use core::panic::{
+    panic,
+    assert,
+    assert_eq,
+    assert_ne,
+    assert_with,
+    assert_eq_with,
+    assert_ne_with,
+};
+
 pub use core::result::Result;
 
 pub use core::result::Result::{Err, Ok};

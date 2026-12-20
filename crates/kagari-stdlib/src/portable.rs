@@ -1,4 +1,6 @@
 //! Source-free installation of the optional standard providers.
+#[cfg(feature = "log")]
+use crate::log::Sink;
 use crate::{
     io::OutputBindings,
     selection::{Selection, StdModule},
@@ -15,6 +17,8 @@ use kagari_runtime::{
         installation::compact::{self, StandardImage},
     },
 };
+#[cfg(feature = "log")]
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 /// Embedded provider product and its exact selector map.
@@ -76,6 +80,9 @@ pub struct InstallationOptions {
     pub output: Option<OutputBindings>,
     /// Independent from the Actor's managed heap and stack quotas.
     pub json: JsonLimits,
+    /// Explicit structured event destination for the log group.
+    #[cfg(feature = "log")]
+    pub log: Option<Arc<dyn Sink>>,
 }
 
 /// Install the standard profile for direct Runtime clients. I/O is opt-in here.
@@ -83,11 +90,12 @@ pub fn installation(
     options: InstallationOptions,
     cancel: &CancellationToken,
 ) -> NativeResult<CompactProviders> {
-    let selection = Selection::all()
+    let groups = Selection::standard()
         .iter()
-        .filter(|group| group.name() != "io" || options.output.is_some())
-        .collect();
-    install(selection, options, cancel)
+        .filter(|group| group.name() != "io" || options.output.is_some());
+    #[cfg(feature = "log")]
+    let groups = groups.chain(options.log.as_ref().map(|_| StdModule::Log));
+    install(groups.collect(), options, cancel)
 }
 
 /// Install exactly the selected, dependency-closed groups. Explicit I/O
@@ -98,10 +106,16 @@ pub fn install(
     cancel: &CancellationToken,
 ) -> NativeResult<CompactProviders> {
     let core = checked_image(cancel, || core_image::verified(cancel))?;
+    #[cfg(feature = "log")]
+    if selection.contains(StdModule::Log) != options.log.is_some() {
+        return Err(RuntimeError::module_validation(
+            "std::log requires a selected group and an installed sink",
+        ));
+    }
     let mut images = Vec::new();
     for group in selection.iter() {
         let image = verified(group, cancel)?;
-        images.push(standard_image(group, (image, pair(group).1), &mut options));
+        images.push(standard_image(group, (image, pair(group).1), &mut options)?);
     }
     if options.output.is_some() {
         return Err(RuntimeError::module_validation("output requires std::io"));
@@ -113,10 +127,10 @@ fn standard_image<'a>(
     group: StdModule,
     pair: (&'a CompactArtifact, &'a str),
     options: &mut InstallationOptions,
-) -> StandardImage<'a> {
-    StandardImage {
+) -> NativeResult<StandardImage<'a>> {
+    Ok(StandardImage {
         pair,
-        modules: vec![source::registration(group, options)],
+        modules: vec![source::registration(group, options)?],
         owners: group.owners(),
         dependencies: group
             .selection()
@@ -124,7 +138,7 @@ fn standard_image<'a>(
             .filter(|&other| other != group)
             .flat_map(StdModule::owners)
             .collect(),
-    }
+    })
 }
 
 /// Install independently supplied provider pairs for image generation tests.
@@ -147,7 +161,8 @@ pub fn compact_installation(
     }
     let images = artifacts
         .iter()
-        .map(|(group, artifact, map)| standard_image(*group, (artifact, map), &mut options));
+        .map(|(group, artifact, map)| standard_image(*group, (artifact, map), &mut options))
+        .collect::<NativeResult<Vec<_>>>()?;
     compact::install((&core, core_map), images, cancel)
 }
 
@@ -185,7 +200,8 @@ mod tests {
             math,
             (verified(math, &cancel).unwrap(), pair(math).1),
             &mut Default::default(),
-        );
+        )
+        .unwrap();
         let gcd = standard
             .modules
             .iter_mut()
@@ -225,7 +241,8 @@ mod tests {
             math,
             (verified(math, &cancel).unwrap(), pair(math).1),
             &mut Default::default(),
-        );
+        )
+        .unwrap();
         group.modules[0]
             .1
             .bindings

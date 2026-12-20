@@ -14,6 +14,8 @@ mod random;
 pub mod documents;
 pub mod identity;
 pub mod io;
+#[cfg(feature = "log")]
+pub mod log;
 pub mod namespaces;
 pub mod portable;
 pub mod selection;

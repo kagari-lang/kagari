@@ -22,30 +22,34 @@ fn main() -> i32 {
         (1, (value, 3)) => value,
         _ => 0,
     };
-    { val passed = selected + bound == 42; if !passed {val zero=0;1/zero;} };
+    assert(selected + bound == 42);
     val point = Point { x: 20, y: 22 };
     val from_struct = match point {
         Point { x, y: 21 } => 0,
         Point { x, y: 22 } => x + 22,
         _ => 0,
     };
-    { val passed = from_struct == 42; if !passed {val zero=0;1/zero;} };
-    val from_rest = match point { Point { x, .. } => x + 22 };
-    val from_empty_rest = match point { Point { .., } => 42 };
-    { val passed = from_rest == 42 && from_empty_rest == 42; if !passed {val zero=0;1/zero;} };
+    assert(from_struct == 42);
+    val from_rest = match point {
+        Point { x, .. } => x + 22,
+    };
+    val from_empty_rest = match point {
+        Point { .. } => 42,
+    };
+    assert(from_rest == 42 && from_empty_rest == 42);
     val answer = Answer::Value(42);
     val from_enum = match answer {
         Answer::Missing => 0,
         Answer::Value(value) => value,
     };
-    { val passed = from_enum == 42; if !passed {val zero=0;1/zero;} };
+    assert(from_enum == 42);
     val from_group = match 42 {
         (answer) => answer,
     };
-    { val passed = from_group == 42; if !passed {val zero=0;1/zero;} };
+    assert(from_group == 42);
     val from_singleton = match (42,) {
         (value,) => value,
     };
-    { val passed = from_singleton == 42; if !passed {val zero=0;1/zero;} };
+    assert(from_singleton == 42);
     selected + bound
 }

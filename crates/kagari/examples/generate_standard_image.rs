@@ -24,10 +24,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     for image in images {
         let directory = match image.stem {
             "core" => crates.join("kagari-core-image"),
-            "collections" | "math" | "json" | "random" | "debug" | "io" => {
-                crates.join("kagari-stdlib/image")
-            }
-            stem => return Err(format!("unexpected bundled image {stem}").into()),
+            // All remaining stems come from the compiled Std group inventory.
+            _ => crates.join("kagari-stdlib/image"),
         };
         for (extension, expected) in [
             ("kbc", image.bytes.as_slice()),

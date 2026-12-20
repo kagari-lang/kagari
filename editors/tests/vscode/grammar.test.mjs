@@ -153,16 +153,18 @@ test('recursive comments, documentation and Unicode survive LF and CRLF', async 
   region(text, spans, 'outer', 'comment', 'comment.block.kagari');
 });
 
-test('ordinary strings restrict holes to adjacent names and optional debug suffix', async () => {
-  const text = String.raw`val s = "text {{literal}} \u{7b} {value} {other:?} tail";`;
+test('ordinary strings restrict holes to adjacent names and static formats', async () => {
+  const text = String.raw`val s = "text {{literal}} \u{7b} {value} {other:?} {id:#06x} {price:.2} {name:🙂^6} tail";`;
   const spans = await tokenize(text);
   region(text, spans, 'text ', 'string');
   region(text, spans, '{{literal}}', 'string');
   region(text, spans, String.raw`\u{7b}`, 'string', 'constant.character.escape.unicode.kagari');
   for (const name of ['value', 'other']) region(text, spans, name, 'code', 'meta.embedded.expression.kagari');
-  region(text, spans, ':?', 'code', 'punctuation.section.interpolation.format.kagari');
+  for (const suffix of [':?', ':#06x', ':.2', ':🙂^6']) {
+    region(text, spans, suffix, 'code', 'punctuation.section.interpolation.format.kagari');
+  }
   region(text, spans, ' tail', 'string');
-  for (const content of ['value + 1', 'value.field', 'read()', 'module::VALUE', ' value', 'value ', 'value: ?', 'value:/*c*/?', 'value:x', 'true']) {
+  for (const content of ['value + 1', 'value.field', 'read()', 'module::VALUE', ' value', 'value ', 'value: ?', 'value:/*c*/?', 'value:q', 'true']) {
     const invalid = '"{' + content + '} tail"';
     const found = await tokenize(invalid);
     region(invalid, found, content, 'string', 'invalid.illegal.interpolation.kagari');

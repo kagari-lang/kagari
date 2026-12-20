@@ -205,9 +205,10 @@ sizes are subject to [machine and resource boundaries](runtime.md#machine-and-re
 Out-of-bounds `get`/`remove` return None; invalid indexing, `set` and `insert` trap.
 List insert permits an index equal to the length. `pop` returns None when empty.
 Map remove returns the previous value or None; Set remove returns a boolean.
-Interface push/insert/set/clear return unit. Concrete Vec push/insert and
-concrete hash insert/clear return their receiver. Concrete Vec set/clear still
-return unit.
+Concrete and interface operations agree. List push, insert and set,
+deque pushes and every clear return unit. Map insert returns the old
+value in Some on replacement and None on insertion. Set insert returns
+true only for a new member. An equivalent key retains its original identity.
 
 ## Concrete Std surface
 
@@ -272,7 +273,7 @@ the commit changes neither value nor cursor revision.
 
 A deque is a shared double-ended sequence, not a `List` or `MutableList`.
 `get` uses a zero-based offset from the front; missing entries, including the
-front or back of an empty deque, return `None`. Pushes return the same deque.
+front or back of an empty deque, return `None`. Pushes return `()`.
 A successful push or pop, or any successful `clear`, invalidates cursors; an
 empty pop returns `None` without invalidating them. `clear` keeps the backing
 capacity. A pop roots a removed reference before clearing its slot; once the

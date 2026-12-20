@@ -1,0 +1,35 @@
+---
+import { Code } from '@astrojs/starlight/components';
+import { createMarkdownProcessor } from '@astrojs/markdown-remark';
+import { source } from '../links.mjs';
+import { libraryExamples } from '../source-example.mjs';
+
+interface Props {
+  owner: string;
+  path: string;
+  methods: string[];
+}
+
+const { owner, path, methods } = Astro.props;
+const entries = await libraryExamples(path, methods);
+const markdown = await createMarkdownProcessor();
+---
+
+{entries.map(async ({ signature, notes, body, line }) => {
+  const prose = await markdown.render(notes.replace(/^# (.+)$/gm, '**$1**'));
+  return (
+    <details>
+      <summary><small>{owner}</small> <code>{signature}</code></summary>
+      <Fragment set:html={prose.code} />
+      <Code code={body} lang="kagari" />
+      <a class="declaration" href={source(`${path}#L${line}`)}>View declaration</a>
+    </details>
+  );
+})}
+
+<style>
+  summary small { color: var(--sl-color-text-accent); margin-right: 0.35rem; }
+  summary code { white-space: normal; overflow-wrap: anywhere; }
+  .declaration { display: inline-block; font-size: var(--sl-text-sm); margin-top: 0.75rem; }
+  details + details { margin-top: 0.25rem; }
+</style>

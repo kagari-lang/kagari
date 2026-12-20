@@ -4,7 +4,24 @@ description: Use the installed foundation, distinguish implicit prelude names fr
 ---
 
 
+import LibraryExamples from '@components/LibraryExamples.astro';
 import { page, source } from '@site/links.mjs';
+
+## Find a task
+
+| Task | Guide | Declarations |
+| --- | --- | --- |
+| Check an invariant with a custom message | [Assertions](#assertions) | <a href={source('library/core/core/panic.kgr')}>core::panic</a> |
+| Handle a missing lookup or report an error | <a href={page('library/option-result')}>Option and Result</a> | <a href={source('library/core/core/option.kgr')}>Option</a>, <a href={source('library/core/core/result.kgr')}>Result</a> |
+| Choose a list, queue, map or set | <a href={page('library/collections')}>Collections and access</a> | <a href={source('library/std/std/collections.kgr')}>Interfaces</a>, <a href={source('library/core/core/array.kgr')}>arrays</a> |
+| Format values and slice UTF-8 text | <a href={page('library/strings-iteration#format-a-message')}>Formatting</a> | <a href={source('library/core/alloc/string.kgr')}>String</a>, <a href={source('library/core/core/char.kgr')}>char</a> |
+| Transform a sequence lazily | <a href={page('library/strings-iteration#delay-work-until-consumption')}>Iteration</a> | <a href={source('library/core/core/iter.kgr')}>IteratorExt</a> |
+| Validate input or report an event | <a href={page('library/json-log')}>JSON and logging</a> | <a href={source('library/std/std/json.kgr')}>JSON</a>, <a href={source('library/std/std/log.kgr')}>log</a> |
+| Control overflow or repeat a simulation | [Numeric policies and sampling](#numeric-policies-and-sampling) | <a href={source('library/core/core/num.kgr')}>Numbers</a>, <a href={source('library/std/std/random.kgr')}>Rng</a> |
+
+Expand a method signature in the guides for an example you can copy into a
+`.kgr` file and run with `kg run`. Each example comes from the declaration's
+documentation. Check the module requirements before running it in an embedded host.
 
 ## Use a core trait without stdlib
 
@@ -54,6 +71,41 @@ as application IO require explicitly installed host APIs. See the external
 <a href={source('docs/spec/standard-declarations.md')}>native library and installation contract</a>
 for that boundary.
 
+## Assertions
+
+Use an assertion to check a condition that must hold for the program to
+continue. For invalid user input that a caller can handle, return
+<a href={page('library/option-result')}>a Result</a>. Assertions remain
+active in release builds.
+
+| Check | Fixed message | Build a message on failure |
+| --- | --- | --- |
+| Condition is true | `assert(ok)` | `assert_with(ok, \|\| "invalid row {row}")` |
+| Values are equal | `assert_eq(a, b)` | `assert_eq_with(a, b, \|\| "expected {b}, got {a}")` |
+| Values differ | `assert_ne(a, b)` | `assert_ne_with(a, b, \|\| "duplicate ID {a}")` |
+
+The final argument is a zero-argument function returning a string. Put the
+work **inside** the callback. A string computed before the call is built even
+when the assertion succeeds. Equality checks evaluate the operands once,
+left to right, then compare once through `PartialEq`. Bind each value to a
+name if you also need it in the message.
+
+```kgr
+fn main() {
+    val requested = 3;
+    val available = 5;
+    assert_with(requested <= available, || "need {requested}, have {available}");
+}
+```
+
+With `requested = 3` the callback never runs. Change it to `6` and the host
+receives `AssertionFailed` with `need 6, have 5`. The callback runs once.
+A failure inside the callback propagates with its own error kind. The host
+retains up to 4096 UTF-8 bytes of diagnostic text. No operand is printed
+automatically.
+
+<LibraryExamples owner="core::panic" path="library/core/core/panic.kgr" methods={['assert', 'assert_with', 'assert_eq', 'assert_eq_with', 'assert_ne', 'assert_ne_with', 'panic']} />
+
 ## Numeric policies and sampling
 
 Core integer policies and float utilities are inherent methods on primitive types;
@@ -63,7 +115,7 @@ meaning of ordinary `+`, `-` or `*`:
 
 - For a fixed-width state recurrence, `state.wrapping_add(increment)` and
   `bits.wrapping_mul(multiplier)` explicitly compute modulo the receiver's width.
-  Ordinary arithmetic still traps on overflow in every build.
+  Ordinary integer arithmetic follows the script build's overflow policy.
 - For a recoverable range failure, `left.checked_mul(right)` returns `Option`.
   Match `Some(value)` or `None`; this does not suppress unrelated runtime failures.
 - `overflowing_add` returns a wrapped value and an arithmetic overflow flag;
@@ -123,22 +175,13 @@ evaluation or JIT support. For a reproducible stream, Std also supplies
 <a href={source('docs/spec/builtins.md#deterministic-random-streams')}>`std::random::Rng`</a>.
 It takes an explicit seed and does not provide ambient entropy.
 
-## Find an API without guessing from Rust
+<LibraryExamples owner="Rng" path="library/std/std/random.kgr" methods={['from_seed', 'range_i64']} />
+<LibraryExamples owner="std::random" path="library/std/std/random.kgr" methods={['shuffle']} />
 
-Rust-inspired names do not promise Rust's full standard library. Do not assume
-that a Rust convenience method, a different container class or an enum combinator
-is available. Packaged core source supplies **26 language traits and nine ordinary traits**.
-Optional stdlib adds six collection interfaces and `FloatMath`. The complete
-<a href={source('docs/spec/builtins.md#foundation-trait-inventory')}>foundation inventory</a>
-and <a href={source('docs/spec/builtins.md#namespaces-and-prelude')}>prelude/path contract</a>
-are maintained in one place, rather than repeated as a second API table here.
+## Further reference
 
-For signatures, use those contracts and the
-<a href={source('library/core/')}>authored core and alloc modules</a> or the
-<a href={source('library/std/')}>authored std modules</a>.
-The guide focuses on tasks and observable behavior, not a generated API catalog.
-
-Continue with <a href={page('library/collections')}>collections and read-only access</a>,
-then <a href={page('library/strings-iteration')}>strings and iteration</a>. For
-`Option`/`Result` control flow, read
-<a href={page('language/error-handling')}>error handling</a>.
+See the <a href={source('docs/spec/builtins.md#foundation-trait-inventory')}>trait inventory</a>
+and <a href={source('docs/spec/builtins.md#namespaces-and-prelude')}>prelude and paths</a>
+for the complete contracts. The <a href={source('library/core/')}>core and alloc modules</a>
+and <a href={source('library/std/')}>std modules</a> carry the signatures,
+failure conditions and examples next to their implementations.

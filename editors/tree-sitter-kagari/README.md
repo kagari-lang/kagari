@@ -88,7 +88,7 @@ brace state after edits. The recovery sentinel refuses all-symbols-valid scans.
   Scalar values still belong to the shared compiler decoder.
 - `string_literal` has no holes. `interpolated_string` starts with the same quote
   and has at least one `interpolation`. Each hole has field `name` (an
-  `identifier`), optional adjacent `interpolation_format` (`:` and `?`), and
+  `identifier`), optional adjacent `interpolation_format` (`:` and a static suffix), and
   a closing brace. The scanner rejects reserved words; immediate delimiters and
   the boundary sentinel reject whitespace/comments. Expressions and old `f`
   prefixes are not accepted. Literal-only contexts exclude interpolated strings.

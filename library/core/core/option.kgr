@@ -1,5 +1,19 @@
-//! Use `Option<T>` for a lookup that can miss without anything going wrong.
-//! If the caller needs to know *why* there is no value, return `Result<T, E>` instead.
+//! Use `Option<T>` when a lookup can miss without anything going wrong.
+//! A map can hold a count of zero. Returning `Some(0)` keeps that distinct
+//! from a key that was never added.
+//!
+//! # Choosing a method
+//!
+//! - Inspect presence with `is_some` or `is_none`. Match to use the value.
+//! - Transform a value with `map`. Chain a lookup that can miss with `and_then`.
+//! - Supply a fallback with `unwrap_or` or compute it lazily with `unwrap_or_else`.
+//! - Pass absence to the caller with `?`. To explain a failure, use `ok_or`.
+//! - Reserve `expect` and `unwrap` for violated program invariants.
+//!
+//! The standard prelude supplies `Option`, `Some` and `None`. A Core-only
+//! program imports them from `core::option`.
+
+use alloc::string::String;
 
 use core::default::Default;
 
@@ -38,8 +52,67 @@ pub enum Option<T> {
 
 pub use self::Option::{Some, None};
 
+native fn wrong_variant(message: String) -> !;
+
 impl<T> Option<T> {
-    /// Returns true for `Some`, regardless of its payload.
+    /// Returns the value inside `Some`.
+    ///
+    /// Use `?` to propagate a missing value, or `unwrap_or` to supply a default.
+    /// Use `expect` when a missing value would break an invariant you can describe.
+    ///
+    /// # Panics
+    ///
+    /// Stops execution with `WrongVariant` on `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val found = Some(42);
+    ///     assert_eq(found.unwrap(), 42);
+    /// }
+    /// ```
+    pub fn unwrap(self) -> T {
+        match self {
+            Some(value) => value,
+            None => wrong_variant("Option.unwrap on None"),
+        }
+    }
+
+    /// Returns the value inside `Some`. The message is evaluated on both paths.
+    ///
+    /// # Panics
+    ///
+    /// On `None`, reports `WrongVariant` with the supplied message.
+    /// Describe why the value should exist.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val port = Some(8080);
+    ///     assert_eq(port.expect("configuration supplies a port"), 8080);
+    /// }
+    /// ```
+    pub fn expect(self, message: String) -> T {
+        match self {
+            Some(value) => value,
+            None => wrong_variant(message),
+        }
+    }
+
+    /// Returns `true` for any `Some`, including `Some(false)` or `Some(0)`.
+    /// Use `is_some_and` to test a property of the value.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert(Some(false).is_some());
+    ///     val missing: Option<bool> = None;
+    ///     assert(!missing.is_some());
+    /// }
+    /// ```
     pub fn is_some(self) -> bool {
         match self {
             Some(_) => true,
@@ -47,7 +120,17 @@ impl<T> Option<T> {
         }
     }
 
-    /// Returns true for `None`.
+    /// Returns `true` when the option contains no value.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val name: Option<String> = None;
+    ///     assert(name.is_none());
+    ///     assert(!Some("").is_none());
+    /// }
+    /// ```
     pub fn is_none(self) -> bool {
         match self {
             Some(_) => false,
@@ -55,7 +138,17 @@ impl<T> Option<T> {
         }
     }
 
-    /// Tests the payload once if present. Absence returns false.
+    /// Tests the value once for `Some`. Returns `false` for `None` without calling the predicate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val limit: Option<i32> = None;
+    ///     assert(!limit.is_some_and(|n| n > 0));
+    ///     assert(Some(3).is_some_and(|n| n > 0));
+    /// }
+    /// ```
     pub fn is_some_and(self, predicate: fn(T) -> bool) -> bool {
         match self {
             Some(value) => predicate(value),
@@ -63,7 +156,19 @@ impl<T> Option<T> {
         }
     }
 
-    /// Transforms the payload once, leaving `None` unchanged.
+    /// Applies `transform` once to a present value. Leaves `None` unchanged.
+    /// If the transform itself can return `None`, use `and_then` to avoid nesting.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val city = Some("Kyoto");
+    ///     assert_eq(city.map(|s| s.len()), Some(5u64));
+    ///     val missing: Option<String> = None;
+    ///     assert(missing.map(|s| s.len()).is_none());
+    /// }
+    /// ```
     pub fn map<U>(self, transform: fn(T) -> U) -> Option<U> {
         match self {
             Some(value) => Some(transform(value)),
@@ -71,7 +176,18 @@ impl<T> Option<T> {
         }
     }
 
-    /// Applies a fallible lookup only to a present value.
+    /// Runs the next optional step only for `Some` and returns its result directly.
+    /// Both a missing input and a failed lookup give `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val word = Some("id=42");
+    ///     assert_eq(word.and_then(|s| s.strip_prefix("id=")), Some("42"));
+    ///     assert(word.and_then(|s| s.strip_prefix("tag=")).is_none());
+    /// }
+    /// ```
     pub fn and_then<U>(self, transform: fn(T) -> Option<U>) -> Option<U> {
         match self {
             Some(value) => transform(value),
@@ -79,7 +195,16 @@ impl<T> Option<T> {
         }
     }
 
-    /// Keeps a present value only if it passes the predicate.
+    /// Keeps a value only when it passes the predicate. Missing inputs skip the test.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq(Some(4).filter(|n| n > 0), Some(4));
+    ///     assert(Some(0).filter(|n| n > 0).is_none());
+    /// }
+    /// ```
     pub fn filter(self, predicate: fn(T) -> bool) -> Option<T> {
         match self {
             Some(value) => if predicate(value) {
@@ -91,7 +216,18 @@ impl<T> Option<T> {
         }
     }
 
-    /// Calls the fallback only on `None`.
+    /// Tries an alternative lookup only on `None`. The alternative can also miss.
+    /// Use `unwrap_or_else` when the fallback always supplies a value.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val primary: Option<i32> = None;
+    ///     assert_eq(primary.or_else(|| Some(7)), Some(7));
+    ///     assert_eq(Some(2).or_else(|| Some(7)), Some(2));
+    /// }
+    /// ```
     pub fn or_else(self, fallback: fn() -> Option<T>) -> Option<T> {
         match self {
             Some(_) => self,
@@ -99,7 +235,18 @@ impl<T> Option<T> {
         }
     }
 
-    /// Returns the payload or the already evaluated fallback.
+    /// Returns the present value or the supplied fallback. The caller evaluates
+    /// the fallback even on `Some`. For expensive work, use `unwrap_or_else`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val count: Option<i32> = None;
+    ///     assert_eq(count.unwrap_or(1), 1);
+    ///     assert_eq(Some(0).unwrap_or(1), 0);
+    /// }
+    /// ```
     pub fn unwrap_or(self, fallback: T) -> T {
         match self {
             Some(value) => value,
@@ -107,7 +254,18 @@ impl<T> Option<T> {
         }
     }
 
-    /// Computes the fallback once on `None` only.
+    /// Returns the present value or calls `fallback` once on `None`.
+    /// Only the body of the callback is deferred.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val title: Option<String> = None;
+    ///     assert_eq(title.unwrap_or_else(|| "untitled"), "untitled");
+    ///     assert_eq(Some(7).unwrap_or_else(|| panic("unused")), 7);
+    /// }
+    /// ```
     pub fn unwrap_or_else(self, fallback: fn() -> T) -> T {
         match self {
             Some(value) => value,
@@ -115,7 +273,18 @@ impl<T> Option<T> {
         }
     }
 
-    /// Turns absence into an error. The argument is evaluated even on `Some`.
+    /// Converts `Some(value)` to `Ok(value)` and `None` to `Err(error)`.
+    /// The error argument is evaluated eagerly. See `ok_or_else` for lazy construction.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val id: Option<i32> = None;
+    ///     assert_eq(id.ok_or("missing id").err(), Some("missing id"));
+    ///     assert_eq(Some(3).ok_or("missing id").unwrap(), 3);
+    /// }
+    /// ```
     pub fn ok_or<E>(self, error: E) -> Result<T, E> {
         match self {
             Some(value) => Ok(value),
@@ -123,7 +292,18 @@ impl<T> Option<T> {
         }
     }
 
-    /// Builds an error only when the value is absent.
+    /// Builds the error only for `None`. Useful for attaching context before
+    /// propagating the result with `?`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val field = "port";
+    ///     val port: Option<i32> = None;
+    ///     assert_eq(port.ok_or_else(|| "missing {field}").unwrap_err(), "missing port");
+    /// }
+    /// ```
     pub fn ok_or_else<E>(self, error: fn() -> E) -> Result<T, E> {
         match self {
             Some(value) => Ok(value),
@@ -131,7 +311,17 @@ impl<T> Option<T> {
         }
     }
 
-    /// Computes the payload type's default only on `None`.
+    /// Returns the value or calls `T::default()` on `None`.
+    /// This requires `T: Default`. Creating an empty `Option<T>` does not.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val count: Option<i32> = None;
+    ///     assert_eq(count.unwrap_or_default(), 0);
+    /// }
+    /// ```
     pub fn unwrap_or_default(self) -> T where T: Default {
         match self {
             Some(value) => value,
@@ -141,7 +331,17 @@ impl<T> Option<T> {
 }
 
 impl<T> Option<Option<T>> {
-    /// Removes one layer of optionality.
+    /// Removes one layer of `Option`. Both `None` and `Some(None)` become `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val nested: Option<Option<i32>> = Some(None);
+    ///     assert(nested.flatten().is_none());
+    ///     assert_eq(Some(Some(3)).flatten(), Some(3));
+    /// }
+    /// ```
     pub fn flatten(self) -> Option<T> {
         match self {
             Some(value) => value,
@@ -151,7 +351,20 @@ impl<T> Option<Option<T>> {
 }
 
 impl<T, E> Option<Result<T, E>> {
-    /// Moves an error outside the option. Absence becomes `Ok(None)`.
+    /// Turns an optional operation into a fallible lookup.
+    /// `Some(Ok(v))` becomes `Ok(Some(v))`, `Some(Err(e))` becomes `Err(e)`
+    /// and an absent operation succeeds with `Ok(None)`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val skipped: Option<Result<i32, String>> = None;
+    ///     val failed: Option<Result<i32, String>> = Some(Err("invalid"));
+    ///     assert(skipped.transpose().unwrap().is_none());
+    ///     assert_eq(failed.transpose().unwrap_err(), "invalid");
+    /// }
+    /// ```
     pub fn transpose(self) -> Result<Option<T>, E> {
         match self {
             Some(value) => match value {

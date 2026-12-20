@@ -1422,13 +1422,15 @@ scalar_literal  ::= INTEGER
 interpolated_string ::= '"' STRING_TEXT? interpolation_hole
                         (STRING_TEXT | interpolation_hole)* '"' ;
 
-interpolation_hole ::= "{" IDENT (":?")? "}" ;
+interpolation_hole ::= "{" IDENT (":" ("?" | format_spec))? "}" ;
+format_spec ::= (FILL? ("<" | "^" | ">"))? "+"? "#"? "0"? DECIMAL?
+                ("." DECIMAL)? ("b" | "o" | "x" | "X" | "e" | "E")? ;
 ```
 
 `STRING_TEXT` contains cooked text/escapes and doubled literal braces; physical
 newlines are permitted. Hole delimiters are recognized before decoding escapes.
-Unlike ordinary expression grammar, `interpolation_hole` permits no whitespace or
-comments between its parts. Raw text and cooked strings without holes use `STRING`.
+A format specifier must be nonempty. A space may be a fill character.
+No trivia or comments are permitted between parts. Raw text and cooked strings without holes use `STRING`.
 See [String literals](#string-literals) for decoding and delimiter rules.
 
 ### Expression Notes
@@ -1778,8 +1780,8 @@ for associated output/residual types and error conversion rules. There is no exc
 
 ## Interpolated strings
 
-Ordinary `"..."` strings interpolate names. A hole is exactly `{name}` or
-`{name:?}`, with no internal whitespace. `name` is an ordinary value identifier:
+Ordinary `"..."` strings interpolate names. A hole captures one name with
+an optional static format suffix. `name` is an ordinary value identifier:
 normal name resolution admits locals, parameters, constants, accessible statics
 and imported aliases, not arbitrary expressions or qualified paths. `{name}`
 uses the canonical standard Display protocol; `{name:?}` uses Debug. Missing
@@ -1806,9 +1808,32 @@ Literal `{{` and `}}` produce single braces. Text uses the cooked escape and
 multiline rules above. Delimiters are recognized in source, not decoded text:
 `\u{7B}` produces a literal opening brace and cannot open a hole. Unmatched single
 braces, empty holes, invalid escapes and unsupported format suffixes are
-diagnostics. Width, precision and alternate numeric formats are not supported.
-Reject fields, indexing, calls, qualified paths, operators, blocks, comments and
-whitespace inside holes: bind the expression outside the string instead. There
+diagnostics. Bind fields, calls and other expressions outside the string.
+
+| Suffix example | Input and result |
+| --- | --- |
+| `{name:-^8}` | Display, then center with `-`. For `abc` the result is `--abc---`. |
+| `{id:#06X}` | Integer, uppercase hexadecimal. For 255 the result is `0x00FF`. |
+| `{price:+.2}` | Float rounded to two fractional digits. For 3.125 the result is `+3.12`. |
+| `{n:05}` | Signed padding after the sign. For −7 the result is `-0007`. |
+
+Width is a minimum count of Unicode scalars. Padding uses spaces by
+default. `<`, `>` and `^` align left, right and center, with odd spare
+padding on the right for center. A single fill scalar may precede alignment,
+excluding control characters, braces, double quotes and backslashes. Width
+and precision each use one to ten ASCII digits fitting `u32`. The largest
+`u32` precision is reserved for omitted precision.
+
+Width or alignment alone pads Display text, defaulting to left alignment.
+Numeric conversions default to right alignment. `+` requests a positive
+sign, `0` requires nonzero width and pads after sign and prefix. It cannot
+combine with explicit alignment. Decimal sign and zero flags require
+`core::fmt::Number`. Modes `b`, `o`, `x` and `X` require `Radix`, preserve
+the integer's bit width for negative values and allow the `#` base prefix.
+Precision and scientific `e` or `E` require `Real`. Precision counts digits
+after the decimal point, rounding ties to even. Debug `?` stands alone.
+Incompatible types and malformed flags fail before execution. The compiler
+selects Core helpers independently of local module names. There
 is no `\{` escape, `fr` prefix or separate `${...}` interpolation form.
 
 Each occurrence reads its name once and immediately formats it, from left to

@@ -389,13 +389,13 @@ impl<'a> Body<'a> {
                 (
                     Row::Name(leaf),
                     ExprKind::Name {
-                        path: ExprPath::Plain(_),
+                        path: ExprPath::Plain(_) | ExprPath::Absolute(_),
                     },
                 ) => leaf.bind(self)?,
                 (
                     Row::Callee,
                     ExprKind::Name {
-                        path: ExprPath::Plain(_),
+                        path: ExprPath::Plain(_) | ExprPath::Absolute(_),
                     },
                 ) => {
                     pending_names += 1;

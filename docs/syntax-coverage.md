@@ -105,8 +105,8 @@ Formatter coverage checks spelling preservation and idempotence; analyzer covera
 only establishes document synchronization, not semantic highlighting or diagnostics.
 Ordinary String interpolation has an executable witness in
 [string-interpolation.kgr](../examples/syntax/string-interpolation.kgr). A hole is
-exactly `{name}` or `{name:?}`; expressions, whitespace, comments, other format
-options and the old `f` prefix are rejected. Doubled braces are literal text;
+one identifier with an optional [static suffix](spec/syntax.md#interpolated-strings).
+Expressions, trivia and the old `f` prefix are rejected. Doubled braces are literal text;
 Unicode-escaped braces never become holes. The source-language quantifier ledger
 requires at least one hole for `interpolated_string`; no-hole forms remain literals.
 

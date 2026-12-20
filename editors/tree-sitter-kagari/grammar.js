@@ -302,7 +302,8 @@ module.exports = grammar({
     interpolation: $ => seq(token.immediate('{'),
       field('name', choice(alias($._hole_name, $.identifier), $._hole_boundary)),
       optional($.interpolation_format), choice(token.immediate('}'), $._hole_boundary)),
-    interpolation_format: $ => seq(token.immediate(':'), choice(token.immediate('?'), $._hole_boundary)),
+    // Recognize the lexical shape. The compiler checks flag combinations, bounds and types.
+    interpolation_format: $ => token.immediate(/:(?:\?|(?:[^"\\{}\x00-\x1f\x7f-\x9f]?[<^>]\+?#?[0-9]*|\+#?[0-9]*|#[0-9]*|[0-9]+)(?:\.[0-9]+)?[boxXeE]?|\.[0-9]+[eE]?|[boxXeE])/),
     identifier: $ => /[A-Za-z_][A-Za-z0-9_]*/,
     line_comment: $ => token(seq('//', optional(choice(/[^\/!\r\n][^\r\n]*/, /\/\/[^\r\n]*/)))),
     doc_line_comment: $ => token(choice(seq('///', /[^\/\r\n][^\r\n]*/), '///', seq('//!', /[^\r\n]*/))),

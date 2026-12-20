@@ -34,6 +34,23 @@ pub struct Rng {
 
 impl Rng {
     /// Start a new independent stream. Equal seeds produce equal draws.
+    ///
+    /// Copying a handle advances the original stream on each draw. Seed a second
+    /// stream to replay a sequence from the beginning.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::random::Rng;
+    ///
+    /// fn main() {
+    ///     val first = Rng::from_seed(42);
+    ///     val replay = Rng::from_seed(42);
+    ///     val alias = first;
+    ///     assert_eq(first.next_u64(), replay.next_u64());
+    ///     assert_eq(alias.next_u64(), replay.next_u64());
+    /// }
+    /// ```
     pub fn from_seed(seed: u64) -> Self {
         Rng {
             s0: seed_word(seed, 1u64),
@@ -60,6 +77,20 @@ impl Rng {
 
     /// Draw uniformly from `[min, max)` using rejection sampling.
     /// Traps without advancing the stream if `min >= max`.
+    ///
+    /// Use an exclusive upper bound one past the last possible result.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::random::Rng;
+    ///
+    /// fn main() {
+    ///     val rng = Rng::from_seed(7);
+    ///     val roll = rng.range_i64(1, 7);
+    ///     assert(roll >= 1 && roll <= 6);
+    /// }
+    /// ```
     pub fn range_i64(self, min: i64, max: i64) -> i64 {
         val span = range_span(min, max);
         // Bias signed order into u64 so even the widest span needs no narrowing or wrapping.
@@ -103,6 +134,23 @@ impl Rng {
 
 /// Shuffle `values` in place using Fisher–Yates. Lengths zero and one consume no draws.
 /// On cancellation, completed swaps and draws remain committed; elements are never lost or duplicated.
+///
+/// Aliases observe the reordered elements.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::Vec;
+/// use std::random::{Rng, shuffle};
+///
+/// fn main() {
+///     val values = Vec::from([1, 2, 3]);
+///     val alias = values;
+///     shuffle(Rng::from_seed(8), values);
+///     assert_eq(alias.get(0), values.get(0));
+///     assert_eq(values.len(), 3u64);
+/// }
+/// ```
 pub fn shuffle<T>(rng: Rng, values: Vec<T>) {
     var remaining = values.len();
     while remaining > 1u64 {

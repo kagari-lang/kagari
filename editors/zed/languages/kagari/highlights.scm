@@ -58,4 +58,4 @@
 (generic_arguments ["<" ">"] @punctuation.bracket)
 (generic_parameters ["<" ">"] @punctuation.bracket)
 (interpolation ["{" "}"] @punctuation.special)
-(interpolation_format [":" "?"] @punctuation.special)
+(interpolation_format) @punctuation.special

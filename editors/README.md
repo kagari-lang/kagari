@@ -143,8 +143,8 @@ digits. Direct TAB/LF/CR and empty/multi-scalar character shapes are not valid
 characters. Shared `kagari-source` decoding, not editor tokenization, checks the
 decoded Unicode scalar domain (surrogates and out-of-range escapes). The
 [character example](../examples/syntax/char-literals.kgr) exercises this slice.
-Ordinary Strings interpolate only `{name}` and `{name:?}`, with no internal
-whitespace/comments. `{{`/`}}` are literal braces; escaped Unicode braces never
+Ordinary Strings interpolate identifiers with an optional [static format](../docs/spec/syntax.md#interpolated-strings).
+The compiler checks the type, flag combinations and numeric bounds. `{{`/`}}` are literal braces; escaped Unicode braces never
 start holes. Raw Strings use 0..255 hashes and no escape/interpolation processing.
 Both forms retain physical multiline contents. Source CRLF normalizes only in the
 decoded value, not in editor ranges. `b'A'` is `u8`; `b"..."` and `br#"..."#`

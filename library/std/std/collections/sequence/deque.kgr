@@ -1,3 +1,7 @@
+//! Use `std::collections::VecDeque` for queues, work lists and sliding
+//! windows. Push at one end and pop at the other to preserve arrival order.
+//! A deque exposes its own operations rather than the `List` interface.
+
 use super::{append_sequence_item, sequence_capacity};
 
 use alloc::buffer::{Buffer, Guard};
@@ -12,7 +16,25 @@ use core::iter::{FromIterator, Iterable, Iterator};
 
 use core::option::{Option, Some, None};
 
-/// A shared, growable double-ended queue. Elements are traversed front to back.
+/// A shared sequence with efficient edits at either end. Iteration proceeds
+/// from front to back. A push or successful pop invalidates existing
+/// cursors even when performed through another alias.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::VecDeque;
+///
+/// fn main() {
+///     val jobs: VecDeque<i32> = VecDeque::new();
+///     jobs.push_back(10);
+///     jobs.push_back(20);
+///     jobs.push_front(5);
+///     assert_eq(jobs.pop_front(), Some(5));
+///     assert_eq(jobs.pop_back(), Some(20));
+///     assert_eq(jobs.front(), Some(10));
+/// }
+/// ```
 pub struct VecDeque<T> {
     var buffer: Buffer<T>,
     var head: u64,
@@ -59,16 +81,34 @@ impl<T> VecDeque<T> {
         }
     }
 
+    /// Returns the current number of elements, regardless of reserved space.
     pub fn len(self) -> u64 {
         self.guard.check_read();
         self.length
     }
 
+    /// Returns `true` when both ends are empty.
     pub fn is_empty(self) -> bool {
         self.len() == 0u64
     }
 
-    /// Returns the element at the given offset from the front, or `None`.
+    /// Returns the element at an offset from the front, or `None` if out of range.
+    /// Index zero always refers to the front, even after repeated pops.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::VecDeque;
+    ///
+    /// fn main() {
+    ///     val jobs: VecDeque<i32> = VecDeque::new();
+    ///     jobs.push_back(1);
+    ///     jobs.push_back(2);
+    ///     jobs.pop_front();
+    ///     assert_eq(jobs.get(0), Some(2));
+    ///     assert(jobs.get(1).is_none());
+    /// }
+    /// ```
     pub fn get(self, index: u64) -> Option<T> {
         self.guard.check_read();
         if index >= self.length {
@@ -77,10 +117,26 @@ impl<T> VecDeque<T> {
         Some(self.item_at(index))
     }
 
+    /// Reads the next item without removing it. Use `pop_front` to dequeue it.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::VecDeque;
+    ///
+    /// fn main() {
+    ///     val jobs: VecDeque<i32> = VecDeque::new();
+    ///     assert(jobs.front().is_none());
+    ///     jobs.push_back(8);
+    ///     assert_eq(jobs.front(), Some(8));
+    ///     assert_eq(jobs.len(), 1u64);
+    /// }
+    /// ```
     pub fn front(self) -> Option<T> {
         self.get(0u64)
     }
 
+    /// Returns the last element or `None` for an empty deque. Leaves the deque unchanged.
     pub fn back(self) -> Option<T> {
         val len = self.len();
         if len == 0u64 {
@@ -89,22 +145,76 @@ impl<T> VecDeque<T> {
         Some(self.item_at(len - 1u64))
     }
 
-    /// Prepends an element and returns the same deque.
-    pub fn push_front(self, value: T) -> Self {
+    /// Adds a new first element. Existing offsets increase by one.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::VecDeque;
+    ///
+    /// fn main() {
+    ///     val jobs: VecDeque<i32> = VecDeque::new();
+    ///     jobs.push_back(2);
+    ///     jobs.push_front(1);
+    ///     assert_eq(jobs.get(1), Some(2));
+    /// }
+    /// ```
+    pub fn push_front(self, value: T) {
         self.push_end(value, true)
     }
 
-    /// Appends an element and returns the same deque.
-    pub fn push_back(self, value: T) -> Self {
+    /// Adds an item at the back. Pair with `pop_front` to process jobs in arrival order.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::VecDeque;
+    ///
+    /// fn main() {
+    ///     val jobs: VecDeque<i32> = VecDeque::new();
+    ///     jobs.push_back(1);
+    ///     jobs.push_back(2);
+    ///     assert_eq(jobs.pop_front(), Some(1));
+    /// }
+    /// ```
+    pub fn push_back(self, value: T) {
         self.push_end(value, false)
     }
 
-    /// Removes the first element, or returns `None` when empty.
+    /// Removes the first item or returns `None` on an empty deque.
+    /// An empty pop leaves the cursor revision unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::VecDeque;
+    ///
+    /// fn main() {
+    ///     val jobs: VecDeque<i32> = VecDeque::new();
+    ///     jobs.push_front(4);
+    ///     assert_eq(jobs.pop_front(), Some(4));
+    ///     assert(jobs.pop_front().is_none());
+    /// }
+    /// ```
     pub fn pop_front(self) -> Option<T> {
         self.pop_end(true)
     }
 
-    /// Removes the last element, or returns `None` when empty.
+    /// Removes the last item or returns `None` on an empty deque. Pair with
+    /// `push_back` to process the most recent item first.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// use std::collections::VecDeque;
+    ///
+    /// fn main() {
+    ///     val jobs: VecDeque<i32> = VecDeque::new();
+    ///     jobs.push_back(4);
+    ///     assert_eq(jobs.pop_back(), Some(4));
+    ///     assert(jobs.pop_back().is_none());
+    /// }
+    /// ```
     pub fn pop_back(self) -> Option<T> {
         self.pop_end(false)
     }
@@ -152,7 +262,7 @@ impl<T> VecDeque<T> {
         buffer
     }
 
-    fn push_end(self, value: T, front: bool) -> Self {
+    fn push_end(self, value: T, front: bool) {
         self.guard.check_write();
         val length = self.length + 1u64;
         val revision = self.revision + 1u64;
@@ -181,7 +291,6 @@ impl<T> VecDeque<T> {
         self.head = head;
         self.length = length;
         self.revision = revision;
-        self
     }
 
     fn pop_end(self, front: bool) -> Option<T> {

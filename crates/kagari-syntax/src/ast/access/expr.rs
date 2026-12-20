@@ -12,6 +12,7 @@ use crate::{
             PropagateExpr, RangeExpr, RangeOp, ReturnExpr, StringPart, StructEntry, StructExpr,
             StructUpdateBase, TupleExpr, WhileExpr,
         },
+        format::Spec,
         misc::{GenericArgList, Name, Path},
         ty::{QualifiedType, TypeSyntax},
         views::{ConditionView, ExprView, StmtView, StringPartView},
@@ -388,7 +389,15 @@ impl<'a> Ast<'a, Interpolation> {
     required_child!(path, PathExpr, expression);
 
     pub fn debug(self) -> bool {
-        self.node.debug.is_some()
+        self.node
+            .marker
+            .as_ref()
+            .is_some_and(|marker| marker.question.is_some())
+    }
+
+    /// Checked static options, absent for plain, Debug and malformed holes.
+    pub fn spec(self) -> Option<Spec> {
+        self.node.marker.as_ref()?.options.as_ref()?.parsed
     }
 }
 

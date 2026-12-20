@@ -123,6 +123,9 @@ fn fault_kind(fault: &Fault) -> RuntimeErrorKind {
         },
         Fault::InvalidHandle => RuntimeErrorKind::InvalidHandle,
         Fault::Cancelled => RuntimeErrorKind::Cancelled,
+        Fault::ScriptPanic(_) => RuntimeErrorKind::ScriptPanic,
+        Fault::AssertionFailed(_) => RuntimeErrorKind::AssertionFailed,
+        Fault::WrongVariant(_) => RuntimeErrorKind::WrongVariant,
         Fault::Overflow
         | Fault::Numeric(_)
         | Fault::InvalidClampBounds

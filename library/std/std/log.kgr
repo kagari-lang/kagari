@@ -1,0 +1,240 @@
+//! Report events to a destination chosen by the host.
+//!
+//! The CLI built with `full-stdlib` writes events to stderr. In Rust,
+//! enable `std-log` and call `Engine::builder().with_log_sink(sink)`.
+//! The six-group `stdlib` profile alone does not install logging.
+//!
+//! # Choosing an operation
+//!
+//! Use `info` for a plain message. Use `write` when the consumer needs to
+//! filter by target or read typed fields. Test `enabled` first to avoid
+//! building expensive arguments for a disabled level. Keep secrets out
+//! of both the message and the fields.
+
+use alloc::string::String;
+
+use core::array::from_fn;
+
+use core::result::{Result, Ok, Err};
+
+/// Severity in increasing order. The installed sink decides which
+/// level and target combinations to accept.
+pub enum Level {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// One structured value. Use `Int` or `Uint` to preserve integer precision,
+/// `Float` for measurements, `Flag` for booleans and `Text` for labels.
+pub enum Value {
+    Text(String),
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    Flag(bool),
+}
+
+/// A named value in an event. Field order and repeated keys are preserved.
+pub struct Field {
+    pub val key: String,
+    pub val value: Value,
+}
+
+/// Failure to deliver an event. `Rejected` means the sink declined the
+/// write. A filtered event succeeds without delivery.
+pub enum LogError {
+    Rejected,
+}
+
+fn code(level: Level) -> u8 {
+    match level {
+        Level::Trace => 0u8,
+        Level::Debug => 1u8,
+        Level::Info => 2u8,
+        Level::Warn => 3u8,
+        Level::Error => 4u8,
+    }
+}
+
+native fn accepts(level: u8, target: String) -> bool;
+
+native fn deliver(level: u8, target: String, message: String, fields: [(String, u8, String, u64)]) -> bool;
+
+fn encode(field: Field) -> (String, u8, String, u64) {
+    match field.value {
+        Value::Text(v) => (field.key, 0u8, v, 0u64),
+        Value::Int(v) => (field.key, 1u8, "", v as u64),
+        Value::Uint(v) => (field.key, 2u8, "", v),
+        Value::Float(v) => (field.key, 3u8, "", v.to_bits()),
+        Value::Flag(v) => (
+            field.key,
+            4u8,
+            "",
+            if v {
+                1u64
+            } else {
+                0u64
+            },
+        ),
+    }
+}
+
+/// Asks the installed sink whether a level and target are enabled.
+/// A normal function call evaluates its arguments before the sink can
+/// filter them. Guard expensive messages with this check.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::log;
+/// use std::log::Level;
+///
+/// fn main() {
+///     if log::enabled(Level::Debug, "orders") {
+///         val total = 7;
+///         log::write(Level::Debug, "orders", "count={total}", []).expect("log delivery");
+///     }
+/// }
+/// ```
+pub fn enabled(level: Level, target: String) -> bool {
+    accepts(code(level), target)
+}
+
+/// Offers one event to the installed sink. It receives an owned message
+/// and typed fields in the supplied order. A disabled event returns `Ok(())`
+/// without calling the sink's write operation.
+///
+/// # Errors
+///
+/// Returns `Err(LogError::Rejected)` when delivery fails. A successful
+/// return does not guarantee that a buffered sink has flushed the event.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::log;
+/// use std::log::{Field, Level, Value};
+///
+/// fn main() {
+///     val item = Field { key: "item", value: Value::Text("tea") };
+///     val count = Field { key: "count", value: Value::Uint(2u64) };
+///     val sent = log::write(Level::Info, "checkout", "order saved", [item, count]);
+///     assert(sent.is_ok());
+/// }
+/// ```
+pub fn write(level: Level, target: String, message: String, fields: [Field]) -> Result<(), LogError> {
+    val tag = code(level);
+    if !accepts(tag, target) {
+        return Ok(());
+    }
+    val data = from_fn(fields.len(), |index| encode(fields[index]));
+    if deliver(tag, target, message, data) {
+        Ok(())
+    } else {
+        Err(LogError::Rejected)
+    }
+}
+
+/// Sends a `Trace` message to target `app` without fields. See `write` for
+/// a custom target or structured data.
+///
+/// # Errors
+///
+/// Reports `LogError::Rejected` if the sink declines delivery.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::log;
+///
+/// fn main() {
+///     log::trace("entered parser").expect("log delivery");
+/// }
+/// ```
+pub fn trace(message: String) -> Result<(), LogError> {
+    write(Level::Trace, "app", message, [])
+}
+
+/// Sends a `Debug` message to target `app` without fields. See `write` for
+/// a custom target or structured data.
+///
+/// # Errors
+///
+/// Reports `LogError::Rejected` if the sink declines delivery.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::log;
+///
+/// fn main() {
+///     log::debug("cache miss").expect("log delivery");
+/// }
+/// ```
+pub fn debug(message: String) -> Result<(), LogError> {
+    write(Level::Debug, "app", message, [])
+}
+
+/// Sends a `Info` message to target `app` without fields. See `write` for
+/// a custom target or structured data.
+///
+/// # Errors
+///
+/// Reports `LogError::Rejected` if the sink declines delivery.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::log;
+///
+/// fn main() {
+///     log::info("ready").expect("log delivery");
+/// }
+/// ```
+pub fn info(message: String) -> Result<(), LogError> {
+    write(Level::Info, "app", message, [])
+}
+
+/// Sends a `Warn` message to target `app` without fields. See `write` for
+/// a custom target or structured data.
+///
+/// # Errors
+///
+/// Reports `LogError::Rejected` if the sink declines delivery.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::log;
+///
+/// fn main() {
+///     log::warn("using defaults").expect("log delivery");
+/// }
+/// ```
+pub fn warn(message: String) -> Result<(), LogError> {
+    write(Level::Warn, "app", message, [])
+}
+
+/// Sends a `Error` message to target `app` without fields. See `write` for
+/// a custom target or structured data.
+/// Logging an error does not stop execution.
+///
+/// # Errors
+///
+/// Reports `LogError::Rejected` if the sink declines delivery.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::log;
+///
+/// fn main() {
+///     log::error("save failed").expect("log delivery");
+/// }
+/// ```
+pub fn error(message: String) -> Result<(), LogError> {
+    write(Level::Error, "app", message, [])
+}

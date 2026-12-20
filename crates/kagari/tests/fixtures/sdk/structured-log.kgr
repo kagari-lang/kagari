@@ -1,0 +1,29 @@
+use std::log;
+
+use std::log::{Field, Level, Value, LogError};
+use core::result::{Ok, Err};
+
+pub fn report() -> bool {
+    val name = "Kagari";
+    val fields =
+        [
+            Field { key: "v", value: Value::Text(name) },
+            Field { key: "v", value: Value::Int(-3i64) },
+            Field { key: "v", value: Value::Uint(4u64) },
+            Field { key: "f", value: Value::Float(0.25) },
+            Field { key: "ok", value: Value::Flag(true) },
+        ];
+    val Ok(()) =
+        log::debug("discard") else {
+            return false;
+        };
+    val Ok(()) =
+        log::write(Level::Info, "inventory", "hello {name}", fields) else {
+            return false;
+        };
+    val Err(LogError::Rejected) =
+        log::error("deny") else {
+            return false;
+        };
+    !log::enabled(Level::Debug, "app")
+}

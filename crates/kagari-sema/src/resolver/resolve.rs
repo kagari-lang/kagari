@@ -318,6 +318,23 @@ impl<'a> BodyResolver<'a> {
             ExprKind::Name {
                 path: ExprPath::Qualified { .. },
             } => {}
+            ExprKind::Name {
+                path: ExprPath::Absolute(path),
+            } => {
+                self.observe_path(*path);
+                if let Some(hit) = self.resolved.catalog.resolve_absolute(
+                    self.names,
+                    *path,
+                    NameNamespace::Value,
+                    &self.cancel,
+                ) && let Some(name) = project_name(
+                    &self.resolved.catalog,
+                    &hit.target,
+                    self.names.source_unit(),
+                ) {
+                    self.resolved.insert_expr(expr_id, name);
+                }
+            }
             ExprKind::Name { path } => {
                 let path = path.names(&self.module.nodes);
                 if let Some(resolved) = self.resolve_path(path, NameNamespace::Value) {

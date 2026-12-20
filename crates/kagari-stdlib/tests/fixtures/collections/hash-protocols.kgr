@@ -3,7 +3,7 @@ use core::fmt::Debug;
 use std::collections::{HashMap, HashSet, Map, MutableMap, MutableSet, Set};
 
 struct Label {
-    var number: i32
+    var number: i32,
 }
 
 static var DEBUG_SUM: i32 = 0;
@@ -26,7 +26,7 @@ fn map_protocols() -> bool {
     val first = Label { number: 20 };
     val second = Label { number: 22 };
     val map: HashMap<i32, Label> = HashMap::new();
-    if map.insert(1, first).insert(2, second) !== map {
+    if map.insert(1, first) != None || map.insert(2, second) != None {
         return false;
     }
     val write: MutableMap<i32, Label> = map;
@@ -43,26 +43,36 @@ fn map_protocols() -> bool {
     for (key, label) in read {
         total += key + label.number;
     }
-    val copy = HashMap<i32, Label>::from_iter([(2, second), (1, second), (1, Label { number: 21 })]);
+    val copy =
+        HashMap<i32, Label>::from_iter([(2, second), (1, second), (1, Label { number: 21 })]);
     if total != 46 || map != copy || copy.get(1) != Some(first) {
         return false;
     }
     val rendered = "{map:?}";
-    val rendered_ok = rendered == "HashMap(1: label:21, 2: label:22)" ||
-        rendered == "HashMap(2: label:22, 1: label:21)";
+    val rendered_ok =
+        rendered == "HashMap(1: label:21, 2: label:22)" ||
+            rendered == "HashMap(2: label:22, 1: label:21)";
     if DEBUG_SUM != 43 || !rendered_ok {
         return false;
     }
-    write.insert(2, first);
-    val Some(current) = read.get(2) else {
+    val Some(old_value) =
+        write.insert(2, first) else {
+            return false;
+        };
+    if old_value !== second {
         return false;
-    };
+    }
+    val Some(current) =
+        read.get(2) else {
+            return false;
+        };
     if current !== first || map == copy {
         return false;
     }
-    val Some(removed) = write.remove(2) else {
-        return false;
-    };
+    val Some(removed) =
+        write.remove(2) else {
+            return false;
+        };
     if removed !== first || read.contains_key(2) {
         return false;
     }
@@ -91,15 +101,16 @@ fn entry_snapshot() -> bool {
     last.number += 1;
     val copy = HashMap::from_entries(snapshot);
     snapshot[0] = (3, old);
-    val Some(retained) = copy.get(1) else {
-        return false;
-    };
+    val Some(retained) =
+        copy.get(1) else {
+            return false;
+        };
     copy.len() == 2u64 && retained === last && retained.number == 22 && copy.get(2) == Some(old)
 }
 
 fn set_protocols() -> bool {
     val set: HashSet<i32> = HashSet::new();
-    if set.insert(7).insert(13) !== set {
+    if !set.insert(7) || !set.insert(13) {
         return false;
     }
     val write: MutableSet<i32> = set;
@@ -116,15 +127,20 @@ fn set_protocols() -> bool {
     val copy = HashSet<i32>::from_iter([22, 13, 7, 13]);
     val different = HashSet<i32>::from_iter([13, 22, 8]);
     val empty: HashSet<i32> = HashSet::from([]);
-    val Some(body) = "{set:?}".strip_prefix("HashSet(") else {
-        return false;
-    };
-    val Some(members) = body.strip_suffix(")") else {
-        return false;
-    };
+    val Some(body) =
+        "{set:?}".strip_prefix("HashSet(") else {
+            return false;
+        };
+    val Some(members) =
+        body.strip_suffix(")") else {
+            return false;
+        };
     val rendered: Vec<String> = members.split(", ").collect();
     rendered.sort();
-    if total != 42 || set != copy || set == different || rendered != Vec::from(["13", "22", "7"]) ||
+    if total != 42 ||
+        set != copy ||
+        set == different ||
+        rendered != Vec::from(["13", "22", "7"]) ||
         "{empty:?}" != "HashSet()" {
         return false;
     }

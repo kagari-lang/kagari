@@ -172,6 +172,7 @@ impl ReferencePath<'_> {
             PathRole::Name(NameNamespace::Type) => 0,
             PathRole::Name(NameNamespace::Value) => 1,
             PathRole::NamedFields => 2,
+            PathRole::AbsoluteValue => 3,
         }]);
         hash.update(&(path.len() as u64).to_le_bytes());
         for name in path.iter() {
@@ -189,6 +190,17 @@ impl ReferencePath<'_> {
     ) -> Result<Option<LookupHit>, Cancelled> {
         let Self(path, lookup) = self;
         let hit = match lookup {
+            PathRole::AbsoluteValue => {
+                return Ok(catalog
+                    .lookup_absolute_recording(
+                        scope,
+                        path,
+                        NameNamespace::Value,
+                        Some(reads),
+                        cancel,
+                    )?
+                    .hit());
+            }
             PathRole::Name(namespace) => catalog
                 .lookup_path_recording(scope, path, namespace, Some(reads), cancel)?
                 .hit(),

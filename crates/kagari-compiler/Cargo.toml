@@ -38,7 +38,7 @@ required-features = ["source"]
 
 [dev-dependencies]
 kagari-core-source.workspace = true
-kagari-std-source.workspace = true
+kagari-std-source = { workspace = true, features = ["full"] }
 kagari-runtime.workspace = true
-kagari-stdlib.workspace = true
+kagari-stdlib = { workspace = true, features = ["full"] }
 rstest.workspace = true
