@@ -551,14 +551,12 @@ follow in execution order.
    Recursive specialization and real expansion bounds remain. Windows AOT and LLVM
    execution and the full workspace matrix remain in CI scope.
 6. **[Incremental hot reload and tiered JIT](architecture/runtime/reload.md).**
-   H0–H7 are implemented and locally checked. Source edits and independent
+   H0–H7 and HR1–HR7 passed local checks. Source edits and independent
    [patches](spec/bytecode/patches.md) share one verification and publication
    path. See [measurements](performance-baseline.md#incremental-reload-and-tiered-startup)
    and [remaining costs](#host-api-and-update-execution).
-   **Next, complete [HR1–HR7](hot-reload-remediation.md)** before
-   verifier storage and P2c. Fix source invalidation first, then measure
-   and simplify execution, startup and sparse updates. Check retirement
-   and concurrent publication before final acceptance.
+   [HR7 acceptance](performance-baseline.md#hr7-paired-acceptance)
+   covers implicit lookup, sparse updates, actor entry and startup.
 7. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
@@ -2301,7 +2299,7 @@ remain outside this delivered scope.
 
 ## Host API and update execution
 
-**Implemented and checked locally through H7.** The
+**Implemented and checked locally through HR7.** The
 [publication architecture](architecture/runtime/reload.md) keeps stable
 ordinary slots, exact selected code and per-actor static prefixes.
 [Source edits](spec/embedding-api.md#source-updates) and independently
@@ -2316,9 +2314,11 @@ covers P2b-S, repeated replacement, append, background publication and
 concurrent hosts. Further source work should separate reacquiring an
 entire edited file and rebuilding its syntax and declaration environment
 from checking individual bodies. Source startup remains separate.
-The [remediation plan](hot-reload-remediation.md) owns the single-actor
-short-call and VM startup regressions and source invalidation. NA07
-retains broader projection and high-fanout profiling. NA09 owns sustained
+The [final comparisons](performance-baseline.md#hr7-paired-acceptance)
+cover short calls, startup, edits and old owners. Header changes can
+still visit visible names and trait tables. Module identity and provider
+admission still scale with the graph. NA07 retains broader projection
+and high-fanout profiling. NA09 owns sustained
 application validation. Full workspace tests, DLL deployment and
 exhaustive backend, platform and feature matrices remain with CI.
 

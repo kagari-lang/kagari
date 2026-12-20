@@ -44,6 +44,28 @@ recipes. Follow those dependencies before reusing a result. Acquiring
 a package can change physical file identities. Reading and parsing a
 whole edited file remains a cost even with a single affected body.
 
+A use can change without its spelling changing. In `Player::make()`,
+a different trait import can select another implementation or make the
+call ambiguous. [Selection dependencies](../../../crates/kagari-sema/src/program/update/declarations.rs)
+include implicit method lookup, even for anonymous imports. Explicit
+qualification and inherent calls do not depend on that choice. Follow
+changed constants through their existing user lists. For an installed
+anonymous implementation, its source ordinal is sufficient only while
+the arena and occurrence order agree. A reordered inventory keeps the
+inverse mapping. Within the same checked module an unchanged slot and
+spelling identify a free function. A local or method also needs its
+enclosing identity.
+
+The [scheduler](../../../crates/kagari-compiler/src/source/program/scheduler.rs)
+opens changed owners and delivers each new instance, layout, box and
+construction request in compilation order. Register all new products
+before routing the batch's uses. New signature references can reopen
+an owner for more ABI declarations, including enum schemas and closed
+aliases. Provider admission and the program's module list remain
+separate from this demand-driven lowering. A new generic application
+needs grants for its lexical cells even when its first body ignores
+them. Its replacement cannot request a wider grant.
+
 For example, replacing the body of a generic with 100 installed
 applications checks the source body and supplies 100 replacements.
 Deleting the last source use cannot withdraw an old caller's right to
@@ -72,6 +94,13 @@ suffix of cells and roots before advancing either length or the view.
 A failed reserve leaves all three unchanged. A publication that overtakes
 the capture is visible at the next outer boundary. Synchronous reentry
 uses the existing activation throughout.
+
+The synchronous entry path borrows the resolved definition for bank
+sizing, argument placement, native selection and initial dispatch.
+Keep resource, handle and cancellation checks at entry. A thread lends
+one boxed scratch allocation to the drive. Reentry cannot borrow the
+outer drive's live banks. A synchronous return releases the loan. An
+escaped computation needs its own exact lease.
 
 For example, if B adds a lazy cell and C changes its ordinary helper, an
 actor skipping B allocates one cell at C. First access enters B's recipe,
@@ -146,6 +175,15 @@ The actor caches its adopted machine view. A stable entry compares the
 worker generation and reuses that view. A semantic publication also
 refreshes it. Neither path changes an active turn. See [JIT](../../spec/jit.md#code-lifetime-and-reload).
 
+A declined group does not identify a failed callee. Keep its projections
+and retry members independently on fresh demand. This also covers an
+omitted secondary entry in an accepted group. An isolated failure ends
+that attempt for the definition. If a valid image cannot fit alongside
+other live allocations, remember its measured cost weakly against the
+destination snapshot and selection kind. Wait for room or reconsider
+on a different destination. A neighbor may have populated the missing
+page. The interpreter remains available throughout.
+
 The installation cursor serializes final worker integration with the
 affected part of a semantic commit. If a worker finishes first, the edit
 starts from that directory, including unrelated new entries in a shared
@@ -164,6 +202,14 @@ includes actual direct and interface destinations. Later batches can
 have callers outside their input. Recheck the adopted target's transport,
 stack and GC conditions before using it. Never repeat an admitted effect.
 
+Private staging can still be cancelled. The final semantic check precedes
+both the cursor switch and the epoch store. Apply sampling resets only
+after success. If an internal draft is staged again, rebuild initial
+ownership counts and weak loop registrations against the predecessor.
+A public update remains single-use. A dropped retained loop queues
+expired metadata for the next writer. Its last machine allocation
+owner and its last index row can have different lifetimes.
+
 A lexical unit pins its compact closure tag. The exact selection also
 distinguishes recycled addresses and equal local indices with different
 capture layouts. Exhaustion leaves ordinary dispatch usable. A stale
@@ -177,8 +223,9 @@ distinguish this charge from logical entry removal. See the
 
 - Rust 1.100.1 [scoped thread creation](https://doc.rust-lang.org/std/thread/struct.Builder.html#method.spawn_scoped)
   supports fallible launch while borrowing a scoped input. Kagari uses
-  this only for a fork and join within a single tiered link. The worker
-  that may outlive the link uses separate weak destinations.
+  scoped work for initial directory construction and tiered projection.
+  Both join within the link. The worker that may outlive the link
+  uses separate weak destinations.
 - OpenJDK 21 [StringTable](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/classfile/stringTable.cpp)
   and [ConstantPool](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/oops/constantPool.cpp)
   separate weak interning from strong resolved constants. Kagari also

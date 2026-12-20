@@ -369,6 +369,9 @@ calls, module operands, grants, commitments or tools.
   replacement cannot cause that application to be reverified.
 * Grant fresh `next<Bool>` access to the cell of granted `next<I32>`.
   Require successive results 1 and 2 on one actor and 1 on another.
+  If the first body of `next<Bool>` ignores that cell, its grant still
+  permits a later replacement to read it. Omitting the grant and trying
+  to add it on replacement fails P4.
   Changing the grant to an identically spelled sibling in a different
   scope fails P4. A retained child keeps its own grant. A new child
   using the same local body number without a grant fails M4.
