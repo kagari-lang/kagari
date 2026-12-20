@@ -4,6 +4,7 @@ use super::{SemanticCacheLimits, persistence::BodySession, recency::Recency};
 use crate::{
     analysis::inputs::AnalysisInputs,
     db::{declarations::ModuleEntry, signatures::PureSignatures},
+    program::CheckedProgram,
     typeck::{const_budget::ConstLimits, constant_facts::PureConstants, table::BodyCheckResult},
 };
 use blake3::Hasher as Blake3;
@@ -29,6 +30,7 @@ pub(super) fn workspace_key(
     modules: &BTreeMap<FileId, ModuleEntry>,
     packages: &PackageEnvironment,
     inputs: &AnalysisInputs,
+    installed: Option<&CheckedProgram>,
     cancel: &CancellationToken,
 ) -> Result<Option<Fingerprint>, Cancelled> {
     let mut hash = SemanticHash::new("kagari sema workspace v1");
@@ -64,7 +66,26 @@ pub(super) fn workspace_key(
             return Ok(None);
         }
         hash.module(file.source().module_identity());
-        hash.digest(&file.items_digest);
+        // In the update-only comparison, substitute the installed header
+        // only after proving the edit cannot change another module's type
+        // inputs. All current package, configuration, impl occurrence and
+        // participation fields below must still match the installed key.
+        // Never publish the substituted key to any cache.
+        if let Some(old) =
+            installed.and_then(|program| program.member(file.source().module_identity()))
+            && !Arc::ptr_eq(&old.lowered, &file.header.lowered)
+        {
+            if !old
+                .lowered
+                .module
+                .same_type_headers(&file.header.lowered.module)
+            {
+                return Ok(None);
+            }
+            hash.digest(&old.lowered.module.items_fingerprint());
+        } else {
+            hash.digest(&file.items_digest);
+        }
         let impls = &file.header.lowered.module.headers.impls;
         hash.number(impls.len());
         for item in impls {

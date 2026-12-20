@@ -2277,13 +2277,104 @@ accepted states matched independent VM builds. Structure, formatting,
 workspace all-targets Clippy and diff checks passed. Full workspace tests
 and platform matrices remain with CI.
 
+**03 follow-up — discovery, module sharing and declaration invalidation**
+
+The [03 baseline](performance-baseline.md#02-and-03-mixed-package-measurements)
+measures 743 ms in package discovery, 103 MiB of graph construction on a
+leaf edit and 388 ms in update checking on a new declaration at 500k.
+Work in ownership order.
+
+1. Separate physical reads from parsing. Keep discovery authoritative for
+   both child locations, aliases, syntax diagnostics, byte limits and staged
+   roots. Reuse the installed parse for matching bytes. Retain no failed
+   capture and never infer equality from a timestamp.
+2. Share immutable HIR scope and import facts where the source and all
+   referenced handles remain valid. Requalify edited units and their users.
+   Fall back on changed lookup inputs. Compare projected and freshly
+   resolved namespaces, current sites, stale handles and allocation deltas.
+3. Separate package membership edges from evidence of changed declarations.
+   Bound invalidation by the contract that changed. Keep whole-workspace
+   checks for nonlocal effects without a sound narrower dependency set.
+   Exercise additions, shadowing, rejection, rollback and retained code.
+
+[Rust Analyzer's VFS in Rust 1.92.0](https://github.com/rust-lang/rust/blob/1.92.0/src/tools/rust-analyzer/crates/vfs/src/lib.rs)
+separates file contents from file-set changes. Kagari's package API has
+no authoritative watcher stream and must reacquire the tree on every call.
+[Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+propagate changed results along dependency edges. Kagari additionally
+binds site and arena identities and must check the installed interface
+before publication. Compare the three mixed sizes with 03 on both reload
+routes, full builds, KAPP parity and VM and eager execution.
+
+**Implementation and checks for the 03 follow-up**
+
+[The SDK](../crates/kagari/src/engine/source/replay/package.rs) borrows
+one parse per physical document from the published replay. A temporary
+origin index dies at the end of acquisition. Remove repeated parsing
+only on a clean byte and [parser settings](../crates/kagari-syntax/src/parser.rs)
+match. Retain all reads, limits, manifest decisions and canonical paths.
+A focused test supplies valid syntax under relaxed limits and then a
+same-length edit changing a child. Discovery must honor its own limit
+and the new child.
+
+[HIR](architecture/hir.md#reusing-import-decisions-after-an-edit) keeps
+a previous unit and its immutable facts only if all embedded addresses
+in its scope are still current. Mark changed arenas and follow actual
+reverse references through directives, re-exports, support, associated
+members and foreign declarations. The temporary reverse map lasts one
+comparison. No dependency on the previous catalog survives publication.
+The enum and glob test now retains unchanged arenas, checks an independent
+sibling's shared allocation and rejects stale handles along the entire
+relay. Full import solving remains the fallback on a changed surface.
+
+[Sema](../crates/kagari-sema/src/db/semantic_cache.rs) compares the
+installed and current type environment on a full workspace miss.
+Ordinary free script functions can change value lookup independently
+of sibling type signatures. Retain exact-arena signature tables after
+proving the remaining inputs equal. Only the real workspace key can
+publish cached results. Elide written and resolved contract comparisons
+on identical owner and signature tables. Keep binding, export, constant,
+body, aggregate and installation checks. A constant propagation case
+asserts retained signatures while an unchanged client consumes a new
+constant value alongside a function addition. The existing competing
+glob and shadowing cases still require rejection.
+
+[Three-size measurements](performance-baseline.md#discovery-shared-module-tables-and-declaration-updates)
+show 500k VM leaf medians of 80 ms by file and 327 ms by package.
+Compared with 03, checking the added declaration fell from 388 to
+124 ms and the leaf graph allocation delta fell from 103 to 1.56 MiB.
+The high-fanout file edit regressed from 129 to 148 ms. Independent
+paired graph runs confirmed the direction. No process peak reduction
+is established.
+
+Local checks covered physical input and parser limits, HIR import
+provenance and header fingerprints, Sema signatures, imports and
+updates, SDK reacquisition, publication, trait scope and dependencies.
+The first limit witness already diagnosed the nested expression under
+relaxed settings. A left-associative chain isolated the intended tree
+depth failure and passed the focused rerun. All 18 graph comparisons,
+15 fresh VM states, source and KAPP and eager checksums, six reload
+outcomes and retained closures agreed. Structure, formatting, workspace
+all-targets Clippy and diff checks passed. Full workspace and platform
+matrices remain CI work.
+
 **Remaining measurements and source-scale work**
 
-1. Isolate the cost of creating and retiring current source tables. Measure
-   their allocations separately from provider assembly and checked bodies
-   before changing any retained identity. For package reload, separate
-   module discovery reads from parsing and tree validation.
-2. Use the next million-line case to locate the next bottleneck. Compare
+1. Physical reads dominate discovery. Evaluate complete host change sets
+   for file-set and content changes, including missed events, moves and
+   ambiguous child paths. Keep full discovery for untracked changes.
+   Separate snapshot copying from actual provider reads.
+2. The [high-fanout control](performance-baseline.md#sharing-and-allocation-controls)
+   relocates 1,206 of 1,256 modules. Investigate separating stable binding
+   targets from revision-specific sites before adding reverse indexes.
+   Measure both sparse and dense edits, graph retirement and peak memory.
+3. Adding a value still changes the solved namespace. Track which lookups
+   actually observed a changed spelling, including negative and glob
+   lookups. Membership hubs still broaden binding comparisons. Preserve
+   independent invalidation for implementations and type surfaces.
+   Separate body preparation, aggregate assembly and admission in the
+   remaining 43 ms leaf check.
+4. Use the next million-line case to locate the next bottleneck. Compare
    VM, tiered and eager on matched execution coverage, including actual
    machine entries and background completion. Separate projection, backend
    compilation and cold code from warm calls. For larger sizing probes

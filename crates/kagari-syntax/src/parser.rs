@@ -95,6 +95,7 @@ pub struct ParseOptions {
 
 #[derive(Debug)]
 pub(crate) struct ParsedFile {
+    options: ParseOptions,
     pub source: SourceFile,
     pub lexical: Lexical,
     pub modules: Vec<ModuleBody>,
@@ -125,6 +126,11 @@ pub struct Parse {
 }
 
 impl Parse {
+    /// Resource settings under which this physical file was parsed.
+    pub fn options(&self) -> ParseOptions {
+        self.file.options
+    }
+
     /// Retain the physical file's root module, including any recovered syntax.
     /// The returned handle can outlive this Parse and shares its backing allocation.
     pub fn module(&self) -> ModuleSyntax {

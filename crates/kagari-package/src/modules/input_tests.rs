@@ -3,12 +3,14 @@ use crate::test_support as support;
 use crate::{
     error::PackageError,
     filesystem::FilesystemSources,
-    modules::{ModuleDiscovery, ModuleLimits, ModuleTree, VirtualSources},
+    modules::{ModuleDiscovery, ModuleLimits, ModuleTree, SourceInput, SourceText, VirtualSources},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
 };
+use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
+use kagari_syntax::parser::{Parse, ParseOptions, parse};
 use rstest::rstest;
 use std::{fs, sync::Arc};
 use support::{link_directory, scratch};
@@ -103,6 +105,58 @@ fn input_paths_limits_and_cancellation_are_enforced_before_publication() {
         ModuleTree::load(&input, "lib.kgr", ModuleLimits::default(), &cancel),
         Err(PackageError::Cancelled)
     ));
+}
+
+struct Reacquired {
+    current: VirtualSources,
+    previous: Parse,
+}
+
+impl SourceInput for Reacquired {
+    fn previous_parse(&self, origin: &str) -> Option<&Parse> {
+        (origin == "lib.kgr").then_some(&self.previous)
+    }
+
+    fn read(
+        &self,
+        path: &str,
+        max_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SourceText>, PackageError> {
+        self.current.read(path, max_bytes, cancel)
+    }
+}
+
+#[test]
+fn reacquisition_cannot_inherit_relaxed_parser_limits_or_old_children() {
+    let cancel = CancellationToken::default();
+    let mut options = ParseOptions::default();
+    let limit = options.limits.max_tree_depth;
+    options.limits.max_tree_depth *= 2;
+    let text = format!("fn f() {{ {}1 }}", "1 + ".repeat(limit));
+    let file = SourceFile::new("lib.kgr", text.as_str());
+    let previous = parse(&file, options, &cancel).unwrap();
+    assert!(previous.diagnostics().is_empty());
+    let mut tree = Reacquired {
+        current: support::sources(&[("lib.kgr", &text)]),
+        previous,
+    };
+    let load = |tree: &Reacquired| {
+        ModuleDiscovery::load(tree, "lib.kgr", ModuleLimits::default(), &cancel).unwrap()
+    };
+    let rejected = load(&tree);
+    assert_eq!(
+        rejected.diagnostics()[0].1[0].kind,
+        DiagnosticKind::CompileLimitExceeded {
+            resource: "syntax tree depth",
+            limit
+        }
+    );
+    let old = SourceFile::new("lib.kgr", "mod prev;");
+    tree.previous = parse(&old, ParseOptions::default(), &cancel).unwrap();
+    tree.current = support::sources(&[("lib.kgr", "mod next;"), ("next.kgr", "")]);
+    let accepted = load(&tree).into_complete().unwrap();
+    assert_eq!(accepted.modules[&vec!["next".into()]].file, "next.kgr");
 }
 
 #[test]

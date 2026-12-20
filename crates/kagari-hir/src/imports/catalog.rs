@@ -301,7 +301,26 @@ impl NamespaceCatalog {
 
     pub fn unit_for_lowering(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
         let unit = SourceUnit::of(lowered, self.id);
-        unit.matches(lowered, self).then_some(unit)
+        if unit.matches(lowered, self) {
+            return Some(unit);
+        }
+        let retained = self.source_unit(lowered.source.module_identity())?;
+        retained.matches(lowered, self).then_some(retained)
+    }
+
+    /// Adopt a proven closed set before any scope in this draft is published.
+    pub(super) fn share_unit(&mut self, draft: SourceUnit, unit: SourceUnit, old: &Self) {
+        let owners = Arc::get_mut(&mut self.unit_owners).expect("unpublished catalog");
+        let owner = owners.remove(&draft).expect("indexed source");
+        self.modules.get_mut(&owner).expect("unique module")[0] = unit;
+        owners.insert(unit, owner);
+        let declarations = self
+            .declarations
+            .remove(&draft)
+            .expect("indexed declarations");
+        self.declarations.insert(unit, declarations);
+        self.source_facts
+            .insert(unit, old.source_facts[&unit].clone());
     }
 
     /// Resolves a source key only if this catalog contains the exact owning unit.

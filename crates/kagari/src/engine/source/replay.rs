@@ -4,7 +4,6 @@ mod patch;
 use super::{
     ArtifactOptions, CheckedModule, SourceSession,
     analysis::SourceAnalysis,
-    driver::Driver,
     exports,
     inputs::{CheckedInputs, SourceEdit, copy_source_text, source_error},
 };
@@ -144,7 +143,7 @@ impl Engine {
         cancel.check()?;
         let location = Location::new(manifest, None)?;
         location
-            .acquire(&self.source_session(Some("/"))?, Driver::default(), cancel)?
+            .acquire(&self.source_session(Some("/"))?, None, cancel)?
             .check(cancel)
     }
 
@@ -295,7 +294,7 @@ impl Replay {
             .analysis
             .get_mut()
             .set_semantic_reuse(&self.inputs.semantic_reuse);
-        let candidate = location.acquire(&session, Driver::replay(&self.inputs), cancel)?;
+        let candidate = location.acquire(&session, Some(&self.inputs), cancel)?;
         if candidate.0.inputs().root() != self.inputs.root() {
             return Err(Error::Configuration(
                 "staged package changed the selected root".into(),
@@ -357,8 +356,7 @@ mod tests {
             .analysis
             .get_mut()
             .set_semantic_reuse(&acquired.inputs.semantic_reuse);
-        let fresh =
-            Location::new(&manifest, None)?.acquire(&session, Driver::default(), &cancel)?;
+        let fresh = Location::new(&manifest, None)?.acquire(&session, None, &cancel)?;
         let (_, independent) =
             acquired.prepare_change(fresh, runtime.patch_base(), policy, &cancel)?;
         let first = &first.program;

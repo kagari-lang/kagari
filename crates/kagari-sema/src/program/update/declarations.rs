@@ -70,7 +70,11 @@ impl Lookups {
         changes: &mut SourceChanges,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        if same_headers && Arc::ptr_eq(&old.lowered, &new.lowered) {
+        // An unchanged lowering with its installed signatures carries both
+        // written and resolved contracts. Binding deltas are checked separately.
+        if Arc::ptr_eq(&old.lowered, &new.lowered)
+            && (same_headers || Arc::ptr_eq(&old.signatures, &new.signatures))
+        {
             return Ok(());
         }
         let before = &old.lowered.module;

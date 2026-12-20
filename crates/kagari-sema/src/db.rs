@@ -32,7 +32,7 @@ use kagari_source::{
     identity::FileId,
     source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
-use kagari_syntax::parser::ParseLimits;
+use kagari_syntax::parser::{Parse, ParseLimits};
 use persistence::BodySession;
 use semantic_cache::SemanticCache;
 use source_cache::SourceCache;
@@ -106,6 +106,13 @@ pub struct SourceReuse {
 }
 
 impl SourceReuse {
+    /// Borrows one parse per physical document, including its inline modules.
+    pub fn physical_parses(&self) -> impl Iterator<Item = &Parse> {
+        self.documents
+            .values()
+            .map(|modules| modules[0].parsed.physical())
+    }
+
     /// Analyze replacements, sharing exact unedited inputs only.
     pub fn snapshot(
         &self,

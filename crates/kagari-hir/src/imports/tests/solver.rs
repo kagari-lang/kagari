@@ -162,14 +162,22 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
             .map(|source| lower_module(source))
             .collect::<Vec<_>>()
     };
+    insert(&mut db, "independent", "pub enum Other { A, B }");
     let initial = lower(&db);
     let graph = ModuleGraph::build(&initial, &cancel).unwrap();
     let edit = |db: &mut SourceDatabase, text: &str, old: &ModuleGraph| {
         db.set("mem://api", text.into(), SourceLayer::Overlay)
             .unwrap();
-        let next = lower(db);
+        let changed = lower_module(db.snapshot().files().find(|s| s.id() == provider).unwrap());
+        let next = initial.iter().map(|module| {
+            if module.source.id() == provider {
+                &changed
+            } else {
+                module
+            }
+        });
         let graph = ModuleGraph::build_with_limits(
-            &next,
+            next,
             &Default::default(),
             &cancel,
             None,
@@ -179,15 +187,22 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
         .unwrap();
         let unit = graph.catalog.source_unit(&identity("api")).unwrap();
         assert_eq!(unit.file, provider);
-        assert!(unit.matches(
-            next.iter().find(|m| m.source.id() == provider).unwrap(),
-            &graph.catalog
-        ));
+        assert!(unit.matches(&changed, &graph.catalog));
         graph
     };
     let longer = source.replace("{ 1 }", "{ 1234 }");
     let revised = edit(&mut db, &longer, &graph);
     assert_eq!(revised.work.module_visits, 0);
+    for name in ["independent", "api", "relay", "client"] {
+        let before = &graph.node(&identity(name)).unwrap().imports;
+        let after = &revised.node(&identity(name)).unwrap().imports;
+        assert_eq!(Arc::ptr_eq(before, after), name == "independent");
+        let old_unit = before.scope.source_unit().unwrap();
+        assert_eq!(
+            revised.catalog.module_for_unit(old_unit).is_some(),
+            name == "independent"
+        );
+    }
     let lookup = |g: &ModuleGraph, module, name| {
         g.node(&identity(module))
             .unwrap()

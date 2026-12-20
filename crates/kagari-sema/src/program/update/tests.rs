@@ -178,6 +178,12 @@ fn qualified_constant_edits_reach_only_affected_users() {
         .snapshot(&mut db, sources.snapshot(), &cancel)
         .unwrap();
     let (checked, changes) = next.check_update(root, &baseline, &cancel).unwrap();
+    // The value namespace gained a function. Signatures in untouched
+    // arenas remain valid even though constant consumers must run again.
+    assert!(Arc::ptr_eq(
+        &baseline.root().signatures,
+        &checked.root().signatures
+    ));
     let other = old.module(other).unwrap().source().module_identity();
     assert!(Arc::ptr_eq(
         &baseline.exports().namespaces()[other],

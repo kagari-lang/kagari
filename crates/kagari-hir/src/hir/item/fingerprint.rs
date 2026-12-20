@@ -38,6 +38,37 @@ impl Module {
     /// Panics for an invalid declaration slot or a foreign, invalid, or body-owned
     /// type reference in the header tree.
     pub fn items_fingerprint(&self) -> [u8; 32] {
+        self.header_digest(&self.headers.items)
+    }
+
+    /// Compare inputs to other modules' type signatures. Ordinary free script
+    /// functions occupy only the value namespace. Their callers, exports and
+    /// the edited module's own contracts still require the full item inventory.
+    pub fn same_type_headers(&self, other: &Self) -> bool {
+        fn type_items(module: &Module) -> Vec<Item> {
+            module
+                .headers
+                .items
+                .iter()
+                .copied()
+                .filter(|item| {
+                    let Item::Function(id) = item else {
+                        return true;
+                    };
+                    let function = &module.headers.functions[id.index()];
+                    function.kind != FunctionKind::User
+                        || function.implementation != FunctionImplementation::Script
+                })
+                .collect()
+        }
+
+        // Attributes can establish language items even on a free function.
+        self.headers.attributes.is_empty()
+            && other.headers.attributes.is_empty()
+            && self.header_digest(&type_items(self)) == other.header_digest(&type_items(other))
+    }
+
+    fn header_digest(&self, items: &[Item]) -> [u8; 32] {
         let headers = &self.headers;
         let mut hash = Hasher::new();
         hash.update(b"kagari.hir.module-items\0v1\0");
@@ -47,7 +78,7 @@ impl Module {
             attributes: AttributeTargets::new(&headers.attributes),
             type_refs: None,
         };
-        encoder.sequence(headers.items.iter().copied(), HeaderEncoder::item);
+        encoder.sequence(items.iter().copied(), HeaderEncoder::item);
         encoder.sequence(headers.uses.iter(), |e, declaration| {
             e.attributes.visit(AttributeTarget::Use(declaration.id));
             e.sequence(

@@ -116,6 +116,9 @@ impl<'a> Parser<'a> {
         debug_assert!(self.unexpected.is_empty());
 
         ParsedFile {
+            options: super::ParseOptions {
+                limits: self.limits,
+            },
             source: self.source.clone(),
 
             lexical: self.lexical,

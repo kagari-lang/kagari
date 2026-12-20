@@ -5,6 +5,7 @@ use crate::{
     engine::source::{
         discovery::{self, Sources, display_name},
         driver::Driver,
+        inputs::CheckedInputs,
     },
     error::EmbeddingError,
 };
@@ -19,7 +20,9 @@ use kagari_package::{
     project::ProjectDiscovery,
     snapshot::{ProgramCapture, ProgramInputs},
 };
+use kagari_syntax::parser::Parse;
 use std::{
+    collections::BTreeMap,
     path::{self, Path, PathBuf},
     result::Result as RustResult,
 };
@@ -59,10 +62,18 @@ impl Location {
     pub(super) fn acquire(
         self,
         session: &SourceSession,
-        driver: Driver<'_>,
+        prior: Option<&CheckedInputs>,
         cancel: &CancellationToken,
     ) -> Result<Edit> {
+        let mut parses = BTreeMap::new();
+        if let Some(installed) = prior {
+            for parse in installed.source_reuse.physical_parses() {
+                cancel.check()?;
+                parses.insert(parse.source().name(), parse);
+            }
+        }
         let tree = Tree {
+            parses,
             files: FilesystemSources::new(&self.directory).map_err(EmbeddingError::from)?,
             original: &self.original,
         };
@@ -77,7 +88,9 @@ impl Location {
         };
         let inputs = complete(root, cancel)?;
         Ok(Edit(
-            driver.analyze_package(session, &inputs, cancel)?,
+            prior
+                .map_or_else(Driver::default, Driver::replay)
+                .analyze_package(session, &inputs, cancel)?,
             Origin::Package(self),
         ))
     }
@@ -91,11 +104,16 @@ fn complete(capture: ProgramCapture, cancel: &CancellationToken) -> Result<Progr
 }
 
 struct Tree<'a> {
+    parses: BTreeMap<&'a str, &'a Parse>,
     files: FilesystemSources,
     original: &'a Path,
 }
 
 impl SourceInput for Tree<'_> {
+    fn previous_parse(&self, origin: &str) -> Option<&Parse> {
+        self.parses.get(origin).copied()
+    }
+
     fn read(
         &self,
         path: &str,

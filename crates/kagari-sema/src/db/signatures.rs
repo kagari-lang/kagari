@@ -261,7 +261,7 @@ pub(super) fn prepare_signatures(
         let replay = cached.as_ref().and_then(|pure| pure.modules.get(identity));
         let prior = baseline
             .zip(cache.as_ref())
-            .and_then(|(old, cache)| old.signature_owner(&declaration.header.lowered, cache.key));
+            .and_then(|(old, _)| old.signature_owner(&declaration.header.lowered));
         let signed = declaration.header.check_signatures(
             imported_types.clone(),
             replay.map(|replayed| &replayed.callables),

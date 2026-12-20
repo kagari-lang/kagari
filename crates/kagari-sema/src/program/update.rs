@@ -124,23 +124,21 @@ fn reject(message: impl Into<String>) -> ProgramCheckError {
 }
 
 impl CheckedProgram {
-    pub(super) fn member(&self, identity: &ModuleIdentity) -> Option<&CheckedAnalysis> {
+    pub(crate) fn member(&self, identity: &ModuleIdentity) -> Option<&CheckedAnalysis> {
         let unit = self.root().names.catalog.source_unit(identity)?;
         self.modules.get(*self.by_file.get(&unit.file)?)
     }
 
-    /// Local slots and spans require the exact arena. The workspace also
-    /// covers all external signature inputs and implementation occurrences.
-    pub(crate) fn signature_owner(
-        &self,
-        lowered: &Arc<LoweredModule>,
-        workspace: Fingerprint,
-    ) -> Option<&CheckedAnalysis> {
+    pub(crate) fn signature_workspace(&self) -> Option<Fingerprint> {
+        self.workspace
+    }
+
+    /// The caller proved the type environment. Local slots and spans
+    /// additionally require the exact arena.
+    pub(crate) fn signature_owner(&self, lowered: &Arc<LoweredModule>) -> Option<&CheckedAnalysis> {
         let old = self.member(lowered.source.module_identity())?;
-        (self.workspace == Some(workspace)
-            && Arc::ptr_eq(&old.lowered, lowered)
-            && old.signatures.diagnostics().is_empty())
-        .then_some(old)
+        (Arc::ptr_eq(&old.lowered, lowered) && old.signatures.diagnostics().is_empty())
+            .then_some(old)
     }
 }
 

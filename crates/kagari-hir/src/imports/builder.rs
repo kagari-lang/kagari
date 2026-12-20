@@ -54,7 +54,7 @@ impl ModuleGraph {
     /// An optional implementation order maps syntax slots to installed
     /// occurrences. Every supplied order must be a permutation of local slots.
     /// An earlier catalog can lend its authored identities for the same lowering.
-    /// Scope bindings and source addresses always belong to the new catalog.
+    /// Compatible revisions can share immutable scopes closed over retained units.
     pub fn build_with_limits<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
 
@@ -66,7 +66,6 @@ impl ModuleGraph {
     ) -> Result<Self, ImportSolveError> {
         let (units, mut base) = index_modules(sources, packages, impl_orders, prior, cancel)?;
 
-        seed_namespaces(&units.sources, &mut base, cancel)?;
         if let Some(previous) = prior
             && limits.is_none()
             && impl_orders.is_none()
@@ -74,6 +73,7 @@ impl ModuleGraph {
         {
             return publish(base, Default::default(), cancel).map_err(Into::into);
         }
+        seed_namespaces(&units.sources, &mut base, cancel)?;
         let solved = solve(&units.sources, base, cancel, limits)?;
         Ok(finish_graph(units, solved, cancel)?)
     }
@@ -183,13 +183,18 @@ fn index_modules<'a>(
     ))
 }
 
-fn seed_namespaces(
+pub(super) fn seed_namespaces(
     sources: &[&LoweredModule],
     catalog: &mut NamespaceCatalog,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     for module in sources {
-        add_declarations(catalog, module, cancel)?;
+        if !catalog
+            .source_unit(module.source.module_identity())
+            .is_some_and(|unit| catalog.source_facts.contains_key(&unit))
+        {
+            add_declarations(catalog, module, cancel)?;
+        }
     }
     add_package_prefixes(catalog, sources, cancel)
 }
@@ -311,7 +316,7 @@ fn add_source(
     }
 }
 
-fn add_declarations(
+pub(super) fn add_declarations(
     catalog: &mut NamespaceCatalog,
     module: &LoweredModule,
     cancel: &CancellationToken,
@@ -629,9 +634,13 @@ fn add_package_prefixes(
                     names: Arc::new(NameTable::default()),
                     glob_allowed: true,
                 });
-            let names = Arc::make_mut(&mut table.names);
-            let name = LocalName::new(component).expect("installed module component");
-            if names.candidates(component, NameNamespace::Type).is_none() {
+            if table
+                .names
+                .candidates(component, NameNamespace::Type)
+                .is_none()
+            {
+                let names = Arc::make_mut(&mut table.names);
+                let name = LocalName::new(component).expect("installed module component");
                 names.add(
                     NameNamespace::Type,
                     name,

@@ -11,7 +11,7 @@ use kagari_source::{
 };
 use kagari_syntax::{
     ast::{borrow::Ast, item::ModuleDef, views::ItemView},
-    parser::{ParseOptions, parse},
+    parser::{Parse, ParseOptions, parse},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -35,6 +35,12 @@ pub struct SourceText {
 /// allocating the complete file. Absence is `None`; access and decoding errors must
 /// not be reported as absence. Reading has no script-visible execution side effects.
 pub trait SourceInput {
+    /// Optional syntax from a previous capture. Discovery still reads the
+    /// current file and validates its bytes and parser settings before use.
+    fn previous_parse(&self, _origin: &str) -> Option<&Parse> {
+        None
+    }
+
     fn read(
         &self,
         path: &str,
@@ -399,15 +405,27 @@ impl<T: SourceInput> Loader<'_, T> {
                 "source exceeds byte limit",
             ));
         }
-        let captured = SourceFile::new(&source.origin, source.text.as_ref());
+        let options = ParseOptions::default();
+        let parsed = match self.input.previous_parse(&source.origin) {
+            Some(previous)
+                if previous.options() == options
+                    && previous.diagnostics().is_empty()
+                    && previous.source().text() == source.text.as_ref() =>
+            {
+                previous.clone()
+            }
+            _ => {
+                let captured = SourceFile::new(&source.origin, source.text.as_ref());
+                parse(&captured, options, self.cancel)?
+            }
+        };
         self.discovery.tree.files.insert(file.into(), source);
-        let parsed = parse(&captured, ParseOptions::default(), self.cancel)?;
         let declarations = if parsed.diagnostics().is_empty() {
             ModuleDeclarations::items(parsed.module().items(), self.cancel)?
         } else {
             self.discovery
                 .diagnostics
-                .push((captured, parsed.diagnostics().to_vec()));
+                .push((parsed.source().clone(), parsed.diagnostics().to_vec()));
             ModuleDeclarations::default()
         };
         self.items(&declarations, &module, file, directory)?;

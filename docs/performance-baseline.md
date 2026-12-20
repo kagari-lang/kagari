@@ -16082,3 +16082,137 @@ edits. They do not measure the same allocation twice.
 | 100k | 23.90 | 8.54 | 22.34 | 19.40 |
 | 250k | 54.65 | 19.73 | 52.73 | 45.56 |
 | 500k | 105.48 | 38.03 | 103.10 | 88.81 |
+
+### Discovery, shared module tables and declaration updates
+
+Compare `53704eaee` (02 and 03) with the working implementation using
+the [same workloads and timers](#02-and-03-mixed-package-measurements).
+The baseline uses those recorded samples. Repeat release builds of the
+same runner and SDK instrumentation, with the same compiler, machine,
+features, default parallelism, seed, physical paths, cache policy and
+execution order. Each leaf median is across three successive edits,
+not repeated trials of one edit. Shared body, addition and rejection
+each occur once per run. Retain the same six edits and restore all
+inputs between runs. No compiler build time enters the tables.
+
+The paired reload rows compare VM file replacement and eager JIT package
+replay. The last table includes VM package replay on the same backend
+as file replacement. Stages are independent medians. Snapshot creation
+and document sharing occur between discovery and analysis. Execution
+of the first checksum follows the update timer.
+
+| Metric, 03 → follow-up | 100k | 250k | 500k |
+| --- | ---: | ---: | ---: |
+| VM source startup, s | 8.33 → 7.97 | 23.04 → 21.85 | 50.99 → 48.81 |
+| KAPP production, s | 8.47 → 8.06 | 25.80 → 21.71 | 51.09 → 49.27 |
+| Eager source startup, s | 22.03 → 21.55 | 60.05 → 58.99 | 153.64 → 134.83 |
+| VM peak, MiB | 523.8 → 522.2 | 1239.9 → 1240.2 | 2439.1 → 2437.9 |
+| KAPP process peak, MiB | 526.0 → 525.5 | 1247.6 → 1248.2 | 2452.8 → 2452.3 |
+| Eager peak, MiB | 643.1 → 641.5 | 1378.7 → 1394.3 | 2661.7 → 2664.5 |
+| KAPP verification, ms | 111.0 → 111.6 | 286.7 → 271.4 | 588.0 → 562.0 |
+| KAPP link, ms | 69.2 → 68.2 | 166.0 → 160.4 | 352.7 → 316.0 |
+| VM warm call, ms | 0.433 → 0.408 | 0.442 → 0.424 | 0.469 → 0.405 |
+| Eager warm call, ms | 0.245 → 0.253 | 0.256 → 0.248 | 0.364 → 0.282 |
+
+| Reload in ms | Leaf median | Shared body | Added declaration | Rejected signature |
+| --- | ---: | ---: | ---: | ---: |
+| 100k files | 28.5 → 16.2 | 25.5 → 24.6 | 108.8 → 65.9 | 64.5 → 12.8 |
+| 250k files | 69.9 → 38.5 | 64.7 → 68.1 | 264.0 → 160.1 | 156.1 → 27.2 |
+| 500k files | 143.8 → 80.2 | 128.6 → 148.4 | 630.9 → 365.2 | 316.5 → 56.5 |
+| 100k package | 170.4 → 68.6 | 157.2 → 75.6 | 249.6 → 117.0 | 199.2 → 64.8 |
+| 250k package | 419.2 → 163.4 | 411.8 → 188.8 | 613.2 → 283.1 | 478.0 → 151.8 |
+| 500k package | 985.7 → 322.9 | 904.3 → 405.5 | 1351.0 → 591.0 | 1157.2 → 319.7 |
+
+| After sharing, leaf medians in ms | Total | Replace or discover | Analyze | Check update | Emit + prepare | Publish | Retire | First checksum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k VM files | 16.19 | 0.34 | 4.90 | 8.51 | 0.11 | 0.00 | 1.31 | 0.55 |
+| 250k VM files | 38.55 | 0.83 | 11.49 | 20.30 | 0.12 | 0.01 | 3.29 | 0.65 |
+| 500k VM files | 80.24 | 1.62 | 22.18 | 42.86 | 0.18 | 0.01 | 6.71 | 0.61 |
+| 100k VM package | 65.29 | 45.91 | 4.88 | 7.62 | 0.13 | 0.00 | 1.31 | 0.57 |
+| 250k VM package | 159.92 | 115.67 | 10.75 | 18.67 | 0.12 | 0.00 | 2.88 | 0.67 |
+| 500k VM package | 326.86 | 240.94 | 20.43 | 37.49 | 0.11 | 0.01 | 6.67 | 0.62 |
+| 100k Eager package | 68.58 | 48.78 | 4.92 | 7.59 | 0.38 | 0.03 | 1.49 | 0.53 |
+| 250k Eager package | 163.44 | 120.36 | 10.46 | 17.83 | 0.42 | 0.03 | 3.41 | 0.65 |
+| 500k Eager package | 322.92 | 233.87 | 20.60 | 38.31 | 0.40 | 0.04 | 8.49 | 0.60 |
+
+At 500k the VM package median fell from 921.40 to 326.86 ms. Discovery
+fell from 742.76 to 240.94 ms and still accounts for 74% of package
+latency. With a supplied file, analysis fell from 56.86 to 22.18 ms,
+retirement from 30.54 to 6.71 ms and checking from 48.70 to 42.86 ms.
+Checking now consumes over half of that route. The shared body edit
+took 148.36 ms by file, 19.77 ms longer than before, even though package
+replay improved. File addition of a free function still triggered a
+full import solve. Analysis took 198.38 ms and checking fell from
+388.49 to 124.04 ms. An incompatible signature failed checking in
+28.39 ms, down from 247.82 ms.
+
+The KAPP files matched the baseline byte for byte. Checksums agreed
+across VM, KAPP and eager execution with 3,430 native entries at every
+size. Both package routes and file replacement agreed on closure
+results and all six outcomes. Rejection reported a changed installed
+source declaration and left the previous checksum intact. All 15 accepted
+states agreed with fresh VM processes on separate cumulative source
+copies, outside the timed runs.
+
+The cold samples and process peaks do not establish a startup or
+memory improvement. The previous 500k native link competed with an
+unrelated build. The 86.72 s link here accounts for most of the
+difference from 104.39 s. VM source startup still spent 33.90 s checking
+and 11.05 s lowering and constructing the baseline.
+
+#### Discovery controls
+
+In a separate optimized process, wrap `FilesystemSources::read` with a
+timer and count successful and absent reads including manifest and lock
+probes. Load the same physical project through `ProjectDiscovery::load`.
+After one full discovery, preparse all source files except one leaf.
+Alternate order across three pairs with these parses available or withheld.
+Do not change any disk content. Check the program fingerprint and module
+locations each time. Medians below exclude preparation of the borrowed
+parses and the subsequent SDK snapshot. Read time includes canonical
+paths, absence probes, opening, metadata, byte reads and UTF-8 handling.
+
+| Size | Present / absent | Borrowed parses | Discovery ms without → with | Read ms without → with |
+| --- | ---: | ---: | ---: | ---: |
+| 100k | 247 / 246 | 245 | 119.49 → 45.68 | 50.65 → 42.61 |
+| 250k | 607 / 606 | 605 | 301.20 → 111.57 | 127.53 → 103.92 |
+| 500k | 1,207 / 1,206 | 1,205 | 605.15 → 214.03 | 252.79 → 199.33 |
+
+Both routes issued the same reads. At 500k, about 93% of optimized
+discovery time was inside the input provider. The read timings themselves
+vary with ordering and locality. The reduction in work outside reads
+is consistent with avoiding repeated lexical and syntax analysis.
+
+#### Sharing and allocation controls
+
+Follow the [isolated graph control](#isolated-graph-controls) with the
+same sequence, including the extra import before the shared edit.
+For each control rebuild all seed tables using the current unit IDs,
+discard all borrowed scopes and facts in the control, then solve
+independently. Compare every namespace and every source fact including
+locations and directive provenance. All 18 comparisons agreed. Disable
+the independent solve for timing. Both versions use the same counting
+allocator. Delta means live requested heap bytes across graph construction
+with the predecessor alive. It excludes memory already retained by the
+input and the preceding graph.
+
+| Size | Leaf 1 shared modules | Leaf 1 graph ms, 03 → current | Leaf 1 delta MiB, 03 → current | Shared body retained modules | Shared body delta MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100k | 291 / 296 | 9.48 → 3.33 | 22.34 → 0.81 | 50 / 296 | 21.12 |
+| 250k | 651 / 656 | 23.01 → 6.80 | 52.73 → 1.13 | 50 / 656 | 51.51 |
+| 500k | 1,251 / 1,256 | 48.37 → 13.32 | 103.10 → 1.56 | 50 / 1,256 | 101.89 |
+
+At 500k a leaf edit relocated five modules. A shared implementation
+relocated 1,206. The second case pays for finding reverse references
+and then rebuilding nearly every table. The extra dependency and added
+declaration still triggered full solves. A rejected signature can reuse
+the resolved graph and still fail declaration comparison.
+
+A second 500k control alternated the two optimized graph probes in
+four pairs after other builds and fresh checks finished. First-leaf
+graph time fell from a median of 44.67 to 12.99 ms. Shared body time
+rose from 41.60 to 50.62 ms with non-overlapping samples (36.03–42.03
+vs 48.82–52.71 ms). The added declaration took 167.16 vs 177.09 ms
+with overlapping samples. These timers cover graph construction only.
+They support a high-fanout regression in relocation work but cannot
+attribute the entire end-to-end change to it.

@@ -341,7 +341,20 @@ consulting the current directory again. Authored providers use a checked capture
 with explicit package scopes. Virtual `memory://` source identities
 remain independent of the root. Browser hosts use
 this boundary rather than a fabricated working directory or filesystem emulator. Checked results retain their
-source acquisition provenance; no package acquisition runs during execution.
+source acquisition provenance. Execution performs no package acquisition.
+
+On [package replay](../crates/kagari/src/engine/source/replay/package.rs),
+the last published source capture lends physical parses by display origin.
+[Discovery](../crates/kagari-package/src/modules.rs) always reads current
+bytes under the approved root, including both possible paths for a declared
+child. It can read module declarations from an earlier clean parse only
+when bytes and parser settings agree. It resolves child paths and checks
+ownership again even when the parent syntax is unchanged. A new file at
+`child/mod.kgr` can conflict with an unchanged `child.kgr`. A failed
+update cannot become the next source of parses. Sharing exact documents
+and [reusing import decisions](architecture/hir.md#reusing-import-decisions-after-an-edit)
+are separate decisions made after discovery.
+
 CLI project commands use these same inputs, select roots before execution and publish
 one shared workspace lock. Each selected package produces a separate Program.
 CLI source commands do not publish declaration views. Immutable build outputs

@@ -8,8 +8,12 @@ use crate::{
     imports::{
         BindingCandidate, BindingOrigin, DirectiveResolution, ImportDirective, ModuleImportFacts,
         NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
-        bindings::LookupOutcome, builder::source_location, catalog::NamespaceCatalog,
-        participation, resolve::import_kind, scope::NameTable,
+        bindings::LookupOutcome,
+        builder::{add_declarations, seed_namespaces, source_location},
+        catalog::NamespaceCatalog,
+        participation,
+        resolve::import_kind,
+        scope::NameTable,
     },
     lower::LoweredModule,
 };
@@ -25,7 +29,6 @@ pub(super) fn reuse(
     if old.packages != new.packages
         || old.modules.len() != sources.len()
         || new.modules.len() != sources.len()
-        || old.namespaces.len() != new.namespaces.len()
     {
         return Ok(false);
     }
@@ -48,8 +51,11 @@ pub(super) fn reuse(
         {
             return Ok(false);
         }
-        if !same_lowering(prior, unit) && !same_inputs(module, facts, cancel)? {
-            return Ok(false);
+        if !same_lowering(prior, unit) {
+            if !same_inputs(module, facts, cancel)? {
+                return Ok(false);
+            }
+            add_declarations(new, module, cancel)?;
         }
         units.insert(prior, unit);
     }
@@ -57,7 +63,8 @@ pub(super) fn reuse(
     // A fresh lowering always receives a distinct arena.
     // Compare only declaration tables whose source changed. Package prefixes
     // are determined by the same ordered set of unique logical modules.
-    let projection = Projection { units };
+    let mut projection = Projection { units };
+    let mut checked = 0;
     for (&namespace, table) in &old.namespaces {
         cancel.check()?;
         let owner = match namespace {
@@ -75,14 +82,41 @@ pub(super) fn reuse(
         if !same_declarations(&table.names, &next.names, old, new, current.arena, cancel)? {
             return Ok(false);
         }
+        checked += 1;
+    }
+    if checked != new.namespaces.len() {
+        return Ok(false);
     }
 
+    // Rebuild edited headers with the final child addresses. No draft handle
+    // escapes the comparison above, including on the ordinary solve path.
+    new.namespaces.clear();
+    let dirty = relocated(old, &projection.units, cancel)?;
+    for (&prior, unit) in &mut projection.units {
+        cancel.check()?;
+        if !dirty.contains(&prior) {
+            new.share_unit(*unit, prior, old);
+            *unit = prior;
+        }
+    }
+    for (&namespace, table) in &old.namespaces {
+        cancel.check()?;
+        if !matches!(namespace, NamespaceId::InstalledPrefix(_))
+            && !dirty.contains(&anchor(namespace))
+        {
+            new.namespaces.insert(namespace, table.clone());
+        }
+    }
+    seed_namespaces(sources, new, cancel)?;
     for module in sources {
         cancel.check()?;
         let prior = old
             .source_unit(module.source.module_identity())
             .expect("matched module");
         let unit = projection.units[&prior];
+        if unit == prior {
+            continue;
+        }
         let table = new
             .namespaces
             .get_mut(&NamespaceId::Module(unit))
@@ -92,6 +126,90 @@ pub(super) fn reuse(
         new.source_facts.insert(unit, Arc::new(facts));
     }
     Ok(true)
+}
+
+fn anchor(namespace: NamespaceId) -> SourceUnit {
+    match namespace {
+        NamespaceId::Module(unit) => unit,
+        NamespaceId::Associated(source) => source.unit,
+        NamespaceId::InstalledPrefix(prefix) => prefix.anchor,
+    }
+}
+
+fn owner(target: &ResolvedTarget) -> SourceUnit {
+    match target {
+        ResolvedTarget::Source(source) => source.unit,
+        ResolvedTarget::Namespace(ns) => anchor(*ns),
+    }
+}
+
+// Only stored addresses can require relocation. Graph reachability also
+// includes synthetic package hubs, which do not embed a source handle.
+fn relocated(
+    old: &NamespaceCatalog,
+    units: &HashMap<SourceUnit, SourceUnit>,
+    cancel: &CancellationToken,
+) -> Result<HashSet<SourceUnit>, Cancelled> {
+    let mut pending = Vec::new();
+    let mut users = HashMap::<SourceUnit, Vec<SourceUnit>>::default();
+    let mut references = HashSet::default();
+    for (&unit, &next) in units {
+        cancel.check()?;
+        if !same_lowering(unit, next) {
+            pending.push(unit);
+            continue;
+        }
+        let facts = &old.source_facts[&unit];
+        for source in &facts.foreign_sources {
+            cancel.check()?;
+            references.insert(source.unit);
+        }
+        for directive in &facts.directives {
+            cancel.check()?;
+            references.extend(directive.resolution.targets().map(owner));
+        }
+        for slots in facts.scope.entries.values() {
+            cancel.check()?;
+            for (_, entry) in slots.iter() {
+                for binding in entry
+                    .strong
+                    .iter()
+                    .chain(&entry.globs)
+                    .chain(&entry.implicit)
+                {
+                    if matches!(binding.origin, BindingOrigin::Declaration(_)) {
+                        continue;
+                    }
+                    references.insert(binding.owner);
+                    if let Some(target) = binding.resolution.target() {
+                        references.insert(owner(target));
+                    }
+                    if let BindingOrigin::Prelude(ns) = binding.origin {
+                        references.insert(anchor(ns));
+                    }
+                    for (id, _) in &binding.support {
+                        cancel.check()?;
+                        references.insert(id.unit);
+                    }
+                }
+            }
+        }
+        for source in references.drain() {
+            if source != unit {
+                users.entry(source).or_default().push(unit);
+            }
+        }
+    }
+    let mut dirty = HashSet::default();
+    while let Some(unit) = pending.pop() {
+        cancel.check()?;
+        if dirty.insert(unit)
+            && let Some(next) = users.remove(&unit)
+        {
+            pending.extend(next);
+        }
+    }
+    Ok(dirty)
 }
 
 fn same_lowering(left: SourceUnit, right: SourceUnit) -> bool {

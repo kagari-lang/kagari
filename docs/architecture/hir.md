@@ -903,8 +903,7 @@ diagnostic locations. Provider assembly and admission still use the new inputs.
 
 [SourceReuse](../../crates/kagari-sema/src/db.rs) holds a weak reference to the
 last catalog. The [builder](../../crates/kagari-hir/src/imports/builder.rs)
-always creates current source addresses, declaration tables and package
-prefixes. An expired catalog, an explicit solver budget or an implementation
+indexes the current source set and reconstructs package prefixes. An expired catalog, an explicit solver budget or an implementation
 permutation takes the ordinary solve path. Detached inputs cannot pin a
 chain of previous graphs.
 
@@ -926,9 +925,24 @@ prelude to the fresh catalog, using current use sites for source ranges.
 Changing the member's name or making its parent private forces a new solve.
 The original catalog continues to serve its original references.
 
-This saves the fixed-point search and reference lookups. It still constructs
-current tables and translates bindings across the graph. Neither path can
-authorize body reuse, admit an update or publish a program by itself.
+After proving that the lookup decisions still apply, compute which
+**addresses** must move. Start with changed lowerings. Follow reverse
+references from directives, selected foreign sources, child namespaces,
+prelude origins, candidates and their derivations until no new user
+needs a fresh address. Associated member tables refer only to their own
+owner. A package membership edge by itself embeds no source address.
+
+For example, a relay importing the edited enum and a client importing the
+relay's glob both need current handles. An unrelated sibling keeps its
+original unit, name tables and import facts by shared ownership. The new
+catalog indexes that exact unit. Neither the previous enum handle nor a
+unit from an independent build is valid in the new catalog. No shared
+table owns the preceding catalog. A high-fanout edit can still require
+nearly every table to move.
+
+The scan examines references across the graph. It skips new binding
+allocations for the closed set of unchanged owners. Import reuse alone
+cannot authorize body reuse, admit an update or publish a program.
 
 ## An alias through a public glob
 
@@ -1245,6 +1259,25 @@ results across views:
   Diagnostic-bearing entries require matching owner bytes and
   relative anchor geometry; unanchored diagnostics prevent reuse. A uniform shift
   can preserve those checks, whereas a trivia edit inside the owner can force a miss.
+
+Source update checking has an additional, request-local comparison with
+the installed program. Adding an ordinary free script function changes
+the value namespace. It need not change a sibling's type signatures.
+[Compare non-function headers and imports](../../crates/kagari-hir/src/hir/item/fingerprint.rs)
+for edited modules, retaining methods, native declarations, traits and
+implementations. Attributes on an edited module disable this narrower
+comparison. Recompute the [workspace comparison](../../crates/kagari-sema/src/db/semantic_cache.rs)
+with the old item digest only for those proven equivalent type inputs.
+The package scopes, settings, implementation occurrences and participation
+must still match. Only the full current key can address a cache.
+
+The installed signatures then apply to exact, unchanged lowering arenas.
+Edited owners still resolve their declarations. The [update checker](../../crates/kagari-sema/src/program/update.rs)
+continues to compare value bindings, aliases and exports, follow constant
+users and reject changes to installed contracts. For example, a newly
+added function shadowing a glob can change the result type of a call
+in an untouched module. The caller's declared return type can be shared
+while its body must be checked again.
 
 For example, editing only `height`'s arithmetic can miss Tier 1 for that document
 but leave the signature inputs unchanged. Other function facts can be reused when

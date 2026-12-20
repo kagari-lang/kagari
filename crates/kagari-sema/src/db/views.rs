@@ -112,12 +112,28 @@ impl ProjectData {
                 .get()
                 .expect("published while claiming signatures"));
         };
-        let cache = workspace_key(&self.modules, self.sources.packages(), &self.inputs, cancel)?
-            .map(|key| WorkspaceCache {
-                cache: self.cache.clone(),
-                session: self.session.clone(),
-                key,
-            });
+        let key_for = |installed| {
+            workspace_key(
+                &self.modules,
+                self.sources.packages(),
+                &self.inputs,
+                installed,
+                cancel,
+            )
+        };
+        let current = key_for(None)?;
+        let baseline = match baseline {
+            Some(old) if current.is_some() && old.signature_workspace().is_some() => {
+                let key = old.signature_workspace();
+                (current == key || key_for(Some(old))? == key).then_some(old)
+            }
+            _ => None,
+        };
+        let cache = current.map(|key| WorkspaceCache {
+            cache: self.cache.clone(),
+            session: self.session.clone(),
+            key,
+        });
         let (facts, pending) =
             prepare_signatures(&self.graph, &self.modules, cache, baseline, cancel)?;
         #[cfg(test)]
