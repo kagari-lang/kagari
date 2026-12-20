@@ -5,7 +5,11 @@ use std::cell::RefCell;
 use kagari::engine::source::{ArtifactOptions, SourceSession, prepare};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_runtime::compact::{LinkError, Program, gc_stress::Schedule};
+use kagari_runtime::compact::{
+    LinkError, Program,
+    gc_stress::Schedule,
+    jit::{EntryRejection, JitPreparationError},
+};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::{
     portable::{InstallationOptions, install},
@@ -15,8 +19,7 @@ use serde_json::{Value, json};
 
 use crate::{
     execution::{
-        Outcome, Route, Run, every_collection, link, link_with_engine, observation,
-        required_jit_ineligible, reseal, run,
+        Outcome, Route, Run, every_collection, link, link_with_engine, observation, reseal, run,
     },
     smith::{self, Expected},
 };
@@ -97,7 +100,7 @@ pub fn stripped(product: &VerifiedCompactProgram, cancel: &CancellationToken) ->
 
 pub struct Coverage {
     pub native: usize,
-    pub jit_fallbacks: usize,
+    pub jit_fallbacks: Vec<EntryRejection>,
     pub vm_collections: u64,
     pub seeded_collections: u64,
     pub native_collections: u64,
@@ -185,20 +188,20 @@ pub fn replay_input(
         consumed.events,
     ));
     let mut native = 0;
-    let mut jit_fallbacks = 0;
+    let mut jit_fallbacks = Vec::new();
     let mut native_collections = 0;
     let mut private_entries = [0; 2];
     for (index, route) in [Route::Jit, Route::Unoptimized].into_iter().enumerate() {
         let program = match link_case(reseal(&product, &cancel), route, case.collections, &cancel) {
             Ok(program) => program,
-            Err(error) if required_jit_ineligible(&error) => {
-                jit_fallbacks += 1;
+            Err(LinkError::Jit(JitPreparationError::UnsupportedEntry(reason))) => {
+                jit_fallbacks.push(reason);
                 emit(observation(
                     "backend",
                     route.label(),
                     "inconclusive",
                     case.name,
-                    json!(error.to_string()),
+                    json!(reason.to_string()),
                 ));
                 continue;
             }

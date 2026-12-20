@@ -545,11 +545,18 @@ impl VerifiedFlow {
     /// Cheap size facts for optional native projection, independent of
     /// verification admission. Both repeated switch edges and unreachable
     /// words cost space in the initial work lists.
-    pub(crate) fn native_candidate(&self) -> bool {
-        self.blocks.len() <= 32_768
-            && self.targets.len() <= 262_144
-            && self.operands.operations.len() <= 131_072
-            && self.operands.native_ranges_fit()
+    pub(crate) fn exceeded_native_budget(&self) -> Option<&'static str> {
+        if self.blocks.len() > 32_768 {
+            Some("blocks")
+        } else if self.targets.len() > 262_144 {
+            Some("edges")
+        } else if self.operands.operations.len() > 131_072 {
+            Some("operations")
+        } else if !self.operands.native_ranges_fit() {
+            Some("operand expansion")
+        } else {
+            None
+        }
     }
 
     pub(crate) fn len(&self) -> usize {

@@ -12,7 +12,7 @@ mod tests;
 use self::managed::Layouts;
 use super::{
     check,
-    scalar::{ProjectionError, constant},
+    scalar::{ProjectionError, Rejection, constant},
     ssa::definitions::Definitions,
 };
 use crate::{
@@ -56,6 +56,15 @@ use std::{
     sync::Arc,
 };
 
+/// Policy for a single preparation. The observer borrows the sealed input
+/// only while the rejection is reported. Optional misses leave sparse slots.
+#[derive(Clone, Copy, Default)]
+pub struct ProjectionRequest {
+    /// Required entry in this product's wire numbering, if any.
+    pub required: Option<FunctionRef>,
+    pub on_rejection: Option<fn(FunctionRef, &CompactFunction, Rejection)>,
+}
+
 /// Execution inputs indexed by supplied body, excluding installed references.
 /// The VM always traces the original local bank, including for bodies whose
 /// private native placement retires some reference lanes.
@@ -69,13 +78,13 @@ impl ProjectionFacts {
     /// reuse a projected or mounted map from this same checked product.
     pub fn prepare(
         product: &VerifiedCompactProgram,
-        jit: bool,
+        jit: Option<ProjectionRequest>,
         aot: Option<&JitImage>,
         cancel: &CancellationToken,
     ) -> Result<Self, ProjectionError> {
         cancel.check()?;
-        let projected = if jit {
-            project_image(product, cancel)?
+        let projected = if let Some(request) = jit {
+            project_bodies(product, request, cancel)?
         } else {
             Vec::new()
         };
@@ -126,6 +135,14 @@ pub fn project_image(
     program: &VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<JitBody>>, ProjectionError> {
+    project_bodies(program, ProjectionRequest::default(), cancel)
+}
+
+fn project_bodies(
+    program: &VerifiedCompactProgram,
+    request: ProjectionRequest,
+    cancel: &CancellationToken,
+) -> Result<Vec<Option<JitBody>>, ProjectionError> {
     check(cancel)?;
     let functions = &program.program().functions;
     let mut targets = Targets::default();
@@ -143,8 +160,21 @@ pub fn project_image(
     image
         .try_reserve_exact(program.body_count())
         .map_err(|_| ProjectionError::Allocation("JIT bodies"))?;
-    for index in 0..program.body_count() {
-        image.push(project(program, FunctionRef::new(index), cancel)?);
+    for (index, function) in functions.iter().take(program.body_count()).enumerate() {
+        let id = FunctionRef::new(index);
+        image.push(match project(program, id, cancel) {
+            Ok(body) => Some(body),
+            Err(error @ ProjectionError::Unsupported { reason, .. }) => {
+                if let Some(report) = request.on_rejection {
+                    report(id, function, reason);
+                }
+                if request.required == Some(id) {
+                    return Err(error);
+                }
+                None
+            }
+            Err(error) => return Err(error),
+        });
     }
     if !targets.closures.is_empty() {
         dispatch::specialize(program, &mut image, &targets, cancel)?;
@@ -159,7 +189,8 @@ pub fn project_image(
 /// independently of when a backend materializes their carriers.
 ///
 /// Only blocks reachable from entry are lowered. Reachable unsupported
-/// instructions yield `Ok(None)`; dead code does not disqualify a body.
+/// instructions report their opcode and word PC. Unreachable operations
+/// still count towards the initial workspace budget.
 /// Direct and exact helper calls do not require a projectable callee. Runtime
 /// resolves the call at its original PC from the caller's lease.
 ///
@@ -167,12 +198,12 @@ pub fn project_image(
 /// polling. For `ForLoop`, it commits the successful step before
 /// testing and polling the taken back edge, whose origin is the offset word.
 ///
-/// Returns an error for cancellation or an invalid function reference.
+/// Only `ProjectionError::Unsupported` permits interpreter fallback.
 pub fn project(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
     cancel: &CancellationToken,
-) -> Result<Option<JitBody>, ProjectionError> {
+) -> Result<JitBody, ProjectionError> {
     check(cancel)?;
     let invalid = || ProjectionError::Function(id);
     let function = program.function(id).ok_or_else(invalid)?;
@@ -181,14 +212,21 @@ pub fn project(
     } else {
         JitTrap::PC_LIMIT
     };
-    if function.role == BodyRole::Resume || function.words.len() > pc_limit {
-        return Ok(None);
+    let reject = |reason| ProjectionError::Unsupported {
+        function: id,
+        reason,
+    };
+    if function.role == BodyRole::Resume {
+        return Err(reject(Rejection::Resume));
+    }
+    if function.words.len() > pc_limit {
+        return Err(reject(Rejection::WordPc));
     }
     let flow = program.flow(id);
     // Bound this optional native candidate before allocating SSA tables.
     // Compact verification and execution limits are independent.
-    if !flow.native_candidate() {
-        return Ok(None);
+    if let Some(resource) = flow.exceeded_native_budget() {
+        return Err(reject(Rejection::Budget(resource)));
     }
     let param_count = flow.inputs[1] as usize;
     let iteration = program.iteration(id);
@@ -201,7 +239,7 @@ pub fn project(
         cancel,
     )?
     else {
-        return Ok(None);
+        return Err(reject(Rejection::ScalarCarrier));
     };
     let outgoing_scalars = usize::from(groups.map_or(function.max_out_scalars, Groups::outgoing));
     let owner = program.owner_module(id).ok_or_else(invalid)?;
@@ -227,9 +265,7 @@ pub fn project(
         id,
         cancel,
     };
-    let Some((blocks, mut ssa)) = projection.blocks(function.refs.len())? else {
-        return Ok(None);
-    };
+    let (blocks, mut ssa) = projection.blocks(function.refs.len())?;
     check(cancel)?;
     if program
         .applications
@@ -249,7 +285,7 @@ pub fn project(
             .into(),
         );
     }
-    Ok(Some(JitBody {
+    Ok(JitBody {
         group_result: groups.and_then(Groups::result).map(|layout| GroupResult {
             words: layout.types().map(builtin_representation),
             root: layout.has_root(),
@@ -265,7 +301,7 @@ pub fn project(
         outgoing_refs: usize::from(function.max_out_refs),
         outgoing_scalars,
         blocks,
-    }))
+    })
 }
 
 enum Pending {
@@ -330,10 +366,7 @@ impl Projection<'_> {
             .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
-    fn blocks(
-        mut self,
-        locals: usize,
-    ) -> Result<Option<(Vec<JitBlock>, NativeSsa)>, ProjectionError> {
+    fn blocks(mut self, locals: usize) -> Result<(Vec<JitBlock>, NativeSsa), ProjectionError> {
         let mut starts = BlockStarts {
             starts: vec![None; self.flow.len()],
             pending: VecDeque::new(),
@@ -449,7 +482,13 @@ impl Projection<'_> {
                     _ => self.instruction(instruction, operation, args, self_tail, group_result)?,
                 };
                 let Some(mut projected) = projection else {
-                    return Ok(None);
+                    return Err(ProjectionError::Unsupported {
+                        function: self.id,
+                        reason: Rejection::Instruction {
+                            pc: instruction.start_pc,
+                            opcode: instruction.opcode,
+                        },
+                    });
                 };
                 if let JitInstruction::Call(call) = projected {
                     projected = self.plan_call(index, call);
@@ -500,7 +539,7 @@ impl Projection<'_> {
         let mut ssa = self.definitions.finish(&mut blocks, self.cancel)?;
         ssa.local_roots = roots::derive(self.flow, self.code, locals, true, self.cancel)
             .map_err(|_| ProjectionError::Cancelled)?;
-        Ok(Some((blocks, ssa)))
+        Ok((blocks, ssa))
     }
 
     fn terminator(
@@ -790,19 +829,32 @@ impl Projection<'_> {
                 result: group_result.unwrap_or_else(|| local(operation.write)),
             })
         };
-        Ok(Some(match (instruction.opcode, instruction.operands) {
-            (Opcode::LoadImmI | Opcode::LoadConst | Opcode::LoadConstWide, _) => {
+        let projected = match instruction.opcode {
+            Opcode::LoadImmI | Opcode::LoadConst | Opcode::LoadConstWide => {
                 let (dst, bits) = constant(self.constants, instruction)
                     .ok_or(ProjectionError::Function(self.id))?;
                 JitInstruction::Constant { dst, bits }
             }
-            (Opcode::LoadStaticRef, Operands::Index { reg, .. }) => JitInstruction::StaticRoot {
-                pc,
-                dst: reg,
-                slot: None,
-            },
-            (Opcode::MoveScalar, Operands::Ab { a, b }) => JitInstruction::Copy { dst: a, src: b },
-            (Opcode::HashValue, Operands::Abc { a: dst, b: src, c }) => {
+            Opcode::LoadStaticRef => {
+                let Operands::Index { reg, .. } = instruction.operands else {
+                    unreachable!("verified operands")
+                };
+                JitInstruction::StaticRoot {
+                    pc,
+                    dst: reg,
+                    slot: None,
+                }
+            }
+            Opcode::MoveScalar => {
+                let Operands::Ab { a, b } = instruction.operands else {
+                    unreachable!("verified operands")
+                };
+                JitInstruction::Copy { dst: a, src: b }
+            }
+            Opcode::HashValue => {
+                let Operands::Abc { a: dst, b: src, c } = instruction.operands else {
+                    unreachable!("verified operands")
+                };
                 let input = HashInput::decode(c).ok_or(ProjectionError::Function(self.id))?;
                 if let HashInput::Scalar(ty) = input
                     && let Some(kind) = ScalarHash::for_slot(builtin_representation(ty))
@@ -812,7 +864,7 @@ impl Projection<'_> {
                     effect(pc, operation)
                 }
             }
-            (Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef, _) => {
+            Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef => {
                 let (Some(Slot::Root(dst)), Some(Slot::Scalar(count))) =
                     (operation.write, operation.reads[1])
                 else {
@@ -826,7 +878,7 @@ impl Projection<'_> {
                     count: count.into(),
                 }
             }
-            (Opcode::StrConcatN, _) => {
+            Opcode::StrConcatN => {
                 let (Some(Slot::Root(dst)), Some(Slot::Root(temporary))) =
                     (operation.write, operation.temporary)
                 else {
@@ -839,11 +891,16 @@ impl Projection<'_> {
                     args,
                 }
             }
-            (Opcode::MoveRef, Operands::Ab { a, b }) => JitInstruction::CopyRoot { dst: a, src: b },
-            (
-                opcode @ (Opcode::CallDirect | Opcode::CallHelper),
-                Operands::CallDirect { target, .. },
-            ) => {
+            Opcode::MoveRef => {
+                let Operands::Ab { a, b } = instruction.operands else {
+                    unreachable!("verified operands")
+                };
+                JitInstruction::CopyRoot { dst: a, src: b }
+            }
+            opcode @ (Opcode::CallDirect | Opcode::CallHelper) => {
+                let Operands::CallDirect { target, .. } = instruction.operands else {
+                    unreachable!("verified operands")
+                };
                 let binding = if opcode == Opcode::CallDirect {
                     CallTarget::Current(target)
                 } else {
@@ -851,18 +908,25 @@ impl Projection<'_> {
                 };
                 call(binding)
             }
-            (Opcode::CallNative, Operands::CallNative { import, .. }) => {
+            Opcode::CallNative => {
+                let Operands::CallNative { import, .. } = instruction.operands else {
+                    unreachable!("verified operands")
+                };
                 call(CallTarget::Native(import))
             }
-            (Opcode::CallClosure, Operands::CallClosure { receiver, .. }) => {
+            Opcode::CallClosure => {
+                let Operands::CallClosure { receiver, .. } = instruction.operands else {
+                    unreachable!("verified operands")
+                };
                 call(CallTarget::Closure(receiver))
             }
-            (
-                Opcode::CallInterface,
-                Operands::CallInterface {
+            Opcode::CallInterface => {
+                let Operands::CallInterface {
                     receiver, contract, ..
-                },
-            ) => {
+                } = instruction.operands
+                else {
+                    unreachable!("verified operands")
+                };
                 let Outgoing::Consume { ancestor, .. } = operation.outgoing else {
                     unreachable!("verified interface consumer");
                 };
@@ -873,19 +937,106 @@ impl Projection<'_> {
                     method: self.function.interface_calls[contract as usize].method_slot,
                 })
             }
-            _ => {
-                if let Some(access) = self.managed.project(instruction, self.cancel)? {
-                    access
-                } else if let Some(constructor) = self.managed.constructor(instruction, args, false)
-                {
-                    constructor
-                } else if frame_effect(instruction.opcode) {
-                    effect(pc, operation)
-                } else {
-                    return Ok(project_numeric(instruction));
-                }
-            }
-        }))
+            // Only verified local operations may use the rooted frame adapter.
+            // A failed managed specialization still has the same Runtime semantics.
+            Opcode::ArrayGetRef
+            | Opcode::ArrayGetScalar
+            | Opcode::ArraySetRef
+            | Opcode::ArraySetScalar
+            | Opcode::DisplayString
+            | Opcode::EnumTag
+            | Opcode::FormatBuiltin
+            | Opcode::GetEnumPayloadRef
+            | Opcode::GetEnumPayloadScalar
+            | Opcode::GetStructFieldRef
+            | Opcode::GetStructFieldScalar
+            | Opcode::GetTupleFieldRef
+            | Opcode::GetTupleFieldScalar
+            | Opcode::HostGetFieldRef
+            | Opcode::HostGetFieldScalar
+            | Opcode::HostSetFieldRef
+            | Opcode::HostSetFieldScalar
+            | Opcode::IdentityEq
+            | Opcode::IdentityNotEq
+            | Opcode::LoadStaticScalar
+            | Opcode::LoadString
+            | Opcode::LoadStringWide
+            | Opcode::MakeCellRef
+            | Opcode::MakeCellScalar
+            | Opcode::MakeInterface
+            | Opcode::MakeRange
+            | Opcode::RangeBound
+            | Opcode::ReadCellRef
+            | Opcode::ReadCellScalar
+            | Opcode::SetStructFieldRef
+            | Opcode::SetStructFieldScalar
+            | Opcode::StoreStaticRef
+            | Opcode::StoreStaticScalar
+            | Opcode::StringEq
+            | Opcode::StringNotEq
+            | Opcode::StringPartsJoin
+            | Opcode::TestEnumVariant
+            | Opcode::UpcastInterface
+            | Opcode::WriteCellRef
+            | Opcode::WriteCellScalar => self
+                .managed
+                .project(instruction, self.cancel)?
+                .unwrap_or_else(|| effect(pc, operation)),
+            Opcode::MakeFuture
+            | Opcode::MakeStruct
+            | Opcode::MakeEnum
+            | Opcode::MakeClosure
+            | Opcode::MakeArrayScalar
+            | Opcode::MakeArrayRef
+            | Opcode::MakeTuple => return Ok(self.managed.constructor(instruction, args, false)),
+            Opcode::AddI32
+            | Opcode::SubI32
+            | Opcode::MulI32
+            | Opcode::AddI64
+            | Opcode::SubI64
+            | Opcode::EqI32
+            | Opcode::LtI32
+            | Opcode::LtI64
+            | Opcode::AddI32Imm
+            | Opcode::SubI32Imm
+            | Opcode::MulI32Imm
+            | Opcode::RemI32Imm
+            | Opcode::NumericUnary
+            | Opcode::NumericConvert
+            | Opcode::NumericBinary
+            | Opcode::NumericBinaryImm => return Ok(project_numeric(instruction)),
+            // Terminators and staging moves were consumed by the block builder.
+            // Metadata, reserved words and Await cannot occur here in a verified sync body.
+            Opcode::Jump
+            | Opcode::JumpLong
+            | Opcode::JumpBack
+            | Opcode::JumpBackLong
+            | Opcode::JumpIfTrue
+            | Opcode::JumpIfTrueLong
+            | Opcode::JumpIfFalse
+            | Opcode::JumpIfFalseLong
+            | Opcode::JumpIfLtI32
+            | Opcode::JumpIfEqI32
+            | Opcode::JumpIfLtI32Imm
+            | Opcode::Switch
+            | Opcode::ForLoopI32
+            | Opcode::ForLoopI64
+            | Opcode::ForLoopNeI32
+            | Opcode::ForLoopNeI64
+            | Opcode::ReturnScalar
+            | Opcode::ReturnRef
+            | Opcode::ReturnUnit
+            | Opcode::Trap
+            | Opcode::MoveToOutRef
+            | Opcode::MoveToOutScalar
+            | Opcode::Wide
+            | Opcode::CaptureRef
+            | Opcode::CaptureScalar
+            | Opcode::AddI64Imm
+            | Opcode::SubI64Imm
+            | Opcode::Await => return Ok(None),
+        };
+        Ok(Some(projected))
     }
 }
 
@@ -896,53 +1047,6 @@ fn scalar_type(ty: &Ty) -> Option<ValueType> {
         TyKind::Builtin(ty) => Some(builtin_representation(*ty)),
         _ => None,
     }
-}
-
-// Runtime has a synchronous in-frame adapter for each of these operations.
-// Argument roles belong to verification, independently of adapter selection.
-fn frame_effect(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::MakeRange
-            | Opcode::RangeBound
-            | Opcode::MakeCellScalar
-            | Opcode::WriteCellScalar
-            | Opcode::SetStructFieldScalar
-            | Opcode::HostSetFieldScalar
-            | Opcode::StoreStaticScalar
-            | Opcode::MakeInterface
-            | Opcode::ArrayGetRef
-            | Opcode::ArraySetRef
-            | Opcode::ArraySetScalar
-            | Opcode::ArrayGetScalar
-            | Opcode::ReadCellScalar
-            | Opcode::HostGetFieldScalar
-            | Opcode::LoadStaticScalar
-            | Opcode::GetTupleFieldScalar
-            | Opcode::GetStructFieldScalar
-            | Opcode::GetEnumPayloadScalar
-            | Opcode::EnumTag
-            | Opcode::TestEnumVariant
-            | Opcode::StringEq
-            | Opcode::StringNotEq
-            | Opcode::IdentityEq
-            | Opcode::IdentityNotEq
-            | Opcode::MakeCellRef
-            | Opcode::ReadCellRef
-            | Opcode::WriteCellRef
-            | Opcode::UpcastInterface
-            | Opcode::DisplayString
-            | Opcode::LoadString
-            | Opcode::LoadStringWide
-            | Opcode::StoreStaticRef
-            | Opcode::HostGetFieldRef
-            | Opcode::HostSetFieldRef
-            | Opcode::StringPartsJoin
-            | Opcode::GetTupleFieldRef
-            | Opcode::GetStructFieldRef
-            | Opcode::GetEnumPayloadRef
-            | Opcode::SetStructFieldRef
-    )
 }
 
 fn local(slot: Option<Slot>) -> JitSlot {

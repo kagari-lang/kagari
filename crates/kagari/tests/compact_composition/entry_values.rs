@@ -67,7 +67,7 @@ fn live_numeric_results_survive_collection_and_trap_cleanup() {
             );
             assert!(actor.call(after, ()).unwrap());
         }
-        stripped_route("carriers", path, jit, actor.jit_entries() > 0);
+        stripped_route(path, jit, actor.jit_entries() > 0);
     }
     covered("carriers", path);
 }
@@ -179,7 +179,7 @@ fn callbacks_preserve_effects_and_leave_the_actor_reusable() {
                 u64::from(!matches!(mode, 1 | 2 | 5))
             );
         }
-        stripped_route("callback", path, jit, actor.jit_entries() > 0);
+        stripped_route(path, jit, actor.jit_entries() > 0);
     }
     covered("callback", path);
 }

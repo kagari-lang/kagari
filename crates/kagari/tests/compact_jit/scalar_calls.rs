@@ -37,8 +37,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
         .unwrap()
         .identity
         .clone();
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
+    let program = super::mixed_engine(core_engine(&cancel).unwrap(), &product, "middle")
         .link(product, &cancel)
         .unwrap();
     let middle = program.bind::<(i64, i64, u64, i64), i64>("middle").unwrap();
@@ -48,7 +47,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
     let mut actor = program.runtime(RuntimeLimits::default());
     let (first, second) = (6_000_000_001, -9_000_000_008);
 
-    // Builtin formatting keeps middle in the interpreter; only leaf runs natively.
+    // The backend omits middle. Only leaf runs natively.
     assert_eq!(
         actor
             .call_with_cancel(middle, (first, second, 1, 3), &cancel)
@@ -708,7 +707,11 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
             let failed = actor
                 .submit_with_cancel(scheduled, (100_000,), &cancel)
                 .unwrap();
-            assert_eq!(actor.jit_entries(), before);
+            assert_eq!(
+                actor.jit_entries(),
+                before + 1,
+                "native Future construction"
+            );
             assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
             let outcome = failed.outcome().unwrap();
             let error = outcome.result().unwrap_err();
@@ -726,7 +729,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
                 cancelled.outcome().unwrap().result().unwrap_err().kind(),
                 RuntimeErrorKind::Cancelled
             );
-            assert_eq!(actor.jit_entries(), before, "cancelled before native entry");
+            assert_eq!(actor.jit_entries(), before + 1, "cancelled before resume");
 
             // A failed deep chain can leave an oversized allocation outside
             // the Scratch pool. Establish the four frames before checking
@@ -740,10 +743,11 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
                 assert_eq!(recovered.outcome().unwrap().result().unwrap(), 5);
                 let expected = if observed {
                     actor.set_public_jit_entries(false);
-                    assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
-                    4
+                    let counts = actor.take_backend_observation().unwrap();
+                    assert_eq!((counts.jit, counts.interpreted), (5, 1));
+                    5
                 } else {
-                    counted_entries(1, 2)
+                    counted_entries(2, 3)
                 };
                 assert_eq!(actor.jit_entries() - before, expected);
             }

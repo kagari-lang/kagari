@@ -17,6 +17,119 @@ and Cranelift JIT delivery, and the [JIT scorecard](#scorecard).
 [LA00–LA09](llvm-aot-design.md#implementation-and-evidence) own LLVM
 backend development and AOT acceptance independently.
 
+## Compact JIT coverage before 04
+
+A loop may skip `if cold { ... }` on every call while the branch remains
+reachable in Compact. Projection visits both successors before any call.
+At `a23b50dfb`, `"err:{i}:{operand}"` lowered to two `FormatBuiltin` operations
+and a concatenation. The first conversion had no projection. The enclosing
+loop ran in the VM even when the branch never ran. String-only interpolation,
+a literal and an unreachable branch all projected. An extracted helper also
+kept the caller native because call eligibility is independent of its callee.
+
+The [opcode definition](../crates/kagari-bytecode/src/word.rs) contains 106
+primary tags. The [projector](../crates/kagari-bytecode/src/native/jit.rs)
+matches the enum exhaustively. Adding a tag requires a routing decision.
+The counts classify tags by their first applicable route. A native body
+can still call Runtime at the original PC.
+
+| Tags | Route | Boundary |
+| ---: | --- | --- |
+| 20 | Branches, loops, switch, returns and trap | Block terminators consume control edges. |
+| 2 | Outgoing moves | SSA definitions stage values until their consumer. |
+| 16 | Numeric families and immediate arithmetic | Use the verified scalar operation and its width. |
+| 15 | Constants, moves, static root, hashing, array repeats, concatenation and five calls | Explicit operands, staging, polls or call binding. Non-scalar hashing keeps the Runtime adapter. |
+| 40 | Local operations including formatting | Use a managed lowering when available, otherwise synchronize verified reads and writes through the frame effect. |
+| 7 | Struct, enum, closure, Future, two arrays and tuple | Consume the verified window. Only approved layouts can use direct allocation. |
+| 3 | `Wide` and two capture descriptors | Decoder prefix or entry metadata. |
+| 2 | `AddI64Imm`, `SubI64Imm` | Rejected by verification even in dead code. |
+| 1 | `Await` | Resume bodies stay with the scheduler under [C5](spec/bytecode.md). |
+
+All 100 synchronous operation tags have routes. This is a static inventory
+with execution tests sampling operand layouts. Per-body PC representation,
+scalar carriers and native workspace bounds still apply. Reachability
+selects operations to lower. The workspace estimate also counts decoded
+operations in dead blocks. Cancellation, invalid coordinates and allocation
+failures propagate as errors.
+
+* **Local formatting.** The [frame adapter](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+  publishes roots and synchronizes verified scalar inputs. The
+  [shared operation](../crates/kagari-runtime/src/vm/dispatch/effects.rs)
+  owns formatting, allocation, cancellation and faults. Partially staged
+  arguments survive. No branch profiling or syntax recognition is needed.
+* **Cold Future creation.** The second gap was `MakeFuture`. It consumes a
+  variable capture and parameter window. The same adapter stages the window
+  as a constructor. [Runtime](../crates/kagari-runtime/src/vm/futures.rs)
+  selects the exact lease, polls with rooted inputs, checks parkability and
+  publishes the cold Future without entering its body. The resume and its
+  ordinary inner calls retain their respective selection rules.
+
+OpenJDK 25+36 [C2 runtime calls](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/graphKit.cpp#L2287-L2345)
+attach safepoint state for non-leaf calls. Kagari already has explicit
+rooted banks, verified windows and word PCs. Reusing them preserves one
+implementation of each managed operation and requires no JVM-style
+deoptimization, new Compact records or ABI changes.
+
+[Projection rejection](spec/jit.md) and backend omission are separate
+events. Required-entry link and patch errors preserve the reason from the
+same projection. Optional misses can be reported while the seal is live.
+Mixed execution tests omit a compiled slot explicitly. Over-budget controls
+exercise optional interpretation, source-free AOT admission and required
+entry rejection including rollback. The retained-call shim now expects no
+initial eager leaf export for a self-tail restart without direct consumers.
+The replacement keeps its export for callers outside the batch.
+
+### Pre-04 execution evidence
+
+Windows x86-64, i9-12900K (24 logical processors), rustc 1.100.1, default
+Cargo parallelism and warm dependency cache. Build the verification driver
+with `cargo build --locked -p kagari-syntax-fuzz --release --no-default-features --features verification --example verify`.
+The [cliff driver](../fuzz/src/jit_cliff.rs) checks deterministic work.
+
+For the separate timing control, bind an exported
+`kernel(limit: i32, operand: i32, cold: bool) -> i32` on eager JIT and VM
+programs. Start `i` and `acc` at zero. While `i < limit`, add the length
+of `"err:{i}:{operand}"` only when cold, then add `i + operand` and
+increment `i`. Use operand 3 and cold false. Replace the string with
+`"err:1:3"` for the literal control. Reuse the typed handle and actor,
+disable observers, alternate order and discard the first batch. The table
+reports median microseconds per call over 15 batches of 300 or 16 calls
+respectively. The original sample used one process and final numbers use
+the median of three process medians. Compile and link time are excluded.
+
+| Iterations | Original JIT request (VM) | Updated JIT | Updated literal | Updated VM |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 8.076 | 1.472 | 1.400 | 14.267 |
+| 32,768 | 249.919 | 32.256 | 32.350 | 371.038 |
+
+The initial fix measured 29.438 µs at 32,768 iterations. Final process
+medians ranged from 32.006 to 35.231 µs. The VM control also varied
+(331–385 µs in the last three runs), so use the 7.75× before/after
+ratio only for this loop on this machine. At 64 iterations both engines
+returned 2,208 when skipped and 2,710 when taken. Native execution used
+zero helpers and allocations when skipped, 192 helpers and 256 allocations
+when taken. Formatting itself still costs work.
+
+* `verify cliff 16` expanded from 480 pairs and a non-failing probe to
+  672 pairs across six kernels, seven perturbations and sizes 16, 64, 256.
+  The 8,320 JIT runs include 192 taken-branch checks and 32 inline witnesses.
+  The two new skipped paths must match baseline helpers, allocations and GC.
+* `verify smith 300 0` reduced seeds with a rejected entry from 81 to zero
+  and rejected routes from 162 to zero across optimized and unoptimized JIT.
+  All 600 routes ran. Both revisions returned 259 values and trapped 41 times.
+  Counts measure entry admission and do not guarantee every nested call.
+  The 24-worker campaign took 32.34 s against 24.08 s originally, including
+  compilation and GC stress for the additional routes.
+* `verify reload 48 30` and `verify reload-soak 100` passed 296 and 100
+  post-publication JIT checks. The former covered 603 publications and
+  561 rejected patches. `verify controls` exercised a real rejection and
+  emitted the operation budget reason for both required and optional entry.
+* Local checks covered projection, mixed calls, roots, scheduler, retained
+  calls, 283 language contracts, 520 stripped route records and the standalone
+  JIT consumer with both cancellation policies. Full workspace tests,
+  platform and backend matrices remain with CI. No LLVM or native async
+  resume performance claim follows.
+
 ## Final architecture
 
 Kagari compiles the same verified program to an optimizing Cranelift JIT
@@ -1709,8 +1822,7 @@ counts for each bank. A zero-input consume still retires the window.
 The call's receiver remains separate. Reuse these facts for projected
 destinations, original scalar windows, expansion placement and
 Runtime effect operands. Adapter support remains an explicit decision.
-`FormatBuiltin` still supplies interpreted boundaries in mixed execution
-tests. An Await result describes a successful write, independent of
+Mixed execution tests now [omit a backend slot explicitly](#compact-jit-coverage-before-04). An Await result describes a successful write, independent of
 the park mask for the prior state.
 
 Compared with 5c59a41f9 under the [control-flow protocol](#na01-verified-control-flow),
@@ -12161,8 +12273,8 @@ and callback types.
 All 283 contracts passed locally. Of these, 258 paths require execution
 routes. Two also require a second line ending. The resulting 260 stripped
 VM and JIT pairs account for 520 route records. Paired modules share their
-program's result. Of 260 JIT records, 258 observed a native entry. The
-two string interpolation programs classified as `format` ran interpreted.
+program's result. The [coverage follow-up](#compact-jit-coverage-before-04) requires a native
+entry for all 260 JIT records, including both interpolation programs.
 Entry counts alone cannot establish which calls ran natively. Separate
 dispatch tests assert the selected call sites and typed evidence.
 

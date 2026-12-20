@@ -105,6 +105,25 @@ recorded separately from semantic divergence.
   fallback, counter repeatability (`warm.work == actual.work`) and growth vs
   constant-overhead work bounds.
 
+### JIT coverage and fallback diagnostics
+
+Build with `cargo build --locked -p kagari-syntax-fuzz --release --no-default-features --features verification --example verify`.
+Use the resulting `target/release/examples/verify` executable.
+
+* `cliff 16` compares six kernels under seven changes at 16, 64 and 256
+  iterations. Untaken formatting and Future branches must preserve helper,
+  allocation and collection counts. Taken checks require native execution,
+  actual construction and agreement with the VM.
+* `smith 300 0` counts rejected routes in `jit_fallback_reasons`.
+  `fallback_seeds` counts each affected seed once. Source features show
+  co-occurrence only. The optimized and unoptimized routes may differ.
+* Set `KAGARI_JIT_METRICS=1` for a diagnostic run. Look for `JIT_REJECT`
+  on stderr. A resume body remaining with the scheduler is expected.
+  `controls` includes an intentionally oversized entry so the rejection
+  path stays exercised even when all generated programs compile.
+
+See [the audit and measurement method](../docs/native-execution-architecture-design.md#compact-jit-coverage-before-04).
+
 ## Stable replay without nightly
 
 Run from the repository root:

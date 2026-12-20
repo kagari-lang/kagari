@@ -17,13 +17,20 @@ use std::{
 
 use kagari::engine::{core_engine, with_jit};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::wire;
+use kagari_bytecode::{
+    native::scalar::Rejection,
+    verify::VerifiedCompactProgram,
+    wire,
+    word::{Opcode, Operands, encode},
+};
+use kagari_runtime::compact::{
+    LinkError,
+    jit::{EntryRejection, JitPreparationError},
+};
 use kagari_syntax_fuzz::{
     async_reentry_stress::{self, AsyncReport},
     check_input, compact_smith, differential,
-    execution::{
-        Outcome, Route, link, observation, replay_compact, required_jit_ineligible, reseal, run,
-    },
+    execution::{Outcome, Route, link, observation, replay_compact, reseal, run},
     formatter, frontend,
     jit_cliff::{self, CliffReport},
     metamorphic,
@@ -49,9 +56,20 @@ fn fallback_control() {
     let cancel = CancellationToken::default();
     let source =
         include_str!("../../crates/kagari/tests/fixtures/embedding/jit/effectful-entry.kgr");
-    let product = differential::compile(source, &cancel);
+    // Keep the required-entry negative control independent of opcode coverage.
+    let mut draft = differential::compile(source, &cancel).program().clone();
+    let entry = draft.entry.unwrap();
+    let body = &mut draft.functions[entry.index()];
+    body.debug = Default::default();
+    body.words.extend(
+        encode(Opcode::Trap, Operands::None)
+            .unwrap()
+            .as_words()
+            .repeat(131_072),
+    );
+    let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
     assert!(
-        matches!(link(reseal(&product, &cancel), Route::Jit, &cancel), Err(error) if required_jit_ineligible(&error)),
+        matches!(link(reseal(&product, &cancel), Route::Jit, &cancel), Err(LinkError::Jit(JitPreparationError::UnsupportedEntry(EntryRejection::Projection { function, reason: Rejection::Budget("operations") }))) if function == entry),
         "VERIFY controls differential-required-jit-fallback"
     );
     let program = with_jit(core_engine(&cancel).unwrap())
@@ -191,6 +209,7 @@ struct SmithStats {
     fallback_seeds: u64,
     vm_gc: u64,
     native_gc: u64,
+    fallback_reasons: BTreeMap<String, u64>,
     fallback_features: BTreeMap<&'static str, u64>,
 }
 
@@ -264,8 +283,22 @@ fn smith_campaign(count: u64, start_seed: u64, requested_threads: Option<usize>)
                                 local.returns += 1;
                             }
                             local.native_routes += cov.native as u64;
-                            local.jit_fallbacks += cov.jit_fallbacks as u64;
-                            if cov.jit_fallbacks > 0 {
+                            local.jit_fallbacks += cov.jit_fallbacks.len() as u64;
+                            if !cov.jit_fallbacks.is_empty() {
+                                for rejection in cov.jit_fallbacks {
+                                    let key = match rejection {
+                                        EntryRejection::Missing => "missing entry".into(),
+                                        EntryRejection::Backend(_) => "backend omission".into(),
+                                        EntryRejection::Projection {
+                                            reason: Rejection::Instruction { opcode, .. },
+                                            ..
+                                        } => format!("opcode {opcode:?}"),
+                                        EntryRejection::Projection { reason, .. } => {
+                                            reason.to_string()
+                                        }
+                                    };
+                                    *local.fallback_reasons.entry(key).or_default() += 1;
+                                }
                                 local.fallback_seeds += 1;
                                 record_fallback_features(
                                     &captured_source,
@@ -306,6 +339,9 @@ fn smith_campaign(count: u64, start_seed: u64, requested_threads: Option<usize>)
                 guard.fallback_seeds += local.fallback_seeds;
                 guard.vm_gc += local.vm_gc;
                 guard.native_gc += local.native_gc;
+                for (reason, hits) in local.fallback_reasons {
+                    *guard.fallback_reasons.entry(reason).or_default() += hits;
+                }
                 for (feature, hits) in local.fallback_features {
                     *guard.fallback_features.entry(feature).or_insert(0) += hits;
                 }
@@ -348,6 +384,7 @@ fn smith_campaign(count: u64, start_seed: u64, requested_threads: Option<usize>)
             "jit_fallbacks": stats.jit_fallbacks,
             "fallback_seeds": stats.fallback_seeds,
             "jit_fallback_rate_pct": fallback_rate_pct,
+            "jit_fallback_reasons": stats.fallback_reasons,
             "jit_fallback_features": stats.fallback_features,
             "vm_gc_collections": stats.vm_gc,
             "native_gc_collections": stats.native_gc,
@@ -586,7 +623,7 @@ fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()
                             local.pairs_checked += r.pairs_checked;
                             local.jit_runs += r.jit_runs;
                             local.inline_witnesses += r.inline_witnesses;
-                            local.cold_poison_findings.extend(r.cold_poison_findings);
+                            local.taken_checks += r.taken_checks;
                         }
                         Err(payload) => {
                             failed.store(true, Ordering::Relaxed);
@@ -602,9 +639,7 @@ fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()
                 guard.pairs_checked += local.pairs_checked;
                 guard.jit_runs += local.jit_runs;
                 guard.inline_witnesses += local.inline_witnesses;
-                guard
-                    .cold_poison_findings
-                    .extend(local.cold_poison_findings);
+                guard.taken_checks += local.taken_checks;
             });
         }
     });
@@ -627,7 +662,7 @@ fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()
             "pairs_checked": stats.pairs_checked,
             "jit_runs": stats.jit_runs,
             "inline_witnesses": stats.inline_witnesses,
-            "cold_poison_findings": stats.cold_poison_findings,
+            "taken_checks": stats.taken_checks,
         }),
     ));
     Ok(())

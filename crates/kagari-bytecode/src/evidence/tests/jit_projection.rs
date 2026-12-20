@@ -144,7 +144,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     }
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let id = FunctionRef::new(0);
-    let body = project(&program, id, &cancel).unwrap().unwrap();
+    let body = project(&program, id, &cancel).unwrap();
     assert_eq!(
         body.slots,
         [
@@ -227,9 +227,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             value: JitSlot::Scalar(result)
         }
     );
-    let caller = project(&program, FunctionRef::new(1), &cancel)
-        .unwrap()
-        .unwrap();
+    let caller = project(&program, FunctionRef::new(1), &cancel).unwrap();
     assert_eq!(caller.outgoing_scalars, 0);
     let [call] = caller.blocks.as_slice() else {
         panic!("expected one call and return block");
@@ -248,9 +246,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             value: JitSlot::Empty
         }
     ));
-    let unit = project(&program, FunctionRef::new(2), &cancel)
-        .unwrap()
-        .unwrap();
+    let unit = project(&program, FunctionRef::new(2), &cancel).unwrap();
     assert_eq!(unit.param_count, 0);
     let [block] = unit.blocks.as_slice() else {
         panic!("expected one unit return block");
@@ -356,9 +352,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
     emit(caller, Opcode::ReturnScalar, Operands::A { a: 1 });
 
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel).unwrap();
     assert_eq!(body.outgoing_scalars, 2);
     let [argument] = body.ssa.operands[..] else {
         panic!("expected the direct call result as the only helper argument");
@@ -390,9 +384,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
             && site.result == JitSlot::Scalar(argument)
             && site.args == (CallArgs{deferred:false,ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:257,count:0}})
     ));
-    let mixed = project(&program, FunctionRef::new(1), &cancel)
-        .unwrap()
-        .unwrap();
+    let mixed = project(&program, FunctionRef::new(1), &cancel).unwrap();
     let [argument] = mixed.ssa.operands[..] else {
         panic!("expected the same single scalar operand alongside the live root");
     };
@@ -435,9 +427,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
     assert!(
         matches!(mixed.blocks[0].terminator, ScalarTerminator::Return { value: JitSlot::Scalar(id), .. } if id == source)
     );
-    let hash = project(&program, FunctionRef::new(2), &cancel)
-        .unwrap()
-        .unwrap();
+    let hash = project(&program, FunctionRef::new(2), &cancel).unwrap();
     assert_eq!(
         hash.blocks[0].instructions,
         [
@@ -488,7 +478,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
 
     let id = FunctionRef::new(0);
     let sealed = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
-    let body = project(&sealed, id, &cancel).unwrap().unwrap();
+    let body = project(&sealed, id, &cancel).unwrap();
     let [_, _, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, base case, and recursive block");
     };
@@ -533,7 +523,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     .unwrap()
     .as_words()[0];
     let sealed = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&sealed, id, &cancel).unwrap().unwrap();
+    let body = project(&sealed, id, &cancel).unwrap();
     let [_, ret, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, shared return, and recursive block");
     };
@@ -666,9 +656,7 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
         emit(body, opcode, operands);
     }
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel).unwrap();
     assert_eq!(
         body.slots,
         [
@@ -840,9 +828,7 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
         }
     }
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel).unwrap();
     let [entry, header, ret, compare, immediate, back, step] = body.blocks.as_slice() else {
         panic!("expected only the seven reachable blocks");
     };
@@ -1012,7 +998,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     emit(body, Opcode::Trap, Operands::None);
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let id = FunctionRef::new(0);
-    let body = project(&program, id, &cancel).unwrap().unwrap();
+    let body = project(&program, id, &cancel).unwrap();
     let [entry, loop_body, exit] = body.blocks.as_slice() else {
         panic!("expected the loop target to split entry");
     };

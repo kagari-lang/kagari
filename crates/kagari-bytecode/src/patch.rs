@@ -14,7 +14,10 @@ mod tests;
 use self::directory::{Owner, Records};
 use crate::{
     catalog::check,
-    native::{jit::ProjectionFacts, scalar::ProjectionError},
+    native::{
+        jit::{ProjectionFacts, ProjectionRequest},
+        scalar::ProjectionError,
+    },
     program::{
         CompactFunction, CompactModule, CompactProgram, ModuleRef,
         contract::{Key, Row},
@@ -210,14 +213,18 @@ impl VerifiedPatchBodies {
     pub fn prepare_for_link(
         self,
         iterators: &HashMap<FunctionRef, FunctionRef>,
-        jit: bool,
+        jit: Option<ProjectionRequest>,
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactParts, ProjectionFacts), ProjectionError> {
-        self.verified
-            .prepare_for_link(self.has_buffer, iterators, jit, named, cancel, |product| {
-                ProjectionFacts::prepare(product, jit, None, cancel)
-            })
+        self.verified.prepare_for_link(
+            self.has_buffer,
+            iterators,
+            jit.is_some(),
+            named,
+            cancel,
+            |product| ProjectionFacts::prepare(product, jit, None, cancel),
+        )
     }
 }
 

@@ -29,7 +29,7 @@ use kagari_exec::{
 
 use crate::{
     compact::jit::{
-        JitPreparationConfig, JitPreparationError, TieredStats,
+        EntryRejection, JitPreparationConfig, JitPreparationError, TieredStats,
         tier::{Body, Changes, Installed, Tiered},
     },
     heap::{GcHeap, storage::NativeTail},
@@ -149,6 +149,11 @@ impl From<ProjectionError> for LinkError {
         match error {
             ProjectionError::Cancelled => Self::Cancelled,
             ProjectionError::Allocation(what) => Self::Allocation(what),
+            ProjectionError::Unsupported { function, reason } => {
+                Self::Jit(JitPreparationError::UnsupportedEntry(
+                    EntryRejection::Projection { function, reason },
+                ))
+            }
             ProjectionError::Function(_) => {
                 Self::Jit(JitPreparationError::Compile(error.to_string()))
             }
@@ -174,7 +179,10 @@ impl CodePreparation<'_> {
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactParts, (SlotPlan, ProjectionFacts)), LinkError> {
-        let enabled = matches!(self, Self::Jit(config) if config.enabled());
+        let jit = match self {
+            Self::Jit(config) => config.projection(product.program().entry),
+            Self::Aot(_) => None,
+        };
         let aot = match self {
             Self::Aot(Some(mount)) => Some(&mount.batch.image),
             _ => None,
@@ -182,13 +190,13 @@ impl CodePreparation<'_> {
         product.prepare_for_link(
             providers.has_buffer(),
             &fixed.iterations,
-            enabled,
+            jit.is_some(),
             named,
             cancel,
             |product| {
                 let patchable = self.patchable();
                 let slots = || SlotPlan::new(product, patchable, cancel);
-                let project = || ProjectionFacts::prepare(product, enabled, aot, cancel);
+                let project = || ProjectionFacts::prepare(product, jit, aot, cancel);
                 // The portable directory and native projection borrow the same seal.
                 // Join before consuming it. The compiler queue may be blocked by
                 // another installation and cannot be part of this join.
@@ -243,7 +251,7 @@ impl CodePreparation<'_> {
             Self::Jit(config) => config,
         };
         if config.require_entry && link.entry.is_none() && link.base.is_none() {
-            return Err(JitPreparationError::UnsupportedEntry.into());
+            return Err(JitPreparationError::UnsupportedEntry(EntryRejection::Missing).into());
         }
         let image = if config.tiered() {
             None
@@ -620,6 +628,7 @@ fn allocation(
             NativeTail::Closure(target.native_index?, target.closure_tag())
         }
         ConstructorKind::MappedStruct
+        | ConstructorKind::Future
         | ConstructorKind::Named
         | ConstructorKind::ScalarArray
         | ConstructorKind::Tuple => {

@@ -9,9 +9,10 @@ use kagari::engine::source::{prepare, standard};
 use kagari::engine::{core_engine, with_tiered_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    native::scalar::Rejection,
     patch::{Directory, Function, Part, Patch},
     verify::VerifiedCompactProgram,
-    word::Opcode,
+    word::{Opcode, Operands, encode},
 };
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
@@ -19,7 +20,7 @@ use kagari_exec::jit::{JitBody, JitImage};
 use kagari_runtime::{
     compact::{
         ArrayRoot, LinkError, Program, Runtime,
-        jit::{JitPreparation, JitPreparationError},
+        jit::{EntryRejection, JitPreparation, JitPreparationError},
         patch::Error as PatchError,
     },
     error::RuntimeErrorKind,
@@ -466,7 +467,7 @@ fn required_entry_is_already_installed_before_the_first_call() {
     check_entry(&mut actor);
     assert_eq!(actor.call(step, (7, 2)).unwrap(), 9);
 
-    // Both replacements need interpretation. Only main requires a native entry.
+    // Only main requires a native entry. Cross the optional operation budget on both patches.
     let changed = compile(
         URI,
         include_str!("../fixtures/embedding/jit/required-entry-patch.kgr"),
@@ -479,6 +480,8 @@ fn required_entry_is_already_installed_before_the_first_call() {
             .unwrap()
             .clone();
         body.debug = Default::default();
+        let trap = encode(Opcode::Trap, Operands::None).unwrap();
+        body.words.extend(trap.as_words().repeat(131_072));
         let owner = body.identity.module().clone();
         let mut part = Part::new(owner.clone());
         let product = changed.program();
@@ -505,7 +508,12 @@ fn required_entry_is_already_installed_before_the_first_call() {
     assert!(
         matches!(
             error,
-            PatchError::Link(LinkError::Jit(JitPreparationError::UnsupportedEntry))
+            PatchError::Link(LinkError::Jit(JitPreparationError::UnsupportedEntry(
+                EntryRejection::Projection {
+                    reason: Rejection::Budget("operations"),
+                    ..
+                }
+            )))
         ),
         "{error:?}"
     );

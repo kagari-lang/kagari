@@ -164,7 +164,7 @@ fn failed_compound_shift_keeps_the_original_value_and_both_effects() {
             Some("main")
         );
         for path in [source, caller] {
-            stripped_route("shift", path, jit, actor.jit_entries() > 0);
+            stripped_route(path, jit, actor.jit_entries() > 0);
         }
         let snapshot = program.bind::<(), Vec<i32>>("snapshot").unwrap();
         assert_eq!(actor.call(snapshot, ()).unwrap(), [7, 1, 2]);

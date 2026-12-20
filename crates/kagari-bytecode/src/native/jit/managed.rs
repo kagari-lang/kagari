@@ -144,6 +144,10 @@ impl<'a> Layouts<'a> {
                 };
                 (dst, kind, true)
             }
+            // Keep the entire window. Runtime retrieves the exact target at this PC.
+            (Opcode::MakeFuture, Operands::MakeFuture { dst, .. }) => {
+                (dst, ConstructorKind::Future, true)
+            }
             // Runtime owns the full construction, including storage checks.
             (Opcode::MakeArrayScalar, Operands::MakeArray { dst, .. }) => {
                 (dst, ConstructorKind::ScalarArray, true)

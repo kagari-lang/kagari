@@ -278,11 +278,13 @@ pub fn verify_bodies(
             });
         }
         match project(program, id, cancel) {
-            Ok(Some(projected)) => verified.push(VerifiedBody {
+            Ok(projected) => verified.push(VerifiedBody {
                 metadata: body,
                 local_roots: projected.ssa.local_roots.map(|facts| facts.map),
             }),
-            Ok(None) => return Err(BundleError::Unsupported { function }),
+            Err(ProjectionError::Unsupported { .. }) => {
+                return Err(BundleError::Unsupported { function });
+            }
             Err(ProjectionError::Cancelled) => return Err(BundleError::Cancelled),
             Err(source) => return Err(BundleError::Projection { function, source }),
         }
@@ -301,7 +303,7 @@ mod tests {
         program::contract::{BodyRole, Export, ExportTarget},
         program::{CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin},
         verify::VerifiedCompactProgram,
-        word::{Opcode, Operands, ResultSlot, encode, formatting::BuiltinFormat},
+        word::{Opcode, Operands, ResultSlot, encode},
     };
     use bincode::Options;
     use kagari_base::{
@@ -575,24 +577,12 @@ mod tests {
         let mut closure = function(closure_id, vec![], i64_ty.clone());
         closure.role = BodyRole::Captured;
         emit(&mut closure, Opcode::CaptureScalar, Operands::A { a: 0 });
+        // A valid closure can exceed the optional native operation budget even
+        // when the extra blocks are unreachable. Its caller remains eligible.
         if unsupported_callee {
-            closure
-                .refs
-                .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
-            emit(
-                &mut closure,
-                Opcode::FormatBuiltin,
-                Operands::Abc {
-                    a: 0,
-                    b: 0,
-                    c: BuiltinFormat::Builtin {
-                        ty: BuiltinType::I64,
-                        debug: false,
-                    }
-                    .encode()
-                    .unwrap(),
-                },
-            );
+            for _ in 0..131_072 {
+                emit(&mut closure, Opcode::Trap, Operands::None);
+            }
         } else {
             emit(
                 &mut closure,

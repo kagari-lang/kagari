@@ -344,7 +344,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     // A Runtime-only call would report the same PC without exercising publication.
     for (name, expected) in [("trace_entry", 1), ("trace_parent", 2)] {
         let id = function_ref(&product, name);
-        let body = jit::project(&product, id, &cancel).unwrap().unwrap();
+        let body = jit::project(&product, id, &cancel).unwrap();
         let direct = body
             .blocks
             .iter()
@@ -372,7 +372,9 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         },
     )
     .unwrap();
-    let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
+    let program = super::mixed_engine(engine, &product, "interpreted")
+        .link(product, &cancel)
+        .unwrap();
     let run = program
         .bind::<(HostRoot<Driver>, i32, i32), i32>("run")
         .unwrap();
@@ -480,7 +482,11 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         .submit_with_cancel(scheduled, (&root, 0, 4), &cancel)
         .unwrap();
     assert!(observed.outcome().is_none());
-    assert_eq!(actor.jit_entries(), before);
+    assert_eq!(
+        actor.jit_entries(),
+        before + 1,
+        "native Future construction"
+    );
     let mut saw_run = false;
     assert_eq!(
         actor
@@ -494,7 +500,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     assert_eq!(observed.outcome().unwrap().result().unwrap(), 18);
     assert_eq!(
         actor.jit_entries(),
-        before,
+        before + 1,
         "observation also disables JIT inside the Host callback's reentry"
     );
     assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 14);
@@ -504,13 +510,17 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         .submit_with_cancel(scheduled, (&root, 0, 5), &cancel)
         .unwrap();
     assert!(native.outcome().is_none());
-    assert_eq!(actor.jit_entries(), before);
+    assert_eq!(
+        actor.jit_entries(),
+        before + 1,
+        "native Future construction"
+    );
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(native.outcome().unwrap().result().unwrap(), 22);
     assert_eq!(
         actor.jit_entries() - before,
-        2,
-        "the async resume stays interpreted; run and reentered producer enter JIT"
+        3,
+        "Future construction, run and the reentered producer enter JIT"
     );
     assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 17);
 

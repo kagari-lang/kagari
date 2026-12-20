@@ -13,13 +13,13 @@ from check_language_coverage import verify
 
 class EvidenceTests(unittest.TestCase):
     def test_receipts_are_exact_and_scoped_to_the_registered_contract(self):
-        registry = {"app": "i32", "formatter": "format", "unit": "grammar", "bytes": "lines"}
+        registry = {"app": "i32", "formatter": "i32", "unit": "grammar", "bytes": "lines"}
         output = """KAGARI-COVERED i32 app
 KAGARI-ROUTE vm app
 KAGARI-ROUTE native app
-KAGARI-COVERED format formatter
+KAGARI-COVERED i32 formatter
 KAGARI-ROUTE vm formatter
-KAGARI-ROUTE interpreted formatter
+KAGARI-ROUTE native formatter
 KAGARI-COVERED grammar unit
 KAGARI-COVERED lines bytes
 KAGARI-ROUTE vm bytes#lf

@@ -168,7 +168,7 @@ impl StagedProgram {
             }
         }
         let (mut parts, projection) = bodies
-            .prepare_for_link(&iterations, jit.enabled(), &named, cancel)
+            .prepare_for_link(&iterations, jit.projection(entry), &named, cancel)
             .map_err(LinkError::from)?;
         let mut labels = Labels::collect(&mut parts.program, cancel)?;
         let mut directory = directory.clone();

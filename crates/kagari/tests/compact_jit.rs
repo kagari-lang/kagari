@@ -39,18 +39,23 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::{DecodedInstruction, Opcode},
 };
+use kagari_codegen::compact::CompactJitCompiler;
+use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_exec::{ids::FunctionRef, jit::COUNT_PRIVATE_ENTRIES};
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::{COUNT_PRIVATE_ENTRIES, JitBody, JitImage},
+};
 use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::{
     compact::{
-        LinkError, Program, ReflectionAccessError, Runtime, RuntimeLimits, TypedFunc,
-        jit::JitPreparationError,
+        Engine, LinkError, Program, ReflectionAccessError, Runtime, RuntimeLimits, TypedFunc,
+        jit::{EntryRejection, JitPreparation, JitPreparationError},
     },
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 const MIXED_URI: &str = "memory:///reference-mixed.kgr";
 const MIXED: &str = include_str!("fixtures/embedding/jit/reference-mixed.kgr");
@@ -111,6 +116,31 @@ fn compile(uri: &str, source: &str, cancel: &CancellationToken) -> VerifiedCompa
         .unwrap_or_else(|error| panic!("check {uri}: {error}"));
     prepare(&checked, &release_lowering(cancel))
         .unwrap_or_else(|error| panic!("prepare {uri}: {error}"))
+}
+
+/// Omit one projected body deliberately so tests of mixed execution
+/// stay independent of which instructions the compiler supports.
+struct Omit(FunctionRef);
+
+// SAFETY: the sparse image preserves all indices and compiles the exact
+// original bodies except for the uncompiled slot. Cranelift owns the code.
+unsafe impl JitPreparation for Omit {
+    fn prepare(
+        &self,
+        bodies: &[Option<JitBody>],
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let mut sparse = bodies.to_vec();
+        assert!(sparse[self.0.index()].take().is_some());
+        CraneliftBackend::for_host()
+            .unwrap()
+            .compile_jit(&sparse, cancel)
+            .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))
+    }
+}
+
+fn mixed_engine(engine: Engine, product: &VerifiedCompactProgram, name: &str) -> Engine {
+    engine.with_jit(Arc::new(Omit(function_ref(product, name))))
 }
 
 fn link_jit(product: VerifiedCompactProgram, cancel: &CancellationToken) -> Program {
@@ -175,7 +205,7 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
         .unwrap();
     let lowering = Default::default();
     let original = prepare(&checked, &lowering).unwrap();
-    opcode_pc(&original, "interpreted_only", Opcode::FormatBuiltin);
+    opcode_pc(&original, "formatted_lookup", Opcode::FormatBuiltin);
     let draft = original.program().clone();
     let reference = core_engine(&cancel)
         .unwrap()
@@ -396,7 +426,8 @@ fn unsupported_required_jit_entry_is_rejected_during_link() {
     let product = prepare(&checked, &Default::default()).unwrap();
     opcode_pc(&product, "main", Opcode::FormatBuiltin);
     let required = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
-    let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
+    let entry = function_ref(&product, "main");
+    let engine = mixed_engine(core_engine(&cancel).unwrap(), &product, "main");
 
     // The same verified executable and JIT engine can run these effects when
     // interpreter fallback is allowed. Requiring the entry must fail at link.
@@ -416,6 +447,6 @@ fn unsupported_required_jit_entry_is_rejected_during_link() {
 
     assert!(matches!(
         engine.require_jit_entry().link(required, &cancel),
-        Err(LinkError::Jit(JitPreparationError::UnsupportedEntry))
+        Err(LinkError::Jit(JitPreparationError::UnsupportedEntry(EntryRejection::Backend(id)))) if id == entry
     ));
 }

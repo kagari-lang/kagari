@@ -22,6 +22,24 @@ defaults to the interpreter. [Windows AOT](aot.md) shares the same projection, l
 Runtime ingress; it supplies a precompiled image instead of compiling at link.
 See the [backend contract](codegen-backend.md).
 
+Synchronous formatting runs through the same rooted Runtime effect as
+other local operations. Constructing a cold Future stages the complete
+verified capture and argument window. Runtime checks parkability and
+retains the selected resume body before publishing the result. The resume
+body, including any `Await`, stays in the interpreter. Skipping either
+construction or formatting incurs no call to its Runtime helper.
+
+A required entry can be absent, rejected during projection or omitted
+by the backend. Link and patch errors distinguish these cases.
+[Single-body projection](../../crates/kagari-bytecode/src/native/jit.rs)
+reports the wire function and reason. Instruction failures include the
+opcode and word PC. Other reasons identify a resume body, PC range,
+scalar carrier or native workspace budget. In a Runtime `jit-dump` build,
+`KAGARI_JIT_METRICS=1` emits `JIT_REJECT` for projection misses, including
+optional callees. This records admission, even for bodies never called.
+Use backend observation for actual execution. An interpreter entry during
+tier warmup or observed debugging does not imply projection failure.
+
 Runtime projects verified bodies before consuming the seal. The
 [ordinary call](../../crates/kagari-exec/src/jit.rs) carries its word PC,
 binding, evaluated scalar inputs, root range and exact result destination.

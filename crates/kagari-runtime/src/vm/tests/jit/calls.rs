@@ -393,17 +393,15 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let old = checked_fixture(true);
         let replacement = checked_fixture(false);
         let expected = |product: &VerifiedCompactProgram, index| {
-            let mut body = project(product, FunctionRef::new(index), &cancel)
-                .unwrap()
-                .unwrap();
+            let mut body = project(product, FunctionRef::new(index), &cancel).unwrap();
             body.ssa.origin = Some(index as u32);
             body
         };
         let backend = RetainedCallShim {
-            old: JitBody {
-                export_leaf: Some(LeafExport::Slot(0)),
-                ..expected(&old, CALLER)
-            },
+            // Neither an exact helper nor a self-tail restart requests an
+            // exported leaf in the initial eager image. A patch can have
+            // callers outside its own batch and keeps the slot export.
+            old: expected(&old, CALLER),
             current: JitBody {
                 group_result: None,
                 export_leaf: Some(LeafExport::Slot(0)),

@@ -2,7 +2,8 @@
 //! Nested calls, reentry and collections on its thread share the scope.
 //! Use a separate ordinary build to measure steady execution.
 use crate::compact::jit::{InvocationEntry, InvocationWork};
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::{native::scalar::Rejection, program::CompactFunction, word::Opcode};
+use kagari_exec::ids::FunctionRef;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -54,6 +55,15 @@ pub(crate) struct Scope {
 
 pub(crate) fn enabled() -> bool {
     env::var_os("KAGARI_JIT_METRICS").is_some()
+}
+
+pub(crate) fn rejection(id: FunctionRef, body: &CompactFunction, reason: Rejection) {
+    let _ = writeln!(
+        io::stderr().lock(),
+        "JIT_REJECT,wire={},function={:?},reason={reason}",
+        id.index(),
+        body.identity.declaration
+    );
 }
 
 pub(crate) fn begin() -> Option<Scope> {

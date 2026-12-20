@@ -294,9 +294,8 @@ route, a duplicate or a filtered-out owner fails the check.
 share source preparation and provider installation within the family. They
 check the original product in the VM and independently decode stripped bytes
 for each configured engine. The expected results are `42` at the recorded
-width or `true`. A JIT run must enter compiled code. The two `format` inputs
-also return `42` and can run entirely in the interpreter on a JIT engine.
-An entry count proves at least one native entry. The separate `calls` owner
+width or `true`. Every routed JIT run must enter compiled code. Scalar
+families, including interpolation, also reject mixed interpreter entries. The separate `calls` owner
 checks selected targets and typed evidence at individual call sites.
 
 Keep specialized assertions at their owners. [Evaluation](../crates/kagari/tests/compact_composition/evaluation.rs)

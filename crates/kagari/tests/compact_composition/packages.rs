@@ -133,7 +133,7 @@ fn linked_applications(#[case] module: &str, #[case] dependency: &str, #[case] c
         let mut actor = linked.runtime(Default::default());
         assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
         for path in [&dependency, &caller] {
-            stripped_route("package", path, jit, actor.jit_entries() > 0);
+            stripped_route(path, jit, actor.jit_entries() > 0);
         }
     }
     covered("package", &dependency);

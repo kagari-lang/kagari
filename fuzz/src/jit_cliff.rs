@@ -54,15 +54,19 @@ pub enum Perturbation {
     UnusedDecls,
     ColdScalarBranch,
     ColdAllocBranch,
+    ColdFormat,
+    ColdFuture,
     ExtraTemps,
     ExtractedHelper,
 }
 
 impl Perturbation {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::UnusedDecls,
         Self::ColdScalarBranch,
         Self::ColdAllocBranch,
+        Self::ColdFormat,
+        Self::ColdFuture,
         Self::ExtraTemps,
         Self::ExtractedHelper,
     ];
@@ -71,6 +75,8 @@ impl Perturbation {
         match self {
             Self::UnusedDecls => "unused-decls",
             Self::ColdScalarBranch => "cold-scalar-branch",
+            Self::ColdFormat => "cold-string-interp",
+            Self::ColdFuture => "cold-future",
             Self::ColdAllocBranch => "cold-alloc-branch",
             Self::ExtraTemps => "extra-temps",
             Self::ExtractedHelper => "extracted-helper",
@@ -83,7 +89,7 @@ pub struct CliffReport {
     pub pairs_checked: u64,
     pub jit_runs: u64,
     pub inline_witnesses: u64,
-    pub cold_poison_findings: Vec<String>,
+    pub taken_checks: u64,
 }
 
 fn kernel_source(kernel: Kernel, operand: i32, perturbation: Option<Perturbation>) -> String {
@@ -93,6 +99,7 @@ fn kernel_source(kernel: Kernel, operand: i32, perturbation: Option<Perturbation
              enum UnusedKind { Alpha, Beta(i32) }\n\
              fn unused_helper(z: i32) -> i32 { z * 31 + 7 }\n"
         }
+        Some(Perturbation::ColdFuture) => "async fn delayed(x: i32) -> i32 { x + 1 }\n",
         Some(Perturbation::ColdAllocBranch) => "struct ColdBox { var x: i32, var y: i32 }\n",
         Some(Perturbation::ExtractedHelper) => {
             "fn extracted_step(acc: i32, step: i32) -> i32 { acc + step }\n"
@@ -101,6 +108,13 @@ fn kernel_source(kernel: Kernel, operand: i32, perturbation: Option<Perturbation
     };
 
     let cold_stmt = match perturbation {
+        Some(Perturbation::ColdFormat) => {
+            r#"        if cold { val msg = "err:{i}:{operand}"; acc = acc + (msg.len() as i32); };
+"#
+        }
+        Some(Perturbation::ColdFuture) => {
+            "        if cold { val pending = delayed(i); acc = acc + 1; };\n"
+        }
         Some(Perturbation::ColdScalarBranch) => "        if cold { acc = acc + i * 3; };\n",
         Some(Perturbation::ColdAllocBranch) => {
             "        if cold { val cb = ColdBox { x: i, y: acc }; acc = acc + cb.x; };\n"
@@ -331,49 +345,7 @@ fn assert_no_cliff(
     }
 }
 
-/// Probe whether an untaken cold branch containing String interpolation poisons JIT eligibility.
-/// Recorded as a diagnostic finding rather than hiding or masking a backend gap.
-fn probe_cold_string_poison(cancel: &CancellationToken) -> Option<String> {
-    let source = r#"use alloc::string::String;
-use core::cmp::{PartialEq, PartialOrd};
-pub fn kernel(limit: i32, operand: i32, cold: bool) -> i32 {
-    var i = 0;
-    var acc = 0;
-    while i < limit {
-        if cold {
-            val msg: String = "err:{i}:{operand}";
-            acc = acc + (msg.len() as i32);
-        };
-        acc = acc + i + operand;
-        i = i + 1;
-    };
-    acc
-}
-fn main() -> i32 { kernel(16, 3, false) }
-"#;
-    let product = compile(source, cancel);
-    match link(product, Route::Jit, cancel) {
-        Ok(program) => {
-            let run = run_i32_call(&program, "kernel", (64, 3, false), cancel);
-            if !run.actual_native || run.events["vm"] != 0 {
-                Some(format!(
-                    "cold-string-interp fell back to VM: actual_native={} vm={}",
-                    run.actual_native, run.events["vm"]
-                ))
-            } else if run.work.allocations > 0 {
-                Some(format!(
-                    "cold-string-interp allocated on untaken cold path: allocations={}",
-                    run.work.allocations
-                ))
-            } else {
-                None
-            }
-        }
-        Err(err) => Some(format!("cold-string-interp rejected JIT entry: {err}")),
-    }
-}
-
-/// Check the full `(6 kernels x 5 perturbations)` matrix for one deterministic seed operand.
+/// Compare every kernel against each perturbation with the same operand.
 pub fn run_seed(seed: u64) -> CliffReport {
     let cancel = CancellationToken::default();
     let operand = ((seed % 19) as i32) + 1;
@@ -423,6 +395,28 @@ pub fn run_seed(seed: u64) -> CliffReport {
                 )
             });
 
+            if matches!(
+                perturbation,
+                Perturbation::ColdFormat | Perturbation::ColdFuture
+            ) {
+                let args = (16, operand, true);
+                let expected = run_i32_call(&changed_vm, "kernel", args, &cancel);
+                let actual = run_i32_call(&changed_jit, "kernel", args, &cancel);
+                assert!(
+                    actual.actual_native
+                        && actual.events["vm"] == 0
+                        && expected.equivalent(&actual),
+                    "JIT-CLIFF taken {kernel:?} + {perturbation:?} {:?}",
+                    actual.events
+                );
+                assert!(
+                    actual.work.allocations >= args.0 as usize,
+                    "missing cold construction {kernel:?} + {perturbation:?}"
+                );
+                report.taken_checks += 1;
+                report.jit_runs += 1;
+            }
+
             let metrics = SIZES.map(|size| {
                 let args = (size, operand, false);
                 let expected = run_i32_call(&base_vm, "kernel", args, &cancel);
@@ -462,6 +456,20 @@ pub fn run_seed(seed: u64) -> CliffReport {
 
                 let base_w = measure(&base_jit, "base");
                 let changed_w = measure(&changed_jit, "perturbed");
+                if matches!(
+                    perturbation,
+                    Perturbation::ColdFormat | Perturbation::ColdFuture
+                ) {
+                    assert_eq!(
+                        (
+                            changed_w.helpers,
+                            changed_w.allocations,
+                            changed_w.collections
+                        ),
+                        (base_w.helpers, base_w.allocations, base_w.collections),
+                        "JIT-CLIFF untaken {kernel:?} + {perturbation:?} size={size}"
+                    );
+                }
                 report.jit_runs += 4;
                 (base_w, changed_w)
             });
@@ -469,12 +477,6 @@ pub fn run_seed(seed: u64) -> CliffReport {
             assert_no_cliff("seed", kernel, perturbation, &metrics);
             report.pairs_checked += 1;
         }
-    }
-
-    if seed == 0
-        && let Some(finding) = probe_cold_string_poison(&cancel)
-    {
-        report.cold_poison_findings.push(finding);
     }
 
     report

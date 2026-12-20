@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LANGUAGE = ROOT / "crates/kagari/tests/fixtures/language"
 DIRECTORIES = (LANGUAGE, ROOT / "examples/syntax")
 ROUTED = {
-    "i32", "i64", "bool", "format", "calls", "lines", "package", "shift",
+    "i32", "i64", "bool", "calls", "lines", "package", "shift",
     "callback", "carriers",
 }
 CONTRACTS = ROUTED | {
@@ -58,7 +58,6 @@ def owners(*args: str) -> str:
 def verify(registered: dict[str, str], output: str) -> None:
     covered = set()
     routes = Counter()
-    interpreted = set()
     for line in output.splitlines():
         if not line.startswith(("KAGARI-COVERED ", "KAGARI-ROUTE ")):
             continue
@@ -69,12 +68,7 @@ def verify(registered: dict[str, str], output: str) -> None:
                 raise SystemExit(f"Duplicate or incorrect contract in {line!r}")
             covered.add(path)
         else:
-            if value == "interpreted" and contract == "format":
-                interpreted.add(path)
-                value = "jit"
-            elif value == "native":
-                value = "jit"
-            elif value != "vm":
+            if value not in ("vm", "native"):
                 raise SystemExit(f"Unexpected execution route in {line!r}")
             routes[path, value] += 1
     missing = sorted(registered.keys() - covered)
@@ -84,13 +78,11 @@ def verify(registered: dict[str, str], output: str) -> None:
         (path + suffix, engine): 1
         for path, contract in registered.items() if contract in ROUTED
         for suffix in (("#lf", "#crlf") if contract == "lines" else ("",))
-        for engine in ("vm", "jit")
+        for engine in ("vm", "native")
     })
     if routes != expected:
         raise SystemExit(f"Missing routes {expected - routes}\nExtra routes {routes - expected}")
     print(f"Verified {len(covered)} contracts and {sum(routes.values())} stripped route checks")
-    if interpreted:
-        print(f"Interpreter on JIT engine for {sorted(interpreted)}")
 
 
 def main() -> None:

@@ -640,6 +640,8 @@ pub enum ConstructorKind {
     Named,
     /// Verified generated closures pin this exact body in this product.
     Closure(FunctionRef),
+    /// Runtime retains the selected resume body and checks parkable inputs.
+    Future,
     RefArray,
     /// Each pair of scalar arguments initializes one nine-byte element.
     WideArray,

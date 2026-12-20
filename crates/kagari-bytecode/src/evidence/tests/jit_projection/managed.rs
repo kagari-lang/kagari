@@ -89,9 +89,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         emit(function, opcode, operands);
     }
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel).unwrap();
     assert_eq!((body.param_count, body.ref_count), (2, 2));
     assert_eq!(
         body.refs.as_ref(),

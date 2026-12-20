@@ -11,6 +11,7 @@ use std::{
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::native::{jit::ProjectionRequest, scalar::Rejection};
 use kagari_exec::{
     ids::FunctionRef,
     jit::{JitBody, JitImage, LeafExport},
@@ -83,8 +84,22 @@ pub enum JitPreparationError {
     Cancelled,
     #[error("Compact JIT compilation failed: {0}")]
     Compile(String),
-    #[error("the requested artifact entry is not supported by the Compact JIT")]
-    UnsupportedEntry,
+    #[error("the requested artifact entry is not supported by the Compact JIT, {0}")]
+    UnsupportedEntry(EntryRejection),
+}
+
+/// The wire function is local to the candidate image or patch.
+#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
+pub enum EntryRejection {
+    #[error("missing artifact entry")]
+    Missing,
+    #[error("{function:?} failed projection, {reason}")]
+    Projection {
+        function: FunctionRef,
+        reason: Rejection,
+    },
+    #[error("backend omitted projected entry {0:?}")]
+    Backend(FunctionRef),
 }
 
 #[derive(Clone, Default)]
@@ -136,6 +151,20 @@ impl JitPreparationConfig {
         self.compiler.is_some()
     }
 
+    pub(crate) fn projection(&self, entry: Option<FunctionRef>) -> Option<ProjectionRequest> {
+        self.enabled().then(|| ProjectionRequest {
+            required: entry.filter(|_| self.require_entry),
+            #[cfg(feature = "jit-dump")]
+            on_rejection: if jit_metrics::enabled() {
+                Some(jit_metrics::rejection)
+            } else {
+                None
+            },
+            #[cfg(not(feature = "jit-dump"))]
+            on_rejection: None,
+        })
+    }
+
     pub(crate) fn tiered(&self) -> bool {
         self.tiered && !self.require_entry
     }
@@ -165,8 +194,13 @@ impl JitPreparationConfig {
             .prepare(bodies, cancel);
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let image = result?;
-        if self.require_entry && entry.is_some_and(|id| image.entry(id.index()).is_none()) {
-            return Err(JitPreparationError::UnsupportedEntry);
+        if self.require_entry
+            && let Some(id) = entry
+            && image.entry(id.index()).is_none()
+        {
+            return Err(JitPreparationError::UnsupportedEntry(
+                EntryRejection::Backend(id),
+            ));
         }
         Ok(image)
     }

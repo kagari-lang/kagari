@@ -147,7 +147,7 @@ fn source_free_checked_add_follows_the_guarded_value() {
     {
         let checked = names.map(|name| {
             let body = jit::project(&product, function_ref(&product, name), &cancel).unwrap();
-            let module = emit_ir(&[body], Unsupported::Reject, &cancel).unwrap();
+            let module = emit_ir(&[Some(body)], Unsupported::Reject, &cancel).unwrap();
             assert_eq!(module.selected, [true]);
             module.ir.contains("@llvm.uadd.with.overflow.i64")
         });
@@ -229,9 +229,7 @@ fn source_free_wrapping_keeps_exact_width_and_independent_scalar_traps() {
     };
     let product = load(INTEGERS);
     // The offline producer has no source settings and uses canonical calls.
-    let offline = jit::project(&product, function_ref(&product, "mul_wide"), &cancel)
-        .unwrap()
-        .unwrap();
+    let offline = jit::project(&product, function_ref(&product, "mul_wide"), &cancel).unwrap();
     assert_eq!(offline.overflow, OverflowPolicy::Wrapping);
     let mut backends = Backends::link(product, cancel.clone());
     backends.returns("add_byte", (u8::MAX, 1u8), 0u8);

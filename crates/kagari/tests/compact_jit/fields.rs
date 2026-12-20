@@ -570,9 +570,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
 fn field_stability_follows_each_declaration_and_receiver() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
-    let body = jit::project(&product, function_ref(&product, "sum_fields"), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = jit::project(&product, function_ref(&product, "sum_fields"), &cancel).unwrap();
     let mut accesses = [false; 4];
     for op in body.blocks.iter().flat_map(|block| &block.instructions) {
         if let JitInstruction::Field {

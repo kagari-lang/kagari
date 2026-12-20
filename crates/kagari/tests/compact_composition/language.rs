@@ -31,11 +31,10 @@ fn covered(contract: &str, path: &str) {
     println!("KAGARI-COVERED {contract} {path}");
 }
 
-fn stripped_route(contract: &str, path: &str, jit: bool, native: bool) {
+fn stripped_route(path: &str, jit: bool, native: bool) {
     let route = match (jit, native) {
         (false, false) => "vm",
         (true, true) => "native",
-        (true, false) if contract == "format" => "interpreted",
         _ => panic!("unexpected execution route for {path} (JIT {jit}, native {native})"),
     };
     println!("KAGARI-ROUTE {route} {path}");
@@ -66,16 +65,22 @@ fn scalar(
             .link(program, &cancel)
             .unwrap_or_else(|error| panic!("{path} link failed {error:?}"));
         let mut actor = linked.runtime(Default::default());
+        actor.start_backend_observation();
         let result = actor
             .run_entry(&cancel)
             .unwrap_or_else(|error| panic!("{path} execution failed {error:?}"));
         match contract {
-            "i32" | "format" | "lines" => assert_eq!(result.scalar::<i32>(), Some(42), "{path}"),
+            "i32" | "lines" => assert_eq!(result.scalar::<i32>(), Some(42), "{path}"),
             "bool" => assert_eq!(result.scalar::<bool>(), Some(true), "{path}"),
             "i64" => assert_eq!(result.scalar::<i64>(), Some(42), "{path}"),
             _ => unreachable!(),
         }
-        actor.jit_entries() > 0
+        let counts = actor.take_backend_observation().unwrap();
+        assert!(
+            counts.jit == 0 || counts.interpreted == 0,
+            "mixed scalar route {path} {counts:?}"
+        );
+        counts.jit > 0
     };
     assert!(!run(&routes[0].0, artifact.into_parts().0), "{path}");
     // Derive the variant from the input actually compiled, so repeating
@@ -95,7 +100,7 @@ fn scalar(
         path
     };
     for (engine, jit) in routes {
-        stripped_route(contract, path, *jit, run(engine, load(&bytes, &cancel)));
+        stripped_route(path, *jit, run(engine, load(&bytes, &cancel)));
     }
 }
 
@@ -135,7 +140,7 @@ fn scalar_contracts(#[case] family: &str) {
     let mut count = 0;
     for line in CONTRACTS.lines() {
         let (contract, path) = line.split_once(' ').unwrap();
-        if path.starts_with(family) && matches!(contract, "i32" | "format" | "bool" | "i64") {
+        if path.starts_with(family) && matches!(contract, "i32" | "bool" | "i64") {
             scalar(&session, &routes, contract, path, &input(path));
             covered(contract, path);
             count += 1;
@@ -314,6 +319,6 @@ fn run_stripped(bytes: &[u8], cancel: &CancellationToken, path: &str) {
         let executable = engine.link(load(bytes, cancel), cancel).unwrap();
         let mut actor = executable.runtime(Default::default());
         assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
-        stripped_route("calls", path, jit, actor.jit_entries() > 0);
+        stripped_route(path, jit, actor.jit_entries() > 0);
     }
 }

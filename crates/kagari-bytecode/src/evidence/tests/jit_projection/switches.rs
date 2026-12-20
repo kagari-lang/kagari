@@ -70,9 +70,7 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
     }
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     for (id, expected) in expected.into_iter().enumerate() {
-        let body = project(&program, FunctionRef::new(id), &cancel)
-            .unwrap()
-            .unwrap();
+        let body = project(&program, FunctionRef::new(id), &cancel).unwrap();
         let [entry, default, case] = body.blocks.as_slice() else {
             panic!("expected entry and two distinct destinations");
         };
@@ -150,9 +148,7 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
         }
     }
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel).unwrap();
     let [head, shared, join] = body.blocks.as_slice() else {
         panic!("expected the original default and the common continuation");
     };
@@ -203,9 +199,7 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
             value: JitSlot::Scalar(sum)
         }
     );
-    let gap = project(&program, FunctionRef::new(1), &cancel)
-        .unwrap()
-        .unwrap();
+    let gap = project(&program, FunctionRef::new(1), &cancel).unwrap();
     let ScalarTerminator::Select(s) = &gap.blocks[0].terminator else {
         panic!("expected the consecutive keys and the residual switch");
     };
@@ -214,16 +208,12 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
         &gap.blocks[s.default].terminator,
         ScalarTerminator::Switch { slot, cases, default: 1 } if *slot == s.slot && cases == &[(2, 1)]
     ));
-    let incompatible = project(&program, FunctionRef::new(2), &cancel)
-        .unwrap()
-        .unwrap();
+    let incompatible = project(&program, FunctionRef::new(2), &cancel).unwrap();
     assert!(matches!(
         incompatible.blocks[0].terminator,
         ScalarTerminator::Switch { .. }
     ));
-    let wide = project(&program, FunctionRef::new(3), &cancel)
-        .unwrap()
-        .unwrap();
+    let wide = project(&program, FunctionRef::new(3), &cancel).unwrap();
     assert!(matches!(
         &wide.blocks[0].terminator,
         ScalarTerminator::Switch { slot, cases, .. }
@@ -279,9 +269,7 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
         emit(body, opcode, operands);
     }
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel).unwrap();
     let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
         panic!("expected one folded selection");
     };

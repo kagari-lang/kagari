@@ -7,8 +7,11 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is 04.** Preserve the [trait-order and two-root cases](scale-audit/evidence.md)
-as controls on the baseline revision. Time a clean build, an unchanged
+**Next up is 04.** The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
+closed the synchronous formatting and cold Future gaps locally. Keep the
+cliff matrix and required-entry rejection controls. Preserve the
+[trait-order and two-root cases](scale-audit/evidence.md) on the baseline
+revision. Time a clean build, an unchanged
 rebuild and one edit on the same 100k mixed application in all three
 [package configurations](#cross-package-build-measurements). Measure
 cache work in those builds. Use the same revision for compiler memory
@@ -1082,8 +1085,8 @@ current baseline. Their open acceptance conditions still apply.
    passed local R0–R6 checks and independent review. P2b-V keeps dependent bounds
    in source analysis and checks their concrete uses in Compact. The
    [language inventory](testing.md#executable-language-inventory) checks
-   283 input contracts and 520 stripped execution records in CI. Two
-   string interpolation cases remain interpreted on the JIT engine.
+   283 input contracts and 520 stripped execution records in CI. Both
+   interpolation programs now require native execution.
 -  **[P2b-V — Compact verification](native-execution-architecture-design.md#na05-c-p2b-v-compact-verification).**
    [V0 inventory and controls](native-execution-architecture-design.md#v0-consumer-audit-and-controls)
    and the initial [V1 specification](spec/bytecode.md) completed

@@ -1,6 +1,6 @@
 mod arrays;
 
-use super::{effect, frame_effect, project};
+use super::{effect, project};
 use crate::{
     program::contract::{BodyRole, Native},
     program::{
@@ -97,16 +97,12 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
     for (target, extent) in [(1, 2), (2, 32770)] {
-        let body = project(&sealed, FunctionRef::new(target), &cancel)
-            .unwrap()
-            .unwrap();
+        let body = project(&sealed, FunctionRef::new(target), &cancel).unwrap();
         assert_eq!(body.slots.len() + body.outgoing_scalars, extent);
         assert!(!body.banked());
     }
     {
-        let projected = project(&sealed, FunctionRef::new(0), &cancel)
-            .unwrap()
-            .unwrap();
+        let projected = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
         let ops = &projected.blocks[0].instructions;
         let mut private = 0;
         let args = projected.ssa;
@@ -190,9 +186,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
 
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let body = project(&sealed, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
     assert_eq!(body.outgoing_scalars, 2);
     let args = body.ssa;
     assert_eq!(args.operands[..], [0, 1]);
@@ -294,9 +288,7 @@ fn pending_calls_preserve_loop_inputs_and_drop_replaced_destinations() {
     fixture.body(identity);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let projected = project(&sealed, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let projected = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
     let roots = projected.ssa.local_roots.unwrap().map;
     // Slot 64 survives only via the back edge. Slot 65 survives the
     // second call via the exit edge. The final return reads the new 1.
@@ -436,9 +428,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     assert_eq!(arguments(4), [Root(0), Scalar(0)]);
     assert_eq!(operands.operations[6].reads, [Some(Root(1)), None, None]);
     assert_eq!(arguments(6), [Scalar(0)]);
-    let creator = project(&sealed, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let creator = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
     assert_eq!((creator.param_count, creator.ref_count), (2, 1));
     // The capture belongs to the input snapshot by construction time.
     // The closure receiver stays live until its target owns the call.
@@ -543,9 +533,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             })),
         ]
     );
-    let closure = project(&sealed, FunctionRef::new(1), &cancel)
-        .unwrap()
-        .unwrap();
+    let closure = project(&sealed, FunctionRef::new(1), &cancel).unwrap();
     assert_eq!((closure.param_count, closure.ref_count), (2, 1));
     assert_eq!(closure.ssa.homes[2], Home::Root(0));
     assert_eq!(closure.slots, [ValueType::I32, ValueType::I64]);
@@ -663,9 +651,7 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
     fixture.body(body);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let body = project(&sealed, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
     let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
         panic!("expected folded switch");
     };
@@ -803,9 +789,7 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     fixture.body(body);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let projected = project(&sealed, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let projected = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
     let args = &projected.ssa;
     // The native signature is (String, Bool), the bank order is scalar then root.
     let [input, root] = args.operands[..] else {
@@ -1018,7 +1002,6 @@ fn jit_projection_effects_keep_typed_local_roles_and_missing_inputs() {
             temporary: None,
             outgoing: Outgoing::Unchanged,
         };
-        assert!(frame_effect(opcode), "{opcode:?}");
         assert_eq!(
             effect(19, &operation),
             JitInstruction::Effect {

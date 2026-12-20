@@ -208,7 +208,7 @@ i32 language/standard_traits/structurally_dynamic_standard_traits_dispatch_throu
 lines language/string_interpolation/line_rules/raw_and_multiline_values_survive_source_artifacts_and_jit.kgr
 i32 language/string_interpolation/ordinary/canonical_protocols_format_each_binding_once_in_order.kgr
 i32 language/string_interpolation/ordinary/formatting_generic_values_uses_their_implementation.kgr
-format language/string_interpolation/ordinary/interpolation_executes_across_source_artifacts_and_jit.kgr
+i32 language/string_interpolation/ordinary/interpolation_executes_across_source_artifacts_and_jit.kgr
 i32 language/string_interpolation/ordinary/interpolation_reads_and_formats_each_occurrence_before_the_next.kgr
 i32 language/string_interpolation/ordinary/propagation_and_return_skip_later_parts.kgr
 trap language/string_interpolation/traps/formatter_traps_keep_the_origin_and_release_execution_roots.kgr
@@ -273,7 +273,7 @@ i32 syntax/positional-patterns.kgr
 i32 syntax/ranges.kgr
 i32 syntax/result-option.kgr
 i32 syntax/standard-traits.kgr
-format syntax/string-interpolation.kgr
+i32 syntax/string-interpolation.kgr
 i32 syntax/struct-update.kgr
 i32 syntax/trait-inheritance.kgr
 i32 syntax/try-protocols.kgr

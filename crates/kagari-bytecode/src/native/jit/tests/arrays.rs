@@ -97,9 +97,7 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     let op = &sealed.flow(FunctionRef::new(0)).operands.operations[ordinal];
     assert_eq!(op.outgoing, Outgoing::LocalRefs(1..2));
     assert_eq!((op.temporary, op.write), (Some(Root(6)), Some(Root(1))));
-    let body = project(&sealed, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
     let [entry, header, ret, back] = body.blocks.as_slice() else {
         panic!("expected the loop, its exit and its backedge");
     };
@@ -350,9 +348,7 @@ fn jit_projection_proves_only_indices_below_every_incoming_length() {
     fixture.body(body);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let body = project(&sealed, FunctionRef::new(0), &cancel)
-        .unwrap()
-        .unwrap();
+    let body = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
     let proofs = Guards::derive(&body, &cancel).unwrap();
     let bounds = body
         .blocks

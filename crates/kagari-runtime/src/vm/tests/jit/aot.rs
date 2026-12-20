@@ -87,9 +87,7 @@ fn image(
             (_, BodyRole::Captured) => (None, call_other),
             _ => continue,
         };
-        let projected = project(product, FunctionRef::new(index), &cancel)
-            .unwrap()
-            .unwrap();
+        let projected = project(product, FunctionRef::new(index), &cancel).unwrap();
         assert_eq!((projected.param_count, projected.outgoing_scalars), (0, 0));
         assert_eq!((projected.ref_count, projected.outgoing_refs), (0, 0));
         assert!(projected.refs.is_empty());
@@ -220,7 +218,7 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
     let (draft, leaf) = jit_exclusion_fixture(37);
     let verified = VerifiedCompactProgram::new(draft, &cancel).unwrap();
     let bodies: Vec<_> = (0..verified.program().functions.len())
-        .map(|i| project(&verified, FunctionRef::new(i), &cancel).unwrap())
+        .map(|i| Some(project(&verified, FunctionRef::new(i), &cancel).unwrap()))
         .collect();
     let native = ScalarShim::new(leaf, SHIM_STACK_BYTES)
         .prepare(&bodies, &cancel)

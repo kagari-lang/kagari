@@ -30,8 +30,8 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
         .unwrap()
         .require_jit_entry();
     let program = engine.link(product, &cancel).unwrap();
-    let fallback = program
-        .bind::<(i32, i32, u64), i32>("interpreted_only")
+    let lookup = program
+        .bind::<(i32, i32, u64), i32>("formatted_lookup")
         .unwrap();
     let mut actor = program.runtime(Default::default());
     let entries = actor.jit_entries();
@@ -61,17 +61,17 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
         "scheduled main and its array-returning callee must both enter JIT"
     );
 
-    let before_fallback = actor.jit_entries();
+    let before_lookup = actor.jit_entries();
     assert_eq!(
         actor
-            .call_with_cancel(fallback, (9, -7, 1), &cancel)
+            .call_with_cancel(lookup, (9, -7, 1), &cancel)
             .unwrap(),
         -7
     );
     assert_eq!(
         actor.jit_entries(),
-        before_fallback,
-        "the formatting-based lookup must stay interpreted even with a required native entry"
+        before_lookup + 1,
+        "the stripped formatting lookup must enter native code"
     );
 }
 

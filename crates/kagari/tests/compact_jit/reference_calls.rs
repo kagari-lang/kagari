@@ -70,7 +70,9 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
         .unwrap()
         .identity
         .clone();
-    let program = link_jit(product, &cancel);
+    let program = super::mixed_engine(core_engine(&cancel).unwrap(), &product, "middle")
+        .link(product, &cancel)
+        .unwrap();
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let caller = program
@@ -287,7 +289,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         },
     )
     .unwrap();
-    let engine = with_jit(engine).unwrap();
+    let engine = super::mixed_engine(engine, &product, "middle");
     let program = engine.link(product, &cancel).unwrap();
     let scoped = program
         .bind_scoped::<i32, (), i32>("scoped", &schema)
@@ -399,7 +401,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         &cancel,
     );
     opcode_pc(&product, "array_ref_rw", Opcode::ArraySetRef);
-    let program = engine.link(product, &cancel).unwrap();
+    let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
     let array_ref_rw = program.bind::<(), i32>("array_ref_rw").unwrap();
     let mut actor = program.runtime(Default::default());
     actor.register_host::<Player, _>(&schema, 0_i32).unwrap();

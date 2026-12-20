@@ -108,6 +108,7 @@ fn jit_cliff_matrix_sample() {
     use crate::jit_cliff;
 
     let report = jit_cliff::run_seed(0);
-    assert_eq!(report.pairs_checked, 30);
+    assert_eq!(report.pairs_checked, 42);
+    assert_eq!(report.taken_checks, 12);
     assert!(report.inline_witnesses >= 2);
 }

@@ -163,7 +163,10 @@ pub fn link_with_engine(
 }
 
 pub fn required_jit_ineligible(error: &LinkError) -> bool {
-    matches!(error, LinkError::Jit(JitPreparationError::UnsupportedEntry))
+    matches!(
+        error,
+        LinkError::Jit(JitPreparationError::UnsupportedEntry(_))
+    )
 }
 
 pub fn reseal(
