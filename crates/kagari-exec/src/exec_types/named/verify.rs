@@ -1,13 +1,14 @@
 //! Bounded source-independent validation of authored declaration contracts.
 
-use crate::declarations::{
-    callable::CallableImplementation, native::method_context_valid, verify::function_valid,
-};
-use crate::exec_types::identity::last_segment;
 use crate::{
+    declarations::{
+        FnDecl, callable::CallableImplementation, native::method_context_valid,
+        verify::function_valid,
+    },
     decode_limits::MAX_NESTED_RECORDS,
     exec_types::{
         ConcreteFunctionIdentity, PublicItem,
+        identity::last_segment,
         named::{NamedContract, NamedDeclaration},
     },
     layout::LayoutValidationError,
@@ -20,7 +21,7 @@ use kagari_base::{
 use kagari_types::{
     language::conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
     ty::{
-        Ty, TyKind,
+        GenericParam, Ty, TyKind,
         matching::matches_except_projections,
         substitution::TypeSubstitution,
         validation::{Parameters, bounds_valid, parameters, type_valid},
@@ -249,14 +250,30 @@ pub fn signature_matches(
     let NamedContract::Function(function) = &record.contract else {
         return false;
     };
+    applied_signature_matches(function, &[], identity, semantic, cancel)
+}
+
+/// Methods bind their enclosing impl parameters before their own. Apply the
+/// same projection and concrete slot rules to both kinds of Script body.
+pub(in crate::exec_types) fn applied_signature_matches(
+    function: &FnDecl,
+    owner: &[GenericParam],
+    identity: &ConcreteFunctionIdentity,
+    semantic: &impl FunctionTypeFacts,
+    cancel: &CancellationToken,
+) -> bool {
     let arguments = &identity.arguments;
-    if arguments.len() != function.signature.generic_params.len()
+    if arguments.len() != owner.len() + function.signature.generic_params.len()
         || function.signature.params.len() != semantic.params().len()
     {
         return false;
     }
     let mut substitution = TypeSubstitution::default();
-    for (parameter, argument) in function.signature.generic_params.iter().zip(arguments) {
+    for (parameter, argument) in owner
+        .iter()
+        .chain(&function.signature.generic_params)
+        .zip(arguments)
+    {
         substitution.bind(&parameter.owner, parameter.position, argument);
     }
     let apply = |ty| substitution.apply(ty, cancel).ok();

@@ -20,10 +20,6 @@ impl CompactBinding {
         typed::<CharAt>().into_binding()
     }
 
-    pub(crate) fn string_char_width() -> Self {
-        typed::<CharWidth>().into_binding()
-    }
-
     pub(crate) fn string_word_start() -> Self {
         typed::<WordBoundary<true>>().into_binding()
     }
@@ -73,17 +69,6 @@ impl NativeFn for CharAt {
             .chars()
             .next()
             .ok_or(INVALID_OFFSET)
-    }
-}
-
-struct CharWidth;
-
-impl NativeFn for CharWidth {
-    type Args = (char,);
-    type Output = u64;
-
-    fn call(_: &mut NativeCtx<'_, '_>, (ch,): (char,)) -> Result<u64, NativeFault> {
-        Ok(ch.len_utf8() as u64)
     }
 }
 

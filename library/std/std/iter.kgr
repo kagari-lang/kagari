@@ -11,6 +11,7 @@ pub use core::iter::{
     EnumerateIterator,
     FilterIterator,
     FilterMapIterator,
+    FlattenIterator,
     FromIterator,
     Iterable,
     Iterator,
@@ -18,7 +19,9 @@ pub use core::iter::{
     MapIterator,
     Product,
     SkipIterator,
+    SkipWhileIterator,
     Sum,
     TakeIterator,
-    ZipIterator
+    TakeWhileIterator,
+    ZipIterator,
 };

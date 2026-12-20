@@ -7,7 +7,10 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is 04.** The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
+**Next up is 04.** Include the [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
+and matching Core and Std images in the baseline. Keep the remaining
+[API decisions](stdlib-expansion-plan.md#remaining-api-decisions) independent
+of the scale measurements. The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
 closed the synchronous formatting and cold Future gaps locally. Keep the
 cliff matrix and required-entry rejection controls. Preserve the
 [trait-order and two-root cases](scale-audit/evidence.md) on the baseline
@@ -1952,7 +1955,8 @@ history; performance work is separate.
 ### Collection follow-ups
 
 The [Std expansion plan](stdlib-expansion-plan.md) owns new library features and
-keeps the deferred content protocols and list fixtures separate from acceptance.
+tracks remaining content Hash and list work separately. The four concrete
+collections now support conditional Eq and empty Default construction.
 The [library inventory](standard-library-inventory.md) records requested
 IndexMap/IndexSet/BTreeMap/BTreeSet products; the external fixed-key B-tree is
 not one of them. Transparent collection serialization and Serde sequence/map

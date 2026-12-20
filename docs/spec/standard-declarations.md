@@ -89,7 +89,7 @@ The authored `core::iter::Iterator` trait owns `next` and fixed-signature
 consumers such as `find`. The blanket `core::iter::IteratorExt` trait supplies
 the adapters and generic reductions. Its `map<U>` accepts
 `fn(Self::Item) -> U` and returns `core::iter::MapIterator<Self, U>`.
-All eight adapters retain the source cursor type. Zip and Chain also
+The adapters retain the source cursor type. Zip and Chain also
 retain the second source's `Iter`. See [iteration](builtins.md#iteration-protocols)
 for signatures and pull order.
 

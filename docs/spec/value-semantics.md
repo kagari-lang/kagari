@@ -231,7 +231,7 @@ PartialEq and remains stable through mutation and GC relocation.
 | Tuple | Conditional corresponding members | Conditional member hashes | Builtin |
 | Core Option / Result / Ordering / Bound / ControlFlow | Conditional variant/member comparison | Conditional variant/member hashes | Core library |
 | Array | Conditional ordered contents, PartialEq only | None | Core Script |
-| Vec / HashMap / HashSet | Conditional contents, PartialEq only | None | Std Script |
+| Vec / HashMap / HashSet | Conditional content PartialEq and Eq | None | Std Script |
 | VecDeque | Ordered contents, conditional PartialEq and Eq | None | Std Script |
 | Unit / bool / char / integers / String | Value | Value | Builtin |
 | Float | IEEE comparison, PartialEq only | None | Builtin |

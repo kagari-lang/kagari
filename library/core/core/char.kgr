@@ -18,12 +18,83 @@ use core::convert::{From, TryFrom};
 
 use core::default::Default;
 
+use core::option::Option;
+
 use core::result::Result;
 
 /// A Unicode scalar conversion error. See the module example for `TryFrom`.
 pub enum CharTryFromError {
     /// The `InvalidScalar` case of `CharTryFromError`. A Unicode scalar conversion error. InvalidScalar rejects surrogate values U+D800 through U+DFFF and values above U+10FFFF.
     InvalidScalar,
+}
+
+impl char {
+    /// Returns whether the character is an ASCII scalar.
+    pub native fn is_ascii(self) -> bool;
+
+    /// Returns whether the character is an ASCII decimal digit.
+    pub native fn is_ascii_digit(self) -> bool;
+
+    /// Returns whether the character is an ASCII letter.
+    pub native fn is_ascii_alphabetic(self) -> bool;
+
+    /// Returns whether the character is an ASCII letter or decimal digit.
+    pub native fn is_ascii_alphanumeric(self) -> bool;
+
+    /// Returns whether the character is an ASCII hexadecimal digit.
+    pub native fn is_ascii_hexdigit(self) -> bool;
+
+    /// Returns whether the character is an ASCII lowercase letter.
+    pub native fn is_ascii_lowercase(self) -> bool;
+
+    /// Returns whether the character is an ASCII uppercase letter.
+    pub native fn is_ascii_uppercase(self) -> bool;
+
+    /// Returns whether the character is ASCII whitespace (space, tab, LF, FF or CR).
+    pub native fn is_ascii_whitespace(self) -> bool;
+
+    /// Returns whether the character is alphabetic in Unicode.
+    pub native fn is_alphabetic(self) -> bool;
+
+    /// Returns whether the character is alphabetic or numeric in Unicode.
+    pub native fn is_alphanumeric(self) -> bool;
+
+    /// Returns whether the character is numeric in Unicode.
+    pub native fn is_numeric(self) -> bool;
+
+    /// Returns whether the character is Unicode whitespace.
+    pub native fn is_whitespace(self) -> bool;
+
+    /// Returns whether the character is a Unicode control character.
+    pub native fn is_control(self) -> bool;
+
+    /// Returns whether the character is lowercase in Unicode.
+    pub native fn is_lowercase(self) -> bool;
+
+    /// Returns whether the character is uppercase in Unicode.
+    pub native fn is_uppercase(self) -> bool;
+
+    /// Number of bytes needed to encode this scalar in UTF-8.
+    pub native fn len_utf8(self) -> u64;
+
+    /// Number of 16-bit code units needed to encode this scalar in UTF-16.
+    pub native fn len_utf16(self) -> u64;
+
+    /// Decodes an ASCII digit, ignoring case. Invalid digits or radices outside 2..=36 give None.
+    pub native fn to_digit(self, radix: u32) -> Option<u32>;
+
+    /// Encodes a digit with lowercase letters. Invalid digits or radices outside 2..=36 give None.
+    pub native fn from_digit(digit: u32, radix: u32) -> Option<char>;
+
+    /// Lowercases a single scalar. The mapping can yield several scalars.
+    pub fn to_lowercase(self) -> String {
+        String::from_char(self).to_lowercase()
+    }
+
+    /// Uppercases a single scalar. The mapping can yield several scalars.
+    pub fn to_uppercase(self) -> String {
+        String::from_char(self).to_uppercase()
+    }
 }
 
 impl Default for char {

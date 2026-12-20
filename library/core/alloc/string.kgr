@@ -6,15 +6,21 @@
 //! fn clean(text: String) -> String { text.trim() }
 //! ```
 
+use core::char as _;
+
 use core::cmp::{Ord, Ordering, PartialOrd};
 
 use core::default::Default;
 
 use core::iter::{Iterable, Iterator};
 
+use core::ops::Add;
+
 use core::option::{None, Option, Some};
 
 use core::result::{Err, Ok, Result};
+
+use core::str::FromStr;
 
 /// Immutable UTF-8 text. Both `""` and `"é"` are `String` literals; `'é'` is
 /// a `char`. Passing a string to a function cannot change its contents.
@@ -66,8 +72,6 @@ native fn byte_at(source: String, offset: u64) -> u8;
 
 native fn char_at(source: String, offset: u64) -> char;
 
-native fn char_width(ch: char) -> u64;
-
 native fn find_from(source: String, pattern: String, offset: u64) -> Option<u64>;
 
 native fn word_start(source: String, offset: u64) -> u64;
@@ -81,7 +85,25 @@ impl Default for String {
     native fn default() -> String;
 }
 
+impl Add<String> for String {
+    type Output = String;
+
+    /// Concatenates two strings. Use a single builder for a long sequence of appends.
+    fn add(self, rhs: String) -> String {
+        // Each input length fits u32. The builder checks the combined size.
+        val output = StringBuilder::with_capacity(self.len() + rhs.len());
+        output.push_str(self);
+        output.push_str(rhs);
+        output.to_string()
+    }
+}
+
 impl String {
+    /// Parses the entire string using the destination's parser and error type.
+    pub fn parse<T: FromStr>(self) -> Result<T, T::Err> {
+        T::from_str(self)
+    }
+
     /// Traverse Unicode scalar values in source order without copying the text.
     pub fn chars(self) -> Chars {
         Chars { source: self, position: 0u64 }
@@ -239,7 +261,7 @@ impl String {
                     if at == len {
                         break;
                     }
-                    search += char_width(char_at(self, at));
+                    search += char_at(self, at).len_utf8();
                 }
             } else {
                 break;
@@ -352,7 +374,7 @@ impl String {
 /// A lazy scalar cursor. Copies share progress.
 pub struct Chars {
     val source: String,
-    var position: u64
+    var position: u64,
 }
 
 impl Iterator for Chars {
@@ -364,7 +386,7 @@ impl Iterator for Chars {
         }
         val ch = char_at(self.source, self.position);
         val item = Some(ch);
-        self.position += char_width(ch);
+        self.position += ch.len_utf8();
         item
     }
 }
@@ -381,7 +403,7 @@ impl Iterable for Chars {
 /// A lazy cursor over scalar values and UTF-8 byte offsets. Copies share progress.
 pub struct CharIndices {
     val source: String,
-    var position: u64
+    var position: u64,
 }
 
 impl Iterator for CharIndices {
@@ -393,7 +415,7 @@ impl Iterator for CharIndices {
         }
         val ch = char_at(self.source, self.position);
         val item = Some((self.position, ch));
-        self.position += char_width(ch);
+        self.position += ch.len_utf8();
         item
     }
 }
@@ -410,7 +432,7 @@ impl Iterable for CharIndices {
 /// A lazy UTF-8 byte cursor. Copies share progress.
 pub struct Bytes {
     val source: String,
-    var position: u64
+    var position: u64,
 }
 
 impl Iterator for Bytes {
@@ -438,7 +460,7 @@ impl Iterable for Bytes {
 /// A lazy line cursor. Copies share progress.
 pub struct Lines {
     val source: String,
-    var position: u64
+    var position: u64,
 }
 
 impl Iterator for Lines {
@@ -480,7 +502,7 @@ pub struct Split {
     val source: String,
     val sep: String,
     var position: u64,
-    var leading: bool
+    var leading: bool,
 }
 
 impl Iterator for Split {
@@ -500,7 +522,7 @@ impl Iterator for Split {
         }
         if self.sep.is_empty() {
             if start < len {
-                val end = start + char_width(char_at(self.source, start));
+                val end = start + char_at(self.source, start).len_utf8();
                 val item = Some(self.source.slice(start, end));
                 self.position = end;
                 return item;
@@ -528,7 +550,7 @@ impl Iterable for Split {
 /// A lazy Unicode whitespace split cursor. Copies share progress.
 pub struct SplitWhitespace {
     val source: String,
-    var position: u64
+    var position: u64,
 }
 
 impl Iterator for SplitWhitespace {
@@ -560,7 +582,7 @@ impl Iterable for SplitWhitespace {
 /// A shared, mutable UTF-8 buffer. Materialized strings are immutable snapshots.
 pub struct StringBuilder {
     var bytes: [u8],
-    var length: u64
+    var length: u64,
 }
 
 impl StringBuilder {
@@ -615,7 +637,7 @@ impl StringBuilder {
     /// Append one Unicode scalar, encoded as UTF-8.
     pub fn push_char(self, ch: char) {
         val len = self.length;
-        val width = char_width(ch);
+        val width = ch.len_utf8();
         val needed = len + width;
         val bytes = self.storage(needed);
         var i = 0u64;

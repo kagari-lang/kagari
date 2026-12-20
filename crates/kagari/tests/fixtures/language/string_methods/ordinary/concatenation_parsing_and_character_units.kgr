@@ -1,0 +1,49 @@
+struct Code {
+    val n: i32,
+}
+
+impl core::str::FromStr for Code {
+    type Err = String;
+
+    fn from_str(text: String) -> Result<Self, String> {
+        if text == "ok" {
+            Ok(Code { n: 42 })
+        } else {
+            Err(text)
+        }
+    }
+}
+
+fn main() -> bool {
+    var order = 0;
+    val piece = |n: i32| {
+        order = order * 10 + n;
+        if n == 1 {
+            "4"
+        } else {
+            "2"
+        }
+    };
+    val text = piece(1) + piece(2);
+    val parsed: Result<i32, core::num::ParseError> = text.parse();
+    "ok".parse::<Code>().is_ok_and(|code| code.n == 42) &&
+        "bad".parse::<Code>().is_err_and(|input| input == "bad") &&
+        order == 12 &&
+        parsed.unwrap_or(0) == 42 &&
+        "42!".parse::<i32>().is_err() &&
+        "你" + "好" == "你好" &&
+        '😀'.len_utf8() == 4u64 &&
+        '😀'.len_utf16() == 2u64 &&
+        '３'.is_numeric() &&
+        !'３'.is_ascii_digit() &&
+        '7'.is_ascii_digit() &&
+        '中'.is_alphabetic() &&
+        '　'.is_whitespace() &&
+        !'　'.is_ascii_whitespace() &&
+        'ß'.to_uppercase() == "SS" &&
+        'A'.to_lowercase() == "a" &&
+        'F'.to_digit(16u32).unwrap_or(0u32) == 15u32 &&
+        char::from_digit(15u32, 16u32).unwrap_or('?') == 'f' &&
+        char::from_digit(0u32, 37u32).is_none() &&
+        '1'.to_digit(1u32).is_none()
+}

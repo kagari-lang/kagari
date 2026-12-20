@@ -22,7 +22,7 @@ const NO_BUCKET: u64 = !0u64;
 struct HashRow<K, V> {
     val hash: i64,
     val key: K,
-    val value: V
+    val value: V,
 }
 
 /// `slots[0..length]` lists occupied buckets. The inverse `positions` array
@@ -36,7 +36,7 @@ struct HashTable<K, V> where K: Eq + Hash {
     var slots: [u32],
     var used: u64,
     var length: u64,
-    var revision: u64
+    var revision: u64,
 }
 
 fn hash_bucket(hash: i64, mask: u64) -> u64 {
@@ -44,23 +44,63 @@ fn hash_bucket(hash: i64, mask: u64) -> u64 {
     (bits ^ (bits >> 32)) & mask
 }
 
+// Buckets use u32 indices. Leave at least a quarter free for terminating probes.
+fn bucket_count(current: u64, needed: u64) -> u64 {
+    var size = current;
+    while needed > size - size / 4u64 {
+        if size >= 4294967296u64 {
+            alloc::buffer::fail_bounds();
+        }
+        size *= 2u64;
+    }
+    size
+}
+
 impl<K, V> HashTable<K, V> where K: Eq + Hash {
-    fn new() -> Self {
-        val rows: Buffer<HashRow<K, V>> = Buffer::new(8u64);
+    fn with_capacity(capacity: u64) -> Self {
+        val size = bucket_count(8u64, capacity);
+        val rows: Buffer<HashRow<K, V>> = Buffer::new(size);
         HashTable<K, V> {
             guard: Guard::new(),
             rows,
-            positions: [0u32; 8],
-            slots: [0u32; 6],
+            positions: [0u32; size],
+            slots: [0u32; size - size / 4u64],
             used: 0u64,
             length: 0u64,
-            revision: 0u64
+            revision: 0u64,
         }
     }
 
     fn len(self) -> u64 {
         self.guard.check_read();
         self.length
+    }
+
+    // A deleted bucket might not be reused by the next insertion. Empty
+    // tables reset all positions before probing and can use the whole budget.
+    fn available_capacity(self) -> u64 {
+        if self.length == 0u64 {
+            self.slots.len()
+        } else {
+            self.length + (self.slots.len() - self.used)
+        }
+    }
+
+    fn capacity(self) -> u64 {
+        self.guard.check_read();
+        self.available_capacity()
+    }
+
+    fn reserve(self, additional: u64) {
+        self.guard.check_write();
+        val Some(needed) =
+            self.length.checked_add(additional) else {
+                alloc::buffer::fail_bounds();
+            };
+        if needed > self.available_capacity() {
+            val size = bucket_count(self.positions.len(), needed);
+            self.rebuild(size, None, self.revision);
+        }
     }
 
     fn checked_length(self, revision: u64) -> u64 {
@@ -189,34 +229,49 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
             if length > size / 2u64 {
                 size *= 2u64;
             }
-            val mask = size - 1u64;
-            val positions = [0u32; size];
-            val slots = [0u32; size - size / 4u64];
-            val rows: Buffer<HashRow<K, V>> = Buffer::new(size);
-            var i = 0u64;
-            while i < length {
-                val entry = if i == self.length {
-                    row
-                } else {
-                    self.row(i)
-                };
-                var target = hash_bucket(entry.hash, mask);
-                var step = 1u64;
-                while positions[target] != 0u32 {
-                    target = (target + step) & mask;
-                    step += 1u64;
-                }
-                rows.write(target, entry);
-                positions[target] = (i + 2u64) as u32;
-                slots[i] = target as u32;
-                i += 1u64;
-            }
-            self.rows = rows;
-            self.positions = positions;
-            self.slots = slots;
-            self.used = length;
+            self.rebuild(size, Some(row), revision);
+            return;
         }
         self.length = length;
+        self.revision = revision;
+    }
+
+    // Use cached hashes and preserve dense order. Publish only after all
+    // allocations and copies succeed, including the optional new entry.
+    fn rebuild(self, size: u64, pending: Option<HashRow<K, V>>, revision: u64) {
+        val mask = size - 1u64;
+        val positions = [0u32; size];
+        val slots = [0u32; size - size / 4u64];
+        val rows: Buffer<HashRow<K, V>> = Buffer::new(size);
+        var i = 0u64;
+        var extra = pending;
+        loop {
+            val entry = if i < self.length {
+                self.row(i)
+            } else {
+                val Some(row) =
+                    extra else {
+                        break;
+                    };
+                extra = None;
+                row
+            };
+            var target = hash_bucket(entry.hash, mask);
+            var step = 1u64;
+            while positions[target] != 0u32 {
+                target = (target + step) & mask;
+                step += 1u64;
+            }
+            rows.write(target, entry);
+            positions[target] = (i + 2u64) as u32;
+            slots[i] = target as u32;
+            i += 1u64;
+        }
+        self.rows = rows;
+        self.positions = positions;
+        self.slots = slots;
+        self.used = i;
+        self.length = i;
         self.revision = revision;
     }
 

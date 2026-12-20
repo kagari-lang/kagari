@@ -291,10 +291,19 @@ fn check_requirement(
     span: Span,
     diagnostics: &mut DiagnosticBuffer,
 ) -> Result<(), ImplementationSearchError> {
-    if !context
-        .catalog
-        .proves_requirement(required, actual, search)?
-    {
+    // For a partially known annotation only diagnose an impossible outer
+    // shape. A possible match cannot prove a bound or admit code generation.
+    let rejected = if actual.is_unresolved() {
+        context
+            .catalog
+            .implementation_count_bounded(required, actual, search)?
+            == 0
+    } else {
+        !context
+            .catalog
+            .proves_requirement(required, actual, search)?
+    };
+    if rejected {
         diagnostics.push(
             Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
                 type_name: display_type(context.declarations, actual),

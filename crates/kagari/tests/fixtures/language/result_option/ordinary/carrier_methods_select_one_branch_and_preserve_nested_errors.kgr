@@ -1,0 +1,49 @@
+use core::ops::ControlFlow;
+
+fn main() -> bool {
+    var calls = 0;
+    val fallback = || {
+        calls += 1;
+        17
+    };
+    val found = Some(20);
+    val absent: Option<i32> = None;
+    val mapped = found.filter(|n| n == 20).map(|n| n + 1).and_then(|n| Some(n * 2));
+    if mapped.unwrap_or_else(fallback) != 42 || calls != 0 {
+        return false;
+    }
+    if found.unwrap_or(fallback()) != 20 || absent.unwrap_or_else(fallback) != 17 || calls != 2 {
+        return false;
+    }
+    val missing = absent.ok_or_else(|| "missing");
+    val failed = missing.map_err(|s| s.len()).and_then(|n| Ok(n + 1));
+    val recovered: Result<i32, String> = failed.or_else(|len| Ok(len as i32));
+    val good = mapped.ok_or("error");
+    val nested: Result<Result<i32, String>, String> = Ok(missing);
+    val optional: Option<Result<i32, String>> = Some(missing);
+    val other: Result<Option<i32>, String> = Ok(None);
+    val stop: ControlFlow<String, i32> = ControlFlow::Break("stop");
+    val pass: ControlFlow<String, i32> = ControlFlow::Continue(21);
+    found.is_some() &&
+        absent.is_none() &&
+        absent.unwrap_or_default() == 0 &&
+        absent.or_else(|| mapped).is_some_and(|n| n == 42) &&
+        Some(found).flatten().unwrap_or(0) == 20 &&
+        good.is_ok() &&
+        good.map(|n| n / 2).is_ok_and(|n| n == 21) &&
+        good.ok().unwrap_or(0) == 42 &&
+        missing.is_err() &&
+        missing.unwrap_or_default() == 0 &&
+        missing.err().unwrap_or("") == "missing" &&
+        failed.unwrap_or_else(|n| n as i32) == 7 &&
+        recovered.unwrap_or(0) == 7 &&
+        nested.flatten().is_err_and(|msg| msg == "missing") &&
+        optional.transpose().is_err_and(|msg| msg == "missing") &&
+        other.transpose().is_none() &&
+        stop.is_break() &&
+        stop.continue_value().is_none() &&
+        stop.map_break(|s| s.len()).break_value().unwrap_or(0u64) == 4u64 &&
+        pass.is_continue() &&
+        pass.break_value().is_none() &&
+        pass.map_continue(|n| n * 2).continue_value().unwrap_or(0) == 42
+}

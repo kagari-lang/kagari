@@ -18,20 +18,25 @@ use core::option::{Option, Some, None};
 
 /// A shared hash table with no traversal-order guarantee.
 pub struct HashMap<K, V> where K: Eq + Hash {
-    val table: HashTable<K, V>
+    val table: HashTable<K, V>,
 }
 
 /// A live cursor over a map. Structural edits invalidate the next read.
 pub struct HashMapIter<K, V> where K: Eq + Hash {
     val values: HashMap<K, V>,
     var index: u64,
-    val revision: u64
+    val revision: u64,
 }
 
 impl<K, V> HashMap<K, V> where K: Eq + Hash {
     /// Constructs an empty map.
     pub fn new() -> Self {
-        val table: HashTable<K, V> = HashTable::new();
+        HashMap::with_capacity(0u64)
+    }
+
+    /// Creates an empty table with room for at least capacity entries.
+    pub fn with_capacity(capacity: u64) -> Self {
+        val table: HashTable<K, V> = HashTable::with_capacity(capacity);
         HashMap<K, V> { table }
     }
 
@@ -63,6 +68,16 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
             index += 1u64;
         }
         entries.to_array(length)
+    }
+
+    /// Guaranteed total entries before another rebuild, accounting for deleted buckets.
+    pub fn capacity(self) -> u64 {
+        self.table.capacity()
+    }
+
+    /// Reserves room for additional entries without calling key code or invalidating cursors.
+    pub fn reserve(self, additional: u64) {
+        self.table.reserve(additional);
     }
 
     /// Returns the number of entries.
@@ -187,6 +202,14 @@ impl<K, V> FromIterator<(K, V)> for HashMap<K, V> where K: Eq + Hash {
 impl<K, V> PartialEq for HashMap<K, V> where K: Eq + Hash, V: PartialEq {
     fn eq(self, other: Self) -> bool {
         table_eq(self.table, other.table)
+    }
+}
+
+impl<K, V> Eq for HashMap<K, V> where K: Eq + Hash, V: Eq {}
+
+impl<K, V> core::default::Default for HashMap<K, V> where K: Eq + Hash {
+    fn default() -> Self {
+        HashMap::new()
     }
 }
 

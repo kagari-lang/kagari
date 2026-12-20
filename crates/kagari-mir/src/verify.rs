@@ -429,6 +429,7 @@ fn verify_function(
         &module.abi.public_items,
         &function.instance,
         &function.semantic,
+        context.cancel,
     ) || !signature_matches(
         named.get(&function.instance.declaration).copied(),
         &function.instance,

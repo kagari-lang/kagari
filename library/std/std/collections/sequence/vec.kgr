@@ -22,7 +22,7 @@ pub struct Vec<T> {
     var buffer: Buffer<T>,
     var length: u64,
     var revision: u64,
-    val guard: Guard
+    val guard: Guard,
 }
 
 /// A shared cursor over a Vec. Structural edits invalidate the next read;
@@ -30,13 +30,18 @@ pub struct Vec<T> {
 pub struct VecIter<T> {
     val values: Vec<T>,
     var index: u64,
-    val revision: u64
+    val revision: u64,
 }
 
 impl<T> Vec<T> {
     /// Constructs an empty vector.
     pub fn new() -> Self {
-        val buffer: Buffer<T> = Buffer::new(0u64);
+        Vec::with_capacity(0u64)
+    }
+
+    /// Constructs an empty vector with room for at least this many elements.
+    pub fn with_capacity(capacity: u64) -> Self {
+        val buffer: Buffer<T> = Buffer::new(capacity);
         Vec<T> { buffer, length: 0u64, revision: 0u64, guard: Guard::new() }
     }
 
@@ -47,6 +52,17 @@ impl<T> Vec<T> {
         var index = 0u64;
         while index < length {
             buffer.write(index, source[index]);
+            index += 1u64;
+        }
+        Vec<T> { buffer, length, revision: 0u64, guard: Guard::new() }
+    }
+
+    /// Calls make once per index, in ascending order, directly into fresh storage.
+    pub fn from_fn(length: u64, make: fn(u64) -> T) -> Self {
+        val buffer: Buffer<T> = Buffer::new(length);
+        var index = 0u64;
+        while index < length {
+            buffer.write(index, make(index));
             index += 1u64;
         }
         Vec<T> { buffer, length, revision: 0u64, guard: Guard::new() }
@@ -65,6 +81,21 @@ impl<T> Vec<T> {
     /// Returns the element at `index`, or `None` if it is absent.
     pub fn get(self, index: u64) -> Option<T> {
         self.lookup(index)
+    }
+
+    /// Returns the first element, if present.
+    pub fn first(self) -> Option<T> {
+        self.lookup(0u64)
+    }
+
+    /// Returns the last element, if present.
+    pub fn last(self) -> Option<T> {
+        val length = self.size();
+        if length == 0u64 {
+            None
+        } else {
+            Some(self.buffer.read(length - 1u64))
+        }
     }
 
     /// Appends one element and returns the same vector.
@@ -113,17 +144,32 @@ impl<T> Vec<T> {
         self.take_at(index)
     }
 
+    /// Drops the suffix beyond length without changing the reserved capacity.
+    pub fn truncate(self, length: u64) {
+        self.guard.check_write();
+        if length < self.length {
+            self.drop_suffix(length);
+        }
+    }
+
     /// Removes every element without releasing the reserved capacity.
     pub fn clear(self) {
         self.clear_items();
     }
 
+    /// Number of elements that fit without growing the buffer.
+    pub fn capacity(self) -> u64 {
+        self.guard.check_read();
+        self.buffer.capacity()
+    }
+
     /// Reserves capacity for `additional` elements beyond the current length.
     pub fn reserve(self, additional: u64) {
         self.guard.check_write();
-        val Some(needed) = self.length.checked_add(additional) else {
-            alloc::buffer::fail_bounds();
-        };
+        val Some(needed) =
+            self.length.checked_add(additional) else {
+                alloc::buffer::fail_bounds();
+            };
         if needed > self.buffer.capacity() {
             self.buffer = self.grown_buffer(needed);
         }
@@ -241,12 +287,16 @@ impl<T> Vec<T> {
 
     fn clear_items(self) {
         self.guard.check_write();
+        self.drop_suffix(0u64);
+    }
+
+    fn drop_suffix(self, length: u64) {
         val revision = self.revision + 1u64;
         if revision == 0u64 {
             core::iter::fail_overflow();
         }
-        self.buffer.release(0u64, self.length);
-        self.length = 0u64;
+        self.buffer.release(length, self.length - length);
+        self.length = length;
         self.revision = revision;
     }
 
@@ -293,7 +343,7 @@ impl<T> Vec<T> {
         end: u64,
         scratch: Buffer<T>,
         original: u64,
-        compare: fn(T, T) -> Ordering
+        compare: fn(T, T) -> Ordering,
     ) {
         var left = start;
         var right = middle;
@@ -513,6 +563,14 @@ impl<T> PartialEq for Vec<T> where T: PartialEq {
             index += 1u64;
         }
         true
+    }
+}
+
+impl<T> Eq for Vec<T> where T: Eq {}
+
+impl<T> core::default::Default for Vec<T> {
+    fn default() -> Self {
+        Vec::new()
     }
 }
 

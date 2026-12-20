@@ -37,8 +37,7 @@ and shares referenced element objects. Vec preserves order and duplicates; HashS
 its checked Eq/Hash implementations and has unspecified traversal order.
 
 Core does not install these classes. Interfaces provide no implicit
-constructors, and there is no map/set literal syntax. `Vec::from_fn` and further
-callback conveniences remain library work.
+constructors, and there is no map/set literal syntax.
 
 Other Script containers can choose their own layout, membership rules and
 cursor policy without changing the compiler, VM or Rust provider inventory.
@@ -217,8 +216,8 @@ The linked Script declarations define the signatures. Import these types from
 
 | Type | Construction | Cursor from `Iterable::iter` | Inherent operations |
 | --- | --- | --- | --- |
-| [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])` | `VecIter<T>` | `reserve(additional)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
-| [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new`, `with_capacity(capacity)` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
+| [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])`, `from_fn(length, make)` | `VecIter<T>` | `first`, `last`, `truncate(length)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
+| [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
 | [`HashMap<K, V>`](../../library/std/std/collections/hash/map.kgr) | `new`, `from_entries([(K, V)])` | `HashMapIter<K, V>` | `to_entries()` |
 | [`HashSet<T>`](../../library/std/std/collections/hash/set.kgr) | `new`, `from([T])` | `HashSetIter<T>` | — |
 
@@ -235,10 +234,27 @@ unspecified order. Replacing array entries or clearing the map leaves the
 other container unchanged. The keys and values retain their ordinary shared
 object identities.
 
-Only `VecDeque<T>` implements `Default` (an empty deque) or conditional `Eq`
-(`T: Eq`). None implements content `Hash`. Only Vec has `reserve`. Only VecDeque
-has `with_capacity`. None has `capacity`, `try_reserve` or `shrink_to_fit`.
-There is no `Vec::from_fn`, `Vec::reverse` or `Vec::distinct`, no generic list
+All four provide `Default` (fresh empty storage), `with_capacity(capacity)`,
+`capacity() -> u64` and `reserve(additional)`. Construction requires no
+element or value default. Capacity counts elements or entries, in u64 units.
+Successful reserve guarantees room for the current length plus the requested
+amount without growth or rebuilding. Overflow or allocation failure leaves
+the original collection intact. Capacity changes preserve logical order,
+cursor progress and revision. The same read and write guards apply as for
+length and insertion.
+
+Hash capacity discounts deleted buckets that the next probe might miss.
+Empty tables can reclaim all buckets on the first write. Rebuilding uses
+cached hashes, preserves dense traversal order and calls no user code.
+A deque copies only its occupied runs, in logical order.
+
+`Vec::from_fn` calls `make(index)` once for each index from zero up to the
+exclusive length, in order. It writes directly into fresh storage. A trap
+publishes no vector and preserves earlier callback effects. `first` and
+`last` return None on empty input. `truncate(length)` removes the suffix
+and invalidates cursors only when shortening the vector. It retains capacity.
+
+There is no `try_reserve`, `shrink_to_fit`, `Vec::reverse` or `Vec::distinct`, no generic list
 `dedup`, `reverse` or `retain`, and no installed windows/chunks, set algebra,
 joining or grouping helpers on these interfaces. See the
 [Std follow-up inventory](../standard-library-inventory.md#6-array-vec-hashmap-and-hashset)
@@ -270,9 +286,9 @@ so the backing buffer does not retain their objects.
 ## Content protocols and helpers
 
 These are the collection content contracts. Array and the concrete Std
-collections provide `PartialEq` under the listed bounds. Concrete collection
-`Eq` (apart from `VecDeque<T>`) and `Hash` remain deferred; key membership
-still requires `Eq + Hash`.
+collections provide `PartialEq` under the listed bounds. All four Std collections also implement
+`Eq` when the same bounds hold with `Eq` in place of `PartialEq`. None
+implements content `Hash`. Key membership still requires `Eq + Hash`.
 
 | Concrete type | `PartialEq` bound |
 | --- | --- |

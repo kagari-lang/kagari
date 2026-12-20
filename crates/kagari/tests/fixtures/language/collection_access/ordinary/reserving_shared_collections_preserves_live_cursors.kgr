@@ -1,0 +1,58 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+
+fn same<T: Eq>(left: T, right: T) -> bool {
+    left == right
+}
+
+fn main() -> bool {
+    var calls = 0;
+    val values =
+        Vec::from_fn(4, |i| {
+            calls += 1;
+            (i as i32) + calls
+        });
+    val cursor = values.iter();
+    values.reserve(7);
+    if calls != 4 || values.capacity() < 11u64 || cursor.next().unwrap_or(0) != 1 {
+        return false;
+    }
+    values.truncate(2);
+    val room: Vec<i32> = Vec::with_capacity(3);
+    val empty: Vec<i32> = Default::default();
+    if !same(room, empty) || values.first().unwrap_or(0) != 1 || values.last().unwrap_or(0) != 3 {
+        return false;
+    }
+    val queue: VecDeque<i32> = VecDeque::with_capacity(5);
+    queue.push_front(2);
+    queue.push_front(1);
+    queue.push_back(3);
+    val read = queue.iter();
+    queue.reserve(9);
+    if queue.capacity() < 12u64 || read.fold(0, |a, n| a * 10 + n) != 123 {
+        return false;
+    }
+    val map: HashMap<i32, i32> = HashMap::with_capacity(8);
+    val copy: HashMap<i32, i32> = Default::default();
+    val set: HashSet<i32> = HashSet::with_capacity(8);
+    val other: HashSet<i32> = Default::default();
+    for n in 0..10 {
+        map.insert(n, n * 2);
+        set.insert(n);
+        if n != 2 {
+            copy.insert(n, n * 2);
+            other.insert(n);
+        }
+    }
+    map.remove(2);
+    set.remove(2);
+    val pairs = map.iter();
+    val members = set.iter();
+    map.reserve(40);
+    set.reserve(40);
+    map.capacity() >= 49u64 &&
+        set.capacity() >= 49u64 &&
+        same(map, copy) &&
+        same(set, other) &&
+        pairs.fold(0, |sum, pair| sum + pair[1]) == 86 &&
+        members.sum::<i32>() == 43
+}

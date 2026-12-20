@@ -35,11 +35,11 @@ identities, including associated members, constructors, documentation and naviga
 | `core::hash` | Hash |
 | `core::fmt` | Debug and Display |
 | `core::convert` | From, Into, TryFrom and TryInto |
-| `core::iter` | Iterator, Iterable, IteratorExt, FromIterator, Sum, Product and eight authored lazy adapter types |
+| `core::iter` | Iterator, Iterable, IteratorExt, FromIterator, Sum, Product and authored lazy adapter types |
 | `core::str` | FromStr |
 | `core::default` | Default |
 | `core::num` | ParseError, TryFromIntError, scalar conversions, defaults, parsing, aggregation, integer policies and float utilities |
-| `core::char` | CharTryFromError and character default/conversion implementations |
+| `core::char` | CharTryFromError, conversions, predicates, widths, digits and case mappings |
 | `core::array` | Fixed-length array `from_fn`, `fill`, `copy`, `copy_from`, `copy_within`, `len`, `is_empty`, `Index<u64>`, `Iterable` and conditional `PartialEq` |
 | `core::option`, `core::result` | Option and Result |
 | `core::future` | Cold single-drive Future |
@@ -166,8 +166,9 @@ fn make<T: Default>() -> T { T::default() }
 The trait is static-only, not an interface value type. Core implements it for
 `Option<T>`, returning `None` without requiring `T: Default`. Core and alloc
 supply scalar defaults, including empty String and the
-[character default](#character-scalar). Std supplies an empty `VecDeque<T>`.
-Other types need an explicit implementation; no tuple/array/map/set,
+[character default](#character-scalar). Std supplies fresh empty `Vec<T>`, `VecDeque<T>`,
+`HashMap<K, V>` and `HashSet<T>` values under their normal construction bounds.
+Other types need an explicit implementation. No tuple/array,
 Result, host/view or implicit user-struct implementations are supplied.
 Default does not zero-initialize arbitrary types or enable derive or enum default
 selection. [Struct update](syntax.md#struct-update-expressions) is a separate ordinary
@@ -256,7 +257,16 @@ There is no implicit character/integer conversion or `as` cast in either directi
 character arithmetic, bitwise operation, increment, FromStr parsing, Sum or Product.
 Character literal spelling and matching belong to [syntax](syntax.md#character-literals);
 constant eligibility follows [the scalar const rules](traits.md#associated-constants).
-This surface does not add character-range iteration or new String operations.
+[Character methods](../../library/core/core/char.kgr) distinguish Unicode
+properties from ASCII tests. The Unicode predicates and case mappings use
+the toolchain's Unicode tables. Case mapping one scalar returns a String
+because it can expand, as in `'ß'.to_uppercase() == "SS"`. ASCII whitespace
+covers space, tab, line feed, form feed and carriage return. `len_utf8` counts
+bytes and `len_utf16` counts 16-bit units. Both return u64.
+
+`to_digit(radix)` accepts ASCII 0–9 and letters of either case. The inverse
+`char::from_digit(digit, radix)` emits lowercase letters. Both return None
+when the digit is invalid or the radix is outside 2 through 36 inclusive.
 
 ## Bytes and byte arrays
 
@@ -408,6 +418,24 @@ There is no `throw`/`try`/`catch` or built-in Error value.
 See [failure semantics](failure-semantics.md) for traps and termination, which
 `?` cannot intercept, and the [executable example](../../examples/syntax/result-option.kgr).
 
+### Branch selection and conversion
+
+The [Option, Result and ControlFlow methods](../standard-library-inventory.md#2-option-result-and-controlflow)
+are ordinary Core methods. For example, `lookup(id).map(|n| n * 2).unwrap_or(0)`
+doubles a present value and returns zero on absence. `map_err` changes only
+the error. `and_then` passes through absence or failure. `or_else` invokes
+recovery only on that path. Callbacks run once on the selected branch and
+never on the other. Arguments to `unwrap_or` and `ok_or` are eager, while
+`unwrap_or_else` and `ok_or_else` defer the computation. `unwrap_or_default`
+requires a default for the success payload and calls it only on absence or failure.
+
+`flatten` removes one layer of the same carrier, with the same error type
+on both Result layers. `transpose` exchanges Option and Result, mapping
+`None` to `Ok(None)`, `Some(Err(e))` to `Err(e)` and `Some(Ok(x))` to
+`Ok(Some(x))`, or the reverse. No implicit error conversion or trap recovery
+occurs. ControlFlow selectors and maps keep the distinction between Break
+and Continue.
+
 ### Propagation protocols
 
 [Core source](../../library/core/core/ops.kgr) owns the following declarations, also re-exported
@@ -498,7 +526,10 @@ Object internals, callable state and host addresses remain opaque. Diagnostic
 text for aggregates is unsuitable as a persistent encoding.
 Raw strings never interpolate; both cooked and raw strings support the
 [multiline literal rules](syntax.md#string-literals).
-The optional predecessor query and parse helpers are not implicitly restored.
+`String + String` uses `Add<String>`. Both operands evaluate once in source
+order and the builder checks their combined byte length before allocating.
+Concatenation performs no implicit formatting. Prefer a single builder
+when appending many pieces to avoid copying a growing prefix.
 
 [`alloc::string`](../../library/core/alloc/string.kgr) owns the type, its `Default`
 impl and the text API. Script composes closed text operations for splitting,
@@ -782,8 +813,10 @@ unchanged. Only the library may supply these two canonical impls; an unrelated
 trait named `Into` or `TryInto` has no such restriction.
 
 `FromStr` declares `type Err` and `fn from_str(text: String) -> Result<Self, Self::Err>`.
-Static and qualified
-calls use ordinary checked trait selection, including generic receivers.
+`text.parse::<T>()` calls `T::from_str(text)` once and returns the same
+`Result<T, T::Err>`. The destination can also come from the expected result
+type. Static and qualified calls use ordinary checked trait selection,
+including generic receivers.
 
 The runtime foundation implements FromStr for numeric scalars and bool, without
 trimming input; errors use ParseError. Scalar TryFrom uses the existing checked
@@ -830,8 +863,7 @@ to erase the cursor explicitly. Each selection needs its own evidence.
 
 `Iterator` owns `next` and the overridable defaults `count`, `find`, `any`,
 `all` and `for_each`. The blanket extension `IteratorExt` supplies every
-adapter below and the generic consumers `collect`, `fold`, `sum` and
-`product`. An `Iterator` implementation cannot override these extensions.
+adapter below and the remaining consumers. An `Iterator` implementation cannot override these extensions.
 Without the standard prelude, import `core::iter::IteratorExt` to use them.
 For a container use `values.iter().map(f)`. Cursors, including an
 `Iterator` interface value, can call `map(f)` directly.
@@ -844,12 +876,22 @@ In the table `I` is the receiver's static cursor type and `T = I::Item`.
 | `filter(fn(T) -> bool)` | `FilterIterator<I>` |
 | `filter_map<U>(fn(T) -> Option<U>)` | `FilterMapIterator<I, U>` |
 | `take(u64)` / `skip(u64)` | `TakeIterator<I>` / `SkipIterator<I>` |
+| `take_while(fn(T) -> bool)` / `skip_while(fn(T) -> bool)` | `TakeWhileIterator<I>` / `SkipWhileIterator<I>` |
+| `flatten()` where `T: Iterable` | `FlattenIterator<I, T>` |
+| `flat_map<R: Iterable>(fn(T) -> R)` | `FlattenIterator<MapIterator<I, R>, R>` |
 | `enumerate()` | `EnumerateIterator<I>`, Item = `(u64, T)` |
 | `zip<R: Iterable>(R)` | `ZipIterator<I, R::Iter>`, Item = `(T, R::Item)` |
 | `chain<R: Iterable<Item = T>>(R)` | `ChainIterator<I, R::Iter>` |
 | `collect<C: FromIterator<T>>()` | C |
 | `fold<A>(A, fn(A, T) -> A)` | A |
 | `sum<S: Sum<T>>()` / `product<P: Product<T>>()` | S / P |
+| `nth(u64)` / `last()` / `reduce(fn(T, T) -> T)` | Option<T> |
+| `position(fn(T) -> bool)` | Option<u64> |
+| `min()` / `max()` where `T: Ord` | Option<T> |
+| `min_by(fn(T, T) -> Ordering)` / `max_by(fn(T, T) -> Ordering)` | Option<T> |
+| `min_by_key<K: Ord>(fn(T) -> K)` / `max_by_key<K: Ord>(fn(T) -> K)` | Option<T> |
+| `try_fold<A, E>(A, fn(A, T) -> Result<A, E>)` | Result<A, E> |
+| `try_for_each<E>(fn(T) -> Result<(), E>)` | Result<(), E> |
 | `count()` | u64 |
 | `find(fn(T) -> bool)` | Option<T> |
 | `any(fn(T) -> bool)` / `all(fn(T) -> bool)` | bool |
@@ -874,6 +916,20 @@ on u64 exhaustion in both profiles. The diverging Core operation
 An iterator item pulled before exhaustion stays consumed. Take/skip allowances
 remain u64 logical counts, not machine allocation sizes: a large allowance is
 valid even when it exceeds the host's addressable storage.
+
+Take-while consumes the first rejected item, then stops permanently.
+Skip-while yields that item and never calls the predicate again. A source
+None ends only the current pull. Flatten obtains an inner cursor on demand,
+discards it at its first None, and then advances the outer cursor. Flat-map
+is map followed by flatten. Neither collects intermediate items.
+
+All consumers stop at the first None. Positions and nth are zero-based
+relative to the current cursor. Position traps if advancing past a rejected
+item overflows u64. A hit, selected index or first Err consumes that item
+without an extra pull. Fallible consumers pass through the first error.
+Reduce seeds the fold with the first item. It returns None for empty input,
+as do last and all extrema. Extrema keep the first tied item. Key selectors
+run once for each visited item in order.
 
 Zip obtains and advances left before right. A left None prevents a right pull;
 a right None leaves the already-pulled left item consumed. Zip does not rewind or
@@ -904,7 +960,7 @@ other ordinary methods.
 A concrete `Iterator` does not implicitly satisfy `Iterable`, and neither does a
 generic `I: Iterator` bound. A custom cursor can implement both traits explicitly;
 normal same-trait overlap rules still apply. Core supplies explicit `Iterable`
-implementations for the eight concrete adapters and for the applied interface
+implementations for the concrete adapters and for the applied interface
 `Iterator<Item = T>`. Each has `Iter = Self` and returns the same cursor,
 including the existing box for the interface. Copies share progress.
 

@@ -18,14 +18,14 @@ pub struct VecDeque<T> {
     var head: u64,
     var length: u64,
     var revision: u64,
-    val guard: Guard
+    val guard: Guard,
 }
 
 /// A live cursor. Structural edits through any alias invalidate subsequent reads.
 pub struct DequeIter<T> {
     val values: VecDeque<T>,
     var index: u64,
-    val revision: u64
+    val revision: u64,
 }
 
 impl<T> VecDeque<T> {
@@ -38,6 +38,25 @@ impl<T> VecDeque<T> {
     pub fn with_capacity(capacity: u64) -> Self {
         val buffer: Buffer<T> = Buffer::new(capacity);
         VecDeque<T> { buffer, head: 0u64, length: 0u64, revision: 0u64, guard: Guard::new() }
+    }
+
+    /// Number of elements that fit without growing the buffer.
+    pub fn capacity(self) -> u64 {
+        self.guard.check_read();
+        self.buffer.capacity()
+    }
+
+    /// Reserves room for additional items without changing logical order or cursor progress.
+    pub fn reserve(self, additional: u64) {
+        self.guard.check_write();
+        val Some(needed) =
+            self.length.checked_add(additional) else {
+                alloc::buffer::fail_bounds();
+            };
+        if needed > self.buffer.capacity() {
+            self.buffer = self.grown_buffer(needed);
+            self.head = 0u64;
+        }
     }
 
     pub fn len(self) -> u64 {
@@ -120,15 +139,15 @@ impl<T> VecDeque<T> {
         self.buffer.read(deque_slot(self.head, index, self.buffer.capacity()))
     }
 
-    // Growth only occurs at full capacity, so the second run ends at head.
-    fn grow_full(self, capacity: u64) -> Buffer<T> {
+    // Copy only occupied slots. A partial ring can also wrap around.
+    fn grown_buffer(self, capacity: u64) -> Buffer<T> {
         val buffer: Buffer<T> = Buffer::new(capacity);
-        val first = self.length - self.head;
+        val first = self.length.min(self.buffer.capacity() - self.head);
         if first > 0u64 {
             self.buffer.copy(self.head, buffer, 0u64, first);
         }
-        if self.head > 0u64 {
-            self.buffer.copy(0u64, buffer, first, self.head);
+        if first < self.length {
+            self.buffer.copy(0u64, buffer, first, self.length - first);
         }
         buffer
     }
@@ -145,7 +164,7 @@ impl<T> VecDeque<T> {
         var head = self.head;
         if self.length == capacity {
             capacity = sequence_capacity(self.length);
-            buffer = self.grow_full(capacity);
+            buffer = self.grown_buffer(capacity);
             head = 0u64;
         }
         if front {

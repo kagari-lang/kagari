@@ -163,10 +163,10 @@ fn nominal_and_call_constraints_share_recursive_comparable_binders() {
 fn partial_nominal_arguments_check_known_outer_standard_constraints() {
     for (bound, argument, rejected_traits) in [
         ("Eq + Hash", "[Missing]", &["Eq", "Hash"][..]),
-        // The declared PartialEq impl defers its unknown element bound; Vec
-        // has no Eq/Hash impl to defer, so those fail on the known outer type.
+        // PartialEq and Eq defer their unknown element bounds. The missing
+        // Hash implementation fails on the known outer type.
         ("PartialEq", "Vec<Missing>", &[]),
-        ("Eq + Hash", "Vec<Missing>", &["Eq", "Hash"]),
+        ("Eq + Hash", "Vec<Missing>", &["Hash"]),
         ("Eq + Hash", "Missing", &[]),
         ("PartialOrd", "[Missing]", &["PartialOrd"]),
         ("Neg", "HashMap<i32, Missing>", &["Neg"]),
@@ -225,8 +225,8 @@ fn partial_annotations_preserve_independent_container_constraint_errors() {
             ("HashMap<f32, Missing>", &["f32"][..]),
             ("HashMap<Missing, i32>", &[]),
             ("HashMap<i32, (Missing, HashSet<f32>)>", &["f32"]),
-            // Maps have no Eq/Hash implementation; both the outer key and the
-            // inner f32 key independently violate their collection contracts.
+            // A map lacks Hash and its f32 key violates the Eq bound. Check
+            // the outer and inner key diagnostics independently.
             (
                 "HashMap<HashMap<f32, Missing>, i32>",
                 &["HashMap<f32, _>", "f32"],

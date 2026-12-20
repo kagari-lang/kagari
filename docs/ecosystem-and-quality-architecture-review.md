@@ -25,7 +25,7 @@
 | 1. `unsafe` Soundness & Adversarial Input | Strong foundation / CI blind spots | 15/28 crates have zero production `unsafe`, zero `mmap` of untrusted inputs, and no confirmed immediate UB; however, Miri skips `heap::storage::native` & `heap::arrays`, the `compact` fuzzer is not run in CI, and macOS ARM64 `#[unsafe(naked)]` tests never run in CI. |
 | 2. Async & Multi-Actor Scalability | Hard scale walls | `MAX_ACTIVE_TASKS = 256` (max 85 concurrent `join`s), 3 O(N²) algorithms exposed on lift, 11–17 Rust allocs + full-graph Host DFS per `await`, 50–256 MiB idle heap bloat across 1,000 actors, 4 old-generation `CodeLease` leaks across reloads, and global `PagePool` / `publication` mutex bottlenecks. |
 | 3. Workspace Health & Build Speed | Slowing iteration | 458K raw LOC (416K eff LOC) pays global `[profile.dev] opt-level = 1`, feature-hash thrashing from `benchmarks` / `kagari-web` (including a 917-file Blake3 `kagari/build.rs`), library-level `build.rs` fixture watching (14-crate cascade), 45 test + 37 example link units, and duplicate `syn 2` + `syn 3`. |
-| 4. Language & Stdlib Ergonomics | Strong core / high daily friction | Clean `val`/`var` GC structs, unified `trait` interfaces, and `val ... else` / `?`; held back by zero methods on `Option`/`Result`, no `assert`/`panic`, no built-in `#[derive]`, `i32`-vs-`u64` cast tax, bare-ident-only interpolation in plain strings, and inconsistent collection mutator signatures/traits/prelude. |
+| 4. Language & Stdlib Ergonomics | Reassessed before 04 | Core carrier methods, typed parsing, traversal and collection basics are implemented. Remaining decisions include assertions, collection return values and the SDK diagnostic surface. Identifier-only interpolation is intentional. |
 | 5. Browser WASM & Cross-Platform Parity | Live bugs & CI gaps | Playground Worker crashes on `char` returns, double-newlines `println`, runs with `max_heap_bytes: usize::MAX`, rebuilds `BrowserSession` (~514 ms) every Run, ships unoptimized 16.3 MiB WASM, and runs zero browser/WASM execution tests in CI; macOS/Windows CI skip platform-specific runtime/storage suites. |
 | 6. Tooling & Observability Ecosystem | `NA00`–`NA09` conflicts & config drift | `debugger-design.md` has 6 concrete conflicts with `NA00`–`NA09`; `kagari-runtime` exposes zero public heap/GC/CPU observability; LSP ignores `Kagari.tools.toml` for both formatting and linting; `kagari-format` lexes 4× and drops blank lines; `kagari-lint` has 6 rules and zero autofixes. |
 
@@ -293,24 +293,25 @@ per-iteration `for` capture.
 
 ### 5.2 High-Friction Language & Syntax Pain Points
 
-1. **`i32`-default vs `u64`-indexing/length friction:**
-   Unsuffixed literals default to `i32` ([spec/syntax.md](spec/syntax.md#L181-L183))
-   while all lengths/indices/capacities/offsets use `u64` with no implicit
-   widening, flooding real scripts (`richards.kgr`, `havlak.kgr`, `nbody.kgr`)
-   with `as u64` and `0u64`/`1u64`.
-2. **Plain `"..."` strings always interpolate yet allow only bare identifiers:**
-   Forces `"{{"`/`"}}"` escaping in JSON/templates
-   ([awfy/macro/json.kgr](../benchmarks/suites/awfy/macro/json.kgr#L137)) *and*
-   throwaway locals (`val value = self.value; "Label({value})"`,
-   [standard-traits.kgr](../examples/syntax/standard-traits.kgr#L9)), with no
-   format specifiers (`:.2`, `:x`).
+**Pre-04 reassessment.** The following status supersedes the original
+language and library gap list. See the [implementation scope](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
+and [signature inventory](standard-library-inventory.md).
+
+1. **Indexing.** Standard sequence indices, lengths and offsets use u64.
+   Expected types can guide an unsuffixed index, including a local used
+   as a subscript. An explicitly typed i32 still needs a conversion.
+   Map keys and tuple selection follow their own [access rules](spec/collection-access.md).
+2. **Interpolation.** Retain identifier-only `{name}` and `{name:?}` holes.
+   Bind calculations and field reads before interpolation. Use raw strings
+   for literal braces. Arbitrary expressions are outside the language goal.
 3. **Zero built-in `#[derive(...)]`:**
    Even a 3-variant enum cannot use `==` without hand-writing `impl PartialEq`,
    and every `HashMap` key struct needs three manual `impl` blocks (`PartialEq`,
    `Eq`, `Hash`).
-4. **No collection/map literals + `[val; N]` bans all structs + no `from_fn`:**
-   [bounce.kgr](../benchmarks/suites/awfy/micro/bounce.kgr#L63-L164) literally
-   copy-pastes 100 lines of `Ball::new(random),`.
+4. **Collection construction.** [Core array construction](../library/core/core/array.kgr)
+   and `Vec::from_fn` create a distinct result per index when the callback
+   constructs a fresh object. Repeating one reference aliases that object.
+   [Typed collection literals](collection-literals-plan.md) already have a plan.
 5. **Callable, indexing, and control-flow asymmetries:**
    - Local `fn` is first-class, but module `fn` and `Some`/`Ok` constructors are
      not ([local_functions.rs](../crates/kagari-sema/src/typeck/body/local_functions.rs#L16-L39)).
@@ -334,36 +335,25 @@ per-iteration `for` capture.
   ([vec.kgr](../library/std/std/collections/sequence/vec.kgr#L71-L96),
   [map.kgr](../library/std/std/collections/hash/map.kgr#L89-L100),
   [deque.kgr](../library/std/std/collections/sequence/deque.kgr#L74-L94)).
-- **Asymmetric collection capabilities & prelude:**
-  `Default` and `Eq` exist only on `VecDeque` (missing on `Vec`, `HashMap`,
-  `HashSet`); `with_capacity` exists only on `VecDeque`; `reserve` only on
-  `Vec`; `capacity()` on none; `Vec::from` / `HashSet::from` are inherent
-  methods rather than `impl From<[T]>`. `std::prelude` exports `Vec` and
-  `IteratorExt`, but omits `HashMap`, `HashSet`, `ListExt`, and
-  `MutableListExt` ([prelude.kgr](../library/std/std/prelude.kgr)).
-- **High-frequency API gaps:**
-  - `Option<T>` & `Result<T, E>` have **zero inherent methods** (`is_some`,
-    `map`, `and_then`, `map_err`, `unwrap_or`, `ok_or`, `ok`, `expect`).
-  - No `String + String`, `String::parse<T>()`, `Iterable::join`, or `char`
-    predicates (`is_ascii_digit`, `is_whitespace`, etc.).
-  - No integer `MIN`/`MAX` constants (stdlib itself hardcodes
-    `18446744073709551615u64` in [iter.kgr](../library/core/core/iter.kgr#L82))
-    or integer `.abs()`/`.min()`/`.max()`/`.clamp()`.
-  - `JsonValue` lacks `PartialEq`/`Debug`, `JsonError` lacks `Display`/`Debug`,
-    and zero `ToJson`/`FromJson` impls exist for primitives, `Option`, `Vec`, or
-    `HashMap` ([json.kgr](../library/std/std/json.kgr)).
-  - `IteratorExt` lacks `flat_map`, `flatten`, `reduce`, `min`/`max`/
-    `min_by_key`, `position`, `partition`, `rev`; `RangeFrom` is not `Iterable`.
-- **Stale examples/docs drift at HEAD:**
-  [examples/error-stack.kgr](../examples/error-stack.kgr#L13) calls nonexistent
-  `Result::map_err` & `String::concat`;
-  [examples/syntax/struct-update.kgr](../examples/syntax/struct-update.kgr#L7)
-  uses nonexistent `Default` for `Vec`;
-  [examples/syntax/ranges.kgr](../examples/syntax/ranges.kgr#L20) iterates
-  non-`Iterable` `RangeFrom`;
-  [standard-library-inventory.md](standard-library-inventory.md#L1113) lists a
-  stale `TaskScope::spawn(fn() -> Future<T>)` signature vs `Future<T>` in
-  [task.kgr](../library/core/core/task.kgr#L66).
+- **Implemented.** The [Core method inventory](standard-library-inventory.md#2-option-result-and-controlflow)
+  covers Option, Result and ControlFlow. String supports addition and typed
+  parsing. Characters have ASCII and Unicode tests, digit conversion, case
+  mapping and encoded lengths. Integer min/max/clamp and signed abs/checked_abs
+  were already implemented.
+- **Iteration and containers.** Added lazy flattening and predicate prefixes,
+  reductions, searches, extrema and fallible traversal. All four concrete Std
+  containers now have Default, conditional Eq and capacity management.
+  [Collection contracts](spec/collection-access.md#concrete-std-surface)
+  preserve cursor and mutation rules. No content Hash is supplied.
+- **Remaining.** Keep the return-type decision above separate from additive
+  APIs. See the [Std follow-ups](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
+  for conversions, prelude scope, JSON, assertions, joins, reverse traversal
+  and numeric constants.
+- **Examples and documentation.** [Error handling](../examples/error-stack.kgr)
+  now maps the error text using String addition. Err carries its payload
+  without an implicit stack. [Struct update](../examples/syntax/struct-update.kgr)
+  uses `Vec::new` and [ranges](../examples/syntax/ranges.kgr) uses bounded
+  iteration. The inventory now shows `TaskScope::spawn` taking a cold Future.
 
 ### 5.4 Field Validation: Real-World Embedding & Syntax Friction
 
@@ -376,8 +366,8 @@ can precede the next statement without a semicolon, and an arm can exit directly
 
 Two embedding issues remain.
 
-1. **Diagnostic rendering2. **Diagnostic rendering is missing from the default SDK error surface:**
-   `Error`'s `Display` impl ([failure.rs](../crates/kagari/src/failure.rs#L37-L38))
+1. **Diagnostic rendering is missing from the default SDK error surface:**
+   The [embedding error](../crates/kagari/src/error.rs#L96)
    formats compile/reload failures as `"source diagnostics emitted"` without any
    file, line, column, or message details, and `DiagnosticReport`
    ([presentation.rs](../crates/kagari-source/src/presentation.rs#L17-L82))
@@ -559,7 +549,7 @@ replay. Key defects to address:
 | **P0-2** | Live bugs & config drift | Fix Playground `protocol.js` (`'char'`), `ui.js` double `\n`, `kagari-web` bounded `max_heap_bytes`, and `worker.js` `BrowserSession` reuse (~514 ms/run saved); wire `Kagari.tools.toml` into `kagari-analyzer` formatting & lint | Eliminates fatal Worker crash, OOM, output bug, and IDE-vs-CLI disagreement |
 | **P0-3** | Safety & CI blind spots | Expand Miri `gc-safety` filter (`heap::storage::native`, `heap::arrays`, `vm::native::buffer`, `vm::native::guard`); add `compact` fuzzer, `macos-15` `vm::dispatch::arm64` tests, Windows `storage`/`stdlib` tests, and headless WASM/browser smoke tests to CI; harden `ArrayKind` decode, `leaf()`, and `guard.rs` `assert_eq!`; add Rust/WASM caching to `pages.yml` | Closes the highest-risk `unsafe` and cross-platform regression blind spots; slashes `pages.yml` PR wait |
 | **P1-4** | Async & multi-actor scale | Lift `MAX_ACTIVE_TASKS = 256` and eliminate the 3 O(N²) loops (`CancellationToken::subscribe`, `Ticket::retire`, `check_dependency`); short-circuit `check_parkable` when `!access.has_issued_handles()`; add `Runtime::collect()`/`shrink()`, shard/size `PagePool`, reduce `publication` lock contention, and fix the 4 old-generation `CodeLease` leaks (`Cell::Cold`, dormant actor epoch, uncollected closures, `StringLiteralPool`) | Unlocks 1,000+ concurrent tasks/actor and 1,000+ shared-program actors without idle memory bloat or hot-reload leaks |
-| **P1-5** | Language, SDK & stdlib UX | Ship `Option`/`Result` combinators + `panic`/`assert`/`assert_eq`, `String + String`/`parse`/`char` predicates, primitive `MIN`/`MAX` + int utilities, unified collection mutator returns/`Default`/`Eq`/`with_capacity`/`From`/`prelude`, `Json` trait impls; **improve embedding** with readable `DiagnosticReport` and `kagari::Error` output and background `SharedProgram` reload guidance; then tackle built-in `#[derive]`, `IndexSet`, first-class module functions, expression interpolation, and `i32`-vs-`u64` indexing ergonomics | Cuts everyday script & host-embedding boilerplate dramatically and aligns SDK/language UX before publication |
+| **P1-5** | Language, SDK and library usability | Track outstanding [API decisions](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04), readable SDK diagnostics and background reload guidance. Review derive, generalized indexed assignment and first-class module functions separately. | Reduces script and embedding boilerplate without expanding interpolation syntax. |
 | **P1-6** | Tooling, WASM size & NA alignment | Rebase `debugger-design.md` onto `NA00`–`NA09` before `D01`; expose `Runtime::heap_stats()` + `NA03`/`NA04` profiler/event hooks; add `[profile.wasm-release]` + `wasm-opt` for `kagari-web`; fix `kagari-format` 4× lexing/layout bugs and upgrade `kagari-lint` with `LintPass` + autofix + `unused_must_use` | Prevents post-NA debugger rework, adds production observability, and trims the 16.3 MiB WASM bundle |
 
 ---

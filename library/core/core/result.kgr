@@ -3,6 +3,10 @@
 
 use core::convert::From;
 
+use core::default::Default;
+
+use core::option::{Option, Some, None};
+
 use core::ops::{ControlFlow, FromResidual, Try};
 
 /// A success (`Ok`) or an error (`Err`). Returning `Err` does not trap: the
@@ -41,6 +45,135 @@ pub enum Result<T, E> {
 }
 
 pub use self::Result::{Ok, Err};
+
+impl<T, E> Result<T, E> {
+    /// Returns true for `Ok`.
+    pub fn is_ok(self) -> bool {
+        match self {
+            Ok(_) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// Returns true for `Err`.
+    pub fn is_err(self) -> bool {
+        match self {
+            Ok(_) => false,
+            Err(_) => true,
+        }
+    }
+
+    /// Tests the success payload once. Errors return false.
+    pub fn is_ok_and(self, predicate: fn(T) -> bool) -> bool {
+        match self {
+            Ok(value) => predicate(value),
+            Err(_) => false,
+        }
+    }
+
+    /// Tests the error once. Success returns false.
+    pub fn is_err_and(self, predicate: fn(E) -> bool) -> bool {
+        match self {
+            Ok(_) => false,
+            Err(error) => predicate(error),
+        }
+    }
+
+    /// Transforms a success once, passing errors through unchanged.
+    pub fn map<U>(self, transform: fn(T) -> U) -> Result<U, E> {
+        match self {
+            Ok(value) => Ok(transform(value)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Transforms an error once, passing successes through unchanged.
+    pub fn map_err<F>(self, transform: fn(E) -> F) -> Result<T, F> {
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => Err(transform(error)),
+        }
+    }
+
+    /// Runs the next fallible step only on success.
+    pub fn and_then<U>(self, transform: fn(T) -> Result<U, E>) -> Result<U, E> {
+        match self {
+            Ok(value) => transform(value),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Runs recovery only on failure. Recovery can change the error type.
+    pub fn or_else<F>(self, recover: fn(E) -> Result<T, F>) -> Result<T, F> {
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => recover(error),
+        }
+    }
+
+    /// Returns the success payload or the already evaluated fallback.
+    pub fn unwrap_or(self, fallback: T) -> T {
+        match self {
+            Ok(value) => value,
+            Err(_) => fallback,
+        }
+    }
+
+    /// Computes the fallback from the error only on failure.
+    pub fn unwrap_or_else(self, fallback: fn(E) -> T) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => fallback(error),
+        }
+    }
+
+    /// Keeps only the successful value.
+    pub fn ok(self) -> Option<T> {
+        match self {
+            Ok(value) => Some(value),
+            Err(_) => None,
+        }
+    }
+
+    /// Keeps only the error.
+    pub fn err(self) -> Option<E> {
+        match self {
+            Ok(_) => None,
+            Err(error) => Some(error),
+        }
+    }
+
+    /// Computes the payload type's default only on error.
+    pub fn unwrap_or_default(self) -> T where T: Default {
+        match self {
+            Ok(value) => value,
+            Err(_) => T::default(),
+        }
+    }
+}
+
+impl<T, E> Result<Result<T, E>, E> {
+    /// Returns the inner result on success or the original outer error.
+    pub fn flatten(self) -> Result<T, E> {
+        match self {
+            Ok(value) => value,
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl<T, E> Result<Option<T>, E> {
+    /// Moves absence outside the result. Errors become `Some(Err(error))`.
+    pub fn transpose(self) -> Option<Result<T, E>> {
+        match self {
+            Ok(value) => match value {
+                Some(item) => Some(Ok(item)),
+                None => None,
+            },
+            Err(error) => Some(Err(error)),
+        }
+    }
+}
 
 /// Propagating an `Err` calls `F`'s direct `From<E>` conversion once.
 impl<T, E, F: From<E>> FromResidual<Result<!, E>> for Result<T, F> {

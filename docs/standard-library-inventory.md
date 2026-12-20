@@ -189,14 +189,14 @@ trait Try: FromResidual<Self::Residual> {
 ```
 
 Option defaults to None without `T: Default`. Result has no general default.
-In P1, `Ok` and `Err` are ordinary variants. For `Err(e)`, `?` uses
+`Ok` and `Err` are ordinary variants. For `Err(e)`, `?` uses
 `Try::branch` and `FromResidual::from_residual` to convert `e` through `From`
 once. Neither construction nor propagation captures a stack.
 [Explicit backtrace capture](architecture/runtime.md#constructor-diagnostics)
-is a Rust `NativeCtx` operation, not a script method. The following combinators
-are proposals, not part of the implemented propagation protocols.
+is a Rust `NativeCtx` operation, not a script method. The combinators below use
+ordinary Script bodies and require no optional Std installation.
 
-**Draft — gap** — Option conveniences:
+**Implemented** — Option conveniences:
 
 ```text
 Option<T> {
@@ -217,7 +217,7 @@ Option<Option<T>> { flatten(self) -> Option<T> }
 Option<Result<T, E>> { transpose(self) -> Result<Option<T>, E> }
 ```
 
-**Draft — gap** — Result and ControlFlow conveniences:
+**Implemented** — Result and ControlFlow conveniences:
 
 ```text
 Result<T, E> {
@@ -265,6 +265,9 @@ between `core::num` and optional `std::math::FloatMath`.
 
 ```text
 I {
+    min(self, other: I) -> I
+    max(self, other: I) -> I
+    clamp(self, min: I, max: I) -> I
     wrapping_add(self, rhs: I) -> I
     wrapping_sub(self, rhs: I) -> I
     wrapping_mul(self, rhs: I) -> I
@@ -284,6 +287,10 @@ I {
     saturating_pow(self, exponent: u32) -> I
     rotate_left(self, count: u32) -> I
     rotate_right(self, count: u32) -> I
+}
+S {
+    abs(self) -> S
+    checked_abs(self) -> Option<S>
 }
 U { wrapping_add_signed(self, rhs: S) -> U }
 ```
@@ -362,9 +369,6 @@ and do not automatically implement Eq/Hash.
 
 ```text
 I {
-    min(self, other: I) -> I
-    max(self, other: I) -> I
-    clamp(self, min: I, max: I) -> I
     checked_div_euclid(self, rhs: I) -> Option<I>
     checked_rem_euclid(self, rhs: I) -> Option<I>
     checked_ilog(self, base: I) -> Option<u32>
@@ -381,7 +385,6 @@ I {
     to_str_radix(self, radix: u32) -> String
 }
 S {
-    checked_abs(self) -> Option<S>
     signum(self) -> S
     is_positive(self) -> bool
     is_negative(self) -> bool
@@ -425,10 +428,9 @@ String itself has neither implicit `Iterable` nor indexing.
 [Character contracts](spec/builtins.md#character-scalar) in `core::char`:
 Unicode scalar comparison/hash/default; `From<char>` for u32 and String;
 `TryFrom<u32>` for char with CharTryFromError. Display/Debug and identifier
-interpolation already provide basic formatting. String + String is not currently
-implemented; adjacent identifier interpolation such as `"{left}{right}"` is available.
+interpolation already provide basic formatting.
 
-**Draft — gap** — string concatenation through the ordinary Add protocol:
+**Implemented** — string concatenation through the ordinary Add protocol:
 
 ```text
 impl Add<String> for String {
@@ -448,17 +450,21 @@ concatenation in a loop can still copy a growing prefix on each iteration; this
 is not a substitute for `StringBuilder`. No special compiler operator
 or GC container mechanism is required beyond the selected Add implementation.
 
-**Draft — gap** — other text utilities:
+**Implemented** — parsing and character operations:
 
 ```text
 String {
     parse<T: FromStr>(self) -> Result<T, T::Err>
-
-    from_utf8_lossy<I: Iterable<Item = u8>>(bytes: I) -> String
 }
 char {
     is_ascii(self) -> bool
     is_ascii_digit(self) -> bool
+    is_ascii_alphabetic(self) -> bool
+    is_ascii_alphanumeric(self) -> bool
+    is_ascii_hexdigit(self) -> bool
+    is_ascii_lowercase(self) -> bool
+    is_ascii_uppercase(self) -> bool
+    is_ascii_whitespace(self) -> bool
     is_alphabetic(self) -> bool
     is_alphanumeric(self) -> bool
     is_numeric(self) -> bool
@@ -476,7 +482,10 @@ char {
 ```
 
 Unicode case mapping can expand into several scalars, hence String results
-for character mappings. A bounded `splitn` extension should compose with the current lazy cursors,
+for character mappings. Invalid digits and radices return None.
+
+**Draft — gap** — `String::from_utf8_lossy<I: Iterable<Item = u8>>(bytes: I) -> String`.
+A bounded `splitn` extension should compose with the current lazy cursors,
 not introduce parallel eager containers. Rich format
 specifications and a writer abstraction need separate selection. `[u8]` and
 compact `Vec<u8>` already provide byte storage; `String::bytes()` exposes a
@@ -625,6 +634,13 @@ implements `MutableList`, `Iterable` and the concrete Vec algorithms in section 
 
 ```text
 Vec<T> {
+    default() -> Vec<T>
+    with_capacity(capacity: u64) -> Vec<T>
+    capacity(self) -> u64
+    from_fn(length: u64, make: fn(u64) -> T) -> Vec<T>
+    truncate(self, length: u64) -> ()
+    first(self) -> Option<T>
+    last(self) -> Option<T>
     new() -> Vec<T>
     from(array: [T]) -> Vec<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> Vec<T>
@@ -639,8 +655,7 @@ Vec<T> {
 }
 ```
 
-`from(array)` is inherent, not an implementation of `From<[T]>`. Vec does not
-implement `Default`. Concrete `push` and `insert` return the same receiver;
+`from(array)` is inherent, not an implementation of `From<[T]>`. Vec implements `Default` and conditional `Eq`. Concrete `push` and `insert` return the same receiver;
 the corresponding interface methods return unit. Read/removal methods have
 the signatures in section 5.
 
@@ -648,13 +663,9 @@ the signatures in section 5.
 
 ```text
 Vec<T> {
-    with_capacity(capacity: u64) -> Vec<T>
-    capacity(self) -> u64
     try_reserve(self, additional: u64) -> Result<(), ReserveError>
     shrink_to_fit(self) -> ()
     shrink_to(self, minimum_capacity: u64) -> ()
-    from_fn(count: u64, make: fn(u64) -> T) -> Vec<T>
-    truncate(self, len: u64) -> ()
     resize(self, len: u64, value: T) -> ()
     resize_with(self, len: u64, make: fn() -> T) -> ()
     extend<I: Iterable<Item = T>>(self, source: I) -> ()
@@ -679,6 +690,10 @@ Other methods include the shared read, membership, removal and iteration surface
 
 ```text
 HashMap<K: Eq + Hash, V> {
+    default() -> HashMap<K, V>
+    with_capacity(capacity: u64) -> HashMap<K, V>
+    capacity(self) -> u64
+    reserve(self, additional: u64) -> ()
     new() -> HashMap<K, V>
     from_entries(entries: [(K, V)]) -> HashMap<K, V>
     to_entries(self) -> [(K, V)]
@@ -688,6 +703,10 @@ HashMap<K: Eq + Hash, V> {
     iter(self) -> HashMapIter<K, V>
 }
 HashSet<T: Eq + Hash> {
+    default() -> HashSet<T>
+    with_capacity(capacity: u64) -> HashSet<T>
+    capacity(self) -> u64
+    reserve(self, additional: u64) -> ()
     new() -> HashSet<T>
     from(array: [T]) -> HashSet<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> HashSet<T>
@@ -700,25 +719,17 @@ HashSet<T: Eq + Hash> {
 Insert/clear return the same receiver, **not** Rust's Option/bool insert result.
 Map remove returns Option<V>; set remove returns bool. Traversal order is unspecified;
 equal map keys keep the last inserted value. HashMap supports shallow array
-snapshots through `from_entries` and `to_entries`. Neither hash collection
-currently has Default. HashSet.from is inherent.
+snapshots through `from_entries` and `to_entries`. Both hash collections
+implement Default and conditional Eq. HashSet.from is inherent.
 
 **Draft — gap**:
 
 ```text
 HashMap<K: Eq + Hash, V> {
-    default() -> HashMap<K, V>
-    with_capacity(capacity: u64) -> HashMap<K, V>
-    capacity(self) -> u64
-    reserve(self, additional: u64) -> ()
     try_reserve(self, additional: u64) -> Result<(), ReserveError>
     shrink_to_fit(self) -> ()
 }
 HashSet<T: Eq + Hash> {
-    default() -> HashSet<T>
-    with_capacity(capacity: u64) -> HashSet<T>
-    capacity(self) -> u64
-    reserve(self, additional: u64) -> ()
     try_reserve(self, additional: u64) -> Result<(), ReserveError>
     shrink_to_fit(self) -> ()
     retain(self, keep: fn(T) -> bool) -> ()
@@ -727,8 +738,8 @@ HashSet<T: Eq + Hash> {
 ```
 
 Capacity is a concrete-storage capability, not a universal Map/Set requirement.
-Concrete Vec/HashMap/HashSet content `PartialEq` is conditional. Content `Eq`
-and `Hash` are deferred; membership bounds do not grant them.
+Concrete Vec, HashMap and HashSet support conditional content PartialEq
+and Eq. None supplies content Hash. See the [bounds](spec/collection-access.md#content-protocols-and-helpers).
 
 ## 7. IndexMap and IndexSet
 
@@ -858,6 +869,8 @@ contracts. **Deferred:** split_off/append/merge, editable entries and rank/selec
 ```text
 VecDeque<T> {
     new() -> VecDeque<T>
+    capacity(self) -> u64
+    reserve(self, additional: u64) -> ()
     with_capacity(capacity: u64) -> VecDeque<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> VecDeque<T>
     len(self) -> u64
@@ -929,7 +942,7 @@ trait Product<T> {
 }
 ```
 
-The applied `Iterator` interface and the eight adapters return
+The applied `Iterator` interface and the adapters return
 themselves at the current position. In the blocks below, `I` denotes
 the cursor type and `T` abbreviates `I::Item`.
 
@@ -948,6 +961,23 @@ IteratorExt for I: Iterator {
     chain<R: Iterable<Item = T>>(self, other: R) -> ChainIterator<I, R::Iter>
     collect<C: FromIterator<T>>(self) -> C
     fold<A>(self, initial: A, step: fn(A, T) -> A) -> A
+    flat_map<R: Iterable>(self, transform: fn(T) -> R) -> FlattenIterator<MapIterator<I, R>, R>
+    flatten(self) -> FlattenIterator<I, T> where T: Iterable
+    take_while(self, predicate: fn(T) -> bool) -> TakeWhileIterator<I>
+    skip_while(self, predicate: fn(T) -> bool) -> SkipWhileIterator<I>
+    nth(self, index: u64) -> Option<T>
+    last(self) -> Option<T>
+    reduce(self, combine: fn(T, T) -> T) -> Option<T>
+    min(self) -> Option<T> where T: Ord
+    max(self) -> Option<T> where T: Ord
+    min_by(self, compare: fn(T, T) -> Ordering) -> Option<T>
+    max_by(self, compare: fn(T, T) -> Ordering) -> Option<T>
+    min_by_key<K: Ord>(self, key: fn(T) -> K) -> Option<T>
+    max_by_key<K: Ord>(self, key: fn(T) -> K) -> Option<T>
+    position(self, predicate: fn(T) -> bool) -> Option<u64>
+    try_fold<A, E>(self, initial: A, step: fn(A, T) -> Result<A, E>)
+        -> Result<A, E>
+    try_for_each<E>(self, action: fn(T) -> Result<(), E>) -> Result<(), E>
     sum<S: Sum<T>>(self) -> S
     product<P: Product<T>>(self) -> P
 }
@@ -960,7 +990,7 @@ Iterator<Item = T> {
 }
 ```
 
-The eight adapters are ordinary Script objects. Consumers drive traversal;
+The adapters are ordinary Script objects. Consumers drive traversal;
 no universal reentry guard rejects a nested `next`. Copies of existing cursors share
 progress; arbitrary iterators are not universally fused. Zip pulls left before
 right and does not undo a left read when the right side ends. Structural mutations
@@ -1007,25 +1037,8 @@ map_content_equal<K: Eq, V: PartialEq>(left: Map<K, V>, right: Map<K, V>) -> boo
 
 ```text
 Iterable<Item = T> {
-    flat_map<U, I: Iterable<Item = U>>(self, transform: fn(T) -> I) -> Iterator<U>
-    take_while(self, predicate: fn(T) -> bool) -> Iterator<T>
-    skip_while(self, predicate: fn(T) -> bool) -> Iterator<T>
     step_by(self, step: u64) -> Iterator<T>
-    reduce(self, combine: fn(T, T) -> T) -> Option<T>
-    min(self) -> Option<T> where T: Ord
-    max(self) -> Option<T> where T: Ord
-    min_by(self, compare: fn(T, T) -> Ordering) -> Option<T>
-    max_by(self, compare: fn(T, T) -> Ordering) -> Option<T>
-    min_by_key<K: Ord>(self, key: fn(T) -> K) -> Option<T>
-    max_by_key<K: Ord>(self, key: fn(T) -> K) -> Option<T>
-    position(self, predicate: fn(T) -> bool) -> Option<u64>
     partition(self, predicate: fn(T) -> bool) -> (Vec<T>, Vec<T>)
-    try_fold<A, E>(self, initial: A, step: fn(A, T) -> Result<A, E>)
-        -> Result<A, E>
-    try_for_each<E>(self, action: fn(T) -> Result<(), E>) -> Result<(), E>
-}
-Iterable<Item = I> where I: Iterable {
-    flatten(self) -> Iterator<I::Item>
 }
 Iterable<Item = (A, B)> {
     unzip(self) -> (Vec<A>, Vec<B>)
@@ -1038,12 +1051,10 @@ Iterable<Item = Option<T>> {
 }
 ```
 
-The fallible drafts intentionally show Result-specific signatures, not an already
-selected generic Try design. A later design may instead extend collect through
-carrier FromIterator implementations. Do not install overlapping alternatives
-without choosing one owner. Early Err/None is normal short-circuiting, not trap or
-cancellation recovery. Zero step, ties and key-selector evaluation counts need
-explicit contracts.
+The implemented fallible consumers return Result and stop at the first Err.
+Extrema retain the first tied item and evaluate keys once per item.
+Fallible collection still needs a single owner. Step size zero also needs
+an explicit contract.
 
 **Draft — gap** — global grouping and aggregation:
 
@@ -1129,7 +1140,7 @@ floating ranges and bound-transformation utilities without a concrete consumer.
 
 ```text
 TaskScope {
-    spawn<T>(self, factory: fn() -> Future<T>) -> Result<Task<T>, SpawnError>
+    spawn<T>(self, future: Future<T>) -> Result<Task<T>, SpawnError>
 }
 Task<T> { cancel(self) -> () }
 SpawnError = ScopeClosed | CapacityExceeded | DispatchUnavailable
@@ -1139,7 +1150,7 @@ try_join<A, B, E>(left: Future<Result<A, E>>, right: Future<Result<B, E>>)
     -> Future<Result<(A, B), E>>
 ```
 
-TaskScope is host-created; spawn takes a factory, not a Future value. Future is
+The host creates TaskScope. Pass the cold Future directly to spawn. Future is
 cold/single-drive and has no method surface; `.await` is syntax, not await(). Task
 supports repeat awaits. Runtime remains single-driver and Send + !Sync.
 `join` treats both outputs as data. `try_join` returns the first observed `Err`
@@ -1330,6 +1341,3 @@ No deadlines, new PG/NC gates or expansion phases are added here.
   express fallible script calls and GC loans.
 - [Rust collections](https://doc.rust-lang.org/std/collections/index.html): distinct
   sequence/hash/ordered/priority roles. Kagari retains its shared-object model.
-
-This catalog changes documentation only. No dependency, API registration, performance
-prototype or behavioral test was added; references are not measured speed claims.

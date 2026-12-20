@@ -1,0 +1,67 @@
+fn main() -> bool {
+    val items = [1, 2, 3, 4, 5];
+    val cursor = items.iter();
+    val prefix = cursor.take_while(|n| n < 3);
+    if prefix.reduce(|a, b| a + b).unwrap_or(0) != 3 || prefix.next().is_some() {
+        return false;
+    }
+    if cursor.next().unwrap_or(0) != 4 || cursor.last().unwrap_or(0) != 5 {
+        return false;
+    }
+    var calls = 0;
+    val mapped =
+        items
+            .iter()
+            .skip_while(|n| n < 3)
+            .flat_map(|n| {
+                calls += 1;
+                [n, n + 10]
+            });
+    if calls != 0 || mapped.nth(1).unwrap_or(0) != 13 || calls != 1 {
+        return false;
+    }
+    if mapped.position(|n| n == 5).unwrap_or(99u64) != 2u64 || calls != 3 {
+        return false;
+    }
+    val nested: [[i32]] = [[1, 2], [], [3]];
+    val input = nested.iter().flatten();
+    val failed: Result<i32, i32> =
+        input.try_fold(
+            0,
+            |sum, n| if n == 2 {
+                Err(sum)
+            } else {
+                Ok(sum + n)
+            },
+        );
+    if failed.err().unwrap_or(0) != 1 || input.next().unwrap_or(0) != 3 {
+        return false;
+    }
+    val actions = items.iter();
+    val stopped: Result<(), i32> =
+        actions.try_for_each(
+            |n| if n == 3 {
+                Err(n)
+            } else {
+                Ok(())
+            },
+        );
+    var keys = 0;
+    val first =
+        items
+            .iter()
+            .max_by_key(|n| {
+                keys += 1;
+                n % 2
+            });
+    val empty: [i32] = [];
+    first.unwrap_or(0) == 1 &&
+        keys == 5 &&
+        items.iter().min_by_key(|n| n % 2).unwrap_or(0) == 2 &&
+        items.iter().max().unwrap_or(0) == 5 &&
+        items.iter().min().unwrap_or(0) == 1 &&
+        stopped.err().unwrap_or(0) == 3 &&
+        actions.next().unwrap_or(0) == 4 &&
+        empty.iter().reduce(|a, b| a + b).is_none() &&
+        empty.iter().max().is_none()
+}

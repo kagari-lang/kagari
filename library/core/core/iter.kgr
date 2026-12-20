@@ -1,6 +1,10 @@
 //! Lazy traversal of shared cursors and construction from their items.
 
+use core::cmp::{Ord, Ordering, Less, Greater};
+
 use core::option::{Option, Some, None};
+
+use core::result::{Result, Ok, Err};
 
 /// Report exhaustion of a traversal count, cursor index or structural revision.
 pub native fn fail_overflow() -> !;
@@ -95,7 +99,7 @@ pub trait Iterator {
     }
 
     /// Calls the action once per item in order, stopping at the first `None`.
-    fn for_each(self, action: fn(Self::Item) ->()) {
+    fn for_each(self, action: fn(Self::Item) -> ()) {
         while val Some(item) = self.next() {
             action(item);
         }
@@ -122,6 +126,29 @@ pub trait IteratorExt: Iterator {
     /// source returns `None` midway, the next pull resumes the unfinished skip.
     fn skip(self, count: u64) -> SkipIterator<Self> {
         SkipIterator<Self> { source: self, remaining: count }
+    }
+
+    /// Yields the matching prefix, consuming the first rejected item and stopping permanently.
+    fn take_while(self, predicate: fn(Self::Item) -> bool) -> TakeWhileIterator<Self> {
+        TakeWhileIterator<Self> { source: self, predicate, done: false }
+    }
+
+    /// Skips the matching prefix and yields the first rejected item and every later item.
+    fn skip_while(self, predicate: fn(Self::Item) -> bool) -> SkipWhileIterator<Self> {
+        SkipWhileIterator<Self> { source: self, predicate, started: false }
+    }
+
+    /// Traverses inner iterables in order, creating their cursors only when needed.
+    fn flatten(self) -> FlattenIterator<Self, Self::Item> where Self::Item: Iterable {
+        FlattenIterator<Self, Self::Item> { source: self, inner: None }
+    }
+
+    /// Maps each item to an iterable and lazily drains its items before mapping another.
+    fn flat_map<R: Iterable>(self, transform: fn(Self::Item) -> R) -> FlattenIterator<
+        MapIterator<Self, R>,
+        R
+    > {
+        self.map(transform).flatten()
     }
 
     /// Pairs each item with a zero-based `u64` index. If the increment overflows,
@@ -173,6 +200,132 @@ pub trait IteratorExt: Iterator {
         result
     }
 
+    /// Consumes up to the zero-based index and returns that item. Stops at the first None.
+    fn nth(self, index: u64) -> Option<Self::Item> {
+        var remaining = index;
+        while remaining > 0u64 {
+            self.next()?;
+            remaining -= 1u64;
+        }
+        self.next()
+    }
+
+    /// Consumes the traversal and returns its final item, if any.
+    fn last(self) -> Option<Self::Item> {
+        var last = self.next()?;
+        while val Some(item) = self.next() {
+            last = item;
+        }
+        Some(last)
+    }
+
+    /// Returns the zero-based position of the first match in the remaining traversal.
+    fn position(self, predicate: fn(Self::Item) -> bool) -> Option<u64> {
+        var index = 0u64;
+        while val Some(item) = self.next() {
+            if predicate(item) {
+                return Some(index);
+            }
+            if index == 18446744073709551615u64 {
+                fail_overflow();
+            }
+            index += 1u64;
+        }
+        None
+    }
+
+    /// Folds from the first item. Empty input returns None without calling combine.
+    fn reduce(self, combine: fn(Self::Item, Self::Item) -> Self::Item) -> Option<Self::Item> {
+        val first = self.next()?;
+        Some(self.fold(first, combine))
+    }
+
+    /// Consumes through the first failed step, leaving the rest of the cursor untouched.
+    fn try_fold<A, E>(self, initial: A, step: fn(A, Self::Item) -> Result<A, E>) -> Result<A, E> {
+        var result = initial;
+        while val Some(item) = self.next() {
+            match step(result, item) {
+                Ok(value) => {
+                    result = value;
+                },
+                Err(error) => {
+                    return Err(error);
+                },
+            }
+        }
+        Ok(result)
+    }
+
+    /// Runs actions in order until one returns an error or the cursor ends.
+    fn try_for_each<E>(self, action: fn(Self::Item) -> Result<(), E>) -> Result<(), E> {
+        while val Some(item) = self.next() {
+            if val Err(error) = action(item) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the first minimum, or None for empty input.
+    fn min(self) -> Option<Self::Item> where Self::Item: Ord {
+        self.min_by(|left, right| left.cmp(right))
+    }
+
+    /// Selects the first minimum under the supplied comparison.
+    fn min_by(self, compare: fn(Self::Item, Self::Item) -> Ordering) -> Option<Self::Item> {
+        var best = self.next()?;
+        while val Some(item) = self.next() {
+            if val Less = compare(item, best) {
+                best = item;
+            }
+        }
+        Some(best)
+    }
+
+    /// Computes each key once, keeping the first item with the minimum key.
+    fn min_by_key<K: Ord>(self, key: fn(Self::Item) -> K) -> Option<Self::Item> {
+        var best = self.next()?;
+        var best_key = key(best);
+        while val Some(item) = self.next() {
+            val candidate = key(item);
+            if val Less = candidate.cmp(best_key) {
+                best = item;
+                best_key = candidate;
+            }
+        }
+        Some(best)
+    }
+
+    /// Returns the first maximum, or None for empty input.
+    fn max(self) -> Option<Self::Item> where Self::Item: Ord {
+        self.max_by(|left, right| left.cmp(right))
+    }
+
+    /// Selects the first maximum under the supplied comparison.
+    fn max_by(self, compare: fn(Self::Item, Self::Item) -> Ordering) -> Option<Self::Item> {
+        var best = self.next()?;
+        while val Some(item) = self.next() {
+            if val Greater = compare(item, best) {
+                best = item;
+            }
+        }
+        Some(best)
+    }
+
+    /// Computes each key once, keeping the first item with the maximum key.
+    fn max_by_key<K: Ord>(self, key: fn(Self::Item) -> K) -> Option<Self::Item> {
+        var best = self.next()?;
+        var best_key = key(best);
+        while val Some(item) = self.next() {
+            val candidate = key(item);
+            if val Greater = candidate.cmp(best_key) {
+                best = item;
+                best_key = candidate;
+            }
+        }
+        Some(best)
+    }
+
     /// Sums the remaining items using the chosen result type's `Sum` implementation.
     /// For example, `items.sum::<Total>()` uses the addition rule in the `Sum` example.
     fn sum<D: Sum<Self::Item>>(self) -> D {
@@ -213,10 +366,11 @@ impl<T> Iterable for Iterator<Item = T> {
         self
     }
 }
+
 // A destination may request several traversals. Always return the original
 // cursor, even if its own Iterable implementation would restart or have effects.
 struct Current<I: Iterator> {
-    val cursor: I
+    val cursor: I,
 }
 
 impl<I: Iterator> Iterable for Current<I> {
@@ -321,7 +475,7 @@ pub trait Product<T> {
 /// `None` without invoking the mapping function.
 pub struct MapIterator<I: Iterator, U> {
     val source: I,
-    val transform: fn(I::Item) -> U
+    val transform: fn(I::Item) -> U,
 }
 
 impl<I: Iterator, U> Iterator for MapIterator<I, U> {
@@ -346,7 +500,7 @@ impl<I: Iterator, U> Iterable for MapIterator<I, U> {
 /// only the current pull; a later `next` can find another match.
 pub struct FilterIterator<I: Iterator> {
     val source: I,
-    val predicate: fn(I::Item) -> bool
+    val predicate: fn(I::Item) -> bool,
 }
 
 impl<I: Iterator> Iterator for FilterIterator<I> {
@@ -374,7 +528,7 @@ impl<I: Iterator> Iterable for FilterIterator<I> {
 /// The bounded cursor returned by `take`. Aliases share the remaining allowance.
 pub struct TakeIterator<I: Iterator> {
     val source: I,
-    var remaining: u64
+    var remaining: u64,
 }
 
 impl<I: Iterator> Iterator for TakeIterator<I> {
@@ -403,7 +557,7 @@ impl<I: Iterator> Iterable for TakeIterator<I> {
 /// skips one input; a `None` from the source returns control to the caller.
 pub struct FilterMapIterator<I: Iterator, U> {
     val source: I,
-    val transform: fn(I::Item) -> Option<U>
+    val transform: fn(I::Item) -> Option<U>,
 }
 
 impl<I: Iterator, U> Iterator for FilterMapIterator<I, U> {
@@ -432,7 +586,7 @@ impl<I: Iterator, U> Iterable for FilterMapIterator<I, U> {
 /// been skipped through one copy of `items.skip(3)`, another skips only one more.
 pub struct SkipIterator<I: Iterator> {
     val source: I,
-    var remaining: u64
+    var remaining: u64,
 }
 
 impl<I: Iterator> Iterator for SkipIterator<I> {
@@ -460,7 +614,7 @@ impl<I: Iterator> Iterable for SkipIterator<I> {
 /// Copies share the index; a source `None` does not advance it.
 pub struct EnumerateIterator<I: Iterator> {
     val source: I,
-    var index: u64
+    var index: u64,
 }
 
 impl<I: Iterator> Iterator for EnumerateIterator<I> {
@@ -490,7 +644,7 @@ impl<I: Iterator> Iterable for EnumerateIterator<I> {
 /// After `None`, another `next` tries the left side again rather than caching exhaustion.
 pub struct ZipIterator<L: Iterator, R: Iterator> {
     val left: L,
-    val right: R
+    val right: R,
 }
 
 impl<L: Iterator, R: Iterator> Iterator for ZipIterator<L, R> {
@@ -516,7 +670,7 @@ impl<L: Iterator, R: Iterator> Iterable for ZipIterator<L, R> {
 pub struct ChainIterator<L: Iterator, R: Iterator<Item = L::Item>> {
     val left: L,
     val right: R,
-    var switched: bool
+    var switched: bool,
 }
 
 impl<L: Iterator, R: Iterator<Item = L::Item>> Iterator for ChainIterator<L, R> {
@@ -535,6 +689,102 @@ impl<L: Iterator, R: Iterator<Item = L::Item>> Iterator for ChainIterator<L, R> 
 
 impl<L: Iterator, R: Iterator<Item = L::Item>> Iterable for ChainIterator<L, R> {
     type Item = L::Item;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
+/// Shared cursor state for `take_while`.
+pub struct TakeWhileIterator<I: Iterator> {
+    val source: I,
+    val predicate: fn(I::Item) -> bool,
+    var done: bool,
+}
+
+impl<I: Iterator> Iterator for TakeWhileIterator<I> {
+    type Item = I::Item;
+
+    fn next(self) -> Option<I::Item> {
+        if self.done {
+            return None;
+        }
+        val item = self.source.next()?;
+        if (self.predicate)(item) {
+            Some(item)
+        } else {
+            self.done = true;
+            None
+        }
+    }
+}
+
+impl<I: Iterator> Iterable for TakeWhileIterator<I> {
+    type Item = I::Item;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
+/// Shared cursor state for `skip_while`.
+pub struct SkipWhileIterator<I: Iterator> {
+    val source: I,
+    val predicate: fn(I::Item) -> bool,
+    var started: bool,
+}
+
+impl<I: Iterator> Iterator for SkipWhileIterator<I> {
+    type Item = I::Item;
+
+    fn next(self) -> Option<I::Item> {
+        while !self.started {
+            val item = self.source.next()?;
+            if !(self.predicate)(item) {
+                self.started = true;
+                return Some(item);
+            }
+        }
+        self.source.next()
+    }
+}
+
+impl<I: Iterator> Iterable for SkipWhileIterator<I> {
+    type Item = I::Item;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
+/// A cursor over nested iterables. Only the current inner cursor is retained.
+pub struct FlattenIterator<I: Iterator<Item = R>, R: Iterable> {
+    val source: I,
+    var inner: Option<R::Iter>,
+}
+
+impl<I: Iterator<Item = R>, R: Iterable> Iterator for FlattenIterator<I, R> {
+    type Item = R::Item;
+
+    fn next(self) -> Option<R::Item> {
+        loop {
+            if val Some(cursor) = self.inner {
+                if val Some(item) = cursor.next() {
+                    return Some(item);
+                }
+                self.inner = None;
+            }
+            val source = self.source.next()?;
+            self.inner = Some(source.iter());
+        }
+    }
+}
+
+impl<I: Iterator<Item = R>, R: Iterable> Iterable for FlattenIterator<I, R> {
+    type Item = R::Item;
     type Iter = Self;
 
     fn iter(self) -> Self {

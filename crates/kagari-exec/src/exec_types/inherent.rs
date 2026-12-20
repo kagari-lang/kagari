@@ -1,11 +1,16 @@
 //! Public inherent members, including the declaring impl and receiver scope.
-use crate::declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation};
-use crate::exec_types::identity::last_segment;
-use crate::exec_types::named::correspondence::normalization::{
-    DefinitionNormalization, NormalizeDefinitions, map_sequence,
-};
 use crate::{
-    exec_types::{ConcreteFunctionIdentity, PublicItem},
+    declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
+    exec_types::{
+        ConcreteFunctionIdentity, PublicItem,
+        identity::last_segment,
+        named::{
+            correspondence::normalization::{
+                DefinitionNormalization, NormalizeDefinitions, map_sequence,
+            },
+            verify::applied_signature_matches,
+        },
+    },
     slots::FunctionTypeFacts,
 };
 use kagari_base::{
@@ -16,7 +21,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_types::ty::{GenericBound, GenericParam, Ty, substitution::TypeSubstitution};
+use kagari_types::ty::{GenericBound, GenericParam, Ty};
 
 /// Only publicly callable members are exported. Private and parent-visible
 /// methods remain absent, independently of their executable function records.
@@ -119,6 +124,7 @@ pub fn executable_signature_matches(
     items: &[PublicItem],
     identity: &ConcreteFunctionIdentity,
     semantic: &impl FunctionTypeFacts,
+    cancel: &CancellationToken,
 ) -> bool {
     let Some(member) = last_segment(&identity.declaration) else {
         return identity.generated.is_some() && identity.declaration.is_root();
@@ -146,26 +152,5 @@ pub fn executable_signature_matches(
     if !matches!(method.implementation, CallableImplementation::Script) {
         return false;
     }
-    let parameters = table
-        .generic_params
-        .iter()
-        .chain(&method.signature.generic_params)
-        .collect::<Vec<_>>();
-    let arguments = &identity.arguments;
-    if parameters.len() != arguments.len() {
-        return false;
-    }
-    let mut substitution = TypeSubstitution::default();
-    for (parameter, argument) in parameters.into_iter().zip(arguments) {
-        substitution.bind(&parameter.owner, parameter.position, argument);
-    }
-    let apply = |ty| substitution.apply(ty, &CancellationToken::default()).ok();
-    method.signature.params.len() == semantic.params().len()
-        && method
-            .signature
-            .params
-            .iter()
-            .enumerate()
-            .all(|(index, param)| apply(&param.ty).as_ref() == semantic.params().get(&index))
-        && apply(&method.signature.return_type).as_ref() == semantic.result()
+    applied_signature_matches(method, &table.generic_params, identity, semantic, cancel)
 }

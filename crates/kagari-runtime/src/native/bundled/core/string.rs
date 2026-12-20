@@ -46,7 +46,6 @@ pub(super) fn register(bindings: &mut NativeModule) {
     bindings.extend([
         Binding::function("byte_at", CompactBinding::string_byte_at()),
         Binding::function("char_at", CompactBinding::string_char_at()),
-        Binding::function("char_width", CompactBinding::string_char_width()),
         Binding::function("char_byte", CompactBinding::string_char_byte()),
         Binding::function("find_from", CompactBinding::string_find_from()),
         Binding::function("word_start", CompactBinding::string_word_start()),

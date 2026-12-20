@@ -5,6 +5,8 @@ use core::default::Default;
 
 use core::ops::{ControlFlow, FromResidual, Try};
 
+use core::result::{Result, Ok, Err};
+
 /// A value that is either present (`Some`) or absent (`None`). Match to choose
 /// a fallback, or use `?` to pass absence back to the caller:
 ///
@@ -36,6 +38,131 @@ pub enum Option<T> {
 
 pub use self::Option::{Some, None};
 
+impl<T> Option<T> {
+    /// Returns true for `Some`, regardless of its payload.
+    pub fn is_some(self) -> bool {
+        match self {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Returns true for `None`.
+    pub fn is_none(self) -> bool {
+        match self {
+            Some(_) => false,
+            None => true,
+        }
+    }
+
+    /// Tests the payload once if present. Absence returns false.
+    pub fn is_some_and(self, predicate: fn(T) -> bool) -> bool {
+        match self {
+            Some(value) => predicate(value),
+            None => false,
+        }
+    }
+
+    /// Transforms the payload once, leaving `None` unchanged.
+    pub fn map<U>(self, transform: fn(T) -> U) -> Option<U> {
+        match self {
+            Some(value) => Some(transform(value)),
+            None => None,
+        }
+    }
+
+    /// Applies a fallible lookup only to a present value.
+    pub fn and_then<U>(self, transform: fn(T) -> Option<U>) -> Option<U> {
+        match self {
+            Some(value) => transform(value),
+            None => None,
+        }
+    }
+
+    /// Keeps a present value only if it passes the predicate.
+    pub fn filter(self, predicate: fn(T) -> bool) -> Option<T> {
+        match self {
+            Some(value) => if predicate(value) {
+                self
+            } else {
+                None
+            },
+            None => None,
+        }
+    }
+
+    /// Calls the fallback only on `None`.
+    pub fn or_else(self, fallback: fn() -> Option<T>) -> Option<T> {
+        match self {
+            Some(_) => self,
+            None => fallback(),
+        }
+    }
+
+    /// Returns the payload or the already evaluated fallback.
+    pub fn unwrap_or(self, fallback: T) -> T {
+        match self {
+            Some(value) => value,
+            None => fallback,
+        }
+    }
+
+    /// Computes the fallback once on `None` only.
+    pub fn unwrap_or_else(self, fallback: fn() -> T) -> T {
+        match self {
+            Some(value) => value,
+            None => fallback(),
+        }
+    }
+
+    /// Turns absence into an error. The argument is evaluated even on `Some`.
+    pub fn ok_or<E>(self, error: E) -> Result<T, E> {
+        match self {
+            Some(value) => Ok(value),
+            None => Err(error),
+        }
+    }
+
+    /// Builds an error only when the value is absent.
+    pub fn ok_or_else<E>(self, error: fn() -> E) -> Result<T, E> {
+        match self {
+            Some(value) => Ok(value),
+            None => Err(error()),
+        }
+    }
+
+    /// Computes the payload type's default only on `None`.
+    pub fn unwrap_or_default(self) -> T where T: Default {
+        match self {
+            Some(value) => value,
+            None => T::default(),
+        }
+    }
+}
+
+impl<T> Option<Option<T>> {
+    /// Removes one layer of optionality.
+    pub fn flatten(self) -> Option<T> {
+        match self {
+            Some(value) => value,
+            None => None,
+        }
+    }
+}
+
+impl<T, E> Option<Result<T, E>> {
+    /// Moves an error outside the option. Absence becomes `Ok(None)`.
+    pub fn transpose(self) -> Result<Option<T>, E> {
+        match self {
+            Some(value) => match value {
+                Ok(item) => Ok(Some(item)),
+                Err(error) => Err(error),
+            },
+            None => Ok(None),
+        }
+    }
+}
+
 /// Defaults to `None`, even when `T` has no default.
 impl<T> Default for Option<T> {
     fn default() -> Self {
@@ -48,7 +175,7 @@ impl<T> FromResidual<Option<!>> for Option<T> {
     fn from_residual(residual: Option<!>) -> Self {
         match residual {
             None => None,
-            Some(never) => match never {}
+            Some(never) => match never {},
         }
     }
 }

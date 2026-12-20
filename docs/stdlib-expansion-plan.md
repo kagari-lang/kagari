@@ -14,6 +14,78 @@ revisions. Their measurements and test outcomes do not establish SC acceptance.
 
 ---
 
+## Everyday APIs before roadmap step 04
+
+Freeze this surface before taking the large project baseline. Step 04 measures
+builds. SL04a–c above are independent capability projects. The [inventory](standard-library-inventory.md)
+owns the method list and the [review](ecosystem-and-quality-architecture-review.md#53-standard-library-core--std-inconsistencies--gaps)
+records the original usability issues.
+
+For example, `text.parse::<i32>().map(|n| n * 2).unwrap_or(0)` yields 42
+for `"21"` and 0 for `"bad"`. A script that needs the reason can use
+`map_err` and propagate the error instead. No implicit stack capture,
+new trap or change to `?` is required.
+
+| Scope | Implementation and boundary |
+| --- | --- |
+| Core and Alloc | [Carrier methods](spec/builtins.md#branch-selection-and-conversion), String addition, typed parsing and [character methods](spec/builtins.md#character-scalar). Use Script matches and the existing builder. Bind scalar operations in the Core character module. Remove the separate private UTF-8 width adapter. |
+| Traversal | [IteratorExt](spec/builtins.md#iteration-protocols) owns lazy prefixes, flattening, search, reductions and fallible consumers. Map followed by flatten shares the same implementation as flat_map. Retain one inner cursor and one best key per corresponding operation. |
+| Std | [Concrete collections](spec/collection-access.md#concrete-std-surface) own Default, Eq and capacity. Vec constructs directly into its buffer. All capacity changes preserve live cursors. Rebuild maps and sets from cached hashes in dense order without reentering key code. |
+| Compilation | The signature for `String::parse<T>` contains `T::Err`. MIR formerly compared that template directly with the chosen concrete error. Check inherent and free Script signatures with the same substitution and projection rules after binding the owner parameters. Keep exact concrete call checks. For incomplete annotations such as `Vec<Missing>`, report an impossible outer Hash bound while deferring element-dependent Eq. Diagnostic recovery never authorizes execution. |
+
+Reference mechanisms were checked in the installed Rust 1.100.1 source
+(`20ddd0171`), specifically [Option](https://doc.rust-lang.org/src/core/option.rs.html),
+[Result](https://doc.rust-lang.org/src/core/result.rs.html),
+[iterator consumers](https://doc.rust-lang.org/src/core/iter/traits/iterator.rs.html)
+and [deque storage](https://doc.rust-lang.org/src/alloc/collections/vec_deque/mod.rs.html).
+Reuse branch-local invocation, first-item reduction and checked length plus
+additional space. Kagari uses shared GC objects, resumable aliased cursors,
+u64 counts and guarded writes. Preserve both occupied ring segments during
+growth. Both extrema keep the first tie. Fallible consumers currently use Result.
+
+**Local evidence.** Stripped VM and Cranelift execution passed the carrier,
+string, iteration and collection families, including a user-defined parser
+with a String error, predicate and key call counts, resumed cursors, a
+wrapped partial deque and hash reserve after deletion. Additional samples
+covered generic associated types, list algorithms, collection interfaces
+and fixed-library replacement. The standalone Std consumer passed without
+the frontend. The bundled image check, language registration, formatting,
+structure and workspace Clippy passed locally. Full workspace tests and
+exhaustive backend and platform coverage remain CI work. No performance or
+large-project measurement is inferred from these functional checks.
+
+### Remaining API decisions
+
+1. **Collection consistency.** Review one source-breaking migration before
+   publication. Proposed unit results for push, positional insert and clear,
+   previous `Option<V>` for map insert and a new-member bool for set insert.
+   Review both interfaces and concrete types, including deque push methods.
+   Use the existing probe, retain the first equivalent key and avoid a second
+   lookup. Measure discarded-result cost. Migrate chained calls and identity
+   tests together. Check the [literal construction protocols](collection-literals-plan.md)
+   before changing insertion signatures. Separately review `From<[T]>` and
+   prelude names for collisions and optional installation boundaries.
+2. **Text and traversal.** Select a String join owner, then partition and
+   unzip under Std so Core never needs Vec. Choose one fallible collection
+   contract. Reverse traversal needs a double-ended cursor contract.
+   Open-ended range iteration needs a specified successor at the integer
+   maximum. Keep the existing identifier-only interpolation grammar.
+3. **Numbers and failure reporting.** Choose an owner for integer MIN/MAX,
+   radix conversion and byte order. Specify trap kind, message construction
+   and host diagnostics before adding panic, assertions, unwrap or expect.
+   Keep SDK diagnostic rendering and background reload examples with the
+   [embedding review](ecosystem-and-quality-architecture-review.md#54-field-validation-real-world-embedding--syntax-friction).
+4. **JSON and larger collections.** Define missing versus null, number
+   conversion and cycle handling before adding primitive and container
+   conversions or recursive comparisons. Order-preserving and tree-backed
+   collections retain their own inventory entries. No implicit IO authority.
+
+**Compiler follow-up.** During image generation a separate constrained
+`impl<T: Default> Option<T>` and corresponding Result impl beside the
+unconstrained blocks produced `InvalidInstance`. A method-level bound
+works and describes the actual requirement. Isolate the general multiple-impl
+case under compiler correctness before attributing it to any one pass.
+
 ## 1. Architectural Boundaries & Ownership Rules
 
 All additions preserve Kagari's core architectural invariants:

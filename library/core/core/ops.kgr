@@ -403,7 +403,7 @@ impl RangeStep for u64 {
 /// A shared position in a bounded integer range. The inclusive end can be the maximum value.
 pub struct RangeCursor<T> {
     var current: Option<T>,
-    val end: Bound<T>
+    val end: Bound<T>,
 }
 
 impl<T: RangeStep> Iterator for RangeCursor<T> {
@@ -503,6 +503,56 @@ pub trait Try: FromResidual<Self::Residual> {
 pub trait FromResidual<R> {
     /// Returns the enclosing carrier's early-exit value, preserving the meaning of `residual`.
     fn from_residual(residual: R) -> Self;
+}
+
+impl<B, C> ControlFlow<B, C> {
+    /// Returns true when traversal should stop.
+    pub fn is_break(self) -> bool {
+        match self {
+            ControlFlow::Break(_) => true,
+            ControlFlow::Continue(_) => false,
+        }
+    }
+
+    /// Returns true when traversal should continue.
+    pub fn is_continue(self) -> bool {
+        match self {
+            ControlFlow::Break(_) => false,
+            ControlFlow::Continue(_) => true,
+        }
+    }
+
+    /// Keeps only the early exit value.
+    pub fn break_value(self) -> Option<B> {
+        match self {
+            ControlFlow::Break(value) => Some(value),
+            ControlFlow::Continue(_) => None,
+        }
+    }
+
+    /// Keeps only the continuation value.
+    pub fn continue_value(self) -> Option<C> {
+        match self {
+            ControlFlow::Break(_) => None,
+            ControlFlow::Continue(next) => Some(next),
+        }
+    }
+
+    /// Transforms only the early exit value.
+    pub fn map_break<D>(self, transform: fn(B) -> D) -> ControlFlow<D, C> {
+        match self {
+            ControlFlow::Break(value) => ControlFlow::Break(transform(value)),
+            ControlFlow::Continue(next) => ControlFlow::Continue(next),
+        }
+    }
+
+    /// Transforms only the continuation value.
+    pub fn map_continue<D>(self, transform: fn(C) -> D) -> ControlFlow<B, D> {
+        match self {
+            ControlFlow::Break(value) => ControlFlow::Break(value),
+            ControlFlow::Continue(next) => ControlFlow::Continue(transform(next)),
+        }
+    }
 }
 
 impl<B, C> FromResidual<ControlFlow<B, !>> for ControlFlow<B, C> {

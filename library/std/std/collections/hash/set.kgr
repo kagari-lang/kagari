@@ -16,20 +16,25 @@ use core::option::{Option, Some, None};
 
 /// A shared set with no traversal-order guarantee.
 pub struct HashSet<T> where T: Eq + Hash {
-    val table: HashTable<T, ()>
+    val table: HashTable<T, ()>,
 }
 
 /// A live cursor over a set. Structural edits invalidate the next read.
 pub struct HashSetIter<T> where T: Eq + Hash {
     val values: HashSet<T>,
     var index: u64,
-    val revision: u64
+    val revision: u64,
 }
 
 impl<T> HashSet<T> where T: Eq + Hash {
     /// Constructs an empty set.
     pub fn new() -> Self {
-        val table: HashTable<T, ()> = HashTable::new();
+        HashSet::with_capacity(0u64)
+    }
+
+    /// Creates an empty table with room for at least capacity entries.
+    pub fn with_capacity(capacity: u64) -> Self {
+        val table: HashTable<T, ()> = HashTable::with_capacity(capacity);
         HashSet<T> { table }
     }
 
@@ -43,6 +48,16 @@ impl<T> HashSet<T> where T: Eq + Hash {
             index += 1u64;
         }
         values
+    }
+
+    /// Guaranteed total entries before another rebuild, accounting for deleted buckets.
+    pub fn capacity(self) -> u64 {
+        self.table.capacity()
+    }
+
+    /// Reserves room for additional entries without calling key code or invalidating cursors.
+    pub fn reserve(self, additional: u64) {
+        self.table.reserve(additional);
     }
 
     /// Returns the number of entries.
@@ -157,6 +172,14 @@ impl<T> FromIterator<T> for HashSet<T> where T: Eq + Hash {
 impl<T> PartialEq for HashSet<T> where T: Eq + Hash {
     fn eq(self, other: Self) -> bool {
         table_eq(self.table, other.table)
+    }
+}
+
+impl<T> Eq for HashSet<T> where T: Eq + Hash {}
+
+impl<T> core::default::Default for HashSet<T> where T: Eq + Hash {
+    fn default() -> Self {
+        HashSet::new()
     }
 }
 
