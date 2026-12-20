@@ -4093,6 +4093,12 @@ definition must not rename a generated function.
    direct measurements of the changed encoding path. Record failures,
    machine, versions, cache controls, limitations and pending CI here.
 
+**D01 complete.** The workspace lock refresh includes Cranelift 0.137.5,
+Serde 1.0.230, blake3 1.8.9 and clap 4.6.10. No direct version ranges or
+toolchain changed. The locked SDK JIT native-entry test, workspace Clippy
+with warnings denied, formatting, structure and diff checks passed locally.
+The release CLI built before the refresh is the end-to-end baseline.
+
 The [rustc incremental compilation guide](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
 describes stable identities across sessions. Kagari already projects
 portable definition references, so reuse those records instead of importing
