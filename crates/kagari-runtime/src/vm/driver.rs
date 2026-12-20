@@ -827,7 +827,7 @@ impl Task {
             Phase::Entry(entry) => {
                 let retained = (!Arc::ptr_eq(&execution.image.code, &entry.lease))
                     .then(|| entry.lease.clone());
-                execution.enter_body(entry.body, retained, None, &[])
+                execution.enter_body(entry.body, None, retained, None, &[])
             }
             Phase::Cold(future) => execution.enter_future(future.slot),
             Phase::Endpoint(_) | Phase::Pair(_) => {

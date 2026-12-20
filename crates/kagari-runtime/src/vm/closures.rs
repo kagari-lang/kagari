@@ -158,10 +158,10 @@ impl Execution<'_> {
             return false;
         };
         let lease = retained.unwrap_or(&self.image.code);
-        if native_enabled && self.select_native_entry(lease, index).is_some() {
+        let body = lease.body(index).expect("resolved active callable");
+        if native_enabled && self.select_native_entry(lease, index, body).is_some() {
             return false;
         }
-        let body = lease.body(index).expect("resolved active callable");
         if body.stored_captures().is_some() || caller_body.needs_transfer(body) {
             return false;
         }
@@ -264,7 +264,7 @@ impl Execution<'_> {
                 ReturnTo::Caller(result),
                 self.limits,
             )?;
-        self.check_reserved_call_stack(&call, from_native)?;
+        self.check_reserved_call_stack(&call, body, from_native)?;
         Ok(call.enter(self.scratch, &self.image.code))
     }
 

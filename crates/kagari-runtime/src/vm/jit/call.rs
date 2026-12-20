@@ -183,6 +183,7 @@ impl Execution<'_> {
                 .select_native_entry(
                     target.retained.as_ref().unwrap_or(&self.image.code),
                     target.index,
+                    target.body,
                 )
                 .is_some();
         if !reuse && !inputs.is_empty() {
@@ -193,6 +194,7 @@ impl Execution<'_> {
                 scalars + target.body.scalar_param_count,
             )?;
         }
+        let body = target.body;
         let reserved = handoff.reserve_entry(
             self.scratch,
             target,
@@ -200,7 +202,7 @@ impl Execution<'_> {
             self.limits,
             reuse,
         )?;
-        self.check_reserved_call_stack(&reserved, true)?;
+        self.check_reserved_call_stack(&reserved, body, true)?;
         reserved.enter(self.scratch, &self.image.code);
         self.finish_callback(floor, site, origin).map(Some)
     }
@@ -249,13 +251,14 @@ impl Execution<'_> {
         if let Some(Action::Call {
             result: Some(home), ..
         }) = site
-            && self.body(child).native_result() == Some(home.layout)
+            && let body = self.body(child)
+            && body.native_result() == Some(home.layout)
             && self
-                .select_native_entry(self.frame_lease(child), child.body)
+                .select_native_entry(self.frame_lease(child), child.body, body)
                 .is_some()
-            && self.native_enabled(true)
+            && self.native_enabled(true, Some(body))
         {
-            let Some(Reply::Components(parts)) = self.invoke_machine_entry(origin)? else {
+            let Some(Reply::Components(parts)) = self.invoke_machine_entry(origin, None)? else {
                 return Err(Fault::InvalidEntry);
             };
             let completed = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
@@ -297,7 +300,7 @@ impl Execution<'_> {
         floor: usize,
         origin: &mut FaultOrigin,
     ) -> Result<Reply, Fault> {
-        let returned = self.run_sync(floor, origin)?;
+        let returned = self.run_sync(floor, origin, None)?;
         let frame = *self.scratch.frames.last().expect("completed callee");
         self.return_to_caller(frame, returned)
     }

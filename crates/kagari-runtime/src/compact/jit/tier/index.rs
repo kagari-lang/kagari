@@ -4,6 +4,7 @@ use super::{Batch, Body, Exports, Installed, Reset, Snapshot};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{JitLeafBinding, LeafExport};
 use rpds::{HashTrieMapSync, HashTrieSetSync};
+use rustc_hash::FxBuildHasher;
 use std::{array, collections::HashSet, sync::Arc};
 
 const WIDTH: usize = 64;
@@ -11,7 +12,8 @@ type Page = [Option<Installed>; WIDTH];
 
 #[derive(Clone, Default)]
 pub(super) struct Entries {
-    pages: HashTrieMapSync<u32, Box<Page>>,
+    // Page numbers are assigned by the runtime, independent of script keys.
+    pages: HashTrieMapSync<u32, Box<Page>, FxBuildHasher>,
     consumers: HashTrieMapSync<u32, HashTrieSetSync<u32>>,
     allocations: HashTrieMapSync<usize, usize>,
     edges: usize,
@@ -21,6 +23,7 @@ pub(super) struct Entries {
 }
 
 impl Entries {
+    #[inline]
     pub(super) fn get(&self, address: u32) -> Option<&Installed> {
         self.pages.get(&(address / WIDTH as u32))?[address as usize % WIDTH].as_ref()
     }

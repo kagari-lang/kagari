@@ -490,6 +490,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                 execution
                     .enter_body(
                         entry,
+                        None,
                         Some(Arc::clone(&resume)),
                         None,
                         &[

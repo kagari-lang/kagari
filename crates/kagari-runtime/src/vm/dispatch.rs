@@ -35,7 +35,7 @@ use super::{
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
 };
-use crate::code::ExecPc;
+use crate::code::{ExecPc, PreparedFunc};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 
@@ -52,7 +52,7 @@ impl Execution<'_> {
         debug: Option<DebugDispatch<'_, '_>>,
         fresh_frame: bool,
     ) -> Result<RunOutcome, Fault> {
-        match self.drive_until_boundary(0, fault_origin, debug, fresh_frame)? {
+        match self.drive_until_boundary(0, fault_origin, debug, fresh_frame, None)? {
             RunOutcome::Complete(returned) => self.finish(returned).map(RunOutcome::Complete),
             RunOutcome::Waiting(pending) => Ok(RunOutcome::Waiting(pending)),
         }
@@ -63,8 +63,9 @@ impl Execution<'_> {
         &mut self,
         floor: usize,
         fault_origin: &mut FaultOrigin,
+        entry: Option<&PreparedFunc>,
     ) -> Result<Returned, Fault> {
-        match self.drive_until_boundary(floor, fault_origin, None, true) {
+        match self.drive_until_boundary(floor, fault_origin, None, true, entry) {
             Ok(RunOutcome::Complete(returned)) => Ok(returned),
             Ok(RunOutcome::Waiting(_)) => Err(Fault::SuspensionUnavailable),
             Err(fault) => Err(fault),
@@ -80,14 +81,17 @@ impl Execution<'_> {
         fault_origin: &mut FaultOrigin,
         debug: Option<DebugDispatch<'_, '_>>,
         fresh_frame: bool,
+        entry: Option<&PreparedFunc>,
     ) -> Result<RunOutcome<Returned>, Fault> {
-        let native_enabled = debug.is_none() && self.native_enabled(fresh_frame);
+        let native_enabled = debug.is_none() && self.native_enabled(fresh_frame, entry);
         #[cfg(feature = "jit-dump")]
         let _metrics = (!native_enabled && floor == 0).then(jit_metrics::begin);
-        if fresh_frame && let Some(returned) = self.enter_frame(native_enabled, fault_origin)? {
+        if fresh_frame
+            && let Some(returned) = self.enter_frame(native_enabled, fault_origin, entry)?
+        {
             return Ok(RunOutcome::Complete(returned));
         }
-        self.interpret(floor, fault_origin, debug, native_enabled)
+        self.interpret(floor, fault_origin, debug, native_enabled, entry)
     }
 
     // A newly admitted frame either completes here or starts interpretation.
@@ -97,12 +101,16 @@ impl Execution<'_> {
         &mut self,
         native_enabled: bool,
         fault_origin: &mut FaultOrigin,
+        entry: Option<&PreparedFunc>,
     ) -> Result<Option<Returned>, Fault> {
-        if native_enabled && let Some(returned) = self.try_run_native(fault_origin)? {
+        if native_enabled && let Some(returned) = self.try_run_native(fault_origin, entry)? {
             return Ok(Some(returned));
         }
         let frame = *self.scratch.frames.last().expect("admitted VM frame");
-        let (body, mut registers) = self.scratch.frame_registers(&self.image.code, frame)?;
+        let (body, mut registers) = match entry {
+            Some(body) => (body, self.scratch.registers(frame)),
+            None => self.scratch.frame_registers(&self.image.code, frame)?,
+        };
         registers.import_inputs(self.heap, body)?;
         self.observe_interpreted();
         Ok(None)
@@ -114,6 +122,7 @@ impl Execution<'_> {
         fault_origin: &mut FaultOrigin,
         mut debug: Option<DebugDispatch<'_, '_>>,
         native_enabled: bool,
+        mut entry: Option<&PreparedFunc>,
     ) -> Result<RunOutcome<Returned>, Fault> {
         let observing = self.observation.is_some();
         let (call, effect) = if debug.is_some() {
@@ -141,7 +150,10 @@ impl Execution<'_> {
                 retained = Arc::clone(self.frame_lease(frame));
                 &retained
             };
-            let mut body = lease.body(frame.body).expect("linked body slot");
+            // Only the first frame can use the definition borrowed at admission.
+            let mut body = entry
+                .take()
+                .unwrap_or_else(|| lease.body(frame.body).expect("linked body slot"));
             let mut suffix = body.suffix(frame.pc);
             let mut registers = self.scratch.registers(frame);
 
@@ -479,7 +491,7 @@ impl Execution<'_> {
                             && !transfer
                             && !(native_enabled
                                 && self
-                                    .select_native_entry(&image.code, target.index)
+                                    .select_native_entry(&image.code, target.index, callee)
                                     .is_some())
                             && let Some(entered) = handoff.try_enter_direct(
                                 self.scratch,
@@ -673,7 +685,7 @@ impl Execution<'_> {
                 }
                 suffix = remaining;
             }
-            if let Some(returned) = self.enter_frame(native_enabled, fault_origin)? {
+            if let Some(returned) = self.enter_frame(native_enabled, fault_origin, None)? {
                 let frame = *self.scratch.frames.last().expect("returning native callee");
                 self.return_to_caller(frame, returned)?;
             }

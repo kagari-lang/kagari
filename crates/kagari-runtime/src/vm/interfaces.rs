@@ -207,7 +207,7 @@ impl Execution<'_> {
         // A miss cannot commit the receiver prefix or consume user arguments.
         // Ordinary admission then owns bank growth and precise failures.
         let batch = matches!(mode, InterfaceMode::Batch { native_enabled } if
-            !native_enabled || self.select_native_entry(&image.code, index).is_none());
+            !native_enabled || self.select_native_entry(&image.code, index, body).is_none());
         if !batch
             || self
                 .call_handoff(caller, bases)

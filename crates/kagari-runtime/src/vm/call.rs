@@ -110,9 +110,10 @@ impl<'image> Execution<'image> {
         result: ResultSlot,
         from_native: bool,
     ) -> Result<CallFrame, Fault> {
+        let body = target.body;
         let reserved =
             handoff.reserve(self.scratch, target, ReturnTo::Caller(result), self.limits)?;
-        self.check_reserved_call_stack(&reserved, from_native)?;
+        self.check_reserved_call_stack(&reserved, body, from_native)?;
         Ok(reserved.enter(self.scratch, &self.image.code))
     }
 
@@ -120,12 +121,13 @@ impl<'image> Execution<'image> {
     pub(super) fn check_reserved_call_stack(
         &self,
         reserved: &ReservedCall<'_>,
+        body: &PreparedFunc,
         from_native: bool,
     ) -> Result<(), Fault> {
         let lease = reserved.retained.as_deref().unwrap_or(&self.image.code);
         let frame = reserved.frame;
         let bound = self
-            .select_native_entry(lease, frame.body)
+            .select_native_entry(lease, frame.body, body)
             // At least one legal implementation must fit. The drive
             // rechecks actual headroom before choosing its implementation.
             .map(|(selected, private)| {

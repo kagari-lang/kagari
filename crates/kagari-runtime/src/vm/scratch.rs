@@ -1,6 +1,7 @@
-use core::cell::Cell;
+use core::cell::RefCell;
+#[cfg(test)]
+use std::mem;
 use std::{
-    mem,
     ops::{Deref, DerefMut},
     sync::Arc,
 };
@@ -372,10 +373,13 @@ fn grow<T>(storage: &mut Vec<T>, needed: usize, headroom: &mut usize) -> Result<
 }
 
 thread_local! {
-    static POOL: Cell<Vec<Scratch>> = const { Cell::new(Vec::new()) };
+    // Each synchronous call moves a loan out of TLS and back. Move just
+    // the owner, leaving all five bank headers at a stable allocation.
+    static POOL: RefCell<[Option<Box<Scratch>>; MAX_POOL_ENTRIES]> =
+        const { RefCell::new([const { None }; MAX_POOL_ENTRIES]) };
 }
 
-pub(super) struct Loan(Scratch);
+pub(super) struct Loan(Option<Box<Scratch>>);
 
 impl Loan {
     pub(super) fn take(bytes: usize, banks: [usize; 2]) -> Self {
@@ -389,37 +393,35 @@ impl Loan {
         images: usize,
     ) -> Self {
         let scratch = POOL.with(|pool| {
-            let mut entries = pool.take();
-            let result = entries
-                .iter()
-                .rposition(|entry| entry.fits_chain(bytes, banks, frames, images))
-                .map(|index| entries.swap_remove(index));
-            pool.set(entries);
-            result
+            pool.borrow_mut()
+                .iter_mut()
+                .find(|entry| {
+                    entry
+                        .as_ref()
+                        .is_some_and(|s| s.fits_chain(bytes, banks, frames, images))
+                })
+                .and_then(Option::take)
         });
-        Self(scratch.unwrap_or_default())
+        Self(Some(scratch.unwrap_or_default()))
     }
 
     pub(super) fn scratch(&mut self) -> &mut Scratch {
-        &mut self.0
+        self.0.as_deref_mut().expect("live scratch loan")
     }
 }
 
 impl Drop for Loan {
     fn drop(&mut self) {
-        let mut scratch = mem::take(&mut self.0);
+        let mut scratch = self.0.take().expect("live scratch loan");
         scratch.clear();
         if !scratch.reusable() {
             return;
         }
         let _ = POOL.try_with(|pool| {
-            let mut entries = pool.take();
-            if entries.len() < MAX_POOL_ENTRIES && entries.try_reserve(1).is_ok() {
-                entries.push(scratch);
+            // Drop excess loans only after releasing the TLS borrow.
+            if let Some(empty) = pool.borrow_mut().iter_mut().find(|slot| slot.is_none()) {
+                *empty = Some(scratch);
             }
-            // Neither allocation nor destruction holds a borrow of TLS.
-            let reentrant = pool.replace(entries);
-            drop(reentrant);
         });
     }
 }
@@ -446,7 +448,7 @@ mod tests {
             .collect();
         drop(loans);
         POOL.with(|pool| {
-            assert_eq!(pool.take().len(), MAX_POOL_ENTRIES);
+            assert_eq!(pool.take().into_iter().flatten().count(), MAX_POOL_ENTRIES);
         });
         let mut large = Loan::take(usize::MAX, [0, 0]);
         large
@@ -460,7 +462,7 @@ mod tests {
             .unwrap();
         assert!(!large.scratch().reusable());
         drop(large);
-        POOL.with(|pool| assert!(pool.take().is_empty()));
+        POOL.with(|pool| assert!(pool.take().iter().all(Option::is_none)));
     }
 
     #[test]

@@ -141,7 +141,7 @@ required acceptance. Never claim unobserved CI results.
 
 ## Progress
 
-HR1 and HR2 passed locally. HR3 active. HR4–HR7 pending.
+HR1–HR3 passed locally. HR4 active. HR5–HR7 pending.
 
 * The SDK differential failed on H7 with an accepted ambiguous edit.
   Index method candidates by call site, including static receivers and
@@ -205,3 +205,46 @@ results. Independent review checked raw pairs. The effects do not add.
   to existing checked modules. Separate discovery from ABI projection.
   Preserve identity validation on changed arenas. Release harness, paired
   comparisons, structure, formatting, Clippy and diff checks passed.
+
+### HR3 evidence
+
+* Borrow one admitted entry through the first dispatch. Check queue presence
+  before finding a sample target. Keep the sparse native entry pages and
+  hash only internally assigned page numbers with Fx. Keep the persistent
+  binding tree. Returning a boxed scratch loan moves one pointer. A call
+  still checks bank limits and reentry cannot borrow the outer banks.
+  Successful synchronous drives release through Execution drop. Independent
+  review caught duplicate initializer failure work. Discard failed frames
+  immediately after recording the real fault.
+* On the HR2 setup, sharing the entry alone left the 100k VM and tiered
+  ratios at 1.288 and 1.198. Moving the loan owner brought the initial
+  eager comparison to 1.110. The remaining changes above brought the
+  medians within target. Fixed/shared VM leaf and wrapper measured
+  85/125 and 96/132 ns in the final control. A separate release global
+  allocator probe counted requests around prebound low on a fresh thread
+  after runtime construction. Both H7 and HR3 made seven first-call
+  allocations, 800 and 344 bytes. The second call, 128 warmups and 100k
+  further calls all allocated zero bytes.
+* Same startup command and host as HR2. Compare single actor against H0
+  and four-actor per-thread time against H7. Pool independent paired
+  blocks per row, including the extra samples for ambiguous comparisons.
+  A concurrent build overlapped the first 1M batch. Keep all samples.
+  Ratios gate on paired medians. Wide intervals require another check
+  at HR7 and do not establish a speedup.
+
+| Case | Base | Pairs | Base / HR3 ns | Ratio | Range | Bootstrap 95% |
+| --- | --- | ---: | --- | ---: | --- | --- |
+| 100k vm | H0 | 10 | 148.94 / 139.51 | 0.940 | 0.827–1.067 | 0.906–1.030 |
+| 100k tiered | H0 | 9 | 184.06 / 153.97 | 0.852 | 0.718–1.178 | 0.817–0.946 |
+| 100k tiered | H7 | 9 | 265.52 / 170.25 | 0.660 | 0.480–0.844 | 0.589–0.798 |
+| 100k eager | H0 | 19 | 158.69 / 155.27 | 0.964 | 0.644–1.634 | 0.900–1.048 |
+| 100k eager | H7 | 9 | 261.86 / 203.28 | 0.766 | 0.504–1.079 | 0.539–0.884 |
+| 1M tiered | H0 | 18 | 339.14 / 328.01 | 0.878 | 0.610–2.048 | 0.836–0.979 |
+| 1M tiered | H7 | 18 | 424.66 / 364.31 | 0.786 | 0.427–1.230 | 0.668–0.953 |
+| 1M eager | H0 | 17 | 221.39 / 206.36 | 0.958 | 0.557–1.269 | 0.702–0.989 |
+| 1M eager | H7 | 9 | 348.29 / 246.37 | 0.755 | 0.536–1.022 | 0.610–0.835 |
+
+The 34 focused Runtime and eight SDK tests (including actual JIT with
+stdlib, snapshot capture, reentry across publication, retained computation,
+initializers, stack limits, cancellation and guard cleanup) passed. Local
+structure, formatting, workspace Clippy and diff checks passed.

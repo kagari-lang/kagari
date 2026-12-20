@@ -7,6 +7,14 @@ The actor checks that binding and argument carriers before entry. A direct scrip
 call uses the checked outgoing scalar/reference bank windows. A dynamic call also
 uses the receiver's exact applied interface table.
 
+After conversion, a synchronous call resolves the adopted slot to an index
+and borrows its prepared definition. Scratch sizing, frame admission, JIT
+sampling and entry selection share this borrow. The interpreter consumes
+it on the first frame only. A transfer, resume or retained computation uses
+its own selected definition. The borrow cannot outlive the admitted drive.
+Checking a reserved native call still requires the actual stack headroom
+at machine entry.
+
 The [linker](../../../crates/kagari-runtime/src/code.rs) records the end of
 the local slots and the end of the whole window in each bank. For example,
 two local references and three outgoing slots give boundaries 2 and 5.
@@ -25,6 +33,14 @@ inside the dispatch loop. [Call handoff](../../../crates/kagari-runtime/src/vm/c
 handles other script frame transitions, including growth, retained images
 and returns to static initializers. A frame or queued task retains that
 exact executable body.
+
+Shared actors borrow scratch from a thread-local pool. A loan moves the
+box owning the bank headers. A missing or unsuitable loan allocates one
+header, and returning a loan clears the banks and drops retained owners.
+The pool accepts up to eight idle loans per thread with at most 64 KiB
+of committed bank capacity each. A larger loan is discarded. No pool
+borrow survives into execution, allocation or destruction. A dedicated
+program keeps its own scratch and applies the same reuse size check.
 
 For a type with a [component home](../../value-layout-design.md#canonical-vm-frame-layout),
 the logical reference position also names disjoint root and scalar

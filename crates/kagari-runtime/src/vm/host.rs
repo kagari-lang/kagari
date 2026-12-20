@@ -79,7 +79,11 @@ impl Vm {
         arguments: &[Argument<'_>],
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
-        let body = self.active.function(function).ok_or(Fault::InvalidEntry)?;
+        let (index, body) = self
+            .active
+            .code
+            .direct_target(function)
+            .ok_or(Fault::InvalidEntry)?;
         let [first, tail @ ..] = body.signature.params.as_slice() else {
             return Err(Fault::InvalidEntry.into());
         };
@@ -128,7 +132,7 @@ impl Vm {
                     #[cfg(test)]
                     before_instruction: None,
                 }
-                .run(function, &args)
+                .run_prepared(index, body, &args)
             })
             .map_err(Fault::from)?
     }

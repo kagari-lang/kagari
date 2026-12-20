@@ -372,6 +372,7 @@ impl View {
         self.snapshot.exports.as_deref()
     }
 
+    #[inline]
     pub(crate) fn entry(&self, body: &Arc<Body>, adopted: bool) -> Option<&Installed> {
         // Root and view are frozen together. An escaped unit can instead
         // name an address since recycled by this publication.
@@ -569,6 +570,10 @@ impl Tiered {
                 .table_bytes()
                 .saturating_add(snapshot.retained.tables),
         }
+    }
+
+    pub(crate) fn sampling(&self) -> bool {
+        self.queue.is_some()
     }
 
     pub(crate) fn sample_body(&self, body: &Arc<Body>, exact: bool) {

@@ -168,6 +168,7 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
         execution
             .enter_body(
                 old.image.body_index(slot).unwrap(),
+                None,
                 Some(Arc::clone(&old.image.code)),
                 None,
                 &args,

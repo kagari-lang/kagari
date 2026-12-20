@@ -31,7 +31,7 @@ pub(crate) mod watchdog;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{ops::ControlFlow, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::ResultSlot;
@@ -545,11 +545,16 @@ impl Vm {
         arguments: &[Argument<'_>],
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
-        let body = self.active.function(function).ok_or(Fault::InvalidEntry)?;
-        let banks = body.frame_extent(false);
-        self.with_execution(banks, cancel, |execution| {
-            execution.run(function, arguments)
-        })
+        self.with_prepared(
+            cancel,
+            |image| {
+                let Some((index, body)) = image.code.direct_target(function) else {
+                    return ControlFlow::Break(Err(Fault::InvalidEntry.into()));
+                };
+                ControlFlow::Continue((body.frame_extent(false), (index, body)))
+            },
+            |execution, (index, body)| execution.run_prepared(index, body, arguments),
+        )
     }
 
     fn with_execution<T>(
@@ -558,6 +563,24 @@ impl Vm {
         cancel: &CancellationToken,
         run: impl FnOnce(&mut Execution<'_>) -> T,
     ) -> T {
+        self.with_prepared(
+            cancel,
+            |_| ControlFlow::Continue((banks, ())),
+            |execution, ()| run(execution),
+        )
+    }
+
+    /// Size the scratch loan and borrow its entry from the same adopted image.
+    fn with_prepared<'image, I, T>(
+        &'image mut self,
+        cancel: &CancellationToken,
+        prepare: impl FnOnce(&'image ProgramImage) -> ControlFlow<T, ([usize; 2], I)>,
+        run: impl FnOnce(&mut Execution<'_>, I) -> T,
+    ) -> T {
+        let (banks, input) = match prepare(&self.active) {
+            ControlFlow::Continue(value) => value,
+            ControlFlow::Break(result) => return result,
+        };
         let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
             if !scratch.reusable() || !scratch.fits_entry(self.limits.max_stack_bytes, banks) {
@@ -583,7 +606,7 @@ impl Vm {
             #[cfg(test)]
             before_instruction: None,
         };
-        run(&mut execution)
+        run(&mut execution, input)
     }
 }
 
@@ -767,37 +790,59 @@ impl Scratch {
 }
 
 impl<'a> Execution<'a> {
+    #[cfg(test)]
     fn run(
         &mut self,
         function: FunctionRef,
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
-        let mut fault_origin = FaultOrigin::Instruction;
-        let result = self
-            .enter(function, arguments)
-            .and_then(|()| self.run_loop(&mut fault_origin));
-        let result = result.map_err(|fault| {
-            let error = ExecutionError::at(fault, self.location(fault_origin));
-            self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
-            error
-        });
-        // There are no script handlers in this invocation: every exit releases both
-        // top-level banks, after capturing the fault location or rooting the result.
+        let (index, body) = self
+            .image
+            .code
+            .direct_target(function)
+            .ok_or(Fault::InvalidEntry)?;
+        // Tests can drive the same Execution again. Production drops it on exit.
+        let result = self.run_prepared(index, body, arguments);
         self.release_guards_above(0);
         self.scratch.clear();
         result
     }
 
+    fn run_prepared(
+        &mut self,
+        index: BodyIndex,
+        body: &PreparedFunc,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
+        debug_assert!(self.scratch.frames.is_empty());
+        let mut fault_origin = FaultOrigin::Instruction;
+        let result = self
+            .enter_body(index, Some(body), None, None, arguments)
+            .and_then(|()| self.run_sync(0, &mut fault_origin, Some(body)))
+            .and_then(|returned| self.finish(returned));
+        result.map_err(|fault| {
+            let error = ExecutionError::at(fault, self.location(fault_origin));
+            self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
+            // Discard failed frames after recording the real initializer
+            // failure. Drop handles abandoned initializers during unwinding.
+            self.release_guards_above(0);
+            self.scratch.clear();
+            error
+        })
+    }
+
+    #[cfg(test)]
     fn enter(&mut self, function: FunctionRef, arguments: &[Argument<'_>]) -> Result<(), Fault> {
         debug_assert!(self.scratch.frames.is_empty());
         debug_assert!(self.scratch.refs.is_empty() && self.scratch.scalars.is_empty());
         let index = self.image.body_index(function).ok_or(Fault::InvalidEntry)?;
-        self.enter_body(index, None, None, arguments)
+        self.enter_body(index, None, None, None, arguments)
     }
 
     fn enter_body(
         &mut self,
         index: BodyIndex,
+        prepared: Option<&PreparedFunc>,
         retained: Option<Arc<CodeLease>>,
         closure: Option<GcSlot>,
         arguments: &[Argument<'_>],
@@ -805,7 +850,9 @@ impl<'a> Execution<'a> {
         self.heap.check_quarantine()?;
         let image = self.image;
         let lease = retained.as_ref().unwrap_or(&image.code);
-        let body = lease.body(index).ok_or(Fault::InvalidEntry)?;
+        let body = prepared
+            .or_else(|| lease.body(index))
+            .ok_or(Fault::InvalidEntry)?;
         let (frame, [refs, scalars]) = self.scratch.reserve_entry(
             self.limits,
             index,
@@ -879,12 +926,13 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn run_loop(&mut self, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
         self.run_from(0, fault_origin)
     }
 
     fn run_from(&mut self, floor: usize, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
-        let returned = self.run_sync(floor, fault_origin)?;
+        let returned = self.run_sync(floor, fault_origin, None)?;
         self.finish(returned)
     }
 

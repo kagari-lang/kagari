@@ -188,7 +188,7 @@ impl Execution<'_> {
             self.limits,
         )?;
         self.check_cancel()?;
-        self.check_reserved_call_stack(&call, from_native)?;
+        self.check_reserved_call_stack(&call, body, from_native)?;
         self.statics.cells[slot as usize] = Cell::Initializing;
         call.enter(self.scratch, &self.image.code);
         Ok(())

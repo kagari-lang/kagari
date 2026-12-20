@@ -358,6 +358,7 @@ fn retained_vm_call_keeps_only_the_exact_helper_and_reselects_self() {
         execution
             .enter_body(
                 body,
+                None,
                 Some(caller),
                 None,
                 &[Argument::Scalar(MATCH_INPUT as u64)],
@@ -453,6 +454,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
             execution
                 .enter_body(
                     old_body,
+                    None,
                     Some(old_lease),
                     None,
                     &[Argument::Scalar(MATCH_INPUT as u64)],

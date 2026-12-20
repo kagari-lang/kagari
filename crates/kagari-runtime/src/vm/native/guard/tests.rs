@@ -106,7 +106,7 @@ fn early_return_restores_only_the_child_and_preserves_the_scalar_handoff() {
 
 fn enter_callback(execution: &mut Execution<'_>, slot: FunctionRef) -> Result<(), Fault> {
     let index = execution.image.body_index(slot).unwrap();
-    execution.enter_body(index, None, None, &[])
+    execution.enter_body(index, None, None, None, &[])
 }
 
 #[test]

@@ -359,6 +359,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     execution
         .enter_body(
             entry,
+            None,
             Some(owner),
             None,
             &[Argument::Scalar(10), Argument::Ref(&gate)],

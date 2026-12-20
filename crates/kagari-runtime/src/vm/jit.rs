@@ -167,7 +167,7 @@ impl<'drive> Execution<'drive> {
         self.native.as_ref()
     }
 
-    pub(super) fn native_enabled(&self, fresh: bool) -> bool {
+    pub(super) fn native_enabled(&self, fresh: bool, entry: Option<&PreparedFunc>) -> bool {
         let Some(state) = self.native_state() else {
             return false;
         };
@@ -175,8 +175,9 @@ impl<'drive> Execution<'drive> {
         if fresh
             && state.actor.exclusions.is_empty()
             && let Some(tiered) = code.backend()
+            && tiered.sampling()
             && let Some(&frame) = self.scratch.frames.last()
-            && let Some(body) = self.body(frame).machine.get()
+            && let Some(body) = entry.unwrap_or_else(|| self.body(frame)).machine.get()
         {
             tiered.sample_body(body, frame.image != 0);
         }
@@ -188,6 +189,7 @@ impl<'drive> Execution<'drive> {
         &self,
         lease: &'body CodeLease,
         index: BodyIndex,
+        prepared: &'body PreparedFunc,
     ) -> Option<(NativeEntry<'body>, bool)>
     where
         'drive: 'body,
@@ -196,7 +198,7 @@ impl<'drive> Execution<'drive> {
         if state.publication == 0 {
             return None;
         }
-        let body = lease.body(index)?.machine.get()?;
+        let body = prepared.machine.get()?;
         let view = state.view;
         let current =
             view.and_then(|view| view.entry(body, ptr::eq(lease, self.image.code.as_ref())));
@@ -246,8 +248,9 @@ impl<'drive> Execution<'drive> {
     pub(super) fn try_run_native(
         &mut self,
         fault_origin: &mut FaultOrigin,
+        entry: Option<&PreparedFunc>,
     ) -> Result<Option<Returned>, Fault> {
-        let Some(reply) = self.invoke_machine_entry(fault_origin)? else {
+        let Some(reply) = self.invoke_machine_entry(fault_origin, entry)? else {
             return Ok(None);
         };
         let value = match reply {
@@ -267,12 +270,16 @@ impl<'drive> Execution<'drive> {
     fn invoke_machine_entry(
         &mut self,
         fault_origin: &mut FaultOrigin,
+        prepared: Option<&PreparedFunc>,
     ) -> Result<Option<Reply>, Fault> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
         // The drive already borrows the adopted root and native view.
         // Only retained owners reside in scratch that callbacks can mutate.
         let retained = (frame.image != 0).then(|| Arc::clone(self.frame_lease(frame)));
         let lease = retained.as_ref().unwrap_or(&self.image.code);
+        let body = prepared
+            .or_else(|| lease.body(frame.body))
+            .ok_or(Fault::InvalidEntry)?;
         let Some((
             NativeEntry {
                 tier,
@@ -280,11 +287,10 @@ impl<'drive> Execution<'drive> {
                 current,
             },
             private,
-        )) = self.select_native_entry(lease, frame.body)
+        )) = self.select_native_entry(lease, frame.body, body)
         else {
             return Ok(None);
         };
-        let body = lease.body(frame.body).expect("admitted native body");
         if body.is_async || frame.pc != body.entry_pc {
             return Ok(None);
         }

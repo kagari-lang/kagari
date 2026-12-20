@@ -121,7 +121,7 @@ impl Execution<'_> {
         let execution = &mut suffix.execution;
         let mut origin = FaultOrigin::Instruction;
         let result = execution
-            .enter_body(index, retained, receiver, arguments)
+            .enter_body(index, None, retained, receiver, arguments)
             .and_then(|()| {
                 #[cfg(feature = "jit-dump")]
                 execution.scratch.frames[suffix.frames].mark_reentry();
