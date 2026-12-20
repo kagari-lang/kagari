@@ -21,7 +21,10 @@ exec = [
     "dep:kagari-exec", "dep:kagari-types", "dep:serde_json",
 ]
 smith = ["dep:arbitrary"]
-differential = ["exec", "smith", "kagari/source", "dep:kagari-source", "dep:kagari-compiler"]
+differential = [
+    "exec", "smith", "kagari/source", "kagari/std-collections",
+    "dep:kagari-source", "dep:kagari-compiler", "dep:kagari-stdlib",
+]
 metamorphic_jit = ["differential"]
 verification = ["syntax", "formatter", "frontend", "differential", "metamorphic_jit"]
 
@@ -37,6 +40,7 @@ kagari = { workspace = true, optional = true }
 kagari-exec = { workspace = true, optional = true }
 kagari-types = { workspace = true, optional = true }
 kagari-runtime = { workspace = true, optional = true }
+kagari-stdlib = { workspace = true, default-features = false, features = ["collections"], optional = true }
 arbitrary = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
 libfuzzer-sys = { version = "0.4", optional = true }

@@ -39,8 +39,7 @@ impl Route {
         }
     }
 
-    fn engine(self, cancel: &CancellationToken) -> Engine {
-        let engine = core_engine(cancel).expect("closed Core/Alloc providers");
+    fn apply(self, engine: Engine) -> Engine {
         match self {
             Self::Vm => engine,
             Self::Jit => with_jit(engine)
@@ -50,6 +49,10 @@ impl Route {
                 .expect("host Cranelift")
                 .require_jit_entry(),
         }
+    }
+
+    fn engine(self, cancel: &CancellationToken) -> Engine {
+        self.apply(core_engine(cancel).expect("closed Core/Alloc providers"))
     }
 }
 
@@ -78,7 +81,7 @@ impl Outcome {
         )
     }
 
-    fn comparable(&self) -> bool {
+    pub(crate) fn comparable(&self) -> bool {
         !self.interrupted() && !matches!(self, Self::Return(value) if value["opaque"] == true)
     }
 
@@ -148,6 +151,15 @@ pub fn link(
     cancel: &CancellationToken,
 ) -> Result<Program, LinkError> {
     route.engine(cancel).link(product, cancel)
+}
+
+pub fn link_with_engine(
+    engine: Engine,
+    product: VerifiedCompactProgram,
+    route: Route,
+    cancel: &CancellationToken,
+) -> Result<Program, LinkError> {
+    route.apply(engine).link(product, cancel)
 }
 
 pub fn required_jit_ineligible(error: &LinkError) -> bool {

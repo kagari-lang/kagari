@@ -3,6 +3,8 @@
 #[cfg(feature = "fuzzing")]
 use std::{env, fs, sync::Once};
 
+#[cfg(feature = "verification")]
+pub mod async_reentry_stress;
 #[cfg(feature = "compact")]
 pub mod compact;
 #[cfg(feature = "exec")]
@@ -15,8 +17,12 @@ pub mod execution;
 pub mod formatter;
 #[cfg(feature = "frontend")]
 pub mod frontend;
+#[cfg(feature = "verification")]
+pub mod jit_cliff;
 #[cfg(feature = "metamorphic_jit")]
 pub mod metamorphic;
+#[cfg(feature = "verification")]
+pub mod reload_stress;
 #[cfg(feature = "smith")]
 pub mod smith;
 #[cfg(feature = "syntax")]

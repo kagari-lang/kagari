@@ -1024,6 +1024,7 @@ dependencies = [
  "kagari-runtime",
  "kagari-sema",
  "kagari-source",
+ "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
  "libfuzzer-sys",

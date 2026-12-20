@@ -51,3 +51,63 @@ fn replay_growth_and_coordinate_boundaries() {
         check_input(text.as_bytes());
     }
 }
+
+#[cfg(feature = "metamorphic_jit")]
+#[test]
+fn typed_smith_v2_differential_sample() {
+    use crate::differential;
+
+    let mut bytes = [0u8; 64];
+    for seed in 0u64..16 {
+        let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        bytes[0] = 9;
+        for chunk in bytes[1..].chunks_mut(8) {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let raw = z.to_le_bytes();
+            chunk.copy_from_slice(&raw[..chunk.len()]);
+        }
+        let cov = differential::check_input(&bytes, |_| {})
+            .expect("typed-smith-v2 seed must produce a valid differential case");
+        assert!(cov.vm_collections > 0, "seed {seed} should trigger VM GC");
+    }
+}
+
+#[cfg(feature = "verification")]
+#[test]
+fn reload_stateful_and_soak_stress_sample() {
+    use crate::reload_stress;
+
+    let report = reload_stress::run_seed(0, 16, true);
+    assert!(report.publishes > 0);
+    assert!(report.gc_collections > 0);
+    let soak = reload_stress::run_reload_soak(24);
+    assert_eq!(soak.revisions, 24);
+    assert_eq!(soak.futures_completed, 24);
+    assert!(soak.gc_collections > 0);
+}
+
+#[cfg(feature = "verification")]
+#[test]
+fn async_cancellation_and_host_reentry_stress_sample() {
+    use crate::async_reentry_stress;
+
+    let report = async_reentry_stress::run_seed(0, true);
+    assert!(report.tasks_completed > 0);
+    assert!(report.tasks_cancelled > 0);
+    assert!(report.reentry_calls > 0);
+    assert!(report.gc_collections > 0);
+}
+
+#[cfg(feature = "verification")]
+#[test]
+fn jit_cliff_matrix_sample() {
+    use crate::jit_cliff;
+
+    let report = jit_cliff::run_seed(0);
+    assert_eq!(report.pairs_checked, 30);
+    assert!(report.inline_witnesses >= 2);
+}

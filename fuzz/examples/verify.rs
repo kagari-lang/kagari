@@ -1,16 +1,33 @@
 //! Deterministic controls and replay for the verification campaigns.
 
-use std::{env, fs, io, path::Path};
+use std::{
+    any::Any,
+    collections::BTreeMap,
+    env, fs, io,
+    num::NonZeroUsize,
+    panic,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::Instant,
+};
 
 use kagari::engine::{core_engine, with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::wire;
 use kagari_syntax_fuzz::{
+    async_reentry_stress::{self, AsyncReport},
     check_input, compact_smith, differential,
     execution::{
         Outcome, Route, link, observation, replay_compact, required_jit_ineligible, reseal, run,
     },
-    formatter, frontend, metamorphic,
+    formatter, frontend,
+    jit_cliff::{self, CliffReport},
+    metamorphic,
+    reload_stress::{self, ReloadReport},
     smith::{self, Expected},
 };
 use serde_json::{Value, json};
@@ -140,14 +157,551 @@ fn controls(root: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 
+fn fill_smith_seed(seed: u64, bytes: &mut [u8; 64]) {
+    let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    bytes[0] = 9;
+    for chunk in bytes[1..].chunks_mut(8) {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let raw = z.to_le_bytes();
+        chunk.copy_from_slice(&raw[..chunk.len()]);
+    }
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_owned()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "non-string panic payload".to_owned()
+    }
+}
+
+#[derive(Default)]
+struct SmithStats {
+    passed: u64,
+    returns: u64,
+    traps: u64,
+    native_routes: u64,
+    jit_fallbacks: u64,
+    fallback_seeds: u64,
+    vm_gc: u64,
+    native_gc: u64,
+    fallback_features: BTreeMap<&'static str, u64>,
+}
+
+fn record_fallback_features(source: &str, counts: &mut BTreeMap<&'static str, u64>) {
+    let main_body = source.split("fn main()").nth(1).unwrap_or(source);
+    let checks: [(&'static str, bool); 9] = [
+        ("string_interp", main_body.contains("\"{txt}:")),
+        ("spill_kernel", main_body.contains("spill_kernel(")),
+        ("early_exit", main_body.contains("early_exit_kernel(")),
+        ("nested_closure", main_body.contains("val inner: fn(")),
+        ("vec_ops", main_body.contains("vec.push(")),
+        (
+            "map_if_val",
+            main_body.contains("if val Some(hit) = map.get("),
+        ),
+        ("cross_mod", main_body.contains("cross_fold::<Pair>(")),
+        ("while_loop", main_body.contains("while FUEL > 0")),
+        ("trait_rebind", main_body.contains("stepper = if")),
+    ];
+    for (label, present) in checks {
+        if present {
+            *counts.entry(label).or_insert(0) += 1;
+        }
+    }
+}
+
+fn smith_campaign(count: u64, start_seed: u64, requested_threads: Option<usize>) -> io::Result<()> {
+    let default_threads = thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1);
+    let threads = requested_threads
+        .unwrap_or(default_threads)
+        .max(1)
+        .min(count.max(1) as usize);
+    let started = Instant::now();
+    let next_offset = AtomicU64::new(0);
+    let failed = AtomicBool::new(false);
+    let first_failure: Mutex<Option<(u64, String, String)>> = Mutex::new(None);
+    let totals = Mutex::new(SmithStats::default());
+
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let mut local = SmithStats::default();
+                let mut bytes = [0u8; 64];
+                loop {
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let offset = next_offset.fetch_add(1, Ordering::Relaxed);
+                    if offset >= count {
+                        break;
+                    }
+                    let seed = start_seed.wrapping_add(offset);
+                    fill_smith_seed(seed, &mut bytes);
+                    let mut captured_source = String::new();
+                    let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                        differential::replay_input(
+                            &bytes,
+                            |_| {},
+                            |src| captured_source.push_str(src),
+                            |_| {},
+                        )
+                    }));
+                    match outcome {
+                        Ok(Some(cov)) => {
+                            local.passed += 1;
+                            if cov.trapped {
+                                local.traps += 1;
+                            } else {
+                                local.returns += 1;
+                            }
+                            local.native_routes += cov.native as u64;
+                            local.jit_fallbacks += cov.jit_fallbacks as u64;
+                            if cov.jit_fallbacks > 0 {
+                                local.fallback_seeds += 1;
+                                record_fallback_features(
+                                    &captured_source,
+                                    &mut local.fallback_features,
+                                );
+                            }
+                            local.vm_gc += cov.vm_collections;
+                            local.native_gc += cov.native_collections;
+                        }
+                        Ok(None) => {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut slot = first_failure.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some((
+                                    seed,
+                                    captured_source,
+                                    format!("VERIFY smith seed {seed} unexpectedly skipped"),
+                                ));
+                            }
+                            break;
+                        }
+                        Err(payload) => {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut slot = first_failure.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some((seed, captured_source, panic_message(&*payload)));
+                            }
+                            break;
+                        }
+                    }
+                }
+                let mut guard = totals.lock().unwrap();
+                guard.passed += local.passed;
+                guard.returns += local.returns;
+                guard.traps += local.traps;
+                guard.native_routes += local.native_routes;
+                guard.jit_fallbacks += local.jit_fallbacks;
+                guard.fallback_seeds += local.fallback_seeds;
+                guard.vm_gc += local.vm_gc;
+                guard.native_gc += local.native_gc;
+                for (feature, hits) in local.fallback_features {
+                    *guard.fallback_features.entry(feature).or_insert(0) += hits;
+                }
+            });
+        }
+    });
+
+    if let Some((seed, source, message)) = first_failure.into_inner().unwrap() {
+        eprintln!("=== SMITH DIFFERENTIAL FAILURE at seed={seed} ===\n{source}");
+        panic!("VERIFY smith seed {seed}: {message}");
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let stats = totals.into_inner().unwrap();
+    let seeds_per_sec = if elapsed_ms > 0 {
+        (stats.passed as f64) * 1000.0 / (elapsed_ms as f64)
+    } else {
+        stats.passed as f64
+    };
+    let fallback_rate_pct = if stats.passed > 0 {
+        ((stats.fallback_seeds as f64) * 1000.0 / (stats.passed as f64)).round() / 10.0
+    } else {
+        0.0
+    };
+    emit(observation(
+        "smith",
+        "verification",
+        "pass",
+        "typed-smith-v2",
+        json!({
+            "count": count,
+            "start_seed": start_seed,
+            "threads": threads,
+            "elapsed_ms": elapsed_ms,
+            "seeds_per_sec": (seeds_per_sec * 10.0).round() / 10.0,
+            "passed": stats.passed,
+            "returns": stats.returns,
+            "traps": stats.traps,
+            "native_routes": stats.native_routes,
+            "jit_fallbacks": stats.jit_fallbacks,
+            "fallback_seeds": stats.fallback_seeds,
+            "jit_fallback_rate_pct": fallback_rate_pct,
+            "jit_fallback_features": stats.fallback_features,
+            "vm_gc_collections": stats.vm_gc,
+            "native_gc_collections": stats.native_gc,
+        }),
+    ));
+    Ok(())
+}
+
+fn reload_campaign(count: u64, rounds: usize, requested_threads: Option<usize>) -> io::Result<()> {
+    let default_threads = thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1);
+    let threads = requested_threads
+        .unwrap_or(default_threads)
+        .max(1)
+        .min(count.max(1) as usize);
+    let started = Instant::now();
+    let next_seed = AtomicU64::new(0);
+    let failed = AtomicBool::new(false);
+    let first_failure: Mutex<Option<(u64, String)>> = Mutex::new(None);
+    let totals = Mutex::new(ReloadReport::default());
+
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let mut local = ReloadReport::default();
+                loop {
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let seed = next_seed.fetch_add(1, Ordering::Relaxed);
+                    if seed >= count {
+                        break;
+                    }
+                    let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                        reload_stress::run_seed(seed, rounds, true)
+                    }));
+                    match outcome {
+                        Ok(r) => {
+                            local.seeds += r.seeds;
+                            local.actions += r.actions;
+                            local.publishes += r.publishes;
+                            local.rejected_patches += r.rejected_patches;
+                            local.futures_resumed += r.futures_resumed;
+                            local.jit_post_reload_checks += r.jit_post_reload_checks;
+                            local.gc_collections += r.gc_collections;
+                        }
+                        Err(payload) => {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut slot = first_failure.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some((seed, panic_message(&*payload)));
+                            }
+                            break;
+                        }
+                    }
+                }
+                let mut guard = totals.lock().unwrap();
+                guard.seeds += local.seeds;
+                guard.actions += local.actions;
+                guard.publishes += local.publishes;
+                guard.rejected_patches += local.rejected_patches;
+                guard.futures_resumed += local.futures_resumed;
+                guard.jit_post_reload_checks += local.jit_post_reload_checks;
+                guard.gc_collections += local.gc_collections;
+            });
+        }
+    });
+
+    if let Some((seed, message)) = first_failure.into_inner().unwrap() {
+        panic!("VERIFY reload seed {seed}: {message}");
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let stats = totals.into_inner().unwrap();
+    emit(observation(
+        "reload",
+        "verification",
+        "pass",
+        "reload-stateful-stress",
+        json!({
+            "seeds": stats.seeds,
+            "rounds_per_seed": rounds,
+            "threads": threads,
+            "elapsed_ms": elapsed_ms,
+            "actions": stats.actions,
+            "publishes": stats.publishes,
+            "rejected_patches": stats.rejected_patches,
+            "futures_resumed": stats.futures_resumed,
+            "jit_post_reload_checks": stats.jit_post_reload_checks,
+            "gc_collections": stats.gc_collections,
+        }),
+    ));
+    Ok(())
+}
+
+fn reload_soak_campaign(revisions: u64) -> io::Result<()> {
+    let report = reload_stress::run_reload_soak(revisions);
+    emit(observation(
+        "reload-soak",
+        "verification",
+        "pass",
+        "reload-retention-soak",
+        json!({
+            "revisions": report.revisions,
+            "calls": report.calls,
+            "futures_completed": report.futures_completed,
+            "jit_post_reload_checks": report.jit_post_reload_checks,
+            "gc_collections": report.gc_collections,
+            "elapsed_ms": report.elapsed_ms,
+        }),
+    ));
+    Ok(())
+}
+
+fn async_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()> {
+    let default_threads = thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1);
+    let threads = requested_threads
+        .unwrap_or(default_threads)
+        .max(1)
+        .min(count.max(1) as usize);
+    let started = Instant::now();
+    let next_seed = AtomicU64::new(0);
+    let failed = AtomicBool::new(false);
+    let first_failure: Mutex<Option<(u64, String)>> = Mutex::new(None);
+    let totals = Mutex::new(AsyncReport::default());
+
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let mut local = AsyncReport::default();
+                loop {
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let seed = next_seed.fetch_add(1, Ordering::Relaxed);
+                    if seed >= count {
+                        break;
+                    }
+                    let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                        async_reentry_stress::run_seed(seed, true)
+                    }));
+                    match outcome {
+                        Ok(r) => {
+                            local.seeds += r.seeds;
+                            local.tasks_completed += r.tasks_completed;
+                            local.tasks_cancelled += r.tasks_cancelled;
+                            local.try_join_retirements += r.try_join_retirements;
+                            local.reentry_calls += r.reentry_calls;
+                            local.borrow_conflicts += r.borrow_conflicts;
+                            local.trap_recoveries += r.trap_recoveries;
+                            local.gc_collections += r.gc_collections;
+                        }
+                        Err(payload) => {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut slot = first_failure.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some((seed, panic_message(&*payload)));
+                            }
+                            break;
+                        }
+                    }
+                }
+                let mut guard = totals.lock().unwrap();
+                guard.seeds += local.seeds;
+                guard.tasks_completed += local.tasks_completed;
+                guard.tasks_cancelled += local.tasks_cancelled;
+                guard.try_join_retirements += local.try_join_retirements;
+                guard.reentry_calls += local.reentry_calls;
+                guard.borrow_conflicts += local.borrow_conflicts;
+                guard.trap_recoveries += local.trap_recoveries;
+                guard.gc_collections += local.gc_collections;
+            });
+        }
+    });
+
+    if let Some((seed, message)) = first_failure.into_inner().unwrap() {
+        panic!("VERIFY async seed {seed}: {message}");
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let stats = totals.into_inner().unwrap();
+    emit(observation(
+        "async",
+        "verification",
+        "pass",
+        "async-and-reentry-stress",
+        json!({
+            "seeds": stats.seeds,
+            "threads": threads,
+            "elapsed_ms": elapsed_ms,
+            "tasks_completed": stats.tasks_completed,
+            "tasks_cancelled": stats.tasks_cancelled,
+            "try_join_retirements": stats.try_join_retirements,
+            "reentry_calls": stats.reentry_calls,
+            "borrow_conflicts": stats.borrow_conflicts,
+            "trap_recoveries": stats.trap_recoveries,
+            "gc_collections": stats.gc_collections,
+        }),
+    ));
+    Ok(())
+}
+
+fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()> {
+    let default_threads = thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1);
+    let threads = requested_threads
+        .unwrap_or(default_threads)
+        .max(1)
+        .min(count.max(1) as usize);
+    let started = Instant::now();
+    let next_seed = AtomicU64::new(0);
+    let failed = AtomicBool::new(false);
+    let first_failure: Mutex<Option<(u64, String)>> = Mutex::new(None);
+    let totals = Mutex::new(CliffReport::default());
+
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let mut local = CliffReport::default();
+                loop {
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let seed = next_seed.fetch_add(1, Ordering::Relaxed);
+                    if seed >= count {
+                        break;
+                    }
+                    let outcome =
+                        panic::catch_unwind(panic::AssertUnwindSafe(|| jit_cliff::run_seed(seed)));
+                    match outcome {
+                        Ok(r) => {
+                            local.pairs_checked += r.pairs_checked;
+                            local.jit_runs += r.jit_runs;
+                            local.inline_witnesses += r.inline_witnesses;
+                            local.cold_poison_findings.extend(r.cold_poison_findings);
+                        }
+                        Err(payload) => {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut slot = first_failure.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some((seed, panic_message(&*payload)));
+                            }
+                            break;
+                        }
+                    }
+                }
+                let mut guard = totals.lock().unwrap();
+                guard.pairs_checked += local.pairs_checked;
+                guard.jit_runs += local.jit_runs;
+                guard.inline_witnesses += local.inline_witnesses;
+                guard
+                    .cold_poison_findings
+                    .extend(local.cold_poison_findings);
+            });
+        }
+    });
+
+    if let Some((seed, message)) = first_failure.into_inner().unwrap() {
+        panic!("VERIFY cliff seed {seed}: {message}");
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let stats = totals.into_inner().unwrap();
+    emit(observation(
+        "cliff",
+        "verification",
+        "pass",
+        "jit-cliff-matrix",
+        json!({
+            "seeds": count,
+            "threads": threads,
+            "elapsed_ms": elapsed_ms,
+            "pairs_checked": stats.pairs_checked,
+            "jit_runs": stats.jit_runs,
+            "inline_witnesses": stats.inline_witnesses,
+            "cold_poison_findings": stats.cold_poison_findings,
+        }),
+    ));
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args();
-    let target = args
-        .nth(1)
-        .expect("verify controls [SEED_DIR] | TARGET INPUT [MATERIALIZED_DIR]");
+    let target = args.nth(1).expect(
+        "verify controls [SEED_DIR] | smith [COUNT] [START_SEED] [THREADS] | reload [SEEDS] [ROUNDS] [THREADS] | reload-soak [REVISIONS] | async [SEEDS] [THREADS] | cliff [SEEDS] [THREADS] | TARGET INPUT [MATERIALIZED_DIR]",
+    );
     let path = args.next();
     if target == "controls" {
         return controls(path.as_deref().map(Path::new));
+    }
+    if target == "smith" {
+        let count = path
+            .as_deref()
+            .map(|s| s.parse::<u64>().expect("invalid smith count"))
+            .unwrap_or(500);
+        let start = args
+            .next()
+            .as_deref()
+            .map(|s| s.parse::<u64>().expect("invalid start seed"))
+            .unwrap_or(0);
+        let threads = args
+            .next()
+            .as_deref()
+            .map(|s| s.parse::<usize>().expect("invalid thread count"));
+        return smith_campaign(count, start, threads);
+    }
+    if target == "reload" {
+        let count = path
+            .as_deref()
+            .map(|s| s.parse::<u64>().expect("invalid reload seed count"))
+            .unwrap_or(24);
+        let rounds = args
+            .next()
+            .as_deref()
+            .map(|s| s.parse::<usize>().expect("invalid reload rounds"))
+            .unwrap_or(24);
+        let threads = args
+            .next()
+            .as_deref()
+            .map(|s| s.parse::<usize>().expect("invalid thread count"));
+        return reload_campaign(count, rounds, threads);
+    }
+    if target == "reload-soak" {
+        let revisions = path
+            .as_deref()
+            .map(|s| s.parse::<u64>().expect("invalid reload soak revisions"))
+            .unwrap_or(120);
+        return reload_soak_campaign(revisions);
+    }
+    if target == "async" {
+        let count = path
+            .as_deref()
+            .map(|s| s.parse::<u64>().expect("invalid async seed count"))
+            .unwrap_or(48);
+        let threads = args
+            .next()
+            .as_deref()
+            .map(|s| s.parse::<usize>().expect("invalid thread count"));
+        return async_campaign(count, threads);
+    }
+    if target == "cliff" {
+        let count = path
+            .as_deref()
+            .map(|s| s.parse::<u64>().expect("invalid cliff seed count"))
+            .unwrap_or(16);
+        let threads = args
+            .next()
+            .as_deref()
+            .map(|s| s.parse::<usize>().expect("invalid thread count"));
+        return cliff_campaign(count, threads);
     }
     let data = fs::read(path.expect("input path"))?;
     let output = args.next();

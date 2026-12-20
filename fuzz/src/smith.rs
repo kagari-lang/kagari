@@ -1,10 +1,12 @@
-//! Version 1 of the bounded typed source recipes.
+//! Version 2 of the bounded typed source recipes + type-directed random program generator.
+
+mod typed;
 
 use arbitrary::Unstructured;
 
-pub const VERSION: u32 = 1;
-pub const VARIANTS: u8 = 9;
-pub const MAX_INPUT_BYTES: usize = 32;
+pub const VERSION: u32 = 2;
+pub const VARIANTS: u8 = 10;
+pub const MAX_INPUT_BYTES: usize = 256;
 
 #[derive(Debug, PartialEq)]
 pub enum Expected {
@@ -15,6 +17,9 @@ pub enum Expected {
     Bool(bool),
     Char(char),
     Overflow,
+    /// VM is the reference oracle; stripped KBC VM, optimized JIT, unoptimized JIT,
+    /// and GC stress runs must match the VM outcome, trap, and committed `TRACE`.
+    Differential,
 }
 
 pub struct Case {
@@ -22,15 +27,22 @@ pub struct Case {
     pub source: String,
     pub expected: Expected,
     pub trace: Option<&'static [i64]>,
+    pub read_trace: bool,
     pub managed: bool,
+    pub collections: bool,
 }
 
 pub fn from_bytes(data: &[u8]) -> Option<Case> {
-    if data.len() > MAX_INPUT_BYTES {
+    if data.is_empty() || data.len() > MAX_INPUT_BYTES {
         return None;
     }
+    // Preserve exact v1 independent-expected controls for compact 4-byte control seeds;
+    // route `shape >= 9` or longer entropy inputs to the type-directed v2 generator.
+    if data.len() > 4 || data[0] >= 9 {
+        return Some(typed::generate(&data[1..]));
+    }
     let mut input = Unstructured::new(data);
-    let shape = input.int_in_range(0..=VARIANTS - 1).ok()?;
+    let shape = input.int_in_range(0..=8).ok()?;
     let a = input.int_in_range(1..=40).ok()?;
     let b = input.int_in_range(1..=24).ok()?;
     let flag = input.arbitrary::<bool>().ok()?;
@@ -94,7 +106,9 @@ fn main() -> i32 {{ repeat({n}, {b}) + count({n}) }}
                 ),
                 expected: Expected::I32(b + n + (1..=n).filter(|i| i % 2 != 0).sum::<i32>()),
                 trace: None,
+                read_trace: false,
                 managed: false,
+                collections: false,
             }
         }
         7 => effects(a, b, flag),
@@ -108,7 +122,9 @@ fn scalar(name: &'static str, ty: &str, expression: String, expected: Expected) 
         source: format!("fn main() -> {ty} {{ {expression} }}\n"),
         expected,
         trace: None,
+        read_trace: false,
         managed: false,
+        collections: false,
     }
 }
 
@@ -135,7 +151,9 @@ fn main() -> i32 {{
             Expected::I32(a + b + 1)
         },
         trace: Some(if overflow { &[1, 2] } else { &[1, 2, 3] }),
+        read_trace: true,
         managed: false,
+        collections: false,
     }
 }
 
@@ -176,6 +194,8 @@ fn main() -> i32 {{ work({valid}) }}
         ),
         expected: Expected::I32(if valid { 2 * b } else { a + b }),
         trace: None,
+        read_trace: false,
         managed: true,
+        collections: false,
     }
 }

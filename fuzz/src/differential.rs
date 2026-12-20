@@ -5,20 +5,25 @@ use std::cell::RefCell;
 use kagari::engine::source::{ArtifactOptions, SourceSession, prepare};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_runtime::compact::gc_stress::Schedule;
+use kagari_runtime::compact::{LinkError, Program, gc_stress::Schedule};
 use kagari_source::source::SourceFile;
+use kagari_stdlib::{
+    portable::{InstallationOptions, install},
+    selection::{Selection, StdModule},
+};
 use serde_json::{Value, json};
 
 use crate::{
     execution::{
-        Outcome, Route, Run, every_collection, link, observation, required_jit_ineligible, reseal,
-        run,
+        Outcome, Route, Run, every_collection, link, link_with_engine, observation,
+        required_jit_ineligible, reseal, run,
     },
     smith::{self, Expected},
 };
 
 thread_local! {
     static CORE_SESSION: RefCell<Option<SourceSession>> = const { RefCell::new(None) };
+    static COLLECTIONS_SESSION: RefCell<Option<SourceSession>> = const { RefCell::new(None) };
 }
 
 fn fresh_core_session(cancel: &CancellationToken) -> SourceSession {
@@ -31,8 +36,30 @@ fn fresh_core_session(cancel: &CancellationToken) -> SourceSession {
     })
 }
 
+fn fresh_collections_session(cancel: &CancellationToken) -> SourceSession {
+    COLLECTIONS_SESSION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let template = slot.get_or_insert_with(|| {
+            SourceSession::with_std_modules(Some("/verification"), [StdModule::Collections], cancel)
+                .expect("closed Core + Collections source session")
+        });
+        template.new_session()
+    })
+}
+
 pub fn compile(source: &str, cancel: &CancellationToken) -> VerifiedCompactProgram {
-    let session = fresh_core_session(cancel);
+    compile_with_session(fresh_core_session(cancel), source, cancel)
+}
+
+fn compile_collections(source: &str, cancel: &CancellationToken) -> VerifiedCompactProgram {
+    compile_with_session(fresh_collections_session(cancel), source, cancel)
+}
+
+fn compile_with_session(
+    session: SourceSession,
+    source: &str,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
     let checked = match session.compile_source(SourceFile::new("memory:///verify.kgr", source)) {
         Ok(checked) => checked,
         Err(error) => panic!("VERIFY compile valid-source {error}\n{error:?}\n{source}"),
@@ -41,6 +68,24 @@ pub fn compile(source: &str, cancel: &CancellationToken) -> VerifiedCompactProgr
     options.lowering.cancel = cancel.clone();
     prepare(&checked, &options.lowering)
         .unwrap_or_else(|error| panic!("VERIFY compile compact-preparation {error}\n{source}"))
+}
+
+fn link_case(
+    product: VerifiedCompactProgram,
+    route: Route,
+    collections: bool,
+    cancel: &CancellationToken,
+) -> Result<Program, LinkError> {
+    if collections {
+        let mut selection = Selection::default();
+        selection.extend([StdModule::Collections]);
+        let engine = install(selection, InstallationOptions::default(), cancel)
+            .expect("closed Core/Alloc/Collections providers")
+            .into_engine();
+        link_with_engine(engine, product, route, cancel)
+    } else {
+        link(product, route, cancel)
+    }
 }
 
 pub fn stripped(product: &VerifiedCompactProgram, cancel: &CancellationToken) -> Vec<u8> {
@@ -52,10 +97,12 @@ pub fn stripped(product: &VerifiedCompactProgram, cancel: &CancellationToken) ->
 
 pub struct Coverage {
     pub native: usize,
+    pub jit_fallbacks: usize,
     pub vm_collections: u64,
     pub seeded_collections: u64,
     pub native_collections: u64,
     pub private_entries: [u64; 2],
+    pub trapped: bool,
 }
 
 pub fn check_input(data: &[u8], emit: impl FnMut(Value)) -> Option<Coverage> {
@@ -87,7 +134,11 @@ pub fn replay_input(
         case.name,
         json!(smith::VERSION),
     ));
-    let product = compile(&case.source, &cancel);
+    let product = if case.collections {
+        compile_collections(&case.source, &cancel)
+    } else {
+        compile(&case.source, &cancel)
+    };
     emit(observation(
         "compile",
         "source",
@@ -101,8 +152,14 @@ pub fn replay_input(
         .expect("decode stripped artifact")
         .into_parts();
     assert!(source_package.is_none(), "VERIFY decode source-stripping");
-    let vm = link(reseal(&product, &cancel), Route::Vm, &cancel).expect("link checked source");
-    let read_trace = case.trace.is_some();
+    let vm = link_case(
+        reseal(&product, &cancel),
+        Route::Vm,
+        case.collections,
+        &cancel,
+    )
+    .expect("link checked source");
+    let read_trace = case.read_trace;
     let reference = run(&vm, &cancel, None, read_trace, false);
     assert_expected(case.name, &case.expected, case.trace, &reference);
     emit(observation(
@@ -112,7 +169,8 @@ pub fn replay_input(
         case.name,
         reference.events.clone(),
     ));
-    let source_free = link(portable, Route::Vm, &cancel).expect("link decoded artifact");
+    let source_free =
+        link_case(portable, Route::Vm, case.collections, &cancel).expect("link decoded artifact");
     let consumed = run(&source_free, &cancel, None, read_trace, false);
     assert!(
         reference.equivalent(&consumed),
@@ -127,12 +185,14 @@ pub fn replay_input(
         consumed.events,
     ));
     let mut native = 0;
+    let mut jit_fallbacks = 0;
     let mut native_collections = 0;
     let mut private_entries = [0; 2];
     for (index, route) in [Route::Jit, Route::Unoptimized].into_iter().enumerate() {
-        let program = match link(reseal(&product, &cancel), route, &cancel) {
+        let program = match link_case(reseal(&product, &cancel), route, case.collections, &cancel) {
             Ok(program) => program,
             Err(error) if required_jit_ineligible(&error) => {
+                jit_fallbacks += 1;
                 emit(observation(
                     "backend",
                     route.label(),
@@ -253,10 +313,12 @@ pub fn replay_input(
     }
     Some(Coverage {
         native,
+        jit_fallbacks,
         vm_collections,
         seeded_collections,
         native_collections,
         private_entries,
+        trapped: matches!(reference.outcome, Outcome::Fault { .. }),
     })
 }
 
@@ -265,6 +327,14 @@ fn completed_collections(run: &Run) -> u64 {
 }
 
 fn assert_expected(contract: &str, expected: &Expected, trace: Option<&[i64]>, actual: &Run) {
+    if matches!(expected, Expected::Differential) {
+        assert!(
+            actual.outcome.comparable(),
+            "VERIFY execute differential-vm-incomparable {contract} actual={}",
+            actual.events
+        );
+        return;
+    }
     let correct = match expected {
         Expected::Overflow => {
             matches!(&actual.outcome, Outcome::Fault { code: "KG_RUNTIME_SCRIPT_TRAP", message, .. } if message == "integer overflow")
@@ -277,6 +347,7 @@ fn assert_expected(contract: &str, expected: &Expected, trace: Option<&[i64]>, a
         }
         Expected::Bool(value) => actual.outcome == Outcome::Return(json!({"bool": value})),
         Expected::Char(value) => actual.outcome == Outcome::Return(json!({"char": value})),
+        Expected::Differential => unreachable!(),
     };
     assert!(
         correct,

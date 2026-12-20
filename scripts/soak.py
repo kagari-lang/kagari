@@ -25,7 +25,7 @@ FEATURES = {
     "compact": ("exec", 65536),
     "formatter": ("formatter", 8192),
     "frontend": ("frontend", 8192),
-    "differential": ("metamorphic_jit", 32),
+    "differential": ("metamorphic_jit", 256),
     "metamorphic_jit": ("metamorphic_jit", 32),
 }
 OWNER_PROPERTIES = ("types", "source", "format", "bytecode")
