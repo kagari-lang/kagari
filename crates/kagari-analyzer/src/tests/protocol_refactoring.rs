@@ -7,7 +7,6 @@ use kagari_source::{
     declaration_tree::{DEFAULT_DIRECTORY, publish},
     source::SourceFile,
 };
-use kagari_std_source::STD_PACKAGE_ID;
 use lsp_types::{
     DidChangeWatchedFilesParams, FileChangeType, FileEvent, FileRename, GotoDefinitionResponse,
     Position, ReferenceContext, ReferenceParams, RenameFilesParams, RenameParams,
@@ -269,11 +268,17 @@ fn implementations_and_same_parent_file_rename_round_trip() {
 fn rename_refuses_resolved_foundation_and_host_declarations() {
     let scratch = Scratch::new();
     let project = scratch.package("readonly", READ_ONLY);
+    let manifest = project.join("Kagari.toml");
+    fs::write(
+        &manifest,
+        fs::read_to_string(&manifest).unwrap() + "[dependencies]\ngame = { host = 'game' }\n",
+    )
+    .unwrap();
     let directory = project.join(DEFAULT_DIRECTORY);
     publish(
         &directory,
         vec![(
-            ModuleIdentity::new(STD_PACKAGE_ID, ["option"]).unwrap(),
+            ModuleIdentity::new("game", ["api"]).unwrap(),
             HOST_COUNTER.into(),
         )],
     )

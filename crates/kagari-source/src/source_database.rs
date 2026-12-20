@@ -135,6 +135,11 @@ pub struct SourceAssembly {
 }
 
 impl SourceAssembly {
+    /// Explicit bindings before applying any defaults in this assembly.
+    pub fn input_packages(&self) -> &PackageEnvironment {
+        self.source.packages()
+    }
+
     /// Adds physical documents to the snapshot.
     pub fn add_files(&mut self, files: impl IntoIterator<Item = Arc<SourceFile>>) -> &mut Self {
         self.files.extend(files);

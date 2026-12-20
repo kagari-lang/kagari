@@ -2,12 +2,12 @@
 
 use crate::{
     coordinator::{BuildJob, ContextOutcome},
+    library,
     main_loop::{MainLoop, discovery::DiscoveryState},
     state::{ContextKey, ContextSlot, ContextVersion},
 };
-use kagari_analyzer::workspace::{ProjectionError, discovery::ProjectContext};
+use kagari_analyzer::workspace::{ProjectionError, discovery::ProjectContext, include_builtins};
 use kagari_base::cancellation::CancellationToken;
-use kagari_core_source::include_foundation;
 use kagari_sema::db::ProjectView;
 use kagari_source::{identity::FileId, source::SourceFile, source_database::SourceSnapshot};
 use lsp_server::Notification;
@@ -75,7 +75,33 @@ impl MainLoop<'_> {
         self.refresh_ready_views();
     }
 
+    // A built-in can be shared by many projects. Its own imports are
+    // provider-scoped. Reuse one projection with this exact file identity.
+    pub(super) fn library_context(&self, id: FileId) -> Option<ContextKey> {
+        self.contexts.iter().find_map(|(key, slot)| {
+            slot.input.as_ref().ok()?.file(id)?;
+            self.roots.committed(key.root()).then(|| key.clone())
+        })
+    }
+
+    pub(super) fn retire_library_context(&mut self) {
+        if self.text.libraries.is_empty()
+            && self
+                .contexts
+                .get(&ContextKey::Rootless)
+                .is_some_and(|slot| slot.files.is_empty())
+        {
+            self.contexts.remove(&ContextKey::Rootless);
+            Arc::make_mut(&mut self.world)
+                .ready
+                .remove(&ContextKey::Rootless);
+        }
+    }
+
     pub(super) fn context_keys(&self, file: &SourceFile) -> Vec<ContextKey> {
+        if library::reserved(file.name()) {
+            return self.library_context(file.id()).into_iter().collect();
+        }
         let owners: Vec<_> = self
             .roots
             .entries
@@ -134,6 +160,14 @@ impl MainLoop<'_> {
                 }
             }
         }
+        // If the caller closed first, the library tab can outlive its
+        // workspace. A rootless view needs no physical source or overlay.
+        if self.text.libraries.keys().any(|&id| {
+            self.library_context(id)
+                .is_none_or(|key| !files_by_context.contains_key(&key))
+        }) {
+            files_by_context.entry(ContextKey::Rootless).or_default();
+        }
         self.contexts
             .retain(|key, _| files_by_context.contains_key(key));
         // A projection error can affect many contexts and may originate in
@@ -161,9 +195,7 @@ impl MainLoop<'_> {
                         &cancel,
                     )
                     .map_err(|error| error.to_string())
-                    .and_then(|snapshot| {
-                        include_foundation(snapshot, &cancel).map_err(|error| error.to_string())
-                    })
+                    .and_then(|snapshot| include_builtins(snapshot, &cancel))
                     .map_err(ProjectionError::Input),
                 ContextKey::RootLoose(id) | ContextKey::Package(id, _) => {
                     let root = &self.roots.entries[id];

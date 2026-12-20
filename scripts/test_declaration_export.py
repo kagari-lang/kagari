@@ -71,6 +71,11 @@ def read_lsp(stdout, replies):
         replies.put(error)
 
 
+def profile_path(output):
+    name = "std-profile.toml"
+    return output.with_name(name if output.name == "declarations" else f"{output.name}.{name}")
+
+
 def watch_path(glob, project, relative_patterns):
     base = project
     if isinstance(glob, dict):
@@ -170,6 +175,10 @@ class LspClient:
         key = registration["id"]
         require(registration["method"] == WATCH_METHOD and isinstance(key, str)
                 and key not in self.registrations, f"unexpected or repeated registration: {registration}")
+        if key == "kagari-format-options-watch":
+            require(registration["registerOptions"]["watchers"] == [{"globPattern": "**/Kagari.tools.toml"}],
+                    f"unexpected formatting watcher: {registration}")
+            return
         missing = next((p for p in reversed(self.output.parents)
                         if p.is_relative_to(self.project) and not p.exists()), None)
         watchers = []
@@ -178,7 +187,8 @@ class LspClient:
             if missing is not None:
                 require(path == missing, f"expected exact first missing ancestor {missing}, got {path}")
             else:
-                require(path.is_relative_to(self.output), f"watcher {path} is outside {self.output}")
+                require(path.is_relative_to(self.output) or path == profile_path(self.output),
+                        f"unexpected declaration watcher {path}")
             watchers.append((path, watcher.get("kind", 7)))
         require(watchers, f"empty watcher registration: {registration}")
         self.registrations[key] = watchers
@@ -198,6 +208,7 @@ class LspClient:
     def tree_covered(self):
         # Probe future names too: watching only the files present at startup is insufficient.
         files = [self.output / name for name in (PACKAGE_ROOT, API, "future/sub/module.kgr")]
+        files.append(profile_path(self.output))
         events = [(self.output, event) for event in (CREATED, DELETED)]
         events.extend((path, event) for path in files for event in (CREATED, CHANGED, DELETED))
         return all(self.watches(path, event) for path, event in events)
@@ -232,8 +243,10 @@ class LspClient:
     def diagnostics(self, *documents):
         expected = {path.as_uri(): version for path, version in documents}
         deadline = time.monotonic() + self.timeout
-        while not expected.keys() <= self.pending_diagnostics.keys():
-            missing = expected.keys() - self.pending_diagnostics.keys()
+        # A raced publication can still carry the prior editor version.
+        while missing := {uri for uri, version in expected.items()
+                          if uri not in self.pending_diagnostics
+                          or self.pending_diagnostics[uri].get("version") != version}:
             message = self.receive(deadline, f"diagnostics for {sorted(missing)}")
             require(message is None, f"unexpected message while awaiting diagnostics: {message}")
         results = []
@@ -404,15 +417,16 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
     api_text = first[API].decode("utf-8")
 
     with analyzer(analyzer_exe, project, timeout, output, relative_patterns=False) as client:
-        expect_definition(client.definition(root, text, NUMBER), api, api_text, "number")
         client.open(root, text)
         expect_clean(client, (root, 1))
+        expect_definition(client.definition(root, text, NUMBER), api, api_text, "number")
 
         # This project member was discovered via `mod extra;`, but only now becomes open.
         client.open(extra, saved)
-        expect_clean(client, (root, 1), (extra, 1))
+        # Unchanged diagnostics are coalesced. Wait only for newly opened or changed versions.
+        expect_clean(client, (extra, 1))
         client.change(extra, draft, 2)
-        expect_clean(client, (root, 1), (extra, 2))
+        expect_clean(client, (extra, 2))
         expect_definition(client.definition(extra, draft, NUMBER), api, api_text, "number")
 
         # Initial queries need not wait for registration, but a client cannot deliver
@@ -421,20 +435,18 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
         # A content-only change moves the definition without changing its identity.
         api.write_bytes(b"\n" + first[API])
         client.watched(api, CHANGED)
-        expect_clean(client, (root, 1), (extra, 2))
         expect_definition(client.definition(root, text, NUMBER), api, "\n" + api_text, "number")
 
         # The editor's bytes win even for an exported file. Diagnostics use its
         # editor version, and a disk rescan changes only the hidden base.
         api_draft = "\n\n" + api_text
         client.open(api, api_draft)
-        expect_clean(client, (root, 1), (extra, 2), (api, 1))
+        expect_clean(client, (api, 1))
         draft_with_error = api_draft + "\npub fn broken() -> i32 { true }\n"
         client.change(api, draft_with_error, 2)
-        root_diagnostics, extra_diagnostics, api_diagnostics = client.diagnostics(
-            (root, 1), (extra, 2), (api, 2)
-        )
-        require(not root_diagnostics and not extra_diagnostics,
+        [api_diagnostics] = client.diagnostics((api, 2))
+        require(not any(client.pending_diagnostics.get(path.as_uri(), {}).get("diagnostics")
+                        for path in (root, extra)),
                 "an unrelated error in the export changed its callers' diagnostics")
         require(any(item.get("severity") == 1 and "i32" in item["message"]
                     for item in api_diagnostics),
@@ -443,7 +455,7 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
         client.watched(api, CHANGED)
         expect_definition(client.definition(root, text, NUMBER), api, draft_with_error, "number")
         client.notify("textDocument/didClose", {"textDocument": {"uri": api.as_uri()}})
-        expect_clean(client, (root, 1), (extra, 2), (api, None))
+        expect_clean(client, (api, None))
         expect_definition(client.definition(root, text, NUMBER), api, api_text, "number")
 
         # Deliver only the directory event on each side of the missing-tree interval.
@@ -485,7 +497,7 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
         fresh.open(root, text)
         expect_missing_number(fresh.diagnostics((root, 1))[0], text)
         fresh.open(extra, saved)
-        _, saved_diagnostics = fresh.diagnostics((root, 1), (extra, 1))
+        [saved_diagnostics] = fresh.diagnostics((extra, 1))
         require(not saved_diagnostics, f"retained API produced diagnostics: {saved_diagnostics}")
         expect_definition(
             fresh.definition(extra, saved, "game::retained"),
@@ -524,39 +536,50 @@ def check_rootless(exporter, analyzer_exe, project, timeout):
     print("PASS: first rootless export discovered from exact ignored-ancestor creation and re-registration")
 
 
-def check_standard_prelude(exporter, analyzer_exe, project, timeout):
+def check_standard_prelude(analyzer_exe, project, timeout):
     fixture = REPO / "crates/kagari-analyzer/tests/fixtures/standard-disk.kgr"
     root, text = write_project(project, fixture)
     output = project / DEFAULT_OUTPUT
-    prelude = output / "kagari-std/prelude.kgr"
-    array = output / "kagari-core/array.kgr"
-    run_export(exporter, project, timeout, "initial-with-stdlib")
-    array_text = array.read_text(encoding="utf-8")
-
+    settings = profile_path(output)
+    settings.parent.mkdir(parents=True)
     with analyzer(analyzer_exe, project, timeout, output) as client:
-        expect_definition(client.definition(root, text, "len"), array, array_text, "len")
         client.open(root, text)
         expect_clean(client, (root, 1))
+        location = client.definition(root, text, "len")
+        array = Path(url2pathname(urlsplit(location["uri"]).path))
+        require(array.parts[-2:] == ("core", "array.kgr") and not array.is_relative_to(project),
+                f"unexpected library cache path {array}")
+        array_text = (REPO / "library/core/core/array.kgr").read_text(encoding="utf-8")
+        require(array.read_text(encoding="utf-8") == array_text, "incorrect cached array source")
+        expect_definition(location, array, array_text, "len")
         draft = "// Unsaved client edit\n" + text
         client.change(root, draft, 2)
         expect_clean(client, (root, 2))
         client.await_watches(client.tree_covered, "declaration tree watches")
 
-        prelude.unlink()
-        client.watched(prelude, DELETED)
+        settings.write_text("modules = []", encoding="utf-8")
+        client.watched(settings, CREATED)
         [diagnostics] = client.diagnostics((root, 2))
-        require(any(item.get("code") == "E0101" and "Some" in item["message"]
-                    for item in diagnostics), f"expected missing prelude names, got {diagnostics}")
-        require(client.definition(root, draft, "len") is None,
-                "the removed prelude still supplies method imports")
+        require(any("String" in item["message"] for item in diagnostics),
+                f"expected missing prelude names, got {diagnostics}")
 
-        run_export(exporter, project, timeout, "initial-with-stdlib")
-        client.watched(prelude, CREATED)
+        settings.unlink()
+        client.watched(settings, DELETED)
         expect_clean(client, (root, 2))
         expect_definition(client.definition(root, draft, "len"), array, array_text, "len")
         require(root.read_text(encoding="utf-8") == text, "refresh wrote the unsaved draft to disk")
 
-    print("PASS: official disk prelude needs no editor flag and recovers after watched removal")
+    # A bad first profile still needs an active watcher for its repair.
+    settings.write_text('modules = ["missing"]', encoding="utf-8")
+    with analyzer(analyzer_exe, project, timeout, output) as client:
+        client.await_watches(client.tree_covered, "watch on malformed startup profile")
+        settings.write_text('modules = ["json"]', encoding="utf-8")
+        client.watched(settings, CHANGED)
+        client.open(root, text)
+        expect_clean(client, (root, 1))
+        expect_definition(client.definition(root, text, "len"), array, array_text, "len")
+
+    print("PASS: embedded prelude works without an export and follows watched profile changes")
 
 
 def main():
@@ -590,7 +613,7 @@ def main():
         print("PASS: authored provider compiled and executed with no declaration export")
         check_lifecycle(exporter, analyzer_exe, scratch / "lifecycle", args.timeout)
         check_rootless(exporter, analyzer_exe, scratch / "rootless", args.timeout)
-        check_standard_prelude(exporter, analyzer_exe, scratch / "standard", args.timeout)
+        check_standard_prelude(analyzer_exe, scratch / "standard", args.timeout)
 
 
 if __name__ == "__main__":

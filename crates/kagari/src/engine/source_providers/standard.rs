@@ -2,13 +2,17 @@
 use super::InstalledBundle;
 use crate::{CompileResult, error::EmbeddingError};
 use kagari_base::identity::PackageId;
-use kagari_stdlib::documents;
+use kagari_stdlib::{documents, selection::Selection};
 use std::collections::BTreeSet;
 
 impl InstalledBundle {
-    pub(super) fn with_standard_defaults(owners: BTreeSet<PackageId>) -> CompileResult<Self> {
+    pub(super) fn with_standard_defaults(
+        owners: BTreeSet<PackageId>,
+        selection: Selection,
+    ) -> CompileResult<Self> {
         Ok(Self {
             owners,
+            selection,
             generated: Default::default(),
             explicit: Default::default(),
             contracts: Default::default(),

@@ -16,6 +16,7 @@ use kagari_package::{
     modules::{ModuleDeclarations, ModuleLimits, SourceInput},
 };
 use kagari_source::{
+    declaration_tree::profile,
     identity::FileId,
     source::SourceFile,
     source_database::{SourceDatabase, SourceSnapshot, normalize_source_name},
@@ -85,12 +86,15 @@ pub enum ProjectContext<'a> {
 /// `previous` is the last committed graph of this root, if any. Paths no longer in the
 /// graph lose their base only if disk absence is observed, not merely on detachment.
 /// Syntax and missing modules remain
-/// recoverable editor inputs; manifest, declaration-tree and disk-read errors abort.
+/// recoverable editor inputs. Manifest, declaration-tree and disk-read errors abort.
+/// Report the resolved directory before loading the publication so a watcher can
+/// observe repairs even when the first profile or declaration tree is malformed.
 pub fn discover_project(
     root: &Path,
     overlays: &BTreeMap<String, Arc<SourceFile>>,
     previous: Option<&CommittedProjectGraph>,
     declaration_scan: DeclarationScan,
+    observe_exports: impl FnOnce(&Path),
     cancel: &CancellationToken,
 ) -> Result<DiscoveredGraphDelta, String> {
     let root = PathBuf::from(absolute_key(root)?);
@@ -102,12 +106,14 @@ pub fn discover_project(
     let mut bases = BTreeMap::new();
     let mut exports = BTreeMap::new();
     let (graph, manifests, declarations, topology) = if let Some(mut capture) = capture {
+        observe_exports(&capture.declarations.directory);
         let required = capture.declarations.required
             && matches!(declaration_scan, DeclarationScan::RequireConfigured);
-        let (declarations, evidence) =
+        let (declarations, evidence, profile) =
             capture
                 .declarations
                 .load_exports(&capture.graph, required, cancel)?;
+        capture.declarations.profile = profile;
         capture.declarations.host.publish(evidence);
         if let Some(previous) = previous.and_then(|graph| graph.declarations.as_ref()) {
             capture.declarations.host.reuse(&previous.host);
@@ -187,8 +193,10 @@ pub fn discover_project(
     if modules.len() != exports.len() {
         return Err("multiple exports have the same module identity".into());
     }
-    let export_inputs =
-        ExportInputs::new(modules.iter().copied(), |module| modules.contains(module))?;
+    let export_inputs = modules
+        .iter()
+        .map(|module| module.package().clone())
+        .collect();
     check_cancel(cancel)?;
     Ok(DiscoveredGraphDelta {
         root,
@@ -223,13 +231,6 @@ impl DiscoveredGraphDelta {
             .iter()
             .filter(|(path, _)| !self.bases.contains_key(*path))
             .map(|(path, bytes)| (path.as_str(), *bytes))
-    }
-
-    /// Configured export directory for the worker's watch probe, if any.
-    pub fn declaration_directory(&self) -> Option<&Path> {
-        self.declarations
-            .as_ref()
-            .map(|declarations| declarations.directory.as_path())
     }
 
     /// Install the validated observations without I/O or parsing. The single writer
@@ -353,7 +354,7 @@ impl CommittedProjectGraph {
             .map(|declarations| declarations.directory.as_path())
     }
 
-    /// Whether the path is at or below this root's configured/default declaration directory.
+    /// Whether the path belongs to the declaration tree or its sibling profile.
     pub fn contains_declaration_path(&self, name: &str) -> bool {
         let Some(directory) = self
             .declaration_directory()
@@ -361,12 +362,15 @@ impl CommittedProjectGraph {
         else {
             return false;
         };
-        normalize_source_name(name).is_ok_and(|name| Path::new(&name).starts_with(directory))
+        normalize_source_name(name).is_ok_and(|name| {
+            Path::new(&name).starts_with(&directory)
+                || Path::new(&name) == profile::path(Path::new(&directory))
+        })
     }
 
     /// Assemble an immutable context from a matching shared physical snapshot. Package
     /// contexts include only their local dependency closure, and loose contexts only the
-    /// supplied in-root files. Both include this root's published exports and foundation.
+    /// supplied in-root files. Both include this root's exports and selected built-in libraries.
     /// Text, physical IDs and file revisions are preserved; logical bindings and package
     /// scopes (including manifest aliases) are local to the returned snapshot.
     pub fn project_inputs(
@@ -380,19 +384,17 @@ impl CommittedProjectGraph {
             ProjectContext::Loose(files) => (BTreeSet::new(), Some(files)),
         };
         // Shared bases can be removed by another root's newer disk observation. Don't
-        // offer an alias or prelude from an export that isn't present in this snapshot.
+        // offer an alias from an export that isn't present in this snapshot.
         let exports;
         let export_inputs = if self.exports.keys().all(|id| physical.file(*id).is_some()) {
             &self.export_inputs
         } else {
-            let present: BTreeSet<_> = self
+            exports = self
                 .exports
                 .iter()
                 .filter(|(id, _)| physical.file(**id).is_some())
-                .map(|(_, module)| module)
+                .map(|(_, module)| module.package().clone())
                 .collect();
-            exports =
-                ExportInputs::new(present.iter().copied(), |module| present.contains(module))?;
             &exports
         };
         Projection {

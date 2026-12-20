@@ -1,6 +1,6 @@
 //! Live buffer metadata and the source database's sole writer.
 
-use crate::protocol::source_name;
+use crate::{library, protocol::source_name};
 use kagari_source::{
     identity::FileId,
     line_index::Position,
@@ -22,9 +22,18 @@ pub(crate) struct OpenDocument {
     pub(crate) epoch: u64,
 }
 
+/// Library tabs participate in navigation and token lifetimes but never
+/// become editable documents in the physical source database.
+#[derive(Debug)]
+pub(crate) enum Document<T> {
+    Library(FileId),
+    Editable(T),
+}
+
 pub(crate) struct TextState {
     pub(crate) sources: SourceDatabase,
     pub(crate) open: BTreeMap<FileId, OpenDocument>,
+    pub(crate) libraries: BTreeMap<FileId, Arc<SourceFile>>,
     next_epoch: u64,
 }
 
@@ -33,6 +42,7 @@ impl TextState {
         Self {
             sources,
             open: BTreeMap::new(),
+            libraries: BTreeMap::new(),
             next_epoch: 0,
         }
     }
@@ -46,9 +56,13 @@ impl TextState {
         snapshot: &SourceSnapshot,
         uri: &Uri,
     ) -> Result<Option<Arc<SourceFile>>, String> {
+        let name = source_name(uri)?;
+        if library::reserved(&name) {
+            return Ok(library::source(&name));
+        }
         Ok(self
             .sources
-            .file_id(&source_name(uri)?)
+            .file_id(&name)
             .and_then(|id| snapshot.file(id).cloned()))
     }
 
@@ -63,9 +77,18 @@ impl TextState {
             .collect()
     }
 
-    pub(crate) fn open(&mut self, params: DidOpenTextDocumentParams) -> Result<String, String> {
+    pub(crate) fn open(
+        &mut self,
+        params: DidOpenTextDocumentParams,
+    ) -> Result<Document<String>, String> {
         let item = params.text_document;
         let name = source_name(&item.uri)?;
+        if library::reserved(&name) {
+            let file = library::source(&name).ok_or("unknown library document")?;
+            let id = file.id();
+            self.libraries.insert(id, file);
+            return Ok(Document::Library(id));
+        }
         if self
             .sources
             .file_id(&name)
@@ -95,11 +118,17 @@ impl TextState {
                 epoch: self.next_epoch,
             },
         );
-        Ok(name)
+        Ok(Document::Editable(name))
     }
 
-    pub(crate) fn change(&mut self, params: DidChangeTextDocumentParams) -> Result<String, String> {
+    pub(crate) fn change(
+        &mut self,
+        params: DidChangeTextDocumentParams,
+    ) -> Result<Option<String>, String> {
         let name = source_name(&params.text_document.uri)?;
+        if library::reserved(&name) {
+            return Ok(None);
+        }
         let id = self.sources.file_id(&name).ok_or("document is not open")?;
         let document = self.open.get_mut(&id).ok_or("document is not open")?;
         if params.text_document.version <= document.version {
@@ -128,14 +157,19 @@ impl TextState {
                 .map_err(|error| error.to_string())?;
         }
         document.version = params.text_document.version;
-        Ok(name)
+        Ok(Some(name))
     }
 
     pub(crate) fn close(
         &mut self,
         params: DidCloseTextDocumentParams,
-    ) -> Result<(String, FileId, Uri), String> {
+    ) -> Result<Document<(String, FileId, Uri)>, String> {
         let name = source_name(&params.text_document.uri)?;
+        if library::reserved(&name) {
+            let file = library::source(&name).ok_or("unknown library document")?;
+            self.libraries.remove(&file.id());
+            return Ok(Document::Library(file.id()));
+        }
         let id = self
             .sources
             .file_id(&name)
@@ -145,7 +179,7 @@ impl TextState {
             .close_overlay(&name)
             .map_err(|error| error.to_string())?;
         let document = self.open.remove(&id).expect("open document");
-        Ok((name, id, document.uri))
+        Ok(Document::Editable((name, id, document.uri)))
     }
 }
 

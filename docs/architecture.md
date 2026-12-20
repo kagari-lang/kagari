@@ -925,12 +925,12 @@ and inherent methods such as `trim`. [`library/std`](../library/std/) supplies o
 `kagari-std`: facades, prelude, Script collections and interfaces, JSON, random
 streams, `std::math::FloatMath`,
 [`std::debug::Backtrace`](spec/error-reporting.md#explicit-script-backtraces)
-and separately selected `std::io`.
+and separately selected `std::io` and `std::log`.
 
 SDK, CLI and editor analysis use the same packaged text, module identities and
 stable source URIs. Checked `std` re-exports resolve to the authored definitions,
 member spans and documentation. Other inputs cannot add to or replace modules in
-core or alloc. Replay freezes these documents with the rest of the source snapshot;
+Core, Alloc or Std. Replay freezes these documents with the rest of the source snapshot;
 a new snapshot does not change an admitted program.
 
 `kagari-core-image` verifies the shared [`core.kbc`](../crates/kagari-core-image/core.kbc)
@@ -1909,8 +1909,17 @@ frozen overlays and disk and returns path-keyed observations; only the main loop
 assigns live `FileId`s. It rejects superseded root IDs and retries a scan whose disk
 observations conflict with a sibling root's newer accepted bases, even under a live
 overlay. Published package bindings and Host export identities belong to each context,
-not the shared physical file. A loose file under a root uses its exports; an
-`untitled:` or other rootless file uses only the bundled foundation.
+not the shared physical file. A loose file under a root uses its Host exports and
+[Std profile](spec/packages.md#editor-declaration-exports). Rootless files
+receive all embedded libraries and no project exports.
+
+[The group inventory](../library/std-profile/src/lib.rs) has no executable
+or source dependencies. Both the feature-gated installer and the editor
+use its dependency graph. [The source projection](../library/std/src/profile.rs)
+shares immutable documents across views. Changed selections replace the
+affected projection through normal context versioning. A [file URI](../crates/kagari-analyzer/src/library.rs)
+for a built-in maps to its embedded file ID. The read-only cache never
+participates in the physical database, diagnostics ownership or editing.
 
 Ordinary edits use the committed disk observations and the current overlays.
 The package loader records the ordered module declarations that drove its search.

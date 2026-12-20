@@ -22,13 +22,13 @@ use kagari_package::{
     workspace::WorkspaceInputs,
 };
 use kagari_source::{
-    declaration_tree::load,
+    declaration_tree::profile,
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,
     source_database::{CapturedSource, SourceSnapshot, normalize_source_name},
 };
-use kagari_std_source::LIBRARY;
+use kagari_std_source::{STD_PACKAGE_ID, add_standard_defaults, profile::Profile};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -53,6 +53,7 @@ pub(super) struct Declarations {
     pub(super) directory: PathBuf,
     pub(super) required: bool,
     imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
+    pub(super) profile: Profile,
     pub(super) host: HostChecks,
 }
 
@@ -186,6 +187,7 @@ pub(super) fn capture_project(
             directory: export_directory,
             required: manifest.declarations_dir.is_some(),
             imports,
+            profile: Profile::default(),
             host: HostChecks::default(),
         },
     }))
@@ -197,9 +199,15 @@ impl Declarations {
         graph: &PackageGraph<K>,
         required: bool,
         cancel: &CancellationToken,
-    ) -> Result<(Vec<CapturedSource>, Published), String> {
+    ) -> Result<(Vec<CapturedSource>, Published, Profile), String> {
         check_cancel(cancel)?;
-        let generated = load(&self.directory, required).map_err(display_error)?;
+        let publication = profile::capture(&self.directory, required).map_err(display_error)?;
+        let generated = publication.documents;
+        let selection = match publication.modules {
+            None => Profile::default(),
+            Some(names) => Profile::from_names(names.iter().map(String::as_str))
+                .map_err(|e| format!("{}: {e}", profile::path(&self.directory).display()))?,
+        };
         let mut evidence = Published::new();
         let local_packages: BTreeSet<_> =
             graph.nodes.keys().map(|s| s.family.package_id()).collect();
@@ -213,7 +221,10 @@ impl Declarations {
                     package.as_str()
                 ));
             }
-            if matches!(package.as_str(), CORE_PACKAGE_ID | ALLOC_PACKAGE_ID) {
+            if matches!(
+                package.as_str(),
+                CORE_PACKAGE_ID | ALLOC_PACKAGE_ID | STD_PACKAGE_ID
+            ) {
                 return Err(format!(
                     "{}: export uses reserved bundled package {}",
                     source.display_name,
@@ -226,42 +237,25 @@ impl Declarations {
                 evidence.insert(source.module.clone(), marker);
             }
         }
-        Ok((generated, evidence))
+        Ok((generated, evidence, selection))
     }
 }
 
-pub(super) struct ExportInputs {
-    packages: BTreeSet<PackageId>,
-    pub(super) aliases: BTreeMap<String, PackageId>,
-    pub(super) prelude: Option<ModuleIdentity>,
-}
+pub(super) type ExportInputs = BTreeSet<PackageId>;
 
-impl ExportInputs {
-    pub(super) fn new<'a>(
-        effective: impl IntoIterator<Item = &'a ModuleIdentity>,
-        mut published: impl FnMut(&ModuleIdentity) -> bool,
-    ) -> Result<Self, String> {
-        let packages = effective
-            .into_iter()
-            .map(|module| module.package().clone())
-            .collect();
-        let aliases = LIBRARY
-            .offered_aliases_for(&mut published)
-            .map_err(display_error)?;
-        let mut prelude = None;
-        for offered in LIBRARY.offered_preludes() {
-            let offered = offered.map_err(display_error)?;
-            if published(&offered) {
-                prelude = Some(offered);
-                break;
-            }
-        }
-        Ok(Self {
-            packages,
-            aliases,
-            prelude,
-        })
+pub(super) fn mount(
+    source: SourceSnapshot,
+    profile: Profile,
+    importers: &BTreeSet<PackageId>,
+    cancel: &CancellationToken,
+) -> Result<SourceSnapshot, String> {
+    let mut assembly = source.assembly();
+    add_foundation(&mut assembly);
+    if !profile.is_empty() {
+        assembly.add_files(profile.documents());
+        add_standard_defaults(&mut assembly, importers);
     }
+    assembly.finish(cancel).map_err(display_error)
 }
 
 pub(super) struct Projection<'a> {
@@ -282,7 +276,8 @@ impl Projection<'_> {
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, ProjectionError> {
         let bindings = self.graph.bindings(&selections)?;
-        let packages = self.packages(&selections, cancel)?;
+        let profile = self.declarations.map(|d| d.profile).unwrap_or_default();
+        let packages = self.packages(&selections, profile, cancel)?;
         let source = physical
             .project_modules(
                 |file| {
@@ -296,9 +291,8 @@ impl Projection<'_> {
                 cancel,
             )
             .map_err(display_error)?;
-        let defaults = !self.exports.aliases.is_empty() || self.exports.prelude.is_some();
         let mut importers = BTreeSet::new();
-        if defaults {
+        if !profile.is_empty() {
             importers.extend(
                 selections
                     .iter()
@@ -308,22 +302,12 @@ impl Projection<'_> {
             for file in source.files() {
                 check_cancel(cancel)?;
                 let owner = file.module_identity().package();
-                if !self.graph.owners.contains_key(&file.id())
-                    && !self.exports.packages.contains(owner)
-                {
+                if !self.graph.owners.contains_key(&file.id()) && !self.exports.contains(owner) {
                     importers.insert(owner.clone());
                 }
             }
         }
-        let mut assembly = source.assembly();
-        add_foundation(&mut assembly);
-        if defaults {
-            assembly.add_aliases(&importers, &self.exports.aliases);
-            if let Some(prelude) = &self.exports.prelude {
-                assembly.add_prelude(&importers, prelude);
-            }
-        }
-        let source = assembly.finish(cancel).map_err(display_error)?;
+        let source = mount(source, profile, &importers, cancel)?;
         if let Some(declarations) = self.declarations {
             let roots = self.files.map(|files| {
                 selections
@@ -338,7 +322,7 @@ impl Projection<'_> {
             });
             let result = declarations
                 .host
-                .validate(&source, &self.exports.packages, roots, cancel);
+                .validate(&source, self.exports, roots, cancel);
             check_cancel(cancel)?;
             result.map_err(|message| ProjectionError::StaleHost {
                 message,
@@ -351,22 +335,33 @@ impl Projection<'_> {
     fn packages(
         &self,
         selections: &BTreeSet<&PackageSelection>,
+        profile: Profile,
         cancel: &CancellationToken,
     ) -> Result<PackageEnvironment, String> {
-        let available_exports = |aliases: &BTreeMap<String, PackageId>| {
+        let available_exports = |aliases: &BTreeMap<String, PackageId>, include_std: bool| {
             aliases
                 .iter()
-                .filter(|(_, target)| self.exports.packages.contains(*target))
+                .filter(|(_, target)| {
+                    self.exports.contains(*target)
+                        || (include_std && target.as_str() == STD_PACKAGE_ID)
+                })
                 .map(|(alias, target)| (alias.clone(), target.clone()))
                 .collect::<BTreeMap<_, _>>()
         };
         let mut scopes = BTreeMap::new();
-        for importer in &self.exports.packages {
+        // Explicit provider imports are validated before the assembler
+        // attaches embedded documents and consumer defaults.
+        if !profile.is_empty() {
+            scopes.insert(PackageId::new(STD_PACKAGE_ID), PackageScope::default());
+        }
+        for importer in self.exports {
             check_cancel(cancel)?;
             let dependency_aliases = self
                 .declarations
                 .and_then(|decl| decl.imports.get(importer))
-                .map_or_else(BTreeMap::new, available_exports);
+                .map_or_else(BTreeMap::new, |imports| {
+                    available_exports(imports, !profile.is_empty())
+                });
             scopes.insert(
                 importer.clone(),
                 PackageScope {
@@ -379,7 +374,7 @@ impl Projection<'_> {
         for selection in selections {
             check_cancel(cancel)?;
             let node = &self.graph.nodes[selection];
-            let mut dependency_aliases = available_exports(&node.exported);
+            let mut dependency_aliases = available_exports(&node.exported, false);
             // Selection, not the presence of a root file, determines local edges.
             dependency_aliases.extend(
                 node.local

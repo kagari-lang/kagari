@@ -30,6 +30,8 @@ use kagari_sema::{
 use kagari_source::{
     package::PackageEnvironment, source::SourceFile, source_database::SourceSnapshot,
 };
+#[cfg(feature = "std-modules")]
+use kagari_stdlib::selection::Selection;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fmt::Debug,
@@ -43,6 +45,8 @@ mod standard;
 #[derive(Debug, Clone)]
 pub(super) struct InstalledBundle {
     owners: BTreeSet<PackageId>,
+    #[cfg(feature = "std-modules")]
+    pub(super) selection: Selection,
     // Rendered Host declarations are semantic inputs without authored source sites.
     generated: BTreeSet<ModuleIdentity>,
     pub(super) aliases: BTreeMap<String, PackageId>,
@@ -211,13 +215,12 @@ impl SourceProviders {
             .collect()
     }
 
-    /// Export the frozen documents reached through host-facing aliases.
-    /// Foundation definitions are supplied by the tooling itself.
+    /// Only custom providers have generated source documents.
     pub(super) fn declarations(&self) -> impl Iterator<Item = &Arc<SourceFile>> {
-        let packages = self.bundled.aliases.values().collect::<BTreeSet<_>>();
-        self.files
-            .values()
-            .filter(move |file| packages.contains(file.module_identity().package()))
+        self.bundled
+            .generated
+            .iter()
+            .map(|owner| &self.files[owner])
     }
 
     pub(super) fn package_environment(&self) -> &PackageEnvironment {

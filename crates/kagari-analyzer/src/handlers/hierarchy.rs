@@ -3,7 +3,7 @@
 use crate::{
     handlers::RequestInput,
     language::{offset, range},
-    protocol::source_uri,
+    library::document_uri,
 };
 use kagari_analyzer::ide::hierarchy::{
     CallDirection, CallRelation, Hierarchy, HierarchyItem, HierarchyKind, TypeDirection, item,
@@ -301,7 +301,7 @@ impl Projection<'_, '_> {
         self.request.views.iter().find_map(|view| {
             let file = view.source(site.file)?;
             Some(Location::new(
-                source_uri(file.name())?,
+                document_uri(file)?,
                 range(file, file.local_range(site)?)?,
             ))
         })
@@ -310,7 +310,7 @@ impl Projection<'_, '_> {
     fn coordinates(&self, item: &HierarchyItem) -> Option<ItemCoordinates> {
         let selection = self.location(item.selection)?;
         let full = self.location(item.range)?;
-        let anchor = source_uri(self.source.name())?;
+        let anchor = document_uri(self.source)?;
         let kind = match item.definition.kind()? {
             DefinitionKind::Function => SymbolKind::FUNCTION,
             DefinitionKind::Method => SymbolKind::METHOD,

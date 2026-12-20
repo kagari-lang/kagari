@@ -3,6 +3,7 @@ members = [
     "fuzz",
     "library/core",
     "library/std",
+    "library/std-profile",
     "benchmarks",
     "crates/kagari-codegen",
     "crates/kagari-exec",
@@ -33,6 +34,7 @@ members = [
 default-members = [
     "library/core",
     "library/std",
+    "library/std-profile",
     "crates/kagari-codegen",
     "crates/kagari-exec",
     "crates/kagari-types",
@@ -69,6 +71,7 @@ license = "MIT OR Apache-2.0"
 kagari-core-image = { path = "crates/kagari-core-image" }
 kagari-core-source = { path = "library/core" }
 kagari-std-source = { path = "library/std" }
+kagari-std-profile = { path = "library/std-profile" }
 kagari-analyzer = { path = "crates/kagari-analyzer" }
 kagari-format = { path = "crates/kagari-format" }
 kagari-lint = { path = "crates/kagari-lint" }

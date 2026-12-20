@@ -83,6 +83,14 @@ Lines to a file instead of logging them to stderr. Diagnostics default to 150 ms
 after edits; `--debounce-ms` sets the launch default and
 `workspace/didChangeConfiguration` accepts `kagari.debounceMs`.
 
+Core, Alloc and Std work immediately, including in untitled buffers.
+Use [an optional profile](../docs/spec/packages.md#editor-declaration-exports)
+to match the modules installed by a particular host. Regenerate older
+exports that contain Std files. Go to Definition opens a read-only copy
+under `kagari/library` in the user cache. The server reads the embedded
+source even if another tool modifies that copy. If the cache is unavailable,
+the server returns the virtual library URI.
+
 Typing in an open document uses current buffers and the last committed disk
 observations. If an external tool changes a dependency, manifest or Host export
 without notifying the server, an ordinary body edit can keep using the older

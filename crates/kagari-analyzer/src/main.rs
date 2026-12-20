@@ -5,6 +5,7 @@ mod coordinator;
 mod diagnostics;
 mod handlers;
 mod language;
+mod library;
 mod main_loop;
 mod protocol;
 mod scheduler;

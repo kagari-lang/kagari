@@ -10,6 +10,7 @@
 
 mod codec;
 mod filesystem;
+pub mod profile;
 #[cfg(test)]
 mod tests;
 
@@ -76,6 +77,14 @@ pub fn publish(
     output_dir: &Path,
     documents: Vec<(ModuleIdentity, String)>,
 ) -> Result<(), DeclarationTreeError> {
+    publish_batch(output_dir, documents, None)
+}
+
+fn publish_batch(
+    output_dir: &Path,
+    documents: Vec<(ModuleIdentity, String)>,
+    modules: Option<&[&str]>,
+) -> Result<(), DeclarationTreeError> {
     let mut batch = BTreeMap::new();
     for (module, text) in documents {
         // Canonical paths are injective, including on case-insensitive filesystems.
@@ -86,7 +95,7 @@ pub fn publish(
             Entry::Occupied(_) => return Err(DeclarationTreeError::DuplicateOwner { module }),
         }
     }
-    rebuild(&root_path(output_dir)?, batch)
+    rebuild(&root_path(output_dir)?, batch, modules)
 }
 
 /// Capture the current files with normalized physical paths as both source
@@ -98,13 +107,20 @@ pub fn load(
     output_dir: &Path,
     required: bool,
 ) -> Result<Vec<CapturedSource>, DeclarationTreeError> {
-    let root = root_path(output_dir)?;
-    if !directory_exists(&root)? {
+    load_resolved(&root_path(output_dir)?, output_dir, required)
+}
+
+fn load_resolved(
+    root: &Path,
+    output_dir: &Path,
+    required: bool,
+) -> Result<Vec<CapturedSource>, DeclarationTreeError> {
+    if !directory_exists(root)? {
         return missing(output_dir, required);
     }
     let mut documents = Vec::new();
     walk(
-        &root,
+        root,
         &mut Vec::new(),
         &mut |path, module, text| {
             let name = source_path(path)?;

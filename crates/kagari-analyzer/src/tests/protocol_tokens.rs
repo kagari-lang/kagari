@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 const SOURCE: &str = include_str!("../../tests/fixtures/lsp/semantic-tokens.kgr");
 
-fn capabilities() -> ClientCapabilities {
+pub(super) fn capabilities() -> ClientCapabilities {
     ClientCapabilities {
         text_document: Some(TextDocumentClientCapabilities {
             semantic_tokens: Some(SemanticTokensClientCapabilities {
@@ -62,7 +62,7 @@ fn capabilities() -> ClientCapabilities {
     }
 }
 
-fn full(client: &mut TestLspClient, uri: &Uri) -> Value {
+pub(super) fn full(client: &mut TestLspClient, uri: &Uri) -> Value {
     let request = client.request::<SemanticTokensFullRequest>(full_params(uri));
     client.response(&request).unwrap()
 }

@@ -265,15 +265,11 @@ applications or `kg run`. A missing runtime binding remains a link error.
 
 ## Editor declaration inputs
 
-The editor checks effective project buffers, bundled core/alloc and authored
-`.kgr` exports with **no registrations**. The SDK's
-[declaration export](standard-declarations.md#engine-source-presentation) publishes
-only the supplied text at paths that encode module identities. The editor uses
-[project scopes and export discovery](packages.md#editor-declaration-exports),
-not a sidecar, to assemble the effective import environment before checking. If the
-published official prelude is temporarily absent, unrelated editing continues
-without it until a later rescan. Retained analyses keep their original source
-revisions and scopes.
+The editor checks effective project buffers, embedded Core, Alloc and Std
+and optional authored Host declarations without executing registrations.
+The [editor profile](packages.md#editor-declaration-exports) selects the Std
+groups for the root. A missing profile enables every group. Each retained
+analysis keeps its own source revisions and import scopes.
 
 The checker reads `host struct Player` from the exported declaration. It
 does not infer a Host handle from the URI, an import alias or a hidden schema.

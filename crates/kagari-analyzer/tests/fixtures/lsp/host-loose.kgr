@@ -1,3 +1,0 @@
-fn same(value: std::option::$0Counter) -> std::option::Counter {
-    value
-}

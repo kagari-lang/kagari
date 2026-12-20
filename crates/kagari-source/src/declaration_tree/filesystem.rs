@@ -1,6 +1,6 @@
 mod project;
 
-use super::{DeclarationTreeError, codec::device_name, failure, invalid, walk};
+use super::{DeclarationTreeError, codec::device_name, failure, invalid, profile, walk};
 use crate::source_database::normalize_source_name;
 use std::{
     collections::BTreeMap,
@@ -50,12 +50,13 @@ pub(super) fn root_path(output_dir: &Path) -> Result<PathBuf, DeclarationTreeErr
 pub(super) fn rebuild(
     root: &Path,
     batch: BTreeMap<PathBuf, String>,
+    modules: Option<&[&str]>,
 ) -> Result<(), DeclarationTreeError> {
     let exists = directory_exists(root)?;
     project::check_destination(root)?;
+    let mut files = Vec::new();
+    let mut directories = Vec::new();
     if exists {
-        let mut files = Vec::new();
-        let mut directories = Vec::new();
         walk(
             root,
             &mut Vec::new(),
@@ -65,19 +66,23 @@ pub(super) fn rebuild(
             },
             &mut |path| directories.push(path.to_owned()),
         )?;
-        // Never recursively delete: even a new, uninspected entry left by a
-        // concurrent writer must prevent removal of its containing directory.
-        for path in files {
-            fs::remove_file(&path).map_err(|error| failure("remove declaration", &path, error))?;
-        }
-        for path in directories {
-            fs::remove_dir(&path)
-                .map_err(|error| failure("remove export directory", &path, error))?;
-        }
     } else {
         let parent = root.parent().expect("named export directory has a parent");
         fs::create_dir_all(parent)
             .map_err(|error| failure("create export parent", parent, error))?;
+    }
+    // Publish the expected digest before touching the tree. A reader can
+    // only accept documents consistent with that profile, even after a crash.
+    if let Some(modules) = modules {
+        profile::write(root, modules, &batch)?;
+    }
+    // Never recursively delete: even a new, uninspected entry left by a
+    // concurrent writer must prevent removal of its containing directory.
+    for path in files {
+        fs::remove_file(&path).map_err(|error| failure("remove declaration", &path, error))?;
+    }
+    for path in directories {
+        fs::remove_dir(&path).map_err(|error| failure("remove export directory", &path, error))?;
     }
     fs::create_dir(root).map_err(|error| failure("create export directory", root, error))?;
     for (relative, text) in batch {

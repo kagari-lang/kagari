@@ -2292,9 +2292,9 @@ requirements, and image `--check` with and without stdlib also passed.
 
 The boundary review follow-up also:
 
-- Rejects editor declaration exports claiming any canonical Core or Alloc owner,
+- Rejects editor declaration exports claiming any canonical Core, Alloc or Std owner,
   including a new module, without replacing the previous editor snapshot. A
-  separate prelude-rescan test checks that bare `String` follows the published
+  separate profile rescan test checks that bare `String` follows the selected
   prelude, while array `len` still navigates to its Core declaration.
 - Retains verified provenance for public source nominal types in mixed Core/Alloc
   modules, separately from Rust bindings and storage. A structured Native facade

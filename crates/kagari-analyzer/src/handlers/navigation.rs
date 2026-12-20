@@ -2,7 +2,7 @@
 
 use crate::{
     language::{offset, range},
-    protocol::source_uri,
+    library::document_uri,
 };
 use kagari_analyzer::{AnalyzerQueries, ide::highlight::OccurrenceKind};
 use kagari_base::cancellation::CancellationToken;
@@ -26,7 +26,7 @@ pub(crate) fn type_definition(
         views.iter().find_map(|view| {
             let source = view.source(target.file)?;
             Some(Location::new(
-                source_uri(source.name())?,
+                document_uri(source)?,
                 range(source, source.local_range(target)?)?,
             ))
         })

@@ -11,6 +11,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+pub mod profile;
+
 pub const STD_PACKAGE_ID: &str = "kagari-std";
 
 macro_rules! module {
@@ -158,8 +160,19 @@ pub fn add_standard_defaults<'a>(
 ) {
     let recipients: BTreeSet<_> = recipients.into_iter().cloned().collect();
     if !recipients.is_empty() {
+        // A local dependency may own the name `std`. Its presence does
+        // not change the contents of the installed implicit prelude.
+        let defaults: Vec<_> = recipients
+            .iter()
+            .filter(|id| {
+                assembly
+                    .input_packages()
+                    .scope(id)
+                    .is_none_or(|scope| !scope.dependency_aliases.contains_key("std"))
+            })
+            .collect();
         assembly
-            .add_aliases(&recipients, &ALIASES)
+            .add_aliases(defaults, &ALIASES)
             .add_prelude(&recipients, &PRELUDE);
     }
 }

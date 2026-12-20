@@ -413,10 +413,10 @@ pub(crate) struct WorkspaceRootId(pub(crate) u32);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ContextKey {
     /// Truly rootless local file outside all registered workspace roots, or a
-    /// virtual/`untitled:` document (bundled foundation only; no root exports).
+    /// virtual/`untitled:` document (all embedded libraries, no root exports).
     Rootless,
     /// Loose (non-package) file under one workspace root (longest-prefix match),
-    /// inheriting that root's Host declaration export environment (`aliases`/`prelude`).
+    /// using that root's custom exports and embedded library profile.
     RootLoose {
         root: WorkspaceRootId,
     },
@@ -1111,16 +1111,32 @@ uses the same access rules for reachable workspace, Core and Std declarations.
 
 ### 5.8 Built-in Standard Library Sources & Optional Host Declaration Export
 
-**LSP09 · before 04.** A new script should resolve `String`, `Vec` and
-`std::json` before a Rust build. Today the editor already links Core and Std
-sources, yet a disk export decides whether it can see the Std alias and prelude.
-A second copy also makes the SDK installation and the editor disagree after
-either changes. Use embedded definitions as the authority for all three
-reserved packages. Installation of actual services remains a host decision.
+**LSP09 · before 04.** A new script resolves `String`, `Vec` and `std::json`
+without a Rust build. [Embedded sources](../library/std/src/profile.rs)
+own reserved declarations. A [project profile](spec/packages.md#editor-declaration-exports)
+can restrict the available groups. Host installation still determines what
+can run.
+
+```mermaid
+flowchart LR
+    Groups[Std group inventory] --> Install[Engine selection]
+    Groups --> Select[Editor selection]
+    Install --> Export[Custom Host tree and profile]
+    Export --> Scan[Capture one publication]
+    Scan --> Select
+    Scan --> Host[Host documents and evidence]
+    Select --> Embedded[Shared library sources]
+    Embedded --> View[ProjectView]
+    Host --> View
+    User[Project files or loose buffers] --> View
+    View --> Location[Definition and source range]
+    Location --> Cache[Read-only file URI]
+    Cache -->|Look up original FileId| View
+```
 
 #### A. Share the source projection
 
-One inventory owns group names and transitive dependencies, including Json
+[One inventory](../library/std-profile/src/lib.rs) owns group names and transitive dependencies, including Json
 and Random requiring Collections. Keep this information independent of
 images and runtime code. The source-only Std library owns document selection,
 the common re-exports and the four Collections/Math prelude variants. Reuse
@@ -1154,8 +1170,12 @@ avoid collisions between sibling exports. Do not overwrite unrelated files.
 Reserve Core, Alloc and Std owners. Regenerate old exports instead of mounting
 two providers for the same identity.
 
-Read the profile and tree as one discovery input. Detect incomplete or
-mismatched generated publications. Unknown groups and malformed profiles
+[Publication capture](../crates/kagari-source/src/declaration_tree/profile.rs)
+reads the profile on both sides of the tree scan. A generated digest covers
+the group names and exact path and byte pairs. It detects interrupted
+publication independently of the semantic Host digest. Discovery reports
+the resolved watch target before reading either input so the first bad
+profile can also be repaired in place. Unknown groups and malformed profiles
 must report an actionable configuration error. A failed rescan must not
 silently widen a restricted profile. Watch creation, replacement and removal.
 Publish accepted changes through existing graph and context versions. Retire
@@ -1164,6 +1184,11 @@ alias validation and source access checks.
 
 #### D. Navigate without installing editor extensions
 
+[The URI adapter](../crates/kagari-analyzer/src/library.rs) indexes only
+embedded identities. Its reverse lookup distinguishes prelude variants
+with the same virtual origin by content. Provider scopes are independent
+of project imports, so a shared library document can reuse a live view
+containing its exact ID. A rootless projection can outlive the caller's tab.
 Use immutable embedded source for semantic queries. Materialize a requested
 document lazily in an OS user cache outside the workspace, keyed by its
 actual content and canonical origin. Return standard file URIs to clients.
@@ -1181,15 +1206,21 @@ sysroot. Use the [LSP 3.17 document URI and text synchronization contracts](http
 with ordinary files as a presentation layer. The semantic snapshot still
 owns the original identity, text and ranges.
 
-#### E. Acceptance
+#### E. Local validation and remaining scope
 
-Exercise a fresh project and a loose file without exports, explicit empty
-and partial selections, independent roots, rescan and bad input recovery,
-custom Host evidence, and no duplicated built-ins. Navigate to a standard
-method, reopen the returned URI and follow another definition. Check the
-rendered text and read-only behavior. Verify the analyzer and source-free
-host dependency boundaries. Run focused tests with existing fixtures and
-record local results separately from CI.
+Windows checks cover independent roots, explicit and missing selections,
+JSON dependency closure, alias shadowing, malformed input, Host evidence
+and publication consistency. The protocol scenario follows `Vec.len` to its
+authored file, ignores edits to the cached tab and closes the caller. It
+checks semantic highlighting, navigation to `Option` in Core, hover and
+the refusal to format the cache file. The process test
+[exercises real exports and watches](../scripts/test_declaration_export.py),
+including recovery from an invalid initial profile. Dependency checks cover
+the analyzer, a source-only SDK and an artifact-only JSON installation.
+The structure checker, workspace Clippy, formatting and diff checks passed locally.
+Full workspace tests, other platforms and the exhaustive feature matrix
+remain CI work. The user cache is disposable. Entries from older source
+revisions are not automatically pruned.
 
 ---
 

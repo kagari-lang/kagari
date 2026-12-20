@@ -6,7 +6,7 @@ use kagari_base::{
 };
 use kagari_package::{error::PackageError, filesystem::read_declaration_project};
 use kagari_source::{
-    declaration_tree::{self, DeclarationTreeError},
+    declaration_tree::{self, DeclarationTreeError, profile},
     diagnostic::Diagnostic,
     source::SourceFile,
 };
@@ -111,6 +111,14 @@ pub fn export_declarations(
     modules: &[ModuleDecl],
     output_dir: impl AsRef<Path>,
 ) -> Result<(), DeclarationExportError> {
+    publish(modules, output_dir.as_ref(), None)
+}
+
+pub(crate) fn publish(
+    modules: &[ModuleDecl],
+    output_dir: &Path,
+    selection: Option<&[&str]>,
+) -> Result<(), DeclarationExportError> {
     let cancel = CancellationToken::default();
     for module in modules {
         let file = SourceFile::new_in_module(
@@ -131,5 +139,9 @@ pub fn export_declarations(
         .iter()
         .map(|module| (module.identity.clone(), module.text.clone()))
         .collect();
-    Ok(declaration_tree::publish(output_dir.as_ref(), documents)?)
+    match selection {
+        Some(groups) => profile::publish(output_dir, documents, groups)?,
+        None => declaration_tree::publish(output_dir, documents)?,
+    }
+    Ok(())
 }

@@ -19,6 +19,7 @@ source = ["dep:kagari-std-source", "dep:kagari-source"]
 cancellation = ["kagari-runtime/cancellation", "kagari-exec/cancellation"]
 
 [dependencies]
+kagari-std-profile.workspace = true
 kagari-image-data.workspace = true
 kagari-bytecode.workspace = true
 kagari-core-image.workspace = true

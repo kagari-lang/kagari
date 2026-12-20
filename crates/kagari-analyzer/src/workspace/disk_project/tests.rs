@@ -1,17 +1,22 @@
 use super::EditorWorkspace;
-use crate::{AnalyzerQueries, query_tests::standard_documents, workspace::ContextAnalysis};
+use crate::{
+    AnalyzerQueries,
+    workspace::{ContextAnalysis, include_builtins},
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation, packaged_modules};
+use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, packaged_modules};
 use kagari_hir::host_declarations::Evidence;
 use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_sema::db::ProjectView;
 use kagari_source::{
-    declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
+    declaration_tree::{profile, publish},
+    diagnostic::DiagnosticKind,
+    source_database::SourceDatabase,
 };
-use kagari_std_source::{LIBRARY, OUTPUT, STD_PACKAGE_ID};
+use kagari_std_source::{LIBRARY, STD_PACKAGE_ID};
 use kagari_types::ty::TyKind;
 use std::{
     env, fs,
@@ -116,7 +121,7 @@ fn disk_projection_reuses_all_unchanged_sources_in_a_200_file_project() {
 }
 
 #[test]
-fn editor_stdlib_follows_the_published_prelude_across_rescans() {
+fn editor_profiles_and_custom_declarations_change_independently() {
     let project = TestProject::new();
     let root = &project.0;
     let caller_path = root.join("main.kgr");
@@ -132,17 +137,9 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let unrelated = ModuleIdentity::new("other-api", prelude.segments()).unwrap();
     let unrelated_text = include_str!("../../../tests/fixtures/native-number.kgr");
     let updated_text = include_str!("../../../tests/fixtures/native-number-updated.kgr");
-    let prelude_text = standard_documents()
-        .iter()
-        .find(|file| file.module_identity() == &prelude)
-        .unwrap()
-        .text();
-    let mut documents: Vec<_> = standard_documents()
-        .iter()
-        .filter(|file| file.module_identity() != &prelude)
-        .map(|file| (file.module_identity().clone(), file.text().to_owned()))
-        .collect();
-    documents.push((unrelated.clone(), unrelated_text.into()));
+    let settings = root.join("editor-api.std-profile.toml");
+    fs::write(&settings, "modules = []").unwrap();
+    let documents = vec![(unrelated.clone(), unrelated_text.into())];
     publish(&exports, documents.clone()).unwrap();
     let cancel = CancellationToken::default();
     let mut workspace = EditorWorkspace::from_disk(root, &cancel).unwrap();
@@ -172,13 +169,18 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let client_scope = physical.packages().scope(client).unwrap();
     let fingerprint = client_scope.selection_fingerprint.unwrap();
     assert!(client_scope.prelude.is_none());
-    assert_eq!(&client_scope.dependency_aliases["std"], prelude.package());
+    assert!(!client_scope.dependency_aliases.contains_key("std"));
     assert!(physical.module(&prelude).is_none());
     assert_eq!(physical.module(&unrelated).unwrap().text(), unrelated_text);
     assert_missing_prelude_name(&without_prelude);
 
-    documents.push((prelude.clone(), prelude_text.into()));
-    publish(&exports, documents.clone()).unwrap();
+    for invalid in ["modules = ['not_a_module']", "modules = [", "module = []"] {
+        fs::write(&settings, invalid).unwrap();
+        let err = workspace.refresh_declarations(&cancel).unwrap_err();
+        assert!(err.contains("editor-api.std-profile.toml"), "{err}");
+        assert_missing_prelude_name(&workspace.analyze(&cancel).unwrap());
+    }
+    fs::write(&settings, "modules = ['json']").unwrap();
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
     let snapshot = workspace.analyze(&cancel).unwrap();
     snapshot.check_program(file, &cancel).unwrap();
@@ -188,6 +190,15 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
         .scope(client)
         .unwrap();
     assert_eq!(selected_scope.prelude.as_ref(), Some(&prelude));
+    let prelude_text = snapshot.physical_sources().module(&prelude).unwrap().text();
+    assert!(prelude_text.contains("Vec") && !prelude_text.contains("FloatMath"));
+    let has = |view: &ProjectView, name: &str| {
+        view.physical_sources()
+            .module(&ModuleIdentity::new(STD_PACKAGE_ID, [name]).unwrap())
+            .is_some()
+    };
+    assert!(has(&snapshot, "json") && has(&snapshot, "collections"));
+    assert!(!has(&snapshot, "log") && !has(&snapshot, "math"));
     assert_eq!(selected_scope.selection_fingerprint, Some(fingerprint));
     for owner in [
         prelude.package(),
@@ -232,6 +243,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let revision = workspace.sources().snapshot().revision();
     for (module, text) in [
         (core.module_identity().clone(), core.text()),
+        (prelude.clone(), prelude_text),
         (
             ModuleIdentity::new(CORE_PACKAGE_ID, ["extra"]).unwrap(),
             unrelated_text,
@@ -241,9 +253,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
             unrelated_text,
         ),
     ] {
-        // An accepted replacement would also retire the published prelude.
         let mut rejected = documents.clone();
-        rejected.retain(|(module, _)| module != &prelude);
         let error_message = format!(
             "export uses reserved bundled package {}",
             module.package().as_str()
@@ -267,40 +277,14 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     }
     publish(&exports, documents).unwrap();
 
-    let prelude_file = snapshot
-        .physical_sources()
-        .module(&prelude)
-        .unwrap()
-        .clone();
-    let prelude_draft = format!("{}\n// unsaved prelude text\n", prelude_file.text());
-    assert_eq!(
-        workspace
-            .open(prelude_file.name(), prelude_draft.clone())
-            .unwrap(),
-        prelude_file.id()
-    );
-    fs::remove_file(prelude_file.name()).unwrap();
+    fs::write(&settings, "modules = []").unwrap();
     let revision = workspace.sources().snapshot().revision();
-    // Retiring the base is observable even though its open buffer still has the same bytes.
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
     assert_eq!(workspace.sources().snapshot().revision(), revision);
     let contexts = workspace.analyze_files([file], &cancel).unwrap();
     let absent = &contexts[0].snapshot;
-    let absent_sources = absent.physical_sources();
-    assert!(
-        absent_sources
-            .packages()
-            .scope(client)
-            .unwrap()
-            .prelude
-            .is_none()
-    );
-    assert_eq!(
-        absent.source(prelude_file.id()).unwrap().text(),
-        prelude_draft
-    );
     assert_missing_prelude_name(absent);
-
+    let absent_sources = absent.physical_sources();
     let unrelated_file = absent_sources.module(&unrelated).unwrap();
     let evidence = Evidence::capture(unrelated_file, absent_sources.packages(), &cancel).unwrap();
     fs::write(unrelated_file.name(), evidence.header() + unrelated_text).unwrap();
@@ -342,18 +326,14 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     );
     assert_missing_prelude_name(&partial);
 
-    fs::write(prelude_file.name(), prelude_text).unwrap();
-    // Republishing restores the prelude even when the effective source bytes are unchanged.
+    fs::remove_file(&settings).unwrap();
     let revision = workspace.sources().snapshot().revision();
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
     assert_eq!(workspace.sources().snapshot().revision(), revision);
     let restored = workspace.analyze(&cancel).unwrap();
     restored.check_program(file, &cancel).unwrap();
     assert_eq!(restored.source(file).unwrap().text(), draft);
-    assert_eq!(
-        restored.source(prelude_file.id()).unwrap().text(),
-        prelude_draft
-    );
+    assert!(has(&restored, "log") && has(&restored, "math") && has(&restored, "io"));
     assert_eq!(
         restored
             .queries()
@@ -378,13 +358,13 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
 }
 
 #[test]
-fn a_project_owned_export_path_does_not_select_the_standard_prelude() {
+fn a_project_owned_export_path_keeps_the_local_selection() {
     let project = TestProject::new();
     let directory = project.0.join("editor-api");
-    let prelude = LIBRARY.offered_preludes().next().unwrap().unwrap();
+    let prelude = ModuleIdentity::new("custom", ["prelude"]).unwrap();
     let text = include_str!("../../../tests/fixtures/native-number.kgr");
     publish(&directory, vec![(prelude.clone(), text.into())]).unwrap();
-    let root = "editor-api/kagari-std/prelude.kgr";
+    let root = "editor-api/custom/prelude.kgr";
     fs::write(
         project.0.join("Kagari.toml"),
         format!(
@@ -405,7 +385,10 @@ fn a_project_owned_export_path_does_not_select_the_standard_prelude() {
     assert_eq!(local.text(), text);
     assert_eq!(local.module_identity().package(), &package);
     assert!(source.module(&prelude).is_none());
-    assert!(source.packages().scope(&package).unwrap().prelude.is_none());
+    assert_ne!(
+        source.packages().scope(&package).unwrap().prelude.as_ref(),
+        Some(&prelude)
+    );
 }
 
 #[test]
@@ -539,7 +522,7 @@ fn disjoint_members_navigate_to_their_selected_rules() {
             panic!("member must have one selection")
         };
         entry.snapshot.check_program(user, &cancel).unwrap();
-        let source = include_foundation(source, &cancel).unwrap();
+        let source = include_builtins(source, &cancel).unwrap();
         assert_eq!(
             entry.snapshot.physical_sources().packages(),
             source.packages()
@@ -654,7 +637,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     fs::write(
         &manifest_path,
         format!(
-            "{manifest}[declaration_imports.'{}']\n{alias} = '{}'\nauthored_only = '{}'\n\
+            "{manifest}[declaration_imports.'{}']\n{alias} = '{}'\nstandard = 'kagari-std'\nauthored_only = '{}'\n\
              [declaration_imports.'{}']\ngame = '{}'\n",
             player.package().as_str(),
             health.package().as_str(),
@@ -678,6 +661,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     );
     let generated_aliases = &scopes.scope(player.package()).unwrap().dependency_aliases;
     assert_eq!(generated_aliases.get(alias), Some(health.package()));
+    assert_eq!(generated_aliases["standard"].as_str(), STD_PACKAGE_ID);
     assert!(!generated_aliases.contains_key("authored_only"));
     // Reciprocal export imports are valid lookup bindings, not acquisition edges.
     assert_eq!(
@@ -811,7 +795,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
 }
 
 #[test]
-fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_offers_alias() {
+fn explicit_std_binding_wins_and_a_fresh_project_needs_no_export() {
     let project = TestProject::new();
     let root = &project.0;
     let app = root.join("app");
@@ -863,11 +847,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         .clone();
     assert_ne!(local_std_pkg, PackageId::new(STD_PACKAGE_ID));
 
-    let io_docs: Vec<_> = OUTPUT
-        .modules()
-        .map(|(package, module)| (package.identity(module).unwrap(), module.text.to_owned()))
-        .collect();
-    publish(&exports, io_docs).unwrap();
+    fs::write(profile::path(&exports), "modules = ['io']").unwrap();
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
 
     let after_io = workspace.analyze(&cancel).unwrap();
@@ -878,29 +858,19 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         .scope(&app_pkg)
         .unwrap();
     assert_eq!(scope.dependency_aliases["std"], local_std_pkg);
-    assert!(scope.prelude.is_none());
+    assert!(scope.prelude.is_some());
 
-    // Without a local `std` binding, publishing an alias-providing standard contribution
-    // offers `std` even when `std::prelude` is absent.
     let plain = TestProject::new();
     let plain_root = &plain.0;
-    let plain_exports = plain_root.join("editor-api");
     fs::write(
         plain_root.join("Kagari.toml"),
-        "declarations_dir = 'editor-api'\n\
-         [package]\nname = 'plain'\nversion = '1.0.0'\nroot = 'main.kgr'\n",
+        "[package]\nname = 'plain'\nversion = '1.0.0'\nroot = 'main.kgr'\n",
     )
     .unwrap();
     let plain_src =
         "use std::option::Option;\npub fn id(value: Option<i32>) -> Option<i32> { value }\n";
     let plain_file = plain_root.join("main.kgr");
     fs::write(&plain_file, plain_src).unwrap();
-    let option_module = LIBRARY
-        .modules()
-        .find(|(package, module)| package.id == STD_PACKAGE_ID && module.path == ["option"])
-        .map(|(package, module)| (package.identity(module).unwrap(), module.text.to_owned()))
-        .unwrap();
-    publish(&plain_exports, vec![option_module]).unwrap();
     let mut plain_workspace = EditorWorkspace::from_disk(plain_root, &cancel).unwrap();
     let plain_id = plain_workspace
         .sources()
@@ -924,7 +894,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         plain_scope.dependency_aliases["std"],
         PackageId::new(STD_PACKAGE_ID)
     );
-    assert!(plain_scope.prelude.is_none());
+    assert!(plain_scope.prelude.is_some());
 }
 
 #[test]

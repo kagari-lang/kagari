@@ -96,11 +96,7 @@ impl EditorWorkspace {
             .as_mut()
             .ok_or("Host declaration checks require a disk project")?;
         project.declarations.host.supply(declarations);
-        project.validate_exports(
-            &self.sources,
-            &project.export_inputs(&self.sources)?,
-            cancel,
-        )
+        project.validate_exports(&self.sources, &project.export_inputs(&self.sources), cancel)
     }
 
     /// Captures the tree before replacing generated inputs. Returns whether the
@@ -132,12 +128,12 @@ impl EditorWorkspace {
         let Some(project) = &mut self.disk_project else {
             return Ok(false);
         };
-        let (generated, mut evidence) =
+        let (generated, mut evidence, profile) =
             project
                 .declarations
                 .load_exports(&project.graph.packages, required, cancel)?;
         let previous = self.sources.snapshot().revision();
-        let had = project.export_inputs(&self.sources)?;
+        let had = project.declarations.profile;
         let installed = self
             .sources
             .replace_generated(generated, cancel)
@@ -148,12 +144,10 @@ impl EditorWorkspace {
             .host
             .retain_overlays(&self.sources, &mut evidence);
         let changed = project.declarations.host.publish(evidence);
-        let current = project.export_inputs(&self.sources)?;
+        project.declarations.profile = profile;
+        let current = project.export_inputs(&self.sources);
         project.validate_exports(&self.sources, &current, cancel)?;
-        Ok(changed
-            || previous != installed.revision()
-            || had.aliases != current.aliases
-            || had.prelude != current.prelude)
+        Ok(changed || previous != installed.revision() || had != profile)
     }
 }
 
@@ -188,7 +182,7 @@ impl DiskProject {
     ) -> Result<ProjectView, String> {
         let source = self.project_inputs(
             &sources.snapshot(),
-            &self.export_inputs(sources)?,
+            &self.export_inputs(sources),
             self.graph.packages.nodes.keys().collect(),
             None,
             cancel,
@@ -219,7 +213,7 @@ impl DiskProject {
             }
         }
         let physical = sources.snapshot();
-        let exports = self.export_inputs(sources)?;
+        let exports = self.export_inputs(sources);
         groups
             .into_iter()
             .map(|(owner, files)| {
@@ -263,20 +257,14 @@ impl DiskProject {
         .map_err(display_error)
     }
 
-    fn export_inputs(&self, sources: &SourceDatabase) -> Result<ExportInputs, String> {
+    fn export_inputs(&self, sources: &SourceDatabase) -> ExportInputs {
         // The local graph owns the projected module identity at a shared path.
         let local = |id| self.graph.packages.owners.contains_key(&id);
-        ExportInputs::new(
-            sources
-                .export_files()
-                .filter(|file| !local(file.id()))
-                .map(|file| file.module_identity()),
-            |module| {
-                sources
-                    .published_export_files()
-                    .any(|file| !local(file.id()) && file.module_identity() == module)
-            },
-        )
+        sources
+            .export_files()
+            .filter(|file| !local(file.id()))
+            .map(|file| file.module_identity().package().clone())
+            .collect()
     }
 }
 

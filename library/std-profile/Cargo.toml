@@ -1,0 +1,6 @@
+[package]
+name = "kagari-std-profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standard module inventory shared by source tooling and artifact-only providers"

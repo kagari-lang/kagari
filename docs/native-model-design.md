@@ -255,14 +255,10 @@ itself or grant access to private declarations. This example works without std.
   project selecting `rules → rules_id`, installing std adds defaults after the
   match; it cannot make a changed `rules_id` scope or provider byte pass.
 - **LSP:** keep [contextual disk/overlay projection](../crates/kagari-analyzer/src/workspace/disk_project.rs)
-  and importer-owned export aliases. Select the standard alias from the available
-  canonical package. Select the implicit prelude only when it is actually
-  published and not owned by the project. The
-  published file's effective overlay text may be used while its base exists;
-  a retained overlay with no published base is not a selection. Supply the
-  projected editor documents, the bundled core documents and the selected
-  defaults to the same operation. Never substitute the embedded prelude text
-  for an absent or edited published document.
+  and importer-owned export aliases. Mount embedded libraries according to
+  the [editor profile](spec/packages.md#editor-declaration-exports). Give
+  consumer packages the selected prelude and offer the default `std` alias
+  when it is unbound. Export overlays supply custom declarations only.
 - **SDK replay and edits:** retain the complete assembled snapshot and selected
   provider evidence. Recheck edited bytes against that retained selection and
   reuse its effective scopes; do not reacquire packages or apply defaults again.
@@ -286,14 +282,12 @@ acquisition, core bootstrap, the independent editor and the source-free SDK;
 add the new source target to the negative feature-boundary checks in
 [`check_features.py`](../scripts/check_features.py). Sample a core-only bootstrap
 and its authored navigation, a strict project with std plus a custom provider
-(matching capture, wrong scope, wrong bytes), and publication/removal of a prelude
-with an open LSP overlay. At the source-layer owner, verify that the merge
+(matching capture, wrong scope, wrong bytes), and profile changes with an open LSP overlay. At the source-layer owner, verify that the merge
 preserves raw fingerprints and rejects conflicting aliases/preludes, absent
 targets and duplicate document owners. Keep the existing independent executable
 admission and source-free installation samples. Update the current-flow diagrams
-after implementation. Use the same inventory traversals for installation and
-export, checking that both see the single offered prelude module and only see
-I/O on explicit selection. Type-slot seeding, editor module-tree refresh, and
+after implementation. Check that the editor follows the exported group
+selection, including I/O, without duplicating the prelude. Type-slot seeding, editor module-tree refresh, and
 HIR preparation remain separate checkpoints.
 
 Reference: [rust-analyzer in Rust 1.90.0, `project-model/src/workspace.rs`](https://github.com/rust-lang/rust/blob/1.90.0/src/tools/rust-analyzer/crates/project-model/src/workspace.rs)
@@ -983,8 +977,8 @@ for navigation. Opening and editing use the ordinary editor overlay, not a disk-
 comparison. If an editor opens a new file before discovery, the scan binds its canonical
 module without replacing the buffer or changing its `FileId`. A missing directory
 supplies no exports. Decoded paths establish ownership, not visibility or ordinary package
-aliases. Editor standard import selection uses the exact published `(kagari-std, ["prelude"])`
-identity, without a flag or sidecar; unrelated `prelude.kgr` files stay ordinary modules.
+aliases. The editor selects its own embedded sources using the
+[optional profile](spec/packages.md#editor-declaration-exports).
 The project supplies its import scopes, and shared library assembly completes the snapshot
 before HIR resolves written names across user, core/alloc and exported modules together.
 `[dependencies]` binds project aliases; an optional `[declaration_imports."<package>"]`

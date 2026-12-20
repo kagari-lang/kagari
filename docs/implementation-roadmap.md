@@ -41,7 +41,7 @@ key retains its identity.
 | --- | --- | --- |
 | 01–03 | [Import reuse, archive allocation and incremental updates](#incremental-build-follow-ups) | Implemented on main. Keep the measured controls. |
 | **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Implemented feature isolation, aligned mutation results, explicit failures, [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers) and an installed log sink. |
-| **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Share the Std selection, mount embedded documents per context, narrow Host exports, then verify read-only navigation and profile invalidation. |
+| **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Implemented locally. The editor embeds library sources, follows optional Host profiles and opens read-only definitions. |
 | 04–06 | [Build speed, cache reuse and memory](#0406-measure-before-changing-ownership) | Separate work avoided, peak overlap and retained memory. |
 | After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
 | After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |
@@ -1347,7 +1347,7 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the six-rule release.
 
-LSP09 precedes step 04. Its [A–E sequence](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export)
+LSP09 is implemented before step 04. Its [A–E sequence](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export)
 owns the source projection, editor defaults, Host publication, navigation
 and acceptance. LSP01–LSP08 passed local acceptance. The [language server architecture](architecture.md#language-server-foundation)
 owns workspace and interactive query behavior. The [LSP architecture guide](lsp-architecture-design.md#performance-targets-illustrative-budgets-for-a-300k-loc-warm-session)
@@ -2470,7 +2470,7 @@ still provides checked execution authority. The lasting contracts are in the
 The combined library cutover places [complete snapshot assembly and standard import
 selection](architecture/hir-flow.md#4-how-hir-prepares-import-inputs) outside HIR.
 The [editor export contract](spec/packages.md#editor-declaration-exports) owns
-published prelude discovery and recovery. The local results below predate this
+profile discovery and recovery. The local results below predate this
 combined cutover. Declaration builders, declaration error ownership and
 signature/body redesign remain separate.
 
@@ -2495,11 +2495,9 @@ locally; full workspace tests and exhaustive matrices remain CI-only.
    `compile_snapshot`, `declarations`, `signatures`, `body`) honors the snapshot's
    explicit scopes regardless of installed bundles. Host-supplied Script packages
    receive neither the implicit `std` alias nor `std::prelude` across `analyze_package`
-   or `analyze` unless explicitly selected. Editor default alias selection uses
-   `LibrarySource::offered_aliases_for` against published export modules so an
-   I/O-only export (`alias: None`) preserves an explicit local `std` binding while
-   alias-providing standard contributions still offer `std` without a published
-   prelude.
+   or `analyze` unless explicitly selected. Editor defaults follow the
+   [embedded library profile](spec/packages.md#editor-declaration-exports)
+   and preserve explicit local aliases.
    At this checkpoint, the separate full-feature graph check still rejected
    HIR's `kagari-contract`/`kagari-abi` dependencies. The current
    [shared-crate boundary](architecture.md#crate-responsibility-target) keeps

@@ -95,6 +95,7 @@ impl MainLoop<'_> {
             .world
             .sources
             .file(reply.stamp.file)
+            .or_else(|| self.text.libraries.get(&reply.stamp.file))
             .is_none_or(|live| self.token_stamp(live) != reply.stamp)
         {
             self.respond(Response::new_err(

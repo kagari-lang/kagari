@@ -487,16 +487,9 @@ fn selection_controls_compilation_linking_and_replacement() -> kagari::Result<()
         .build()?;
     let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join("math-declarations");
     math.export_declarations(&output)?;
-    let documents = declaration_tree::load(&output, true).unwrap();
-    assert!(documents.iter().any(|doc| doc.module.path_eq(&["math"])));
-    assert!(
-        documents
-            .iter()
-            .all(|doc| doc.module.segment(0) != Some("collections"))
-    );
-    assert!(documents.iter().any(|doc| doc.module.path_eq(&["prelude"])
-        && doc.text.contains("FloatMath")
-        && !doc.text.contains("Vec")));
+    let publication = declaration_tree::profile::capture(&output, true).unwrap();
+    assert!(publication.documents.is_empty());
+    assert_eq!(publication.modules.unwrap(), ["math"]);
     for engine in [&math, &both] {
         let program = engine.compile(GCD)?;
         assert_eq!(

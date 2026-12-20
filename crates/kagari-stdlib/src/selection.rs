@@ -3,6 +3,7 @@
 use crate::namespaces;
 use kagari_base::identity::ModuleIdentity;
 use kagari_core_image::EmbeddedImage;
+use kagari_std_profile::{closures, std_groups};
 use std::{collections::BTreeSet, iter};
 
 macro_rules! groups {
@@ -17,11 +18,6 @@ macro_rules! groups {
             const AVAILABLE: &'static [Self] = &[
                 $(#[cfg(feature = $name)] Self::$group,)*
             ];
-
-            #[cfg(feature = "source")]
-            pub(crate) fn is_group(name: &str) -> bool {
-                matches!(name, $($name)|*)
-            }
 
             /// The top-level module name under the `std` alias.
             pub fn name(self) -> &'static str {
@@ -43,28 +39,17 @@ macro_rules! groups {
 
             /// Include this group's required providers, irrespective of selection order.
             pub fn selection(self) -> Selection {
-                Selection::CLOSURES[self as usize]
+                Selection(Self::CLOSURES[self as usize])
             }
 
-            const fn prerequisites(self) -> &'static [Self] {
-                match self {
-                    $(#[cfg(feature = $name)] Self::$group => &[$($(Self::$dependency),*)?],)*
-                }
-            }
+            const CLOSURES: [[bool; Self::AVAILABLE.len()]; Self::AVAILABLE.len()] = closures([
+                $(#[cfg(feature = $name)] &[$($(Self::$dependency as usize),*)?],)*
+            ]);
         }
     };
 }
 
-// Installation order is topological so shared dependencies are checked first.
-groups! {
-    Collections => "collections",
-    Math => "math",
-    Json => "json" requires [Collections],
-    Random => "random" requires [Collections],
-    Debug => "debug",
-    Io => "io",
-    Log => "log",
-}
+std_groups!(groups);
 
 impl StdModule {
     /// Exact provider identities independent of the selected image and its map.
@@ -109,30 +94,6 @@ impl Default for Selection {
 
 impl Selection {
     const EMPTY: Self = Self([false; StdModule::AVAILABLE.len()]);
-
-    // Derive the closure once at compile time. Only earlier groups can
-    // supply an image, so a forward edge is a build error.
-    const CLOSURES: [Self; StdModule::AVAILABLE.len()] = {
-        let mut sets = [Self::EMPTY; StdModule::AVAILABLE.len()];
-        let mut i = 0;
-        while i < sets.len() {
-            sets[i].0[i] = true;
-            let deps = StdModule::AVAILABLE[i].prerequisites();
-            let mut j = 0;
-            while j < deps.len() {
-                let parent = deps[j] as usize;
-                assert!(parent < i);
-                let mut k = 0;
-                while k <= parent {
-                    sets[i].0[k] |= sets[parent].0[k];
-                    k += 1;
-                }
-                j += 1;
-            }
-            i += 1;
-        }
-        sets
-    };
 
     /// The original six groups that are available in this build.
     pub fn standard() -> Self {

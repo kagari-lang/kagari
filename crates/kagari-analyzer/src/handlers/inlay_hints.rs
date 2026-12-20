@@ -3,7 +3,7 @@
 use crate::{
     handlers::RequestInput,
     language::{offset, range},
-    protocol::source_uri,
+    library::document_uri,
 };
 use kagari_analyzer::ide::inlay_hints::{self, Hint, HintKinds};
 use kagari_base::{cancellation::CancellationToken, span::Span};
@@ -54,7 +54,7 @@ pub(crate) fn run(
                 .iter()
                 .find_map(|view| view.source(site.file))?;
             Some(Location::new(
-                source_uri(source.name())?,
+                document_uri(source)?,
                 range(source, source.local_range(site)?)?,
             ))
         });

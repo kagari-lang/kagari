@@ -1,3 +1,0 @@
-pub host struct Gauge;
-
-pub host struct Counter;

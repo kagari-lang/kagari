@@ -164,7 +164,9 @@ owners before linking any callback. Duplicate definitions and missing or
 ambiguous types fail the installation. A closed declaration supplies metadata.
 The separately installed callback supplies the implementation. Source builds
 can publish matching provider documents with `engine.export_declarations(dir)`.
-The analyzer can use the exported Host tree for navigation. Standalone
+This writes custom declarations and a [sibling profile](packages.md#editor-declaration-exports)
+for the installed Std groups. A source-only Engine with no Std providers
+exports an empty selection. The analyzer embeds the library text. Standalone
 `kg check --offline` needs ordinary path package inputs for that source or
 an actual Host input supplied by the embedder. The editor tree alone grants
 no implementation. See [borrowed strings and owned results](../../crates/kagari/examples/typed_native.rs).

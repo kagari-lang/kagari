@@ -267,6 +267,19 @@ impl DocumentRequest {
         }
     }
 
+    pub(crate) fn needs_editable_document(&self) -> bool {
+        self.is_formatting()
+            || self.needs_completion_owners()
+            || matches!(
+                self,
+                Self::Semantic(
+                    SemanticRequest::PrepareRename | SemanticRequest::Rename(_),
+                    _
+                ) | Self::CodeActions(..)
+                    | Self::ResolveAction(..)
+            )
+    }
+
     pub(crate) fn is_text_only(&self) -> bool {
         !matches!(
             self,

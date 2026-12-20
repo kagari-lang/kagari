@@ -100,7 +100,10 @@ impl Engine {
         self.0.registered_modules.as_ref()
     }
 
-    /// Publish selected Std and authored Rust provider documents for source tooling.
+    /// Publish custom Host declarations and a sibling `std-profile.toml` for the editor.
+    /// The profile records installed groups. Built-in source is supplied by the analyzer.
+    /// Use a dedicated directory. A custom name prefixes the profile filename.
+    /// Returns an error for invalid documents, a conflicting profile or an I/O failure.
     #[cfg(feature = "source")]
     pub fn export_declarations(&self, dir: impl AsRef<Path>) -> Result<()> {
         let evidence = self
@@ -122,7 +125,18 @@ impl Engine {
                     .map_err(|error| Error::Configuration(error.to_string()))
             })
             .collect::<Result<Vec<_>>>()?;
-        declaration_export::export_declarations(&declarations, dir)
+        #[cfg(feature = "std-modules")]
+        let groups: Vec<_> = self
+            .0
+            .providers
+            .library_defaults()
+            .selection
+            .iter()
+            .map(StdModule::name)
+            .collect();
+        #[cfg(not(feature = "std-modules"))]
+        let groups = [];
+        declaration_export::publish(&declarations, dir.as_ref(), Some(&groups))
             .map_err(|error| Error::Declaration(Box::new(error)))
     }
 

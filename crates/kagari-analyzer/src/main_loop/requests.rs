@@ -9,6 +9,7 @@ use crate::{
         lifecycle::{self, ClientFeatures, Lifecycle},
         refactoring::{self, WorkspaceInputs},
     },
+    library,
     main_loop::{Event, MainLoop, discovery::DiscoveryState},
     protocol::source_name,
     state::{ContextKey, ContextVersion},
@@ -289,6 +290,10 @@ impl MainLoop<'_> {
             self.respond(Response::new_ok(id.clone(), Value::Null));
             return Ok(());
         };
+        if library::reserved(file.name()) && request.needs_editable_document() {
+            self.respond(Response::new_ok(id.clone(), Value::Null));
+            return Ok(());
+        }
         if request.is_text_only() {
             self.dispatch(id.clone(), request, file, DocumentInputs::default(), None);
             return Ok(());
@@ -413,15 +418,19 @@ impl MainLoop<'_> {
                 "document or its analysis context changed".into(),
             )
         };
-        if self
-            .world
-            .sources
-            .file(document.file.id())
-            .is_none_or(|file| file.revision() != document.file.revision())
+        if !library::reserved(document.file.name())
+            && self
+                .world
+                .sources
+                .file(document.file.id())
+                .is_none_or(|file| file.revision() != document.file.revision())
         {
             return modified();
         }
         let owners = self.context_keys(&document.file);
+        if owners.is_empty() {
+            return Admission::Empty;
+        }
         let all_contexts = document.request.needs_all_contexts();
         let needs_workspace = document.request.needs_workspace_inputs();
         let keys: Vec<_> = if all_contexts {

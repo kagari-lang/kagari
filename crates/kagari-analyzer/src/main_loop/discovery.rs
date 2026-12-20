@@ -60,7 +60,6 @@ pub(super) struct Root {
 
 pub(super) struct DiscoveryReport {
     delta: DiscoveredGraphDelta,
-    watch: Option<WatchTarget>,
     overlays: BTreeMap<String, Arc<SourceFile>>,
     elapsed: Option<Duration>,
     edits: Vec<EditTrace>,
@@ -256,24 +255,28 @@ impl MainLoop<'_> {
             if cancel.check().is_err() {
                 return;
             }
+            let mut target = None;
             let discover = || {
                 #[cfg(test)]
                 if let Some(hook) = hook {
                     hook(&path, discovery)?;
                 }
                 let started = trace_enabled.then(Instant::now);
-                let delta = discover_project(&path, &overlays, previous.as_deref(), scan, &cancel)?;
+                let delta = discover_project(
+                    &path,
+                    &overlays,
+                    previous.as_deref(),
+                    scan,
+                    |directory| {
+                        if probe_watch {
+                            target = WatchTarget::probe(&path, directory).map(Box::new);
+                        }
+                    },
+                    &cancel,
+                )?;
                 let elapsed = started.map(|started| started.elapsed());
-                let target = if probe_watch {
-                    delta
-                        .declaration_directory()
-                        .and_then(|directory| WatchTarget::probe(&path, directory))
-                } else {
-                    None
-                };
                 Ok(Box::new(DiscoveryReport {
                     delta,
-                    watch: target,
                     overlays,
                     elapsed,
                     edits,
@@ -289,11 +292,12 @@ impl MainLoop<'_> {
             let _ = emit.send(Event::Discovered {
                 root: id,
                 discovery,
+                target,
                 result,
             });
         });
         if let Err(error) = submit {
-            self.commit_discovery(id, discovery, Err(error));
+            self.commit_discovery(id, discovery, None, Err(error));
         }
     }
 
@@ -401,6 +405,7 @@ impl MainLoop<'_> {
         &mut self,
         id: u64,
         discovery: u64,
+        target: Option<Box<WatchTarget>>,
         result: Result<Box<DiscoveryReport>, String>,
     ) {
         let Some(root) = self.roots.entries.get(&id) else {
@@ -476,13 +481,15 @@ impl MainLoop<'_> {
         }
         let started = self.trace.is_enabled().then(Instant::now);
         let root = self.roots.entries.get_mut(&id).expect("registered root");
-        match result.and_then(|result| {
-            let DiscoveryReport { delta, watch, .. } = *result;
-            delta
-                .commit(&mut self.text.sources, &root.cancel)
-                .map(|graph| (graph, watch))
-        }) {
-            Ok((graph, target)) => {
+        // The exact destination is independent of whether this generation
+        // can be used. Keep the previous watch on earlier manifest failures.
+        if let Some(watch) = &mut root.watch
+            && (target.is_some() || result.is_ok())
+        {
+            watch.update_target(target.map(|target| *target), &mut self.outgoing);
+        }
+        match result.and_then(|report| report.delta.commit(&mut self.text.sources, &root.cancel)) {
+            Ok(graph) => {
                 if !changes.is_empty() || !changed_lookups.is_empty() {
                     self.roots.disk_epoch += 1;
                     for path in changes.iter().chain(changed_lookups.keys()) {
@@ -493,9 +500,6 @@ impl MainLoop<'_> {
                 }
                 root.graph = Some(Arc::new(graph));
                 root.state = DiscoveryState::Committed(discovery);
-                if let Some(watch) = &mut root.watch {
-                    watch.update_target(target, &mut self.outgoing);
-                }
             }
             Err(error) => {
                 changes.clear();

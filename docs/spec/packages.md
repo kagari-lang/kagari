@@ -105,20 +105,37 @@ exported root file. The tree carries no package versions or acquisition metadata
 it does not satisfy ordinary `HostPackage` resolution, provide Rust bindings or
 alter the package lock.
 
-To make the standard library visible in the editor, publish the chosen standard
-and business declarations together in one export batch. The editor selects the
-standard prelude only when the published tree contains the official module
-identity `(kagari-std, ["prelude"])`, decoded from `kagari-std/prelude.kgr` relative to the
-export directory. There is no manifest switch or sidecar. For example,
-`acme-game/prelude.kgr` remains an ordinary module, and an open buffer alone
-cannot select the official prelude. Project and loose editor documents receive
-the default. The `std` alias independently names the canonical package when
-it is available in the export inputs, even before the prelude is published.
-Exported provider packages use their own explicit imports. The
-[reserved library package rules](#package-identity) apply to exports as well:
-exports cannot add or replace core/alloc modules. Published `kagari-std`
-declarations are copies of optional std documents for editor use. Publication
-grants no Runtime authority and does not affect executable package resolution.
+The analyzer embeds Core, Alloc and Std. New projects, loose files and
+untitled buffers can use all authored modules without a Rust build. An
+explicit local `std` alias takes precedence over the default alias. Provider
+packages receive no implicit Std imports. The editor rejects declarations
+owned by `kagari-core`, `kagari-alloc` or `kagari-std`. Regenerate older
+exports that included standard source.
+
+To match an installation, call `Engine::export_declarations`. It writes only
+custom Host sources into the tree and places `std-profile.toml` beside
+`declarations/`. A directory named `editor-api/` uses the sibling
+`editor-api.std-profile.toml`. A project can instead maintain its own profile
+beside a raw export or without any export. For example, in
+`target/kagari/std-profile.toml` use
+
+```toml
+modules = ["json"]
+```
+
+This includes Collections and `Vec` because JSON depends on Collections.
+Math and `FloatMath` are absent. The names are `collections`, `math`, `json`,
+`random`, `debug`, `io` and `log`. Random also requires Collections.
+`modules = []` leaves only Core and Alloc. An absent profile enables all
+seven groups in the editor. The SDK's `stdlib` selection includes six groups
+and leaves Log opt-in. A profile only changes tooling visibility. It cannot
+install services, authorize calls or change executable package resolution.
+
+The SDK marks generated profiles and records a digest over the selected
+names, canonical paths and exact document bytes. Re-export them as a unit.
+An invalid profile, unknown group or mismatched generation fails discovery
+for that root. This consistency check precedes analysis of editor overlays
+and is independent of the semantic evidence described below.
 
 SDK-generated Host documents can carry a first-line `// kagari-host-v1`
 comment with the [declaration digest](../../crates/kagari-hir/src/host_declarations.rs).
@@ -143,10 +160,10 @@ health_api = "acme-health"
 The table key is the exact, unencoded ID of the exported importing package,
 not `game`. Within the table, the key is the alias written in the document,
 and the value is the exact target package ID. The alias must be an ordinary
-identifier, not a keyword or `_`. An entry applies only when both packages are
-present in the export tree; it cannot bind a target found only in project source
-or add an alias to project importers. Filenames and canonical IDs create no hidden
-aliases. Project files use their own declared dependencies. Shared library
+identifier, not a keyword or `_`. The importer must be exported. The target
+must be another available export or the selected `kagari-std` package. The table cannot bind
+a target found only in project source or add an alias to project importers.
+Filenames and canonical IDs create no hidden aliases. Project files use their own declared dependencies. Shared library
 assembly supplies the `core` and `alloc` aliases, and ordinary access checks
 apply to both project and exported modules.
 
@@ -154,25 +171,23 @@ Clients supporting dynamic `workspace/didChangeWatchedFiles` registration refres
 automatically. If a parent of the export directory is missing, the server watches
 only the first missing ancestor by its exact path. As parents appear, it requests
 a new registration; once the parents exist, it watches the export root itself and
-its descendants. This reaches the first export under an ignored `target` without
-watching unrelated build output. The server retires the old registration only
+its descendants plus the exact sibling profile. This reaches the first export
+under an ignored `target` without watching unrelated build output. The server retires the old registration only
 after the client acknowledges its replacement and rescans on acknowledgement to
 pick up changes during the handoff. Clients without dynamic registration can send
 the parameterless `kagari/refreshDeclarations` request after export.
 
 A successful rescan replaces the discovered files and their scopes together.
-A missing directory supplies no exports. If the official prelude disappears
-while the directory is being rebuilt, the editor removes the implicit prelude
-from new analysis without blocking unrelated editing. Code that used its names
-may report ordinary unresolved-name diagnostics. No completion marker separates
-batches: a later file event restores the prelude once its export reappears, without
-reinitialization. Reinitialize to pick up manifest edits.
+A missing optional directory supplies no exports. A generated profile
+requires its matching tree, including an empty directory for zero custom
+modules. An invalid publication cannot silently enable other groups.
+The watcher also observes repairs when the first scan found a malformed
+profile. Removing a profile deliberately restores the full editor inventory.
 
 The editor can open overlays on exported files as on other source documents.
 A rescan replaces the disk bases without overwriting open buffers. Closing an
 overlay reveals the latest base or removes the document if its base was retired.
-An overlay on a retired prelude remains editable but does not keep the prelude
-selected for other modules. Two different files cannot claim one module in a
+Two different files cannot claim one module in a
 context. A rejected scan leaves prior inputs intact; retained analysis snapshots
 still own their bytes, ranges and scopes. Go-to-definition uses the real file URI,
 not a promise that old bytes remain on disk.

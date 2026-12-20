@@ -79,7 +79,8 @@ fn delayed_and_rejected_handoffs_do_not_retire_the_live_registration() {
         second.params["registrations"][0]["registerOptions"]["watchers"],
         json!([
             {"globPattern":{"baseUri":base,"pattern":"target/game/declarations"}},
-            {"globPattern":{"baseUri":base,"pattern":"target/game/declarations/**/*"}}
+            {"globPattern":{"baseUri":base,"pattern":"target/game/declarations/**/*"}},
+            {"globPattern":{"baseUri":base,"pattern":"target/game/std-profile.toml"}}
         ])
     );
     assert!(!watch.observes(&target));

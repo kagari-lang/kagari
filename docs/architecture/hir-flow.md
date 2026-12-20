@@ -98,8 +98,8 @@ flowchart TD
     Files --> Project["SourceSnapshot::project_modules: bind files and package scopes together"]
     Captured --> Project
     Validate --> Project
-    Captured --> Prelude["Select the exact published official prelude identity, if present"]
-    Project --> Assemble["Shared library assembler adds core/alloc and effective scopes"]
+    Profile["Sibling profile or editor defaults"] --> Prelude["Select embedded Std modules and prelude"]
+    Project --> Assemble["Shared library assembler adds Core, Alloc, selected Std and effective scopes"]
     Prelude --> Assemble
     Assemble --> Query["SemanticDb::snapshot opens a ProjectView for this context"]
 ```
@@ -117,22 +117,19 @@ the resolution of `rules::Point`. Each context has its own `SemanticDb`.
   selected local dependencies. Its manifest's Host aliases are included only when their exact
   target package IDs are present in the effective exports.
 - An exported package gets no selection fingerprint. Its aliases come from the optional project
-  `[declaration_imports."<package>"]` table, restricted to targets present in the exports.
+  `[declaration_imports."<package>"]` table, restricted to available exports and selected Std.
   The exporter does not supply this table.
 - `PackageEnvironment::from_projection` validates the lookup scopes without requiring physical
   roots or rejecting reciprocal alias edges. It is not a second strict resolver. The library
   assembler emits one effective environment with the complete snapshot.
-- The editor always reads the declaration directory for the project. The standard prelude
-  selection uses the exact published `(kagari-std, ["prelude"])` identity, not a flag, a sidecar,
-  an overlay alone or any other file named `prelude.kgr`. If the export is temporarily absent,
-  analysis proceeds without the prelude until file events restore it. See
-  [editor declaration exports](../spec/packages.md#editor-declaration-exports).
+- The editor captures the custom declaration tree and optional Std profile
+  together. The profile selects immutable library files, including a prelude
+  matching the enabled groups. See [editor declaration exports](../spec/packages.md#editor-declaration-exports).
 
 Example: `game` in the app's `[dependencies]` can map to `game_id`. The exported path
 `game_id/api.kgr` supplies the identity `(game_id, ["api"])`; it does not by itself give the
 app a `game` alias. A refresh replaces the captured disk bases. If an exported file is still
-open after its base is removed, its effective overlay can still supply that module until close,
-but cannot keep an unpublished prelude selected. The editor loads no registrant,
+open after its base is removed, its effective overlay can still supply that module until close. The editor loads no registrant,
 callback or persisted semantic index. A standalone workspace with no manifest
 has no project declaration directory to scan.
 
@@ -185,7 +182,7 @@ Before HIR, the packaged core-source inventory supplies `core → kagari-core` a
 provides or receives an implicit prelude. For ordinary importers, the standard
 import policy supplies the `std` alias and the offered `(kagari-std, ["prelude"])` to selected
 project and loose importer scopes. Providers do not inherit these defaults. Standard documents come from an
-explicit SDK installation or the editor's export discovery. The completed snapshot
+explicit SDK installation or the editor's embedded inventory. The completed snapshot
 already contains these decisions. `ModuleGraph` retains its one `PackageEnvironment`
 in the [namespace catalog](../../crates/kagari-hir/src/imports/catalog.rs). Every
 module, including inline and bundled modules, uses its owning package's scope;

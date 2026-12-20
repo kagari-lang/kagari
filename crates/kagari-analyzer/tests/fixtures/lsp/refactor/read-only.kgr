@@ -1,5 +1,5 @@
 use core::ops::Add;
 
-fn same(value: std::option::Counter) -> std::option::Counter {
+fn same(value: game::api::Counter) -> game::api::Counter {
     value
 }

@@ -3,17 +3,18 @@
 use self::disk_project::DiskProject;
 use crate::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
-use kagari_core_source::include_foundation;
 use kagari_package::identity::PackageSelection;
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ProjectView, SemanticDb},
 };
 use kagari_source::{
+    declaration_tree::profile,
     diagnostic::Diagnostic,
     identity::{FileId, FileSpan},
     source_database::{SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot},
 };
+use kagari_std_source::profile::Profile;
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -31,6 +32,18 @@ mod project;
 
 #[cfg(test)]
 mod tests;
+
+/// Mount all editor libraries for a standalone snapshot without a package profile.
+pub fn include_builtins(
+    source: SourceSnapshot,
+    cancel: &CancellationToken,
+) -> Result<SourceSnapshot, String> {
+    let importers = source
+        .files()
+        .map(|file| file.module_identity().package().clone())
+        .collect();
+    project::mount(source, Profile::default(), &importers, cancel)
+}
 
 /// Failure while binding one editor context to the current source snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,7 +140,7 @@ impl EditorWorkspace {
         &self.sources
     }
 
-    /// Whether a source name is at or below the configured export directory, even
+    /// Whether a source name belongs to the declaration tree or sibling profile, even
     /// if it does not exist or has not yet appeared in a declaration scan.
     pub fn contains_declaration_path(&self, name: &str) -> bool {
         let Some(directory) = self
@@ -137,9 +150,10 @@ impl EditorWorkspace {
         else {
             return false;
         };
-        self.sources
-            .source_name(name)
-            .is_ok_and(|name| Path::new(&name).starts_with(directory))
+        self.sources.source_name(name).is_ok_and(|name| {
+            Path::new(&name).starts_with(&directory)
+                || Path::new(&name) == profile::path(Path::new(&directory))
+        })
     }
 
     /// Opens an editor overlay, capturing the local disk base if the project has not supplied one.
@@ -247,8 +261,7 @@ impl EditorWorkspace {
         if let Some(project) = &self.disk_project {
             return project.analyze_all(&mut self.analysis, &self.sources, cancel);
         }
-        let source = include_foundation(self.sources.snapshot(), cancel)
-            .map_err(|error| error.to_string())?;
+        let source = include_builtins(self.sources.snapshot(), cancel)?;
         self.analysis
             .snapshot(source, cancel)
             .map_err(|error| error.to_string())
@@ -317,8 +330,7 @@ impl EditorWorkspace {
         if let Some(project) = &mut self.disk_project {
             return project.query_files(&self.sources, files, cancel, query);
         }
-        let source =
-            include_foundation(self.sources.snapshot(), cancel).map_err(|e| e.to_string())?;
+        let source = include_builtins(self.sources.snapshot(), cancel)?;
         Ok(vec![query(
             None,
             files.into_iter().collect(),

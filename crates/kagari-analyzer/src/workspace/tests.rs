@@ -26,7 +26,7 @@ fn provider_module() -> ModuleIdentity {
 fn standalone_analysis_attaches_foundation_without_editing_the_workspace() {
     let cancel = CancellationToken::default();
     let mut workspace = EditorWorkspace::new(SourceDatabase::default()).unwrap();
-    let text = "use core::cmp::Eq;\n";
+    let text = "use core::cmp::Eq;\nfn items(values: Vec<String>) {}\n";
     let file = workspace.open("untitled:prelude.kgr", text.into()).unwrap();
     let before = workspace.sources().snapshot();
     let contexts = workspace.analyze_files([file], &cancel).unwrap();

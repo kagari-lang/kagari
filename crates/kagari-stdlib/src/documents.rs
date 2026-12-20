@@ -3,7 +3,7 @@
 use crate::selection::{Selection, StdModule};
 use kagari_base::identity::ModuleIdentity;
 use kagari_source::{library_source::LibrarySource, source::SourceFile};
-use kagari_std_source::{LIBRARY, output_modules, packaged_modules, prelude};
+use kagari_std_source::{LIBRARY, output_modules, packaged_modules, profile::Profile};
 use std::sync::Arc;
 
 /// Provides the standard alias and prelude identity.
@@ -27,27 +27,8 @@ pub fn members(group: StdModule) -> impl Iterator<Item = &'static Arc<SourceFile
 
 /// Common re-exports, selected groups and only their prelude imports.
 pub fn selected(selection: Selection) -> Vec<Arc<SourceFile>> {
-    if selection.is_empty() {
-        return Vec::new();
-    }
-    let enabled = |name| selection.iter().any(|group| group.name() == name);
-    available()
-        .filter_map(|file| {
-            let owner = file.module_identity();
-            let name = owner.segment(0)?;
-            match name {
-                name if StdModule::is_group(name) => enabled(name).then(|| Arc::clone(file)),
-                "prelude" => {
-                    let text = prelude(enabled("collections"), enabled("math"));
-                    if file.text() == text {
-                        return Some(Arc::clone(file));
-                    }
-                    let document = SourceFile::new_in_module(file.name(), text, owner.clone())
-                        .expect("valid authored Std prelude");
-                    Some(Arc::new(document))
-                }
-                _ => Some(Arc::clone(file)),
-            }
-        })
+    Profile::from_names(selection.iter().map(StdModule::name))
+        .expect("selected Std groups have authored source")
+        .documents()
         .collect()
 }

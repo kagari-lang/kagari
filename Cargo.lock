@@ -959,6 +959,7 @@ dependencies = [
 name = "kagari-source"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "kagari-base",
  "proptest",
  "serde",
@@ -967,11 +968,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-std-profile"
+version = "0.1.0"
+
+[[package]]
 name = "kagari-std-source"
 version = "0.1.0"
 dependencies = [
  "kagari-base",
  "kagari-source",
+ "kagari-std-profile",
 ]
 
 [[package]]
@@ -991,6 +997,7 @@ dependencies = [
  "kagari-runtime",
  "kagari-sema",
  "kagari-source",
+ "kagari-std-profile",
  "kagari-std-source",
  "kagari-types",
  "rstest",

@@ -2,8 +2,10 @@
 
 use crate::{
     handlers::{decode, lifecycle::Lifecycle},
+    library,
     main_loop::MainLoop,
     protocol::source_name,
+    state::text::Document,
 };
 use kagari_analyzer::workspace::discovery::DeclarationScan;
 use lsp_server::{Notification, RequestId};
@@ -60,10 +62,13 @@ impl MainLoop<'_> {
             return Err("notification outside the running session".into());
         }
         match method {
-            DidOpenTextDocument::METHOD => {
-                let name = self.text.open(decode(params)?)?;
-                self.refresh_document(&name, Duration::ZERO);
-            }
+            DidOpenTextDocument::METHOD => match self.text.open(decode(params)?)? {
+                Document::Editable(name) => self.refresh_document(&name, Duration::ZERO),
+                Document::Library(id) if self.library_context(id).is_none() => {
+                    self.synchronize_contexts()
+                }
+                Document::Library(_) => {}
+            },
             DidChangeTextDocument::METHOD => {
                 let started = self.trace.is_enabled().then(Instant::now);
                 let before = self.text.snapshot().revision();
@@ -72,7 +77,7 @@ impl MainLoop<'_> {
                     let status = if changed.is_ok() { "ok" } else { "error" };
                     self.record_phase("textIngestion", started.elapsed(), status, None);
                 }
-                let name = changed?;
+                let Some(name) = changed? else { return Ok(()) };
                 if before != self.text.snapshot().revision() {
                     self.changed_overlay(&name, self.config.debounce);
                 } else {
@@ -81,16 +86,24 @@ impl MainLoop<'_> {
                     self.prune_diagnostics();
                 }
             }
-            DidCloseTextDocument::METHOD => {
-                let (name, id, uri) = self.text.close(decode(params)?)?;
-                self.tokens.close(id);
-                self.close_diagnostics(id, uri);
-                self.refresh_document(&name, Duration::ZERO);
-            }
+            DidCloseTextDocument::METHOD => match self.text.close(decode(params)?)? {
+                Document::Editable((name, id, uri)) => {
+                    self.tokens.close(id);
+                    self.close_diagnostics(id, uri);
+                    self.refresh_document(&name, Duration::ZERO);
+                }
+                Document::Library(id) => {
+                    self.tokens.close(id);
+                    self.retire_library_context();
+                }
+            },
             DidSaveTextDocument::METHOD => {
                 let params: DidSaveTextDocumentParams = decode(params)?;
-                self.refresh_document(&source_name(&params.text_document.uri)?, Duration::ZERO);
-                self.check_on_save();
+                let name = source_name(&params.text_document.uri)?;
+                if !library::reserved(&name) {
+                    self.refresh_document(&name, Duration::ZERO);
+                    self.check_on_save();
+                }
             }
             DidChangeWorkspaceFolders::METHOD => self.change_folders(decode(params)?),
             DidChangeConfiguration::METHOD => {
@@ -128,6 +141,10 @@ impl MainLoop<'_> {
                     .iter()
                     .map(|change| source_name(&change.uri))
                     .collect::<Result<Vec<_>, _>>()?;
+                let paths: Vec<_> = paths
+                    .into_iter()
+                    .filter(|name| !library::reserved(name))
+                    .collect();
                 self.watched_paths(&paths);
             }
             Cancel::METHOD => {

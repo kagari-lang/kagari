@@ -1,23 +1,27 @@
 //! Protocol observations of Slice 1.2 context isolation and invalidation.
 
 use super::harness::{Gate, MarkedSource, Scratch, TestLspClient, definition_at, file_uri, folder};
+use super::protocol_tokens;
 use crate::{
-    handlers::REFRESH_DECLARATIONS, main_loop::Hooks, protocol::source_uri, state::ContextKey,
+    handlers::REFRESH_DECLARATIONS, main_loop::Hooks, protocol::local_file_path, state::ContextKey,
 };
 use crossbeam_channel::{bounded, unbounded};
-use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
-use kagari_source::declaration_tree::{DEFAULT_DIRECTORY, load, publish};
-use kagari_std_source::STD_PACKAGE_ID;
+use kagari_base::identity::MAX_IDENTITY_PATH_BYTES;
+use kagari_source::declaration_tree::{DEFAULT_DIRECTORY, profile};
+use kagari_std_source::packaged_modules;
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
     CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionParams,
     CompletionResponse, Diagnostic, DiagnosticSeverity, DidChangeConfigurationParams,
-    DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DocumentFormattingParams,
-    FileChangeType, FileEvent, FormattingOptions, GotoDefinitionResponse, Location, NumberOrString,
-    Position, Range, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
-    WorkspaceFoldersChangeEvent,
-    notification::{DidChangeConfiguration, DidChangeWatchedFiles, DidChangeWorkspaceFolders},
-    request::{CodeActionRequest, Completion, Formatting, GotoDefinition, Request},
+    DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
+    DocumentFormattingParams, FileChangeType, FileEvent, FormattingOptions, GotoDefinitionResponse,
+    HoverParams, Location, NumberOrString, Position, Range, TextDocumentIdentifier,
+    TextDocumentPositionParams, TextEdit, Uri, WorkspaceFoldersChangeEvent,
+    notification::{
+        DidChangeConfiguration, DidChangeWatchedFiles, DidChangeWorkspaceFolders,
+        DidCloseTextDocument,
+    },
+    request::{CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest, Request},
 };
 use serde_json::{from_value, json};
 use std::{
@@ -32,9 +36,7 @@ use std::{
 };
 
 const CHILD: &str = include_str!("../../tests/fixtures/lsp/graph-child.kgr");
-const HOST_A: &str = include_str!("../../tests/fixtures/lsp/host-counter-a.kgr");
-const HOST_B: &str = include_str!("../../tests/fixtures/lsp/host-counter-b.kgr");
-const LOOSE: &str = include_str!("../../tests/fixtures/lsp/host-loose.kgr");
+const LOOSE: &str = include_str!("../../tests/fixtures/lsp/std-loose.kgr");
 const ALIAS: &str = include_str!("../../tests/fixtures/lsp/manifest-alias.kgr");
 const SHARED_CONSUMER: &str = include_str!("../../tests/fixtures/lsp/shared-provider-consumer.kgr");
 const SHARED_PROVIDER_V2: &str = include_str!("../../tests/fixtures/lsp/shared-provider-v2.kgr");
@@ -87,12 +89,13 @@ fn oversized_inline_module_returns_recovery_diagnostics_without_stranding_defini
 }
 
 #[test]
-fn loose_documents_use_only_their_own_roots_host_exports() {
+fn loose_documents_follow_only_their_own_roots_std_profile() {
     let workspace = Scratch::new();
     let a = workspace.package("a", "");
     let b = workspace.package("b", "");
-    let a_target = export_counter(&a, HOST_A, 0);
-    let b_target = export_counter(&b, HOST_B, 2);
+    let settings = profile::path(&a.join(DEFAULT_DIRECTORY));
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, "modules = []").unwrap();
     let loose = MarkedSource::new(LOOSE);
     let pos = loose.caret(0);
     let a_loose = file_uri(&a.join("loose.kgr"));
@@ -117,24 +120,28 @@ fn loose_documents_use_only_their_own_roots_host_exports() {
     for uri in [&a_loose, &b_loose, &untitled] {
         client.open(uri, 1, &loose.text);
     }
-    assert_eq!(client.definition(&a_loose, pos), Some(a_target.clone()));
-    assert_eq!(client.definition(&b_loose, pos), Some(b_target.clone()));
-    assert!(client.definition(&untitled, pos).is_none());
+    assert!(client.definition(&a_loose, pos).is_none());
+    let target = client.definition(&b_loose, pos).unwrap();
+    assert_eq!(client.definition(&untitled, pos), Some(target.clone()));
 
-    file_changed(&client, a_target.uri.clone());
+    fs::write(&settings, "modules = ['json']").unwrap();
+    file_changed(&client, file_uri(&settings));
     refresh.wait();
-    assert_eq!(client.definition(&b_loose, pos), Some(b_target.clone()));
+    assert_eq!(client.definition(&b_loose, pos), Some(target.clone()));
     refresh.release();
-    assert_eq!(client.definition(&a_loose, pos), Some(a_target));
+    assert_eq!(client.definition(&a_loose, pos), Some(target.clone()));
 
+    fs::write(&settings, "modules = []").unwrap();
+    file_changed(&client, file_uri(&settings));
+    assert!(client.definition(&a_loose, pos).is_none());
     client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
         event: WorkspaceFoldersChangeEvent {
             added: vec![],
             removed: vec![folder(&a)],
         },
     });
-    assert_eq!(client.definition(&b_loose, pos), Some(b_target));
-    assert!(client.definition(&a_loose, pos).is_none());
+    assert_eq!(client.definition(&b_loose, pos), Some(target.clone()));
+    assert_eq!(client.definition(&a_loose, pos), Some(target));
     client.shutdown();
 }
 
@@ -793,20 +800,77 @@ fn provider_consumer(workspace: &Scratch, name: &str) -> PathBuf {
     root
 }
 
-fn export_counter(root: &Path, text: &str, line: u32) -> Location {
-    let directory = root.join(DEFAULT_DIRECTORY);
-    let identity = ModuleIdentity::new(STD_PACKAGE_ID, ["option"]).unwrap();
-    publish(&directory, vec![(identity, text.into())]).unwrap();
-    let documents = load(&directory, true).unwrap();
-    assert_eq!(documents.len(), 1);
-    Location::new(
-        source_uri(&documents[0].display_name).unwrap(),
-        Range::new(Position::new(line, 16), Position::new(line, 23)),
-    )
-}
-
 fn file_changed(client: &TestLspClient, uri: Uri) {
     client.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
         changes: vec![FileEvent::new(uri, FileChangeType::CHANGED)],
     });
+}
+
+#[test]
+fn library_locations_reopen_as_immutable_sources_and_navigate_again() {
+    let workspace = Scratch::new();
+    let mut client = TestLspClient::start_with_capabilities(
+        &workspace.0,
+        &[],
+        Hooks::default(),
+        protocol_tokens::capabilities(),
+    );
+    let uri = "untitled:library.kgr".parse().unwrap();
+    let caller = MarkedSource::new(LOOSE);
+    client.open(&uri, 1, &caller.text);
+    let location = client.definition(&uri, caller.caret(0)).unwrap();
+    let path = local_file_path(&location.uri).unwrap();
+    assert!(!path.starts_with(&workspace.0));
+    assert!(
+        path.ends_with("std/collections/sequence/vec.kgr"),
+        "{path:?}"
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    let original = packaged_modules()
+        .iter()
+        .find(|file| file.name().ends_with("/vec.kgr"))
+        .unwrap();
+    assert_eq!(text, original.text());
+    assert!(fs::metadata(&path).unwrap().permissions().readonly());
+    let tab = location.uri;
+    client.open(&tab, 1, &text);
+    client.change(&tab, 2, "invalid edit");
+    client.save(&tab);
+    client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier::new(uri),
+    });
+    let tokens = protocol_tokens::full(&mut client, &tab);
+    assert!(!tokens["data"].as_array().unwrap().is_empty());
+    let line = text
+        .lines()
+        .position(|line| line.starts_with("use core::option::"))
+        .unwrap();
+    let character = text.lines().nth(line).unwrap().find("Option").unwrap();
+    let pos = Position::new(line as u32, character as u32);
+    let second = client.definition(&tab, pos).unwrap();
+    assert!(
+        local_file_path(&second.uri)
+            .unwrap()
+            .ends_with("core/option.kgr")
+    );
+    let hover = client
+        .roundtrip::<HoverRequest>(HoverParams {
+            text_document_position_params: definition_at(&tab, pos).text_document_position_params,
+            work_done_progress_params: Default::default(),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(format!("{:?}", hover.contents).contains("Option"));
+    assert!(
+        client
+            .roundtrip::<Formatting>(DocumentFormattingParams {
+                text_document: TextDocumentIdentifier::new(tab),
+                options: FormattingOptions::default(),
+                work_done_progress_params: Default::default(),
+            })
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    client.shutdown();
 }

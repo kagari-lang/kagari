@@ -374,10 +374,10 @@ directory; no project graph, project sources, engine or callbacks are needed. A
 missing or invalid manifest fails export. Use `export_declarations(&modules, output_dir)`
 for an explicit directory without a manifest. Both return
 `Result<(), DeclarationExportError>` and publish only the documents in the supplied
-batch. For editor support for stdlib and a business API, supply the chosen authored
-standard declarations (including the official prelude) and the business declarations
-in the same batch. Installing stdlib does not publish or append its declarations;
-engine construction and compilation do not publish anything either. The [runnable SDK example](../../crates/kagari/examples/export_declarations.rs) exports
+batch. The editor supplies its own [standard sources](packages.md#editor-declaration-exports).
+Use the raw exporter for custom declarations alone. The Engine exporter
+also records its actual module selection in a sibling profile. Ordinary
+engine construction and compilation do not publish anything. The [runnable SDK example](../../crates/kagari/examples/export_declarations.rs) exports
 `acme-game::api::number` in `initial` mode and compiles and runs against the same
 authored declaration without exporting in `verify-no-export` mode. Export modes take an
 optional manifest path after the mode, defaulting to `Kagari.toml` in the working
@@ -431,17 +431,19 @@ or empty non-root directory rejects the rebuild. Canonically named user `.kgr`
 files are indistinguishable from exports: never point this at a source directory.
 The writer removes inspected files and then empty directories, recreates the root
 and writes the new files there. Omitted owners disappear; an empty batch leaves
-an empty root. No sibling staging, backup, lock, completion marker or rollback.
-Preflight rejection leaves files alone; an I/O failure during rebuild can leave
-an absent or partial tree. Readers can observe intermediate contents.
+an empty root. Preflight rejection leaves the original documents intact.
+An I/O failure during rebuilding can leave an absent or partial tree.
+The Engine exporter writes a complete generated profile by renaming a
+temporary sibling after preflight and before replacing any document. It
+refuses to overwrite a user-owned profile. The reader compares the profile
+across the scan and checks the expected batch digest. There is no rollback.
+Raw exports have no batch digest.
 
-The editor captures the tree as disk bases at startup and on
-[rescan](packages.md#editor-declaration-exports). It combines those documents with
-project source and packaged core/alloc into the analysis snapshot. Only the exact
-published official prelude identity `(kagari-std, ["prelude"])` selects the editor prelude;
-no metadata sidecar is needed. Navigation uses the parsed range at the real file
-URI. The tree is a tooling copy, not an executable input, and cannot attach source
-evidence to an executable.
+The editor captures custom disk bases at startup and on
+[rescan](packages.md#editor-declaration-exports). It combines them with
+project inputs and selected embedded libraries. Host navigation uses real
+disk locations. Built-in navigation materializes a read-only copy on demand.
+Neither copy supplies executable evidence.
 
 ## Checked executable contracts
 

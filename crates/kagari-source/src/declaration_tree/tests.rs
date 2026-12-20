@@ -1,4 +1,4 @@
-use super::{DeclarationTreeError, codec::decode, load, publish};
+use super::{DeclarationTreeError, codec::decode, load, profile, publish};
 use crate::{
     package::PackageEnvironment,
     source_database::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceLayer},
@@ -325,4 +325,32 @@ fn junctions_cannot_redirect_a_scan_or_rebuild() {
         fs::read_to_string(outside.join("game.kgr")).unwrap(),
         "outside text"
     );
+}
+
+#[test]
+fn sdk_profile_tracks_its_own_generation_and_preserves_user_files() {
+    let project = TestDir::new();
+    let dir = project.path().join("declarations");
+    let file = project.path().join("std-profile.toml");
+    let api = owner("game", &["api"]);
+    let batch = vec![(api, "pub native fn score() -> i32;".into())];
+    fs::write(&file, "modules = []").unwrap();
+    assert!(matches!(profile::publish(&dir, batch.clone(), &["json"]),
+        Err(DeclarationTreeError::InvalidPath { path, .. }) if path.ends_with("std-profile.toml")));
+    assert!(!dir.exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "modules = []");
+    fs::remove_file(&file).unwrap();
+
+    profile::publish(&dir, batch.clone(), &["json"]).unwrap();
+    let capture = profile::capture(&dir, true).unwrap();
+    assert_eq!(capture.modules.unwrap(), ["json"]);
+    assert_eq!(capture.documents[0].module, batch[0].0);
+    fs::remove_file(&capture.documents[0].display_name).unwrap();
+    assert!(matches!(profile::capture(&dir, false),
+        Err(DeclarationTreeError::InvalidPath { reason, .. }) if reason.contains("do not match")));
+    fs::remove_dir(dir.join("game")).unwrap();
+    profile::publish(&dir, batch, &[]).unwrap();
+    let capture = profile::capture(&dir, true).unwrap();
+    assert_eq!(capture.modules, Some(Vec::new()));
+    assert_eq!(capture.documents.len(), 1);
 }

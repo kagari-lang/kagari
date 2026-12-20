@@ -1,9 +1,7 @@
 //! Revision- and generation-bound LSP CodeLens issue and resolve adapters.
 
 use crate::{
-    handlers::RequestInput,
-    language::range,
-    protocol::{source_name, source_uri},
+    handlers::RequestInput, language::range, library::document_uri, protocol::source_name,
 };
 use kagari_analyzer::ide::{
     code_lens::{self, LensSite, Relation},
@@ -41,7 +39,7 @@ pub(crate) fn run(
     request: &RequestInput<'_>,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
-    let uri = source_uri(input.name()).ok_or("CodeLens input has no document URI")?;
+    let uri = document_uri(input).ok_or("CodeLens input has no document URI")?;
     let features = request.code_lens;
     let lenses = code_lens::sites(input, features.references, features.implementations, cancel)
         .map_err(|_| "CodeLens cancelled")?;
@@ -81,7 +79,7 @@ pub(crate) fn resolve(
     if data.file != input.id()
         || data.revision != input.revision()
         || data.generation != request.generation
-        || source_name(&data.uri)? != input.name()
+        || document_uri(input).as_ref() != Some(&data.uri)
         || range(input, data.span) != Some(lens.range)
     {
         return Err("CodeLens input no longer matches the current workspace".into());

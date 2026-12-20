@@ -8,6 +8,7 @@ license.workspace = true
 diagnostic-help = []
 
 [dependencies]
+blake3 = "1"
 kagari-base.workspace = true
 serde.workspace = true
 thiserror.workspace = true

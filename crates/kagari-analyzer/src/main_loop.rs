@@ -19,6 +19,7 @@ use crate::{
         text::TextState,
     },
     transport::{TraceEvent, TraceSignatureReuse, TraceSink, TraceSourceCache},
+    watch::WatchTarget,
 };
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
@@ -55,6 +56,7 @@ enum Event {
     Discovered {
         root: u64,
         discovery: u64,
+        target: Option<Box<WatchTarget>>,
         result: Result<Box<DiscoveryReport>, String>,
     },
     OverlayInspected {
@@ -272,8 +274,9 @@ impl<'a> MainLoop<'a> {
             Event::Discovered {
                 root,
                 discovery,
+                target,
                 result,
-            } => self.commit_discovery(root, discovery, result),
+            } => self.commit_discovery(root, discovery, target, result),
             Event::OverlayInspected {
                 root,
                 discovery,

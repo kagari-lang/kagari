@@ -1,7 +1,7 @@
 //! Project detached diagnostics into the editor's UTF-16 documents.
 
 use super::range;
-use crate::protocol::source_uri;
+use crate::library::document_uri;
 use kagari_source::{
     diagnostic::Severity,
     identity::{FileId, FileSpan},
@@ -40,7 +40,7 @@ pub(crate) fn project<'a>(
         } else if label.style == LabelStyle::Secondary
             && let Some(document) = source(label.span.file)
             && let Some(span) = authored_range(document, label.span)
-            && let Some(uri) = source_uri(document.name())
+            && let Some(uri) = document_uri(document)
         {
             related.push(DiagnosticRelatedInformation {
                 location: Location::new(uri, span),

@@ -30,6 +30,8 @@ impl SourceProviders {
         let (source, evidence) = project_core(embedded_core(cancel)?, core_image::PAIR.1, cancel)?;
         let bundle = InstalledBundle {
             owners: source.package_ids(),
+            #[cfg(feature = "std-modules")]
+            selection: Selection::default(),
             generated: Default::default(),
             explicit: Default::default(),
             contracts: Default::default(),
@@ -98,7 +100,7 @@ impl SourceProviders {
                 cancel,
             )?);
         }
-        let bundle = InstalledBundle::with_standard_defaults(source.package_ids())?;
+        let bundle = InstalledBundle::with_standard_defaults(source.package_ids(), selection)?;
         Self::finish_compact_capture(source, evidence, bundle, cancel)
     }
 

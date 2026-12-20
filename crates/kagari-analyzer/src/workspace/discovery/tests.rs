@@ -27,6 +27,7 @@ fn capture(
         overlays,
         previous,
         DeclarationScan::RequireConfigured,
+        |_| {},
         &CancellationToken::default(),
     )
 }

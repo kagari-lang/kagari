@@ -1,6 +1,7 @@
 //! Dynamic LSP declaration watches. Workers probe; the MainLoop commits targets and owns registrations.
 
 use crate::protocol::source_uri;
+use kagari_source::declaration_tree::profile;
 use lsp_server::{Message, Request, RequestId, Response};
 use lsp_types::{
     Uri,
@@ -95,6 +96,17 @@ impl WatchTarget {
                 format!("{literal}/**/*")
             };
             watchers.push(watcher(&pattern));
+            // The directory prefix is already escaped for the client's glob syntax.
+            let (parent, _) = literal.rsplit_once('/').unwrap_or(("", literal));
+            let sibling = profile::path(&self.path);
+            let name = path_pattern(Path::new(sibling.file_name().expect("profile filename")))
+                .expect("UTF-8 profile name");
+            let pattern = if parent.is_empty() {
+                name
+            } else {
+                format!("{parent}/{name}")
+            };
+            watchers.push(watcher(&pattern));
         }
         watchers
     }
@@ -130,7 +142,7 @@ impl DeclarationWatch {
         }
     }
 
-    /// Apply a probe result only after its root discovery commits. `None` withdraws
+    /// Apply a probe only for the current discovery, even on a malformed publication. `None` withdraws
     /// the export watch without retiring the root or resetting its request sequence.
     pub(crate) fn update_target(
         &mut self,
@@ -151,7 +163,10 @@ impl DeclarationWatch {
             .as_ref()
             .is_some_and(|active| match active.target.scope {
                 Scope::Ancestor => self.pending.is_none() && path == active.target.path,
-                Scope::Tree => path.starts_with(&active.target.path),
+                Scope::Tree => {
+                    path.starts_with(&active.target.path)
+                        || path == profile::path(&active.target.path)
+                }
             })
     }
 

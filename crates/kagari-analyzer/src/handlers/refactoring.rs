@@ -3,7 +3,8 @@
 use crate::{
     handlers::{RequestInput, SemanticRequest},
     language::{offset, range},
-    protocol::{local_file_path, source_uri},
+    library::document_uri,
+    protocol::local_file_path,
 };
 use kagari_analyzer::{
     ide::references::WorkspaceQueries, lexical_index::LexicalIndex,
@@ -48,7 +49,7 @@ impl WorkspaceInputs {
             .map(Arc::as_ref)
             .or_else(|| self.views.iter().find_map(|view| view.source(site.file)))?;
         Some(Location::new(
-            source_uri(file.name())?,
+            document_uri(file)?,
             range(file, file.local_range(site)?)?,
         ))
     }

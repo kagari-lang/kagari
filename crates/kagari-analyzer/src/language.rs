@@ -2,7 +2,7 @@
 
 pub(crate) mod diagnostics;
 
-use crate::protocol::source_uri;
+use crate::library::document_uri;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_sema::db::ProjectView;
@@ -31,7 +31,7 @@ pub(crate) fn definition(
         views.iter().find_map(|view| {
             let source = view.source(target.file)?;
             Some(Location::new(
-                source_uri(source.name())?,
+                document_uri(source)?,
                 range(source, source.local_range(target)?)?,
             ))
         })
