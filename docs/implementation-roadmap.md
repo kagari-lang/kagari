@@ -7,7 +7,7 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is 04–06, build speed, reuse and memory.** The
+**Next up is [D01–D05](#dependency-and-codec-refresh-before-04), followed by 04–06.** The
 [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
 landed in `64e855c21`. [Application foundations](stdlib/essentials.md) and
 [local measurements](stdlib-expansion-plan.md#local-foundation-measurements)
@@ -42,6 +42,7 @@ key retains its identity.
 | 01–03 | [Import reuse, archive allocation and incremental updates](#incremental-build-follow-ups) | Implemented on main. Keep the measured controls. |
 | **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Implemented feature isolation, aligned mutation results, explicit failures, [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers) and an installed log sink. |
 | **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Implemented locally. The editor embeds library sources, follows optional Host profiles and opens read-only definitions. |
+| **D01–D05 · before 04** | [Dependency and codec refresh](#dependency-and-codec-refresh-before-04) | Refresh dependencies, separate semantic keys from storage, migrate auxiliary records and measure before freezing the scale baseline. |
 | 04–06 | [Build speed, cache reuse and memory](#0406-measure-before-changing-ownership) | Separate work avoided, peak overlap and retained memory. |
 | After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
 | After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |
@@ -137,7 +138,7 @@ and [separately built libraries](#cross-package-build-measurements) on
 the same application. Keep a single deployable application per root.
 No route should require splits to bypass a compiler or loader quota.
 
-**Start the scale study with 04–06 after application foundations and LSP09.**
+**Start the scale study with 04–06 after application foundations, LSP09 and D01–D05.**
 Establish compilation, allocation and deployment
 baselines on the same revision before selecting implementation changes.
 [01–03](#incremental-build-follow-ups) are the starting point.
@@ -4053,6 +4054,55 @@ Important ordering constraints and limits:
   postpone acceptance until every queued review feature is implemented or promise
   unmeasured speedups.
 
+## Dependency and codec refresh before 04
+
+[RustSec RUSTSEC-2025-0141](https://rustsec.org/advisories/RUSTSEC-2025-0141.html)
+records the end of bincode maintenance. The baseline is 1.3.3. The
+[Compact file contract](spec/bytecode/encoding.md) already has independent
+readers and writers. Preserve KBCE, KBC2, KAPP, the ABI and existing format
+identifiers. A storage change can still affect symbols inside otherwise
+identical programs. For example, a different integer encoding of the same
+definition must not rename a generated function.
+
+1. **D01 · dependency refresh.** Capture a release CLI baseline before
+   changing the lock. Use [Cargo update](https://doc.rust-lang.org/cargo/commands/cargo-update.html)
+   within existing compatibility ranges. Review the resulting backend,
+   frontend and build dependencies. Keep unrelated toolchain and major
+   API migrations separate. Commit the dependency refresh independently.
+2. **D02 · inventory and ownership.** Trace every producer through its
+   consumers, including tests, source-free images, cache invalidation and
+   feature boundaries. Separate semantic keys, storage records and fixed
+   native framing. The pure frontend must stay independent of the codec.
+3. **D03 · canonical keys.** Give deterministic key emission one owner in
+   `kagari-exec`. Keep existing ordered record projections and fixed-width
+   little-endian key bytes. Stream directly into the digest when the consumer
+   only needs a digest. Preserve actual byte keys for comparisons. Content
+   checksums of stored bytes must still cover those exact bytes.
+4. **D04 · storage migration.** Use Postcard 1.2 with Serde for compiler
+   unit records, Host transfer, private reuse records and the offline
+   registrar. Define the native KGAO fields explicitly and consume the body
+   table in one bounded pass. Preserve the checked limits, fallible
+   allocation, exact record consumption, canonicality, cancellation,
+   authorization and validation owned by each boundary. Regenerate affected
+   disposable fixtures and invalidate stale caches without an old reader.
+5. **D05 · removal and measurement.** Remove bincode from production, tests,
+   the lock graph and feature assumptions. Check source-free load, malformed
+   records, reload, native admission, unit reuse and Host contracts with
+   focused tests. Compare release cold build, reuse, peak memory and
+   product sizes on identical mixed 100k, 250k and 500k inputs. Include
+   direct measurements of the changed encoding path. Record failures,
+   machine, versions, cache controls, limitations and pending CI here.
+
+The [rustc incremental compilation guide](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+describes stable identities across sessions. Kagari already projects
+portable definition references, so reuse those records instead of importing
+rustc query machinery. [Postcard's stable wire grammar](https://postcard.jamesmunns.com/wire-format)
+uses variable integers and explicit Serde structure. Its
+[slice API](https://docs.rs/postcard/1.2.0/postcard/fn.take_from_bytes.html)
+returns a remainder. Only the framing owner knows whether it starts another
+record or constitutes trailing data. No general codec registry, archive
+borrow model or independent execution trust is introduced.
+
 ## Dependency maintenance
 
 The user-requested compiler-warning cleanup is limited to emitted warnings, not a dependency audit.
@@ -4074,9 +4124,8 @@ immediates to preserve checked i32 bounds. No runtime ABI or artifact version ch
 The benchmark retains `lua54,vendored`; historical performance results retain their
 original dependencies and do not establish performance of the refreshed toolchain.
 
-Bincode stays at 1.3.3 by user instruction. Evaluate its replacement separately at
-the artifact/MIR/type codec owners, preserving bounded decoding and source-free
-validation. The structure checker updates the Rust grammar to 0.24.2 but retains
+The prior refresh deferred bincode replacement to [D01–D05](#dependency-and-codec-refresh-before-04).
+The structure checker updates the Rust grammar to 0.24.2 but retains
 Python binding 0.25.2: 0.26.0 crashes the full scan on Windows. The
 [checker guide](structure-checks.md#dependency-upgrade-constraint) records the
 reproduction and the conditions for retrying that upgrade.

@@ -839,26 +839,9 @@ unmaintained advisory, not a reported vulnerability in `1.3.3`. FA03 moves
 codec ownership without changing the encoding; replacing `bincode` is not an
 FA03 acceptance gate.
 
-Start a separate migration with one source-free `.kbc` write/load path at the
-[`kagari-bytecode` artifact codec](../crates/kagari-bytecode/src/artifact.rs#L53).
-Prefer [postcard](https://docs.rs/crate/postcard/1.2.0) if old artifact bytes do
-not need to survive: its documented wire format and Serde support let the
-existing wire records stay in place, but its variable-length integers change
-the bytes. Consider [wincode](https://docs.rs/crate/wincode/0.6.3) only if
-byte-for-byte compatibility is required. Its separate schema traits mean both
-encoding compatibility and bounded decoding must be demonstrated, not assumed.
-Defer [bitcode](https://docs.rs/bitcode/latest/bitcode/) and
-[rkyv](https://docs.rs/rkyv/latest/rkyv/) unless measurements establish a need
-for denser disposable caches or direct access to archived data, respectively.
-
-Compare encode and validated load time and artifact size on the same input.
-Preserve cancellation, byte and collection limits before allocation, rejection
-of trailing bytes and invalid references, and verification before execution.
-Use existing source-free and negative-load tests rather than a round trip alone.
-If changing the encoding, invalidate affected unpublished artifacts and cached
-fingerprints without adding a legacy reader; preserve the source-free fixtures
-and their behavioral assertions. Inventory portable MIR, native manifests, and
-canonical fingerprint inputs before expanding beyond `.kbc`.
+The [D01–D05 roadmap](implementation-roadmap.md#dependency-and-codec-refresh-before-04)
+owns this migration. The Compact envelope and records already have an explicit
+encoding. Auxiliary storage and canonical identities remain separate concerns.
 
 ---
 
