@@ -10,12 +10,12 @@ stays at P2 on its separate `a792f802e` snapshot.
 ### Address source reload scaling in HIR
 
 The [mixed package investigation](../performance-baseline.md#mixed-package-scaling-and-import-resolution)
-found a separate whole-catalog scan in [import visibility](../../crates/kagari-hir/src/imports/resolve.rs#L516-L544).
-At 500k, scanning every declaration for each target took 10.24 s within
-a 10.71 s isolated import solve. Source reuse still rebuilds this graph.
-The [incremental build follow-up](../implementation-roadmap.md#incremental-build-follow-ups)
-owns the change and end-to-end verification. The A01.1 compiler scheduling
-finding remains retired.
+found a separate whole-catalog scan in import visibility. At 500k it
+took 10.24 s within a 10.71 s isolated import solve. [01](../implementation-roadmap.md#incremental-build-follow-ups)
+replaced the per-query scan with [a solver-local index](../../crates/kagari-hir/src/imports/resolve.rs#L30-L86).
+Source reuse still rebuilds the graph. Path dependency enumeration and
+snapshot reuse remain under 03. The A01.1 compiler scheduling finding
+remains retired.
 
 ### Fix directory growth first
 

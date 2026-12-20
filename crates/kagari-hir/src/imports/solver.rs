@@ -9,7 +9,7 @@ use crate::{
         bindings::LookupOutcome,
         builder::{candidate, source_location},
         catalog::NamespaceCatalog,
-        resolve::{ResolutionInputs, resolve_imports},
+        resolve::{ImportSeed, ResolutionInputs, resolve_imports},
     },
     lower::LoweredModule,
 };
@@ -158,6 +158,7 @@ pub(super) fn solve(
                 .expect("indexed source module")
         })
         .collect::<Vec<_>>();
+    let seed = ImportSeed::new(&base, cancel)?;
     let mut catalog = base.clone();
     let mut pending_globs = PendingGlobs::default();
     let mut facts = Vec::with_capacity(sources.len());
@@ -199,7 +200,7 @@ pub(super) fn solve(
             let (next, pending) = resolve_imports(
                 sources[index],
                 &ResolutionInputs {
-                    base: &base,
+                    seed: &seed,
                     catalog: &catalog,
                     cancel,
                     closed: &closed,

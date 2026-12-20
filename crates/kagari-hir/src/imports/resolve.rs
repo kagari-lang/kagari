@@ -1,6 +1,6 @@
 //! Rebuild one module's contributions from an immutable catalog observation.
 use crate::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hir::item::module::ImportLeaf,
     imports::scope::NameTable,
     imports::{
@@ -24,17 +24,77 @@ use kagari_source::{
     identity::FileSpan,
 };
 use kagari_types::{names::NameNamespace, visibility::Visibility};
+use smallvec::SmallVec;
 use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
-struct ImportContext<'a> {
+/// Original declarations stay fixed while the solver revises import bindings.
+/// Borrow them for one solve, including every declaration of the same target.
+pub(super) struct ImportSeed<'a> {
+    catalog: &'a NamespaceCatalog,
+    by_target: HashMap<&'a ResolvedTarget, SmallVec<[&'a BindingCandidate; 1]>>,
+}
+
+impl<'a> ImportSeed<'a> {
+    pub(super) fn new(
+        catalog: &'a NamespaceCatalog,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let mut seed = Self {
+            catalog,
+            by_target: HashMap::default(),
+        };
+        for table in catalog.namespaces.values() {
+            cancel.check()?;
+            for slots in table.names.entries.values() {
+                for binding in slots.iter().flat_map(|(_, entry)| &entry.strong) {
+                    cancel.check()?;
+                    if matches!(
+                        binding.origin,
+                        BindingOrigin::Declaration(_) | BindingOrigin::ModuleDeclaration { .. }
+                    ) && let Some(target) = binding.resolution.target()
+                    {
+                        seed.by_target.entry(target).or_default().push(binding);
+                    }
+                }
+            }
+        }
+        Ok(seed)
+    }
+
+    fn allows_reexport(
+        &self,
+        target: &ResolvedTarget,
+        visibility: Visibility,
+        exporter: &SourceUnit,
+    ) -> bool {
+        let Some(exporter) = self.catalog.module_for_unit(exporter) else {
+            return false;
+        };
+        // Synthetic namespaces have no declaration imposing a further restriction.
+        self.by_target.get(target).is_none_or(|declarations| {
+            declarations.iter().any(|binding| {
+                self.catalog
+                    .module_for_unit(&binding.owner)
+                    .is_some_and(|owner| {
+                        binding
+                            .visibility
+                            .allows_reexport(owner, visibility, exporter)
+                    })
+            })
+        })
+    }
+}
+
+struct ImportContext<'a, 'seed> {
+    seed: &'a ImportSeed<'seed>,
     lookup: LookupContext<'a>,
     catalog: &'a NamespaceCatalog,
     unit: &'a SourceUnit,
     cancel: &'a CancellationToken,
 }
 
-pub(super) struct ResolutionInputs<'a> {
-    pub base: &'a NamespaceCatalog,
+pub(super) struct ResolutionInputs<'a, 'seed> {
+    pub seed: &'a ImportSeed<'seed>,
     pub catalog: &'a NamespaceCatalog,
     pub cancel: &'a CancellationToken,
     pub closed: &'a HashSet<(DirectiveId, NameNamespace)>,
@@ -44,10 +104,10 @@ pub(super) struct ResolutionInputs<'a> {
 
 pub(super) fn resolve_imports(
     module: &LoweredModule,
-    inputs: &ResolutionInputs<'_>,
+    inputs: &ResolutionInputs<'_, '_>,
 ) -> Result<(ModuleImportFacts, Vec<BindingCandidate>), ImportSolveError> {
     let ResolutionInputs {
-        base,
+        seed,
         catalog,
         cancel,
         closed,
@@ -59,12 +119,13 @@ pub(super) fn resolve_imports(
         .expect("indexed source module");
     let prelude = catalog.source_prelude(module.source.module_identity())?;
     let context = ImportContext {
+        seed,
         lookup: LookupContext::draft(&unit, observations, pending_globs),
         catalog,
         unit: &unit,
         cancel,
     };
-    let mut names = (*base.namespaces[&NamespaceId::Module(unit)].names).clone();
+    let mut names = (*seed.catalog.namespaces[&NamespaceId::Module(unit)].names).clone();
     let mut result = ModuleImportFacts::default();
     let mut next_pending_globs = Vec::new();
     let mut dependencies = BTreeSet::new();
@@ -123,7 +184,7 @@ pub(super) fn resolve_imports(
             let outcome = match lookup {
                 LookupResult::Found(hit)
                     if matches!(import.kind, ImportLeaf::Glob)
-                        || reexport_allowed(catalog, &hit.target, import.visibility, &unit) =>
+                        || seed.allows_reexport(&hit.target, import.visibility, &unit) =>
                 {
                     support = hit.support.clone();
                     support.insert((id, namespace));
@@ -269,7 +330,7 @@ pub(super) fn resolve_imports(
 }
 
 fn expand_glob(
-    context: &ImportContext<'_>,
+    context: &ImportContext<'_, '_>,
     directive: &ImportDirective,
     hit: &LookupHit,
     names: &mut NameTable,
@@ -281,6 +342,7 @@ fn expand_glob(
         catalog,
         unit,
         cancel,
+        ..
     } = context;
     let ns = catalog.namespace_of(ctx, &hit.target, cancel)?;
     if let NamespaceResult::Found(namespace) = &ns {
@@ -327,7 +389,9 @@ fn expand_glob(
                 );
             }
             if let Some(member) = lookup.hit()
-                && reexport_allowed(catalog, &member.target, directive.visibility, unit)
+                && context
+                    .seed
+                    .allows_reexport(&member.target, directive.visibility, unit)
             {
                 let mut binding = candidate(
                     unit,
@@ -359,7 +423,7 @@ fn import_error(kind: DiagnosticKind, site: Option<FileSpan>) -> Diagnostic {
 
 fn diagnose_bindings(
     module: &LoweredModule,
-    context: &ImportContext<'_>,
+    context: &ImportContext<'_, '_>,
     names: &mut NameTable,
     result: &mut ModuleImportFacts,
     dependencies: &mut BTreeSet<ModuleIdentity>,
@@ -429,7 +493,7 @@ fn diagnose_bindings(
 }
 
 fn add_prelude(
-    context: &ImportContext<'_>,
+    context: &ImportContext<'_, '_>,
     source: SourceUnit,
     names: &mut NameTable,
     result: &mut ModuleImportFacts,
@@ -440,6 +504,7 @@ fn add_prelude(
         catalog,
         unit,
         cancel,
+        ..
     } = context;
     let owner = catalog
         .module_for_unit(&source)
@@ -511,34 +576,4 @@ fn add_dependencies(
         }
         _ => {}
     }
-}
-
-fn reexport_allowed(
-    catalog: &NamespaceCatalog,
-    target: &ResolvedTarget,
-    visibility: Visibility,
-    exporter: &SourceUnit,
-) -> bool {
-    let Some(exporter) = catalog.module_for_unit(exporter) else {
-        return false;
-    };
-    let candidates = catalog
-        .namespaces
-        .values()
-        .flat_map(|t| t.names.entries.values())
-        .flat_map(|slots| slots.iter().flat_map(|(_, entry)| &entry.strong))
-        .filter(|c| {
-            c.resolution.target() == Some(target)
-                && matches!(
-                    c.origin,
-                    BindingOrigin::Declaration(_) | BindingOrigin::ModuleDeclaration { .. }
-                )
-        })
-        .collect::<Vec<_>>();
-    candidates.is_empty()
-        || candidates.iter().any(|c| {
-            catalog
-                .module_for_unit(&c.owner)
-                .is_some_and(|owner| c.visibility.allows_reexport(owner, visibility, exporter))
-        })
 }

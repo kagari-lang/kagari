@@ -945,7 +945,22 @@ arbitrary `source_target_at` winner. See
 [import records](../../crates/kagari-hir/src/imports.rs) for the concrete fields.
 
 The [solver](../../crates/kagari-hir/src/imports/solver.rs) seeds declarations once
-and replaces one module's contributions at a time. Namespace observations include
+and replaces one module's contributions at a time. For the lifetime of a
+solve, [ImportSeed](../../crates/kagari-hir/src/imports/resolve.rs#L30-L86)
+groups original strong item and module declarations by resolved target.
+It borrows the immutable seed catalog. Revising a draft scope changes import
+contributions only. A new solve builds its own index, and published graphs
+keep neither the index nor any cached visibility decisions.
+
+For example, a module can bind a package-visible function as `alias`.
+Both a named import of `alias` and a glob that encounters it check the
+original function's scope against the requesting module and requested
+visibility. A package-wide glob can include it, while a public glob must
+omit it. Any matching declaration may authorize the scope. A target with
+no declaration, such as an installed prefix, adds no restriction to the
+ordinary path access checks. Import bindings never authorize a wider scope.
+
+Namespace observations include
 missing/pending lookups and glob membership; reverse watchers schedule affected
 modules independently of linking dependencies. Draft named slots reserve their
 category. While a `use api::*` may still contribute a name, the solver keeps a

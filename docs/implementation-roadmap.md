@@ -2199,35 +2199,52 @@ when changing these boundaries.
 
 ### Incremental build follow-ups
 
-**First source-scale priority — HIR import visibility.** The
-[mixed package measurements](performance-baseline.md#mixed-package-scaling-and-import-resolution)
-show repeated work before incremental body checking. A single modified
-leaf remains slow even through `reload_files`. At 500k, 9,379
-[visibility decisions](../crates/kagari-hir/src/imports/resolve.rs#L516-L544)
-each scan every namespace. This is separate from the retired module
-sweeps in the compiler's generic worklist.
+**01 — HIR import visibility.** The [mixed package investigation](performance-baseline.md#mixed-package-scaling-and-import-resolution)
+isolated repeated scans before incremental body checking. Each of 9,379
+queries at 500k searched all namespaces. The [solver](../crates/kagari-hir/src/imports/solver.rs#L147-L165)
+now groups declarations by target once per solve. A name table indexes a
+spelling within one namespace. A target can have several declaring bindings
+or none, and the spelling at the import site may be an alias. A lookup in
+just the destination module would miss declarations in its parent.
 
-1. Resolve declaration visibility by target in the current HIR catalog.
-   Prefer an existing declaration or scope lookup. Where multiple owners
-   are possible, compare a solver-local grouping with direct lookup.
-   Keep the [scope rule](../crates/kagari-types/src/visibility.rs#L25-L37)
-   at each use. Prove which declaration contributions stay stable while
-   draft bindings change. Cover multiple and missing candidates, private,
-   parent and package scopes, aliases, re-export chains, globs, cycles,
-   conflicts, cancellation and source revision changes. Compare to the
-   original decisions on temporary controls. Keep convergence checks.
-2. Separately measure [path dependency enumeration](../crates/kagari-hir/src/imports/catalog.rs#L1069-L1091).
-   Probe actual path prefixes in the existing module index. Keep package
+[Rust 1.92.0 import resolution](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_resolve/src/imports.rs#L282-L296)
+compares the requested visibility with the resolved binding's visibility
+when building an import. Kagari retains its own [scope rule](../crates/kagari-types/src/visibility.rs#L25-L37)
+over **all original declarations** of the selected target. Named and glob
+imports share [the same borrowed lookup](architecture/hir.md#an-alias-through-a-public-glob).
+A changed exporter or requested scope gets a new decision. Draft import
+reservations and retries never change original declarations.
+The index expires with the solve. Cancellation, ambiguity, pending globs
+and convergence checks still belong to their existing operations.
+
+[Paired runs](performance-baseline.md#01-paired-import-visibility-measurements)
+show 500k leaf medians changing from 11,039 to 339 ms via file replacement
+and 13,572 to 3,165 ms via package discovery. Initial compilation benefits
+less and process peaks are essentially unchanged. The implementation still
+rebuilds the graph on a body edit.
+
+Local checks covered HIR imports and the six solver workloads, the type
+scope rule, Sema imports and visibility revisions, and an SDK reload with
+a retained async body. The glob test checks both public and package-wide
+exports of the same restricted alias alongside a public member. Temporary
+differential checks agreed on 16,942 decisions and all 15 accepted edit
+states matched fresh VM builds. Structure, formatting, workspace Clippy
+and diff checks passed. Full workspace tests and platform matrices remain
+CI work.
+
+**Remaining measurements and source-scale work**
+
+1. [Path dependency enumeration](../crates/kagari-hir/src/imports/catalog.rs#L1069-L1091)
+   still visited 11,860,408 module keys in 69.7 ms of a 196.8 ms unchanged
+   solve at 500k. Probe actual path prefixes in the existing index. Keep package
    roots, relative paths, aliases and dependencies on missing terminals.
    Count keys visited independently of solver iterations.
-3. Repeat mixed 100k, 250k and 500k in alternating order on fresh copies.
-   Compare the same leaf and rejection via package and file reload, with
-   discovery, snapshot, checking, patch, publication and first call split.
-   Compare a body edit with an actual dependency or interface change.
-   Check the intended error, last good behavior, retained closure and exact
-   post-edit results against a fresh build. Measure peak and retained
-   memory by owner. Repeat cold compilation and KAPP production separately.
-4. Use the next million-line case to locate the next bottleneck. Compare
+2. For 03, repeat the paired workloads with the same backend on both
+   routes to isolate discovery from backend differences. Separate
+   publication from cleanup and record retained bytes by owner. Compare
+   a dependency graph change with the existing body edit, added declaration
+   and rejected signature. Keep the fresh-build checks on each edited state.
+3. Use the next million-line case to locate the next bottleneck. Compare
    VM, tiered and eager on matched execution coverage, including actual
    machine entries and background completion. Separate projection, backend
    compilation and cold code from warm calls. For larger sizing probes
@@ -2598,11 +2615,9 @@ and acceptance. Keep the Compact sequence before P2c.
 
 **P0 — Two independent changes**
 
-1. **HIR import visibility.** [Resolve declarations by target](#incremental-build-follow-ups).
-   In the 500k probe, 9,379 queries spent 10.24 s scanning all namespaces.
-   The temporary index matched 16,942 decisions across three sizes. Verify
-   re-export rules across changing scopes and measure complete compilation,
-   leaf edits and rejected edits on both reload routes before claiming a gain.
+1. **HIR import visibility.** [01](#incremental-build-follow-ups) now
+   groups declarations once per solve. The [paired measurements](performance-baseline.md#01-paired-import-visibility-measurements)
+   isolate the remaining source work for 03. No re-export rule changed.
 2. **Archive directory allocation.** [A05.1](architecture-audit/README.md#fix-directory-growth-first)
    reserves all function records before decoding the first identity. Grow
    fallibly as entries decode. Preserve forward references and cancellation.
@@ -2610,8 +2625,8 @@ and acceptance. Keep the Compact sequence before P2c.
 
 **P1 — Remove repeated work and replace incidental limits**
 
-3. **Source snapshots and import paths.** After the visibility fix, measure
-   [package and file reload](#incremental-build-follow-ups) separately.
+3. **Source snapshots and import paths.** Use the [package and file results](#incremental-build-follow-ups)
+   to separate snapshot work from discovery and publication.
    Replace per-path module scans with prefix lookups, including missing
    terminals. Count unrelated visits and use the residual cost to decide
    which declaration facts can survive an edit. Preserve dependency changes.

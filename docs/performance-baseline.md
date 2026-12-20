@@ -15700,13 +15700,13 @@ backend combinations remain for CI.
 
 ## Mixed package scaling and import resolution
 
-The first measured superlinear cost in source updates is in
-[HIR import resolution](../crates/kagari-hir/src/imports/resolve.rs#L516-L544).
-Each visibility query enumerates strong bindings across all namespaces
+The first measured superlinear cost in source updates was in
+[HIR import resolution](../crates/kagari-hir/src/imports/resolve.rs#L30-L86).
+Before 01, each visibility query enumerated strong bindings across all namespaces
 to recover declarations for one target. At 494,852 generated lines this
 walk took 10.24 s within a 10.71 s instrumented import solve. The
 [roadmap](implementation-roadmap.md#incremental-build-follow-ups) owns the
-follow-up. The experiment changed no production code.
+follow-up. The original experiment used temporary code. See the [01 results](#01-paired-import-visibility-measurements) for the production change.
 
 ### Reported end-to-end measurements
 
@@ -15822,3 +15822,116 @@ visits, changed entries and candidate work per size. At 500k these were
 1,354, 1,256 and 69,580. These counters omit the scan inside each query.
 This probe stops at the import graph. It does not demonstrate correctness
 for all re-exports, a production memory bound, or an end-to-end reload time.
+
+### 01 paired import visibility measurements
+
+Compare `759e4e480` with the [solver-local declaration index](architecture/hir.md#an-alias-through-a-public-glob).
+Use the machine, toolchain, features, parallelism and two commands from
+[local stage isolation](#local-stage-isolation). Generate the six mixed
+archetypes once with seed 1234567. Run 97,490, 247,708 and 494,852 lines
+in ascending order before and descending order after. For each size run
+VM, KAPP, then eager JIT in separate processes. Restore original files
+after each process. No cache flush, one process per configuration, no
+parallel benchmark jobs. Numbers show the observed change in this pair,
+including cache and scheduling effects. The earlier supplied run uses a
+different baseline.
+
+Use the stock runner for KAPP. Production spans project loading through
+writing the application. Verification excludes reading the file back.
+Linking includes provider installation. For the two source runs, build
+temporary timed copies of the SDK and runner at optimization level 3
+against the respective release dependencies. Time engine construction
+through conversion to a shared program, then the first call and ten warm
+calls separately. Start with the generated six-patch sequence on disk.
+Pass each relative path and its full replacement text to `reload_files`
+in the VM process. Use `reload_package` in the eager process. File writes
+precede the timer. Compare each route with itself, since the backend also
+differs. The leaf summary is the median of three successive distinct edits.
+The shared edit changes the body of a widely used function. The additive
+edit introduces a declaration. The rejected edit changes an installed
+signature. Process peaks cover all steps, including reload for VM and JIT.
+
+| Metric, before → after | 100k | 250k | 500k |
+| --- | ---: | ---: | ---: |
+| VM source startup, s | 8.38 → 7.97 | 23.79 → 22.43 | 57.67 → 48.39 |
+| KAPP production, s | 8.34 → 8.00 | 23.47 → 21.94 | 58.63 → 48.08 |
+| Eager source startup, s | 21.99 → 21.53 | 59.52 → 58.93 | 143.97 → 130.89 |
+| VM peak, MiB | 522.3 → 522.3 | 1244.5 → 1239.5 | 2437.6 → 2437.6 |
+| KAPP process peak, MiB | 525.9 → 525.3 | 1245.7 → 1244.4 | 2453.5 → 2452.6 |
+| Eager peak, MiB | 645.0 → 643.1 | 1381.4 → 1378.3 | 2660.6 → 2663.6 |
+| KAPP verification, ms | 107.0 → 108.0 | 269.1 → 277.7 | 584.8 → 550.7 |
+| KAPP link, ms | 70.6 → 66.0 | 157.8 → 173.2 | 340.4 → 325.1 |
+| VM warm call, ms | 0.429 → 0.462 | 0.481 → 0.430 | 0.388 → 0.394 |
+| Eager warm call, ms | 0.238 → 0.231 | 0.241 → 0.245 | 0.277 → 0.331 |
+
+| Reload in ms | Leaf median | Shared body | Added declaration | Rejected signature |
+| --- | ---: | ---: | ---: | ---: |
+| 100k files | 370.6 → 55.8 | 366.2 → 50.9 | 415.6 → 105.0 | 392.0 → 90.5 |
+| 250k files | 1865.5 → 148.4 | 1884.0 → 137.1 | 1956.1 → 266.8 | 1899.3 → 214.8 |
+| 500k files | 11038.9 → 339.2 | 10983.2 → 309.1 | 11205.9 → 639.1 | 11161.5 → 534.6 |
+| 100k package | 766.3 → 464.3 | 796.8 → 467.9 | 837.9 → 508.4 | 725.1 → 402.5 |
+| 250k package | 2899.4 → 1245.0 | 2954.0 → 1291.8 | 3169.5 → 1361.1 | 2979.5 → 1074.6 |
+| 500k package | 13572.0 → 3164.6 | 14199.4 → 3524.6 | 16907.0 → 3531.7 | 13387.4 → 2845.1 |
+
+| After 01, leaf medians in ms | Replace or discover | Analyze | Check update | Emit + prepare patch | Acquire + draft | First checksum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k files | 0.33 | 42.74 | 8.37 | 0.12 | 51.75 | 0.63 |
+| 250k files | 0.77 | 111.26 | 22.04 | 0.12 | 136.42 | 0.59 |
+| 500k files | 1.48 | 253.44 | 46.41 | 0.21 | 306.50 | 0.61 |
+| 100k package | 128.38 | 198.19 | 92.43 | 0.43 | 425.04 | 0.50 |
+| 250k package | 337.58 | 519.45 | 231.24 | 0.47 | 1102.04 | 0.55 |
+| 500k package | 918.57 | 1187.48 | 541.71 | 0.51 | 2657.40 | 0.72 |
+
+The stage columns are independent medians. In [revise](../crates/kagari/src/program/reload.rs#L89-L112),
+acquisition includes replacement or discovery and analysis. Drafting
+includes the update check and patch work. The rest of the reload timer
+includes publication and cleanup. These timers cannot separate those
+costs. First checksum is outside reload. At 500k the file route's leaf analysis
+fell from about 10.9 s to 253 ms. Actual patch
+emission and preparation still take less than 1 ms together. The package
+route also pays for discovery and a fresh analysis. Measure the remaining
+graph rebuild and input retention before adding cross-revision state.
+
+At 500k the cold VM's input analysis fell from 10.61 s to 1.02 s.
+Checking still cost 33.40 s and lowering with baseline construction
+11.05 s. Eager linking including native compilation took 83.48 s.
+There is no corresponding reduction in process peak. These measurements
+do not isolate retained bytes by owner or establish a complexity class.
+
+For each size, initial VM, KAPP and eager checksums agreed and the KAPP
+files were byte-identical across revisions. Eager executions recorded
+3,430 native entries through the warm loop. Each route matched its
+previous results and the other route on all six checksums, retained
+closure results and success flags. Both rejected the signature edit
+for a changed installed source declaration and retained the last good
+result. The runner checks the captured value together with a live call
+after each edit. The generated router samples a subset of the program.
+For each size, apply each successive prefix of the five accepted edits
+to an independent copy of the original tree. Run the stock VM runner with
+`--expected` set to the corresponding live checksum. All 15 fresh builds
+agreed. These parallel correctness checks ran after the timed pairs.
+
+**Isolated solver follow-up.** Repeat the snapshot probe above with the
+original inputs at all sizes. In a temporary build, check every production
+decision against the old scan of the current draft from `759e4e480`. All
+16,942 decisions agreed. Additional controls used one module target with
+no declarations, restricted declarations and mixed public and private
+declarations in both orders. A cancelled build stopped during indexing.
+Then disable the scan, solve a fresh snapshot and replay unchanged input.
+Time index construction and the query itself separately. Count the module
+keys traversed by [path dependency enumeration](../crates/kagari-hir/src/imports/catalog.rs#L1069-L1091).
+The following times are in ms, with component times from unchanged replay.
+Timers and counters add overhead.
+
+| Size | Decisions | Fresh solve | Replay solve | Build index | All visibility queries | Module keys visited | Path dependencies |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k | 2,489 | 32.5 | 31.4 | 0.62 | 0.20 | 755,688 | 3.79 |
+| 250k | 5,074 | 81.3 | 89.5 | 2.09 | 0.63 | 3,370,528 | 19.88 |
+| 500k | 9,379 | 196.8 | 196.8 | 4.71 | 1.25 | 11,860,408 | 69.67 |
+
+At 500k the unchanged replay spent 239.7 ms building the graph, including
+196.8 ms in the solver. It still visited 1,354 modules including retries,
+changed 1,256 entries and counted 69,580 units of candidate work. Prefix
+lookups could address part of that cost. They cannot remove the rest of
+the graph construction or package discovery. This replay is a diagnostic
+control, separate from the end-to-end edited workloads.

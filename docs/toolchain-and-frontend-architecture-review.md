@@ -234,11 +234,10 @@ game package (Windows 11 x64 Release, `rustc 1.100.0`, default features +
    Replacing this with a single-pass `FnCtxt` + deferred obligation queue +
    linear writeback (like `rustc`) yields a 3×–6× body-checking speedup and
    removes `CheckingMode::{Direct, Solving, Final}` rollback complexity.
-3. **Three quadratic passes in imports & signatures:**
-   - `reexport_allowed` ([kagari-hir/src/imports/resolve.rs](../crates/kagari-hir/src/imports/resolve.rs#L516-L544))
-     scans **every namespace and entry in the workspace catalog** for every
-     named `use` on every fixed-point iteration — even for `Visibility::Private`
-     imports!
+3. **Repeated scans in imports and signatures**
+   - Resolved in [01](implementation-roadmap.md#incremental-build-follow-ups).
+     Named imports and glob members now look up the original declarations
+     by target, eliminating a workspace scan per visibility decision.
    - `TypeSurfaceData::bindings` ([kagari-sema/src/typed_imports/types.rs](../crates/kagari-sema/src/typed_imports/types.rs#L149-L210))
      clones the entire workspace `self.aliases` map and walks
      `reachable_sources` for every module even on a `PureSignatures` cache hit.

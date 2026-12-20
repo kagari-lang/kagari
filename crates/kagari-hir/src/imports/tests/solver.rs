@@ -6,9 +6,9 @@ use crate::{
         DirectiveResolution, LocalName, ModuleGraph, NamespaceId,
         bindings::LookupOutcome,
         catalog::{LookupContext, LookupResult},
-        resolve::{ResolutionInputs, resolve_imports},
+        resolve::{ImportSeed, ResolutionInputs, resolve_imports},
         solver::{Observation, PendingGlobs},
-        tests::insert,
+        tests::{identity, insert},
     },
     lower::lower_module,
 };
@@ -19,6 +19,36 @@ use kagari_source::{
 };
 use kagari_types::names::NameNamespace;
 use std::{cell::RefCell, sync::Arc, time::Instant};
+
+#[test]
+fn glob_reexports_filter_aliased_members_by_requested_scope() {
+    let mut sources = SourceDatabase::default();
+    insert(
+        &mut sources,
+        "origin",
+        "pub(crate) fn local() {} pub fn shared() {}",
+    );
+    insert(
+        &mut sources,
+        "relay",
+        "pub(crate) use pkg::origin::local as alias; pub use pkg::origin::shared;",
+    );
+    insert(&mut sources, "internal", "pub(crate) use pkg::relay::*;");
+    insert(&mut sources, "external", "pub use pkg::relay::*;");
+    let input = sources.snapshot();
+    let lowered: Vec<_> = input.files().map(|file| lower_module(file)).collect();
+    let graph = ModuleGraph::build(&lowered, &Default::default()).unwrap();
+    let lookup = |module, name| {
+        let facts = &graph.node(&identity(module)).unwrap().imports;
+        assert!(facts.diagnostics.is_empty(), "{:?}", facts.diagnostics);
+        facts.scope.lookup(name, NameNamespace::Value)
+    };
+    let local = lookup("origin", "local").unwrap().target().unwrap();
+    let shared = lookup("origin", "shared").unwrap().target().unwrap();
+    assert_eq!(lookup("internal", "alias").unwrap().target(), Some(local));
+    assert_eq!(lookup("external", "alias"), None);
+    assert_eq!(lookup("external", "shared").unwrap().target(), Some(shared));
+}
 
 #[test]
 fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
@@ -69,7 +99,7 @@ fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
         let (facts, pending) = resolve_imports(
             module(id),
             &ResolutionInputs {
-                base: &base,
+                seed: &ImportSeed::new(&base, &cancel).unwrap(),
                 catalog: &draft,
                 pending_globs: &pending_globs,
                 cancel: &cancel,
@@ -142,7 +172,7 @@ fn failed_relative_imports_observe_access_to_successful_prefixes() {
     let (facts, pending) = resolve_imports(
         module,
         &ResolutionInputs {
-            base: &graph.catalog,
+            seed: &ImportSeed::new(&graph.catalog, &cancel).unwrap(),
             catalog: &graph.catalog,
             pending_globs: &PendingGlobs::default(),
             cancel: &cancel,
