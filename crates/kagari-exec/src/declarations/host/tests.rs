@@ -15,8 +15,8 @@ use crate::{
         wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
     },
     decode_limits::MAX_NESTED_RECORDS,
+    decode_limits::excessive_sequence,
 };
-use bincode::{DefaultOptions, Options};
 use kagari_base::identity::{
     DefinitionKind, ModuleIdentity,
     definition::DefinitionId,
@@ -30,6 +30,7 @@ use kagari_types::{
     ty::{GenericParam, NominalTy, Ty, validation::Parameters},
     visibility::Visibility,
 };
+use postcard::{from_bytes, to_allocvec};
 use std::{ptr, slice};
 
 fn foreign_player() -> DefinitionId {
@@ -232,14 +233,13 @@ fn host_policy_records_round_trip_without_second_signatures() {
         PortableDefinitionTable::encode([&declaration.declaration, &schema.declaration]).unwrap();
     let type_record = TypeDeclarationRecord::encode(schema, &encoding, &cancel).unwrap();
     let native_record = NativeDeclarationRecord::encode(declaration, &encoding, &cancel).unwrap();
-    let codec = DefaultOptions::new().with_fixint_encoding();
-    let type_bytes = codec.serialize(&type_record).unwrap();
-    let type_record: TypeDeclarationRecord = codec.deserialize(&type_bytes).unwrap();
+    let type_bytes = to_allocvec(&type_record).unwrap();
+    let type_record: TypeDeclarationRecord = from_bytes(&type_bytes).unwrap();
     let decoding = encoding.table.decode(&Default::default()).unwrap();
     assert_eq!(&type_record.decode(&decoding, &cancel).unwrap(), schema);
 
-    let mut bytes = codec.serialize(&native_record).unwrap();
-    let record: NativeDeclarationRecord = codec.deserialize(&bytes).unwrap();
+    let mut bytes = to_allocvec(&native_record).unwrap();
+    let record: NativeDeclarationRecord = from_bytes(&bytes).unwrap();
     let decoded = record.decode(&decoding, &cancel).unwrap();
     assert_eq!(&decoded, declaration);
     assert!(checked(&decoded.function));
@@ -247,14 +247,8 @@ fn host_policy_records_round_trip_without_second_signatures() {
     // With None, all bytes after it are identical to this record's payload.
     for legacy_tag in [0, 1] {
         bytes[0] = legacy_tag;
-        let error = codec
-            .deserialize::<NativeDeclarationRecord>(&bytes)
-            .err()
-            .unwrap();
-        assert_eq!(
-            error.to_string(),
-            "unsupported native declaration wire layout"
-        );
+        let error = from_bytes::<NativeDeclarationRecord>(&bytes).err().unwrap();
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
     }
     // The semantic projection omits read policy. The executable record must
     // still distinguish the two schemas using identical identity tables.
@@ -272,9 +266,9 @@ fn host_policy_records_round_trip_without_second_signatures() {
     assert_eq!(changed.definition.semantic(), schema.definition.semantic());
     assert_ne!(&changed, schema);
     let record = TypeDeclarationRecord::encode(&changed, &encoding, &cancel).unwrap();
-    let changed_bytes = codec.serialize(&record).unwrap();
+    let changed_bytes = to_allocvec(&record).unwrap();
     assert_ne!(type_bytes, changed_bytes);
-    let record: TypeDeclarationRecord = codec.deserialize(&changed_bytes).unwrap();
+    let record: TypeDeclarationRecord = from_bytes(&changed_bytes).unwrap();
     assert_eq!(record.decode(&decoding, &cancel).unwrap(), changed);
 }
 
@@ -400,13 +394,9 @@ fn host_policy_cannot_authorize_native_defaults_even_without_written_binders() {
 
 #[test]
 fn host_policy_rejects_invalid_borrow_access_and_immutable_configuration_shapes() {
-    let oversized = ((MAX_NESTED_RECORDS + 1) as u64).to_le_bytes();
-    let error = DefaultOptions::new()
-        .with_fixint_encoding()
-        .deserialize::<HostCallPolicy>(&oversized)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("nested declaration"), "{error}");
+    let oversized = excessive_sequence(MAX_NESTED_RECORDS + 1);
+    let error = from_bytes::<HostCallPolicy>(&oversized).unwrap_err();
+    assert_eq!(error, postcard::Error::SerdeDeCustom);
     let module = fixture();
     let original = &module.native_declarations[0].function;
     let mut function = original.clone();

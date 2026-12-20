@@ -1,4 +1,4 @@
-//! Inverse of the registration fingerprint writer. Each module and adapter
+//! Inverse of the registration transfer writer. Each module and adapter
 //! owns a separate definition table. References never cross those boundaries.
 
 use super::{MAGIC, invalid, validation};
@@ -6,9 +6,11 @@ use super::{MAGIC, invalid, validation};
 use crate::module::map_target;
 use crate::{
     Result,
-    module::{HostContract, ProviderSpec, fingerprint},
+    module::{
+        HostContract, ProviderSpec,
+        fingerprint::{self, Records},
+    },
 };
-use bincode::{DefaultOptions, Options};
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -26,11 +28,13 @@ use kagari_exec::{
         wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
     },
     decode_limits::{MAX_MODULES, MAX_NESTED_RECORDS},
+    record_io::Comparison,
 };
-use serde::de::DeserializeOwned;
+use postcard::{take_from_bytes, to_io};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeMap,
-    io::{self, Error as IoError, Read},
+    io::{self, Error as IoError},
 };
 
 pub(super) fn read(bytes: &[u8], cancel: &CancellationToken) -> Result<HostContract> {
@@ -43,21 +47,46 @@ pub(super) fn read(bytes: &[u8], cancel: &CancellationToken) -> Result<HostContr
         .and_then(|body| body.strip_prefix(COMPILER_FINGERPRINT.as_bytes()))
         .and_then(|body| body.split_first_chunk::<32>())
         .ok_or_else(|| invalid("unsupported header or compiler identity"))?;
-    let mut hash = Hasher::new_derive_key(fingerprint::CONTRACT_DOMAIN);
-    for chunk in payload.chunks(64 * 1024) {
-        cancel.check()?;
-        hash.update(chunk);
-    }
-    if hash.finalize().as_bytes() != expected {
+    if &super::digest(payload, cancel)? != expected {
         return Err(invalid("fingerprint mismatch"));
     }
+    let (specs, demands) = declarations(payload, cancel)?;
+    // Re-encoding also rejects redundant table entries and noncanonical
+    // dictionaries that resolve to exactly the same declarations.
+    let mut check = Check {
+        wire: Comparison::new(payload),
+        key: Hasher::new_derive_key(fingerprint::CONTRACT_DOMAIN),
+    };
+    fingerprint::write_registered(&mut check, &specs, &demands, cancel)?;
+    cancel.check()?;
+    if !check.wire.matches() {
+        return Err(invalid("noncanonical declaration encoding"));
+    }
+    Ok(HostContract {
+        specs: specs.into(),
+        demands: demands.into(),
+        fingerprint: *check.key.finalize().as_bytes(),
+    })
+}
+
+/// Both export and import must respect actual dictionary expansion limits.
+/// Only an independent input needs its canonical projection reconstructed.
+pub(super) fn declarations(
+    payload: &[u8],
+    cancel: &CancellationToken,
+) -> Result<(Vec<ProviderSpec>, Vec<CollectionDemand>)> {
     let mut input = Input {
         bytes: payload,
         cancel,
     };
-    let decoded = input.contract(expected);
+    let specs = input.records(MAX_MODULES, Input::module)?;
+    let demands = input.records(MAX_NESTED_RECORDS, Input::demand)?;
+    if !input.bytes.is_empty() {
+        return Err(invalid("trailing bytes"));
+    }
+    validation::check(&specs, &demands, cancel)?;
     cancel.check()?;
-    decoded
+    Ok((specs, demands))
 }
 
 struct Input<'a> {
@@ -65,42 +94,25 @@ struct Input<'a> {
     cancel: &'a CancellationToken,
 }
 
-impl Read for Input<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.cancel
-            .check()
-            .map_err(|_| IoError::other("cancelled"))?;
-        self.bytes.read(buffer)
+// Compare transfer bytes and derive the semantic key in one projection.
+struct Check<'a> {
+    wire: Comparison<'a>,
+    key: Hasher,
+}
+
+impl Records for Check<'_> {
+    fn record(&mut self, value: &impl Serialize) -> io::Result<()> {
+        to_io(value, &mut self.wire).map_err(IoError::other)?;
+        self.key.record(value)
     }
 }
 
 impl Input<'_> {
-    fn contract(&mut self, expected: &[u8; 32]) -> Result<HostContract> {
-        let specs = self.records(MAX_MODULES, Self::module)?;
-        let demands = self.records(MAX_NESTED_RECORDS, Self::demand)?;
-        if !self.bytes.is_empty() {
-            return Err(invalid("trailing bytes"));
-        }
-        validation::check(&specs, &demands, self.cancel)?;
-        // Re-encoding also rejects redundant table entries and noncanonical
-        // dictionaries that resolve to exactly the same declarations.
-        let fingerprint = fingerprint::registered(&specs, &demands, self.cancel)?;
-        if &fingerprint != expected {
-            return Err(invalid("noncanonical declaration encoding"));
-        }
-        Ok(HostContract {
-            specs: specs.into(),
-            demands: demands.into(),
-            fingerprint,
-        })
-    }
-
     fn record<T: DeserializeOwned>(&mut self) -> Result<T> {
-        DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_limit(self.bytes.len() as u64)
-            .deserialize_from(self)
-            .map_err(invalid)
+        self.cancel.check()?;
+        let (record, rest) = take_from_bytes(self.bytes).map_err(invalid)?;
+        self.bytes = rest;
+        Ok(record)
     }
 
     fn records<T>(

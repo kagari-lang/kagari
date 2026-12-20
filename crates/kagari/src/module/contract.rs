@@ -3,12 +3,22 @@
 mod decode;
 mod validation;
 
-use super::{HostContract, ProviderSpec, fingerprint, source};
+use super::{
+    HostContract, ProviderSpec,
+    fingerprint::{self, Records},
+    source,
+};
 use crate::{Error, Result};
+use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
-use kagari_exec::declarations::{collection::CollectionDemand, executable::ExecutableModule};
+use kagari_exec::{
+    declarations::{collection::CollectionDemand, executable::ExecutableModule},
+    record_io::Buffer,
+};
 use kagari_source::source_database::SourceSnapshot;
+use postcard::to_io;
+use serde::Serialize;
 use std::{
     fmt::Display,
     io::{self, Error as IoError, Write},
@@ -63,15 +73,20 @@ impl HostContract {
     /// error on cancellation or if the declarations exceed the portable limits.
     pub fn to_bytes(&self, cancel: &CancellationToken) -> Result<Vec<u8>> {
         cancel.check()?;
-        let mut output = Output(Vec::new());
+        let mut bytes = Vec::new();
+        let mut output = Buffer::new(&mut bytes, Self::MAX_BYTES);
         output.write_all(MAGIC)?;
         output.write_all(COMPILER_FINGERPRINT.as_bytes())?;
-        output.write_all(&self.fingerprint)?;
+        let offset = MAGIC.len() + COMPILER_FINGERPRINT.len();
+        output.write_all(&[0; 32])?;
         fingerprint::write_registered(&mut output, &self.specs, &self.demands, cancel)?;
-        // Check the actual dictionaries and their combined expansion cost
-        // with the reader's limits before handing off a portable product.
-        Self::from_bytes(&output.0, cancel)?;
-        Ok(output.0)
+        let payload = &bytes[offset + 32..];
+        // The writer owns order and framing. Check the transfer limits on
+        // the actual dictionaries without projecting the declarations twice.
+        decode::declarations(payload, cancel)?;
+        let checksum = digest(payload, cancel)?;
+        bytes[offset..offset + 32].copy_from_slice(&checksum);
+        Ok(bytes)
     }
 
     /// Decode a complete, bounded contract from the same compiler. Rejects
@@ -102,19 +117,18 @@ fn invalid(message: impl Display) -> Error {
     Error::Configuration(format!("invalid Host contract: {message}"))
 }
 
-struct Output(Vec<u8>);
-
-impl Write for Output {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > HostContract::MAX_BYTES - self.0.len() {
-            return Err(IoError::other("Host contract byte limit exceeded"));
-        }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
+fn digest(payload: &[u8], cancel: &CancellationToken) -> Result<[u8; 32]> {
+    let mut hash = Hasher::new();
+    for chunk in payload.chunks(64 * 1024) {
+        cancel.check()?;
+        hash.update(chunk);
     }
+    Ok(*hash.finalize().as_bytes())
+}
 
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+impl Records for Buffer<'_> {
+    fn record(&mut self, value: &impl Serialize) -> io::Result<()> {
+        to_io(value, self).map(|_| ()).map_err(IoError::other)
     }
 }
 
@@ -124,14 +138,13 @@ mod tests {
     use crate::Engine;
     #[cfg(feature = "derive")]
     use crate::SharedType;
-    use blake3::Hasher;
     #[cfg(feature = "derive")]
     use std::sync::Arc;
 
     const HEADER: usize = MAGIC.len() + COMPILER_FINGERPRINT.len();
 
     fn seal(bytes: &mut [u8]) {
-        let mut hash = Hasher::new_derive_key(fingerprint::CONTRACT_DOMAIN);
+        let mut hash = Hasher::new();
         hash.update(&bytes[HEADER + 32..]);
         bytes[HEADER..HEADER + 32].copy_from_slice(hash.finalize().as_bytes());
     }
@@ -155,7 +168,13 @@ mod tests {
         reject(&bytes, "fingerprint mismatch");
         seal(&mut bytes);
         reject(&bytes, "trailing bytes");
-        bytes[HEADER + 32..HEADER + 40].copy_from_slice(&u64::MAX.to_le_bytes());
+        bytes.pop();
+        let pos = HEADER + 32;
+        assert_eq!(bytes[pos], 1);
+        bytes.splice(pos..=pos, [0x81, 0]);
+        seal(&mut bytes);
+        reject(&bytes, "noncanonical declaration encoding");
+        bytes.splice(pos..pos + 2, [0xff, 0xff, 0xff, 0xff, 0x0f]);
         seal(&mut bytes);
         reject(&bytes, "record count limit");
         cancel.cancel();
@@ -189,7 +208,8 @@ mod tests {
             .unwrap()
             .insert("values".into(), usize::MAX);
         bytes.truncate(HEADER + 32);
-        fingerprint::write_registered(&mut bytes, specs, &contract.demands, &cancel)?;
+        let mut output = Buffer::new(&mut bytes, HostContract::MAX_BYTES);
+        fingerprint::write_registered(&mut output, specs, &contract.demands, &cancel)?;
         seal(&mut bytes);
         assert!(
             matches!(HostContract::from_bytes(&bytes, &cancel), Err(Error::Configuration(message))

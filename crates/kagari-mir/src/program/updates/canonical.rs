@@ -14,12 +14,12 @@ use crate::{
         edges::{collect_calls, requirement},
     },
 };
-use bincode::{Options, options};
 use kagari_base::identity::{
     references::{DefinitionReferenceError, DefinitionReferences},
     wire::{PortableDefinitionError, PortableDefinitionTable},
 };
 use kagari_exec::{
+    canonical,
     exec_types::GeneratedEntry,
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
@@ -28,7 +28,7 @@ use kagari_exec::{
 };
 use kagari_types::{callable::Signature, ty::Ty};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::{collections::HashSet, io::ErrorKind};
 
 fn definition_table_error(error: PortableDefinitionError) -> DefinitionReferenceError {
     match error {
@@ -367,17 +367,8 @@ fn classification_contract(
 }
 
 fn bytes(value: &impl Serialize) -> Result<Vec<u8>, UpdateError> {
-    let codec = options().with_fixint_encoding();
-    let size = codec
-        .serialized_size(value)
-        .map_err(|_| UpdateError::LimitExceeded)?;
-    let len = usize::try_from(size).map_err(|_| UpdateError::LimitExceeded)?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(len)
-        .map_err(|_| UpdateError::LimitExceeded)?;
-    codec
-        .serialize_into(&mut bytes, value)
-        .map_err(|_| UpdateError::InvalidEvidence)?;
-    Ok(bytes)
+    canonical::bytes(value).map_err(|error| match error.kind() {
+        ErrorKind::InvalidData => UpdateError::InvalidEvidence,
+        _ => UpdateError::LimitExceeded,
+    })
 }

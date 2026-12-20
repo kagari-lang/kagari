@@ -1,7 +1,7 @@
 //! Section 03 carries only commitments not recoverable from executable words.
 use super::{Links, invalid};
 use crate::bytecode::compact_emit::{EmitError, check_cancel};
-use bincode::serialize;
+use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{definition::DefinitionId, wire::PortableDefinitionTable},
@@ -13,6 +13,7 @@ use kagari_bytecode::program::{
 };
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionSelection,
+    canonical,
     exec_types::named::NamedContract,
     updates::{CallRequirement, CanonicalOperand, SourceRecord},
 };
@@ -165,11 +166,12 @@ impl Links<'_> {
 fn key(id: &DefinitionId, arguments: &[Ty]) -> Result<Key, EmitError> {
     let error = EmitError::UnsupportedMetadata("static binding key");
     let encoding = PortableDefinitionTable::encode([id]).map_err(|_| error)?;
-    let data = serialize(&encoding.table)
+    let mut hash = Hasher::new();
+    canonical::write(&mut hash, &encoding.table)
         .map_err(|_| EmitError::UnsupportedMetadata("static key encoding"))?;
     Ok(Key {
         owner: id.module().clone(),
-        symbol: format!("definition.{}", blake3::hash(&data).to_hex()),
+        symbol: format!("definition.{}", hash.finalize().to_hex()),
         arguments: arguments.to_vec(),
     })
 }

@@ -453,9 +453,9 @@ mod tests {
         ids::TempId,
         instruction::{CallTarget, Instruction, MirValue, RuntimeHelper},
     };
-    use bincode::serialize;
     use kagari_base::identity::wire::PortableDefinitionTable;
     use kagari_exec::abi::representation::ValueType;
+    use kagari_exec::canonical::bytes;
     use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::Ty};
 
     #[test]
@@ -479,10 +479,10 @@ mod tests {
             &cancel,
         )
         .unwrap();
-        assert_eq!(serialize(&record).unwrap()[..4], 14u32.to_le_bytes());
+        assert_eq!(bytes(&record).unwrap()[..4], 14u32.to_le_bytes());
 
         let target = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
         let record = CallTargetRecord::encode(&target, &cancel).unwrap();
-        assert_eq!(serialize(&record).unwrap(), [7, 0, 0, 0, 4, 0, 0, 0]);
+        assert_eq!(bytes(&record).unwrap(), [7, 0, 0, 0, 4, 0, 0, 0]);
     }
 }

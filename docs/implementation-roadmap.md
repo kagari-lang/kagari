@@ -7,7 +7,7 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is [D01–D05](#dependency-and-codec-refresh-before-04), followed by 04–06.** The
+**Next up is [04–06](#0406-measure-before-changing-ownership).** The
 [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
 landed in `64e855c21`. [Application foundations](stdlib/essentials.md) and
 [local measurements](stdlib-expansion-plan.md#local-foundation-measurements)
@@ -42,7 +42,7 @@ key retains its identity.
 | 01–03 | [Import reuse, archive allocation and incremental updates](#incremental-build-follow-ups) | Implemented on main. Keep the measured controls. |
 | **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Implemented feature isolation, aligned mutation results, explicit failures, [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers) and an installed log sink. |
 | **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Implemented locally. The editor embeds library sources, follows optional Host profiles and opens read-only definitions. |
-| **D01–D05 · before 04** | [Dependency and codec refresh](#dependency-and-codec-refresh-before-04) | Refresh dependencies, separate semantic keys from storage, migrate auxiliary records and measure before freezing the scale baseline. |
+| **D01–D05 · before 04** | [Dependency and codec refresh](#dependency-and-codec-refresh-before-04) | Implemented locally. Semantic keys and executable formats stay stable. Rebuild auxiliary records and caches before measuring 04. |
 | 04–06 | [Build speed, cache reuse and memory](#0406-measure-before-changing-ownership) | Separate work avoided, peak overlap and retained memory. |
 | After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
 | After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |
@@ -138,7 +138,7 @@ and [separately built libraries](#cross-package-build-measurements) on
 the same application. Keep a single deployable application per root.
 No route should require splits to bypass a compiler or loader quota.
 
-**Start the scale study with 04–06 after application foundations, LSP09 and D01–D05.**
+**Start the scale study with 04–06 using the refreshed compiler and caches.**
 Establish compilation, allocation and deployment
 baselines on the same revision before selecting implementation changes.
 [01–03](#incremental-build-follow-ups) are the starting point.
@@ -4064,40 +4064,22 @@ identifiers. A storage change can still affect symbols inside otherwise
 identical programs. For example, a different integer encoding of the same
 definition must not rename a generated function.
 
-1. **D01 · dependency refresh.** Capture a release CLI baseline before
-   changing the lock. Use [Cargo update](https://doc.rust-lang.org/cargo/commands/cargo-update.html)
-   within existing compatibility ranges. Review the resulting backend,
-   frontend and build dependencies. Keep unrelated toolchain and major
-   API migrations separate. Commit the dependency refresh independently.
-2. **D02 · inventory and ownership.** Trace every producer through its
-   consumers, including tests, source-free images, cache invalidation and
-   feature boundaries. Separate semantic keys, storage records and fixed
-   native framing. The pure frontend must stay independent of the codec.
-3. **D03 · canonical keys.** Give deterministic key emission one owner in
-   `kagari-exec`. Keep existing ordered record projections and fixed-width
-   little-endian key bytes. Stream directly into the digest when the consumer
-   only needs a digest. Preserve actual byte keys for comparisons. Content
-   checksums of stored bytes must still cover those exact bytes.
-4. **D04 · storage migration.** Use Postcard 1.2 with Serde for compiler
-   unit records, Host transfer, private reuse records and the offline
-   registrar. Define the native KGAO fields explicitly and consume the body
-   table in one bounded pass. Preserve the checked limits, fallible
-   allocation, exact record consumption, canonicality, cancellation,
-   authorization and validation owned by each boundary. Regenerate affected
-   disposable fixtures and invalidate stale caches without an old reader.
-5. **D05 · removal and measurement.** Remove bincode from production, tests,
-   the lock graph and feature assumptions. Check source-free load, malformed
-   records, reload, native admission, unit reuse and Host contracts with
-   focused tests. Compare release cold build, reuse, peak memory and
-   product sizes on identical mixed 100k, 250k and 500k inputs. Include
-   direct measurements of the changed encoding path. Record failures,
-   machine, versions, cache controls, limitations and pending CI here.
+**D01** refreshed the workspace lock within the existing compatible ranges
+using [Cargo update](https://doc.rust-lang.org/cargo/commands/cargo-update.html).
+It includes Cranelift 0.137.5, Serde 1.0.230, blake3 1.8.9 and clap 4.6.10.
+The locked SDK JIT native-entry test passed before storage changes.
 
-**D01 complete.** The workspace lock refresh includes Cranelift 0.137.5,
-Serde 1.0.230, blake3 1.8.9 and clap 4.6.10. No direct version ranges or
-toolchain changed. The locked SDK JIT native-entry test, workspace Clippy
-with warnings denied, formatting, structure and diff checks passed locally.
-The release CLI built before the refresh is the end-to-end baseline.
+**D02–D04** established the [key and storage contract](architecture.md#canonical-keys-and-stored-records).
+Sema already depended on Postcard. Its private
+checked-body cache keeps the slice-only configuration. Base, Types and HIR
+production graphs stay free of the codec.
+
+| Owner | Result |
+| --- | --- |
+| Exec, MIR and compiler | Stream canonical keys to digests. Materialize keys for actual comparisons, names and library declaration evidence. Preserve signed-zero bits, reference ordering and instruction tags. |
+| Compiler and SDK | Use Postcard for library headers and module identities, scalar MIR reuse records and KHST. The compiler fingerprint invalidates stale tool products. Rebuild unit pairs and re-export Host declarations. |
+| Registered providers | One ordered projection serves semantic fingerprints and transfer. Export checks dictionary expansion and validation on actual records. Import also checks payload integrity, canonical encoding and trailing bytes. No extra registration authority. |
+| Bundled installers and native admission | Regenerate the offline registrar. Only `core.map` changed. The KGAO reader consumes the fixed-width body table directly after checking its exact extent. Keep the deployment, image and program checks. |
 
 The [rustc incremental compilation guide](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
 describes stable identities across sessions. Kagari already projects
@@ -4108,6 +4090,72 @@ uses variable integers and explicit Serde structure. Its
 returns a remainder. Only the framing owner knows whether it starts another
 record or constitutes trailing data. No general codec registry, archive
 borrow model or independent execution trust is introduced.
+
+### D05 local measurements
+
+Windows x64, i9-12900K (24 logical processors), 63.7 GiB RAM, rustc
+1.100.1 MSVC. Build `kg` with `cargo build --locked --release -p kagari-cli --bin kg`
+and default features and parallelism. Use the same six-archetype inputs from
+`uv run python scripts/mega_scale.py --generate-only --mode mixed --steps 100k 250k 500k`.
+For each size use `kg build --manifest-path <project>/Kagari.toml --offline --incremental --target-dir <fresh>`
+twice, dev script profile, default jobs. Cold means an empty product
+directory. Warm is the next unchanged process. OS caches were not flushed.
+The process wall clock and Windows peak working set exclude Rust compilation.
+The comparison includes both the compatible dependency refresh and migration.
+
+The table uses the final paired run, new then old at each size, with
+results displayed old → new. The old binary was built at `47efafaea`.
+The source counts include the three manifest lines. Sizes compare one
+emitted KBC and the actual `sessions.bin`, excluding duplicate cache
+copies and claim files.
+
+| Mixed LOC | Cold seconds | Warm seconds | Cold peak MiB | Warm peak MiB | KBC bytes | Session bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 97,490 | 8.981 → 9.038 | 0.342 → 0.342 | 534.29 → 534.20 | 102.04 → 101.66 | 2,892,769 | 116,587 → 113,017 |
+| 247,708 | 24.560 → 24.344 | 0.751 → 0.765 | 1,260.08 → 1,261.16 | 223.25 → 222.55 | 7,277,372 | 288,971 → 280,001 |
+| 494,852 | 53.190 → 53.525 | 1.427 → 1.400 | 2,479.05 → 2,478.56 | 423.37 → 423.99 | 14,467,682 | 575,193 → 557,590 |
+
+All three KBC products matched byte for byte. The release CLI changed
+from 23,302,656 to 23,217,152 bytes. Sessions shrank about 3.1%.
+An earlier old-first run before the last Host export cleanup recorded
+cold seconds of 9.772 → 9.702, 25.223 → 24.517 and 66.327 → 53.548.
+Its warm seconds were 0.357 → 0.348, 0.922 → 0.732 and 1.551 → 1.412.
+The old binary alone varies across runs. These samples do not isolate
+a compiler speedup. Peak working set barely changed. Step 04 still
+needs phase-level attribution, multi-package and edit workloads.
+
+**KHST isolation.** Compare release SDK builds with default features at
+D01 and after D05. Register 1,000 distinct `game::score_{i}` callbacks
+`(i32) -> i32` returning `x + 1` in one module. Measure `HostContract::to_bytes`
+and `from_bytes` separately on the same registration, excluding setup.
+Alternate old and new three times. Each run discards one warm-up batch,
+then takes the median of 11 batches of five calls. Median of the three
+medians, checking the decoded fingerprint on every call, follows.
+
+| Metric | D01 | D05 | Change |
+| --- | ---: | ---: | ---: |
+| Contract bytes | 146,974 | 50,494 | −65.6% |
+| Export | 4.741 ms | 2.981 ms | −37.1% |
+| Import | 3.215 ms | 3.346 ms | +4.1% |
+
+The semantic fingerprint matched byte for byte. The first migration still
+reconstructed the just-written projection during export. Checking the
+bounded declarations directly removed that work. Import still compares
+canonical transfer bytes while deriving an independent semantic key.
+The observed import cost increased by 0.131 ms per 1,000 declarations.
+This isolated registration case does not measure execution or reload speed.
+
+**Local acceptance.** The combined SDK, CLI and compiler test invocation
+initially failed three compiler fixtures with `MissingNativeEvidence` for
+`std.log`. The analyzer enabled extra authored documents through Cargo
+feature unification. Compiler tests now select the installed profile and
+reran successfully with and without I/O. The boundary check now recognizes
+the dependency-free Std inventory and Sema's existing cache. Formatting,
+workspace Clippy with warnings denied, structure, diff, dependency graphs
+and full bundled image verification passed. Focused tests cover identity,
+count and truncation failures, positional keys, executable admission,
+Host import and export, source-free library reuse, checked-body reuse and
+reload. Full workspace, feature and platform matrices remain CI-only.
 
 ## Dependency maintenance
 
@@ -4130,7 +4178,7 @@ immediates to preserve checked i32 bounds. No runtime ABI or artifact version ch
 The benchmark retains `lua54,vendored`; historical performance results retain their
 original dependencies and do not establish performance of the refreshed toolchain.
 
-The prior refresh deferred bincode replacement to [D01–D05](#dependency-and-codec-refresh-before-04).
+The [D01–D05 refresh](#dependency-and-codec-refresh-before-04) covers the remaining storage dependency.
 The structure checker updates the Rust grammar to 0.24.2 but retains
 Python binding 0.25.2: 0.26.0 crashes the full scan on Windows. The
 [checker guide](structure-checks.md#dependency-upgrade-constraint) records the

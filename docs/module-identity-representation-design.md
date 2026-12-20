@@ -18,7 +18,7 @@ simultaneously as:
    registrations, runtime `Module` handles, diagnostics, errors).
 2. A deterministic map/set key (`BTreeMap`/`BTreeSet`/`HashMap`/`HashSet`)
    outside a single `DefinitionTable` scope.
-3. A serialized wire record (`bincode` in artifacts/portable identity tables,
+3. A serialized wire record (Postcard in auxiliary storage,
    and self-describing `serde` formats such as JSON/TOML).
 
 This change replaces the internal storage and encapsulates the fields of
@@ -362,12 +362,12 @@ single contiguous byte comparison.
 
 ## 5. Serde and Wire Compatibility Contract
 
-Existing `bincode` artifacts, portable definition tables
-([the table codec](https://github.com/kagari-lang/kagari/blob/da562ee3a/crates/kagari-common/src/identity/table/wire.rs)), and any
-JSON/TOML consumers MUST observe the same wire format and segment-count preflight
-as before. Offsets are not serialized. The new decoder additionally rejects paths
-whose combined segment text exceeds 65,535 UTF-8 bytes; previously such paths
-could decode if they met the segment-count limit.
+The [record and key contract](architecture.md#canonical-keys-and-stored-records)
+separates the portable table projection from the storage codec. Existing
+fixed-width identity keys keep their bytes. Postcard auxiliary records and
+JSON/TOML consumers share the fields below. Offsets are not serialized.
+Decoders reject paths whose combined segment text exceeds 65,535 UTF-8
+bytes, independently of the segment-count limit.
 
 ### `PackageId` codec
 
@@ -383,7 +383,7 @@ could decode if they met the segment-count limit.
   - `"path"`: a private zero-allocation sequence wrapper calling
     `serializer.collect_seq(self.segments())`.
 - `Deserialize`: use a private `#[derive(Deserialize)]` wire helper so serde
-  automatically supports BOTH `visit_seq` (required by `bincode`) and
+  automatically supports BOTH `visit_seq` (required by Postcard) and
   `visit_map` (required by JSON/TOML):
 
 ```rust
@@ -476,7 +476,7 @@ refactors.
    - `Ord` segment boundary cases: `["a", "z"] < ["a0"]`, `["a"] < ["a", "b"]`,
      empty segments, and `PackageId` containing `"::"`.
    - `Eq` and `Hash` consistency across all construction paths (`new`, `root`,
-     `child`, `join`, `parent`, `prefix`, `bincode` round-trip); `["ab", "c"]`
+     `child`, `join`, `parent`, `prefix`, Postcard round-trip); `["ab", "c"]`
      and `["a", "bc"]` must remain independently retrievable map keys.
    - `PackageId: Borrow<str>` map lookups (`BTreeMap` and `HashMap`).
    - `Display` formatting (root `"pkg::"` and nested `"pkg::a::b"`), `Debug`
@@ -485,10 +485,10 @@ refactors.
    - `path_prefix_starts_with`, `path_starts_with`, `is_within` edge cases
      (root prefixes, out-of-bounds lengths, same-text-different-boundaries such
      as `["a", "bc"]` vs `["ab", "c"]`, differing packages).
-   - `bincode` wire compatibility: exact serialized bytes match a reference
-     `(String, Vec<String>)` struct; preflight `u64::MAX` count check still
-     fails before decoding segments with `"module identity path segment count
-     limit exceeded"` (retain and strengthen existing test).
+   - Postcard bytes match an independent `(String, Vec<String>)` reference.
+     Assert count rejection before reading a malformed first segment when
+     a size hint is present. The incremental visitor also enforces the limit
+     when a truncated input or another deserializer withholds the hint.
    - Exercise the inclusive byte boundary through construction, extension and wire
      decode. With a first segment of 65,533 ASCII bytes, a two-byte UTF-8 segment
      fits exactly; a three-byte segment must yield the byte-limit error. For the
@@ -573,7 +573,7 @@ Migrate remaining workspace members:
    - `cargo test --doc -p kagari-common`
    - Add JSON round-trip coverage (if not tested in `kagari-common`, verify
      through an existing `serde_json`-enabled crate or `dev-dependencies` only
-     if needed; otherwise `bincode` + a minimal manual map-deserializer unit
+     if needed; otherwise Postcard + a minimal manual map-deserializer unit
      test in `kagari-common` verifies both `visit_seq` and `visit_map` without
      adding a new `dev-dependency`).
 4. Report exact commands run, pass/fail outcomes, and note that full-workspace

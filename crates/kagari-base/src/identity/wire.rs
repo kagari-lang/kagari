@@ -307,8 +307,9 @@ impl PortableDefinitionTable {
 mod tests {
     use super::*;
     use crate::identity::MAX_IDENTITY_PATH_SEGMENTS;
-    use bincode::Options;
-    use std::{fmt::Write, iter::repeat_n};
+    use postcard::{from_bytes, to_allocvec};
+    use serde::de::value::{Error as ValueError, SeqDeserializer};
+    use std::iter::repeat_n;
 
     fn valid_table() -> PortableDefinitionTable {
         PortableDefinitionTable {
@@ -442,16 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn encoding_preserves_legacy_bytes_and_short_reference_order() {
-        // Captured from the pre-FA01 table encoder, before deleting that path.
-        const LEGACY_HEX: &str = concat!(
-            "02000000000000001400000000000000736f757263652d66696c653a3664363136393665000000000000",
-            "00001600000000000000736f757263652d66696c653a3666373436383635373200000000000000000300",
-            "0000000000000500000000000000416c70686104000000000000005a6574610200000000000000687007",
-            "000000000000000000000000000000010000000000000000000000010000000000000001000000000000",
-            "000300000000000000000000000100000000000000030000000100000000000000010000000000000003",
-            "000000010000000100000001000000040000000400000002000000000000000000000001000000",
-        );
+    fn encoding_preserves_short_reference_order() {
         let root = DefinitionId::root(ModuleIdentity::single_file("main")).unwrap();
         let other = DefinitionId::root(ModuleIdentity::single_file("other")).unwrap();
         let function = root.child(DefinitionKind::Function, "Zeta", 0).unwrap();
@@ -470,13 +462,8 @@ mod tests {
             &independent_field,
         ])
         .unwrap();
-        let bytes = bincode::serialize(&encoding.table).unwrap();
-        let mut hex = String::new();
-        for byte in &bytes {
-            write!(hex, "{byte:02x}").unwrap();
-        }
-        assert_eq!(hex, LEGACY_HEX);
-        let round_trip: PortableDefinitionTable = bincode::deserialize(&bytes).unwrap();
+        let bytes = to_allocvec(&encoding.table).unwrap();
+        let round_trip: PortableDefinitionTable = from_bytes(&bytes).unwrap();
         let decoding = round_trip.decode(&Default::default()).unwrap();
         let included = [root, function, sibling, earlier, later, field, other];
         for (index, id) in included.iter().enumerate() {
@@ -492,21 +479,15 @@ mod tests {
 
     #[test]
     fn table_length_prefix_is_bounded_before_elements_are_decoded() {
-        let table = PortableDefinitionTable {
-            modules: Vec::new(),
-            symbols: Vec::new(),
-            nodes: Vec::new(),
+        // Supply the actual declared length without allocating the elements.
+        let Some(oversized) = MAX_PORTABLE_IDENTITY_RECORDS.checked_add(1) else {
+            return;
         };
-        let codec = bincode::DefaultOptions::new().with_fixint_encoding();
-        let mut bytes = codec.serialize(&table).unwrap();
-        bytes[..8].copy_from_slice(&(u64::from(u32::MAX) + 2).to_le_bytes());
-        let error = codec
-            .deserialize::<PortableDefinitionTable>(&bytes)
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("portable identity record count limit exceeded")
+        let elements = repeat_n(0u8, oversized);
+        let error = records::<_, u8>(SeqDeserializer::<_, ValueError>::new(elements)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "portable identity record count limit exceeded"
         );
     }
 }

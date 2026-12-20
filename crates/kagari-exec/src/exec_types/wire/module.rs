@@ -494,11 +494,11 @@ fn decode_application(
 mod tests {
     use super::ConcreteFunctionIdentityRecord;
     use crate::decode_limits::MAX_NESTED_RECORDS;
+    use crate::decode_limits::excessive_sequence;
     use crate::exec_types::{
         CallableAdapterKey, ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
         MAX_EXECUTABLE_NESTING,
     };
-    use bincode::{DefaultOptions, Options};
     use kagari_base::{
         cancellation::CancellationToken,
         identity::{
@@ -512,6 +512,7 @@ mod tests {
         scalar::BuiltinType,
         ty::{NominalTy, Ty},
     };
+    use postcard::{from_bytes, to_allocvec};
     use std::sync::Arc;
 
     fn identity_chain(depth: usize) -> (ConcreteFunctionIdentity, DefinitionEncoding) {
@@ -578,10 +579,9 @@ mod tests {
         let (value, encoding) = identity_chain(MAX_EXECUTABLE_NESTING);
         let decoding = encoding.table.decode(&Default::default()).unwrap();
         let cancel = CancellationToken::default();
-        let codec = DefaultOptions::new().with_fixint_encoding();
         let record = ConcreteFunctionIdentityRecord::encode(&value, &encoding, &cancel).unwrap();
-        let bytes = codec.serialize(&record).unwrap();
-        let decoded: ConcreteFunctionIdentityRecord = codec.deserialize(&bytes).unwrap();
+        let bytes = to_allocvec(&record).unwrap();
+        let decoded: ConcreteFunctionIdentityRecord = from_bytes(&bytes).unwrap();
         assert_eq!(decoded.nodes.len(), MAX_EXECUTABLE_NESTING);
         assert_eq!(decoded.decode(&decoding, &cancel).unwrap(), value);
 
@@ -598,18 +598,11 @@ mod tests {
 
     #[test]
     fn concrete_identity_rejects_oversized_count_before_reading_nodes() {
-        let count = (MAX_EXECUTABLE_NESTING as u64 + 1).to_le_bytes();
-        let error = DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_little_endian()
-            .deserialize::<ConcreteFunctionIdentityRecord>(&count)
+        let count = excessive_sequence(MAX_EXECUTABLE_NESTING + 1);
+        let error = from_bytes::<ConcreteFunctionIdentityRecord>(&count)
             .err()
             .expect("oversized count must fail before reading nodes");
-        assert!(
-            error
-                .to_string()
-                .contains("function identity node count limit exceeded")
-        );
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
     }
 
     #[test]
@@ -650,11 +643,10 @@ mod tests {
                 kind: ClosureKind::Sync,
             })),
         };
-        let codec = DefaultOptions::new().with_fixint_encoding();
         let value = closure(base.clone());
         let record = ConcreteFunctionIdentityRecord::encode(&value, &encoding, &cancel).unwrap();
-        let bytes = codec.serialize(&record).unwrap();
-        let decoded: ConcreteFunctionIdentityRecord = codec.deserialize(&bytes).unwrap();
+        let bytes = to_allocvec(&record).unwrap();
+        let decoded: ConcreteFunctionIdentityRecord = from_bytes(&bytes).unwrap();
         assert_eq!(
             decoded
                 .decode(
@@ -677,12 +669,11 @@ mod tests {
         let (value, encoding) = identity_chain(4);
         let decoding = encoding.table.decode(&Default::default()).unwrap();
         let cancel = CancellationToken::default();
-        let codec = DefaultOptions::new().with_fixint_encoding();
         let fresh_record =
             || ConcreteFunctionIdentityRecord::encode(&value, &encoding, &cancel).unwrap();
         let assert_invalid = |record| {
-            let bytes = codec.serialize(&record).unwrap();
-            let record: ConcreteFunctionIdentityRecord = codec.deserialize(&bytes).unwrap();
+            let bytes = to_allocvec(&record).unwrap();
+            let record: ConcreteFunctionIdentityRecord = from_bytes(&bytes).unwrap();
             assert!(matches!(
                 record.decode(&decoding, &cancel),
                 Err(DefinitionReferenceError::InvalidContract)

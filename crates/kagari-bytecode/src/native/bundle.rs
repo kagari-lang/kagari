@@ -2,7 +2,6 @@
 
 use super::{jit::project, scalar::ProjectionError};
 use crate::verify::{ClosureEntry, VerifiedCompactProgram};
-use bincode::{DefaultOptions, Error as CodecError, ErrorKind as CodecErrorKind, Options};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
@@ -10,7 +9,7 @@ use kagari_exec::{
     jit::{JitTrap, PollSite},
     native_bundle::{
         FORMAT, MAGIC, MAX_PE_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest,
-        TARGET,
+        TARGET, UpdateMode,
     },
     roots::LocalRoots,
 };
@@ -27,7 +26,7 @@ pub enum BundleError {
     #[error("native manifest is too large to allocate")]
     Size,
     #[error("invalid native manifest encoding: {0}")]
-    Encoding(#[from] CodecError),
+    Encoding(&'static str),
     #[error("incompatible native format/build contract")]
     Build,
     #[error("incompatible native ABI")]
@@ -78,6 +77,10 @@ pub fn encode_manifest(
     build_contract: &str,
 ) -> Result<Vec<u8>, BundleError> {
     validate_manifest(manifest, build_contract)?;
+    encode_raw(manifest)
+}
+
+fn encode_raw(manifest: &NativeBundleManifest) -> Result<Vec<u8>, BundleError> {
     let header = PREFIX_BYTES
         + TRAILER_BYTES
         + 5 * LENGTH_BYTES
@@ -95,7 +98,37 @@ pub fn encode_manifest(
     bytes
         .try_reserve_exact(size)
         .map_err(|_| BundleError::Size)?;
-    codec().serialize_into(&mut bytes, manifest)?;
+    bytes.extend_from_slice(&manifest.magic);
+    bytes.extend_from_slice(&manifest.format.to_le_bytes());
+    for text in [
+        &manifest.build_contract,
+        &manifest.runtime_abi,
+        &manifest.helper_abi,
+        &manifest.target,
+    ] {
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    bytes.push(manifest.cancellation.into());
+    let mode = match manifest.updates {
+        UpdateMode::Static => 0u32,
+        UpdateMode::Reloadable => 1,
+    };
+    bytes.extend_from_slice(&mode.to_le_bytes());
+    bytes.extend_from_slice(&manifest.bytecode_digest);
+    bytes.extend_from_slice(&manifest.image_digest);
+    bytes.extend_from_slice(&(manifest.bodies.len() as u64).to_le_bytes());
+    for body in &manifest.bodies {
+        for field in [
+            body.function,
+            body.module,
+            body.entry_pc,
+            body.stack_bytes,
+            body.code_bytes,
+        ] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+    }
     debug_assert_eq!(bytes.len(), size);
     Ok(bytes)
 }
@@ -122,45 +155,87 @@ pub struct VerifiedBody {
 /// Decode the complete manifest and check the build, ABI, target and body bounds.
 /// The caller must also check both file digests and admit the body table.
 pub fn decode_manifest(bytes: &[u8], build_contract: &str) -> Result<DecodedManifest, BundleError> {
-    preflight_body_table(bytes)?;
-    let manifest = codec().deserialize(bytes)?;
+    let mut input = Input(bytes);
+    let manifest = NativeBundleManifest {
+        magic: input.take()?,
+        format: u16::from_le_bytes(input.take()?),
+        build_contract: input.text()?,
+        runtime_abi: input.text()?,
+        helper_abi: input.text()?,
+        target: input.text()?,
+        cancellation: match input.take()? {
+            [0] => false,
+            [1] => true,
+            _ => return Err(BundleError::Encoding("invalid cancellation flag")),
+        },
+        updates: match input.word()? {
+            0 => UpdateMode::Static,
+            1 => UpdateMode::Reloadable,
+            _ => return Err(BundleError::Encoding("invalid update mode")),
+        },
+        bytecode_digest: input.take()?,
+        image_digest: input.take()?,
+        bodies: input.bodies()?,
+    };
     validate_manifest(&manifest, build_contract)?;
     Ok(DecodedManifest(manifest))
 }
 
-fn codec() -> impl Options {
-    DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
-        .reject_trailing_bytes()
-}
+struct Input<'a>(&'a [u8]);
 
-// KGAO v1 has a fixed-width prefix, four length-prefixed strings, then two
-// digests, flags, and the final fixed-width body sequence. Check the actual
-// sequence extent before Serde reserves its vector from the declared count.
-fn preflight_body_table(bytes: &[u8]) -> Result<(), BundleError> {
-    let malformed = || {
-        BundleError::Encoding(Box::new(CodecErrorKind::Custom(
-            "native manifest length does not match its body table".into(),
-        )))
-    };
-    let mut input = bytes.get(PREFIX_BYTES..).ok_or_else(malformed)?;
-    for _ in 0..4 {
-        let (len, body) = input
-            .split_first_chunk::<LENGTH_BYTES>()
-            .ok_or_else(malformed)?;
-        let len = usize::try_from(u64::from_le_bytes(*len)).map_err(|_| malformed())?;
-        input = body.get(len..).ok_or_else(malformed)?;
+impl Input<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], BundleError> {
+        let (field, rest) = self
+            .0
+            .split_first_chunk()
+            .ok_or(BundleError::Encoding("truncated native manifest"))?;
+        self.0 = rest;
+        Ok(*field)
     }
-    let (count, rows) = input
-        .get(TRAILER_BYTES..)
-        .and_then(|body| body.split_first_chunk::<LENGTH_BYTES>())
-        .ok_or_else(malformed)?;
-    let count = u64::from_le_bytes(*count);
-    if count.checked_mul(BODY_BYTES as u64) != Some(rows.len() as u64) {
-        return Err(malformed());
+
+    fn word(&mut self) -> Result<u32, BundleError> {
+        Ok(u32::from_le_bytes(self.take()?))
     }
-    Ok(())
+
+    fn text(&mut self) -> Result<String, BundleError> {
+        let len = u64::from_le_bytes(self.take()?);
+        if len > 64 {
+            return Err(BundleError::Encoding(
+                "native manifest contract string too long",
+            ));
+        }
+        let (field, rest) = self
+            .0
+            .split_at_checked(len as usize)
+            .ok_or(BundleError::Encoding("truncated native manifest string"))?;
+        self.0 = rest;
+        str::from_utf8(field)
+            .map(str::to_owned)
+            .map_err(|_| BundleError::Encoding("invalid native manifest UTF-8"))
+    }
+
+    fn bodies(mut self) -> Result<Vec<NativeBody>, BundleError> {
+        let count = u64::from_le_bytes(self.take()?);
+        if count.checked_mul(BODY_BYTES as u64) != Some(self.0.len() as u64) {
+            return Err(BundleError::Encoding(
+                "native manifest length does not match its body table",
+            ));
+        }
+        let mut bodies = Vec::new();
+        bodies
+            .try_reserve_exact(count as usize)
+            .map_err(|_| BundleError::Size)?;
+        for _ in 0..count {
+            bodies.push(NativeBody {
+                function: self.word()?,
+                module: self.word()?,
+                entry_pc: self.word()?,
+                stack_bytes: self.word()?,
+                code_bytes: self.word()?,
+            });
+        }
+        Ok(bodies)
+    }
 }
 
 /// Check deployment metadata without encoding it or opening an image.
@@ -296,7 +371,7 @@ pub fn verify_bodies(
 #[cfg(test)]
 mod tests {
     use super::{
-        BundleError, DecodedManifest, codec, decode_manifest, encode_manifest, verify_bodies,
+        BundleError, DecodedManifest, decode_manifest, encode_manifest, encode_raw, verify_bodies,
     };
     use crate::{
         artifact::CompactArtifact,
@@ -305,7 +380,6 @@ mod tests {
         verify::VerifiedCompactProgram,
         word::{Opcode, Operands, ResultSlot, encode},
     };
-    use bincode::Options;
     use kagari_base::{
         cancellation::CancellationToken,
         identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -345,7 +419,7 @@ mod tests {
     }
 
     fn decode_raw(manifest: &NativeBundleManifest) -> Result<DecodedManifest, BundleError> {
-        decode_manifest(&codec().serialize(manifest).unwrap(), BUILD)
+        decode_manifest(&encode_raw(manifest).unwrap(), BUILD)
     }
 
     #[test]
@@ -358,6 +432,19 @@ mod tests {
             decode_manifest(&bytes, BUILD).unwrap().metadata(),
             &manifest
         );
+        assert_eq!(
+            &bytes[..14],
+            b"KGAO\x01\x00\x40\x00\x00\x00\x00\x00\x00\x00"
+        );
+        let flag = bytes.len() - (1 + 4 + 64 + 8 + 2 * 20);
+        for at in [flag, flag + 1] {
+            let mut bad = bytes.clone();
+            bad[at] = 2;
+            assert!(matches!(
+                decode_manifest(&bad, BUILD),
+                Err(BundleError::Encoding(_))
+            ));
+        }
         assert_eq!(symbol(manifest.bodies[1].function), "kagari_compact_1");
         assert!(matches!(
             decode_manifest(&bytes, "different build"),
@@ -373,12 +460,12 @@ mod tests {
             Err(BundleError::Encoding(_))
         ));
         bytes.pop();
-        // Fixed-int bincode puts the u64 count immediately before the five-u32 records.
+        // KGAO stores the u64 count immediately before the five-u32 records.
         bytes.truncate(bytes.len() - 2 * 5 * 4 - 8);
         bytes.extend_from_slice(&u64::MAX.to_le_bytes());
         let error = decode_manifest(&bytes, BUILD).unwrap_err();
         assert!(
-            matches!(&error, BundleError::Encoding(cause) if cause.to_string() == "native manifest length does not match its body table")
+            matches!(&error, BundleError::Encoding(cause) if *cause == "native manifest length does not match its body table")
         );
 
         manifest.helper_abi.push('!');
@@ -389,7 +476,7 @@ mod tests {
         manifest.build_contract.push('!');
         assert!(
             matches!(decode_raw(&manifest), Err(BundleError::Encoding(cause))
-            if cause.to_string() == "native manifest contract string too long")
+            if cause == "native manifest contract string too long")
         );
     }
 

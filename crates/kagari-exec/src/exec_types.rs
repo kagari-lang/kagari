@@ -1,4 +1,5 @@
 use crate::{
+    canonical,
     declarations::{ConstDef, FnDecl, NativeDeclaration, TraitDef, TypeDeclaration, TypeDef},
     exec_types::{
         bridges::InterfaceTableKey, identity::last_segment, inherent::InherentTable,
@@ -6,7 +7,6 @@ use crate::{
     },
     statics::StaticContract,
 };
-use bincode::{DefaultOptions, Options};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -97,12 +97,9 @@ impl PublicItem {
             Self::InherentTable(table) => Some(&table.declaration),
             _ => None,
         };
-        let codec = DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_little_endian();
         let encoded = if let Some(declaration) = declaration {
             let encoding = PortableDefinitionTable::encode([declaration])?;
-            codec.serialize(&(encoding.reference(declaration)?, encoding.table))
+            canonical::bytes(&(encoding.reference(declaration)?, encoding.table))
         } else if let Self::InterfaceTable(table) = self {
             let cancel = CancellationToken::default();
             let mut references = Vec::new();
@@ -119,7 +116,7 @@ impl PublicItem {
             let encoding = PortableDefinitionTable::encode(&references)?;
             let key = InterfaceTableKeyRecord::encode(&table.key, &encoding, &cancel)
                 .map_err(|_| PortableDefinitionError::InvalidRecord)?;
-            codec.serialize(&(key, encoding.table))
+            canonical::bytes(&(key, encoding.table))
         } else {
             return Ok(format!("{}:{}", self.category(), self.name()));
         }

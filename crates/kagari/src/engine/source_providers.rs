@@ -12,7 +12,6 @@ use crate::{
         fingerprint::{write_demands, write_module},
     },
 };
-use bincode::serialize_into;
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -21,7 +20,10 @@ use kagari_base::{
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_source::LIBRARY as FOUNDATION;
-use kagari_exec::declarations::{collection::CollectionDemand, executable::ExecutableModule};
+use kagari_exec::{
+    canonical,
+    declarations::{collection::CollectionDemand, executable::ExecutableModule},
+};
 use kagari_hir::host_declarations::Evidence;
 use kagari_sema::{
     analysis::error::AnalysisError, compile_input::program::SourceInputError,
@@ -545,7 +547,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
             }
         }
     };
-    serialize_into(
+    canonical::write(
         &mut hasher,
         &(
             providers.standalone,
@@ -566,7 +568,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
     let check = || cancel.check().map_err(|_| EmbeddingError::Cancelled);
     for (package, scope) in providers.packages.scopes() {
         check()?;
-        serialize_into(
+        canonical::write(
             &mut hasher,
             &(
                 package,
@@ -580,7 +582,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
     for (module, file) in &providers.files {
         check()?;
         let text = file.text().as_bytes();
-        serialize_into(&mut hasher, &(module, text.len())).map_err(|e| error(&e))?;
+        canonical::write(&mut hasher, &(module, text.len())).map_err(|e| error(&e))?;
         for chunk in text.chunks(64 * 1024) {
             check()?;
             hasher.update(chunk);

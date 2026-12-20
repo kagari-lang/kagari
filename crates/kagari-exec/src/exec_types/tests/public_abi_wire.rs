@@ -1,20 +1,20 @@
 //! Public ABI codec ownership, canonical references and untrusted file limits.
-use crate::declarations::{
-    AssociatedConstDef, ConstDef, FieldDef, FnDecl, TraitDef, TypeDef, TypeDefKind,
-    callable::{CallableImplementation, MethodPolicy},
-    host::HostCallPolicy,
+use crate::{
+    declarations::{
+        AssociatedConstDef, ConstDef, FieldDef, FnDecl, TraitDef, TypeDef, TypeDefKind,
+        callable::{CallableImplementation, MethodPolicy},
+        host::HostCallPolicy,
+    },
+    decode_limits::{MAX_NESTED_RECORDS, excessive_sequence},
+    exec_types::{InterfaceTable, PublicItem, inherent::InherentTable, wire::PublicItemRecord},
 };
-use crate::decode_limits::MAX_NESTED_RECORDS;
-use crate::exec_types::{
-    InterfaceTable, PublicItem, inherent::InherentTable, wire::PublicItemRecord,
-};
-use bincode::{DefaultOptions, Options};
-use kagari_base::identity::definition::DefinitionId;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity, references::DefinitionReferenceError,
-        references::DefinitionReferences, wire::PortableDefinitionTable,
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
+        wire::PortableDefinitionTable,
     },
 };
 use kagari_types::{
@@ -24,14 +24,8 @@ use kagari_types::{
     ty::{GenericBound, GenericParam, NominalTy, Ty},
     visibility::Visibility,
 };
+use postcard::{from_bytes, to_allocvec};
 use std::collections::{BTreeMap, HashSet};
-
-fn codec() -> impl Options {
-    DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
-        .reject_trailing_bytes()
-}
 
 fn items(reverse: bool) -> Vec<PublicItem> {
     let root = DefinitionId::root(ModuleIdentity::single_file("abi.kgr")).unwrap();
@@ -225,7 +219,7 @@ fn encode(item: &PublicItem) -> Vec<u8> {
     .unwrap();
     let encoding = PortableDefinitionTable::encode(&ids).unwrap();
     let record = PublicItemRecord::encode(item, &encoding, &cancel).unwrap();
-    codec().serialize(&(record, encoding.table)).unwrap()
+    to_allocvec(&(record, encoding.table)).unwrap()
 }
 
 #[test]
@@ -241,12 +235,12 @@ fn public_abi_records_roundtrip_independently_constructed_ids_and_preserve_bindi
         let bytes = encode(item);
         assert_eq!(bytes, encode(other));
         let (wire, table): (PublicItemRecord, PortableDefinitionTable) =
-            codec().deserialize(&bytes).unwrap();
+            from_bytes(&bytes).unwrap();
         let decoding = table.decode(&Default::default()).unwrap();
         let value = wire.decode(&decoding, &cancel).unwrap();
         assert_eq!(&value, item);
         let (wire, table): (PublicItemRecord, PortableDefinitionTable) =
-            codec().deserialize(&bytes).unwrap();
+            from_bytes(&bytes).unwrap();
         let cancelled = CancellationToken::default();
         cancelled.cancel();
         assert!(matches!(
@@ -266,19 +260,15 @@ fn public_abi_reader_bounds_declarations_before_reading_elements() {
         MethodPolicy::default(),
         "read",
     );
-    let generics = codec().serialize(&(&header, 0u32, u64::MAX)).unwrap();
+    let mut generics = to_allocvec(&(&header, 0u32)).unwrap();
+    generics.extend(excessive_sequence(MAX_NESTED_RECORDS + 1));
     {
         let bytes = generics;
-        let error = match codec().deserialize::<PublicItemRecord>(&bytes) {
+        let error = match from_bytes::<PublicItemRecord>(&bytes) {
             Ok(_) => panic!("accepted an unbounded signature vector"),
             Err(error) => error,
         };
-        assert!(
-            error
-                .to_string()
-                .contains("nested declaration count limit exceeded"),
-            "{error}"
-        );
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
     }
 }
 
@@ -298,8 +288,7 @@ fn public_abi_writer_enforces_nested_signature_counts() {
         .resize(MAX_NESTED_RECORDS, parameter.clone());
     let value = PublicItem::Function(function.clone());
     let bytes = encode(&value);
-    let (wire, table): (PublicItemRecord, PortableDefinitionTable) =
-        codec().deserialize(&bytes).unwrap();
+    let (wire, table): (PublicItemRecord, PortableDefinitionTable) = from_bytes(&bytes).unwrap();
     assert_eq!(
         wire.decode(
             &table.decode(&Default::default()).unwrap(),
@@ -324,6 +313,6 @@ fn public_abi_writer_enforces_nested_signature_counts() {
         .unwrap();
     let encoding = PortableDefinitionTable::encode(&ids).unwrap();
     let wire = PublicItemRecord::encode(&value, &encoding, &cancel).unwrap();
-    let error = codec().serialize(&wire).unwrap_err();
-    assert_eq!(error.to_string(), "nested declaration count limit exceeded");
+    let error = to_allocvec(&wire).unwrap_err();
+    assert_eq!(error, postcard::Error::SerdeSerCustom);
 }

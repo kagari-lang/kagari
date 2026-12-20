@@ -8,13 +8,16 @@ use crate::source::lower::{
     state::FunctionLowerer,
     support::lower_scalar,
 };
-use bincode::{DefaultOptions, Options, serialize};
-use blake3::{derive_key, hash};
+use blake3::Hasher;
 use kagari_base::{
     identity::{definition::DefinitionId, wire::PortableDefinitionTable},
     span::Span,
 };
-use kagari_exec::abi::representation::{ValueType, semantic_representation};
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    canonical,
+    record_io::Comparison,
+};
 use kagari_hir::hir::{
     expr::ExprKind,
     item::function::{Function, FunctionKind},
@@ -35,6 +38,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+use postcard::{take_from_bytes, to_allocvec};
 use serde::{Deserialize, Serialize};
 
 type Digest = [u8; 32];
@@ -70,7 +74,9 @@ pub(super) struct Query<'a> {
 
 fn declaration(id: &DefinitionId) -> Option<Digest> {
     let portable = PortableDefinitionTable::encode([id]).ok()?;
-    Some(*hash(&serialize(&portable.table).ok()?).as_bytes())
+    let mut hash = Hasher::new();
+    canonical::write(&mut hash, &portable.table).ok()?;
+    Some(*hash.finalize().as_bytes())
 }
 
 fn scalar(ty: &Ty) -> Option<BuiltinType> {
@@ -196,9 +202,11 @@ impl<'a> Query<'a> {
             return None;
         }
         // Compare canonical bytes so signed zero and all float bits survive.
-        let operand = serialize(&operation).ok()?;
+        let operand = canonical::bytes(&operation).ok()?;
         let inputs = (declaration(owner)?, arguments, params, output, &operand);
-        let key = derive_key("kagari scalar return MIR", &serialize(&inputs).ok()?);
+        let mut hash = Hasher::new_derive_key("kagari scalar return MIR");
+        canonical::write(&mut hash, &inputs).ok()?;
+        let key = *hash.finalize().as_bytes();
         Some(Self {
             session,
             key,
@@ -211,26 +219,29 @@ impl<'a> Query<'a> {
     }
 
     fn matches(&self, record: &Record) -> bool {
+        let mut comparison = Comparison::new(&self.operand);
         record.semantic == self.result
             && record.representation == semantic_representation(&Ty::builtin(self.result))
-            && serialize(&record.operation).is_ok_and(|bytes| bytes == self.operand)
+            && canonical::write(&mut comparison, &record.operation).is_ok()
+            && comparison.matches()
     }
 
     pub(super) fn candidate(&self) -> Option<Record> {
         let bytes = self.session.candidate(&self.key)?;
-        let record = DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_limit(128)
-            .reject_trailing_bytes()
-            .deserialize(bytes)
-            .ok()?;
+        if bytes.len() > 128 {
+            return None;
+        }
+        let (record, trailing) = take_from_bytes(bytes).ok()?;
+        if !trailing.is_empty() {
+            return None;
+        }
         self.matches(&record).then_some(record)
     }
 
     pub(super) fn record(&self, mir: &MirFunction, planner: &InstancePlanner<'_>) {
         if let Some(record) = Record::capture(mir, planner, self.span)
             && self.matches(&record)
-            && let Ok(bytes) = serialize(&record)
+            && let Ok(bytes) = to_allocvec(&record)
         {
             self.session.record(self.key, bytes);
         }

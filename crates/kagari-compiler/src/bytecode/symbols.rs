@@ -1,6 +1,6 @@
 //! Translate compiler placements to opaque Compact symbols. Only this side of
 //! the boundary knows that two differently numbered impls have the same owner.
-use bincode::serialize;
+use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -10,16 +10,19 @@ use kagari_base::{
         wire::PortableDefinitionTable,
     },
 };
-use kagari_exec::exec_types::{
-    ConcreteFunctionIdentity,
-    named::{
-        NamedContract, NamedDeclaration,
-        correspondence::{
-            DeclarationCorrespondence,
-            normalization::{DefinitionNormalization, NormalizeDefinitions},
+use kagari_exec::{
+    canonical,
+    exec_types::{
+        ConcreteFunctionIdentity,
+        named::{
+            NamedContract, NamedDeclaration,
+            correspondence::{
+                DeclarationCorrespondence,
+                normalization::{DefinitionNormalization, NormalizeDefinitions},
+            },
         },
+        wire::module::ConcreteFunctionIdentityRecord,
     },
-    wire::module::ConcreteFunctionIdentityRecord,
 };
 use std::collections::HashMap;
 
@@ -91,9 +94,10 @@ impl Symbols {
             let encoding = PortableDefinitionTable::encode(&definitions)
                 .map_err(|_| DefinitionReferenceError::InvalidContract)?;
             let identity = ConcreteFunctionIdentityRecord::encode(&key, &encoding, cancel)?;
-            let data = serialize(&(encoding.table, identity))
+            let mut hash = Hasher::new();
+            canonical::write(&mut hash, &(encoding.table, identity))
                 .map_err(|_| DefinitionReferenceError::InvalidContract)?;
-            let symbol = format!("$body.{}", blake3::hash(&data).to_hex());
+            let symbol = format!("$body.{}", hash.finalize().to_hex());
             key.declaration = DefinitionId::root(id.module().clone())
                 .and_then(|root| root.child(DefinitionKind::Function, &symbol, 0))
                 .map_err(|_| DefinitionReferenceError::LimitExceeded)?;

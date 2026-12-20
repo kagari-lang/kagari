@@ -4,7 +4,6 @@ use crate::abi::{
     native_call::EXECUTION_CANCELLATION,
     version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
 };
-use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 pub const MAGIC: [u8; 4] = *b"KGAO";
 pub const FORMAT: u16 = 1;
@@ -19,7 +18,7 @@ pub const BYTECODE_FILE: &str = "program.kbc";
 pub const IMAGE_FILE: &str = "program.dll";
 
 /// One exact body of the digest-bound Compact program, not a dispatch slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeBody {
     /// Program-wide function slot.
     pub function: u32,
@@ -34,7 +33,7 @@ pub struct NativeBody {
 }
 
 /// Which script bindings the producer can assume for the life of this image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateMode {
     /// The installation accepts no successors.
     Static,
@@ -44,17 +43,13 @@ pub enum UpdateMode {
 
 /// Metadata for one image and its complete bytecode product. The bodies are
 /// sorted by function slot and may cover only a subset of the program.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeBundleManifest {
     pub magic: [u8; 4],
     pub format: u16,
-    #[serde(deserialize_with = "contract_string")]
     pub build_contract: String,
-    #[serde(deserialize_with = "contract_string")]
     pub runtime_abi: String,
-    #[serde(deserialize_with = "contract_string")]
     pub helper_abi: String,
-    #[serde(deserialize_with = "contract_string")]
     pub target: String,
     /// Execution cancellation policy of the native-code producer.
     pub cancellation: bool,
@@ -92,13 +87,4 @@ impl NativeBundleManifest {
 /// DLL export name derived from a program-wide function slot.
 pub fn symbol(function: u32) -> String {
     format!("kagari_compact_{function}")
-}
-
-fn contract_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    // The wire decoder borrows from its input slice; only copy a bounded value.
-    let value = <&str>::deserialize(deserializer)?;
-    if value.len() > 64 {
-        return Err(Error::custom("native manifest contract string too long"));
-    }
-    Ok(value.into())
 }

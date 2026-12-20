@@ -76,10 +76,19 @@ where
     bounded_unique_map(deserializer, MAX_NESTED_RECORDS, "associated type")
 }
 
+/// Postcard gives a sequence length hint only if that many bytes remain.
+/// A bad first varint would fail at the codec if a visitor read an element.
+#[cfg(test)]
+pub(crate) fn excessive_sequence(count: usize) -> Vec<u8> {
+    let mut bytes = postcard::to_allocvec(&count).unwrap();
+    bytes.resize(bytes.len() + count, 0xff);
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bincode::Options;
+    use postcard::{from_bytes, to_allocvec};
 
     #[test]
     fn declared_sequence_counts_preflight_before_elements() {
@@ -91,20 +100,18 @@ mod tests {
             _nested: Vec<u8>,
         }
 
-        for (index, (count, expected)) in [
-            (1_000_001_u64, "artifact table count limit exceeded"),
-            (4_097, "nested declaration count limit exceeded"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut bytes = vec![0; index * 8]; // Empty preceding sequences.
-            bytes.extend_from_slice(&count.to_le_bytes());
-            let error = bincode::DefaultOptions::new()
-                .with_fixint_encoding()
-                .deserialize::<Counts>(&bytes)
-                .unwrap_err();
-            assert_eq!(error.to_string(), expected);
+        for (index, count) in [1_000_001usize, 4_097].into_iter().enumerate() {
+            let mut bytes = vec![0; index];
+            bytes.extend(to_allocvec(&count).unwrap());
+            assert_eq!(
+                from_bytes::<Counts>(&bytes).unwrap_err(),
+                postcard::Error::DeserializeUnexpectedEnd
+            );
+            bytes.resize(bytes.len() + count, 0xff);
+            assert_eq!(
+                from_bytes::<Counts>(&bytes).unwrap_err(),
+                postcard::Error::SerdeDeCustom
+            );
         }
     }
 
@@ -119,42 +126,37 @@ mod tests {
             BTreeMap<PortableDefinitionRef, u8>,
         );
 
-        let options = bincode::DefaultOptions::new().with_fixint_encoding();
-        let bytes = options.serialize(&BTreeMap::from([(3_u32, 7_u8)])).unwrap();
-        let map: Associated = options.deserialize(&bytes).unwrap();
+        let bytes = to_allocvec(&BTreeMap::from([(3_u32, 7_u8)])).unwrap();
+        let map: Associated = from_bytes(&bytes).unwrap();
         assert_eq!(map.0.len(), 1);
         let (key, value) = map.0.first_key_value().unwrap();
         assert_eq!((key.index(), *value), (3, 7));
-        assert_eq!(options.serialize(&map).unwrap(), bytes);
+        assert_eq!(to_allocvec(&map).unwrap(), bytes);
 
         // Same framing as the binary map, with valid keys in reverse order.
-        let reversed = options.serialize([(3u32, 7u8), (1, 8)].as_slice()).unwrap();
-        let error = options.deserialize::<Associated>(&reversed).unwrap_err();
-        assert_eq!(error.to_string(), "unordered associated type key");
+        let reversed = to_allocvec([(3u32, 7u8), (1, 8)].as_slice()).unwrap();
+        let error = from_bytes::<Associated>(&reversed).unwrap_err();
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
 
         let oversized = (MAX_NESTED_RECORDS + 1) as u64;
-        let error = options
-            .deserialize::<Associated>(&oversized.to_le_bytes())
-            .unwrap_err();
-        assert_eq!(error.to_string(), "associated type count limit exceeded");
+        let error = from_bytes::<Associated>(&to_allocvec(&oversized).unwrap()).unwrap_err();
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
 
         let map = Associated(
             (0..oversized as u32)
-                .map(|key| (options.deserialize(&key.to_le_bytes()).unwrap(), 7))
+                .map(|key| (from_bytes(&to_allocvec(&key).unwrap()).unwrap(), 7))
                 .collect(),
         );
-        let error = options.serialize(&map).unwrap_err();
-        assert_eq!(error.to_string(), "associated type count limit exceeded");
+        let error = to_allocvec(&map).unwrap_err();
+        assert_eq!(error, postcard::Error::SerdeSerCustom);
     }
 
     #[test]
     fn reserved_byte_accepts_and_serializes_only_zero() {
-        let zero = bincode::deserialize::<ReservedZero>(&[0]).unwrap();
-        assert_eq!(bincode::serialize(&zero).unwrap(), [0]);
-        assert_eq!(bincode::serialize(&ReservedZero::default()).unwrap(), [0]);
-        let error = bincode::deserialize::<ReservedZero>(&[1])
-            .map(|_| ())
-            .unwrap_err();
-        assert_eq!(error.to_string(), "nonzero reserved wire byte");
+        let zero = from_bytes::<ReservedZero>(&[0]).unwrap();
+        assert_eq!(to_allocvec(&zero).unwrap(), [0]);
+        assert_eq!(to_allocvec(&ReservedZero::default()).unwrap(), [0]);
+        let error = from_bytes::<ReservedZero>(&[1]).map(|_| ()).unwrap_err();
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
     }
 }

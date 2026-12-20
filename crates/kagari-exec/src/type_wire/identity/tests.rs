@@ -1,11 +1,11 @@
 use super::*;
-use bincode::{DefaultOptions, Options};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     language::binding,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, TyKind},
 };
+use postcard::{from_bytes, to_allocvec};
 
 fn path(kind: DefinitionKind, name: &str) -> DefinitionId {
     DefinitionId::root(ModuleIdentity::single_file("types.kgr"))
@@ -75,24 +75,17 @@ fn fixture(reverse: bool) -> Vec<Ty> {
     ]
 }
 
-fn codec() -> impl Options {
-    DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
-}
-
 #[test]
 fn portable_types_preserve_every_reference_and_use_canonical_bytes() {
     let types = fixture(false);
     let cancel = CancellationToken::default();
     let encoded = PortableTypes::encode(&types, &cancel).unwrap();
-    let bytes = codec().serialize(&encoded).unwrap();
+    let bytes = to_allocvec(&encoded).unwrap();
     let separately_constructed = fixture(true);
     let second = PortableTypes::encode(&separately_constructed, &cancel).unwrap();
-    assert_eq!(bytes, codec().serialize(&second).unwrap());
+    assert_eq!(bytes, to_allocvec(&second).unwrap());
     assert_eq!(
-        codec()
-            .deserialize::<PortableTypes>(&bytes)
+        from_bytes::<PortableTypes>(&bytes)
             .unwrap()
             .decode(&cancel)
             .unwrap(),
@@ -149,9 +142,7 @@ fn out_of_range_wire_references_fail_before_adoption() {
     }
     let encoding = PortableDefinitionTable::encode([&deep]).unwrap();
     portable.types[0] = WireType::encode(&Ty::host(deep), &encoding, &cancel).unwrap();
-    let portable = codec()
-        .deserialize::<PortableTypes>(&codec().serialize(&portable).unwrap())
-        .unwrap();
+    let portable = from_bytes::<PortableTypes>(&to_allocvec(&portable).unwrap()).unwrap();
     assert!(matches!(
         portable.decode(&cancel),
         Err(IdentityTransformError::Identity(

@@ -33,8 +33,7 @@ use kagari_types::{
     ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
-use std::assert_matches;
-use std::slice;
+use std::{assert_matches, slice};
 
 fn raw(source: &str) -> MirModule {
     lower_root(&common::program_ok(source), &Default::default())
@@ -170,8 +169,8 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
     });
     assert_eq!(encoded, expected);
     let portable = PortableTypes::encode(slice::from_ref(&encoded), &Default::default()).unwrap();
-    let bytes = bincode::serialize(&portable).unwrap();
-    let decoded = bincode::deserialize::<PortableTypes>(&bytes)
+    let bytes = postcard::to_allocvec(&portable).unwrap();
+    let decoded = postcard::from_bytes::<PortableTypes>(&bytes)
         .unwrap()
         .decode(&Default::default())
         .unwrap();
@@ -179,7 +178,7 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
     let bare = &module.enumerations[enumeration].variants[0].payload[0];
     assert_ne!(
         bytes,
-        bincode::serialize(
+        postcard::to_allocvec(
             &PortableTypes::encode(slice::from_ref(bare), &Default::default()).unwrap()
         )
         .unwrap()

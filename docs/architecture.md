@@ -1044,8 +1044,9 @@ stdlib    -> types, runtime registration/checked execution API
 ```
 
 `kagari-base` has no reverse semantic dependency. `kagari-types` depends on
-neither `kagari-exec`, frontend nor runtime. HIR does not depend on Sema;
-neither depends on `kagari-exec` or `bincode`. The compiler's `source` feature
+neither `kagari-exec`, frontend nor runtime. HIR depends on neither Sema
+nor Postcard. Sema already uses Postcard slices for its private checked-body
+cache. Both remain independent of `kagari-exec`. The compiler's `source` feature
 consumes Sema and HIR; compiler core, `kagari-exec`, backends and runtime keep
 their source-free boundaries.
 Codegen/backends consume MIR and executable contracts, not runtime or stdlib.
@@ -2069,6 +2070,32 @@ with each adapter. Native/engine tests, actual editor-host checks and manual vis
 acceptance provide different evidence and must not be conflated. The
 [editor guide](../editors/README.md#validation-scope) records the tested environment
 and selected acceptance boundaries; the roadmap retains unrun CI/platform scope.
+
+## Canonical keys and stored records
+
+`kagari-exec::canonical` writes ordered Serde projections into a digest
+or comparison key. Counts are little-endian u64, variant indices u32,
+booleans and option tags u8. Scalars preserve their bits. Strings carry
+their UTF-8 byte length. Field order and collection order belong to the
+producer. This grammar has no storage reader.
+
+Compiler library headers and module identities, private scalar MIR records,
+offline Native registrar data and KHST payloads use the Postcard 1 wire
+format. The owner of each complete record checks exact consumption.
+KHST carries a digest of the transfer payload. After checking declarations,
+the receiver checks their canonical encoding and derives the semantic
+fingerprint from the same ordered projection used at registration. Neither
+digest grants authority. Compiler metadata still binds the exact companion
+bytes, independently of semantic interface equivalence.
+
+KGAO v1 uses little endian. In order the manifest contains `KGAO`, a u16
+format, four UTF-8 strings (build, Runtime ABI, helper ABI, target) with
+u64 byte lengths up to 64 each, a cancellation byte (0 or 1), a u32 update
+mode (0 static, 1 reloadable), two 32-byte digests (bytecode, image) and
+a u64 body count. Each row is five u32 fields in order (function, module,
+entry PC, stack bytes, code bytes). The count must cover the exact remaining
+bytes before allocation. Admission still checks the deployment contract,
+body order, bounds, both digests and correspondence to verified functions.
 
 ## Baseline Cranelift native execution
 

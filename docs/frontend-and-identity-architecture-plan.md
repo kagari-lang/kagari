@@ -831,17 +831,13 @@ regeneration. Structure, Rust and changed fixture format, workspace all-target
 Clippy and diff checks passed. The baseline Runtime diagnostic remains separate;
 full workspace and exhaustive feature/backend matrices remain CI-only.
 
-### Follow-up after FA03 — Replace the unmaintained artifact codec
+### Auxiliary storage after FA03
 
-[RustSec RUSTSEC-2025-0141](https://rustsec.org/advisories/RUSTSEC-2025-0141.html)
-reports that upstream permanently stopped maintaining `bincode`. This is an
-unmaintained advisory, not a reported vulnerability in `1.3.3`. FA03 moves
-codec ownership without changing the encoding; replacing `bincode` is not an
-FA03 acceptance gate.
-
-The [D01–D05 roadmap](implementation-roadmap.md#dependency-and-codec-refresh-before-04)
-owns this migration. The Compact envelope and records already have an explicit
-encoding. Auxiliary storage and canonical identities remain separate concerns.
+[D01–D05](implementation-roadmap.md#dependency-and-codec-refresh-before-04)
+replaced the historical bincode dependency referenced above. The
+[canonical key contract](architecture.md#canonical-keys-and-stored-records)
+retains the original fixed-width identity bytes separately from Postcard
+storage. HIR and base production code do not depend on either storage codec.
 
 ---
 

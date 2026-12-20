@@ -177,14 +177,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bincode::Options;
+    use serde::de::value::{Error as ValueError, MapDeserializer};
 
     #[test]
     fn declared_map_count_preflights_before_entries() {
-        let bytes = 3_u64.to_le_bytes();
-        let options = bincode::DefaultOptions::new().with_fixint_encoding();
-        let mut deserializer = bincode::Deserializer::from_slice(&bytes, options);
-        let error = bounded_unique_map::<_, u16, u8>(&mut deserializer, 2, "test map").unwrap_err();
+        let entries = [(0u16, 0u8); 3].into_iter();
+        let deserializer = MapDeserializer::<_, ValueError>::new(entries);
+        let error = bounded_unique_map::<_, u16, u8>(deserializer, 2, "test map").unwrap_err();
         assert_eq!(error.to_string(), "test map count limit exceeded");
     }
 

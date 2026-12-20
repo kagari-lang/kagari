@@ -7,7 +7,6 @@ use crate::source::{
     lower::{MirLoweringError, module_contract},
     provenance::update::{SourceBodyKind, SourceEvidence, library},
 };
-use bincode::serialize_into;
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -19,7 +18,9 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
+    canonical,
     exec_types::{ModuleContract, wire::module::ModuleContractRecord},
+    record_io::Buffer,
     type_wire::WireType,
 };
 use kagari_hir::{
@@ -29,10 +30,7 @@ use kagari_hir::{
 use kagari_sema::resolver::resolved::ResolvedName;
 use kagari_types::{names::NameNamespace, ty::Ty, visibility::Visibility};
 use serde::Serialize;
-use std::{
-    collections::BTreeSet,
-    io::{self, Error as IoError, Write},
-};
+use std::collections::BTreeSet;
 
 /// Canonical compiler records and the subset digest used for semantic reuse.
 #[derive(Debug)]
@@ -257,21 +255,10 @@ impl Names {
 
 struct Output(Vec<u8>);
 
-impl Write for Output {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.try_reserve(bytes.len()).map_err(IoError::other)?;
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 impl Output {
     fn record(&mut self, value: &impl Serialize) -> Result<(), UnitError> {
-        serialize_into(self, value).map_err(|_| UnitError::Limit)
+        canonical::write(&mut Buffer::new(&mut self.0, usize::MAX), value)
+            .map_err(|_| UnitError::Limit)
     }
 
     fn declarations(

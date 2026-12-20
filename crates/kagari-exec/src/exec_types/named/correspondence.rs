@@ -1,11 +1,13 @@
 //! Semantic correspondence of authored declaration headers across publications.
 pub mod normalization;
 
-use crate::exec_types::{
-    identity::{identity_error, wire_error},
-    named::{NamedContract, NamedDeclaration, wire::NamedDeclarationRecord},
+use crate::{
+    canonical,
+    exec_types::{
+        identity::{identity_error, wire_error},
+        named::{NamedContract, NamedDeclaration, wire::NamedDeclarationRecord},
+    },
 };
-use bincode::{DefaultOptions, Options};
 use blake3::hash;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -234,12 +236,7 @@ impl DeclarationCorrespondence {
         let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
         let wire = NamedDeclarationRecord::encode(record, &encoding, cancel)?;
         let encoded = (encoding.table, wire);
-        let codec = DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_little_endian();
-        codec
-            .serialize(&encoded)
-            .map_err(|_| DefinitionReferenceError::InvalidContract)
+        canonical::bytes(&encoded).map_err(|_| DefinitionReferenceError::InvalidContract)
     }
 }
 

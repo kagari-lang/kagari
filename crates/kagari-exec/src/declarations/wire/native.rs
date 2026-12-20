@@ -17,7 +17,7 @@ use kagari_types::language::operation::NativeCallableRequirement;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 // The legacy record started with an Option tag (0 or 1). Fail closed before
-// bincode can reinterpret that record's remaining fields in the new layout.
+// a positional decoder can reinterpret that record's remaining fields in the new layout.
 const NATIVE_DECLARATION_TAG: u8 = b'N';
 
 fn deserialize_native_declaration_tag<'de, D: Deserializer<'de>>(

@@ -72,13 +72,15 @@ def check_shared_layer_boundaries(output: Path) -> None:
     allowed = {
         "base": {"base"},
         "image-data": {"image-data"},
+        "std-profile": {"std-profile"},
         "types": {"base", "types"},
         "exec": {"base", "types", "exec"},
-        **dict.fromkeys(sorted(base_tools - {"format"}), base_layer),
+        **dict.fromkeys(sorted(base_tools - {"format", "std-source"}), base_layer),
+        "std-source": base_layer | {"std-profile"},
         "format": {"base", "format", "source", "syntax"},
         "hir": hir_layer,
         "sema": sema_layer,
-        "analyzer": frontend_layer,
+        "analyzer": frontend_layer | {"std-profile"},
         "lint": frontend_layer - {"format"},
     }
     for crate, allowed_crates in allowed.items():
@@ -90,8 +92,13 @@ def check_shared_layer_boundaries(output: Path) -> None:
             features=features, all_targets=True, offline=False,
         )
         restricted = (packages & workspace) | {name for name in packages if name.startswith("kagari-")}
-        if crate != "exec":
-            restricted |= packages & {"bincode"}
+        # Sema already persists checked bodies with the slice-only codec.
+        # Its consumers may reach that dependency only through Sema.
+        if crate != "exec" and "kagari-sema" not in packages:
+            restricted |= packages & {"postcard"}
+        if crate not in {"sema", "exec"}:
+            owner = next(item for item in metadata["packages"] if item["name"] == f"kagari-{crate}")
+            assert not any(d["name"] == "postcard" and d["kind"] != "dev" for d in owner["dependencies"]), crate
         unexpected = restricted - {f"kagari-{name}" for name in allowed_crates}
         if unexpected:
             raise SystemExit(f"{label}: forbidden dependencies: {', '.join(sorted(unexpected))}")
@@ -109,7 +116,7 @@ def check_semantic_feature_boundaries(output: Path) -> None:
     semantic = {"kagari-hir", "kagari-sema"}
     cases = [
         ("hir-tests", "kagari-hir", ("--all-features",), "normal,build,dev",
-         {"kagari-hir"}, {"kagari-sema", "kagari-analyzer", "kagari-exec", "bincode"}),
+         {"kagari-hir"}, {"kagari-sema", "kagari-analyzer", "kagari-exec", "postcard"}),
         ("compiler-artifact", "kagari-compiler", ("--no-default-features",), "normal,build",
          set(), semantic | {"kagari-source", "kagari-syntax"}),
         ("compiler-source", "kagari-compiler", ("--no-default-features", "--features", "source"), "normal,build",
@@ -256,6 +263,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
         "--filter-platform", host,
     ], cwd=ROOT, text=True))
     packages = {item["id"]: item for item in metadata["packages"]}
+    assert all(item["name"] != "bincode" for item in packages.values()), "retired bincode dependency"
     retired = {"kagari-common", "kagari-contract", "kagari-abi"} & {item["name"] for item in packages.values()}
     assert not retired, ("retired Kagari packages", sorted(retired))
     nodes = {item["id"]: item for item in metadata["resolve"]["nodes"]}

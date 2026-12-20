@@ -3,17 +3,14 @@
 //! Neither an implementation record nor a display origin is a filesystem path.
 use super::{Digest, Header, LibraryUnit, check, syntax};
 use crate::{CompileResult, engine::source::inputs::source_error, error::EmbeddingError};
-use bincode::{DefaultOptions, Options, serialize, serialize_into};
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::source::{COMPILER_FINGERPRINT, unit::Projection};
+use kagari_exec::{canonical, record_io::Comparison};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use postcard::{take_from_bytes, to_allocvec, to_io};
 use serde::{Serialize, de::DeserializeOwned};
-use std::{
-    borrow::Cow,
-    io::{self, ErrorKind, Write},
-    sync::Arc,
-};
+use std::{borrow::Cow, sync::Arc};
 
 const META: &[u8] = b"KMET\x01";
 const IMPL: &[u8] = b"KIMP\x01";
@@ -24,7 +21,7 @@ impl Header {
         // An ordinary helper body changes the exact pair key, but should
         // not propagate through a consumer's declaration dependencies.
         let mut hash = Hasher::new_derive_key("kagari selected library interface v1");
-        serialize_into(
+        canonical::write(
             &mut hash,
             &(
                 &self.compiler,
@@ -40,7 +37,7 @@ impl Header {
         )
         .map_err(invalid)?;
         for (alias, edge) in &self.dependencies {
-            serialize_into(&mut hash, &(alias, &edge.owner, edge.interface)).map_err(invalid)?;
+            canonical::write(&mut hash, &(alias, &edge.owner, edge.interface)).map_err(invalid)?;
         }
         Ok(*hash.finalize().as_bytes())
     }
@@ -59,7 +56,7 @@ impl LibraryUnit {
         files.sort_unstable_by(|a, b| a.module_identity().cmp(b.module_identity()));
         for file in files {
             check(cancel)?;
-            let identity = serialize(file.module_identity()).map_err(invalid)?;
+            let identity = to_allocvec(file.module_identity()).map_err(invalid)?;
             frame(&mut implementation, &identity)?;
             let length_field = implementation.len();
             implementation.try_reserve(4).map_err(invalid)?;
@@ -69,7 +66,7 @@ impl LibraryUnit {
             implementation[length_field..length_field + 4].copy_from_slice(&length.to_le_bytes());
         }
         let mut metadata = META.to_vec();
-        let encoded = serialize(&header).map_err(invalid)?;
+        let encoded = to_allocvec(&header).map_err(invalid)?;
         frame(&mut metadata, &encoded)?;
         metadata.extend_from_slice(&digest(&implementation[PREFIX..], cancel)?);
         let interface = header.interface(projection.interface)?;
@@ -207,30 +204,16 @@ fn digest(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<Digest> {
     Ok(*hash.finalize().as_bytes())
 }
 
-struct RecordComparison<'a>(&'a [u8]);
-
-impl Write for RecordComparison<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 = self.0.strip_prefix(bytes).ok_or(ErrorKind::InvalidData)?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 fn record<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> CompileResult<T> {
     // The slice reader checks each field against remaining bytes before copying.
-    let record = DefaultOptions::new()
-        .with_fixint_encoding()
-        .reject_trailing_bytes()
-        .deserialize(bytes)
-        .map_err(invalid)?;
-    let mut compare = RecordComparison(bytes);
+    let (record, trailing) = take_from_bytes(bytes).map_err(invalid)?;
+    if !trailing.is_empty() {
+        return Err(invalid("trailing record bytes"));
+    }
+    let mut compare = Comparison::new(bytes);
     // This also rejects repeated or reordered keys that deserialize into one map.
-    serialize_into(&mut compare, &record).map_err(invalid)?;
-    if !compare.0.is_empty() {
+    to_io(&record, &mut compare).map_err(invalid)?;
+    if !compare.matches() {
         return Err(invalid("noncanonical record"));
     }
     Ok(record)

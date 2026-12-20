@@ -352,15 +352,10 @@ fn children(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decode_limits::excessive_sequence;
     use crate::{decode_limits::MAX_NESTED_RECORDS, type_wire::identity::PortableTypes};
-    use bincode::Options;
     use kagari_base::identity::{DefinitionKind, ModuleIdentity, wire::PortableDefinitionTable};
-
-    fn codec() -> impl Options {
-        bincode::DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_little_endian()
-    }
+    use postcard::{from_bytes, to_allocvec};
 
     #[test]
     fn character_wire_type_is_distinct_from_u32() {
@@ -369,11 +364,11 @@ mod tests {
         let cancel = CancellationToken::default();
         let character = Ty::builtin(BuiltinType::Char);
         let wire = WireType::encode(&character, &encoding, &cancel).unwrap();
-        let bytes = codec().serialize(&wire).unwrap();
-        let decoded: WireType = codec().deserialize(&bytes).unwrap();
+        let bytes = to_allocvec(&wire).unwrap();
+        let decoded: WireType = from_bytes(&bytes).unwrap();
         assert_eq!(decoded.decode(&decoding, &cancel).unwrap(), character);
         let integer = WireType::encode(&Ty::builtin(BuiltinType::U32), &encoding, &cancel).unwrap();
-        assert_ne!(bytes, codec().serialize(&integer).unwrap());
+        assert_ne!(bytes, to_allocvec(&integer).unwrap());
     }
 
     #[test]
@@ -400,8 +395,8 @@ mod tests {
                 Node::Builtin(BuiltinType::I32),
                 Node::Builtin(BuiltinType::Bool),
             ];
-            let bytes = codec().serialize(&nodes).unwrap();
-            let wire = codec().deserialize::<WireType>(&bytes).unwrap();
+            let bytes = to_allocvec(&nodes).unwrap();
+            let wire = from_bytes::<WireType>(&bytes).unwrap();
             assert!(matches!(
                 wire.decode(&decoding, &Default::default()),
                 Err(IdentityTransformError::Type(
@@ -411,22 +406,16 @@ mod tests {
         }
         let oversized = vec![Node::Trait(owner, 0, vec![item; MAX_NESTED_RECORDS + 1])];
         assert_eq!(
-            codec().serialize(&oversized).unwrap_err().to_string(),
-            "nested declaration count limit exceeded"
+            to_allocvec(&oversized).unwrap_err(),
+            postcard::Error::SerdeSerCustom
         );
         // Supply the reader with a raw excessive count even though the
         // ordinary writer now refuses to emit one.
-        let mut bytes = codec()
-            .serialize(&vec![Node::Trait(owner, 0, vec![])])
-            .unwrap();
-        let count = bytes.len() - size_of::<u64>();
-        bytes[count..].copy_from_slice(&((MAX_NESTED_RECORDS + 1) as u64).to_le_bytes());
-        let error = codec().deserialize::<WireType>(&bytes).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("nested declaration count limit exceeded")
-        );
+        let mut bytes = to_allocvec(&vec![Node::Trait(owner, 0, vec![])]).unwrap();
+        assert_eq!(bytes.pop(), Some(0));
+        bytes.extend(excessive_sequence(MAX_NESTED_RECORDS + 1));
+        let error = from_bytes::<WireType>(&bytes).unwrap_err();
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
 
         let invalid = Ty::structure(NominalTy {
             declaration: trait_name,
@@ -445,9 +434,8 @@ mod tests {
             .decode(&Default::default())
             .unwrap();
         let decode = |nodes: Vec<Node>| {
-            let bytes = codec().serialize(&nodes).unwrap();
-            codec()
-                .deserialize::<WireType>(&bytes)
+            let bytes = to_allocvec(&nodes).unwrap();
+            from_bytes::<WireType>(&bytes)
                 .unwrap()
                 .decode(&decoding, &Default::default())
         };
@@ -468,15 +456,9 @@ mod tests {
                 ))
             ));
         }
-        let count_without_nodes = (MAX_NESTED_RECORDS as u64 + 1).to_le_bytes();
-        let error = codec()
-            .deserialize::<WireType>(&count_without_nodes)
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("nested declaration count limit exceeded")
-        );
+        let count_without_nodes = excessive_sequence(MAX_NESTED_RECORDS + 1);
+        let error = from_bytes::<WireType>(&count_without_nodes).unwrap_err();
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
         let at_limit = Ty::tuple(vec![Ty::builtin(BuiltinType::I32); MAX_NODES - 1]);
         assert!(at_limit.within_wire_limits());
         assert!(PortableTypes::encode(&[at_limit], &Default::default()).is_ok());

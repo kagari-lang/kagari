@@ -4,17 +4,20 @@
 //! Compact graph readers have no entry point for registering these records.
 
 use super::ExecutableModule;
-use crate::declarations::{
-    TypeDefKind,
-    callable::CallableImplementation,
-    verify::{type_definition_valid, validate_native_declarations},
-    wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
+use crate::{
+    declarations::{
+        TypeDefKind,
+        callable::CallableImplementation,
+        verify::{type_definition_valid, validate_native_declarations},
+        wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
+    },
+    record_io::Buffer,
 };
-use bincode::{DefaultOptions, Options};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, references::DefinitionReferences, wire::PortableDefinitionTable},
 };
+use postcard::{take_from_bytes, to_io};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -44,12 +47,6 @@ struct Registrar {
         serialize_with = "crate::decode_limits::write_table"
     )]
     owners: Vec<Owner>,
-}
-
-fn options() -> impl Options {
-    DefaultOptions::new()
-        .with_limit(LIMIT as u64)
-        .reject_trailing_bytes()
 }
 
 /// Write one trusted registrar line after the selected image identity.
@@ -94,12 +91,15 @@ pub fn write(
                 .map_err(|_| INVALID)?,
         });
     }
-    let bytes = options()
-        .serialize(&Registrar {
+    let mut bytes = Vec::new();
+    to_io(
+        &Registrar {
             ids: ids.table,
             owners,
-        })
-        .map_err(|_| INVALID)?;
+        },
+        Buffer::new(&mut bytes, LIMIT),
+    )
+    .map_err(|_| INVALID)?;
     map.push_str("registrar\t");
     for byte in bytes {
         write!(map, "{byte:02x}").unwrap();
@@ -136,7 +136,10 @@ pub fn read<'a>(
         .step_by(2)
         .map(|i| u8::from_str_radix(&data[i..i + 2], 16).map_err(|_| INVALID))
         .collect::<Result<Vec<_>, _>>()?;
-    let input: Registrar = options().deserialize(&bytes).map_err(|_| INVALID)?;
+    let (input, trailing) = take_from_bytes::<Registrar>(&bytes).map_err(|_| INVALID)?;
+    if !trailing.is_empty() {
+        return Err(INVALID);
+    }
     let ids = input.ids.decode(cancel).map_err(|_| INVALID)?;
     let mut allowed = owners.into_iter().collect::<BTreeSet<_>>();
     let mut result = Vec::new();

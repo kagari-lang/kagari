@@ -12,4 +12,5 @@ pub(crate) mod types;
 pub mod unit;
 
 /// Compiler identity included in source preparation and cache fingerprints.
-pub const COMPILER_FINGERPRINT: &str = concat!("kagari-compiler/", env!("CARGO_PKG_VERSION"));
+pub const COMPILER_FINGERPRINT: &str =
+    concat!("kagari-compiler/", env!("CARGO_PKG_VERSION"), "/postcard1");

@@ -20,7 +20,7 @@ use thiserror::Error;
 /// ```compile_fail
 /// use kagari_base::identity::definition::DefinitionId;
 /// fn serialize_id(id: DefinitionId) {
-///     let _ = bincode::serialize(&id);
+///     let _ = postcard::to_allocvec(&id);
 /// }
 /// ```
 #[derive(Clone)]

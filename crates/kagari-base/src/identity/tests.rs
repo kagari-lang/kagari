@@ -1,9 +1,11 @@
 use super::*;
-use bincode::Options;
+use postcard::{from_bytes, to_allocvec};
 use serde::de::value::{Error as ValueError, SeqDeserializer};
-use std::collections::{BTreeMap, HashMap};
-use std::hash::BuildHasherDefault;
-use std::hash::DefaultHasher;
+use std::{
+    collections::{BTreeMap, HashMap},
+    hash::BuildHasherDefault,
+    hash::DefaultHasher,
+};
 
 #[derive(Serialize)]
 struct ReferenceWire {
@@ -43,17 +45,15 @@ fn identity_key_agrees_across_navigation_and_wire() {
     let root = ModuleIdentity::root("p");
     let id = ModuleIdentity::new("p", ["ab", "c"]).unwrap();
     let hash = BuildHasherDefault::<DefaultHasher>::default();
-    let wire = codec()
-        .serialize(&ReferenceWire::new("p", &["ab", "c"]))
-        .unwrap();
-    assert_eq!(codec().serialize(&id).unwrap(), wire);
+    let wire = to_allocvec(&ReferenceWire::new("p", &["ab", "c"])).unwrap();
+    assert_eq!(to_allocvec(&id).unwrap(), wire);
     let deeper = id.child("leaf").unwrap();
     for same in [
         root.child("ab").unwrap().child("c").unwrap(),
         root.join(["ab", "c"]).unwrap(),
         deeper.parent().unwrap(),
         deeper.prefix(2).unwrap(),
-        codec().deserialize(&wire).unwrap(),
+        from_bytes(&wire).unwrap(),
     ] {
         assert_eq!(same, id);
         assert_eq!(same.cmp(&id), Ordering::Equal);
@@ -189,25 +189,18 @@ fn packed_byte_limit_is_inclusive_and_counts_utf8_not_separators() {
     let exact = ModuleIdentity::new("pkg", accepted).unwrap();
     assert_eq!(base.child("é").unwrap(), exact);
     assert_eq!(exact.child("").unwrap().path_len(), 3);
-    let wire = codec()
-        .serialize(&ReferenceWire::new("pkg", &accepted))
-        .unwrap();
-    assert_eq!(codec().deserialize::<ModuleIdentity>(&wire).unwrap(), exact);
+    let wire = to_allocvec(&ReferenceWire::new("pkg", &accepted)).unwrap();
+    assert_eq!(from_bytes::<ModuleIdentity>(&wire).unwrap(), exact);
     let rejected = [first.as_str(), "文"];
     assert_eq!(
         ModuleIdentity::new("pkg", rejected),
         Err(ModuleIdentityError::PathByteLimit)
     );
     assert_eq!(base.join(["文"]), Err(ModuleIdentityError::PathByteLimit));
-    let wire = codec()
-        .serialize(&ReferenceWire::new("pkg", &rejected))
-        .unwrap();
+    let wire = to_allocvec(&ReferenceWire::new("pkg", &rejected)).unwrap();
     assert_eq!(
-        codec()
-            .deserialize::<ModuleIdentity>(&wire)
-            .unwrap_err()
-            .to_string(),
-        "module identity path byte length limit exceeded"
+        from_bytes::<ModuleIdentity>(&wire).unwrap_err(),
+        postcard::Error::SerdeDeCustom
     );
 }
 
@@ -230,12 +223,6 @@ fn source_validation_remains_separate_from_representation() {
     assert_eq!(over.validate_source(), Err(ModuleIdentityError::PathLimit));
 }
 
-fn codec() -> impl Options {
-    bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
-}
-
 #[test]
 fn definition_kind_wire_tags_preserve_existing_order() {
     let kinds = [
@@ -256,9 +243,9 @@ fn definition_kind_wire_tags_preserve_existing_order() {
         DefinitionKind::HostType,
     ];
     for (tag, kind) in (0u32..).zip(kinds) {
-        let bytes = tag.to_le_bytes();
-        assert_eq!(codec().serialize(&kind).unwrap(), bytes);
-        assert_eq!(codec().deserialize::<DefinitionKind>(&bytes).unwrap(), kind);
+        let bytes = [tag as u8];
+        assert_eq!(to_allocvec(&kind).unwrap(), bytes);
+        assert_eq!(from_bytes::<DefinitionKind>(&bytes).unwrap(), kind);
     }
 }
 
@@ -266,29 +253,23 @@ fn definition_kind_wire_tags_preserve_existing_order() {
 fn module_path_length_is_bounded_in_both_wire_directions() {
     let limit = ModuleIdentity::new("main", ["segment"; MAX_IDENTITY_PATH_SEGMENTS]).unwrap();
     assert_eq!(
-        codec()
-            .deserialize::<ModuleIdentity>(&codec().serialize(&limit).unwrap())
-            .unwrap(),
+        from_bytes::<ModuleIdentity>(&to_allocvec(&limit).unwrap()).unwrap(),
         limit
     );
     assert_eq!(
-        codec()
-            .serialize(&limit.child("overflow").unwrap())
-            .unwrap_err()
-            .to_string(),
-        "module identity path segment count limit exceeded"
+        to_allocvec(&limit.child("overflow").unwrap()).unwrap_err(),
+        postcard::Error::SerdeSerCustom
     );
 
-    // The reader's oracle has a malformed raw count without any element bytes.
     let module = ModuleIdentity::single_file("main.kgr");
-    let package_bytes = codec().serialize(module.package()).unwrap();
-    for count in [MAX_IDENTITY_PATH_SEGMENTS as u64 + 1, u64::MAX] {
-        let mut bytes = package_bytes.clone();
-        bytes.extend(count.to_le_bytes()); // No element bytes: decoding one would yield EOF instead.
-        let error = codec().deserialize::<ModuleIdentity>(&bytes).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "module identity path segment count limit exceeded"
-        );
-    }
+    let mut bytes = to_allocvec(module.package()).unwrap();
+    let count = MAX_IDENTITY_PATH_SEGMENTS + 1;
+    bytes.extend(to_allocvec(&count).unwrap());
+    // Postcard suppresses sequence hints on short slices. A truncated
+    // varint as the first segment distinguishes preflight from parsing.
+    bytes.resize(bytes.len() + count, 0xff);
+    assert_eq!(
+        from_bytes::<ModuleIdentity>(&bytes).unwrap_err(),
+        postcard::Error::SerdeDeCustom
+    );
 }

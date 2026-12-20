@@ -1,7 +1,6 @@
 //! Hash closed declarations independently of callback storage and source presentation.
 use super::ProviderSpec;
 use crate::{CompileResult, error::EmbeddingError};
-use bincode::serialize_into;
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -9,14 +8,18 @@ use kagari_base::{
         definition::DefinitionId, references::DefinitionReferences, wire::PortableDefinitionTable,
     },
 };
-use kagari_exec::declarations::{
-    TypeDeclaration,
-    collection::CollectionDemand,
-    executable::ExecutableModule,
-    wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
+use kagari_exec::{
+    canonical,
+    declarations::{
+        TypeDeclaration,
+        collection::CollectionDemand,
+        executable::ExecutableModule,
+        wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
+    },
+    type_wire::WireType,
 };
-use kagari_exec::type_wire::WireType;
-use std::{collections::BTreeSet, fmt::Debug, io::Write};
+use serde::Serialize;
+use std::{collections::BTreeSet, fmt::Debug, io};
 
 pub(super) const CONTRACT_DOMAIN: &str = "kagari registered module contracts v1";
 
@@ -32,9 +35,19 @@ pub(super) fn registered(
     Ok(*hasher.finalize().as_bytes())
 }
 
-/// Write the same canonical payload to storage and to the fingerprint.
+/// One declaration traversal. The destination chooses the representation.
+pub(crate) trait Records {
+    fn record(&mut self, value: &impl Serialize) -> io::Result<()>;
+}
+
+impl Records for Hasher {
+    fn record(&mut self, value: &impl Serialize) -> io::Result<()> {
+        canonical::write(self, value)
+    }
+}
+
 pub(super) fn write_registered(
-    output: &mut impl Write,
+    output: &mut impl Records,
     specs: &[ProviderSpec],
     demands: &[CollectionDemand],
     cancel: &CancellationToken,
@@ -43,28 +56,28 @@ pub(super) fn write_registered(
     for spec in specs {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         write_module(output, &spec.executable, Some(&spec.dtos), cancel)?;
-        serialize_into(&mut *output, &spec.index_impls).map_err(|error| {
-            EmbeddingError::Source {
+        output
+            .record(&spec.index_impls)
+            .map_err(|error| EmbeddingError::Source {
                 message: format!("cannot fingerprint Index implementations: {error:?}"),
-            }
-        })?;
+            })?;
         // Storage declarations are already ordered within this exact module.
         // Hash their transfer policy independently of Rust type identities.
         for entry in &spec.executable.native_storage {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            serialize_into(&mut *output, &spec.snapshots.get(&entry.definition.name)).map_err(
-                |error| EmbeddingError::Source {
+            output
+                .record(&spec.snapshots.get(&entry.definition.name))
+                .map_err(|error| EmbeddingError::Source {
                     message: format!("cannot fingerprint snapshot fields: {error:?}"),
-                },
-            )?;
+                })?;
         }
     }
     write_demands(output, demands, cancel)
 }
 
-fn count(output: &mut impl Write, len: usize) -> CompileResult<()> {
+fn count(output: &mut impl Records, len: usize) -> CompileResult<()> {
     output
-        .write_all(&(len as u64).to_le_bytes())
+        .record(&(len as u64))
         .map_err(|error| EmbeddingError::Source {
             message: format!("cannot write provider record count: {error}"),
         })
@@ -72,7 +85,7 @@ fn count(output: &mut impl Write, len: usize) -> CompileResult<()> {
 
 /// Include both required operations, even when no source body calls them.
 pub(crate) fn write_demands(
-    output: &mut impl Write,
+    output: &mut impl Records,
     demands: &[CollectionDemand],
     cancel: &CancellationToken,
 ) -> CompileResult<()> {
@@ -105,9 +118,8 @@ pub(crate) fn write_demands(
             WireType::encode(&demand.collection, &encoding, cancel).map_err(|e| error(&e))?;
         let entries =
             WireType::encode(&demand.entries, &encoding, cancel).map_err(|e| error(&e))?;
-        serialize_into(
-            &mut *output,
-            &(
+        output
+            .record(&(
                 &encoding.table,
                 owner,
                 &demand.field,
@@ -116,9 +128,8 @@ pub(crate) fn write_demands(
                 entries,
                 CollectionDemand::CONSTRUCTOR,
                 CollectionDemand::EXPORTER,
-            ),
-        )
-        .map_err(|e| error(&e))?;
+            ))
+            .map_err(|e| error(&e))?;
     }
     Ok(())
 }
@@ -126,7 +137,7 @@ pub(crate) fn write_demands(
 /// Authored captures already hash the full source containing Value schemas.
 /// SDK registrations include those schemas directly, even for unused types.
 pub(crate) fn write_module(
-    output: &mut impl Write,
+    output: &mut impl Records,
     module: &ExecutableModule,
     values: Option<&[TypeDeclaration]>,
     cancel: &CancellationToken,
@@ -173,20 +184,18 @@ pub(crate) fn write_module(
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         fields.push(encoding.reference(field.field()).map_err(|e| error(&e))?);
     }
-    serialize_into(
-        &mut *output,
-        &(
+    output
+        .record(&(
             &module.identity,
             &encoding.table,
             natives,
             storage,
             schemas,
             fields,
-        ),
-    )
-    .map_err(|e| error(&e))?;
+        ))
+        .map_err(|e| error(&e))?;
     if let Some(values) = values {
-        serialize_into(output, &types(values)?).map_err(|e| error(&e))?;
+        output.record(&types(values)?).map_err(|e| error(&e))?;
     }
     Ok(())
 }

@@ -1,13 +1,12 @@
 use crate::source::lower::{
     MirLoweringError, instances::selection::ProtocolPlan, state::FunctionLowerer,
 };
-use bincode::{DefaultOptions, Options};
 use kagari_base::identity::{
     references::{DefinitionReferenceError, DefinitionReferences},
     wire::{PortableDefinitionError, PortableDefinitionTable},
 };
 use kagari_exec::{
-    builtin_bridges::RuntimePrimitive, declarations::wire::leaf::NominalTyRecord,
+    builtin_bridges::RuntimePrimitive, canonical, declarations::wire::leaf::NominalTyRecord,
     operations::BinaryOp,
 };
 use kagari_sema::language::semantics::ordering_type;
@@ -322,11 +321,8 @@ impl FunctionLowerer<'_, '_> {
         let variant = encoding
             .reference(declaration)
             .map_err(|_| DefinitionReferenceError::InvalidContract)?;
-        let bytes = DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_little_endian()
-            .serialize(&(encoding.table, nominal, variant))
-            .expect("validated enum identity");
+        let bytes =
+            canonical::bytes(&(encoding.table, nominal, variant)).expect("validated enum identity");
         let mut encoded = String::new();
         for byte in bytes {
             write!(encoded, "{byte:02x}").expect("String write");
