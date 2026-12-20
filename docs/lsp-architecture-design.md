@@ -1109,6 +1109,88 @@ uses the same access rules for reachable workspace, Core and Std declarations.
      - Keep `documentation` lazy in `completionItem/resolve` so initial lists
        remain small and fast.
 
+### 5.8 Built-in Standard Library Sources & Optional Host Declaration Export
+
+**LSP09 · before 04.** A new script should resolve `String`, `Vec` and
+`std::json` before a Rust build. Today the editor already links Core and Std
+sources, yet a disk export decides whether it can see the Std alias and prelude.
+A second copy also makes the SDK installation and the editor disagree after
+either changes. Use embedded definitions as the authority for all three
+reserved packages. Installation of actual services remains a host decision.
+
+#### A. Share the source projection
+
+One inventory owns group names and transitive dependencies, including Json
+and Random requiring Collections. Keep this information independent of
+images and runtime code. The source-only Std library owns document selection,
+the common re-exports and the four Collections/Math prelude variants. Reuse
+immutable files, including each variant, across snapshots. Cargo feature
+unification can expose more files than a given installation selected. Preserve
+the SDK's gated selection and the six-group `stdlib` default. The analyzer can
+read all seven authored groups including separate IO and Log without installing
+a sink, importing the runtime or embedding executable images. Conversely an
+artifact-only host must never link the source tree.
+
+#### B. Choose defaults per analysis context
+
+Use the same selection for standalone files, untitled buffers, project members
+and loose files under a root in both workspace APIs. An absent profile means
+the complete editor inventory. Explicit `modules = []` means Core and Alloc
+alone. `modules = ["json"]` includes Collections and `Vec` but omits Math,
+`FloatMath` and Log. Only consumers receive Std defaults. Provider imports
+keep their own scopes. Preserve explicit user bindings and package identity.
+A profile affects analysis and navigation only. It grants no execution
+authority and cannot change a compiler's installed providers.
+
+#### C. Publish custom declarations with an optional profile
+
+`Engine::export_declarations` exports custom Host documents and their existing
+evidence, plus a small profile reflecting the actual installation. Keep
+the raw declaration exporter available for custom-only authoring. No export
+is required to edit pure Kagari. The default location is
+`target/kagari/std-profile.toml` beside `declarations/`. Keep metadata outside
+the strict declaration-only tree. Preserve custom directory resolution and
+avoid collisions between sibling exports. Do not overwrite unrelated files.
+Reserve Core, Alloc and Std owners. Regenerate old exports instead of mounting
+two providers for the same identity.
+
+Read the profile and tree as one discovery input. Detect incomplete or
+mismatched generated publications. Unknown groups and malformed profiles
+must report an actionable configuration error. A failed rescan must not
+silently widen a restricted profile. Watch creation, replacement and removal.
+Publish accepted changes through existing graph and context versions. Retire
+stale requests only for affected roots. Keep the existing Host digest,
+alias validation and source access checks.
+
+#### D. Navigate without installing editor extensions
+
+Use immutable embedded source for semantic queries. Materialize a requested
+document lazily in an OS user cache outside the workspace, keyed by its
+actual content and canonical origin. Return standard file URIs to clients.
+Use safe complete writes, reuse identical files, repair damaged cache entries,
+and fail visibly or retain a virtual location when the cache is unavailable.
+Opening a cached document must resolve to its original source and context for
+hover and further navigation. Never read that copy as a project source, apply
+editor changes to it, or target it with formatting, rename or other edits.
+Do not include it in project discovery, save-triggered checks or publication.
+
+[The rust-analyzer architecture](https://rust-analyzer.github.io/book/contributing/architecture.html)
+(living guide reviewed for LSP09) separates library roots from editable
+files. Kagari already owns the embedded text and has no required installed
+sysroot. Use the [LSP 3.17 document URI and text synchronization contracts](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
+with ordinary files as a presentation layer. The semantic snapshot still
+owns the original identity, text and ranges.
+
+#### E. Acceptance
+
+Exercise a fresh project and a loose file without exports, explicit empty
+and partial selections, independent roots, rescan and bad input recovery,
+custom Host evidence, and no duplicated built-ins. Navigate to a standard
+method, reopen the returned URI and follow another definition. Check the
+rendered text and read-only behavior. Verify the analyzer and source-free
+host dependency boundaries. Run focused tests with existing fixtures and
+record local results separately from CI.
+
 ---
 
 ## 6. Illustrative Walkthrough: Typing & Saving in a Large Workspace

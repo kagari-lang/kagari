@@ -41,6 +41,7 @@ key retains its identity.
 | --- | --- | --- |
 | 01–03 | [Import reuse, archive allocation and incremental updates](#incremental-build-follow-ups) | Implemented on main. Keep the measured controls. |
 | **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Implemented feature isolation, aligned mutation results, explicit failures, [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers) and an installed log sink. |
+| **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Share the Std selection, mount embedded documents per context, narrow Host exports, then verify read-only navigation and profile invalidation. |
 | 04–06 | [Build speed, cache reuse and memory](#0406-measure-before-changing-ownership) | Separate work avoided, peak overlap and retained memory. |
 | After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
 | After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |
@@ -136,7 +137,7 @@ and [separately built libraries](#cross-package-build-measurements) on
 the same application. Keep a single deployable application per root.
 No route should require splits to bypass a compiler or loader quota.
 
-**Start the scale study with 04–06 after application foundations.**
+**Start the scale study with 04–06 after application foundations and LSP09.**
 Establish compilation, allocation and deployment
 baselines on the same revision before selecting implementation changes.
 [01–03](#incremental-build-follow-ups) are the starting point.
@@ -1346,7 +1347,9 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the six-rule release.
 
-LSP01–LSP08 passed local acceptance. The [language server architecture](architecture.md#language-server-foundation)
+LSP09 precedes step 04. Its [A–E sequence](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export)
+owns the source projection, editor defaults, Host publication, navigation
+and acceptance. LSP01–LSP08 passed local acceptance. The [language server architecture](architecture.md#language-server-foundation)
 owns workspace and interactive query behavior. The [LSP architecture guide](lsp-architecture-design.md#performance-targets-illustrative-budgets-for-a-300k-loc-warm-session)
 owns warm-session budgets and the initial acquisition measurement method. The
 [matched stdio results](performance-baseline.md#lsp06-stdio-at-40k-100k-and-300k-loc-on-windows)

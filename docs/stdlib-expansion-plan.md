@@ -3,7 +3,7 @@
 **Current scope.** The [everyday API pass](#everyday-apis-before-roadmap-step-04)
 and the [application foundations](stdlib/essentials.md#before-04) are implemented.
 The [project schedule](implementation-roadmap.md#implementation-order) places
-measurement next. Everything in the [application design](#application-standard-library)
+editor integration (LSP09) before measurement. Everything in the [application design](#application-standard-library)
 and linked draft chapters is a proposal unless explicitly marked shipped.
 SL01–03 are implemented. SL04a–c are the existing design references for
 [files and tools](stdlib/io.md).
