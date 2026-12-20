@@ -7,7 +7,8 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is [04–06](#0406-measure-before-changing-ownership).** The
+**Next up is [04 on macOS](#04-overnight-execution-on-macos), followed by
+[05–06](#0406-measure-before-changing-ownership).** The
 [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
 landed in `64e855c21`. [Application foundations](stdlib/essentials.md) and
 [local measurements](stdlib-expansion-plan.md#local-foundation-measurements)
@@ -249,8 +250,9 @@ checks and encoded records. Use the [cross-layer cost model](scale-audit/archite
 to separate derived counts from measured time and memory.
 
 Start with 100k, 250k and 500k, then attempt the same mixed 1M case.
-Retain a small control. Use the existing seed 1234567, six archetypes
-and six edits. Add a broad entry trace alongside the checksum path.
+Retain a small control. Preserve the generator seed `42`, execution seed
+`1234567`, six archetypes and six edits. Add a broad entry trace
+alongside the checksum path.
 Run the [cross-package comparison](#cross-package-build-measurements)
 from this first baseline, recording missed dependencies and wasted work.
 Change file count, body size, generic demand and package shape one at a
@@ -259,6 +261,219 @@ allocation tracing out of timing samples. Record revision, hardware,
 toolchain, profile, features, worker counts, cache state and exact inputs
 in the [performance baseline](performance-baseline.md). Use paired runs
 and report medians and ranges. Label one-off sizing samples explicitly.
+
+#### 04 overnight execution on macOS
+
+**Goal.** Establish where build time goes, which work repeats, what the
+current caches save and how much independent work exists. Implement the
+measurement tools and run them. Leave a reproducible Mac baseline and a
+ranked diagnosis for steps 07–19. Keep the Windows results separate.
+[04–06](#0406-measure-before-changing-ownership) owns the shared measurement
+rules. Use [cross-package measurements](#cross-package-build-measurements)
+for the three layouts, edits and both application roots in 04-D.
+
+Start from the local checkout containing this plan and the D05 changes.
+Follow [repository instructions](../AGENTS.md), inspect status and preserve
+unrelated work. Keep implementation in existing benchmark, generator and
+stage-owner modules. Limit production changes to opt-in observation and
+necessary fixes to measurement paths. Do not change compiler decisions,
+validation, cache semantics, provider selection or runtime behavior to
+improve a result. Leave scheduler work to [13–15](#1315-bound-parallel-work),
+persistence to [16–19](#1619-reuse-work-across-processes) and memory
+ownership studies to 05–06. Leave macOS AOT porting out of this run.
+Record compiler defects with minimal reproductions and owners. Continue
+independent cases. Do not commit or push unless asked.
+
+**Execution order and time budget.** Use the deadline supplied to Goal.
+If none is given, plan for up to eight hours from start. Reserve the last
+30 minutes for checks, the report and recovery instructions. Finish early
+when complete. On a shorter run protect reporting time and reduce optional
+repetitions first. Reassess remaining time after each phase and major size
+using measured sample costs. Avoid starting a case that cannot finish
+before wrap-up. Checkpoint throughout, including during tool development.
+
+1. Complete 04-0, then 04-A. Prove each of 04-B through 04-D on a small case
+   before scaling that route. Use the four-package control for C and D.
+2. Run one valid pass of the coverage matrix, smallest sizes first.
+   Cover all ready routes at each size before advancing. If one route
+   stalls, move the others forward. Do not spend the night filling one cell.
+3. Run the 04-E and F controls. Repeat the main comparisons in paired
+   order, then consider larger sizing probes if time and resources permit.
+4. Always perform 04-G. An interrupted or blocked run is a partial result.
+   Resume from the first missing prerequisite or sample on the next run.
+
+**04-0 · Prove the runner on the actual machine.**
+
+- Record Git revision and measured diff identity, macOS and Mac model,
+  native architecture and translation status, available CPU count and
+  performance/efficiency core counts where exposed, RAM, free disk, power
+  source, memory pressure and swap. Record Rust host and toolchain, Cargo,
+  Python, uv, features, profiles, provider selection and job budget.
+  Keep the machine on AC and awake for the run when possible. Use only
+  process-scoped sleep prevention. No persistent system changes.
+- Start with `cargo build --locked --release -p kagari-cli --bin kg --bin kgc`.
+  Use the repository release binaries, default CLI features, dev script
+  profile and explicit incremental policy for the main series. Record any
+  alternate configuration as a separate series. Keep Rust builds and
+  input generation outside measured windows. Verify actual CLI options.
+- Use [mega_scale.py](../scripts/mega_scale.py) for deterministic mixed
+  sources. Set `RUN_ID` to a fresh directory name before the smoke test.
+  Extend existing tools with documented commands for one case, a batch
+  and resumption. The generator currently
+  replaces a case directory. Only generate in disposable, run-owned paths.
+  Never regenerate over the saved baseline, a checkpoint or a user's files.
+
+  ```sh
+  uv run python scripts/mega_scale.py --generate-only --mode mixed --steps 100k \
+    --out-dir "target/scale04/${RUN_ID:?set a fresh run ID}/smoke"
+  ```
+
+- Separate generation, CLI build, source-free execution, resident reload
+  and optional JIT. The [existing example](../crates/kagari/examples/mega_scale.rs)
+  requires JIT and the old driver runs it unconditionally. Verify the core
+  matrix can run without that feature. Probe JIT with a small native-entry
+  witness before timing it. Record unsupported backends explicitly. The
+  [Cranelift AOT producer](../crates/kagari-codegen-cranelift/src/lib.rs)
+  requires Windows x64 MSVC. Carry offline AOT timing to Windows.
+- Test [child resource accounting](../scripts/hot_startup.py) on macOS.
+  The current driver calls `communicate()` before `wait4`, which can reap
+  the child twice. Give one owner responsibility for draining output,
+  timeout, status and reaping. Check a known successful child with touched
+  memory, a nonzero exit, output larger than a pipe and a timeout. Convert
+  Darwin `ru_maxrss` from bytes. Label single-process peaks separately
+  from simultaneous tree measurements. Report unavailable metrics as such.
+- Smoke-test clean, warm and deliberately failed samples, then interrupt
+  and resume a batch. Verify prior valid results survive, an incomplete
+  sample is retried, and failed outputs cannot become the next warm cache.
+
+**Run ownership and recovery.** Place generated inputs, products, logs and
+traces under ignored `target/scale04/<run-id>/`. Save `environment.json`,
+a case manifest and an initial `progress.json` before timing. Keep immutable
+inputs apart from mutable work copies and cache snapshots. Restore each
+paired input at the same path. Fingerprint the actual measured compiler,
+generator, fixtures, options, providers and machine configuration. A changed
+fingerprint starts a separate series. Keep old evidence readable.
+
+Write one result atomically under `samples/` per attempt, including its
+command, inputs, cache state, jobs, timing, counts, result oracle, status
+and log paths. Rebuild `progress.json` and `summary.json` from those results
+after each attempt. Distinguish pending, running, passed, failed, timed out,
+resource blocked and unsupported. Only a matching validated sample counts
+as passed. On restart reconcile interrupted attempts, preserve diagnostics,
+restore clean inputs and skip matching successes. Store failure details
+under `failures/` and optional profiles under `traces/`. Keep the exact
+resume command and current phase visible even if the session ends early.
+
+Use configurable per-case timeouts based on the pilot and remaining time.
+Stop and reap only this run's workers on timeout. Retry a transient failure
+once after addressing its cause. Preserve the first failing stage for
+reproducible errors. Check free disk, memory pressure, swap growth and
+thermal or power changes between runs and during large samples. Pause
+escalation under sustained pressure, mark affected timings separately and
+continue smaller independent cases. Reclaim only reproducible scratch
+owned by this run. These are experiment controls, never compiler limits.
+
+**04-A · Instrument and validate attribution.** Use one stage vocabulary
+across CLI, compiler and backend boundaries. Reuse existing counters.
+Keep observation off by default. Collect bounded per-worker aggregates
+and merge at stage boundaries. Avoid per-node events, shared hot counters,
+global locks and references that extend object lifetimes.
+
+| Boundary | Time and work to separate |
+| --- | --- |
+| Startup and acquisition | Process startup, provider installation, discovery, reads, content matching, dependency resolution and bytes read |
+| Syntax and HIR | Parse and lower, files, modules, declarations and name resolution |
+| Sema | Signature assembly, constants, trait candidates and solves, body checks, reused and rebound bodies |
+| Instances and MIR | Requested and distinct instances, planning, lowering, verification, optimization passes and analysis rebuilds |
+| Products and publication | Emission, encoding, compression, verification, cache validation, reads, writes, linking and publication |
+| Native and execution controls | Supported native generation, actual entries and transfers, independent load, provider setup, link and first correct call |
+
+Record end-to-end monotonic wall time, CPU time, inclusive and self time
+for nested spans, overlap, worker wait and unattributed time. Never sum
+overlapping workers as elapsed time. Label estimates and unavailable
+counters. Compare observation off and on with identical inputs and results.
+Report overhead. Keep primary timing runs free of tracing, allocation
+profiling and competing builds. Use separate diagnostic runs to explain
+the timings. Capture the trait-order and stale-pair controls above on the
+starting revision before changing compiler instrumentation. Preserve any
+known failures as evidence and flag affected comparisons.
+
+**04-B through 04-D · Coverage matrix.** Use the six existing business
+archetypes and the seeds above. For each row attempt 100k, 250k, 500k
+and 1M after the small controls. Record actual source lines separately
+from manifest and generated glue. Preserve single-package results even
+if a split layout fails.
+
+| Phase | Required observations at each size |
+| --- | --- |
+| 04-B | Fresh `kg check`, clean `kg build` KBC and `kg build --app` KAPP. Time builds through publication. Separately verify, link and run the artifacts with sources unavailable. Keep the combined worker and supported native routes as labelled controls. |
+| 04-C | Unchanged, isolated leaf, high-fanout body, added declaration and rejected edit. Compare fresh incremental CLI processes with forced builds. Separately run the resident SDK sequence and measure publication plus the next call. |
+| 04-D | Compare one package, split sources and explicit library pairs. Use both roots, shared dependency, clean and prebuilt suppliers, warm delivery and each independent edit in the cross-package section. Count repeated upstream work. |
+
+For 04-C preserve the existing ordered SDK sequence of three leaf edits,
+`fanout_l0`, `additive_decl` and `invalid_rollback`. The last two patches
+inherit earlier edits. Construct isolated CLI edits from the original
+source and verify their actual diff. For each edit restore the same primed
+cache and input, then alternate incremental and forced order in subsequent
+pairs. Check both against an independent clean result for that edited
+layout. A forced run with a fresh output and empty caches can supply this
+oracle. For rejection check the intended diagnostic, prior valid product,
+retained closure and next valid operation where applicable. Report exact
+hits, partial reuse, unsupported records, evictions and remaining work.
+
+Validate the actual `main_checksum` value and a wider entry trace. The
+generated `main` returns `i64` and [kg](../crates/kagari-cli/src/args.rs)
+exits zero for that type. Exit status alone cannot prove parity. Match
+observable results across layouts, verify installed inputs independently
+and record actual native entries or fallback. Keep compilation, startup,
+execution and reload times distinct. Exclude invalid samples from speed
+comparisons and retain the reason.
+
+**04-E · Parallel opportunity.** On 100k and 500k compare the same split
+graph at 1, 2, 4, 8, 16, 24 jobs up to the available CPU count, including
+the machine's actual count once. Use effective settings. Today `kg build --jobs`
+on project builds limits concurrent package checks per root. Record ready
+packages, critical path, utilization, blocked workers and task duration.
+Estimate remaining independent file, body, instance and MIR work from
+dependencies. Label inferred concurrency separately from measured speedup.
+Do not add workers to the compiler during this study.
+
+**04-F · Complexity and duplication.** At 100k and 500k vary one factor
+at a time using the controls above. Include file count, function size,
+generic demand, trait candidates, dependency depth, fanout and root count.
+Compare totals with distinct operations, candidate scans, repeated checks
+and identical records emitted. Confirm suspected growth with an intermediate
+size and a source-level explanation. Two timings alone cannot establish
+an asymptotic bound. Run the four-package control even if larger graphs
+are blocked.
+
+For quantitative comparisons aim for at least three valid paired samples.
+Prioritize clean KAPP, unchanged builds, a leaf edit and shared supplier
+reuse at 100k and 500k. Report sample counts, medians and ranges. Label single observations and
+incomplete comparisons. Optional 2M, 5M and 10M runs are capacity probes
+after core coverage, subject to resources. Stop that route at the first
+blocker. A generated input or a short checksum run cannot establish support.
+
+**04-G · Handoff and acceptance.** Update the existing
+[performance baseline](performance-baseline.md) with a separate macOS
+section. Record reproducible commands, environment, revision, coverage,
+stage and work tables, cache savings, cross-package replay, parallelism,
+correctness, observer overhead and limitations. Include a size-by-route
+status table. Keep lasting results in tracked docs even when raw logs are
+local. Update this roadmap with ranked findings, code locations, evidence,
+uncertainty, affected owners and recommendations for 07–19. Separate work
+that can be removed, shared, cached or parallelized from required checks.
+
+Run focused tests of changed owners and affected controls, contract checks
+for the runner, and the [local implementation gates](../AGENTS.md).
+Leave exhaustive matrices to CI. State actual failures and unrun checks.
+The final handoff must distinguish completed work, blocked routes and
+unattempted cases, identify the first blocker and next concrete action,
+and include the exact resume command. Mark only measured scope complete.
+Keep Windows AOT and any missing acceptance visible in this roadmap.
+An overnight pass is complete when its evidence and recovery state are
+saved. Full 04 acceptance still requires the applicable route matrix,
+validated results and a supported Windows AOT run. Stop after 04-G.
 
 #### Cross-package build measurements
 
