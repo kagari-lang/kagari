@@ -35,42 +35,37 @@ impl Parser<'_> {
             if self.nth_nontrivia_kind_from(&mut cursor)? != TokenKind::LBracket {
                 return None;
             }
-            kind = self.nth_nontrivia_kind_from(&mut cursor)?;
-            if !matches!(
-                kind,
-                TokenKind::Ident | TokenKind::CrateKw | TokenKind::SelfKw | TokenKind::SuperKw
-            ) {
+            if !path_segment(&self.nth_nontrivia_kind_from(&mut cursor)?) {
                 return None;
             }
-            kind = self.nth_nontrivia_kind_from(&mut cursor)?;
-            while kind == TokenKind::ColonColon {
-                kind = self.nth_nontrivia_kind_from(&mut cursor)?;
-                if !matches!(
-                    kind,
-                    TokenKind::Ident | TokenKind::CrateKw | TokenKind::SelfKw | TokenKind::SuperKw
-                ) {
-                    return None;
-                }
-                kind = self.nth_nontrivia_kind_from(&mut cursor)?;
-            }
+            kind = self.after_attribute_segment(&mut cursor)?;
             if kind == TokenKind::Eq {
-                // A list value owns its brackets inside the outer attribute.
-                let mut depth = 1usize;
-                while depth > 0 {
-                    kind = self.nth_nontrivia_kind_from(&mut cursor)?;
-                    match kind {
-                        // An attribute value cannot contain another outer attribute.
-                        // Let parse_attributes recover its missing close before '#'.
-                        TokenKind::Hash => continue 'attributes,
-                        TokenKind::LBracket => depth += 1,
-                        TokenKind::RBracket => depth -= 1,
-                        TokenKind::ColonColon => {}
-                        // List separator recovery consumes unknown tokens.
-                        TokenKind::Comma | TokenKind::Eq | TokenKind::Unknown if depth > 1 => {}
-                        _ if attribute_value_start(&kind) => {}
-                        // Do not take a later declaration's modifier as our own.
-                        _ => return None,
+                // Consume exactly one value. A missing outer close leaves the
+                // next attribute or declaration at the parser's recovery point.
+                kind = self.nth_nontrivia_kind_from(&mut cursor)?;
+                if kind == TokenKind::LBracket {
+                    let mut depth = 1usize;
+                    while depth > 0 {
+                        kind = self.nth_nontrivia_kind_from(&mut cursor)?;
+                        match kind {
+                            TokenKind::LBracket => depth += 1,
+                            TokenKind::RBracket => depth -= 1,
+                            TokenKind::ColonColon
+                            | TokenKind::Comma
+                            | TokenKind::Eq
+                            | TokenKind::Unknown => {}
+                            _ if attribute_value_start(&kind) => {}
+                            _ => continue 'attributes,
+                        }
                     }
+                    kind = self.nth_nontrivia_kind_from(&mut cursor)?;
+                } else if path_segment(&kind) {
+                    kind = self.after_attribute_segment(&mut cursor)?;
+                } else if attribute_value_start(&kind) {
+                    kind = self.nth_nontrivia_kind_from(&mut cursor)?;
+                }
+                if kind != TokenKind::RBracket {
+                    continue 'attributes;
                 }
             } else if kind == TokenKind::LParen {
                 let mut depth = 1usize;
@@ -116,6 +111,17 @@ impl Parser<'_> {
             }
             _ => AttributedItemKind::Keyword(kind),
         })
+    }
+
+    fn after_attribute_segment(&self, cursor: &mut usize) -> Option<TokenKind> {
+        let mut kind = self.nth_nontrivia_kind_from(cursor)?;
+        while kind == TokenKind::ColonColon {
+            if !path_segment(&self.nth_nontrivia_kind_from(cursor)?) {
+                return None;
+            }
+            kind = self.nth_nontrivia_kind_from(cursor)?;
+        }
+        Some(kind)
     }
 
     pub(crate) fn parse_attributes(&mut self) -> Attributes {
@@ -258,20 +264,24 @@ impl Parser<'_> {
     }
 }
 
-fn attribute_value_start(kind: &TokenKind) -> bool {
+fn path_segment(kind: &TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Ident
-            | TokenKind::CrateKw
-            | TokenKind::SelfKw
-            | TokenKind::SuperKw
-            | TokenKind::Number
-            | TokenKind::Float
-            | TokenKind::String
-            | TokenKind::Char
-            | TokenKind::ByteChar
-            | TokenKind::TrueKw
-            | TokenKind::FalseKw
-            | TokenKind::LBracket
+        TokenKind::Ident | TokenKind::CrateKw | TokenKind::SelfKw | TokenKind::SuperKw
     )
+}
+
+fn attribute_value_start(kind: &TokenKind) -> bool {
+    path_segment(kind)
+        || matches!(
+            kind,
+            TokenKind::Number
+                | TokenKind::Float
+                | TokenKind::String
+                | TokenKind::Char
+                | TokenKind::ByteChar
+                | TokenKind::TrueKw
+                | TokenKind::FalseKw
+                | TokenKind::LBracket
+        )
 }

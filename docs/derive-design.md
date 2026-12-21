@@ -414,6 +414,15 @@ The focused Host/Native cases and a long valid prefix before a damaged
 list now retain their declarations. Four syntax recovery and dispatch
 tests and the four local checks passed.
 
+Review of d21f1aa08 caught the opposite hazard of retrying from each
+token. In `#[derive = [host]` followed by a function, the list element
+became a declaration prefix and consumed the function. The test reproduced
+that loss. Lookahead now consumes one assigned path, literal or balanced
+list, leaving the next token to dispatch if only the outer close is
+missing. A long valid prefix reports one syntax error and retains the
+following function. The same four syntax tests and checkpoint checks
+passed after correcting an overlapping DR02 signature borrow and import.
+
 * Reuse the outer-attribute grammar and [name validation](../crates/kagari-sema/src/db/declarations.rs).
   Carry argument sites in the matching lowering's source map, including
   missing positions. Reuse parsed tokens for qualified names and recovery.

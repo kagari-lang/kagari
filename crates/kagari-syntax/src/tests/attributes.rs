@@ -74,6 +74,7 @@ fn invalid_attribute_forms_are_rejected_and_following_functions_survive() {
         "#[meta(1]",
         "#[meta(tags = [1, 2)]",
         "#[meta = [Eq]",
+        "#[derive = [host]",
         "#[]",
     ] {
         let source = SourceFile::new(
@@ -108,16 +109,18 @@ fn invalid_attribute_forms_are_rejected_and_following_functions_survive() {
             "{text}"
         );
     }
-    let source = SourceFile::new(
-        "separator.kgr",
-        format!("{}#[meta = [1 @]] fn healthy() {{}}", "#[meta]".repeat(64)),
-    );
-    let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
-    assert_eq!(parsed.diagnostics().len(), 1);
-    assert!(matches!(
-        parsed.module().items().next(),
-        Some(ItemView::FnDef(_))
-    ));
+    for tail in ["#[meta = [1 @]]", "#[derive = [Eq]"] {
+        let source = SourceFile::new(
+            "separator.kgr",
+            format!("{}{tail} fn healthy() {{}}", "#[meta]".repeat(64)),
+        );
+        let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
+        assert_eq!(parsed.diagnostics().len(), 1);
+        assert!(matches!(
+            parsed.module().items().next(),
+            Some(ItemView::FnDef(_))
+        ));
+    }
     for prefix in ["@intrinsic(ArrayLen)", "#![intrinsic(ArrayLen)]"] {
         let source = SourceFile::new(
             "invalid-sdk.kgr",
