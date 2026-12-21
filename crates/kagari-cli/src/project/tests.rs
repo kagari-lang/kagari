@@ -148,7 +148,16 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     assert_eq!(error.exit_code(), 2);
     assert!(error.to_string().contains("exactly one"));
     let app = ProjectAction::Build(ArtifactKind::Application);
-    let error = run_from(app, all.clone(), JitMode::Off, &directory).unwrap_err();
+    let error = run_from(
+        app,
+        ProjectArgs {
+            output: Some(directory.join("shared.kapp")),
+            ..all.clone()
+        },
+        JitMode::Off,
+        &directory,
+    )
+    .unwrap_err();
     assert_eq!(error.exit_code(), 2);
     assert!(error.to_string().contains("exactly one"));
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
@@ -289,6 +298,35 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     assert_eq!(actor.call_with_cancel(answer, (), &cancel).unwrap(), 43);
     assert!(!directory.join("app/Kagari.lock").exists());
     assert!(!directory.join("app/src/target").exists());
+
+    // The same acquisition supplies both entry points. Each application
+    // must also be runnable without any of the managed package files.
+    fs::write(directory.join("tool/Kagari.toml"),
+        "[package]\nname = 'tool'\nversion = '1.0.0'\n[dependencies]\nrules = { path = '../rules' }").unwrap();
+    fs::write(
+        directory.join("tool/src/lib.kgr"),
+        "fn main() -> i32 { rules::value() + 1 }",
+    )
+    .unwrap();
+    let selected = ProjectArgs {
+        packages: vec!["app".into(), "tool".into()],
+        incremental: Some(false),
+        ..Default::default()
+    };
+    let apps = run_from(app, selected, JitMode::Off, &directory).unwrap();
+    assert_eq!(apps.len(), 2);
+    for (product, (name, expected)) in apps.iter().zip([("app", 43), ("tool", 44)]) {
+        assert_eq!(product.name, name);
+        assert!(product.dependencies.is_empty());
+        let image =
+            CompactArtifact::from_bytes(&fs::read(&product.path).unwrap(), &cancel).unwrap();
+        let program = engine.link(image.into_parts().0, &cancel).unwrap();
+        let mut actor = program.runtime(Default::default());
+        assert_eq!(
+            actor.run_entry(&cancel).unwrap().scalar::<i32>(),
+            Some(expected)
+        );
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@
 Static review at `896408c6d`. [Library contract](../spec/artifacts.md#compiler-inputs) and
 [roadmap 16–19](../implementation-roadmap.md#library-units-and-reuse). A pair removes the need for the original source tree.
 Its implementation supplies reproducible syntax. Concrete code still belongs to the consuming build.
-The [diamond experiment](evidence.md) covers stale selection. The costs below are static deductions, with no timing claims.
+The [diamond experiment](evidence.md) covers stale selection. The original findings below describe that baseline. The numbered measurements describe subsequent changes.
 
 ## 12 · Physical ownership and exact replay
 
@@ -85,7 +85,9 @@ flowchart TD
     unit --> meta["Owned kmeta bytes"]
     unit --> body["Owned kimpl bytes"]
     meta --> header["Serialized header with direct dependency records"]
-    meta --> projection["Declarations, templates and ordinary reference records"]
+    meta --> projection["Declarations and templates"]
+    body --> edges["Ordinary symbolic dependencies"]
+    unit --> local["Optional process-local checked supplier"]
     meta --> digest["Digest of implementation payload"]
     body --> key["Exact metadata key in prefix"]
     body --> syntax["Ordered owner and grammar frames"]
@@ -105,7 +107,7 @@ An old intermediate unit therefore still requires its original supplier pair, ev
 
 ## G1 · High · Every supplier repeats inventory and dependency walks
 
-**Confirmed.** [LibraryInputs::verify](../../crates/kagari/src/engine/source/units.rs#L318-L362) locates each root with
+**Original finding, addressed in 12.** [LibraryInputs::verify](../../crates/kagari/src/engine/source/units.rs#L318-L362) locates each root with
 [a linear search](../../crates/kagari-source/src/source_database.rs#L383-L390), checks it, then scans every physical document
 to reject unreachable implementation files. For U suppliers and F physical documents the second loop alone makes U × F
 owner tests on success. Even 1,000 independent one-file suppliers imply at least one million such tests.
@@ -122,6 +124,8 @@ Count document visits, closure visits, actual body checks and projected bytes se
 module inside a valid owner and a missing transitive unit. Both must still fail.
 
 ## G2 · High · An exact hit still pays for every supplier tree
+
+**Original finding, addressed in 12.**
 
 [Dependency closure](../../crates/kagari/src/engine/source/units.rs#L232-L258) compares every incoming selection and expands
 each owner once. [Assembly](../../crates/kagari/src/engine/source/units.rs#L269-L315) then decodes every supplied tree.
@@ -247,10 +251,119 @@ In the [SDK control](../../crates/kagari/src/engine/source/standalone.rs)
 one process emits rules then combat. The server reuses both packages.
 The second root reuses rules alone. The verified programs each contain
 one calculate and one private adjust, respectively i32 and f64. Each
-reused owner skips virtual grammar reconstruction, signature checking,
+reused owner skips virtual grammar reconstruction, rebuilding signatures,
 body checking and re-projection.
 The [external control](../../crates/kagari/src/engine/source/units/wire.rs)
 changes ordinary symbolic records or adds an orphan document, repairing
 both digests. Independent comparison or reachability still rejects it.
 [Wire and origin rules](../spec/artifacts.md#checked-library-admission)
 also apply when the two routes share one graph.
+
+## Step 19 · Shared diamond
+
+[Cargo 0.93's build unit](https://github.com/rust-lang/cargo/blob/0.93.0/src/cargo/core/compiler/unit.rs#L17-L66)
+distinguishes the target, profile and compilation mode in addition to the
+package. Kagari shares a narrower product. The [driver](../../crates/kagari/src/engine/source/driver/incremental.rs)
+counts consumers of an exact selection with the same immutable capture.
+A weak reference prevents allocation reuse from identifying a new package.
+The first participating check under the [ready-component scheduler](e-parallel.md#steps-1314--module-workers)
+detaches the eligible owners in one pass. A subsequent root can restore
+the exact physical documents even across an intervening unrelated build.
+Sema checks the incoming scope and reverse dependencies as in 17.
+A dropped request retires its claim even on a cache hit or error. The
+last user releases the batch reference before lowering, leaving the
+current checked program responsible for its own lifetime. No worker waits
+for another root's publication. Checking and optimization share one job
+limit. Concrete demand, serialization, product checks and publication
+remain per root in selection order.
+
+In the [SDK control](../../crates/kagari/src/engine/source/driver/incremental/tests.rs)
+server uses combat and loot, which both use rules. Building combat next
+removes loot from the session documents. Both later standalone roots
+produce the same package bytes as fresh sessions with zero script body
+checks and zero disk hits. Skipping the final rules build retires the
+last claim. [CLI controls](../../crates/kagari-cli/src/project/tests.rs)
+execute two self-contained images, reject one explicit output for two
+roots and stop subsequent work on cancellation.
+
+**Quick comparison.** Windows x64 i9-12900K, 24 logical processors,
+64 GiB, Rust 1.100.1 MSVC, workspace release CLI binaries, default
+features and Cargo jobs, dev scripts, no OS cache flush. Use one fresh
+target per observation, no incremental store, `KAGARI_OBSERVE` and
+sequential processes. Wall includes startup, acquisition, emission and
+exit. CPU and peak working set are Windows process counters. VM runs are
+separate. Generate with [scale04_inputs](../../scripts/scale04_inputs.py)
+using `generate(path, 100000, "split")`. Count shared sources once.
+The five packages have six edges, 97,487 business and 1,262 glue lines.
+For an observable entry replace each i64 main with the following code.
+This yields 98,755 lines in 257 files, 3,153,562 source bytes.
+
+```text
+use std::io::println;
+pub fn main() {
+    val result = main_checksum(1234567i64);
+    val broad = broad_trace(1234567i64);
+    println("sum={result} broad={broad}");
+}
+```
+
+Run `kg build --app --offline --no-incremental -j 4 -p game -p viewer`
+on the same input locations as each separate selection, starting without
+a lockfile. For [external units](evidence.md#two-applications-sharing-a-diamond)
+stage only one package at a time. Use `kgc src/lib.kgr --name NAME`
+with the same direct and transitive edges, `--no-incremental` and
+`--strip-debug` on applications. The standalone driver uses one worker.
+These are different product routes and job settings. Compare execution
+across routes and exact bytes within a route.
+
+| Builds | Wall s | CPU s | Peak MiB | Syntax parses | Checked files | Body checks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Game alone | 5.420 | 4.875 | 519.9 | 306 | 315 | 5,296 |
+| Viewer alone | 3.435 | 4.750 | 519.6 | 306 | 315 | 5,296 |
+| Separate total | 8.854 | 9.625 | 519.9 | 612 | 630 | 10,592 |
+| One selected graph | 6.197 | 7.891 | 546.7 | 308 | 368 | 5,772 |
+| Three external producers | 2.786 | 2.734 | 226.4 | 498 | 525 | 7,104 |
+| Game from pairs | 4.951 | 4.891 | 497.2 | 306 | 315 | 5,296 |
+| Viewer from pairs | 4.888 | 4.891 | 497.5 | 306 | 315 | 5,296 |
+| External total | 12.625 | 12.516 | 497.5 | 1,110 | 1,155 | 17,696 |
+
+Input discovery parses fell from 510 to 257. Source acquisition took
+283 versus 147 ms, provider setup 37 versus 18 ms and dispatch 828
+versus 443 ms. The second projection bound three packages with 262
+logical modules and 4,855 callable contracts. It still checked 53 files
+including platform providers. Shared analysis avoided 4,820 body checks
+at a 26.8 MiB higher peak. Each image still planned 5,729 distinct
+script instances. Wall observations include unrelated system activity.
+No sustained throughput or optimal job count follows.
+
+The three external pairs total 54,851,050 bytes. Each middle producer
+read 2,975,859 bytes from rules. Each application read all three pairs,
+reconstructed 253 documents and checked all three suppliers. Reconstruction
+took 214 and 209 ms. Supplier verification including semantic work took
+1,675 and 1,700 ms. External checks cannot be elided by passing a digest.
+With sources removed, both game outputs gave 976577927 and 59873961903.
+Both viewer outputs gave 976577927 and 59873961904. The shared and
+individual KAPPs matched byte for byte at 2,752,182 and 2,752,156 bytes.
+The standalone images were 2,736,473 and 2,736,788 bytes under different
+module identities and debug policy.
+
+**Invalidation control.** Extend the [small diamond](evidence.md#two-applications-sharing-a-diamond)
+with public calculate calling private generic adjust in rules. Combat
+specializes it for i32 and exposes a generic forwarder used only by viewer
+at 3.5. Each build has only its own source. After changing private base
+from 10 to 20, the stale middle inputs failed selection, both members of
+all three rebuilt pairs changed and both scores went from 23 to 43.
+The original image still returned 23. Viewer also printed 3.5. Private
+and unaliased transitive access failed with unknown-name diagnostics.
+Prime and changed five-process builds each checked 2,371 bodies including
+platform code and admitted eight external suppliers. Both changed images
+matched their respective cache-disabled controls, each of which checked
+three suppliers and 476 bodies. Changing only game then gave 44 and
+viewer replayed 43 with no supplier or body checks.
+
+Only compiler-owned live suppliers skip upstream checking on a miss.
+An exact product hit does not populate a batch. Disk records are bound
+to the root that computed them. A later process lacking those records
+can recompute work, especially if only the second root changes.
+The 20 integration study should account for this separately from
+independent external admission and from root-specific concrete work.

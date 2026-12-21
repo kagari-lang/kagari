@@ -630,6 +630,25 @@ Cancellation, exhaustion and non-convergence are distinct failures. The
 [HIR guide](architecture/hir.md#an-alias-through-a-public-glob) explains the proof
 and publication boundaries. No universal resolution speedup is claimed.
 
+## Checked packages across roots
+
+[One capture](../crates/kagari-package/src/snapshot.rs) can supply multiple
+programs. The [driver](../crates/kagari/src/engine/source/driver/incremental.rs)
+counts uses of shared immutable packages. The first successful check can
+detach checked suppliers for later consumers. Dropping each root request
+retires its claim, including failed builds and exact delivery hits.
+The last check releases the batch's references before lowering. Each
+checked consumer owns the facts it still needs.
+
+[Sema](../crates/kagari-sema/src/db/supplier.rs) retains a supplier's
+physical documents, logical lowerings, lexical names, signatures and typed
+bodies. Dependency evidence refers weakly to foreign documents. Scope,
+participation, provider, implementation and analysis changes invalidate
+affected users. New catalogs own their binding references, visibility
+and overlap checks. This also supports [SDK library units](spec/artifacts.md#checked-library-admission).
+External files go through independent admission. Each program closes
+its concrete demands separately and retains its own execution contracts.
+
 ## Local compiler sessions
 
 [Incremental project builds](spec/toolchain-tools.md#exact-build-reuse)

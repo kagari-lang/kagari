@@ -14,9 +14,165 @@ use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_compiler::source::COMPILER_FINGERPRINT;
-use kagari_package::snapshot::ProgramInputs;
-use kagari_sema::db::persistence::{BodySession, BodyStats, DerivedStats};
-use std::borrow::Cow;
+use kagari_package::{
+    identity::PackageSelection,
+    snapshot::{CapturedPackage, ProgramInputs},
+};
+use kagari_sema::db::{
+    persistence::{BodySession, BodyStats, DerivedStats},
+    supplier::CheckedSupplier,
+};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+};
+
+/// Shared checked packages for one acquisition. Each root keeps a separate
+/// catalog, concrete instance queue, compiler session and delivery.
+pub struct PackageBatch {
+    shared: BTreeMap<PackageSelection, Slot>,
+}
+
+struct Slot {
+    source: Weak<CapturedPackage>,
+    remaining: usize,
+    checked: Option<CheckedSupplier>,
+}
+
+impl Slot {
+    fn matches(&self, package: &Arc<CapturedPackage>) -> bool {
+        self.source.as_ptr() == Arc::as_ptr(package)
+    }
+}
+
+impl PackageBatch {
+    /// Count recipients of each immutable capture. Cancellation discards
+    /// the plan. Independently acquired packages fall back to normal checks.
+    pub fn new<'a>(
+        roots: impl ExactSizeIterator<Item = &'a ProgramInputs>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Self> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let mut shared = BTreeMap::new();
+        if roots.len() > 1 {
+            for root in roots {
+                for (selection, package) in root.packages() {
+                    cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                    let slot = shared.entry(selection.clone()).or_insert_with(|| Slot {
+                        source: Arc::downgrade(package),
+                        remaining: 0,
+                        checked: None,
+                    });
+                    if slot.matches(package) {
+                        slot.remaining += 1;
+                    }
+                }
+            }
+            shared.retain(|_, slot| slot.remaining > 1);
+        }
+        Ok(Self { shared })
+    }
+
+    /// Select each planned root once, including a root served by an exact hit.
+    /// Dropping a request releases its share even after errors or cancellation.
+    pub fn select<'a>(&'a mut self, inputs: &'a ProgramInputs) -> PackageRequest<'a> {
+        PackageRequest {
+            inputs,
+            batch: Some(self),
+        }
+    }
+}
+
+/// A single build's captured inputs and optional shared suppliers.
+pub struct PackageRequest<'a> {
+    inputs: &'a ProgramInputs,
+    batch: Option<&'a mut PackageBatch>,
+}
+
+impl<'a> From<&'a ProgramInputs> for PackageRequest<'a> {
+    fn from(inputs: &'a ProgramInputs) -> Self {
+        Self {
+            inputs,
+            batch: None,
+        }
+    }
+}
+
+impl Drop for PackageRequest<'_> {
+    fn drop(&mut self) {
+        let Some(batch) = &mut self.batch else { return };
+        if batch.shared.is_empty() {
+            return;
+        }
+        for (selection, package) in self.inputs.packages() {
+            if let Some(slot) = batch.shared.get_mut(selection)
+                && slot.matches(package)
+            {
+                slot.remaining -= 1;
+                if slot.remaining == 0 {
+                    batch.shared.remove(selection);
+                }
+            }
+        }
+    }
+}
+
+impl PackageRequest<'_> {
+    fn check(
+        mut self,
+        driver: Driver<'_>,
+        session: &SourceSession,
+        cancel: &CancellationToken,
+    ) -> CompileResult<CheckedModule> {
+        let Some(batch) = self
+            .batch
+            .as_deref_mut()
+            .filter(|batch| !batch.shared.is_empty())
+        else {
+            return driver.compile_package(session, self.inputs, cancel);
+        };
+        let mut suppliers = Vec::new();
+        let mut pending = BTreeMap::new();
+        for (selection, package) in self.inputs.packages() {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            let Some(slot) = batch
+                .shared
+                .get(selection)
+                .filter(|slot| slot.matches(package))
+            else {
+                continue;
+            };
+            if let Some(checked) = &slot.checked {
+                suppliers.push(checked);
+            } else if slot.remaining > 1 {
+                pending.insert(selection.family.package_id(), selection);
+            }
+        }
+        let checked =
+            driver
+                .with_suppliers(&suppliers)
+                .compile_package(session, self.inputs, cancel)?;
+        if !pending.is_empty() {
+            let detached = CheckedSupplier::capture(
+                checked.program(),
+                pending.keys(),
+                &checked.inputs.source_reuse,
+                cancel,
+            )
+            .map_err(|_| EmbeddingError::Cancelled)?;
+            observe::count("project.shared_packages", detached.len());
+            for (owner, supplier) in detached {
+                batch
+                    .shared
+                    .get_mut(pending[&owner])
+                    .expect("planned supplier")
+                    .checked = Some(supplier);
+            }
+        }
+        Ok(checked)
+    }
+}
 
 /// Managed local inputs from a trusted store. Never supply downloaded records,
 /// caller-supplied library units or files from an untrusted target directory.
@@ -83,23 +239,24 @@ impl Driver<'_> {
     /// A query hit can avoid body work. It supplies no artifact, diagnostic
     /// text, installation or replay authority. Returns ordinary checking,
     /// lowering or cancellation errors without publishing candidates.
-    pub fn build_package(
+    pub fn build_package<'a>(
         self,
         session: &SourceSession,
-        inputs: &ProgramInputs,
+        inputs: impl Into<PackageRequest<'a>>,
         options: ArtifactOptions,
         queries: Option<QueryInputs<'_>>,
     ) -> CompileResult<PackageProduct> {
         let _stage = observe::span("driver.build");
         let cancel = &options.lowering.cancel;
+        let request = inputs.into();
         let bodies = queries
-            .map(|request| request.start(session, inputs, cancel))
+            .map(|query| query.start(session, request.inputs, cancel))
             .transpose()?;
         let driver = Driver {
             bodies: bodies.as_ref(),
             ..self
         };
-        let checked = driver.compile_package(session, inputs, cancel)?;
+        let checked = request.check(driver, session, cancel)?;
         let fingerprint = checked
             .package_fingerprint()
             .ok_or_else(|| source_error("missing package fingerprint"))?

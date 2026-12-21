@@ -2,7 +2,11 @@
 //! the actual delivery bytes, not just the number of memo lookups.
 
 use super::*;
-use kagari_package::{modules::VirtualSources, project::ProjectInputs};
+use kagari_package::{
+    modules::VirtualSources,
+    project::{ProjectInputs, ProjectOptions},
+    workspace::MemberSelection,
+};
 
 const COMBAT: &str = include_str!("../../../../../tests/fixtures/sdk/graph/combat/src/lib.kgr");
 const RULES: &str = include_str!("../../../../../tests/fixtures/sdk/graph/rules/src/lib.kgr");
@@ -35,12 +39,34 @@ fn compile_with(
 ) -> CompileResult<PackageProduct> {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(Some("/"), &cancel)?;
+    let project = graph(combat, rules, entry, Default::default(), &cancel)?;
+    let inputs = project.programs().values().next().unwrap();
+    Driver::default().build_package(
+        &session,
+        inputs,
+        options,
+        previous.map(|previous| QueryInputs {
+            toolchain: [19; 32],
+            previous: previous.into(),
+        }),
+    )
+}
+
+fn graph(
+    combat: &str,
+    rules: &str,
+    entry: &str,
+    selection: MemberSelection,
+    cancel: &CancellationToken,
+) -> CompileResult<ProjectInputs> {
+    let mut manifest =
+        include_str!("../../../../../tests/fixtures/sdk/graph/Kagari.toml").to_owned();
+    if matches!(selection, MemberSelection::Workspace) {
+        manifest.push_str("\n[workspace]\nmembers = ['combat', 'loot', 'rules']\n");
+    }
     let source = VirtualSources::new(
         [
-            (
-                "Kagari.toml".into(),
-                include_str!("../../../../../tests/fixtures/sdk/graph/Kagari.toml").into(),
-            ),
+            ("Kagari.toml".into(), manifest.into()),
             ("src/lib.kgr".into(), entry.into()),
             (
                 "combat/Kagari.toml".into(),
@@ -61,20 +87,18 @@ fn compile_with(
             ),
             ("rules/src/lib.kgr".into(), rules.into()),
         ],
-        &cancel,
+        cancel,
     )?
     .with_source_id("session-test")?;
-    let project = ProjectInputs::load(&source, "", &Default::default(), &cancel)?;
-    let inputs = project.programs().values().next().unwrap();
-    Driver::default().build_package(
-        &session,
-        inputs,
-        options,
-        previous.map(|previous| QueryInputs {
-            toolchain: [19; 32],
-            previous: previous.into(),
-        }),
-    )
+    Ok(ProjectInputs::load(
+        &source,
+        "",
+        &ProjectOptions {
+            selection,
+            ..Default::default()
+        },
+        cancel,
+    )?)
 }
 
 fn equivalent(left: &PackageProduct, right: &PackageProduct) {
@@ -92,6 +116,46 @@ fn equivalent(left: &PackageProduct, right: &PackageProduct) {
         packages(left) == packages(right),
         "cached and clean packages differ"
     );
+}
+
+#[test]
+fn batch_rebinds_nonadjacent_packages_and_drops_the_last_share() -> CompileResult<()> {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(Some("/"), &cancel)?;
+    let project = graph(COMBAT, RULES, ENTRY, MemberSelection::Workspace, &cancel)?;
+    let roots = project.programs();
+    let mut batch = PackageBatch::new(roots.values(), &cancel)?;
+    let driver = Driver::default();
+    driver.build_package(
+        &session,
+        batch.select(&roots[""]),
+        ArtifactOptions::default(),
+        None,
+    )?;
+    // Checking combat as its own root removes loot from the current documents.
+    for name in ["combat", "loot"] {
+        let inputs = &roots[name];
+        let queries = QueryInputs {
+            toolchain: [19; 32],
+            previous: Cow::Owned(Vec::new()),
+        };
+        let shared = driver.build_package(
+            &session,
+            batch.select(inputs),
+            ArtifactOptions::default(),
+            Some(queries),
+        )?;
+        let fresh = SourceSession::core(Some("/"), &cancel)?;
+        let forced = driver.build_package(&fresh, inputs, ArtifactOptions::default(), None)?;
+        equivalent(&shared, &forced);
+        let bodies = shared.generation.unwrap().bodies;
+        assert_eq!((bodies.checked, bodies.reused), (0, 0), "{name}");
+    }
+    // An exact product hit does not enter the driver.
+    assert_eq!(batch.shared.len(), 1);
+    drop(batch.select(&roots["rules"]));
+    assert!(batch.shared.is_empty());
+    Ok(())
 }
 
 #[test]

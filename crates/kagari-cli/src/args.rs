@@ -424,14 +424,14 @@ pub(crate) enum AotProducer {
 
 #[derive(Args)]
 #[command(
-    after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/<profile>. Use the immutable paths reported together for each root. Pass each dependency to run or inspect with --dep PATH. Use -p NAME to select one application root."
+    after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/<profile>. Use the immutable paths reported together for each root. Pass each dependency to run or inspect with --dep PATH. Repeat -p NAME for multiple application roots."
 )]
 struct BuildArgs {
     /// A standalone .kgr source file. Omit to build the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
 
-    /// Pack one root with main and all its application dependencies into a .kapp.
+    /// Pack each selected root with main and its dependencies into a separate .kapp.
     #[arg(long, conflicts_with_all = ["aot", "contracts"])]
     app: bool,
 

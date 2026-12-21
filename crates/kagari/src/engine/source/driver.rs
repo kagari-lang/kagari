@@ -154,7 +154,14 @@ impl<'a> Driver<'a> {
         let _stage = observe::span("driver.analyze");
         let source = inputs.source_snapshot(&mut session.sources.borrow_mut(), cancel)?;
         let source = match self.prior {
-            Some(prior) => prior.share_documents(source, cancel)?,
+            Some(prior) => inputs::share_documents(prior.documents(), source, cancel)?,
+            None if !self.suppliers.is_empty() => inputs::share_documents(
+                self.suppliers
+                    .iter()
+                    .flat_map(|supplier| supplier.documents()),
+                source,
+                cancel,
+            )?,
             None => source,
         };
         let root = ModuleIdentity::root(inputs.root().family.package_id());

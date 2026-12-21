@@ -10,16 +10,20 @@ Completed phases and command logs belong in Git history, not this queue.
 **Use the existing [04 measurements](performance-baseline.md#step-04-on-macos)
 to proceed.** [NI07](native-execution-architecture-design.md#ni07-scalar-math) measured installed scalar leaves.
 The [05 build profile](scale-audit/d-pipeline.md#step-05--windows-build-only-sample)
-locates the peak in input verification. Release unused MIR analysis in 07.
-The [06 deployment control](scale-audit/j-residency.md#06--source-free-control)
-separates the verifier, VM, reloadable AOT, tiered and eager JIT on that same KBC.
-Proceed with [07](#compiler-correctness-and-lifetimes) and [08–10](#deployment-and-runtime-memory).
+located a peak in input verification. [07](#compiler-correctness-and-lifetimes)
+shortened that lifetime. The [06 deployment control](scale-audit/j-residency.md#06--source-free-control)
+guided [08–10](#deployment-and-runtime-memory) on the same KBC.
+[Shared inputs](#inputs-and-supplier-validation), [parallel work](#1315-bound-parallel-work)
+and [checked reuse](#1619-reuse-work-across-processes) have focused local
+evidence through 19. Full tests and platform coverage remain with CI.
+The next scale acceptance is [20](#scale-and-sustained-operation).
+Keep interleaved library work and later JIT cliffs in their scheduled rows.
 Follow the [quick measurement policy](#quick-measurements) in each step.
 
 [NI01–NI06](native-execution-architecture-design.md#standard-library-intrinsics)
 passed local acceptance. Use the [same-machine comparison](native-execution-architecture-design.md#same-machine-replay)
 and [demo evidence](native-execution-architecture-design.md#external-demos-and-acceptance)
-when assessing the next series. Keep [NI07–NI10](native-execution-architecture-design.md#later-intrinsic-work)
+when assessing the next series. Keep [NI08–NI10](native-execution-architecture-design.md#later-intrinsic-work)
 in their scheduled phases. Follow up ordinary AOT dispatch for Script
 defaults in NI09.
 The Mac results describe an earlier revision. They support prioritization.
@@ -703,47 +707,15 @@ Rebuilding the HIR and Sema test artifacts resolved it. Focused HIR,
 Sema, analyzer, MIR and SDK controls passed along with structure,
 formatting, workspace Clippy and diff checks. Full tests remain in CI.
 
-**07 · Restore order-independent checking and shorten compiler lifetimes.**
-Use the 04–05 baseline. Resolve the first item before parallel checking.
-The remaining changes depend on observed work and live ownership.
-
-1. **Trait assumptions.** [The CLI probe](scale-audit/evidence.md#trait-assumptions)
-   accepted one parent order and rejected the other at 1,366, 2,000 and
-   2,048 traits. Trace requirements and fixed-point iterations. Test
-   canonical ordering before the first comparison. Require both orders
-   to agree at every probe size and on normalized associated types.
-   Preserve conflicts, cycle and expansion protection. Review the
-   [charging contract](sema-engine-redesign-plan.md#3-explicit-search-budget-contract-intentional-contract-update)
-   before changing it. Check the separate duplicate-pop case independently.
-2. **Source and declarations.** [Share grouped import prefixes](scale-audit/a-frontend.md)
-   while retaining leaf sites and aliases. Compare distinct live revisions
-   before and after releasing editor views. In [Sema](scale-audit/b-sema.md)
-   prune disjoint receiver heads before forming provider pairs and reuse
-   the trait index during inference. Keep wildcard candidates, ambiguous
-   lookups, ordered diagnostics and cancellation. Check flat candidate
-   buckets separately from runaway recursive demand.
-3. **Compiler handoff.** Define the [library handoff](#library-units-and-reuse)
-   before releasing inputs. Share immutable declarations and keep update
-   evidence, exact origins, retained calls and diagnostics for their actual
-   consumers. Compare releasing the checked owner before session encoding
-   on the one-shot path with the resident SDK and inspector.
-4. **MIR.** Compare [four and five live references](scale-audit/c-mir.md)
-   at fixed width with a dense control. Test sparse versus dense retained
-   rows and count scanned words separately. Release unused pre-pass facts
-   while preserving ordered verification and the global update check.
-   Measure intrinsic bridge lookup before indexing. Recheck suspension,
-   Watch visibility and logical roots against independent results.
+For future scale checks retain conflict, cycle and recursive expansion
+controls alongside [the original trait witness](scale-audit/evidence.md#trait-assumptions).
+Watch large wildcard buckets, dense live rows and overlap with editor
+views. Preserve the global update check and ordered diagnostics.
 
 ### Deployment and Runtime memory
 
-Start from 06. This work can proceed independently of 07. Compare the
-same artifacts on VM and reloadable AOT before changing backend defaults.
-
-| Step | Owner and change | Evidence before moving on |
-| --- | --- | --- |
-| **08 · Compact load and link** | Shorten decoded-body and flow lifetimes, share operands and Switch tables, and stream both fingerprint domains. Follow the [five-limit sequence](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload) before [24](#value-layout-and-allocation). | Compare load and link peaks. Keep full verification of cold bodies, independent malformed inputs, ordered failures, atomic publication and the existing threshold controls. |
-| **09 · Installed metadata** | Runtime first measures exact PC range or delta maps and sparse frame-site indexes. Then inspect duplicate function indexes and repeated root sets. | Compare installed bytes, lookup latency, trap locations, debug stepping, GC roots and async resume at sparse and dense sites. |
-| **10 · Backend preparation** | Separate shared execution facts from interpreter preparation and optional debug products. Trace native returns, faults, fallback, GC and suspended calls before deferring any data. | Compare first use and steady execution at low and high coverage. Exercise old and new generations together. Preserve fallback capabilities. |
+Keep the [five-limit sequence](native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload)
+and the same source-free artifact controls when extending coverage in 20.
 
 - **08.** [Shared dispatch and stream measurements](scale-audit/i-verifier.md#08--shared-operands-dispatch-and-canonical-streams)
   cover both fingerprint domains and remove the expanded-operand debit.
@@ -756,12 +728,9 @@ same artifacts on VM and reloadable AOT before changing backend defaults.
 - **10.** [Right-sized SSA retention](scale-audit/k-backends.md#10--native-preparation-and-fallback)
   removed 15.36 MiB of spare capacity on the 06 input. Delaying projection
   would retain at least 36.76 MiB of inputs versus 36.38 MiB projected.
-  Compare delayed projection with the bytes of verified inputs it would
-  keep alive. Count first-call latency, grouped roots and actual fallback
-  transfers. Native returns and traps still consume prepared records.
-  Reject deferral that increases total cost or loses supported coverage.
+  Native returns and traps still consume prepared records.
 
-At 500k, decoded instructions and verified flow accounted for 164.64
+In the earlier 500k profile, decoded instructions and verified flow accounted for 164.64
 and 79.03 MiB during artifact loading. After execution PC origins alone
 held 37.77 MiB. [HotSpot JDK 17](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/oops/method.hpp)
 encodes bytecode index and line deltas. Kagari must recover exact source
@@ -774,25 +743,17 @@ that metadata is unused.
 **11 · Share coherent input capture.** [One acquisition, independent roots](scale-audit/h-inputs.md#11--one-acquisition-independent-roots)
 shares each exact selection in a stable view. Three roots now parse four
 documents instead of eight. Editor additions use one atomic batch, and
-single SDK edits consume the replacement allowance lazily. Count reads,
-negative child probes and provider setup separately from capture and
-parsing. Test sharing one request-local discovery only for the same
-immutable view, directory, limits, supplier and resolution policy.
-Keep visibility and diagnostics per root. Compare an ownership index
-for batched additions against [per-document scans](scale-audit/a-frontend.md).
-Measure the editable-file count on a single SDK replacement.
-
-Match fresh acquisition on moves, additions, deletions, provider and
-manifest changes, ambiguous children, closing overlays and failed edits.
-Require authoritative complete changes to skip unrelated reads. Return
-to full acquisition when event coverage is uncertain.
+single SDK edits consume the replacement allowance lazily. Keep
+independent capture on mutable inputs. Uncertain event coverage still
+requires full acquisition. Preserve separate diagnostics for failed edits,
+ambiguous children and closed overlays.
 
 **12 · Remove repeated supplier work.** [Owner groups and exact replay](scale-audit/g-libraries.md#12--physical-ownership-and-exact-replay)
 keep the pair format, verify declared physical coverage and share
 canonical parses. The four-supplier control removed 220 unrelated owner
 probes and four duplicate parses. [Shared package projections](scale-audit/g-libraries.md#g3--12--package-projections-share-immutable-alias-tables)
 retain 64 keys across 256 importers of 64 defaults. Explicit acquisition
-budgets and graph checks remain. Retest independent units in 19.
+budgets and graph checks remain. The [19 control](scale-audit/g-libraries.md#step-19--shared-diamond) includes external units after the 17 format change.
 
 ### 13–15 Bound parallel work
 
@@ -805,37 +766,12 @@ dispatch interval from 1.467 s to 0.474 s with identical KAPP bytes.
 Use four as a representative setting on this host. SDK callers keep
 the serial default. The full job sweep is outside quick measurements.
 
-[Project workers](spec/toolchain-tools.md#project-check-workers) already
-schedule ready packages. The [scheduler](../crates/kagari-sema/src/db/views/schedule.rs)
-does not divide a single package between workers. The [SDK check path](../crates/kagari/src/engine/source/analysis.rs)
-defaults to one job. Measure both entry points before changing defaults.
-
--  **13 · Shared scheduling.** Reuse the caller's job limit across package,
-   module and backend work, including concurrent library producers.
-   Use 05 and 07 to bound simultaneous scratch. Include the calling
-   worker and child producers in one allowance. A waiting producer must
-   release its permit or drain ready work. Count prepared inputs and
-   completed results waiting for ordered publication as well as workers.
-   Compare 1, 2, 4, 8 and 16 jobs, including fewer workers than packages
-   and many files in one package. Keep a serial control. Report speedup,
-   CPU cost, peak memory, contention and cancellation latency.
--  **14 · Single-package checking.** After signatures and constant
-   prerequisites settle, distribute independent module checks from
-   [the current body preparation boundary](../crates/kagari-sema/src/db/views.rs).
-   First split ready packages into file tasks under the current join.
-   Keep the serial residual for cyclic snapshots. Change readiness only
-   after measuring idle time and updating the scheduling contract. Release
-   a consumer after its suppliers finish. Test prechecked suppliers,
-   cancellation and a slow earlier error against serial diagnostics.
--  **15 · MIR and offline code generation.** Keep one owner for concrete
-   demand discovery and recursive growth checks. Schedule independent
-   function work as inputs settle. Merge by stable identities, preserving
-   origin, trap order and output reproducibility. Verify serial and
-   parallel results and report work repeated by workers. Compare consuming
-   completed offline bodies after global transforms with retaining both
-   projected and working graphs. Keep fallback originals where required.
-   Follow the [scheduling controls](scale-audit/e-parallel.md) and
-   [offline ownership review](scale-audit/k-backends.md).
+[Project workers](spec/toolchain-tools.md#project-check-workers) release
+independent files after their supplier components finish. The
+[scheduler](../crates/kagari-sema/src/db/views/schedule.rs) uses a serial
+path at one job. Preserve checks for prechecked suppliers, cancellation
+and ordered failure. Retain the wider job sweep and skewed supplier
+controls for the extended study.
 
 [Step 15](scale-audit/e-parallel.md#step-15--ordered-work-after-instance-admission)
 shares the allowance across MIR and offline code generation.
@@ -877,7 +813,7 @@ and transitive input keys change. Do not use a hash of the whole
 | [Local sessions](architecture.md#local-compiler-sessions) | The build driver owns disposable query, body, MIR and eventually AOT records. A missing or evicted record triggers recomputation. A required external input that is absent or invalid fails the build. |
 | KBC, KAPP and AOT | The linker resolves current demands. Runtime verifies executable inputs and installed providers independently. Compiler records carry no installation or reload authority. |
 
-**16 · Invalidation.** [Ordered answers](scale-audit/f-incremental.md#step-16--recheck-ordinary-direct-calls)
+**16 · Invalidation.** [Ordered answers](scale-audit/f-incremental.md#step-16--recheck-ordinary-direct-calls-independently)
 now preserve eligible direct calls on unrelated declaration edits.
 [Rebound body records](scale-audit/f-incremental.md#step-16--persist-ordinary-control-flow)
 raised leaf-edit hits from 266 to 3,324 of 4,828 script bodies at the cost
@@ -885,20 +821,11 @@ of 8.3 MB additional reads. Trait and protocol lookups retain the wide
 workspace guard. The SDK and query controls exercised changed signatures,
 constants, aliases, candidates, new demands and shifted origins.
 
-Share the dependency facts used by incremental
-builds and resident updates. Keep live compatibility checks at publication.
-Track interface answers separately from implementation reads, including
-missing names, candidate sets, constants, specialization demand and inline
-dependencies. On a changed input, recompute the affected answer and
-compare it with the previous one. Stop propagation along that edge if
-the answer is unchanged. Track code and source origins separately so a
-reused type check cannot hide a changed body or stale diagnostic range.
-A [broad workspace key](scale-audit/f-incremental.md) can exclude
-candidates before checking recorded answers. Test locating by stable
-owner and body within the current domain only for query families with
-complete dependencies. Retain conservative checks for all others.
-Compare unchanged callers after an unrelated declaration edit, a new
-candidate, a changed constant and an origin-only move with fresh builds.
+Keep live compatibility checks at publication. Retain conservative
+workspace invalidation for query families without complete answers.
+Further precision requires separate dependencies for missing names,
+candidate sets, constants, specialization demand and inline reads.
+A reused check must still rebind locations and regenerate affected code.
 
 For example, changing the body of `rules.damage` requires new code and
 a new linked product. Combat can reuse a checked ordinary call if its
@@ -914,19 +841,9 @@ closing distinct private generic demands. External pairs still require
 full admission on compilation. The wire split moves ordinary symbolic
 dependencies to implementation records. Rebuild disposable pairs.
 
-Use the [two-root experiment](scale-audit/evidence.md#two-applications-sharing-a-diamond)
-to distinguish a reusable caller from a linkable product. Keep stale
-pairs rejected under the existing contract. After a private helper edit
-both rebuilt applications must return 43 instead of 23. Count checked
-callers separately from rewritten files. Exercise a new generic demand
-with a private helper and no upstream source tree.
-
-A matching digest establishes consistency only. Reuse checked facts within
-a trusted compiler-owned store under the current toolchain, policy, target,
-provider contracts and dependency inputs. Preserve independent validation
-for external pairs until an equivalent admission rule is demonstrated.
-Reject mismatched pairs, stale dependencies and invalid declarations even
-after recomputing checksums. Keep these paths separate in measurements.
+Keep [the stale-pair control](scale-audit/evidence.md#two-applications-sharing-a-diamond).
+A matching digest alone cannot admit an external declaration or
+authorize another provider.
 
 **18 · Persistent records and generated code.** [Frame admission](scale-audit/f-incremental.md#step-18--ownership-and-selection)
 releases owned CLI input buffers, avoids shadowed payloads and skips
@@ -940,13 +857,25 @@ identity. The Windows object trial exercised linking with zero relocations.
 Persistent native code and Compact fragments remain deferred pending
 safe rebinding, dependency proofs and measured net savings.
 
-**19 · Separate compilation.** Schedule ready suppliers once per selected
-graph under the shared job budget. Release private analysis after the
-last consumer. Close each root's concrete demands, including previously
-unseen instantiations, and deliver one application per root. Demonstrate
-on the shared-supplier case that eligible downstream builds avoid upstream
-body checking and that an unrelated edit preserves reuse. Report net
-time and peak memory against the split-source control.
+**19 · Separate compilation.** [Two independent applications](scale-audit/g-libraries.md#step-19--shared-diamond)
+now share checked suppliers within an acquisition. The local split
+98,755-line control avoided 4,820 body checks, with a 26.8 MiB increase
+in peak working set. Both KAPP files matched separate forced builds.
+A private helper change produced 43 instead of 23 for both external
+roots after stale middle pairs were rejected. External files still cost
+full admission on misses. Each root plans concrete instances, linkage
+and publication independently.
+
+Local checks through 19 covered focused owner tests, negative inputs,
+source removal, fresh versus reused products, serial versus parallel
+outputs, ordered errors and cancellation. The SDK multi-root test first
+used a standalone manifest, leaving no selectable siblings. Declaring
+the workspace fixed the setup. The tiny probe's initial forced label
+hit the cache. The corrected control requires three actual supplier
+checks per root with caching disabled. Structure, formatting, workspace
+Clippy and diff checks passed locally. Full workspace tests,
+feature and platform matrices, the complete 04 study and scale steps
+20–22 have no new acceptance claim here.
 
 [Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
 propagate changed answers. [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html)

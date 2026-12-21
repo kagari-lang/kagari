@@ -132,9 +132,10 @@ for help, formatting, linting and offline inspection.
 - `kg build` emits one linkable root package per selection. Under each root the
   CLI reports the paths of its required dependency files. A shared dependency
   appears once per graph even when several packages import it.
-- `kg build --app [-o <OUT.kapp>]` packages one selected root with its application
-  dependencies. This requires a valid `main` and supports only standard platform
-  requirements. The result runs with a compatible Kagari installation.
+- `kg build --app [-o <OUT.kapp>]` packages each selected root with its own
+  application dependencies. Each root requires a valid `main` and supports
+  only standard platform requirements. The resulting applications run
+  independently with a compatible Kagari installation.
 - `kg build [--app] <FILE.kgr>` compiles a standalone source. The default output
   is `<stem>.kbc` next to the source, or `<stem>.kapp` with `--app`. Explicit
   bytecode output paths must have the extension for the selected kind.
@@ -162,7 +163,7 @@ For project commands, find the nearest `Kagari.toml` from the invoking directory
 or use `--manifest-path <Kagari.toml>`. The package loader discovers the owning
 workspace and applies member/default-member rules. `-p` / `--package NAME` may be
 repeated; `--workspace` selects all members and is mutually exclusive with `-p`.
-Project `run`, `build --app` and `build -o PATH` each require exactly one selected
+Project `run` and `build -o PATH` each require exactly one selected
 package. Building a library as a package requires no `main`.
 
 The shared root `Kagari.lock` covers all workspace members even when only one is

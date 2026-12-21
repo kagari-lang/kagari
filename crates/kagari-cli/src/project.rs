@@ -17,10 +17,12 @@ use crate::{
 };
 use kagari::engine::source::{
     SourceSession,
-    driver::{Profile, incremental::QueryInputs},
+    driver::{
+        Profile,
+        incremental::{PackageBatch, QueryInputs},
+    },
 };
 use kagari_base::{cancellation::CancellationToken, observe};
-use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
     error::PackageError,
     filesystem::FilesystemSources,
@@ -98,15 +100,10 @@ fn run_from(
     let acquired = Acquisition::load(&args, cwd, request)?;
     let project = &acquired.project;
     let total = project.roots.len();
-    if (matches!(
-        action,
-        ProjectAction::Run | ProjectAction::Build(ArtifactKind::Application)
-    ) || args.output.is_some())
-        && total != 1
-    {
+    if (matches!(action, ProjectAction::Run) || args.output.is_some()) && total != 1 {
         return Err(CliError::message(
             2,
-            "run, --app and --output require exactly one selected package; use -p NAME",
+            "run and --output require exactly one selected package. Use -p NAME",
         ));
     }
     // No selected root may publish against a partially captured workspace.
@@ -157,7 +154,9 @@ fn run_from(
     let jobs = args
         .jobs
         .unwrap_or_else(|| available_parallelism().unwrap_or(NonZeroUsize::MIN));
+    let mut batch = PackageBatch::new(roots.clone(), cancel).map_err(embedding_error)?;
     build_roots(roots, request, report, |unit, inputs| {
+        let selected = batch.select(inputs);
         let _root = observe::span("project.root");
         observe::peak("project.jobs", jobs.get());
         let ticket = target.begin(inputs.root(), kind, cancel)?;
@@ -183,7 +182,7 @@ fn run_from(
                 previous: previous.into(),
             });
             let product = driver
-                .build_package(&session, inputs, options, queries)
+                .build_package(&session, selected, options, queries)
                 .map_err(embedding_error)?;
             if product.fingerprint != package {
                 return Err(CliError::message(

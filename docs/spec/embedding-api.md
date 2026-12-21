@@ -490,6 +490,14 @@ take their own [job limit](aot.md).
 
 For an artifact and optional local compiler records, use
 [Driver::build_package](../../crates/kagari/src/engine/source/driver/incremental.rs).
+Pass the captured program directly for a single build. For multiple
+roots create one `PackageBatch` from the acquired programs. Call
+`batch.select(inputs)` once for each selection and pass that request
+in place of the program or drop it on an exact delivery hit. This
+shares checked source suppliers across those roots when their physical
+inputs and semantic dependencies still match. It confers no executable
+authority. Keep one session for the batch.
+
 Pass `None` to bypass persistent queries. Otherwise supply `QueryInputs`
 with the compiler build, target and effective codegen settings hashed
 into `toolchain` and up to two prior generations for this root, newest

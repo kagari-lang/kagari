@@ -172,6 +172,14 @@ replacing directories while commands run.
 
 ### Project check workers
 
+`kg build --app -p game -p viewer` produces a separate application for
+each selected root with a valid entry. Both `run` and an explicit output
+path require a single root. A complete capture can share checked packages
+between builds in this request, including when bypassing disk reuse.
+Each root keeps its own visible implementations, concrete demands,
+diagnostics, exact delivery key and publication result. Reuse ends at
+the last selected consumer. A failed dependency still blocks each user.
+
 For a project build, `kg build -j N` or `--jobs N` sets a positive limit on
 simultaneous compiler workers, including the caller. The default uses available
 parallelism. Each root uses up to 32 workers. Lower the limit to reduce

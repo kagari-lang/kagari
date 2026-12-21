@@ -101,6 +101,9 @@ queries ran. The rejection protects current pair consistency. [G](g-libraries.md
 separates that requirement from opportunities to reuse checked callers.
 Keep the stale-input negative case when evaluating a new contract.
 
+The [19 replay](g-libraries.md#step-19--shared-diamond) adds a private
+generic helper, a viewer-only specialization, a game-only edit, full
+supplier check counts and independent forced application builds.
 
 ## Runtime controls
 
