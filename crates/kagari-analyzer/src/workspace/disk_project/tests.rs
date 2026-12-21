@@ -908,6 +908,8 @@ fn editor_refreshes_module_bindings_when_external_mod_declarations_change() {
     .unwrap();
     let main_path = root.join("main.kgr");
     let child_path = root.join("child.kgr");
+    let disk_path = root.join("sibling.kgr");
+    fs::write(&disk_path, "pub fn offset() -> i32 { 2 }\n").unwrap();
     fs::write(&main_path, "pub fn run() -> i32 { 0 }\n").unwrap();
     fs::write(&child_path, "pub fn answer() -> i32 { 1 }\n").unwrap();
 
@@ -923,7 +925,8 @@ fn editor_refreshes_module_bindings_when_external_mod_declarations_change() {
     assert_eq!(before.len(), 1);
     assert!(before[0].selection.is_none());
 
-    let main_with_mod = "mod child;\npub fn run() -> i32 { child::answer() }\n";
+    let main_with_mod =
+        "mod child;\nmod sibling;\npub fn run() -> i32 { child::answer() + sibling::offset() }\n";
     let call_offset = main_with_mod.find("answer()").unwrap();
     assert_eq!(
         workspace.open(main_name, main_with_mod.into()).unwrap(),
@@ -931,13 +934,22 @@ fn editor_refreshes_module_bindings_when_external_mod_declarations_change() {
     );
     assert_eq!(workspace.sources().file_id(child_name), Some(child_id));
 
+    let sibling = workspace
+        .sources()
+        .file_id(disk_path.to_str().unwrap())
+        .unwrap();
     let linked = workspace
-        .analyze_files([main_id, child_id], &cancel)
+        .analyze_files([main_id, child_id, sibling], &cancel)
         .unwrap();
     assert_eq!(linked.len(), 1);
     assert!(linked[0].selection.is_some());
     assert!(linked[0].files.contains(&main_id));
     assert!(linked[0].files.contains(&child_id));
+    assert!(linked[0].files.contains(&sibling));
+    assert_eq!(
+        linked[0].snapshot.source(sibling).unwrap().text(),
+        "pub fn offset() -> i32 { 2 }\n"
+    );
     let retained = linked[0].snapshot.clone();
     retained.check_program(main_id, &cancel).unwrap();
     assert_eq!(retained.source(child_id).unwrap().text(), child_draft);
@@ -970,9 +982,12 @@ fn editor_refreshes_module_bindings_when_external_mod_declarations_change() {
 
     // Re-adding restores ownership, and closing the unsaved root overlay revokes it again.
     workspace.change(main_name, main_with_mod.into()).unwrap();
-    let relinked = workspace.analyze_files([child_id], &cancel).unwrap();
+    let relinked = workspace
+        .analyze_files([child_id, sibling], &cancel)
+        .unwrap();
     assert_eq!(relinked.len(), 1);
     assert!(relinked[0].selection.is_some());
+    assert!(relinked[0].files.contains(&sibling));
 
     workspace.close(main_name).unwrap();
     assert_eq!(workspace.sources().file_id(child_name), Some(child_id));

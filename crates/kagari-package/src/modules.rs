@@ -224,7 +224,7 @@ impl Declaration {
 /// Recoverable source discovery; incomplete trees cannot become compilation inputs.
 #[derive(Debug, Clone)]
 pub struct ModuleDiscovery {
-    tree: ModuleTree,
+    tree: Arc<ModuleTree>,
     logical_count: usize,
     declarations: BTreeMap<String, ModuleDeclarations>,
     /// Syntax diagnostics paired with the exact captured source that owns their ranges.
@@ -268,8 +268,13 @@ impl ModuleDiscovery {
 
     /// Converts only complete, syntax-valid discovery to a compilation tree.
     pub fn into_complete(self) -> Result<ModuleTree, PackageError> {
-        if let Some(error) = self.errors.into_iter().next() {
-            return Err(error);
+        self.complete_tree()?;
+        Ok(Arc::unwrap_or_clone(self.tree))
+    }
+
+    pub(crate) fn complete_tree(&self) -> Result<&Arc<ModuleTree>, PackageError> {
+        if let Some(error) = self.errors.first() {
+            return Err(error.clone());
         }
         if let Some((source, diagnostics)) = self.diagnostics.first() {
             let diagnostic = &diagnostics[0];
@@ -279,7 +284,7 @@ impl ModuleDiscovery {
                 message: diagnostic.to_string(),
             });
         }
-        Ok(self.tree)
+        Ok(&self.tree)
     }
 
     /// Reads declared modules while retaining independent siblings after local failures.
@@ -309,10 +314,10 @@ impl ModuleDiscovery {
             cancel,
             retain_declarations,
             discovery: Self {
-                tree: ModuleTree {
+                tree: Arc::new(ModuleTree {
                     modules: BTreeMap::new(),
                     files: BTreeMap::new(),
-                },
+                }),
                 logical_count: 0,
                 declarations: BTreeMap::new(),
                 diagnostics: Vec::new(),
@@ -389,8 +394,7 @@ impl<T: SourceInput> Loader<'_, T> {
         source: SourceText,
     ) -> Result<(), PackageError> {
         self.reserve(&module, file)?;
-        self.discovery
-            .tree
+        Arc::make_mut(&mut self.discovery.tree)
             .modules
             .insert(module.clone(), ModuleSource { file: file.into() });
         if let Some(previous) = self.physical.insert(source.key.clone(), file.into()) {
@@ -422,7 +426,9 @@ impl<T: SourceInput> Loader<'_, T> {
                 parse(&captured, options, self.cancel)?
             }
         };
-        self.discovery.tree.files.insert(file.into(), source);
+        Arc::make_mut(&mut self.discovery.tree)
+            .files
+            .insert(file.into(), source);
         let declarations = if parsed.diagnostics().is_empty() {
             ModuleDeclarations::items(parsed.module().items(), self.cancel)?
         } else {

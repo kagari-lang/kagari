@@ -16,7 +16,7 @@ use kagari_package::{
 use kagari_source::{
     identity::FileId,
     source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer, normalize_source_name},
+    source_database::{SourceDatabase, normalize_source_name},
 };
 use std::{
     cell::RefCell,
@@ -330,10 +330,30 @@ impl LocalGraph {
                 trees.insert(root.clone(), tree);
             }
         }
-        let texts_by_name: BTreeMap<String, String> = documents
-            .into_values()
-            .map(|document| (document.name, document.text.to_string()))
-            .collect();
+        // One neutral physical document per path. Reuse existing bindings
+        // and submit only additions and previously absent disk bases. Open
+        // text has already won discovery and must not become a disk base.
+        let mut ids = BTreeMap::new();
+        let mut bases = BTreeMap::new();
+        let snapshot = sources.snapshot();
+        for document in documents.into_values() {
+            cancel.check().map_err(|_| "project refresh cancelled")?;
+            let name = document.name;
+            let open = buffers.contains(&name);
+            if let Some(id) = sources.file_id(&name)
+                && (snapshot.file(id).is_some() || open)
+            {
+                ids.insert(name, id);
+            } else {
+                bases.insert(name, (!open).then(|| document.text.to_string()));
+            }
+        }
+        drop(snapshot);
+        ids.extend(
+            sources
+                .apply_physical_bases(bases, cancel)
+                .map_err(display_error)?,
+        );
         for (selection, node) in &mut self.packages.nodes {
             let Some(tree) = trees.get(&node.root) else {
                 continue;
@@ -342,27 +362,7 @@ impl LocalGraph {
             let mut files = BTreeMap::new();
             let family = selection.family.package_id();
             for (name, path) in &tree.modules {
-                let id = match sources.file_id(name) {
-                    Some(id) => {
-                        if sources.snapshot().file(id).is_none()
-                            && !buffers.contains(name)
-                            && let Some(text) = texts_by_name.get(name)
-                        {
-                            sources
-                                .set(name, text.clone(), SourceLayer::Base)
-                                .map_err(display_error)?;
-                        }
-                        id
-                    }
-                    None => match texts_by_name.get(name) {
-                        Some(text) if !buffers.contains(name) => sources
-                            .set(name, text.clone(), SourceLayer::Base)
-                            .map_err(display_error)?,
-                        _ => sources
-                            .bind_module(name, ModuleIdentity::single_file(name))
-                            .map_err(display_error)?,
-                    },
-                };
+                let id = ids[name];
                 files.insert(
                     id,
                     ModuleIdentity::new(family.clone(), path).map_err(display_error)?,

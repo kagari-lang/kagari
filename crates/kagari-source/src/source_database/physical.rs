@@ -31,7 +31,11 @@ impl SourceDatabase {
         if bases.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let bound: BTreeSet<_> = self.documents.values().map(|doc| &doc.module).collect();
+        let mut bound = BTreeSet::new();
+        for document in self.documents.values() {
+            check()?;
+            bound.insert(&document.module);
+        }
         let mut validated = BTreeMap::new();
         for (name, text) in bases {
             check()?;

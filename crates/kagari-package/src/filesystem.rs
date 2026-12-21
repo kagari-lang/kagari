@@ -78,6 +78,11 @@ pub struct FilesystemSources {
 }
 
 impl InputTree for FilesystemSources {
+    fn stable_during_capture(&self) -> bool {
+        // The host controls concurrent mutation for this one acquisition.
+        true
+    }
+
     fn package_family(
         &self,
         manifest_key: &str,

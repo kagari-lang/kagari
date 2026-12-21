@@ -1,19 +1,21 @@
 use crate::test_support as support;
 
 use crate::{
+    error::PackageError,
     filesystem::FilesystemSources,
     graph::{GraphLimits, ResolvedGraph, resolve_local_sources},
     host::HostPackage,
     identity::PackageFamily,
+    input::InputTree,
     lock::{Lockfile, ResolutionOptions},
     manifest::DependencySource,
-    modules::{ModuleLimits, VirtualSources},
-    project::{ProjectInputs, ProjectOptions},
-    workspace::{WorkspaceInputs, WorkspaceLimits},
+    modules::{ModuleLimits, SourceInput, SourceText, VirtualSources},
+    project::{ProjectDiscovery, ProjectInputs, ProjectOptions},
+    workspace::{MemberSelection, WorkspaceInputs, WorkspaceLimits},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_source::source_database::SourceDatabase;
-use std::{collections::BTreeMap, fs, sync::Arc};
+use std::{cell::Cell, collections::BTreeMap, fs, sync::Arc};
 use support::{link_directory, scratch};
 
 fn workspace(input: &VirtualSources) -> WorkspaceInputs {
@@ -892,5 +894,145 @@ fn relocated_checkout_keeps_lock_and_host_pin_but_changes_local_identity() {
     assert_ne!(
         after.programs()[""].fingerprint(),
         before.programs()[""].fingerprint()
+    );
+}
+
+// A Host with no stable-view guarantee can observe a new child between
+// selected roots. The default provider contract must keep both probes.
+struct Changing<'a> {
+    input: &'a VirtualSources,
+    read: Cell<bool>,
+}
+
+impl SourceInput for Changing<'_> {
+    fn read(
+        &self,
+        path: &str,
+        max_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SourceText>, PackageError> {
+        let source = self.input.read(path, max_bytes, cancel)?;
+        if path == "shared/src/leaf/mod.kgr" && self.read.replace(true) {
+            return Ok(Some(SourceText {
+                origin: path.into(),
+                key: path.into(),
+                text: "".into(),
+            }));
+        }
+        Ok(source)
+    }
+}
+
+impl InputTree for Changing<'_> {
+    fn package_family(&self, key: &str, name: &str) -> Result<PackageFamily, PackageError> {
+        self.input.package_family(key, name)
+    }
+
+    fn directories(
+        &self,
+        directory: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, PackageError> {
+        self.input.directories(directory, limit, cancel)
+    }
+}
+
+#[test]
+fn shared_discovery_has_one_request_lifetime_and_independent_root_reports() {
+    let cancel = CancellationToken::default();
+    let mut input = local_sources("mod leaf;");
+    input.files.insert(
+        "tool/Kagari.toml".into(),
+        "[package]\nname='tool'\nversion='1.0.0'\n[dependencies]\nshared={path='../shared'}".into(),
+    );
+    input
+        .files
+        .insert("tool/src/lib.kgr".into(), "pub fn main() {}".into());
+    input
+        .files
+        .insert("shared/src/leaf.kgr".into(), "pub fn n() {}".into());
+    let options = ProjectOptions {
+        selection: MemberSelection::Names(vec!["game".into(), "tool".into()]),
+        ..ProjectOptions::default()
+    };
+    let capture =
+        |input: &VirtualSources| ProjectDiscovery::load(input, "", &options, &cancel).unwrap();
+    let first = capture(&input);
+    let shared = &first.graph.members()["shared"];
+    let game = &first.roots["game"];
+    let tool = &first.roots["tool"];
+    assert!(Arc::ptr_eq(
+        &game.discoveries[shared],
+        &tool.discoveries[shared]
+    ));
+    let kept = game.program.as_ref().unwrap().clone();
+    let other = tool.program.as_ref().unwrap();
+    assert!(Arc::ptr_eq(
+        &kept.packages()[shared],
+        &other.packages()[shared]
+    ));
+    assert_ne!(kept.fingerprint(), other.fingerprint());
+    assert!(!kept.packages().contains_key(other.root()));
+    assert!(!other.packages().contains_key(kept.root()));
+    let independent = first
+        .graph
+        .capture(&input, kept.root(), options.module_limits, &cancel)
+        .unwrap();
+    assert_eq!(kept.fingerprint(), independent.fingerprint());
+    let mutable = Changing {
+        input: &input,
+        read: Cell::new(false),
+    };
+    let changed = ProjectDiscovery::load(&mutable, "", &options, &cancel).unwrap();
+    assert!(changed.roots["game"].program.is_some());
+    assert!(changed.roots["tool"].program.is_none());
+    assert!(
+        changed.roots["tool"].discoveries[shared].errors()[0]
+            .to_string()
+            .contains("ambiguous module leaf")
+    );
+    let report = Arc::downgrade(&game.discoveries[shared]);
+    drop(first);
+    assert!(report.upgrade().is_none());
+
+    // A new request must probe both spellings even when every prior file
+    // still matches. A retained Program keeps the previous source tree.
+    input
+        .files
+        .insert("shared/src/leaf/mod.kgr".into(), "".into());
+    let conflict = capture(&input);
+    let shared = &conflict.graph.members()["shared"];
+    for root in conflict.roots.values() {
+        assert!(root.program.is_none());
+        assert!(
+            root.discoveries[shared].errors()[0]
+                .to_string()
+                .contains("ambiguous module leaf")
+        );
+    }
+    input.files.remove("shared/src/leaf.kgr");
+    let moved = capture(&input);
+    let next = moved.roots["game"].program.as_ref().unwrap();
+    assert_ne!(kept.fingerprint(), next.fingerprint());
+    assert_eq!(
+        kept.packages()[shared].tree().files["shared/src/leaf.kgr"]
+            .text
+            .as_ref(),
+        "pub fn n() {}"
+    );
+    assert!(
+        next.packages()[shared]
+            .tree()
+            .files
+            .contains_key("shared/src/leaf/mod.kgr")
+    );
+
+    input.files.remove("shared/src/leaf/mod.kgr");
+    let missing = capture(&input);
+    assert!(
+        missing.roots["tool"].discoveries[shared].errors()[0]
+            .to_string()
+            .contains("missing module leaf")
     );
 }

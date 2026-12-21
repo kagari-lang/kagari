@@ -771,8 +771,10 @@ that metadata is unused.
 
 ### Inputs and supplier validation
 
-**11 · Share coherent input capture.** [Discovery](scale-audit/h-inputs.md)
-can revisit a common supplier for every selected root. Count reads,
+**11 · Share coherent input capture.** [One acquisition, independent roots](scale-audit/h-inputs.md#11--one-acquisition-independent-roots)
+shares each exact selection in a stable view. Three roots now parse four
+documents instead of eight. Editor additions use one atomic batch, and
+single SDK edits consume the replacement allowance lazily. Count reads,
 negative child probes and provider setup separately from capture and
 parsing. Test sharing one request-local discovery only for the same
 immutable view, directory, limits, supplier and resolution policy.

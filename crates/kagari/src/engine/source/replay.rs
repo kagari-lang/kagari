@@ -232,7 +232,11 @@ impl Candidate {
 }
 
 impl Replay {
-    fn edited(&self, edits: &[SourceEdit], cancel: &CancellationToken) -> Result<Edit> {
+    fn edited(
+        &self,
+        edits: impl IntoIterator<Item = SourceEdit>,
+        cancel: &CancellationToken,
+    ) -> Result<Edit> {
         let analysis = self.inputs.with_edits(edits, cancel)?.analyze(cancel)?;
         Ok(Edit(analysis, self.origin.clone()))
     }
@@ -242,7 +246,7 @@ impl Replay {
             return Err(Error::Configuration("expected a loose document".into()));
         };
         self.edited(
-            &[SourceEdit::Replace {
+            [SourceEdit::Replace {
                 name: name.clone(),
                 text: copy_source_text(text, cancel)?,
             }],
@@ -256,10 +260,10 @@ impl Replay {
         cancel: &CancellationToken,
     ) -> Result<Edit> {
         let mut batch = Vec::new();
-        let count = self.inputs.editable_count();
+        let mut slots = self.inputs.replacement_slots(cancel);
         for (path, text) in edits {
             cancel.check()?;
-            if batch.len() == count {
+            if slots.next().transpose()?.is_none() {
                 return Err(
                     source_error("more replacements than editable physical documents").into(),
                 );
@@ -274,7 +278,7 @@ impl Replay {
                 text: copy_source_text(text, cancel)?,
             });
         }
-        self.edited(&batch, cancel)
+        self.edited(batch, cancel)
     }
 
     pub(crate) fn package(
@@ -307,7 +311,7 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::program::Executable;
+    use crate::{error::EmbeddingError, program::Executable};
     use kagari_hir::hir::ids::BodyOwner;
     use kagari_sema::{program::CheckedProgram, typeck::table::BodyCheckResult};
     use std::ptr;
@@ -338,6 +342,16 @@ mod tests {
         let mut actor = runtime.runtime(Default::default());
         let policy = runtime.overflow_policy();
         let first = initial.replay.unwrap();
+        // This fixture has four authored files. No provider document may
+        // admit another replacement or force the Host iterator to finish.
+        let excess = std::iter::repeat_n(("combat/src/lib.kgr", combat), 5).chain(
+            std::iter::once_with(|| panic!("read past the editable set")),
+        );
+        let Err(Error::Preparation(error)) = first.files(excess, &cancel) else {
+            panic!("expected the replacement bound");
+        };
+        assert!(matches!(error.as_ref(),EmbeddingError::Source{message}
+            if message=="more replacements than editable physical documents"));
         let edit = first.files(
             [("combat/src/lib.kgr", combat.replace("19", "20"))],
             &cancel,

@@ -385,7 +385,7 @@ impl SourceSnapshot {
         self.files.get(&file)
     }
 
-    pub fn files(&self) -> impl Iterator<Item = &Arc<SourceFile>> {
+    pub fn files(&self) -> impl DoubleEndedIterator<Item = &Arc<SourceFile>> {
         self.files.values()
     }
 
@@ -994,6 +994,18 @@ mod tests {
             db.set("reserved.kgr", "base".into(), SourceLayer::Base),
             Err(SourceDatabaseError::SourceModuleAlreadyBound)
         ));
+        // A reserved name without text still owns its module. Reject the
+        // whole refresh even when an earlier addition has already validated.
+        let bases = [
+            ("another.kgr".into(), Some(String::new())),
+            ("reserved.kgr".into(), None),
+        ]
+        .into();
+        assert!(matches!(
+            db.apply_physical_bases(bases, &CancellationToken::default()),
+            Err(SourceDatabaseError::SourceModuleAlreadyBound)
+        ));
+        assert!(db.file_id("another.kgr").is_none());
     }
 
     #[test]

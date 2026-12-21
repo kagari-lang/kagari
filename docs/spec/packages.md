@@ -353,6 +353,15 @@ Check/lint may report incomplete roots and continue independent complete roots,
 without publishing a lock for a partially acquired request. Manifest/resolution
 failure is still request-wide.
 
+Within one acquisition a provider can promise a stable view for the
+request, including absences, errors, physical keys and display origins.
+Under this promise, the same exact selection in the resolved graph can
+share its discovery across selected roots. Physical conflicts, closure
+membership and Program fingerprints remain per root. The default for a
+custom provider is fresh discovery per root. Virtual sources and
+host-controlled filesystem captures provide the promise. A later
+acquisition must observe its own inputs, including new child conflicts.
+
 Project build and run require complete capture for every selected root
 before publishing the lock or compiling anything. If a required source is
 missing, all selected roots count as incomplete for build. After acquisition

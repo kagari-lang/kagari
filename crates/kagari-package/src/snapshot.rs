@@ -1,7 +1,8 @@
 use crate::{
     error::PackageError,
-    graph::{PackageSource, ResolvedGraph},
+    graph::{PackageSource, ResolvedGraph, ResolvedPackage},
     identity::{PackageSelection, hash_field},
+    input::InputTree,
     modules::{ModuleDiscovery, ModuleLimits, ModuleTree, SourceInput},
     path,
 };
@@ -14,12 +15,15 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    sync::Arc,
+};
 
 /// Immutable source/module capture for one exact selection.
 #[derive(Debug, Clone)]
 pub struct CapturedPackage {
-    tree: ModuleTree,
+    tree: Arc<ModuleTree>,
     fingerprint: String,
     dependencies: BTreeMap<String, PackageSelection>,
 }
@@ -28,7 +32,7 @@ pub struct CapturedPackage {
 #[derive(Debug, Clone)]
 pub struct ProgramInputs {
     root: PackageSelection,
-    packages: BTreeMap<PackageSelection, CapturedPackage>,
+    packages: BTreeMap<PackageSelection, Arc<CapturedPackage>>,
     /// Includes exact selections, aliases, module locations and source bytes.
     fingerprint: String,
 }
@@ -37,7 +41,7 @@ pub struct ProgramInputs {
 #[derive(Debug, Clone)]
 pub struct ProgramCapture {
     pub program: Option<ProgramInputs>,
-    pub discoveries: BTreeMap<PackageSelection, ModuleDiscovery>,
+    pub discoveries: BTreeMap<PackageSelection, Arc<ModuleDiscovery>>,
     pub errors: Vec<PackageError>,
 }
 
@@ -51,7 +55,7 @@ impl ProgramCapture {
             return Err(error);
         }
         for discovery in self.discoveries.into_values() {
-            discovery.into_complete()?;
+            discovery.complete_tree()?;
         }
         Err(PackageError::input("program", "incomplete source capture"))
     }
@@ -127,7 +131,7 @@ impl ProgramInputs {
         &self.root
     }
 
-    pub fn packages(&self) -> &BTreeMap<PackageSelection, CapturedPackage> {
+    pub fn packages(&self) -> &BTreeMap<PackageSelection, Arc<CapturedPackage>> {
         &self.packages
     }
 
@@ -169,48 +173,37 @@ impl ResolvedGraph {
         limits: ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<ProgramCapture, PackageError> {
-        let mut discoveries = BTreeMap::new();
-        let mut errors = Vec::new();
-        let closure = self.closure(root, cancel)?;
-        let mut packages = BTreeMap::new();
-        let mut hash = Hasher::new_derive_key("kagari program source input v1");
-        root.hash_into(&mut hash);
-        let mut physical = BTreeMap::new();
-        for selection in closure {
-            cancel.check()?;
-            let package = &self.packages[&selection];
-            let (discovery, directory, local) = match &package.source {
-                PackageSource::Local { directory } => (
-                    ModuleDiscovery::load(input, &package.manifest.root, limits, cancel)?,
-                    directory.as_str(),
-                    true,
-                ),
-                PackageSource::Host(host) => (
-                    ModuleDiscovery::load(&host.sources, &package.manifest.root, limits, cancel)?,
-                    "",
-                    false,
-                ),
-            };
-            let tree = discovery.clone().into_complete();
-            discoveries.insert(selection.clone(), discovery);
-            let Ok(tree) = tree else {
-                continue;
-            };
-            if local {
-                for source in tree.files.values() {
-                    if let Some(previous) =
-                        physical.insert(source.key.clone(), selection.family.name().to_owned())
-                    {
-                        errors.push(PackageError::input(
-                            &source.origin,
-                            format!(
-                                "physical source shared by packages {previous} and {}",
-                                selection.family.name()
-                            ),
-                        ));
-                    }
-                }
-            }
+        self.capture_root(input, root, limits, cancel, None)
+    }
+}
+
+/// A request owns the graph, provider and limits. An exact selection in
+/// that graph fixes the source directory, root, aliases and Host revision.
+/// Recovery keeps the same acquisition outcome even for a failed supplier.
+#[derive(Clone)]
+struct Discovery {
+    report: Arc<ModuleDiscovery>,
+    package: Option<Arc<CapturedPackage>>,
+}
+
+impl Discovery {
+    fn load(
+        package: &ResolvedPackage,
+        input: &impl SourceInput,
+        limits: ModuleLimits,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PackageError> {
+        let (discovery, directory) = match &package.source {
+            PackageSource::Local { directory } => (
+                ModuleDiscovery::load(input, &package.manifest.root, limits, cancel)?,
+                directory.as_str(),
+            ),
+            PackageSource::Host(host) => (
+                ModuleDiscovery::load(&host.sources, &package.manifest.root, limits, cancel)?,
+                "",
+            ),
+        };
+        let captured = if let Ok(tree) = discovery.complete_tree() {
             let mut content = Hasher::new_derive_key("kagari package source snapshot v1");
             hash_field(
                 &mut content,
@@ -225,25 +218,97 @@ impl ResolvedGraph {
                     content.update(chunk);
                 }
             }
-            let fingerprint = content.finalize().to_hex().to_string();
+            Some(Arc::new(CapturedPackage {
+                tree: Arc::clone(tree),
+                fingerprint: content.finalize().to_hex().to_string(),
+                dependencies: package.dependencies.clone(),
+            }))
+        } else {
+            None
+        };
+        Ok(Self {
+            report: Arc::new(discovery),
+            package: captured,
+        })
+    }
+}
+
+impl ResolvedGraph {
+    pub(crate) fn capture_selected(
+        &self,
+        input: &impl InputTree,
+        members: impl ExactSizeIterator<Item = String>,
+        limits: ModuleLimits,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<String, ProgramCapture>, PackageError> {
+        let mut shared = (members.len() > 1 && input.stable_during_capture()).then(BTreeMap::new);
+        let mut roots = BTreeMap::new();
+        for member in members {
+            let root = &self.members()[&member];
+            let result = self.capture_root(input, root, limits, cancel, shared.as_mut())?;
+            roots.insert(member, result);
+        }
+        Ok(roots)
+    }
+
+    fn capture_root<'a>(
+        &'a self,
+        input: &impl SourceInput,
+        root: &PackageSelection,
+        limits: ModuleLimits,
+        cancel: &CancellationToken,
+        mut shared: Option<&mut BTreeMap<&'a PackageSelection, Discovery>>,
+    ) -> Result<ProgramCapture, PackageError> {
+        let mut discoveries = BTreeMap::new();
+        let mut errors = Vec::new();
+        let mut packages = BTreeMap::new();
+        let mut hash = Hasher::new_derive_key("kagari program source input v1");
+        root.hash_into(&mut hash);
+        let mut physical = BTreeMap::new();
+        for selection in self.closure(root, cancel)? {
+            cancel.check()?;
+            let package = &self.packages[&selection];
+            let found = match shared.as_deref_mut() {
+                Some(table) => match table.entry(package.selection()) {
+                    Entry::Occupied(entry) => entry.get().clone(),
+                    Entry::Vacant(entry) => entry
+                        .insert(Discovery::load(package, input, limits, cancel)?)
+                        .clone(),
+                },
+                None => Discovery::load(package, input, limits, cancel)?,
+            };
+            discoveries.insert(selection.clone(), found.report);
+            let Some(captured) = found.package else {
+                continue;
+            };
+            // Physical collisions are meaningful only within this closure.
+            if matches!(package.source, PackageSource::Local { .. }) {
+                for source in captured.tree.files.values() {
+                    cancel.check()?;
+                    if let Some(previous) =
+                        physical.insert(source.key.clone(), selection.family.name().to_owned())
+                    {
+                        errors.push(PackageError::input(
+                            &source.origin,
+                            format!(
+                                "physical source shared by packages {previous} and {}",
+                                selection.family.name()
+                            ),
+                        ));
+                    }
+                }
+            }
             selection.hash_into(&mut hash);
-            hash_field(&mut hash, fingerprint.as_bytes());
-            hash.update(&(package.dependencies.len() as u64).to_le_bytes());
-            for (alias, dependency) in &package.dependencies {
+            hash_field(&mut hash, captured.fingerprint.as_bytes());
+            hash.update(&(captured.dependencies.len() as u64).to_le_bytes());
+            for (alias, dependency) in &captured.dependencies {
                 hash_field(&mut hash, alias.as_bytes());
                 dependency.hash_into(&mut hash);
             }
-            packages.insert(
-                selection,
-                CapturedPackage {
-                    tree,
-                    fingerprint,
-                    dependencies: package.dependencies.clone(),
-                },
-            );
+            packages.insert(selection, captured);
         }
         cancel.check()?;
-        let complete = errors.is_empty() && discoveries.values().all(ModuleDiscovery::is_complete);
+        let complete = errors.is_empty() && discoveries.len() == packages.len();
         Ok(ProgramCapture {
             program: complete.then(|| ProgramInputs {
                 root: root.clone(),

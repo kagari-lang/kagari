@@ -12,7 +12,10 @@ use crate::{
     },
     error::EmbeddingError,
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::ModuleIdentity,
+};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_sema::{
     analysis::inputs::AnalysisInputs,
@@ -25,7 +28,7 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     iter,
     sync::Arc,
 };
@@ -188,11 +191,17 @@ impl CheckedInputs {
                 .owns_package(file.module_identity().package())
     }
 
-    pub(super) fn editable_count(&self) -> usize {
-        self.sources
-            .files()
-            .filter(|file| !self.is_foundation_document(file))
-            .count()
+    /// Bound an untrusted iterator before copying each replacement. Search
+    /// newest IDs first because installed provider files often precede the
+    /// project. Target resolution still checks every name and its owner.
+    pub(super) fn replacement_slots<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> impl Iterator<Item = Result<(), Cancelled>> + 'a {
+        self.sources.files().rev().filter_map(move |file| {
+            let ready = cancel.check();
+            (ready.is_err() || !self.is_foundation_document(file)).then_some(ready)
+        })
     }
 
     /// Forms one complete candidate without changing this capture or acquiring packages.
@@ -200,7 +209,7 @@ impl CheckedInputs {
     /// captured package. Duplicate normalized document targets reject atomically.
     pub(crate) fn with_edits(
         &self,
-        edits: &[SourceEdit],
+        edits: impl IntoIterator<Item = SourceEdit>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
@@ -210,28 +219,28 @@ impl CheckedInputs {
         let mut documents = Vec::new();
         for edit in edits {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            let name = match edit {
-                #[cfg(test)]
-                SourceEdit::Document { file, text } => {
-                    let source = self
-                        .sources
-                        .file(*file)
-                        .ok_or_else(|| source_error("foreign captured document"))?;
-                    self.replace_document(source, text, &mut modified, &mut documents, cancel)?;
-                    continue;
-                }
+            #[cfg(test)]
+            if let SourceEdit::Document { file, text } = edit {
+                let source = self
+                    .sources
+                    .file(file)
+                    .ok_or_else(|| source_error("foreign captured document"))?;
+                self.replace_document(source, text, &mut modified, &mut documents, cancel)?;
+                continue;
+            }
+            let name = match &edit {
                 SourceEdit::Replace { name, .. } => name,
                 #[cfg(test)]
                 SourceEdit::Add { name, .. } => name,
+                #[cfg(test)]
+                SourceEdit::Document { .. } => unreachable!(),
             };
-            if targets
-                .insert(database.source_name(name)?, (edit, None))
-                .is_some()
-            {
+            let Entry::Vacant(target) = targets.entry(database.source_name(name)?) else {
                 return Err(source_error(format!(
                     "duplicate physical source edit: {name}"
                 )));
-            }
+            };
+            target.insert((edit, None));
         }
         // Equal display names can belong to distinct packages. Match all
         // requested paths in one pass, retaining only the selected files.
@@ -284,7 +293,7 @@ impl CheckedInputs {
                             module.package().as_str()
                         )));
                     }
-                    capture_document(&mut documents, &name, module, text, cancel)?;
+                    capture_document(&mut documents, &name, &module, text, cancel)?;
                 }
             }
         }
@@ -293,6 +302,7 @@ impl CheckedInputs {
             .files()
             .filter(|source| !modified.contains(&source.id()))
             .cloned();
+        let edited = self.edited || !documents.is_empty();
         let sources = database
             .replace_captured(documents, self.sources.packages().clone(), cancel)?
             .include_files(retained, cancel)?;
@@ -305,7 +315,7 @@ impl CheckedInputs {
             root: self.root.clone(),
             provenance: self.provenance.clone(),
             libraries: self.libraries.clone(),
-            edited: self.edited || !edits.is_empty(),
+            edited,
             compiler_contract: self.compiler_contract,
         }))
     }
@@ -313,7 +323,7 @@ impl CheckedInputs {
     fn replace_document(
         &self,
         source: &SourceFile,
-        text: &str,
+        text: String,
         modified: &mut BTreeSet<FileId>,
         documents: &mut Vec<CapturedSource>,
         cancel: &CancellationToken,
@@ -382,15 +392,16 @@ fn capture_document(
     documents: &mut Vec<CapturedSource>,
     name: &str,
     module: &ModuleIdentity,
-    text: &str,
+    text: String,
     cancel: &CancellationToken,
 ) -> CompileResult<()> {
+    validate_source_size(text.len())?;
     documents.push(CapturedSource {
         // Display origins can coincide across packages.
         key: format!("capsule://document/{}", documents.len()),
         display_name: copy_source_text(name, cancel)?,
         module: module.clone(),
-        text: copy_source_text(text, cancel)?,
+        text,
     });
     Ok(())
 }
@@ -608,7 +619,7 @@ mod tests {
         let name = checked.source_name.clone();
         let candidate = capsule
             .with_edits(
-                &[SourceEdit::Replace {
+                [SourceEdit::Replace {
                     name: name.clone(),
                     text: "pub fn answer() -> i32 { 43 }".into(),
                 }],
@@ -658,14 +669,14 @@ mod tests {
             ),
         ] {
             assert!(matches!(
-                capsule.with_edits(&[edit], &cancel),
+                capsule.with_edits([edit], &cancel),
                 Err(EmbeddingError::Source { message }) if message.contains(expected)
             ));
         }
         for text in ["pub fn answer() -> i32 { true }", "pub fn answer( {"] {
             let invalid = capsule
                 .with_edits(
-                    &[SourceEdit::Replace {
+                    [SourceEdit::Replace {
                         name: name.clone(),
                         text: text.into(),
                     }],
@@ -733,7 +744,7 @@ mod tests {
             }],
         ] {
             assert!(matches!(
-                capsule.with_edits(&edits, &cancel),
+                capsule.with_edits(edits, &cancel),
                 Err(EmbeddingError::Source { .. })
             ));
         }
@@ -811,7 +822,7 @@ mod tests {
         let added = capture.root().child("extra").unwrap();
         let candidate = capture
             .with_edits(
-                &[
+                [
                     SourceEdit::Replace {
                         name: root.name().into(),
                         text:
@@ -917,7 +928,7 @@ mod tests {
         let invalid = checked
             .inputs()
             .with_edits(
-                &[SourceEdit::Document {
+                [SourceEdit::Document {
                     file,
                     text: r#"pub fn answer() -> i32 { rules::value("42") }"#.into(),
                 }],
@@ -935,7 +946,7 @@ mod tests {
         checked
             .inputs()
             .with_edits(
-                &[SourceEdit::Document {
+                [SourceEdit::Document {
                     file,
                     text: "pub fn answer() -> i64 { 43 }".into(),
                 }],
@@ -970,7 +981,7 @@ mod tests {
 
         assert!(matches!(
             checked.inputs().with_edits(
-                &[SourceEdit::Replace {
+                [SourceEdit::Replace {
                     name: "src/lib.kgr".into(),
                     text: String::new()
                 }],

@@ -98,7 +98,7 @@ impl Location {
 
 fn complete(capture: ProgramCapture, cancel: &CancellationToken) -> Result<ProgramInputs> {
     if capture.program.is_none() && capture.errors.is_empty() {
-        discovery::validate(capture.discoveries.values(), cancel)?;
+        discovery::validate(capture.discoveries.values().map(AsRef::as_ref), cancel)?;
     }
     Ok(capture.into_complete().map_err(EmbeddingError::from)?)
 }
@@ -125,6 +125,10 @@ impl SourceInput for Tree<'_> {
 }
 
 impl InputTree for Tree<'_> {
+    fn stable_during_capture(&self) -> bool {
+        self.files.stable_during_capture()
+    }
+
     fn package_family(&self, key: &str, name: &str) -> RustResult<PackageFamily, PackageError> {
         // Only family identity uses the initial installation path. Keep canonical
         // physical keys and diagnostics tied to the files actually read.

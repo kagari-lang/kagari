@@ -80,15 +80,14 @@ impl ProjectDiscovery {
             options.graph_limits,
             cancel,
         )?;
-        let mut roots = BTreeMap::new();
-        for (directory, _) in selected {
-            let member = path::relative(&workspace.directory, directory);
-            let root = &graph.members()[&member];
-            roots.insert(
-                member,
-                graph.capture_recovering(input, root, options.module_limits, cancel)?,
-            );
-        }
+        let roots = graph.capture_selected(
+            input,
+            selected
+                .into_iter()
+                .map(|(directory, _)| path::relative(&workspace.directory, directory)),
+            options.module_limits,
+            cancel,
+        )?;
         cancel.check()?;
         Ok(Self {
             lock: Lockfile::from_graph(&graph),

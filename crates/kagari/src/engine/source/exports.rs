@@ -166,7 +166,7 @@ impl SourceSession {
         self.require_shared_capture(capture)?;
         capture
             .inputs()
-            .with_edits(&[SourceEdit::Replace { name, text }], cancel)?
+            .with_edits([SourceEdit::Replace { name, text }], cancel)?
             .recheck(cancel)
     }
 
