@@ -1,4 +1,4 @@
-use super::{CatalogView, ImplementationSignature, MemberRef, PoolRange, checked, type_head};
+use super::{CatalogView, ImplementationSignature, MemberRef, PoolRange, type_head};
 use crate::aggregates::{AggregateCatalog, CatalogBuilder};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -93,7 +93,7 @@ fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
     );
     let view = catalog.scope(&cancel).unwrap();
     let select = |view: &CatalogView<'_>, receiver: &Ty| {
-        view.implementation_candidates(&required.declaration, receiver, &cancel)
+        view.implementation_candidates(&required, receiver, &cancel)
             .map(|candidate| candidate.unwrap().id.clone())
             .collect::<Vec<_>>()
     };
@@ -123,7 +123,7 @@ fn candidate_skips_poll_cancellation_before_dereferencing_hidden_rows() {
     let selected = catalog.for_module(&root, &cancel).unwrap();
     let view = selected.scope(&cancel).unwrap();
     assert!(
-        view.implementation_candidates(&required.declaration, &receiver, &cancel)
+        view.implementation_candidates(&required, &receiver, &cancel)
             .next()
             .is_none()
     );
@@ -131,14 +131,19 @@ fn candidate_skips_poll_cancellation_before_dereferencing_hidden_rows() {
     let mut polls = 0;
     {
         let indexes = &view.indexes.candidates;
-        let refs = indexes.trait_refs(&required.declaration, type_head(&receiver));
-        let mut candidates = checked(&indexes.implementations, refs, &view.filter, || {
-            polls += 1;
-            if polls == 2 {
-                cancel.cancel();
-            }
-            cancel.check()
-        });
+        let mut candidates = indexes.trait_candidates(
+            &required.declaration,
+            type_head(&receiver),
+            None,
+            &view.filter,
+            || {
+                polls += 1;
+                if polls == 2 {
+                    cancel.cancel();
+                }
+                cancel.check()
+            },
+        );
         assert!(matches!(candidates.next(), Some(Err(Cancelled))));
         assert!(candidates.next().is_none());
     }
@@ -168,7 +173,7 @@ fn failed_trait_receiver_canonicalization_keeps_other_raw_heads_eligible() {
     let view = catalog.scope(&cancel).unwrap();
     assert_eq!(view.canonical_value_type(&receiver), Ty::error());
     assert_eq!(
-        view.implementation_candidates(&required.declaration, &receiver, &cancel)
+        view.implementation_candidates(&required, &receiver, &cancel)
             .next()
             .unwrap()
             .unwrap()

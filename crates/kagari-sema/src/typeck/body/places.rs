@@ -142,9 +142,10 @@ impl<'a> BodyChecker<'a> {
         let member = self
             .declarations
             .member(owner, DefinitionKind::Method, "set", 0)?;
-        let mut candidates = self.trait_bounds_for(receiver).into_iter().filter(|bound| {
-            &bound.declaration == owner && bound.arguments.as_slice() == [item.clone()]
-        });
+        let mut candidates = self
+            .trait_bounds_for(receiver, Some(owner))
+            .into_iter()
+            .filter(|bound| bound.arguments.as_slice() == [item.clone()]);
         let interface = candidates.next()?;
         if candidates.next().is_some() {
             return None;
@@ -465,11 +466,8 @@ impl<'a> BodyChecker<'a> {
             Ty::builtin(BuiltinType::U64)
         } else {
             let mut keys = self
-                .trait_bounds_for(receiver)
+                .trait_bounds_for(receiver, Some(self.aggregates.protocol(Protocol::Index)?))
                 .into_iter()
-                .filter(|bound| {
-                    Protocol::from_definition(&bound.declaration) == Some(Protocol::Index)
-                })
                 .filter_map(|bound| bound.arguments.into_iter().next());
             let key = keys.next()?;
             if keys.any(|other| other != key) {
@@ -513,9 +511,8 @@ impl<'a> BodyChecker<'a> {
             _ => {
                 let index = self.aggregates.protocol(Protocol::Index)?;
                 let mut outputs = self
-                    .trait_bounds_for(receiver)
+                    .trait_bounds_for(receiver, Some(index))
                     .into_iter()
-                    .filter(|interface| &interface.declaration == index)
                     .filter_map(|interface| self.select_operator(receiver, interface))
                     .map(|(_, output)| output);
                 let output = outputs.next()?;

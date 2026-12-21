@@ -5,13 +5,14 @@ use crate::{
         CatalogView,
         implementations::{
             ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+            search::{RootSearch, SelectionOutcome},
         },
         refinements::refinement_error,
     },
     typeck::{GenericBounds, generic_match},
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::{
     language::Protocol,
     ty::{NominalTy, Ty, TyKind, refinements::merge},
@@ -22,8 +23,8 @@ impl CatalogView<'_> {
     /// availability is not an implicit conversion to an interface value.
     pub(crate) fn declared_interfaces(
         &self,
-
         ty: &Ty,
+        requested: Option<&DefinitionId>,
         assumptions: &GenericBounds,
         cancel: &CancellationToken,
     ) -> Result<Vec<NominalTy>, ImplementationSearchError> {
@@ -39,65 +40,73 @@ impl CatalogView<'_> {
             (ty).kind(),
             TyKind::Parameter(_) | TyKind::SelfType(_) | TyKind::Projection { .. }
         );
-        for implementation in self.implementations() {
-            cancel
-                .check()
-                .map_err(|_| ImplementationSearchError::Cancelled)?;
+        let search = ImplementationSearchContext {
+            assumptions,
+            limits: ImplementationSearchLimits {
+                max_checks: 100_000,
+                max_depth: 64,
+            },
+            cancel,
+        };
+        // A named constraint needs only its own declarations. Open
+        // receivers retain the whole trait bucket, including blankets.
+        let specific = requested
+            .into_iter()
+            .flat_map(|id| self.trait_implementations(id, Some(ty), cancel));
+        let all = requested.is_none().then(|| {
+            self.implementations()
+                .map(|item| cancel.check().map(|()| item))
+        });
+        for candidate in specific.chain(all.into_iter().flatten()) {
+            let implementation = candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
             if open_receiver && !matches!((implementation.for_type).kind(), TyKind::Parameter(_)) {
                 continue;
             }
-            let mut substitution = TypeSubstitution::default();
-            generic_match::infer(
-                &implementation.for_type,
-                ty,
-                &implementation.generic_params,
-                &mut substitution,
-                cancel,
-                None,
-            )
-            .map_err(|_| ImplementationSearchError::Cancelled)?;
-            // An impl-local binder left in the header is not a destination.
-            // Calls with more context submit a complete requested application instead.
-            if !implementation
-                .generic_params
-                .iter()
-                .all(|p| substitution.contains_key(p))
-                || implementation.for_type.substitute(&substitution) != *ty
-            {
-                continue;
-            }
-            let applied = implementation.trait_type.substitute(&substitution);
-            if self
-                .concrete_interface_implementation(
-                    &applied,
+            let instantiated;
+            let applied = if implementation.generic_params.is_empty() {
+                if implementation.for_type != *ty {
+                    continue;
+                }
+                &implementation.trait_type
+            } else {
+                let mut substitution = TypeSubstitution::default();
+                generic_match::infer(
+                    &implementation.for_type,
                     ty,
-                    assumptions,
-                    ImplementationSearchLimits {
-                        max_checks: 100_000,
-                        max_depth: 64,
-                    },
+                    &implementation.generic_params,
+                    &mut substitution,
                     cancel,
-                )?
-                .is_some()
-                && !roots.contains(&applied)
+                    None,
+                )?;
+                // An impl-local binder left in the header is not a destination.
+                // Calls with more context submit a complete requested application instead.
+                if !implementation
+                    .generic_params
+                    .iter()
+                    .all(|p| substitution.contains_key(p))
+                    || implementation.for_type.substitute(&substitution) != *ty
+                {
+                    continue;
+                }
+                instantiated = implementation.trait_type.substitute(&substitution);
+                &instantiated
+            };
+            if !roots.contains(applied)
+                && matches!(
+                    RootSearch::new(self, search)?.select(applied, ty)?,
+                    SelectionOutcome::Unique { .. }
+                )
             {
-                roots.push(applied);
+                roots.push(applied.clone());
             }
         }
         if open_receiver {
             roots.extend(self.assumed_interfaces(ty, assumptions, cancel)?);
         }
-        self.checked_refinements(
-            roots,
-            ImplementationSearchContext {
-                assumptions,
-                limits: ImplementationSearchLimits {
-                    max_checks: 100_000,
-                    max_depth: 64,
-                },
-                cancel,
-            },
-        )
+        if let Some(id) = requested {
+            roots.retain(|root| &root.declaration == id);
+        }
+        self.checked_refinements(roots, search)
     }
 
     /// Find a key context for a partially inferred receiver, not evidence for a checked call.
@@ -131,9 +140,9 @@ impl CatalogView<'_> {
         receiver: &Ty,
         cancel: &CancellationToken,
     ) -> Option<NominalTy> {
-        let declaration = self.protocol(role)?;
+        let declaration = self.language_trait(role)?;
         let mut requested = None;
-        for candidate in self.implementation_candidates(declaration, receiver, cancel) {
+        for candidate in self.implementation_candidates(&declaration, receiver, cancel) {
             let implementation = candidate.ok()?;
             let mut substitution = TypeSubstitution::default();
             generic_match::infer(

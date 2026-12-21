@@ -307,12 +307,15 @@ pub fn trait_inheritance_closure(
         cancel
             .check()
             .map_err(|_| ImplementationSearchError::Cancelled)?;
-        if path.contains(&applied.declaration) || path.len() >= 64 || result.len() >= 4096 {
+        if path.contains(&applied.declaration) || path.len() >= 64 {
             return Err(ImplementationSearchError::LimitExceeded);
         }
         if !seen.insert(applied.clone()) {
             observe::count("sema.trait_duplicates", 1);
             continue;
+        }
+        if result.len() >= 4096 {
+            return Err(ImplementationSearchError::LimitExceeded);
         }
         let (parameters, supertraits) =
             lookup(&applied.declaration).ok_or(ImplementationSearchError::LimitExceeded)?;

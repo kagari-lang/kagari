@@ -387,8 +387,8 @@ impl BodyChecker<'_> {
         let mut candidates = Vec::new();
         for implementation in self
             .aggregates
-            .implementations()
-            .filter(|implementation| implementation.trait_type.declaration == interface.declaration)
+            .declared_trait_implementations(&interface.declaration, self.cancel)
+            .map_while(Result::ok)
             .take(4096)
         {
             if self.interrupted() {
@@ -483,13 +483,13 @@ impl BodyChecker<'_> {
     }
 
     fn propagation_return_context(&self, receiver: &Ty, output: &DefinitionId) -> Ty {
+        let Some(declaration) = self.aggregates.protocol(Protocol::Try) else {
+            return receiver.clone();
+        };
         let candidates: Vec<_> = self
             .aggregates
-            .implementations()
-            .filter(|implementation| {
-                Protocol::from_definition(&implementation.trait_type.declaration)
-                    == Some(Protocol::Try)
-            })
+            .declared_trait_implementations(declaration, self.cancel)
+            .map_while(Result::ok)
             .take(4096)
             .filter_map(|implementation| {
                 self.cancel.check().ok()?;

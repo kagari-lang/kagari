@@ -183,14 +183,13 @@ impl BodyChecker<'_> {
         // A caller's checked bound supplies associated equalities even when its
         // receiver is generic and has no concrete implementation to inspect.
         let assumptions: Vec<_> = self
-            .trait_bounds_for(actual)
+            .trait_bounds_for(actual, Some(&interface.declaration))
             .into_iter()
             .filter(|bound| {
-                bound.declaration == interface.declaration
-                    && !self.conflicts(
-                        &Ty::interface(bound.clone()),
-                        &Ty::interface(interface.clone()),
-                    )
+                !self.conflicts(
+                    &Ty::interface(bound.clone()),
+                    &Ty::interface(interface.clone()),
+                )
             })
             .collect();
         if let [assumed] = assumptions.as_slice() {
@@ -221,14 +220,18 @@ impl BodyChecker<'_> {
             }
             let mut candidates = Vec::new();
             observe::count("sema.inference_scans", 1);
-            for implementation in self.aggregates.implementations() {
+            for candidate in self
+                .aggregates
+                .declared_trait_implementations(&interface.declaration, self.cancel)
+            {
+                let Ok(implementation) = candidate else {
+                    self.stopped = true;
+                    return;
+                };
                 if self.interrupted() {
                     return;
                 }
                 observe::count("sema.inference_rows", 1);
-                if implementation.trait_type.declaration != interface.declaration {
-                    continue;
-                }
                 checks += 1;
                 if checks > 4096 {
                     return;

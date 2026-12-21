@@ -118,6 +118,9 @@ impl TraitCandidates<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let mut reachable = Vec::new();
+        let mut by_head: HashMap<&TypeHead, Vec<usize>> = HashMap::new();
+        let mut wildcard = Vec::new();
+        let mut earlier_indices = Vec::new();
         observe::count("sema.provider_visits", self.providers.len());
         for (&provider, candidates) in &self.providers {
             cancel.check()?;
@@ -125,9 +128,27 @@ impl TraitCandidates<'_> {
                 continue;
             }
             // Same-module pairs are checked before the catalog admits the headers.
-            observe::count("sema.pair_probes", reachable.len());
-            for &(earlier, previous) in &reachable {
+            // Order by visible provider ordinal even when multiple heads
+            // identify the same pair. Skip disjoint heads before memoization.
+            earlier_indices.clear();
+            if candidates.wildcard.is_empty() {
+                earlier_indices.extend_from_slice(&wildcard);
+                for head in candidates.by_head.keys() {
+                    cancel.check()?;
+                    let indices = by_head.entry(head).or_default();
+                    earlier_indices.extend_from_slice(indices);
+                    indices.push(reachable.len());
+                }
+                earlier_indices.sort_unstable();
+                earlier_indices.dedup();
+            } else {
+                earlier_indices.extend(0..reachable.len());
+                wildcard.push(reachable.len());
+            }
+            observe::count("sema.pair_probes", earlier_indices.len());
+            for &index in &earlier_indices {
                 cancel.check()?;
+                let (earlier, previous) = reachable[index];
                 let overlaps = match self.pairs.entry([earlier, provider]) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {

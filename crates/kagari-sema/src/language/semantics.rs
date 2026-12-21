@@ -23,7 +23,8 @@ pub trait ProtocolSemantics {
     /// Builds the protocol's canonical nominal identity before applying arguments.
     fn nominal(self, catalog: &CatalogView<'_>) -> Option<NominalTy>;
 
-    /// Applies intrinsic receiver-dependent arguments and associated outputs.
+    /// Applies receiver-dependent arguments and outputs. Unsupported operators
+    /// have no view. Other protocols still require the intrinsic check.
     fn intrinsic_view(self, catalog: &CatalogView<'_>, receiver: &Ty) -> Option<NominalTy>;
 }
 
@@ -49,7 +50,8 @@ impl ProtocolSemantics for Protocol {
         if self == Self::Index {
             view.arguments.push(Ty::builtin(BuiltinType::U64));
         }
-        if let Some(output) = operator_output(&view, receiver) {
+        if self.operator() {
+            let output = operator_output(&view, receiver)?;
             view.associated_types.insert(
                 catalog
                     .associated_member(&view.declaration, "Output")?
@@ -320,7 +322,7 @@ fn intrinsic_shape_holds(
     if protocol.operator() {
         return catalog
             .and_then(|catalog| protocol.intrinsic_view(catalog, ty))
-            .is_some_and(|interface| operator_output(&interface, ty).is_some());
+            .is_some();
     }
     if matches!(protocol, Protocol::PartialOrd | Protocol::Ord) {
         return bounds.get(ty).is_some_and(|constraints| {

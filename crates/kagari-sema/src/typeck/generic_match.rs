@@ -121,13 +121,16 @@ impl Context<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), ImplementationSearchError> {
         let mut selected = None;
-        for available in members::interfaces(self.aggregates, actual, self.assumptions, cancel)? {
+        for available in members::matching_interfaces(
+            self.aggregates,
+            actual,
+            Some(&expected_interface.declaration),
+            self.assumptions,
+            cancel,
+        )? {
             cancel
                 .check()
                 .map_err(|_| ImplementationSearchError::Cancelled)?;
-            if available.declaration != expected_interface.declaration {
-                continue;
-            }
             let mut candidate = substitution.clone();
             infer(
                 &Ty::interface(expected_interface.clone()),
@@ -174,14 +177,12 @@ impl Context<'_> {
     ) -> Result<(), ImplementationSearchError> {
         let mut selected = None;
         observe::count("sema.inference_scans", 1);
-        for implementation in self.aggregates.implementations() {
-            cancel
-                .check()
-                .map_err(|_| ImplementationSearchError::Cancelled)?;
+        for candidate in self
+            .aggregates
+            .declared_trait_implementations(&target.declaration, cancel)
+        {
+            let implementation = candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
             observe::count("sema.inference_rows", 1);
-            if implementation.trait_type.declaration != target.declaration {
-                continue;
-            }
             let mut receiver_arguments = TypeSubstitution::default();
             infer(
                 &implementation.for_type,

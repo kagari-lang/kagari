@@ -1,10 +1,58 @@
 use super::*;
 use crate::{
-    aggregates::implementations::ImplementationSearchLimits,
+    aggregates::{
+        implementations::{ImplementationSearchError, ImplementationSearchLimits},
+        traits::trait_inheritance_closure,
+    },
     db::SemanticDb,
     tests::{authored_sources, with_foundation_sources},
 };
 use kagari_types::language::binding;
+use std::{iter, slice};
+
+#[test]
+fn duplicate_parent_at_capacity_does_not_consume_a_distinct_slot() {
+    let root = DefinitionId::root(ModuleIdentity::root("test")).unwrap();
+    let tag = |name: &str| NominalTy {
+        declaration: root.child(DefinitionKind::Trait, name, 0).unwrap(),
+        arguments: vec![],
+        associated_types: Default::default(),
+    };
+    let [start, left, right, shared] = ["Start", "A", "B", "Shared"].map(tag);
+    let closure = |parents: &[NominalTy], leaves| {
+        trait_inheritance_closure(
+            &start,
+            &Ty::unknown(),
+            &CancellationToken::default(),
+            &|id| {
+                let edges = if id == &start.declaration {
+                    parents.to_vec()
+                } else if id == &left.declaration {
+                    iter::once(shared.clone())
+                        .chain((0..leaves).map(|n| tag(&format!("T{n}"))))
+                        .collect()
+                } else if id == &right.declaration {
+                    vec![shared.clone()]
+                } else {
+                    vec![]
+                };
+                Some((vec![], edges))
+            },
+        )
+    };
+    let mut parents = [left.clone(), right.clone()];
+    assert_eq!(closure(&parents, 4092).unwrap().len(), 4096);
+    parents.reverse();
+    assert_eq!(closure(&parents, 4092).unwrap().len(), 4096);
+    assert_eq!(
+        closure(&parents, 4093),
+        Err(ImplementationSearchError::LimitExceeded)
+    );
+    assert_eq!(
+        closure(slice::from_ref(&start), 0),
+        Err(ImplementationSearchError::LimitExceeded)
+    );
+}
 
 #[test]
 fn shared_indexes_keep_owner_member_and_impl_queries_reachable() {

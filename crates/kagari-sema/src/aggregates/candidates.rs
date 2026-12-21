@@ -13,7 +13,7 @@ use kagari_base::{
 use kagari_types::{
     range::RangeKind,
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
 };
 use serde::{Deserialize, Serialize};
 use std::{borrow::Borrow, collections::HashMap, hash::Hash, iter, marker::PhantomData};
@@ -206,6 +206,17 @@ impl<T, K: Eq + Hash> DraftArena<T, K> {
 enum TraitBucket {
     All,
     Receiver(Option<TypeHead>),
+    FirstInput(Option<TypeHead>),
+}
+
+// A dynamic interface can canonicalize to Error during proof, even when
+// its declaration differs. Keep it with the unresolved input patterns.
+fn input_head(application: &NominalTy) -> Option<TypeHead> {
+    let input = application.arguments.first()?;
+    if matches!(input.kind(), TyKind::Trait(_)) {
+        return None;
+    }
+    type_head(input)
 }
 
 type TraitKey = (DefinitionId, TraitBucket);
@@ -230,7 +241,10 @@ impl CandidateBuilder {
             cancel.check()?;
             let trait_id = implementation.trait_type.declaration.clone();
             let head = type_head(&implementation.for_type);
+            let input = input_head(&implementation.trait_type);
             let member = self.implementations.push(module, id, implementation);
+            self.implementations
+                .bucket((trait_id.clone(), TraitBucket::FirstInput(input)), member);
             self.implementations
                 .bucket((trait_id.clone(), TraitBucket::All), member);
             self.implementations
@@ -276,12 +290,19 @@ pub(super) struct CandidateIndexes {
 }
 
 impl CandidateIndexes {
-    fn trait_refs<'a>(
+    fn trait_candidates<'a, 'probe, F>(
         &'a self,
         id: &DefinitionId,
         head: Option<TypeHead>,
-    ) -> impl Iterator<Item = MemberRef<ImplementationSignature>> + use<'a> {
-        let (exact, wildcard) = if let Some(head) = head {
+        input: Option<TypeHead>,
+        filter: &'probe ActiveModuleFilter<'probe>,
+        check: F,
+    ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe, F>
+    where
+        F: FnMut() -> Result<(), Cancelled> + 'probe,
+        'a: 'probe,
+    {
+        let (exact, wildcard) = if let Some(head) = head.clone() {
             (
                 self.trait_buckets
                     .get(&(id.clone(), TraitBucket::Receiver(Some(head)))),
@@ -294,7 +315,38 @@ impl CandidateIndexes {
                 &[][..],
             )
         };
-        merge_by(exact, wildcard, |member| member.index)
+        // Search the smaller ordered list. Check the other constructor
+        // only after polling cancellation and applying visibility.
+        let (exact, wildcard, remaining) = if let Some(input) = input {
+            let same = self
+                .trait_buckets
+                .get(&(id.clone(), TraitBucket::FirstInput(Some(input.clone()))));
+            let open = self
+                .trait_buckets
+                .get(&(id.clone(), TraitBucket::FirstInput(None)));
+            if same.len() + open.len() < exact.len() + wildcard.len() {
+                (same, open, TraitBucket::Receiver(head))
+            } else {
+                (exact, wildcard, TraitBucket::FirstInput(Some(input)))
+            }
+        } else {
+            (exact, wildcard, TraitBucket::All)
+        };
+        let entries = merge_by(exact, wildcard, |member| member.index);
+        checked(&self.implementations, entries, filter, check).filter(move |candidate| {
+            let Ok(candidate) = candidate else {
+                return true;
+            };
+            match &remaining {
+                TraitBucket::FirstInput(Some(wanted)) => {
+                    input_head(&candidate.trait_type).is_none_or(|actual| &actual == wanted)
+                }
+                TraitBucket::Receiver(Some(wanted)) => {
+                    type_head(&candidate.for_type).is_none_or(|actual| &actual == wanted)
+                }
+                _ => true,
+            }
+        })
     }
 
     pub(super) fn implementations<'a, 'graph, F: Borrow<ActiveModuleFilter<'graph>>>(
@@ -409,17 +461,14 @@ impl<'a> CatalogView<'a> {
     ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
     {
         let candidates = &self.indexes.candidates;
-        checked(
-            &candidates.implementations,
-            candidates.trait_refs(id, receiver.and_then(type_head)),
-            &self.filter,
-            || cancel.check(),
-        )
+        candidates.trait_candidates(id, receiver.and_then(type_head), None, &self.filter, || {
+            cancel.check()
+        })
     }
 
     pub(super) fn implementation_candidates<'probe>(
         &'probe self,
-        id: &DefinitionId,
+        application: &NominalTy,
         receiver: &Ty,
         cancel: &'probe CancellationToken,
     ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
@@ -433,7 +482,14 @@ impl<'a> CatalogView<'a> {
         } else {
             receiver
         };
-        self.trait_implementations(id, Some(receiver), cancel)
+        let candidates = &self.indexes.candidates;
+        candidates.trait_candidates(
+            &application.declaration,
+            type_head(receiver),
+            input_head(application),
+            &self.filter,
+            || cancel.check(),
+        )
     }
 
     /// Find a visible inherent method by canonical definition identity.

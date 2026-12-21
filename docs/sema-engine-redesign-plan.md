@@ -455,6 +455,17 @@ Under the Early Development Policy, `SE01` **explicitly updates
 - Update [`search.rs#L94-L118`](../crates/kagari-sema/src/aggregates/implementations/tests/search.rs#L94-L118)
   in `SE01` to assert both rules explicitly.
 
+**Step 07 amendment.** For a checked explicit application with a known
+first trait input, exclude provably disjoint outer constructors before
+charging a candidate. The receiver rule still applies. A missing argument,
+interface value (which can canonicalize to error), projection, parameter
+or unresolved head cannot disprove a match. Preserve canonical order and
+check cancellation on skipped entries. Retain the previous charge for
+all surviving candidates including arity mismatches and conflicting
+nested arguments. Projection, intrinsic and recursive charges are unchanged.
+Caller-scope replay pays the resulting cold cost. Inference without a
+complete requested input still visits the full applicable bucket.
+
 #### 4. Separate Conservative Overlap Pruning Contract (Preserve Common-Reachability Pruning & Exact Order)
 
 [`impl_headers_overlap`](../crates/kagari-types/src/ty/matching.rs#L24-L56) and

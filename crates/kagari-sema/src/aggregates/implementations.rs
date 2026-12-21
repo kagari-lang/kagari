@@ -415,9 +415,7 @@ impl<'a> CatalogView<'a> {
             ) {
                 if let Some(interface) = &interface {
                     budget.observe_candidate_receiver(ty);
-                    for candidate in
-                        self.implementation_candidates(&interface.declaration, ty, budget.cancel)
-                    {
+                    for candidate in self.implementation_candidates(interface, ty, budget.cancel) {
                         let implementation =
                             candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
                         if self
@@ -432,9 +430,7 @@ impl<'a> CatalogView<'a> {
                     && let Some(equality) = Protocol::PartialEq.nominal(self)
                 {
                     budget.observe_candidate_receiver(ty);
-                    for candidate in
-                        self.implementation_candidates(&equality.declaration, ty, budget.cancel)
-                    {
+                    for candidate in self.implementation_candidates(&equality, ty, budget.cancel) {
                         let implementation =
                             candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
                         if self
@@ -901,9 +897,7 @@ impl<'a> CatalogView<'a> {
         budget.observe_application(interface);
         budget.observe_type(receiver);
         budget.observe_candidate_receiver(receiver);
-        for candidate in
-            self.implementation_candidates(&interface.declaration, receiver, budget.cancel)
-        {
+        for candidate in self.implementation_candidates(interface, receiver, budget.cancel) {
             let implementation = candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
             if let ImplementationMatch::Exact(substitution) =
                 self.check_implementation(implementation, interface, receiver, visiting, budget)?

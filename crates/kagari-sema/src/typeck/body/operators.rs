@@ -142,22 +142,17 @@ impl BodyChecker<'_> {
                 {
                     return None;
                 }
-                let inputs: Vec<_> = self
-                    .trait_bounds_for(left)
+                let mut inputs = self
+                    .aggregates
+                    .protocol(protocol)
                     .into_iter()
-                    .filter(|bound| Protocol::from_definition(&bound.declaration) == Some(protocol))
-                    .filter_map(|bound| bound.arguments.into_iter().next())
-                    .collect();
-                if inputs.is_empty()
-                    && matches!((left).kind(), TyKind::Infer(_) | TyKind::Builtin(_))
-                {
-                    return (!matches!(op, BinaryOp::Shl | BinaryOp::Shr)).then(|| left.clone());
-                }
-                let first = inputs.first()?;
-                inputs
-                    .iter()
-                    .all(|input| input == first)
-                    .then(|| first.clone())
+                    .flat_map(|id| self.trait_bounds_for(left, Some(id)))
+                    .filter_map(|bound| bound.arguments.into_iter().next());
+                let Some(first) = inputs.next() else {
+                    return matches!(left.kind(), TyKind::Infer(_) | TyKind::Builtin(_))
+                        .then(|| left.clone());
+                };
+                inputs.all(|input| input == first).then_some(first)
             })
         } else {
             match op {
@@ -253,9 +248,9 @@ impl BodyChecker<'_> {
             return Some(Ty::builtin(BuiltinType::U64));
         }
         let context = self
-            .trait_bounds_for(receiver)
+            .trait_bounds_for(receiver, Some(self.aggregates.protocol(Protocol::Index)?))
             .into_iter()
-            .find(|bound| Protocol::from_definition(&bound.declaration) == Some(Protocol::Index))
+            .next()
             .and_then(|bound| bound.arguments.into_iter().next());
         if context.is_some() || !self.mode.is_solving() || !receiver.has_infer() {
             return context;
@@ -274,12 +269,9 @@ impl<'a> BodyChecker<'a> {
     pub(super) fn callable_contract(&self, ty: &Ty) -> Option<(NominalTy, Ty)> {
         let callable = self.aggregates.language_trait(Protocol::Fn)?;
         let mut candidates = self
-            .trait_bounds_for(ty)
+            .trait_bounds_for(ty, Some(&callable.declaration))
             .into_iter()
             .filter_map(|interface| {
-                if interface.declaration != callable.declaration {
-                    return None;
-                }
                 let (mut interface, output) = self.select_operator(ty, interface)?;
                 interface.associated_types.insert(
                     self.declarations
@@ -313,9 +305,10 @@ impl<'a> BodyChecker<'a> {
         )
         .or_else(|| {
             self.cancel.check().ok()?;
-            let mut candidates = self.trait_bounds_for(ty).into_iter().filter(|bound| {
-                bound.declaration == requested.declaration && bound.arguments == requested.arguments
-            });
+            let mut candidates = self
+                .trait_bounds_for(ty, Some(&requested.declaration))
+                .into_iter()
+                .filter(|bound| bound.arguments == requested.arguments);
             let selected = candidates.next()?;
             (candidates.next().is_none() && selected.satisfies(&requested)).then_some(selected)
         })?;

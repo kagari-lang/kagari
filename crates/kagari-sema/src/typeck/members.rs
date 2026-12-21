@@ -28,22 +28,44 @@ pub fn interfaces(
     assumptions: &GenericBounds,
     cancel: &CancellationToken,
 ) -> Result<Vec<NominalTy>, ImplementationSearchError> {
-    let mut implemented = aggregates.declared_interfaces(ty, assumptions, cancel)?;
+    matching_interfaces(aggregates, ty, None, assumptions, cancel)
+}
+
+/// A named constraint uses the same receiver semantics as full member lookup.
+pub(super) fn matching_interfaces(
+    aggregates: &CatalogView<'_>,
+    ty: &Ty,
+    requested: Option<&DefinitionId>,
+    assumptions: &GenericBounds,
+    cancel: &CancellationToken,
+) -> Result<Vec<NominalTy>, ImplementationSearchError> {
+    let mut implemented = aggregates.declared_interfaces(ty, requested, assumptions, cancel)?;
     if !matches!(
         (ty).kind(),
         TyKind::Trait(_) | TyKind::Parameter(_) | TyKind::SelfType(_) | TyKind::Projection { .. }
     ) {
-        for kind in LangRole::ALL.map(LangRole::protocol) {
+        let mut add = |kind: Protocol| {
             let Some(interface) = kind.intrinsic_view(aggregates, ty) else {
-                continue;
+                return;
             };
-            if traits::intrinsic_holds(kind, ty, Some(aggregates), assumptions, cancel)
+            if requested.is_none_or(|id| id == &interface.declaration)
                 && !implemented.iter().any(|available| {
                     available.declaration == interface.declaration
                         && available.arguments == interface.arguments
                 })
+                && (kind.operator()
+                    || traits::intrinsic_holds(kind, ty, Some(aggregates), assumptions, cancel))
             {
                 implemented.push(interface);
+            }
+        };
+        if let Some(id) = requested {
+            if let Some(kind) = Protocol::from_definition(id) {
+                add(kind);
+            }
+        } else {
+            for role in LangRole::ALL {
+                add(role.protocol());
             }
         }
     }

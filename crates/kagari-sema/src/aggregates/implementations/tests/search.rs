@@ -159,6 +159,34 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         catalog.implementation_method(&method, &required, &actual, search(0, 4, &cancel),),
         Err(ImplementationSearchError::LimitExceeded)
     );
+    // Independent tag heads must not exhaust a proof of one ordinary call.
+    let mut tags = (0..4097).map(|n| {
+        let name = format!("Tag{n}");
+        let argument = Ty::structure(NominalTy {
+            declaration: definition(DefinitionKind::Struct, &name),
+            arguments: vec![],
+            associated_types: Default::default(),
+        });
+        ImplementationSignature {
+            id: definition(DefinitionKind::Impl, &name),
+            trait_type: applied(argument),
+            for_type: actual.clone(),
+            generic_params: vec![],
+            ..signature.clone()
+        }
+    });
+    let tag = tags.next().unwrap();
+    let other_receiver = ImplementationSignature {
+        id: definition(DefinitionKind::Impl, "AnotherReceiver"),
+        for_type: Ty::builtin(BuiltinType::Bool),
+        ..tag.clone()
+    };
+    let tagged = with_implementations(base, tags.chain([tag.clone(), other_receiver]), &cancel);
+    let view = tagged.scope(&cancel).unwrap();
+    assert_eq!(
+        view.implementation_count_bounded(&tag.trait_type, &actual, search(1, 4, &cancel)),
+        Ok(1)
+    );
     // A caller can hold a contract from another view even if only the trait is reachable here.
     let trait_only = AggregateCatalog {
         visibility: snapshot

@@ -15,6 +15,7 @@ use crate::{
     },
 };
 use kagari_hir::{
+    collections::HashMap,
     hir::item::{Item, Module, behavior::TraitDef},
     lower::LoweredModule,
 };
@@ -119,18 +120,15 @@ pub(crate) fn validate(
             );
         }
     }
-    for implementation in catalog
-        .implementations()
-        .filter(|item| item.id.module() == identity)
-    {
-        let span = lowered
-            .module
-            .headers
-            .impls
-            .iter()
-            .find(|item| declarations.impl_identity(item.id) == Some(&implementation.id))
-            .map(|item| lowered.module.item_site(Item::Impl(item.id)).full)
-            .unwrap_or_default();
+    let mut sites = HashMap::default();
+    for item in &lowered.module.headers.impls {
+        cancel.check()?;
+        if let Some(id) = declarations.impl_identity(item.id) {
+            sites.insert(id, lowered.module.item_site(Item::Impl(item.id)).full);
+        }
+    }
+    for implementation in catalog.implementations_in(identity) {
+        let span = sites.get(&implementation.id).copied().unwrap_or_default();
         if let Some(reason) = catalog.standard_override_error(implementation, cancel)? {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {

@@ -40,7 +40,7 @@ impl BodyChecker<'_> {
         callee: ExprId,
         scope: &MethodTraitScope<'_>,
     ) -> Vec<NominalTy> {
-        let mut available = self.trait_bounds_for(&site.receiver_type);
+        let mut available = self.trait_bounds_for(&site.receiver_type, None);
         available.retain(|interface| scope.allows(&interface.declaration));
         if site.receiver_type.is_unresolved() || site.receiver_type.is_never() {
             return available;
@@ -219,7 +219,7 @@ impl BodyChecker<'_> {
         }
         if !matches!((receiver).kind(), TyKind::Trait(_))
             && let Some(applied) = self
-                .trait_bounds_for(receiver)
+                .trait_bounds_for(receiver, Some(&interface.declaration))
                 .into_iter()
                 .find(|bound| bound.satisfies(interface))
                 .or_else(|| self.prove_declared_call_interface(callee, receiver, interface))

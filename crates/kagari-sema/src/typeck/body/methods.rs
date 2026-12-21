@@ -19,7 +19,7 @@ use crate::{
     typed_imports::types::aliases::resolved_alias,
     types::{TyExt, TypeSubstitution},
 };
-use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_hir::hir::{
     expr::{ExprKind, ExprList},
     ids::ExprId,
@@ -452,7 +452,9 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let mut candidates = Vec::new();
-        for interface in self.trait_bounds_for(&receiver) {
+        for interface in
+            self.trait_bounds_for(&receiver, requested.as_ref().map(|n| &n.declaration))
+        {
             if requested
                 .as_ref()
                 .is_some_and(|required| !interface.satisfies(required))
@@ -507,10 +509,15 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn trait_bounds_for(&self, ty: &Ty) -> Vec<NominalTy> {
-        self.checked_query(members::interfaces(
+    pub(super) fn trait_bounds_for(
+        &self,
+        ty: &Ty,
+        requested: Option<&DefinitionId>,
+    ) -> Vec<NominalTy> {
+        self.checked_query(members::matching_interfaces(
             self.aggregates,
             ty,
+            requested,
             self.scope.assumptions(),
             self.cancel,
         ))

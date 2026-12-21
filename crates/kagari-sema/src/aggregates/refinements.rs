@@ -59,11 +59,13 @@ impl CatalogView<'_> {
                         .max_checks
                         .checked_sub(1)
                         .ok_or(ImplementationSearchError::LimitExceeded)?;
-                    if !available.contains(&bound) {
-                        available.push(bound);
-                    }
+                    available.push(bound);
                 }
             }
+            // Compare generations in the same order. A parent permutation
+            // must not consume another full round of the expansion budget.
+            available.sort_unstable();
+            available.dedup();
         }
         // The right-hand side of one equation can depend on a sibling
         // discovered on a different receiver. Read an immutable generation

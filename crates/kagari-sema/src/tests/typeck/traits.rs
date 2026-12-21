@@ -1,7 +1,10 @@
+mod inheritance;
+
 use super::*;
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 use crate::{
+    analyze_source,
     db::SemanticDb,
     tests::{analyze_with_standard, with_foundation_sources},
     typeck::table::{CallTarget, ResolvedInterfaceImplementation},
@@ -753,43 +756,6 @@ fn private_trait_method_bounds_match_after_trait_and_method_substitution() {
         &diagnostic.kind,
         DiagnosticKind::TraitMethodMismatch { reason, .. } if reason == "generic bound differs"
     )));
-}
-
-#[test]
-fn inherited_interface_call_keeps_the_declaring_traits_arguments() {
-    let lowered = common::lower_ok(include_str!(
-        "../../../tests/fixtures/typeck/traits/applied-interface.kgr"
-    ));
-    let names = resolve_names(&lowered).unwrap().into_checked().unwrap();
-    let typed = check_module(&lowered, &names)
-        .into_checked()
-        .expect("a non-generic method can use its declaring trait's arguments");
-    let call = lowered
-        .module
-        .nodes
-        .expressions()
-        .find_map(|(id, _)| typed.type_table.call_resolution(id))
-        .expect("checked interface call");
-    let CallTarget::TraitMethod { method, interface } = &call.target else {
-        panic!("expected trait method, got {:?}", call.target);
-    };
-    assert_eq!(method.parent(), Some(&interface.declaration));
-    let echo = typed
-        .signatures
-        .functions()
-        .iter()
-        .find(|fun| fun.name == "echo")
-        .unwrap();
-    let TyKind::SelfType(owner) = echo.params[0].ty.kind() else {
-        panic!("expected declared Self receiver");
-    };
-    assert_eq!(owner, &interface.declaration);
-    assert_eq!(interface.arguments, [Ty::builtin(BuiltinType::I32)]);
-    assert!(call.type_arguments.is_empty());
-    assert_eq!(
-        call.signature.as_ref().unwrap().return_type,
-        Ty::builtin(BuiltinType::I32)
-    );
 }
 
 #[test]
