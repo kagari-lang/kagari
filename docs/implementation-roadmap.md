@@ -11,6 +11,9 @@ Completed phases and command logs belong in Git history, not this queue.
 to proceed.** [NI07](native-execution-architecture-design.md#ni07-scalar-math) measured installed scalar leaves.
 The [05 build profile](scale-audit/d-pipeline.md#step-05--windows-build-only-sample)
 locates the peak in input verification. Release unused MIR analysis in 07.
+The [06 deployment control](scale-audit/j-residency.md#06--source-free-control)
+separates the verifier, VM, reloadable AOT, tiered and eager JIT on that same KBC.
+Proceed with [07](#compiler-correctness-and-lifetimes) and [08–10](#deployment-and-runtime-memory).
 Follow the [quick measurement policy](#quick-measurements) in each step.
 
 [NI01–NI06](native-execution-architecture-design.md#standard-library-intrinsics)
