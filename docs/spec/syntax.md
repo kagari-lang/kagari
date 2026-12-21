@@ -425,7 +425,8 @@ Notes:
 
 #### Built-in derive
 
-**Target syntax.** Ordinary checking currently rejects `derive` with `E0059`.
+**Target syntax.** Invalid requests report `E0063`. Until activation,
+ordinary checking still rejects well-formed lists with `E0059`.
 The target permits one outer list on a Script struct or enum, including generic
 and empty declarations.
 

@@ -23,9 +23,9 @@ pub(crate) struct DeriveRequest {
     pub(crate) site: Span,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Attributes {
-    pub(crate) derives: Vec<DeriveRequest>,
+    pub(crate) derives: Arc<[DeriveRequest]>,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
@@ -46,9 +46,10 @@ pub(crate) fn classify(
     module: &Module,
     cancel: &CancellationToken,
 ) -> Result<Option<Arc<Attributes>>, Cancelled> {
-    let mut result = Attributes::default();
+    let mut derives = Vec::new();
+    let mut diagnostics = Vec::new();
     let mut previous = None;
-    for (attribute, site) in module.attribute_sites() {
+    'attributes: for (attribute, site) in module.attribute_sites() {
         cancel.check()?;
         let kind = match attribute.name.as_str() {
             "derive" => None,
@@ -61,46 +62,40 @@ pub(crate) fn classify(
             }),
         };
         if let Some(kind) = kind {
-            result
-                .diagnostics
-                .push(Diagnostic::error(kind).with_span(site.full));
+            diagnostics.push(Diagnostic::error(kind).with_span(site.full));
             continue;
         }
         let owner = match attribute.target {
             AttributeTarget::Item(Item::Struct(id)) => SourceItem::Struct(id),
             AttributeTarget::Item(Item::Enum(id)) => SourceItem::Enum(id),
             _ => {
-                result
-                    .diagnostics
-                    .push(invalid("expected a Script struct or enum", site.full));
+                diagnostics.push(invalid("expected a Script struct or enum", site.full));
                 continue;
             }
         };
         // All outer attributes on one declaration precede its members.
-        if let Some((target, first, start)) = previous
+        if let Some((target, first, start, gate)) = previous
             && target == owner
         {
-            result.derives.truncate(start);
-            result
-                .diagnostics
-                .push(invalid("use a single derive list", site.full).with_related(first));
+            if derives.len() > start {
+                derives.truncate(start);
+                diagnostics.remove(gate);
+            }
+            diagnostics.push(invalid("use a single derive list", site.full).with_related(first));
             continue;
         }
-        previous = Some((owner, site.full, result.derives.len()));
+        previous = Some((owner, site.full, derives.len(), diagnostics.len()));
         let AttributeForm::Arguments(arguments) = &attribute.form else {
-            result
-                .diagnostics
-                .push(invalid("expected #[derive(...)]", site.full));
+            diagnostics.push(invalid("expected #[derive(...)]", site.full));
             continue;
         };
         if arguments.is_empty() {
-            result
-                .diagnostics
-                .push(invalid("expected at least one protocol", site.full));
+            diagnostics.push(invalid("expected at least one protocol", site.full));
             continue;
         }
         let mut names = [None; DERIVABLE.len()];
-        let mut valid = true;
+        // Reject this list as a unit at its first error. A repeated name
+        // cannot contribute any more requests or independent obligations.
         for (argument, &span) in arguments.iter().zip(&site.arguments) {
             cancel.check()?;
             let index = match (&argument.name, &argument.value) {
@@ -110,40 +105,45 @@ pub(crate) fn classify(
                 _ => None,
             };
             let Some(index) = index else {
-                valid = false;
-                result
-                    .diagnostics
-                    .push(invalid("expected Debug, PartialEq, Eq or Hash", span));
-                continue;
+                diagnostics.push(invalid("expected Debug, PartialEq, Eq or Hash", span));
+                continue 'attributes;
             };
             if let Some(first) = names[index] {
-                valid = false;
-                result
-                    .diagnostics
-                    .push(invalid("duplicate protocol", span).with_related(first));
-            } else {
-                names[index] = Some(span);
+                diagnostics.push(invalid("duplicate protocol", span).with_related(first));
+                continue 'attributes;
             }
+            names[index] = Some(span);
         }
-        if valid {
-            for (protocol, span) in DERIVABLE.into_iter().zip(names) {
-                if let Some(site) = span {
-                    result.derives.push(DeriveRequest {
-                        owner,
-                        protocol,
-                        site,
-                    });
-                }
+        // DR07 removes the source gate once every consumer admits these methods.
+        diagnostics.push(
+            Diagnostic::error(DiagnosticKind::UnknownAttribute {
+                name: attribute.name.clone(),
+            })
+            .with_span(site.full),
+        );
+        for (protocol, span) in DERIVABLE.into_iter().zip(names) {
+            if let Some(site) = span {
+                derives.push(DeriveRequest {
+                    owner,
+                    protocol,
+                    site,
+                });
             }
         }
     }
-    if result.derives.is_empty() && result.diagnostics.is_empty() {
-        return Ok(None);
-    }
-    result.derives.sort_by_key(|request| match request.owner {
+
+    derives.sort_by_key(|request| match request.owner {
         SourceItem::Struct(id) => module.headers.structs[id.index()].name.as_str(),
         SourceItem::Enum(id) => module.headers.enums[id.index()].name.as_str(),
         _ => unreachable!(),
     });
-    Ok(Some(Arc::new(result)))
+    let facts = Attributes {
+        derives: if derives.is_empty() {
+            Arc::default()
+        } else {
+            derives.into()
+        },
+        diagnostics,
+    };
+    Ok((!facts.derives.is_empty() || !facts.diagnostics.is_empty()).then(|| Arc::new(facts)))
 }

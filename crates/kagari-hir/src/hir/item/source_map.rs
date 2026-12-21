@@ -254,6 +254,19 @@ impl Module {
             .zip(&self.item_sources.attributes)
     }
 
+    /// Visits only the outer attributes attached to this item. They precede
+    /// all children and are contiguous in the authored source order.
+    pub fn item_attributes(&self, item: Item) -> impl Iterator<Item = &AttributeFact> {
+        let start = self.item_site(item).full.start;
+        let index = self
+            .item_sources
+            .attributes
+            .partition_point(|site| site.full.start < start);
+        self.headers.attributes[index..]
+            .iter()
+            .take_while(move |fact| fact.target == AttributeTarget::Item(item))
+    }
+
     /// Returns the full written extent of an attribute's target, including recovery.
     /// Panics for an absent slot or foreign qualified target.
     pub fn attribute_target_span(&self, target: AttributeTarget) -> Span {

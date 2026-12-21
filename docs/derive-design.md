@@ -369,7 +369,7 @@ ranges alongside the attribute, including zero-width holes. Sema classifies
 attributes once with each new lowering before graph construction. It shares
 the result with retained lowerings, without a second cache. Only valid lists
 produce requests, sorted by owner and fixed protocol order. The DR07 gate
-is in `db/declarations.rs`. No name is resolved against local imports.
+is in `language/attributes.rs`. No name is resolved against local imports.
 
 The kagari-hir library tests for structured attribute targets and header
 fingerprints passed. The two `db::declarations::tests::derive_` cases and
@@ -377,6 +377,19 @@ shared header diagnostics passed in kagari-sema. They check exact sites
 before and after a comment edit, recovery, shadowing and atomic list
 rejection. Structure, workspace format, workspace Clippy and diff checks
 passed. Broader tooling and CI suites remain for DR08 and CI.
+
+**Review of f2b18251b.** Reproduced E0002 on a bracketed assigned list
+followed by a second attribute. Lookahead consumed only the inner close,
+dropping the first attribute. It now pairs brackets using the cancellable
+token cursor. The temporary E0059 covers each complete valid list before
+sorting and is withdrawn on duplication. Stop at the first invalid argument
+of each atomic request to avoid copying one diagnostic per repeated name
+through every query. HIR fingerprint timing excludes classification.
+Alias preparation uses sorted attribute sites instead of rescanning every
+derive list for every alias. An invalid derive target has its own E0063 and
+cannot invalidate an otherwise usable alias expansion. Both syntax attribute
+tests and four Sema declaration and alias controls passed, along with all
+four local checkpoint checks. Remove the E0063 help transition note in DR07.
 
 * Reuse the outer-attribute grammar and [name validation](../crates/kagari-sema/src/db/declarations.rs).
   Carry argument sites in the matching lowering's source map, including

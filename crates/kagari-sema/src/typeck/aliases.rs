@@ -19,7 +19,6 @@ use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{
-        attribute::AttributeTarget,
         ids::TypeRefId,
         item::{Item, alias::TypeAlias, behavior::AssociatedType, function::FunctionKind},
         ty::TypeKind,
@@ -76,11 +75,14 @@ pub(crate) fn prepare(
             );
         }
     }
-    let invalid_attribute = lowered.module.headers.attributes.iter().find(|attribute| {
-        attribute.target == AttributeTarget::Item(Item::TypeAlias(alias.id))
-            && attribute.name != "meta"
-            && !attribute.name.starts_with("tool::")
-    });
+    // Derive target errors are independent of transparent alias expansion.
+    let invalid_attribute = lowered
+        .module
+        .item_attributes(Item::TypeAlias(alias.id))
+        .find(|attribute| {
+            !matches!(attribute.name.as_str(), "meta" | "derive")
+                && !attribute.name.starts_with("tool::")
+        });
     let error = if let Some(attribute) = invalid_attribute {
         Some(format!(
             "attribute `{}` is not supported on a transparent type alias; aliases cannot declare native storage or language roles",

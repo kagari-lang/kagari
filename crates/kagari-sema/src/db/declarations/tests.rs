@@ -120,8 +120,9 @@ fn derive_lists_recover_atomically_and_rebind_argument_sites() {
     let mut db = SemanticDb::default();
     for trivia in ["", "/* edited */ "] {
         let text = format!(
-            "trait Hash {{}} {trivia}#[derive(Debug, Hash, /* again */ Hash)] struct Duplicate {{}} \
+            "trait Hash {{}} {trivia}#[derive(Debug, Hash, /* again */ Hash, Hash)] struct Duplicate {{}} \
              #[derive(Hash)] #[derive(Eq)] struct Twice {{}} \
+             #[derive = [Eq]] #[derive(Debug)] struct Assigned {{}} \
              #[derive(Hash, , Debug)] struct Broken {{}} \
              #[derive(Hash, /* here */ Debug,)] enum Good {{ Unit }}"
         );
@@ -139,14 +140,17 @@ fn derive_lists_recover_atomically_and_rebind_argument_sites() {
             .iter()
             .filter(|d| matches!(d.kind, DiagnosticKind::InvalidDerive { .. }))
             .collect();
-        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert_eq!(errors.len(), 5, "{errors:?}");
         let first = span("Hash, /* again */").start;
-        let duplicate = span("Hash)] struct Duplicate").start;
+        let duplicate = span("Hash, Hash)] struct Duplicate").start;
         assert_eq!(errors[0].span, Some(Span::new(duplicate, duplicate + 4)));
         assert_eq!(errors[0].related(), Some(Span::new(first, first + 4)));
         assert_eq!(errors[1].span, Some(span("#[derive(Eq)]")));
         assert_eq!(errors[1].related(), Some(span("#[derive(Hash)]")));
-        let missing = errors[2].span.unwrap();
+        assert_eq!(errors[2].span, Some(span("#[derive = [Eq]]")));
+        assert_eq!(errors[3].related(), errors[2].span);
+        assert_eq!(errors[3].span, Some(span("#[derive(Debug)]")));
+        let missing = errors[4].span.unwrap();
         assert_eq!(missing.start, missing.end);
         assert_eq!(missing.start, span(", Debug)] struct Broken").start);
         let requests = &file.entry.header.attributes.as_ref().unwrap().derives;
@@ -169,6 +173,7 @@ fn derive_lists_recover_atomically_and_rebind_argument_sites() {
 fn derive_rejects_invalid_targets_and_arguments_at_the_written_site() {
     for (text, expected) in [
         ("#[derive(Hash)] fn f() {}", "#[derive(Hash)]"),
+        ("#[derive(Hash)] type X = i32;", "#[derive(Hash)]"),
         ("#[derive()] struct S {}", "#[derive()]"),
         ("#[derive] struct S {}", "#[derive]"),
         ("#[derive(Debug, fmt::Hash)] struct S {}", "fmt::Hash"),

@@ -182,15 +182,6 @@ pub(crate) fn declare_analysis(
     let mut names = AnalysisResult { facts, diagnostics };
     if let Some(facts) = &attributes {
         names.diagnostics.extend(facts.diagnostics.iter().cloned());
-        // DR07 removes this activation gate once every consumer admits the methods.
-        if let Some(request) = facts.derives.first() {
-            names.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::UnknownAttribute {
-                    name: "derive".into(),
-                })
-                .with_span(request.site),
-            );
-        }
     }
     if !lowered.source.module_identity().within_path_limit() {
         names

@@ -169,14 +169,17 @@ impl CachedDocument {
                 .sum();
             observe::count("hir.import_bytes", bytes);
         }
-        let _digest = observe::span("hir.fingerprint");
+        let items_digest = {
+            let _digest = observe::span("hir.fingerprint");
+            lowered.module.items_fingerprint()
+        };
+        drop(_stage);
         let lowered = CachedLowering {
             attributes: attributes::classify(&lowered.module, cancel)?,
-            items_digest: lowered.module.items_fingerprint(),
+            items_digest,
             lowered,
         };
         cancel.check()?;
-        drop(_digest);
         // Larger documents still lower every logical module. Only the first
         // modules fit the per-document budget.
         if self.lowered.len() < LOWERINGS_PER_DOCUMENT {

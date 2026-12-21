@@ -54,12 +54,16 @@ impl Parser<'_> {
                 kind = self.nth_nontrivia_kind_from(&mut cursor)?;
             }
             if kind == TokenKind::Eq {
-                kind = self.nth_nontrivia_kind_from(&mut cursor)?;
-                while kind != TokenKind::RBracket {
-                    if kind == TokenKind::Eof {
-                        return None;
-                    }
+                // A list value owns its brackets inside the outer attribute.
+                let mut depth = 1usize;
+                while depth > 0 {
                     kind = self.nth_nontrivia_kind_from(&mut cursor)?;
+                    match kind {
+                        TokenKind::LBracket => depth += 1,
+                        TokenKind::RBracket => depth -= 1,
+                        TokenKind::Eof => return None,
+                        _ => {}
+                    }
                 }
             } else if kind == TokenKind::LParen {
                 let mut depth = 1usize;

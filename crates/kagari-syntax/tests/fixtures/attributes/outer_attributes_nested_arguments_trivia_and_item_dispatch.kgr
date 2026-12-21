@@ -2,7 +2,7 @@
 #[tool::syntax("text with ) and ]", tags = [[1, true], sample::tag],)]
 # /* between delimiters */ [meta]
 pub mod model {
-    #[meta] pub struct Item { #[meta(readable = true)] val value: i32 }
+    #[meta = [[item]]] pub struct Item { #[meta(readable = true)] val value: i32 }
     #[meta] pub enum State { Ready }
     #[meta] pub trait Inspect {
         #[meta] type Output;
