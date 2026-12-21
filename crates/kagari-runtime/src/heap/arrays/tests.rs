@@ -173,6 +173,18 @@ fn checked_scalar_stores_and_physical_moves_preserve_canonical_bits() {
             heap.array_release(dst, 1, usize::MAX, false),
             Err(GcError::InvalidIndex)
         );
+        let bytes = heap.alloc_array(ArrayKind::U8, 4, admit).unwrap();
+        heap.write_bytes(bytes, 0, "\u{1f642}".as_bytes()).unwrap();
+        assert_eq!(
+            heap.write_bytes(bytes, 1, "\u{1f642}".as_bytes()),
+            Err(GcError::InvalidIndex)
+        );
+        assert_eq!(
+            heap.write_bytes(bytes, usize::MAX, &[]),
+            Err(GcError::InvalidIndex)
+        );
+        heap.write_bytes(bytes, 4, &[]).unwrap();
+        assert_eq!(heap.array_bytes(bytes).unwrap(), "\u{1f642}".as_bytes());
         let unsigned = heap.alloc_array(ArrayKind::U16, 1, admit).unwrap();
         assert_eq!(
             heap.array_copy(unsigned, 0, dst, 1, 1),

@@ -1,5 +1,8 @@
 //! Unicode scalar construction and conversions, independent of numeric policies.
-use crate::native::bundled::{Binding, CompactBinding, NativeModule, core::identity};
+use crate::native::{
+    binding::Operation,
+    bundled::{Binding, CompactBinding, NativeModule, core::identity},
+};
 use kagari_base::identity::DefinitionKind;
 use kagari_types::scalar::BuiltinType;
 
@@ -33,7 +36,7 @@ pub(super) fn register(bindings: &mut NativeModule) {
     bindings.method("impl char", "is_control", char::is_control);
     bindings.method("impl char", "is_lowercase", char::is_lowercase);
     bindings.method("impl char", "is_uppercase", char::is_uppercase);
-    bindings.method("impl char", "len_utf8", |ch: char| ch.len_utf8() as u64);
+    bindings.method("impl char", "len_utf8", Operation::char_width());
     bindings.method("impl char", "len_utf16", |ch: char| ch.len_utf16() as u64);
     bindings.method("impl char", "to_digit", |ch: char, radix: u32| {
         if (2..=36).contains(&radix) {
@@ -55,11 +58,7 @@ pub(super) fn register(bindings: &mut NativeModule) {
             "default",
             CompactBinding::scalars([], BuiltinType::Char, |[]| Ok(0)),
         ),
-        Binding::method(
-            "impl From<char> for u32",
-            "from",
-            CompactBinding::scalars([BuiltinType::Char], BuiltinType::U32, |[value]| Ok(value)),
-        ),
+        Binding::method("impl From<char> for u32", "from", Operation::char_code()),
         Binding::method(
             "impl From<char> for String",
             "from",

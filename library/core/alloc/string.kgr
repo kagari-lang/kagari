@@ -71,7 +71,11 @@ native fn string_capacity(needed: u64, current: u64) -> u64;
 
 native fn repeat_len(len: u64, count: u64) -> u64;
 
-native fn char_byte(ch: char, index: u64) -> u8;
+native fn write_text(bytes: [u8], at: u64, text: String, start: u64, end: u64);
+
+native fn write_char(bytes: [u8], at: u64, ch: char);
+
+native fn copy_prefix(bytes: [u8], source: [u8], len: u64);
 
 native fn byte_at(source: String, offset: u64) -> u8;
 
@@ -95,11 +99,8 @@ impl Add<String> for String {
 
     /// Concatenates two strings. Use a single builder for a long sequence of appends.
     fn add(self, rhs: String) -> String {
-        // Each input length fits u32. The builder checks the combined size.
-        val output = StringBuilder::with_capacity(self.len() + rhs.len());
-        output.push_str(self);
-        output.push_str(rhs);
-        output.to_string()
+        val left = self;
+        "{left}{rhs}"
     }
 }
 
@@ -371,14 +372,17 @@ impl String {
         }
         val total = repeat_len(len, count);
         val bytes = [0u8; total];
-        var i = 0u64;
-        while i < len {
-            bytes[i] = byte_at(self, i);
-            i += 1u64;
-        }
-        while i < total {
-            bytes[i] = bytes[i - len];
-            i += 1u64;
+        write_text(bytes, 0u64, self, 0u64, len);
+        var filled = len;
+        while filled < total {
+            val remaining = total - filled;
+            val count = if filled < remaining {
+                filled
+            } else {
+                remaining
+            };
+            bytes.copy_within(0u64, filled, count);
+            filled += count;
         }
         copy_utf8(bytes, total)
     }
@@ -862,11 +866,7 @@ impl StringBuilder {
         }
         val size = string_capacity(needed, capacity);
         val grown = [0u8; size];
-        var i = 0u64;
-        while i < self.length {
-            grown[i] = self.bytes[i];
-            i += 1u64;
-        }
+        copy_prefix(grown, self.bytes, self.length);
         grown
     }
 
@@ -877,11 +877,7 @@ impl StringBuilder {
         val len = self.length;
         val needed = len + (end - start);
         val bytes = self.storage(needed);
-        var i = start;
-        while i < end {
-            bytes[len + (i - start)] = byte_at(text, i);
-            i += 1u64;
-        }
+        write_text(bytes, len, text, start, end);
         self.bytes = bytes;
         self.length = needed;
     }
@@ -897,11 +893,7 @@ impl StringBuilder {
         val width = ch.len_utf8();
         val needed = len + width;
         val bytes = self.storage(needed);
-        var i = 0u64;
-        while i < width {
-            bytes[len + i] = char_byte(ch, i);
-            i += 1u64;
-        }
+        write_char(bytes, len, ch);
         self.bytes = bytes;
         self.length = needed;
     }

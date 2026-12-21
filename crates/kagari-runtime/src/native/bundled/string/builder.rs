@@ -2,23 +2,31 @@
 
 use crate::{
     native::{
-        binding::{NativeFault, NativeFn, typed},
+        binding::{NativeArray, NativeFault, NativeFn, NativeRef, typed},
         bundled::{CompactBinding, ModuleOperation},
     },
     vm::{Fault, native::NativeCtx},
 };
 
 impl CompactBinding {
+    pub(crate) fn write_text() -> Self {
+        typed::<WriteText>().into_binding()
+    }
+
+    pub(crate) fn write_char() -> Self {
+        typed::<WriteChar>().into_binding()
+    }
+
+    pub(crate) fn copy_prefix() -> Self {
+        typed::<CopyPrefix>().into_binding()
+    }
+
     pub(crate) fn string_capacity() -> Self {
         typed::<Capacity>().into_binding()
     }
 
     pub(crate) fn string_repeat_len() -> Self {
         typed::<RepeatLen>().into_binding()
-    }
-
-    pub(crate) fn string_char_byte() -> Self {
-        typed::<CharByte>().into_binding()
     }
 }
 
@@ -60,20 +68,53 @@ fn checked_repeat_len(len: u64, count: u64) -> Result<u64, Fault> {
     checked_len(len.checked_mul(count).ok_or(Fault::StringTooLong)?)
 }
 
-struct CharByte;
+type Bytes = NativeArray<u8>;
 
-impl NativeFn for CharByte {
-    type Args = (char, u64);
-    type Output = u8;
+struct WriteText;
 
-    fn call(_: &mut NativeCtx<'_, '_>, (ch, index): Self::Args) -> Result<u8, NativeFault> {
-        let mut bytes = [0; char::MAX_LEN_UTF8];
-        let encoded = ch.encode_utf8(&mut bytes);
-        usize::try_from(index)
-            .ok()
-            .and_then(|i| encoded.as_bytes().get(i))
-            .copied()
-            .ok_or(NativeFault::Failed("invalid UTF-8 scalar byte offset"))
+impl NativeFn for WriteText {
+    type Args = (Bytes, u64, &'static str, u64, u64);
+    type Output = ();
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (bytes, at, text, start, end): (
+            NativeRef<'call, Bytes>,
+            u64,
+            NativeRef<'call, str>,
+            u64,
+            u64,
+        ),
+    ) -> Result<(), NativeFault> {
+        cx.write_text(&bytes, at, &text, start, end)
+    }
+}
+
+struct WriteChar;
+
+impl NativeFn for WriteChar {
+    type Args = (Bytes, u64, char);
+    type Output = ();
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (bytes, at, ch): (NativeRef<'call, Bytes>, u64, char),
+    ) -> Result<(), NativeFault> {
+        cx.write_char(&bytes, at, ch)
+    }
+}
+
+struct CopyPrefix;
+
+impl NativeFn for CopyPrefix {
+    type Args = (Bytes, Bytes, u64);
+    type Output = ();
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (bytes, source, len): (NativeRef<'call, Bytes>, NativeRef<'call, Bytes>, u64),
+    ) -> Result<(), NativeFault> {
+        cx.copy_prefix(&bytes, &source, len)
     }
 }
 

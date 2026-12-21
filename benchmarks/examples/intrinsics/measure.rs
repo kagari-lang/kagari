@@ -157,7 +157,11 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
 fn memory_result(name: &str, seed: i32, n: i32, large: bool) -> usize {
     let seed = seed as usize;
     let n = n as usize;
-    let text = ["a,b\nc,d!", "a,鐣孿n尾,d!", "a,馃檪\n馃審,d!"][seed];
+    let text = [
+        "a,b\nc,d!",
+        "a,\u{754c}\n\u{3b2},d!",
+        "a,\u{1f642}\n\u{1f30f},d!",
+    ][seed];
     let len = text.len();
     n * match name {
         "bytescan" => text.bytes().map(usize::from).sum(),

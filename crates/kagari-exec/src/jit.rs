@@ -1,8 +1,10 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
+mod context;
 pub mod directory;
 mod image;
 pub mod origins;
 pub mod rename;
+pub mod text;
 pub mod working;
 
 use self::working::WorkingSet;
@@ -10,7 +12,6 @@ use self::working::WorkingSet;
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     ffi::{c_int, c_void},
-    ptr,
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -741,6 +742,9 @@ impl InstalledOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intrinsic {
     Numeric(NumericMethod),
+    Text(text::TextQuery),
+    CharWidth,
+    CharCode,
     /// UTF-8 byte length, array length or Buffer capacity in the header.
     Length,
 }
@@ -1256,6 +1260,7 @@ pub enum JitTrap {
     Cancelled,
     CancelledBackEdge,
     InvalidClampBounds,
+    InvalidStringOffset,
 }
 
 impl JitTrap {
@@ -1288,6 +1293,7 @@ impl JitTrap {
             7 => Self::Cancelled,
             8 => Self::CancelledBackEdge,
             9 => Self::InvalidClampBounds,
+            10 => Self::InvalidStringOffset,
             _ => return None,
         };
         let pc = (raw & Self::PC_MASK) as usize;
@@ -1582,63 +1588,10 @@ pub struct JitVmCtx {
     /// Requires no Host handles. Null is a side-effect-free miss. A non-null
     /// result must be rooted before a transfer. The leaf cannot collect.
     pub repeat_ref: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> *mut u8>,
-}
-
-static QUIET: AtomicBool = AtomicBool::new(false);
-
-impl JitVmCtx {
-    pub fn new(
-        runtime: *mut c_void,
-        poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
-        call: JitCallFn,
-        effect: JitEffectFn,
-    ) -> Self {
-        Self {
-            runtime,
-            cancel_flag: &QUIET,
-            poll,
-            call,
-            effect,
-            hash_scalar: ScalarHash::compute,
-            rem_f32,
-            rem_f64,
-            return_pc: usize::MAX,
-            trap_origin: 0,
-            bindings: ptr::null(),
-            closures: ptr::null(),
-            closure_count: 0,
-            closure_image: 0,
-            method_rows: ptr::null(),
-            method_slot: None,
-            capacity: JitCapacity::INACTIVE,
-            no_host_handles: 0,
-            struct_epoch: u16::MAX,
-            constant_owner: u64::MAX,
-            reserve: None,
-            native_leaf: None,
-            repeat_ref: None,
-            direct_entries: 0,
-            finish: None,
-            constants: ptr::null(),
-            compare_bytes: memcmp,
-        }
-    }
-}
-
-// Keep the system leaf in the host context. Offline objects cannot
-// carry an external relocation for a generated libc call.
-unsafe extern "C" {
-    fn memcmp(left: *const c_void, right: *const c_void, len: usize) -> c_int;
-}
-
-// CLIF has no floating-point remainder instruction. These leaf helpers use
-// Rust's same primitive remainder as the checked scalar evaluator.
-extern "C" fn rem_f32(lhs: f32, rhs: f32) -> f32 {
-    lhs % rhs
-}
-
-extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
-    lhs % rhs
+    /// Borrow a complete immutable UTF-8 tail without reentry or collection.
+    /// Decoding reports an invalid byte offset as u64::MAX.
+    pub decode_char: unsafe extern "C" fn(*const u8, usize, u64) -> u64,
+    pub count_chars: unsafe extern "C" fn(*const u8, usize) -> u64,
 }
 
 /// Arguments and result pointers carry scalar bits only. Reference

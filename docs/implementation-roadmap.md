@@ -11,7 +11,8 @@ Completed phases and command logs belong in Git history, not this queue.
 The [NI01 controls](native-execution-architecture-design.md#ni01-local-control)
 reproduced the entry and transfer costs. The [NI02 binding evidence](native-execution-architecture-design.md#ni02-deployment-evidence)
 now covers guarded AOT exports. The [NI03 guarded calls](native-execution-architecture-design.md#ni03-guarded-calls)
-now retain the cold path. The [NI04 numeric paths](native-execution-architecture-design.md#ni04-numeric-paths) now use installed operations. Continue with NI05 text and storage.
+now retain the cold path. The [NI04 numeric paths](native-execution-architecture-design.md#ni04-numeric-paths) now use installed operations.
+[NI05](native-execution-architecture-design.md#ni05-text-and-storage) now copies text by range. Continue with NI06 library migration.
 Complete NI06 before resuming [04](#04-overnight-execution-on-macos).
 The [Mac sample](performance-baseline.md#step-04-on-macos) remains historical.
 Start a fresh 04–06 series on the post-NI06 revision and keep that revision

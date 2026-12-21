@@ -675,18 +675,15 @@ matrix remain CI gates. Executable SSA remains open.
 
 ### Standard library intrinsics
 
-**NI01–NI04 implemented locally. NI05 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
+**NI01–NI05 implemented locally. NI06 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
 owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
 and the matched probes are starting evidence. No migration quota follows
 from the counts. Optimize the operation that survives in the caller.
 
-For example, a loop appending a 1 MiB String currently reaches
-[one byte lookup per byte](../library/core/alloc/string.kgr#L873).
-That is 1,048,576 calls in the source loop. Measure the surviving
-[Native transfers](../crates/kagari-runtime/src/native/bundled/string/cursor.rs)
-before attributing time to them. A checked range copy can eliminate the
-loop for appends. A parser inspecting individual bytes still needs a
-cheap checked read. These operations have different effects and tests.
+Before NI05 a 1 MiB append performed 1,048,576 byte lookups. The
+[builder](../library/core/alloc/string.kgr) now issues one checked range
+write. A parser that inspects individual bytes still needs a checked read.
+The two operations have different effects and tests.
 
 #### Ownership and selection
 
@@ -869,8 +866,8 @@ outgoing banks and checking cancellation before result publication.
 [Scalar lowering](../crates/kagari-runtime/src/native/binding.rs) maps the
 prepared identity to Exec once. The JIT uses the actual linked adapter.
 [Offline compilation](../crates/kagari/src/program/aot.rs) selects exact
-direct scalar adapters from the trusted Core registration. Generic storage
-and callback plans still require installation. LLVM retains general calls.
+direct scalar adapters from the trusted Core registration. NI05 also projects scalar reads and lengths with the verified product’s
+Array and Buffer layouts. Callback plans still require installation. LLVM retains general calls.
 
 As in the [.NET 9 version boundary](#implementation-precedents), a whole
 cohort establishes the lifetime. Here the Core image seal, exact selector
@@ -951,6 +948,63 @@ stripped AOT, narrow signed saturation, large rotation counts, u64 overflow,
 NaNs, opposite signed zeros, JIT fault PC and retry, policy replay and
 mixed effects. Local structure, formatting, Clippy and diff checks passed.
 The LLVM path retains general calls. Cross-target execution remains for CI.
+
+#### NI05 text and storage
+
+A checksum failure exposed misencoded Unicode literals in the committed
+Rust oracle after the original timing executable had been built. Use the
+corrected code point escapes in the [driver](../benchmarks/examples/intrinsics/measure.rs)
+on **both** revisions. A clean archive of af74b34df with only this oracle
+correction reproduced all nine timing runs and six diagnostic runs.
+The original KGR fixtures are unchanged. Use this replay for final ratios.
+
+As in Rust 1.85 [String::push_str](https://github.com/rust-lang/rust/blob/1.85.0/library/alloc/src/string.rs),
+reserve and copy a byte range. Here the [Script owner](../library/core/alloc/string.kgr)
+keeps its initialized prefix and commit sequence. The [adapter](../crates/kagari-runtime/src/native/bundled/string/builder.rs)
+borrows a rooted byte array and immutable source for one non-collecting write.
+Validate UTF-8 endpoints and both extents before mutation. Character encoding
+uses stack storage once. Growth copies the prefix with the existing checked
+slot move. Repetition doubles initialized bytes through copy_within. Using
+a local comparison keeps the independent string fixture closed without Num.
+A snapshot reborrows its fixed array after allocation and validates the
+contiguous prefix. This removes the staging buffer, repeated element access
+and chunk retry logic. Independent inputs still need validation. String
+addition reuses interpolation's ordered flat join. No backing store is shared.
+
+VM registers and compiled entries consume installed queries. Only load a
+byte below the full-width length. End is a boundary even for empty text.
+The [machine path](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/text.rs)
+uses the existing comparison leaf after proving prefix or suffix extent.
+Counting and decoding borrow a complete immutable UTF-8 tail synchronously.
+A failed cursor read traps at its original call. No interior address crosses
+a safepoint. These finite operations retain call cancellation under
+[execution](spec/execution.md). No change to Buffer prefix polling, Host
+retention checks, managed writes or GC. AOT uses the same adapter selection
+for direct scalar reads as JIT, with the verified product’s storage facts.
+The actual installation still authorizes the import. JIT and VM reuse
+checked overlap-safe moves. AOT moves still need the installed slot and
+replay through Runtime.
+
+Two reserved 1 MiB appends now perform three general calls on each
+engine including setup, down from over two million. The destination
+takes 2 MiB of writes, or 3 MiB including growth. In the mixed JIT scan
+the byte cursor no longer allocates once per row and the character scan
+no longer calls the general char conversion (2388 to 24 ns per row).
+AOT cursor calls still use ordinary dispatch. Flat slices own their
+bytes, so retaining a small slice does not pin a larger backing store.
+Split and lines keep the input while their iterators are live. Search
+still produces one Option per hit and unwrap_or crosses a call boundary.
+A trial using Rust character search for one-byte patterns gave mixed
+VM/JIT/AOT times of 196/328/277 vs 192/334/261 ns. Discarded this
+special case. Compare includes the corpus selector and needs no Native
+call or managed allocation. Keep escaping results for NI08.
+
+Focused heap, cursor, interpolation cancellation and cleanup, compiled
+text faults, source-free AOT reads (including a 2^32 index), generated
+image consistency and local implementation checks passed. The first
+repeat rewrite imported Num into a smaller fixture graph. A local bound
+comparison removed that dependency. Interpolation tests now use the
+shared foundation instead of a stale incomplete import list.
 
 #### Later intrinsic work
 

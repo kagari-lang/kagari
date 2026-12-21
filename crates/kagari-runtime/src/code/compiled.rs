@@ -21,7 +21,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         Allocation, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp,
-        Intrinsic, JitBody, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
+        JitBody, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
     },
     layout::transport::ScalarGroup,
     native_bundle::UpdateMode,
@@ -478,6 +478,9 @@ impl PreparedNativeCall {
         args: CallArgs,
         leaves: &mut usize,
     ) -> Option<InstalledOp> {
+        if let JitSlot::Scalar(dst) = result {
+            return self.invoker.scalar_op(dst);
+        }
         Some(match (&self.invoker, result) {
             (
                 NativeInvoker::StringSlice(_)
@@ -507,7 +510,11 @@ impl PreparedNativeCall {
                     dst: Some(dst),
                 }
             }
-            (NativeInvoker::Scalar(kind), JitSlot::Scalar(dst)) => kind.lower(dst),
+            (NativeInvoker::Array(array), JitSlot::Empty)
+                if array.is_move() && matches!(self.result, PreparedNativeResult::Unit) =>
+            {
+                InstalledOp::NativeLeaf { slot, dst: None }
+            }
             (NativeInvoker::Guard(operation), JitSlot::Empty)
                 if matches!(self.result, PreparedNativeResult::Unit) =>
             {
@@ -530,9 +537,6 @@ impl PreparedNativeCall {
                         JitSlot::Empty,
                     ) if matches!(self.result, PreparedNativeResult::Unit) => {
                         InstalledOp::NativeLeaf { slot, dst: None }
-                    }
-                    (BufferMethod::Capacity, _, JitSlot::Scalar(dst)) => {
-                        InstalledOp::Intrinsic(Intrinsic::Length, dst)
                     }
                     (BufferMethod::Read | BufferMethod::Write, _, _)
                         if buffer.storage.physical() == ArrayKind::Wide =>
@@ -557,11 +561,6 @@ impl PreparedNativeCall {
                         }
                     }
                     (_, ArrayKind::Unit | ArrayKind::Never, _) => return None,
-                    (BufferMethod::Read, element, JitSlot::Scalar(dst))
-                        if element != ArrayKind::Ref =>
-                    {
-                        InstalledOp::ReadScalar(element, dst)
-                    }
                     (BufferMethod::Write, element, JitSlot::Empty) => match buffer.storage.packed()
                     {
                         Some(layout) => InstalledOp::WritePacked(layout),

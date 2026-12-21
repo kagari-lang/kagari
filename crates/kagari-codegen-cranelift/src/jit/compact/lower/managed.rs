@@ -2,6 +2,7 @@
 //! Never retain a bank base or interior pointer across a stateful callback.
 
 mod numeric;
+mod text;
 
 use std::mem::offset_of;
 
@@ -404,6 +405,12 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         match op {
             Intrinsic::Numeric(method) => self.numeric(pc, method, args.scalars, dst)?,
+            Intrinsic::Text(query) => self.text_query(pc, query, args, dst)?,
+            Intrinsic::CharCode => {
+                let bits = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
+                self.write_bits(dst, bits)?;
+            }
+            Intrinsic::CharWidth => self.char_width(args, dst)?,
             Intrinsic::Length => {
                 let home = self.root_input_home(args, 0)?;
                 let value = if let Some(&count) = self.array_lengths.get(&home) {

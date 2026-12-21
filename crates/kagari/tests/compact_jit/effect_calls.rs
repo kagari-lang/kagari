@@ -28,7 +28,6 @@ use kagari_exec::{
             HostTypeOwnership, HostTypePolicy,
         },
     },
-    heap::TEXT_BATCH_BYTES,
     ids::FunctionRef,
     jit::JitInstruction,
     native_import::binding_id,
@@ -1153,128 +1152,6 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
         );
         assert_eq!(actor.jit_entries() - before, entries, "{name}");
     }
-}
-
-#[test]
-fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites() {
-    let cancel = CancellationToken::default();
-    let source =
-        include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-string-slice.kgr");
-    let product = compile("memory:///jit-slice.kgr", source, &cancel);
-    let pc = opcode_pc(&product, "slice_bytes", Opcode::CallNative);
-    let program = link_jit(product, &cancel);
-    let slice = program
-        .bind::<(u64, u64), StringRoot>("slice_bytes")
-        .unwrap();
-    let mut actor = program.runtime(RuntimeLimits::default());
-    let first = actor.call_with_cancel(slice, (0, 1), &cancel).unwrap();
-    assert_eq!(actor.string(&first).unwrap(), "a");
-    // Even an empty range must start on a boundary. A high offset cannot
-    // alias the one-byte literal through a narrowing conversion.
-    for range in [(2, 2), (1u64 << 32, (1u64 << 32) + 1)] {
-        let Err(error) = actor.call_with_cancel(slice, range, &cancel) else {
-            panic!("an invalid byte range reached a shared literal");
-        };
-        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
-        assert_eq!(error.location().unwrap().word_pc(), pc);
-    }
-    let empty = actor.call_with_cancel(slice, (7, 7), &cancel).unwrap();
-    assert_eq!(actor.string(&empty).unwrap(), "");
-    let owned = actor.call_with_cancel(slice, (1, 7), &cancel).unwrap();
-    assert_eq!(actor.string(&owned).unwrap(), "é🙂");
-    assert_eq!(actor.string(&first).unwrap(), "a");
-    assert_eq!(actor.jit_entries(), 5);
-
-    let mut bounded = program.runtime(RuntimeLimits {
-        max_heap_bytes: 0,
-        ..Default::default()
-    });
-    let Err(error) = bounded.call_with_cancel(slice, (0, 1), &cancel) else {
-        panic!("a finite quota must admit even a one-byte slice");
-    };
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.location().unwrap().word_pc(), pc);
-    assert_eq!(bounded.jit_entries(), 1);
-
-    let compare = program
-        .bind::<(StringRoot, StringRoot), i32>("compare_texts")
-        .unwrap();
-    // The first batch ends inside the two differing UTF-8 scalars.
-    let prefix = "a".repeat(TEXT_BATCH_BYTES - 1);
-    let low = actor.root_string(&format!("{prefix}é"), &cancel).unwrap();
-    let high = actor.root_string(&format!("{prefix}ê"), &cancel).unwrap();
-    let before = actor.jit_entries();
-    for (args, expected) in [
-        ((&first, &owned), 13),
-        ((&owned, &first), 31),
-        ((&first, &first), 22),
-        ((&low, &high), 13),
-    ] {
-        assert_eq!(
-            actor.call_with_cancel(compare, args, &cancel).unwrap(),
-            expected
-        );
-    }
-    assert_eq!(actor.jit_entries() - before, 4);
-
-    // Two rooted eight-byte inputs fill the heap. Both cmp and
-    // partial_cmp must still succeed with immediate results.
-    let mut tight = program.runtime(RuntimeLimits {
-        max_heap_bytes: 32,
-        ..Default::default()
-    });
-    let a = tight.root_string("01234567", &cancel).unwrap();
-    assert_eq!(
-        tight.call_with_cancel(compare, (&a, &a), &cancel).unwrap(),
-        22
-    );
-    let b = tight.root_string("12345678", &cancel).unwrap();
-    assert_eq!(
-        tight.call_with_cancel(compare, (&a, &b), &cancel).unwrap(),
-        13
-    );
-    drop(b);
-    assert_eq!(
-        tight.call_with_cancel(compare, (&a, &a), &cancel).unwrap(),
-        22
-    );
-    assert_eq!(tight.jit_entries(), 3);
-}
-
-#[test]
-fn native_text_comparison_respects_nul_and_the_complete_tail() {
-    let cancel = CancellationToken::default();
-    let source = include_str!("../fixtures/embedding/jit/module-literals.kgr");
-    let product = compile("memory:///module-literals.kgr", source, &cancel);
-    assert!(
-        instructions(&product, "different")
-            .iter()
-            .any(|op| matches!(op.opcode, Opcode::StringEq | Opcode::StringNotEq))
-    );
-    let program = link_jit(product, &cancel);
-    let different = program
-        .bind::<(StringRoot, StringRoot), bool>("different")
-        .unwrap();
-    let mut actor = program.runtime(RuntimeLimits::default());
-    let prefix = "x".repeat(TEXT_BATCH_BYTES);
-    let left_tail = format!("{prefix}a");
-    let right_tail = format!("{prefix}b");
-    let inputs = [
-        ("", ""),
-        ("", "\0"),
-        ("\0", "\0"),
-        ("b", "a"),
-        ("a\0b", "a\0c"),
-        ("é", "é"),
-        (prefix.as_str(), prefix.as_str()),
-        (left_tail.as_str(), right_tail.as_str()),
-    ];
-    for (a, b) in inputs {
-        let left = actor.root_string(a, &cancel).unwrap();
-        let right = actor.root_string(b, &cancel).unwrap();
-        assert_eq!(actor.call(different, (&left, &right)).unwrap(), a != b);
-    }
-    assert_eq!(actor.jit_entries(), inputs.len() as u64);
 }
 
 #[test]

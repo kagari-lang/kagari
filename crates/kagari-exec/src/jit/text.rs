@@ -1,0 +1,35 @@
+//! Immutable UTF-8 queries available to installed scalar operations.
+use std::{slice, str};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextQuery {
+    Empty,
+    Byte,
+    Boundary,
+    Char,
+    Count,
+    StartsWith,
+    EndsWith,
+}
+
+pub fn decode(source: &str, offset: u64) -> Option<char> {
+    source.get(usize::try_from(offset).ok()?..)?.chars().next()
+}
+
+// SAFETY: the caller lends the complete initialized tail of a live
+// immutable String. No reference escapes the synchronous leaf.
+unsafe fn with_utf8(source: *const u8, len: usize, query: impl FnOnce(&str) -> u64) -> u64 {
+    query(unsafe { str::from_utf8_unchecked(slice::from_raw_parts(source, len)) })
+}
+
+pub(super) unsafe extern "C" fn decode_char(source: *const u8, len: usize, offset: u64) -> u64 {
+    unsafe {
+        with_utf8(source, len, |text| {
+            decode(text, offset).map_or(u64::MAX, |ch| ch as u64)
+        })
+    }
+}
+
+pub(super) unsafe extern "C" fn count_chars(source: *const u8, len: usize) -> u64 {
+    unsafe { with_utf8(source, len, |text| text.chars().count() as u64) }
+}

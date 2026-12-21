@@ -20,6 +20,8 @@ mod scalar_calls;
 mod scalar_cfg;
 #[path = "support/scratch.rs"]
 mod scratch;
+#[path = "compact_jit/text.rs"]
+mod text;
 #[path = "compact_jit/tiered.rs"]
 mod tiered;
 #[path = "compact_jit/variants.rs"]

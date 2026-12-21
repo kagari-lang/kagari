@@ -30,28 +30,8 @@ impl CompactBinding {
             .into_binding()
     }
 
-    pub(crate) fn string_is_empty() -> Self {
-        typed::<IsEmpty>().into_binding()
-    }
-
     pub(crate) fn string_contains() -> Self {
         typed::<Contains>().into_binding()
-    }
-
-    pub(crate) fn string_starts_with() -> Self {
-        typed::<Affix<false>>().into_binding()
-    }
-
-    pub(crate) fn string_ends_with() -> Self {
-        typed::<Affix<true>>().into_binding()
-    }
-
-    pub(crate) fn string_is_char_boundary() -> Self {
-        typed::<IsCharBoundary>().into_binding()
-    }
-
-    pub(crate) fn string_char_count() -> Self {
-        typed::<CharCount>().into_binding()
     }
 
     pub(crate) fn string_slice() -> Self {
@@ -79,20 +59,6 @@ impl NativeNominalSchema for OrderingSchema {
     const NAME: &'static str = "Ordering";
 }
 
-struct IsEmpty;
-
-impl NativeFn for IsEmpty {
-    type Args = (&'static str,);
-    type Output = bool;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (source,): (NativeRef<'call, str>,),
-    ) -> Result<bool, NativeFault> {
-        Ok(cx.string(&source)?.is_empty())
-    }
-}
-
 struct Contains;
 
 impl NativeFn for Contains {
@@ -104,55 +70,6 @@ impl NativeFn for Contains {
         (source, pattern): (NativeRef<'call, str>, NativeRef<'call, str>),
     ) -> Result<bool, NativeFault> {
         Ok(cx.string(&source)?.contains(cx.string(&pattern)?))
-    }
-}
-
-struct Affix<const SUFFIX: bool>;
-
-impl<const SUFFIX: bool> NativeFn for Affix<SUFFIX> {
-    type Args = (&'static str, &'static str);
-    type Output = bool;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (source, pattern): (NativeRef<'call, str>, NativeRef<'call, str>),
-    ) -> Result<bool, NativeFault> {
-        let source = cx.string(&source)?;
-        let pattern = cx.string(&pattern)?;
-        Ok(if SUFFIX {
-            source.ends_with(pattern)
-        } else {
-            source.starts_with(pattern)
-        })
-    }
-}
-
-struct IsCharBoundary;
-
-impl NativeFn for IsCharBoundary {
-    type Args = (&'static str, u64);
-    type Output = bool;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (source, index): (NativeRef<'call, str>, u64),
-    ) -> Result<bool, NativeFault> {
-        let source = cx.string(&source)?;
-        Ok(usize::try_from(index).is_ok_and(|index| source.is_char_boundary(index)))
-    }
-}
-
-struct CharCount;
-
-impl NativeFn for CharCount {
-    type Args = (&'static str,);
-    type Output = u64;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (source,): (NativeRef<'call, str>,),
-    ) -> Result<u64, NativeFault> {
-        Ok(cx.string(&source)?.chars().count() as u64)
     }
 }
 

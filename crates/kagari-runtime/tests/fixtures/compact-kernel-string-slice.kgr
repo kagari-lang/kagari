@@ -15,7 +15,7 @@ pub fn compare_slice(start: u64, end: u64) -> i32 {
         Some(text) => text,
         None => {
             return -1;
-        }
+        },
     };
     compare_texts(part, "é")
 }
@@ -24,13 +24,21 @@ pub fn compare_texts(part: String, other: String) -> i32 {
     val direct = match part.cmp(other) {
         Less => 10,
         Equal => 20,
-        Greater => 30
+        Greater => 30,
     };
     direct +
         match other.partial_cmp(part) {
-        Some(Less) => 1,
-        Some(Equal) => 2,
-        Some(Greater) => 3,
-        None => 0
-    }
+            Some(Less) => 1,
+            Some(Equal) => 2,
+            Some(Greater) => 3,
+            None => 0,
+        }
+}
+
+pub fn boundary(text: String, offset: u64) -> bool {
+    text.is_char_boundary(offset)
+}
+
+pub fn affixes(text: String, part: String) -> bool {
+    text.starts_with(part) && text.ends_with(part)
 }

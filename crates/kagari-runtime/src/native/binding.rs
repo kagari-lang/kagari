@@ -23,7 +23,7 @@ use kagari_exec::{
         reference::ReferenceAccess,
     },
     heap::ArrayKind,
-    jit::{InstalledOp, Intrinsic},
+    jit::{InstalledOp, Intrinsic, text::TextQuery},
     layout::storage::PackedEnums,
     numeric_exec::method::NumericMethod,
 };
@@ -367,6 +367,38 @@ impl Operation {
         )
     }
 
+    pub(super) fn text(query: TextQuery) -> Self {
+        let signature = match query {
+            TextQuery::Byte => signature::<(&str, u64), u8>(),
+            TextQuery::Char => signature::<(&str, u64), char>(),
+            TextQuery::Boundary => signature::<(&str, u64), bool>(),
+            TextQuery::Count => signature::<(&str,), u64>(),
+            TextQuery::Empty => signature::<(&str,), bool>(),
+            TextQuery::StartsWith | TextQuery::EndsWith => signature::<(&str, &str), bool>(),
+        };
+        Self::exact(
+            signature,
+            NativeInvoker::Scalar(ScalarPrimitive::Text(query)),
+            ResultEncoding::Direct,
+        )
+    }
+
+    pub(super) fn char_code() -> Self {
+        Self::exact(
+            signature::<(char,), u32>(),
+            NativeInvoker::Scalar(ScalarPrimitive::CharCode),
+            ResultEncoding::Direct,
+        )
+    }
+
+    pub(super) fn char_width() -> Self {
+        Self::exact(
+            signature::<(char,), u64>(),
+            NativeInvoker::Scalar(ScalarPrimitive::CharWidth),
+            ResultEncoding::Direct,
+        )
+    }
+
     pub(super) fn string_length() -> Self {
         Self::exact(
             signature::<(&str,), u64>(),
@@ -386,11 +418,16 @@ impl Operation {
 
 type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + Send + Sync;
 
+pub(crate) const INVALID_OFFSET: NativeFault = NativeFault::Failed("invalid String cursor offset");
+
 /// The provider distinguishes text and array inputs even though the
 /// linked code can use the same physical length operation for both.
 #[derive(Clone, Copy)]
 pub(crate) enum ScalarPrimitive {
     Numeric(NumericMethod),
+    Text(TextQuery),
+    CharWidth,
+    CharCode,
     StringLength,
     ArrayLength,
     Read(ArrayKind),
@@ -399,6 +436,9 @@ pub(crate) enum ScalarPrimitive {
 impl ScalarPrimitive {
     pub(crate) fn lower(self, dst: u32) -> InstalledOp {
         match self {
+            Self::Text(query) => InstalledOp::Intrinsic(Intrinsic::Text(query), dst),
+            Self::CharCode => InstalledOp::Intrinsic(Intrinsic::CharCode, dst),
+            Self::CharWidth => InstalledOp::Intrinsic(Intrinsic::CharWidth, dst),
             Self::Numeric(method) => InstalledOp::Intrinsic(Intrinsic::Numeric(method), dst),
             Self::StringLength | Self::ArrayLength => {
                 InstalledOp::Intrinsic(Intrinsic::Length, dst)
@@ -422,6 +462,29 @@ pub(crate) enum NativeInvoker {
     Guard(GuardOperation),
     Scalar(ScalarPrimitive),
     Task(PreparedTaskOperation),
+}
+
+impl NativeInvoker {
+    /// Project only direct scalar replies. Buffer holes and packed enum
+    /// carriers need their installed reference or group result instead.
+    pub(crate) fn scalar_op(&self, dst: u32) -> Option<InstalledOp> {
+        match self {
+            Self::Scalar(kind) => Some(kind.lower(dst)),
+            Self::Buffer(buffer) => match (buffer.operation, buffer.storage.logical()) {
+                (BufferMethod::Capacity, _) => Some(InstalledOp::Intrinsic(Intrinsic::Length, dst)),
+                (BufferMethod::Read, kind)
+                    if !matches!(
+                        kind,
+                        ArrayKind::Unit | ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide
+                    ) =>
+                {
+                    Some(InstalledOp::ReadScalar(kind, dst))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Debug for NativeInvoker {

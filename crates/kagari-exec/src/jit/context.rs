@@ -1,0 +1,68 @@
+//! The host initializes non-collecting leaves. An offline object
+//! carries field offsets and never retains a process address.
+use super::{JitCallFn, JitCapacity, JitEffectFn, JitVmCtx, text};
+use crate::protocol_exec::hashing::ScalarHash;
+use std::{
+    ffi::{c_int, c_void},
+    ptr,
+    sync::atomic::AtomicBool,
+};
+
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+impl JitVmCtx {
+    pub fn new(
+        runtime: *mut c_void,
+        poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
+        call: JitCallFn,
+        effect: JitEffectFn,
+    ) -> Self {
+        Self {
+            runtime,
+            cancel_flag: &QUIET,
+            poll,
+            call,
+            effect,
+            hash_scalar: ScalarHash::compute,
+            rem_f32,
+            rem_f64,
+            return_pc: usize::MAX,
+            trap_origin: 0,
+            bindings: ptr::null(),
+            closures: ptr::null(),
+            closure_count: 0,
+            closure_image: 0,
+            method_rows: ptr::null(),
+            method_slot: None,
+            capacity: JitCapacity::INACTIVE,
+            no_host_handles: 0,
+            struct_epoch: u16::MAX,
+            constant_owner: u64::MAX,
+            reserve: None,
+            native_leaf: None,
+            repeat_ref: None,
+            direct_entries: 0,
+            finish: None,
+            constants: ptr::null(),
+            compare_bytes: memcmp,
+            decode_char: text::decode_char,
+            count_chars: text::count_chars,
+        }
+    }
+}
+
+// Keep the system leaf in the host context. Offline objects cannot
+// carry an external relocation for a generated libc call.
+unsafe extern "C" {
+    fn memcmp(left: *const c_void, right: *const c_void, len: usize) -> c_int;
+}
+
+// CLIF has no floating-point remainder instruction. These leaf helpers use
+// Rust's same primitive remainder as the checked scalar evaluator.
+extern "C" fn rem_f32(lhs: f32, rhs: f32) -> f32 {
+    lhs % rhs
+}
+
+extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
+    lhs % rhs
+}

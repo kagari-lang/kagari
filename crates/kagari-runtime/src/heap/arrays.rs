@@ -222,6 +222,18 @@ impl GcHeap {
     }
 
     /// # Safety
+    /// The caller owns exclusive access to the rooted [u8] tail. Only a
+    /// disjoint immutable String loan or local encoding may supply bytes.
+    pub(crate) unsafe fn write_bytes(
+        &self,
+        slot: GcSlot,
+        at: usize,
+        source: &[u8],
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()?.write_bytes(at, source) }
+    }
+
+    /// # Safety
     /// `slot` must be live in this actor and have the verified scalar element type.
     #[inline]
     pub(crate) unsafe fn array_scalar(&self, slot: GcSlot, index: usize) -> Result<u64, GcError> {

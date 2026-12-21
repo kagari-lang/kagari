@@ -44,14 +44,14 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         (
             core,
             BackendCounts {
-                aot: 10,
+                aot: 12,
                 ..Default::default()
             },
         ),
         (
             other,
             BackendCounts {
-                interpreted: 10,
+                interpreted: 12,
                 ..Default::default()
             },
         ),
@@ -87,6 +87,10 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         assert_eq!(actor.call(wide, (u64::MAX, 2)).unwrap(), u64::MAX - 2);
         let extrema = program.bind::<(f32, f32), f32>("extrema").unwrap();
         assert_eq!(actor.call(extrema, (3., f32::NAN)).unwrap(), 3.);
+        let read = program.bind::<(u64,), u8>("checked_read").unwrap();
+        let error = actor.call(read, (1u64 << 32,)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+        assert_eq!(actor.call(read, (0,)).unwrap(), 255);
         assert_eq!(actor.take_backend_observation(), Some(expected));
         actor.start_backend_observation();
         assert_eq!(actor.call(ordinary, (41,)).unwrap(), 42);

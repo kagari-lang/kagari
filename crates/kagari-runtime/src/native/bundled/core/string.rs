@@ -3,22 +3,32 @@ use crate::native::{
     binding::Operation,
     bundled::{Binding, CompactBinding, ModuleOperation, NativeModule},
 };
+use kagari_exec::jit::text::TextQuery;
 
 pub(super) fn register(bindings: &mut NativeModule) {
     let methods = [
         ("len", Operation::string_length().into_binding()),
-        ("is_empty", CompactBinding::string_is_empty()),
+        ("is_empty", Operation::text(TextQuery::Empty).into_binding()),
         ("contains", CompactBinding::string_contains()),
-        ("starts_with", CompactBinding::string_starts_with()),
-        ("ends_with", CompactBinding::string_ends_with()),
+        (
+            "starts_with",
+            Operation::text(TextQuery::StartsWith).into_binding(),
+        ),
+        (
+            "ends_with",
+            Operation::text(TextQuery::EndsWith).into_binding(),
+        ),
         ("find", CompactBinding::string_find()),
         ("rfind", CompactBinding::string_rfind()),
         ("get_slice", CompactBinding::string_get_slice()),
         (
             "is_char_boundary",
-            CompactBinding::string_is_char_boundary(),
+            Operation::text(TextQuery::Boundary).into_binding(),
         ),
-        ("char_count", CompactBinding::string_char_count()),
+        (
+            "char_count",
+            Operation::text(TextQuery::Count).into_binding(),
+        ),
         ("from_char", CompactBinding::char_to_string()),
         (
             "to_lowercase",
@@ -44,9 +54,11 @@ pub(super) fn register(bindings: &mut NativeModule) {
             .map(|(name, adapter)| Binding::method("impl String", name, adapter)),
     );
     bindings.extend([
-        Binding::function("byte_at", CompactBinding::string_byte_at()),
-        Binding::function("char_at", CompactBinding::string_char_at()),
-        Binding::function("char_byte", CompactBinding::string_char_byte()),
+        Binding::function("byte_at", Operation::text(TextQuery::Byte).into_binding()),
+        Binding::function("char_at", Operation::text(TextQuery::Char).into_binding()),
+        Binding::function("write_text", CompactBinding::write_text()),
+        Binding::function("write_char", CompactBinding::write_char()),
+        Binding::function("copy_prefix", CompactBinding::copy_prefix()),
         Binding::function("find_from", CompactBinding::string_find_from()),
         Binding::function("word_start", CompactBinding::string_word_start()),
         Binding::function("word_end", CompactBinding::string_word_end()),

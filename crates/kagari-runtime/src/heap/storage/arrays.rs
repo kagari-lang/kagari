@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::heap::{
-    GcError, GcSlot,
+    GcError, GcHeap, GcSlot,
     arrays::{ArrayInit, ArrayValue, admits},
 };
 use kagari_exec::heap::ArrayKind;
@@ -192,7 +192,39 @@ impl GcSlot {
     }
 }
 
+impl GcHeap {
+    /// # Safety
+    /// The slot must be a rooted, complete u8 array. Keep it immutable
+    /// for the duration of the loan, including through any other alias.
+    pub(crate) unsafe fn array_bytes(&self, slot: GcSlot) -> Result<&[u8], GcError> {
+        let array = unsafe { slot.array() }?;
+        if array.kind != ArrayKind::U8 {
+            return Err(GcError::InvalidSlot);
+        }
+        // SAFETY: every byte of a fixed u8 array is initialized and
+        // contiguous, and the heap loan excludes relocation.
+        Ok(unsafe { slice::from_raw_parts(array.data, array.len) })
+    }
+}
+
 impl Array {
+    // The caller owns the live tail exclusively. The input is immutable
+    // text or stack storage, disjoint from this array.
+    pub(in crate::heap) unsafe fn write_bytes(
+        self,
+        start: usize,
+        source: &[u8],
+    ) -> Result<(), GcError> {
+        if self.kind != ArrayKind::U8 {
+            return Err(GcError::InvalidSlot);
+        }
+        self.range(start, source.len())?;
+        unsafe { ptr::copy_nonoverlapping(source.as_ptr(), self.data.add(start), source.len()) };
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::record(|c| c.copied_bytes += source.len());
+        Ok(())
+    }
+
     pub(in crate::heap) unsafe fn fill(self, value: ArrayValue) -> Result<(), GcError> {
         // SAFETY: the caller owns the live tail. Validate its physical encoding
         // before replacing any slots. No collection can observe a partial fill.

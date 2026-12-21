@@ -1,7 +1,9 @@
-use crate::vm::FaultOrigin;
+use crate::{
+    api::compact_fixture::{fixture_view, foundation},
+    vm::FaultOrigin,
+};
 use std::sync::Arc;
 
-use kagari_core_source::include_foundation;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_mir::passes::OptLevel;
 
@@ -10,8 +12,8 @@ use crate::heap::storage::StringBuilder;
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
     FunctionRef, GcError, GcHeap, GcSlot, MirLoweringOptions, Opcode, ProgramImage, RuntimeLimits,
-    Scratch, SemanticDb, SourceFile, SourceSnapshot, Ty, TypedRoot, Value, VerifiedCompactProgram,
-    Vm, assert_idle, compact_emit, function, link_core_fixture, lower_program, wire,
+    Scratch, SourceFile, Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, assert_idle,
+    compact_emit, function, link_core_fixture, lower_program, wire,
 };
 
 const URI: &str = "compact-interpolation.kgr";
@@ -20,37 +22,9 @@ const SOURCE: &str =
 
 fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
     let cancel = CancellationToken::default();
-    let file = Arc::new(SourceFile::new(URI, SOURCE));
+    let file = SourceFile::new(URI, SOURCE);
     let root = file.id();
-    let sources = include_foundation(SourceSnapshot::single_file(file), &cancel).unwrap();
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some(
-                                "fmt"
-                                    | "array"
-                                    | "option"
-                                    | "default"
-                                    | "ops"
-                                    | "iter"
-                                    | "cmp"
-                                    | "result"
-                                    | "convert"
-                            )
-                        )
-                    || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
-                .then(|| module.clone())
-            },
-            sources.packages().clone(),
-            &cancel,
-        )
-        .unwrap();
-    let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
+    let snapshot = fixture_view(file, |module| foundation(module, &[]), &cancel);
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
     let mut options = MirLoweringOptions::default();

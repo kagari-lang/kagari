@@ -533,7 +533,7 @@ text for aggregates is unsuitable as a persistent encoding.
 Raw strings never interpolate; both cooked and raw strings support the
 [multiline literal rules](syntax.md#string-literals).
 `String + String` uses `Add<String>`. Both operands evaluate once in source
-order and the builder checks their combined byte length before allocating.
+order and the flat concatenation checks their combined byte length before allocating.
 Concatenation performs no implicit formatting. Prefer a single builder
 when appending many pieces to avoid copying a growing prefix.
 
@@ -616,6 +616,9 @@ exposed.
 
 The heap charges the packed byte capacity, including both the old and new
 buffers during growth and the builder and flat String during materialization.
+The builder copies the initialized prefix during growth. Append validates
+the source byte boundaries and destination extent before writing the tail.
+The new storage and length become visible only after the completed copy.
 Bulk append does not expose a partial UTF-8 tail if a pre-commit check fails.
 
 ## Numeric scalar methods

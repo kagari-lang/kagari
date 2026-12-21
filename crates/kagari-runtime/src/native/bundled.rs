@@ -301,11 +301,13 @@ impl CompactProviders {
                 if let JitInstruction::Call(site) = *op
                     && let CallTarget::Native(index) = site.target
                     && let Some(dst) = site.scalar_result()
-                    && let Some(kind) = self.0.offline_scalar(&imports[index as usize])
+                    && let Some(kind) =
+                        self.0
+                            .offline_scalar(&imports[index as usize], program.packed_enums(), dst)
                 {
                     *op = JitInstruction::Primitive {
                         pc: site.pc as usize,
-                        kind: kind.lower(dst),
+                        kind,
                         args: site.args,
                     };
                     changed = true;

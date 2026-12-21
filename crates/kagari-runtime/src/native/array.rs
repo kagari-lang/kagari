@@ -31,6 +31,15 @@ pub(crate) struct PreparedArray {
     pub(crate) storage: ArrayStorage,
 }
 
+impl PreparedArray {
+    pub(crate) fn is_move(self) -> bool {
+        matches!(
+            self.operation,
+            ArrayOperation::CopyFrom | ArrayOperation::CopyWithin
+        )
+    }
+}
+
 impl ArrayOperation {
     pub(crate) fn prepare(
         self,

@@ -72,7 +72,11 @@ impl PreparedBuffer {
     #[inline]
     pub(super) fn is_transfer(self) -> bool {
         match self.operation {
-            BufferOperation::Capacity => true,
+            BufferOperation::Capacity
+            | BufferOperation::Copy
+            | BufferOperation::Release
+            | BufferOperation::Swap
+            | BufferOperation::ShiftLeft => true,
             BufferOperation::Read => self.storage.physical() != ArrayKind::Wide,
             BufferOperation::Write => {
                 !matches!(self.storage.physical(), ArrayKind::Ref | ArrayKind::Wide)
@@ -94,6 +98,14 @@ impl PreparedBuffer {
         let receiver = refs[0];
         if self.operation == BufferOperation::Capacity {
             return Ok(Returned::Scalar(unsafe { heap.array_len(receiver) }? as u64));
+        }
+        if !matches!(
+            self.operation,
+            BufferOperation::Read | BufferOperation::Write
+        ) {
+            // SAFETY: these moves share the same verified windows and
+            // commit atomically even when source and destination alias.
+            return unsafe { self.move_slots(heap, refs, scalars) }.map(|()| Returned::Unit);
         }
         let at = tail_index(scalars[0])?;
         let kind = self.storage.logical();
@@ -195,17 +207,7 @@ impl Execution<'_> {
             BufferOperation::Copy
             | BufferOperation::Release
             | BufferOperation::Swap
-            | BufferOperation::ShiftLeft => {
-                // SAFETY: the linked argument window roots the Buffers of T.
-                return unsafe {
-                    prepared.move_slots(
-                        self.heap,
-                        &self.scratch.refs[refs..],
-                        &self.scratch.scalars[scalars..],
-                    )
-                }
-                .map(|()| Returned::Unit);
-            }
+            | BufferOperation::ShiftLeft => unreachable!("register transfer"),
         }
         .map_err(buffer_fault)?;
         Ok(Returned::Unit)

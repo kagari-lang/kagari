@@ -1,3 +1,4 @@
+use alloc::buffer::Buffer;
 use core::num as _;
 use alloc::string::String;
 
@@ -27,4 +28,10 @@ pub fn wide(x: u64, y: u64) -> u64 {
 
 pub fn extrema(x: f32, y: f32) -> f32 {
     x.min(y).max(y)
+}
+
+pub fn checked_read(index: u64) -> u8 {
+    val buffer: Buffer<u8> = Buffer::new(1u64);
+    buffer.write(0u64, 255u8);
+    buffer.read(index)
 }

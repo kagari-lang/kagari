@@ -4,7 +4,7 @@ use kagari_exec::{heap::ArrayKind, layout::storage::ArrayStorage};
 use std::sync::Arc;
 
 use crate::{
-    heap::{GcError, arrays::ArrayValue},
+    heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
     native::{
         array::{ArrayOperation, PreparedArray},
         binding::{NativeArray, NativeFault, NativeOutput, NativeRef, NativeValue},
@@ -31,6 +31,82 @@ impl<'call> NativeCtx<'call, '_> {
         let slot = self.execution.scratch.refs[index];
         // SAFETY: linking checked the receiver. The outgoing slot remains live.
         Ok(unsafe { self.execution.heap.array_len(slot) }? as u64)
+    }
+
+    /// A borrowed contiguous tail, valid only until the next mutable call.
+    pub(crate) fn bytes(
+        &self,
+        array: &NativeRef<'call, NativeArray<u8>>,
+    ) -> Result<&[u8], NativeFault> {
+        let slot = self.execution.scratch.refs[array.index()];
+        // SAFETY: the exact argument remains rooted and the shared context
+        // borrow excludes all mutation, reentry and collection.
+        Ok(unsafe { self.execution.heap.array_bytes(slot) }?)
+    }
+
+    pub(crate) fn write_text(
+        &mut self,
+        array: &NativeRef<'call, NativeArray<u8>>,
+        at: u64,
+        source: &NativeRef<'call, str>,
+        start: u64,
+        end: u64,
+    ) -> Result<(), NativeFault> {
+        let text = self
+            .string(source)?
+            .get(tail_index(start)?..tail_index(end)?)
+            .ok_or(Fault::ArrayIndexOutOfBounds)?;
+        let slot = self.execution.scratch.refs[array.index()];
+        // SAFETY: immutable String storage cannot alias the exclusive [u8] tail.
+        unsafe {
+            self.execution
+                .heap
+                .write_bytes(slot, tail_index(at)?, text.as_bytes())
+        }
+        .map_err(array_fault)?;
+        Ok(())
+    }
+
+    pub(crate) fn write_char(
+        &mut self,
+        array: &NativeRef<'call, NativeArray<u8>>,
+        at: u64,
+        ch: char,
+    ) -> Result<(), NativeFault> {
+        let slot = self.execution.scratch.refs[array.index()];
+        let mut bytes = [0; char::MAX_LEN_UTF8];
+        // SAFETY: the stack encoding cannot alias this rooted [u8].
+        unsafe {
+            self.execution.heap.write_bytes(
+                slot,
+                tail_index(at)?,
+                ch.encode_utf8(&mut bytes).as_bytes(),
+            )
+        }
+        .map_err(array_fault)?;
+        Ok(())
+    }
+
+    pub(crate) fn copy_prefix(
+        &mut self,
+        array: &NativeRef<'call, NativeArray<u8>>,
+        source: &NativeRef<'call, NativeArray<u8>>,
+        len: u64,
+    ) -> Result<(), NativeFault> {
+        let refs = &self.execution.scratch.refs;
+        // SAFETY: both rooted arrays have complete u8 tails. The heap
+        // checks both extents and permits overlapping regions.
+        unsafe {
+            self.execution.heap.array_copy(
+                refs[source.index()],
+                0,
+                refs[array.index()],
+                0,
+                tail_index(len)?,
+            )
+        }
+        .map_err(array_fault)?;
+        Ok(())
     }
 
     /// Read one exact scalar without coercion or a heap borrow escaping the call.
@@ -107,29 +183,16 @@ impl<'call> NativeCtx<'call, '_> {
                     NativeValue::Ref(exec.heap.root(target)?)
                 }
             }
-            ArrayOperation::CopyFrom => {
-                let count = self.array_length_at(refs)?;
-                if count != self.array_length_at(refs + 1)? {
-                    return Err(Fault::ArrayIndexOutOfBounds.into());
-                }
+            ArrayOperation::CopyFrom | ArrayOperation::CopyWithin => {
                 let exec = self.execution;
-                let [target, source] = [exec.scratch.refs[refs], exec.scratch.refs[refs + 1]];
-                // SAFETY: both complete arrays have the same verified type and
-                // length. The shared move primitive also admits self-copy.
-                unsafe { exec.heap.array_copy(source, 0, target, 0, count as usize) }?;
-                NativeValue::Scalar(0)
-            }
-            ArrayOperation::CopyWithin => {
-                let exec = self.execution;
-                let slot = exec.scratch.refs[refs];
-                let index = |i: usize| tail_index(exec.scratch.scalars[scalars + i]);
-                // SAFETY: the rooted array is complete. The heap checks both
-                // ranges before performing one overlap-safe move.
+                // SAFETY: linked fixed arrays and scalar inputs stay live through commit.
                 unsafe {
-                    exec.heap
-                        .array_copy(slot, index(0)?, slot, index(1)?, index(2)?)
-                }
-                .map_err(array_fault)?;
+                    prepared.move_slots(
+                        exec.heap,
+                        &exec.scratch.refs[refs..],
+                        &exec.scratch.scalars[scalars..],
+                    )
+                }?;
                 NativeValue::Scalar(0)
             }
         };
@@ -176,5 +239,35 @@ impl<'call> NativeCtx<'call, '_> {
             }
         }
         Ok(NativeOutput::Value(NativeValue::Ref(root)))
+    }
+}
+
+impl PreparedArray {
+    /// # Safety
+    /// Borrow complete rooted arrays with identical verified element types.
+    /// Both ranges are checked before the single overlap-safe commit.
+    pub(in crate::vm) unsafe fn move_slots(
+        self,
+        heap: &mut GcHeap,
+        refs: &[GcSlot],
+        scalars: &[u64],
+    ) -> Result<(), Fault> {
+        let dst = refs[0];
+        match self.operation {
+            ArrayOperation::CopyFrom => {
+                let count = unsafe { heap.array_len(dst) }?;
+                if count != unsafe { heap.array_len(refs[1]) }? {
+                    return Err(Fault::ArrayIndexOutOfBounds);
+                }
+                unsafe { heap.array_copy(refs[1], 0, dst, 0, count) }?;
+                Ok(())
+            }
+            ArrayOperation::CopyWithin => {
+                let index = |i: usize| tail_index(scalars[i]);
+                unsafe { heap.array_copy(dst, index(0)?, dst, index(1)?, index(2)?) }
+                    .map_err(array_fault)
+            }
+            _ => Err(Fault::InvalidEntry),
+        }
     }
 }

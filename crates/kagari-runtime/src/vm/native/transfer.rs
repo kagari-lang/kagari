@@ -3,7 +3,10 @@ use super::numeric;
 use crate::{
     code::PreparedFunc,
     heap::{GcHeap, GcSlot},
-    native::binding::{NativeInvoker, PreparedNativeCall, ScalarPrimitive},
+    native::binding::{
+        INVALID_OFFSET, NativeFault, NativeInvoker, PreparedNativeCall, ScalarPrimitive,
+    },
+    scalar::Scalar,
     vm::{
         Fault, Returned,
         arrays::{array_fault, tail_index},
@@ -14,6 +17,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::read::PreparedInstruction;
+use kagari_exec::jit::text::{self, TextQuery};
 
 impl ScalarPrimitive {
     /// # Safety
@@ -28,6 +32,37 @@ impl ScalarPrimitive {
     ) -> Result<u64, Fault> {
         match self {
             Self::Numeric(method) => numeric::evaluate(method, &scalars[s..]),
+            Self::CharCode => Ok(scalars[s]),
+            Self::CharWidth => Ok(char::decode(scalars[s])
+                .ok_or_else(|| NativeFault::InvalidScalar.into_fault())?
+                .len_utf8() as u64),
+            Self::Text(query) => {
+                let source = unsafe { heap.string(refs[r]) }?;
+                let offset = || usize::try_from(scalars[s]).ok();
+                Ok(match query {
+                    TextQuery::Empty => u64::from(source.is_empty()),
+                    TextQuery::Count => source.chars().count() as u64,
+                    TextQuery::Boundary => {
+                        u64::from(offset().is_some_and(|i| source.is_char_boundary(i)))
+                    }
+                    TextQuery::Byte => u64::from(
+                        *offset()
+                            .and_then(|i| source.as_bytes().get(i))
+                            .ok_or_else(|| INVALID_OFFSET.into_fault())?,
+                    ),
+                    TextQuery::Char => text::decode(source, scalars[s])
+                        .ok_or_else(|| INVALID_OFFSET.into_fault())?
+                        as u64,
+                    TextQuery::StartsWith | TextQuery::EndsWith => {
+                        let pattern = unsafe { heap.string(refs[r + 1]) }?;
+                        u64::from(if query == TextQuery::StartsWith {
+                            source.starts_with(pattern)
+                        } else {
+                            source.ends_with(pattern)
+                        })
+                    }
+                })
+            }
             Self::StringLength => Ok(unsafe { heap.string(refs[r]) }?.len() as u64),
             Self::ArrayLength => Ok(unsafe { heap.array_len(refs[r]) }? as u64),
             Self::Read(_) => {
@@ -60,6 +95,17 @@ impl Registers<'_> {
                 clear_arguments(self.refs, body);
                 check_execution_cancel(cancel)?;
                 Returned::Scalar(result?)
+            }
+            NativeInvoker::Array(array) if array.is_move() => {
+                check_execution_cancel(cancel)?;
+                // SAFETY: move_slots validates both ranges before any store.
+                let result = unsafe {
+                    array.move_slots(heap, &self.refs[bases[0]..], &self.scalars[bases[1]..])
+                };
+                clear_arguments(self.refs, body);
+                check_execution_cancel(cancel)?;
+                result?;
+                Returned::Unit
             }
             NativeInvoker::Buffer(buffer) if buffer.is_transfer() => {
                 check_execution_cancel(cancel)?;

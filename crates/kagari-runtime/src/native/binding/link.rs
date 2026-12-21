@@ -3,8 +3,8 @@
 //! and the boundary between enclosing and method arguments.
 
 use super::{
-    Adapter, NativeBindings, NativeInvoker, NativeLinkFault, ResultEncoding, ScalarPrimitive,
-    callbacks, storage::ManagedStorage,
+    Adapter, NativeBindings, NativeInvoker, NativeLinkFault, ResultEncoding, callbacks,
+    storage::ManagedStorage,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -15,7 +15,8 @@ use kagari_bytecode::{
     program::{CompactProgram, CompactTarget, contract::Native},
 };
 use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, layout::storage::PackedEnums,
+    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, jit::InstalledOp,
+    layout::storage::PackedEnums,
 };
 use kagari_types::{
     callable::Signature,
@@ -23,26 +24,40 @@ use kagari_types::{
 };
 
 impl NativeBindings {
-    // Offline preparation can use only exact adapters. Generic storage,
-    // result adaptation and callbacks need the installation's layout evidence.
-    pub(crate) fn offline_scalar(&self, import: &Native) -> Option<ScalarPrimitive> {
-        let provider = self.providers.get(&import.instance.declaration)?;
-        let Adapter::Exact {
-            signature,
-            receiver_access,
-            invoker: NativeInvoker::Scalar(operation),
-            encoding: ResultEncoding::Direct,
-            ..
-        } = &provider.adapter
-        else {
+    // Link still authorizes each import. The same verified product owns
+    // physical array layouts in both the offline and installed projection.
+    pub(crate) fn offline_scalar(
+        &self,
+        import: &Native,
+        layouts: &PackedEnums,
+        dst: u32,
+    ) -> Option<InstalledOp> {
+        if !import.callbacks.is_empty() || import.result_adapter.is_some() {
             return None;
-        };
-        (import.signature == *signature
-            && import.receiver_access == *receiver_access
-            && import.instance.arguments.is_empty()
-            && import.callbacks.is_empty()
-            && import.result_adapter.is_none())
-        .then_some(*operation)
+        }
+        let provider = self.providers.get(&import.instance.declaration)?;
+        match &provider.adapter {
+            Adapter::Exact {
+                invoker: NativeInvoker::Scalar(_),
+                ..
+            } if import.instance.arguments.is_empty() => {}
+            Adapter::Array(_) | Adapter::Buffer(_) => {}
+            _ => return None,
+        }
+        let (invoker, encoding) = provider
+            .adapter
+            .prepare(
+                import,
+                &import.signature.result,
+                false,
+                &self.storage,
+                layouts,
+            )
+            .ok()?;
+        if !matches!(encoding, ResultEncoding::Direct) {
+            return None;
+        }
+        invoker.scalar_op(dst)
     }
 
     pub(crate) fn permits_member(

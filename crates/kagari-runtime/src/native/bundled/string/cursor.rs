@@ -5,21 +5,13 @@ mod tests;
 
 use crate::{
     native::{
-        binding::{NativeFault, NativeFn, NativeRef, typed},
+        binding::{INVALID_OFFSET, NativeFault, NativeFn, NativeRef, typed},
         bundled::{CompactBinding, ModuleOperation},
     },
     vm::native::NativeCtx,
 };
 
 impl CompactBinding {
-    pub(crate) fn string_byte_at() -> Self {
-        typed::<ByteAt>().into_binding()
-    }
-
-    pub(crate) fn string_char_at() -> Self {
-        typed::<CharAt>().into_binding()
-    }
-
     pub(crate) fn string_word_start() -> Self {
         typed::<WordBoundary<true>>().into_binding()
     }
@@ -29,47 +21,9 @@ impl CompactBinding {
     }
 }
 
-const INVALID_OFFSET: NativeFault = NativeFault::Failed("invalid String cursor offset");
-
-struct ByteAt;
-
-impl NativeFn for ByteAt {
-    type Args = (&'static str, u64);
-    type Output = u8;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (source, offset): (NativeRef<'call, str>, u64),
-    ) -> Result<u8, NativeFault> {
-        let offset = usize::try_from(offset).map_err(|_| INVALID_OFFSET)?;
-        cx.string(&source)?
-            .as_bytes()
-            .get(offset)
-            .copied()
-            .ok_or(INVALID_OFFSET)
-    }
-}
-
 fn tail(source: &str, offset: u64) -> Result<&str, NativeFault> {
     let offset = usize::try_from(offset).map_err(|_| INVALID_OFFSET)?;
     source.get(offset..).ok_or(INVALID_OFFSET)
-}
-
-struct CharAt;
-
-impl NativeFn for CharAt {
-    type Args = (&'static str, u64);
-    type Output = char;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (source, offset): (NativeRef<'call, str>, u64),
-    ) -> Result<char, NativeFault> {
-        tail(cx.string(&source)?, offset)?
-            .chars()
-            .next()
-            .ok_or(INVALID_OFFSET)
-    }
 }
 
 struct WordBoundary<const START: bool>;

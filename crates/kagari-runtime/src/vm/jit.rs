@@ -57,7 +57,7 @@ use crate::{
     },
     compact::jit::{BackendCounts, tier::View},
     heap::GcSlot,
-    native::binding::{NativeFault, NativeInvoker},
+    native::binding::{INVALID_OFFSET, NativeFault, NativeInvoker},
 };
 
 use super::{
@@ -645,6 +645,7 @@ impl<'drive> Execution<'drive> {
             }
             JitTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
             JitTrap::Trap => Fault::Trap,
+            JitTrap::InvalidStringOffset => INVALID_OFFSET.into_fault(),
             JitTrap::InvalidClampBounds => Fault::InvalidClampBounds,
             JitTrap::ArrayIndexOutOfBounds => Fault::ArrayIndexOutOfBounds,
             JitTrap::Cancelled | JitTrap::CancelledBackEdge => {
@@ -849,6 +850,24 @@ unsafe extern "C" fn native_leaf(
     jit_metrics::record(|c| c.leaves += 1);
     leaf(state, |e| {
         let linked = e.image.native_call(slot);
+        // Only installed slot moves borrow both argument windows. A
+        // CopyFrom takes no scalar arguments. Capture the success word
+        // before committing, including in a pending child.
+        let windows = || {
+            let [refs, scalars] = linked.argument_counts;
+            // SAFETY: the linked move roots its receiver and any other
+            // array until the operation completes without collecting.
+            unsafe {
+                let committed = NonNull::new(roots.read())?;
+                let refs = slice::from_raw_parts(roots.cast(), refs);
+                let scalars = if scalars == 0 {
+                    &[]
+                } else {
+                    slice::from_raw_parts(args, scalars)
+                };
+                Some((committed, refs, scalars))
+            }
+        };
         match &linked.invoker {
             NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
                 // SAFETY: the constructor takes a single staged u64.
@@ -878,21 +897,16 @@ unsafe extern "C" fn native_leaf(
                 Some(committed.as_ptr().cast())
             }
             NativeInvoker::Buffer(buffer) => {
-                let [refs, scalars] = linked.argument_counts;
-                // SAFETY: the linked edit has a rooted receiver and both
-                // windows are initialized even in a pending child. The heap
-                // is disjoint from these windows. Capture success up front.
-                unsafe {
-                    let committed = NonNull::new(roots.read())?;
-                    buffer
-                        .move_slots(
-                            e.heap,
-                            slice::from_raw_parts(roots.cast(), refs),
-                            slice::from_raw_parts(args, scalars),
-                        )
-                        .ok()?;
-                    Some(committed.as_ptr().cast())
-                }
+                let (committed, refs, scalars) = windows()?;
+                // SAFETY: the installed move has no access outside these windows.
+                unsafe { buffer.move_slots(e.heap, refs, scalars) }.ok()?;
+                Some(committed.as_ptr().cast())
+            }
+            NativeInvoker::Array(array) => {
+                let (committed, refs, scalars) = windows()?;
+                // SAFETY: both complete tails have the installed element type.
+                unsafe { array.move_slots(e.heap, refs, scalars) }.ok()?;
+                Some(committed.as_ptr().cast())
             }
             NativeInvoker::StringSlice(_) => {
                 // SAFETY: the checked receiver and both offsets remain in
