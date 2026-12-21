@@ -88,7 +88,7 @@ fn package_key_preserves_scope_order_and_optional_inputs() {
     let left = PackageId::new("left");
     let right = PackageId::new("right");
     let scope = PackageScope {
-        dependency_aliases: BTreeMap::from([("dep".into(), right.clone())]),
+        dependency_aliases: [("dep".into(), right.clone())].into(),
         ..Default::default()
     };
     let key = |scopes| {

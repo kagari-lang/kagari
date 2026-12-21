@@ -365,7 +365,7 @@ impl Projection<'_> {
             scopes.insert(
                 importer.clone(),
                 PackageScope {
-                    dependency_aliases,
+                    dependency_aliases: dependency_aliases.into(),
                     prelude: None,
                     selection_fingerprint: None,
                 },
@@ -384,7 +384,7 @@ impl Projection<'_> {
             scopes.insert(
                 selection.family.package_id(),
                 PackageScope {
-                    dependency_aliases,
+                    dependency_aliases: dependency_aliases.into(),
                     prelude: None,
                     selection_fingerprint: Some(selection.fingerprint()),
                 },

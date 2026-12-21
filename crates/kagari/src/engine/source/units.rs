@@ -23,7 +23,7 @@ use kagari_compiler::source::{
 use kagari_core_source::LIBRARY as FOUNDATION;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
-    package::{PackageEnvironment, PackageScope},
+    package::{DependencyAliases, PackageEnvironment, PackageScope},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
@@ -284,7 +284,10 @@ impl LibraryInputs {
             .get_mut(root)
             .ok_or_else(|| source_error("missing script scope"))?;
         bind(caller, &self.direct)?;
-        let foundation = FOUNDATION.aliases();
+        let mut aliases = DependencyAliases::from(&defaults.aliases);
+        for (name, owner) in FOUNDATION.aliases() {
+            aliases.insert(name, owner);
+        }
         for (owner, unit) in &self.units {
             check(cancel)?;
             let header = &unit.header;
@@ -303,12 +306,16 @@ impl LibraryInputs {
                 )));
             }
             let mut scope = PackageScope {
-                dependency_aliases: defaults.aliases.clone(),
+                dependency_aliases: aliases.clone(),
                 prelude: defaults.prelude.clone(),
                 selection_fingerprint: Some(unit.key.into()),
             };
-            scope.dependency_aliases.extend(foundation.clone());
-            scope.dependency_aliases.extend(header.hosts.clone());
+            for (alias, owner) in &header.hosts {
+                check(cancel)?;
+                scope
+                    .dependency_aliases
+                    .insert(alias.clone(), owner.clone());
+            }
             bind(&mut scope, &header.dependencies)?;
             if scopes.insert(owner.clone(), scope).is_some() {
                 return Err(source_error(format!(

@@ -299,7 +299,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
         let mut assembly = source.assembly();
         add_foundation(&mut assembly);
         assembly.add_files(standard_documents().iter().cloned());
-        assembly.add_aliases(&packages, &LIBRARY.aliases());
+        assembly.add_aliases(&packages, LIBRARY.aliases());
         assembly.finish(&Default::default()).unwrap()
     });
     let standard_input = standard.physical_sources().file(std_file).unwrap();

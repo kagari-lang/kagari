@@ -25,7 +25,7 @@ fn extension_completion_requires_a_trait_import() {
         add_foundation(&mut assembly);
         assembly
             .add_files(LIBRARY.documents().unwrap())
-            .add_aliases([app.module_identity().package()], &LIBRARY.aliases());
+            .add_aliases([app.module_identity().package()], LIBRARY.aliases());
         let snapshot = database
             .snapshot(assembly.finish(&cancel).unwrap(), &cancel)
             .unwrap();

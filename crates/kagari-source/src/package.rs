@@ -4,14 +4,146 @@ use kagari_base::{
     identifier::is_package_alias,
     identity::{ModuleIdentity, PackageId},
 };
+use rpds::RedBlackTreeMapSync;
+use serde::{Serialize, Serializer};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fmt::{self, Display, Formatter},
+    ops::Index,
+    sync::Arc,
 };
 use thiserror::Error;
 
-const MAX_PACKAGES: usize = 4096;
-const MAX_ALIAS_EDGES: usize = 16384;
+/// Importer-local names in canonical spelling order. Clones share unchanged
+/// tree nodes, so a supplier's private edges can extend the same defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct DependencyAliases(Arc<RedBlackTreeMapSync<String, PackageId>>);
+
+impl DependencyAliases {
+    pub fn len(&self) -> usize {
+        self.0.size()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, alias: &str) -> Option<&PackageId> {
+        self.0.get(alias)
+    }
+
+    pub fn contains_key(&self, alias: &str) -> bool {
+        self.0.contains_key(alias)
+    }
+
+    /// Assigns a binding before projection and returns any previous target.
+    pub fn insert(&mut self, alias: String, target: PackageId) -> Option<PackageId> {
+        let old = self.get(&alias).cloned();
+        Arc::make_mut(&mut self.0).insert_mut(alias, target);
+        old
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &PackageId)> {
+        self.0.iter()
+    }
+
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &PackageId> {
+        self.0.values()
+    }
+
+    /// Start with the larger tree. Visit the smaller one in spelling order so
+    /// the first conflict and the existing/requested roles stay deterministic.
+    fn apply<E: From<PackageEnvironmentError>>(
+        &mut self,
+        importer: &PackageId,
+        defaults: &Self,
+        check: &impl Fn() -> Result<(), E>,
+    ) -> Result<(), E> {
+        if defaults.is_empty() || Arc::ptr_eq(&self.0, &defaults.0) {
+            return Ok(());
+        }
+        let reverse = self.len() <= defaults.len();
+        let (base, extra) = if reverse {
+            (defaults, &*self)
+        } else {
+            (&*self, defaults)
+        };
+        let mut merged = base.clone();
+        for (alias, target) in extra.iter() {
+            check()?;
+            match base.get(alias) {
+                Some(prior) if prior != target => {
+                    let (existing, requested) = if reverse {
+                        (target, prior)
+                    } else {
+                        (prior, target)
+                    };
+                    return Err(PackageEnvironmentError::ConflictingAlias {
+                        importer: importer.clone(),
+                        alias: alias.clone(),
+                        existing: existing.clone(),
+                        requested: requested.clone(),
+                    }
+                    .into());
+                }
+                Some(_) => {}
+                None => Arc::make_mut(&mut merged.0).insert_mut(alias.clone(), target.clone()),
+            }
+        }
+        *self = merged;
+        Ok(())
+    }
+}
+
+impl From<BTreeMap<String, PackageId>> for DependencyAliases {
+    fn from(bindings: BTreeMap<String, PackageId>) -> Self {
+        bindings.into_iter().collect()
+    }
+}
+
+impl From<&BTreeMap<String, PackageId>> for DependencyAliases {
+    fn from(bindings: &BTreeMap<String, PackageId>) -> Self {
+        bindings
+            .iter()
+            .map(|(alias, target)| (alias.clone(), target.clone()))
+            .collect()
+    }
+}
+
+impl<const N: usize> From<[(String, PackageId); N]> for DependencyAliases {
+    fn from(bindings: [(String, PackageId); N]) -> Self {
+        bindings.into_iter().collect()
+    }
+}
+
+impl FromIterator<(String, PackageId)> for DependencyAliases {
+    fn from_iter<T: IntoIterator<Item = (String, PackageId)>>(bindings: T) -> Self {
+        Self(Arc::new(bindings.into_iter().collect()))
+    }
+}
+
+impl Index<&str> for DependencyAliases {
+    type Output = PackageId;
+
+    fn index(&self, key: &str) -> &Self::Output {
+        &self.0[key]
+    }
+}
+
+impl Serialize for DependencyAliases {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter())
+    }
+}
+
+impl<'a> IntoIterator for &'a DependencyAliases {
+    type Item = (&'a String, &'a PackageId);
+    type IntoIter = <&'a RedBlackTreeMapSync<String, PackageId> as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 
 /// Opaque digest of an exact package selection, not of source text or import aliases.
 /// Package acquisition computes it; source analysis only retains and compares it.
@@ -47,7 +179,7 @@ pub struct PackageScope {
     /// Importer-local alias → canonical target package ID.
     /// In `Kagari.toml`'s `[dependencies]`, `rules = { package = "combat-rules", … }`
     /// contributes the key `rules`, not `combat-rules` or a source path.
-    pub dependency_aliases: BTreeMap<String, PackageId>,
+    pub dependency_aliases: DependencyAliases,
     /// Canonical module to import implicitly, independent of any alias.
     /// HIR resolves it against the captured modules and checks accessibility.
     pub prelude: Option<ModuleIdentity>,
@@ -65,12 +197,8 @@ pub struct PackageEnvironment {
 /// Invalid or conflicting inputs to a source analysis package environment.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PackageEnvironmentError {
-    #[error("package environment exceeds package limit")]
-    PackageLimitExceeded,
     #[error("package identity must not be empty")]
     EmptyPackageIdentity,
-    #[error("package environment exceeds edge limit")]
-    EdgeLimitExceeded,
     #[error("invalid package dependency alias {alias:?}")]
     InvalidAlias { alias: String },
     #[error("missing package scope for import defaults in {package}")]
@@ -99,7 +227,7 @@ pub enum PackageEnvironmentError {
 }
 
 impl PackageEnvironment {
-    /// Validates a closed, bounded projection and rejects cycles in dependency aliases.
+    /// Validates a closed projection and rejects cycles in dependency aliases.
     /// A prelude is not an acquisition dependency. Acquisition separately checks
     /// versions, locks and source roots.
     pub fn new(scopes: BTreeMap<PackageId, PackageScope>) -> Result<Self, PackageEnvironmentError> {
@@ -108,27 +236,23 @@ impl PackageEnvironment {
         Ok(environment)
     }
 
-    /// Validates a bounded lookup projection, allowing reciprocal edges and rootless packages.
+    /// Validates a lookup projection, allowing reciprocal edges and rootless packages.
     /// Aliases and preludes must be valid and target packages in the map. This does
     /// not check module existence or whether the graph is suitable for acquisition.
     pub fn from_projection(
         scopes: BTreeMap<PackageId, PackageScope>,
     ) -> Result<Self, PackageEnvironmentError> {
-        if scopes.len() > MAX_PACKAGES {
-            return Err(PackageEnvironmentError::PackageLimitExceeded);
-        }
         let environment = Self { scopes };
-        let mut edge_count = 0;
+        let mut checked = BTreeSet::new();
         for (package, scope) in &environment.scopes {
             if package.is_empty() {
                 return Err(PackageEnvironmentError::EmptyPackageIdentity);
             }
-            edge_count += scope.dependency_aliases.len();
-            if edge_count > MAX_ALIAS_EDGES {
-                return Err(PackageEnvironmentError::EdgeLimitExceeded);
-            }
-            for (alias, target) in &scope.dependency_aliases {
-                environment.validate_alias(alias, target)?;
+            let aliases = &scope.dependency_aliases;
+            if Arc::strong_count(&aliases.0) == 1 || checked.insert(Arc::as_ptr(&aliases.0)) {
+                for (alias, target) in aliases {
+                    environment.validate_alias(alias, target)?;
+                }
             }
             if let Some(module) = &scope.prelude {
                 environment.validate_prelude(module)?;
@@ -172,30 +296,33 @@ impl PackageEnvironment {
 
     fn validate_acyclic(&self) -> Result<(), PackageEnvironmentError> {
         let mut complete = BTreeSet::new();
-        for root in self.scopes.keys() {
-            let mut active = BTreeSet::new();
-            let mut pending = vec![(root, false)];
-            while let Some((package, exit)) = pending.pop() {
-                if exit {
-                    active.remove(package);
-                    complete.insert(package);
+        for (root, scope) in &self.scopes {
+            if complete.contains(root) {
+                continue;
+            }
+            // Keep one iterator per active package. Pushing all destinations
+            // eagerly would expand shared alias fanout into the DFS stack.
+            let mut active = BTreeSet::from([root]);
+            let mut pending = vec![(root, scope.dependency_aliases.values().rev())];
+            while let Some((owner, edges)) = pending.last_mut() {
+                let Some(target) = edges.next() else {
+                    active.remove(*owner);
+                    complete.insert(*owner);
+                    pending.pop();
+                    continue;
+                };
+                if complete.contains(target) {
                     continue;
                 }
-                if complete.contains(package) {
-                    continue;
-                }
-                if !active.insert(package) {
+                if !active.insert(target) {
                     return Err(PackageEnvironmentError::DependencyCycle {
-                        package: package.clone(),
+                        package: target.clone(),
                     });
                 }
-                pending.push((package, true));
-                pending.extend(
-                    self.scopes[package]
-                        .dependency_aliases
-                        .values()
-                        .map(|target| (target, false)),
-                );
+                pending.push((
+                    target,
+                    self.scopes[target].dependency_aliases.values().rev(),
+                ));
             }
         }
         Ok(())
@@ -209,65 +336,51 @@ impl PackageEnvironment {
         if owner.is_empty() {
             return Err(PackageEnvironmentError::EmptyPackageIdentity);
         }
-        if self.scopes.len() == MAX_PACKAGES && !self.scopes.contains_key(owner) {
-            return Err(PackageEnvironmentError::PackageLimitExceeded);
-        }
         self.scopes.entry(owner.clone()).or_default();
         Ok(())
     }
 
     /// Adds defaults only to the given importers of this unpublished projection.
-    ///
-    /// Both recipient and target scopes must already exist in this projection.
-    /// Existing aliases and preludes must agree where defaults overlap; `None` leaves
-    /// existing preludes untouched. Defaults do not alter package selection identities
-    /// or turn lookup edges into acquisition dependencies.
-    pub(crate) fn add_import_defaults<'a>(
+    /// Both recipient and target scopes must exist. Existing bindings must agree.
+    /// Defaults do not change selection identities or acquisition dependencies.
+    pub(crate) fn add_import_defaults<'a, E: From<PackageEnvironmentError>>(
         &mut self,
         importers: impl IntoIterator<Item = &'a PackageId>,
-        aliases: &BTreeMap<String, PackageId>,
+        aliases: &DependencyAliases,
         prelude: Option<&ModuleIdentity>,
-    ) -> Result<(), PackageEnvironmentError> {
-        if aliases.len() > MAX_ALIAS_EDGES {
-            return Err(PackageEnvironmentError::EdgeLimitExceeded);
-        }
-        for (alias, target) in aliases {
+        check: impl Fn() -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (alias, target) in aliases.iter() {
+            check()?;
             self.validate_alias(alias, target)?;
         }
         if let Some(module) = prelude {
             self.validate_prelude(module)?;
         }
 
-        let mut edge_count: usize = self
-            .scopes
-            .values()
-            .map(|scope| scope.dependency_aliases.len())
-            .sum();
+        // A second shared layer (e.g. foundation plus profile) must not
+        // replay the same merge for every importer. Keep both roots alive
+        // for this batch only. Distinct owner maps still merge independently.
+        let mut merged = BTreeMap::<_, (DependencyAliases, DependencyAliases)>::new();
         for importer in importers {
+            check()?;
             let scope = self.scopes.get_mut(importer).ok_or_else(|| {
                 PackageEnvironmentError::MissingImporter {
                     package: importer.clone(),
                 }
             })?;
-            for (alias, requested) in aliases {
-                if let Some(existing) = scope.dependency_aliases.get(alias) {
-                    if existing != requested {
-                        return Err(PackageEnvironmentError::ConflictingAlias {
-                            importer: importer.clone(),
-                            alias: alias.clone(),
-                            existing: existing.clone(),
-                            requested: requested.clone(),
-                        });
+            let current = &mut scope.dependency_aliases;
+            if !aliases.is_empty() && !current.is_empty() && Arc::strong_count(&current.0) > 1 {
+                match merged.entry(Arc::as_ptr(&current.0)) {
+                    Entry::Occupied(entry) => *current = entry.get().1.clone(),
+                    Entry::Vacant(entry) => {
+                        let prior = current.clone();
+                        current.apply(importer, aliases, &check)?;
+                        entry.insert((prior, current.clone()));
                     }
-                    continue;
                 }
-                if edge_count == MAX_ALIAS_EDGES {
-                    return Err(PackageEnvironmentError::EdgeLimitExceeded);
-                }
-                edge_count += 1;
-                scope
-                    .dependency_aliases
-                    .insert(alias.clone(), requested.clone());
+            } else {
+                current.apply(importer, aliases, &check)?;
             }
             if let Some(requested) = prelude {
                 match &scope.prelude {
@@ -276,7 +389,8 @@ impl PackageEnvironment {
                             importer: importer.clone(),
                             existing: existing.clone(),
                             requested: requested.clone(),
-                        });
+                        }
+                        .into());
                     }
                     Some(_) => {}
                     None => scope.prelude = Some(requested.clone()),
@@ -307,7 +421,9 @@ mod tests {
         prelude: Option<&ModuleIdentity>,
     ) -> Result<PackageEnvironment, PackageEnvironmentError> {
         let mut projection = selection.clone();
-        projection.add_import_defaults(importers, aliases, prelude)?;
+        projection.add_import_defaults(importers, &aliases.clone().into(), prelude, || {
+            Ok::<_, PackageEnvironmentError>(())
+        })?;
         Ok(projection)
     }
 
@@ -363,7 +479,7 @@ mod tests {
         let projection = with_defaults(
             &selection,
             slice::from_ref(&dep),
-            &back_edge.dependency_aliases,
+            &[("app".into(), app.clone())].into(),
             None,
         )
         .unwrap();
@@ -477,7 +593,7 @@ mod tests {
         assert_eq!(
             projection.scope(&standalone),
             Some(&PackageScope {
-                dependency_aliases: defaults.clone(),
+                dependency_aliases: defaults.clone().into(),
                 prelude: Some(module.clone()),
                 selection_fingerprint: None,
             })
@@ -568,54 +684,99 @@ mod tests {
     }
 
     #[test]
-    fn lookup_projection_enforces_identity_and_size_limits() {
-        let empty = [(PackageId::new(""), PackageScope::default())].into();
+    fn large_projections_still_validate_owners_and_closed_edges() {
         assert_eq!(
-            PackageEnvironment::from_projection(empty),
+            PackageEnvironment::from_projection(
+                [(PackageId::new(""), PackageScope::default())].into()
+            ),
             Err(PackageEnvironmentError::EmptyPackageIdentity)
         );
         let mut packages: BTreeMap<_, _> = (0..4096)
-            .map(|index| {
-                (
-                    PackageId::from(format!("pkg{index}")),
-                    PackageScope::default(),
-                )
-            })
+            .map(|i| (PackageId::from(format!("pkg{i}")), PackageScope::default()))
             .collect();
         let app = PackageId::new("app");
         let mut projection = PackageEnvironment::from_projection(packages.clone()).unwrap();
-        assert_eq!(
-            projection.include_owner(&app),
-            Err(PackageEnvironmentError::PackageLimitExceeded)
-        );
+        projection.include_owner(&app).unwrap();
         packages.insert(app.clone(), PackageScope::default());
+        assert_eq!(projection, PackageEnvironment::new(packages).unwrap());
+        let target = PackageId::new("pkg0");
+        let projection = PackageEnvironment::new(
+            [
+                (app.clone(), PackageScope::default()),
+                (target.clone(), PackageScope::default()),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let aliases: BTreeMap<_, _> = (0..16384)
+            .map(|i| (format!("dep{i}"), target.clone()))
+            .collect();
+        let dense = with_defaults(&projection, slice::from_ref(&app), &aliases, None).unwrap();
+        let extra = [("extra".into(), target.clone())].into();
+        let extended = with_defaults(&dense, slice::from_ref(&app), &extra, None).unwrap();
+        assert_eq!(dense.scope(&app).unwrap().dependency_aliases.len(), 16384);
+        let bindings = &extended.scope(&app).unwrap().dependency_aliases;
+        assert_eq!(bindings.len(), 16385);
+        assert_eq!(bindings["extra"], target);
         assert_eq!(
-            PackageEnvironment::from_projection(packages),
-            Err(PackageEnvironmentError::PackageLimitExceeded)
+            PackageEnvironment::new(extended.scopes.clone()).unwrap(),
+            extended
         );
+        let mut missing = extended.scopes;
+        missing.remove(&target);
+        assert_eq!(
+            PackageEnvironment::from_projection(missing),
+            Err(PackageEnvironmentError::MissingDependency {
+                alias: "dep0".into(),
+                target
+            })
+        );
+    }
 
-        let mut dense = PackageScope {
-            dependency_aliases: (0..16384)
-                .map(|index| (format!("dep{index}"), app.clone()))
-                .collect(),
-            ..Default::default()
-        };
-        let projection =
-            PackageEnvironment::from_projection([(app.clone(), dense.clone())].into()).unwrap();
-        let additional = ("extra".into(), app.clone());
+    #[test]
+    fn shared_defaults_preserve_scope_isolation_and_diagnostic_order() {
+        let owners: Vec<_> = (0..256)
+            .map(|i| PackageId::from(format!("app{i}")))
+            .collect();
+        let scopes = owners
+            .iter()
+            .map(|id| (id.clone(), PackageScope::default()))
+            .collect();
+        let mut projection = PackageEnvironment::new(scopes).unwrap();
+        for group in 0..2 {
+            let defaults = (0..32)
+                .map(|i| (format!("dep{group}_{i}"), owners[i].clone()))
+                .collect();
+            projection = with_defaults(&projection, &owners, &defaults, None).unwrap();
+        }
+        let local = [("local".into(), owners[0].clone())].into();
+        let extended = with_defaults(&projection, &owners[..1], &local, None).unwrap();
+        let first = &extended.scope(&owners[0]).unwrap().dependency_aliases;
+        let last = &extended.scope(&owners[255]).unwrap().dependency_aliases;
+        assert_eq!(first.len(), 65);
+        assert_eq!(first["local"], owners[0]);
+        assert_eq!(last.len(), 64);
+        assert_eq!(last["dep1_31"], owners[31]);
+        assert!(!last.contains_key("local"));
         assert_eq!(
-            with_defaults(
-                &projection,
-                slice::from_ref(&app),
-                &[additional.clone()].into(),
-                None
-            ),
-            Err(PackageEnvironmentError::EdgeLimitExceeded)
+            projection.scope(&owners[0]).unwrap().dependency_aliases,
+            *last
         );
-        dense.dependency_aliases.insert(additional.0, additional.1);
+        // The larger incoming map is used as the base. Report the original
+        // importer binding as existing even when probing in reverse.
+        let mut conflicts: BTreeMap<_, _> = (0..66)
+            .map(|i| (format!("new{i}"), owners[0].clone()))
+            .collect();
+        conflicts.insert("local".into(), owners[1].clone());
+        conflicts.insert("dep0_2".into(), owners[3].clone());
         assert_eq!(
-            PackageEnvironment::from_projection([(app, dense)].into()),
-            Err(PackageEnvironmentError::EdgeLimitExceeded)
+            with_defaults(&extended, &owners, &conflicts, None),
+            Err(PackageEnvironmentError::ConflictingAlias {
+                importer: owners[0].clone(),
+                alias: "dep0_2".into(),
+                existing: owners[2].clone(),
+                requested: owners[3].clone()
+            })
         );
     }
 }

@@ -171,7 +171,7 @@ mod tests {
         if let Some(owner) = models_owner {
             let provider = PackageId::new(owner);
             let app = PackageScope {
-                dependency_aliases: BTreeMap::from([("provider".into(), provider.clone())]),
+                dependency_aliases: [("provider".into(), provider.clone())].into(),
                 ..Default::default()
             };
             let packages = PackageEnvironment::from_projection(BTreeMap::from([

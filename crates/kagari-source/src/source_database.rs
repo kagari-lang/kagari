@@ -7,7 +7,7 @@ mod physical;
 
 use crate::{
     identity::{FileId, FileSpan, Revision},
-    package::{PackageEnvironment, PackageEnvironmentError},
+    package::{DependencyAliases, PackageEnvironment, PackageEnvironmentError},
     source::SourceFile,
 };
 use kagari_base::{
@@ -117,7 +117,7 @@ pub enum SourceAssemblyError {
 
 #[derive(Debug)]
 enum ScopedDefault {
-    Aliases(BTreeSet<PackageId>, BTreeMap<String, PackageId>),
+    Aliases(BTreeSet<PackageId>, DependencyAliases),
     Prelude(BTreeSet<PackageId>, ModuleIdentity),
 }
 
@@ -130,7 +130,7 @@ enum ScopedDefault {
 pub struct SourceAssembly {
     source: SourceSnapshot,
     files: Vec<Arc<SourceFile>>,
-    common_aliases: Vec<BTreeMap<String, PackageId>>,
+    common_aliases: Vec<DependencyAliases>,
     scoped: Vec<ScopedDefault>,
 }
 
@@ -149,7 +149,7 @@ impl SourceAssembly {
     /// Adds default dependency aliases to every available package scope in the snapshot.
     pub fn add_common_aliases(&mut self, aliases: &BTreeMap<String, PackageId>) -> &mut Self {
         if !aliases.is_empty() {
-            self.common_aliases.push(aliases.clone());
+            self.common_aliases.push(aliases.into());
         }
         self
     }
@@ -158,12 +158,13 @@ impl SourceAssembly {
     pub fn add_aliases<'a>(
         &mut self,
         recipients: impl IntoIterator<Item = &'a PackageId>,
-        aliases: &BTreeMap<String, PackageId>,
+        aliases: impl Into<DependencyAliases>,
     ) -> &mut Self {
+        let aliases = aliases.into();
         if !aliases.is_empty() {
             self.scoped.push(ScopedDefault::Aliases(
                 recipients.into_iter().cloned().collect(),
-                aliases.clone(),
+                aliases,
             ));
         }
         self
@@ -182,12 +183,12 @@ impl SourceAssembly {
         self
     }
 
-    /// Validates document ownership, package budgets and default bindings atomically.
+    /// Validates document ownership and default bindings atomically.
     pub fn finish(self, cancel: &CancellationToken) -> Result<SourceSnapshot, SourceAssemblyError> {
         let check = || {
             cancel
                 .check()
-                .map_err(|_| SourceDatabaseError::CaptureCancelled)
+                .map_err(|_| SourceAssemblyError::Documents(SourceDatabaseError::CaptureCancelled))
         };
         check()?;
         let source = self.source.include_files(self.files, cancel)?;
@@ -200,18 +201,18 @@ impl SourceAssembly {
             let importers: Vec<_> = packages.scopes().keys().cloned().collect();
             for aliases in &self.common_aliases {
                 check()?;
-                packages.add_import_defaults(&importers, aliases, None)?;
+                packages.add_import_defaults(&importers, aliases, None, check)?;
             }
         }
-        let empty = BTreeMap::new();
+        let empty = DependencyAliases::default();
         for entry in &self.scoped {
             check()?;
             match entry {
                 ScopedDefault::Aliases(importers, aliases) => {
-                    packages.add_import_defaults(importers, aliases, None)?;
+                    packages.add_import_defaults(importers, aliases, None, check)?;
                 }
                 ScopedDefault::Prelude(importers, prelude) => {
-                    packages.add_import_defaults(importers, &empty, Some(prelude))?;
+                    packages.add_import_defaults(importers, &empty, Some(prelude), check)?;
                 }
             }
         }
@@ -228,7 +229,7 @@ pub struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
-    /// Starts a bounded assembly of additional documents and package lookup defaults.
+    /// Starts an assembly of additional documents and package lookup defaults.
     pub fn assembly(self) -> SourceAssembly {
         SourceAssembly {
             source: self,

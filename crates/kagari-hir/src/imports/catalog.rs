@@ -18,7 +18,7 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
-use kagari_source::package::PackageEnvironment;
+use kagari_source::package::{DependencyAliases, PackageEnvironment};
 use kagari_types::{names::NameNamespace, visibility::Visibility};
 use smallvec::SmallVec;
 use std::{
@@ -1034,7 +1034,7 @@ impl NamespaceCatalog {
         Some((package, components))
     }
 
-    fn declared_aliases(&self, importer: &ModuleIdentity) -> Option<&BTreeMap<String, PackageId>> {
+    fn declared_aliases(&self, importer: &ModuleIdentity) -> Option<&DependencyAliases> {
         let scope = self.packages.scope(importer.package())?;
         Some(&scope.dependency_aliases)
     }
@@ -1046,7 +1046,7 @@ impl NamespaceCatalog {
     fn package_aliases(
         &self,
         importer: &ModuleIdentity,
-    ) -> impl Iterator<Item = (&str, &PackageId)> + Clone {
+    ) -> impl Iterator<Item = (&str, &PackageId)> {
         self.declared_aliases(importer)
             .into_iter()
             .flatten()

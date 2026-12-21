@@ -38,6 +38,19 @@ fn library_assembly_applies_only_explicit_alias_and_prelude_recipients() {
     ));
     assert_eq!(raw.packages().scope(&consumer), Some(&package_scope));
     assert!(raw.packages().scope(&library).is_none());
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    let mut interrupted = raw.clone().assembly();
+    interrupted
+        .add_files([source.clone()])
+        .add_aliases([&consumer], &aliases);
+    assert!(matches!(
+        interrupted.finish(&cancelled),
+        Err(SourceAssemblyError::Documents(
+            SourceDatabaseError::CaptureCancelled
+        ))
+    ));
+    assert_eq!(raw.packages().scope(&consumer), Some(&package_scope));
     let mut assembly = raw.assembly();
     assembly
         .add_files([source.clone()])

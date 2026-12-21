@@ -145,15 +145,53 @@ and invalidate code on actual helper, template or inline reads. Reuse a checked 
 indexes signatures, optimized MIR and constant-evaluation MIR separately by definition. Kagari must additionally admit external pairs
 against current Host contracts and rebind origins. An interface digest alone cannot authorize substituting a different dependency.
 
-## G3 · High · Package projection imposes a whole-graph ceiling after decoding
+## G3 · 12 · Package projections share immutable alias tables
 
-The [input contract](../spec/artifacts.md#L55-L66) permits independently representable pairs. The combined
-[scope validator](../../crates/kagari-source/src/package.rs#L114-L136) enforces [4,096 packages and 16,384 aliases](../../crates/kagari-source/src/package.rs#L13-L14).
-[Assembly](../../crates/kagari/src/engine/source/units.rs#L294-L315) copies defaults, foundation and Host aliases into supplier scopes
-before that check. The totals include the caller and existing providers. A count of supplied directories cannot predict acceptance.
+[Acquisition](../../crates/kagari-package/src/graph.rs) still enforces
+caller limits. [Projection](../../crates/kagari-source/src/package.rs)
+no longer sums logical aliases or caps owner counts in either constructor,
+owner insertion or default application. Names, targets, prelude identities
+and closed membership are checked before publication. Only strict selection
+rejects cycles. Its iterative walk keeps a reverse iterator per active
+owner to preserve the first cycle without queuing all pending edges.
 
-**11–12 and 19.** Preserve explicit acquisition policy, unique owners, alias conflicts and closed targets. Share common defaults with
-per-owner additions only where lookup and collision rules agree. Bound actual construction and check aggregate arithmetic before
-retiring the cutoffs in both projection and [incremental defaults](../../crates/kagari-source/src/package.rs#L205-L272).
-Extend the [boundary cases](../../crates/kagari-source/src/package.rs#L571-L620) to compare repeated defaults with distinct aliases,
-including crossing each old threshold separately. Retain [per-frame length checks](../../crates/kagari/src/engine/source/units/syntax.rs#L41-L56).
+[Rust 1.92](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_resolve/src/lib.rs#L1008-L1024)
+keeps an extern prelude at resolver scope. Kagari has many recipients
+with distinct aliases in the same projection. [Supplier assembly](../../crates/kagari/src/engine/source/units.rs)
+builds foundation and bundle names once. Host authorization, explicit
+dependencies and conflicts stay per owner. [Source assembly](../../crates/kagari-source/src/source_database.rs)
+validates each default set against the current packages. A shared root
+permits one validation in a projection and one merge per batch. The batch
+keeps both roots alive for pointer identity. Rebuilding under another
+recipient set or graph gets fresh checks.
+
+[Persistent ordered maps in rpds 1.2.1](https://github.com/orium/rpds/blob/50a486ec8e4fade33a286af4bc35c2728b1f268f/src/map/red_black_tree_map/mod.rs#L840-L855)
+share unchanged branches. Each distinct merge probes the smaller side in
+key order, preserving the first disagreement and the two target roles.
+New keys allocate changed paths in the larger tree. Distinct overlaps
+can still require distinct work. Equality, canonical serialization and
+semantic keys observe the ordered bindings. No projection reserves a
+package × alias product or encodes a combined edge count. Frame lengths,
+direct dependency keys and independent pair checks remain in force.
+
+One control on Windows x64 i9-12900K, Rust 1.100.1 MSVC, workspace test
+profile, default Cargo jobs and features, shared machine, no cache flush.
+Use the 11 projection with 256 empty importers and a provider. Apply
+defaults to those importers, optionally prebinding one distinct local
+name per importer. Count distinct nonempty alias string addresses while
+the projection lives. This measures key sharing only.
+
+| Defaults per importer | Local keys total | Logical aliases | Prior stored keys | Shared stored keys |
+|---:|---:|---:|---:|---:|
+| 63 | 256 | 16,384 | 16,384 | 319 |
+| 64 | 0 | 16,384 | 16,384 | 64 |
+| 64 | 1 | 16,385 | rejected | 65 |
+| 64 | 256 | 16,640 | rejected | 320 |
+
+Two successive groups of 32 names also stored 64 keys after the change.
+Separate probes with 4,096 and 4,097 owners and with 16,384 and 16,385
+distinct aliases accepted both sizes. Previously each second size failed.
+Focused controls cover dangling targets, reversed merge conflicts,
+cancellation, explicit Host budgets, local std precedence, semantic keys,
+provider acquisition and malformed resealed pairs. The controls do not
+establish end-to-end capacity. Revisit separately built suppliers in 19.

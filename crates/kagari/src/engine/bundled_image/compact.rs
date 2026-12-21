@@ -205,7 +205,7 @@ fn prepare_standard(
     let mut assembly = with_root(source, &root);
     assembly.add_aliases(
         [root.module_identity().package()],
-        &documents::library().aliases(),
+        documents::library().aliases(),
     );
     let snapshot = assembly.finish(cancel).map_err(assembly_error)?;
     check_root(&mut analysis, snapshot, root, sealed, cancel)

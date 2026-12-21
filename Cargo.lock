@@ -968,6 +968,7 @@ dependencies = [
  "blake3",
  "kagari-base",
  "proptest",
+ "rpds",
  "serde",
  "thiserror",
  "toml",

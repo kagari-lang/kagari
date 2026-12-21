@@ -790,20 +790,9 @@ to full acquisition when event coverage is uncertain.
 **12 · Remove repeated supplier work.** [Owner groups and exact replay](scale-audit/g-libraries.md#12--physical-ownership-and-exact-replay)
 keep the pair format, verify declared physical coverage and share
 canonical parses. The four-supplier control removed 220 unrelated owner
-probes and four duplicate parses.
-[Library checking](scale-audit/g-libraries.md) can visit every physical
-file once per unit. Group documents by owner once per immutable capture,
-preserving original order and root lookup. Compare stars, diamonds and
-chains at equal file count. Separate owner scans, closure traversal and
-body checking. Require orphan rejection, alias errors, cancellation and
-the same first diagnostic. Measure syntax reconstruction before exact
-hits. Share an already validated parse only under matching inputs.
-
-Trace the combined scope and alias ceilings across construction,
-projection and default imports. Test common defaults versus distinct
-aliases around each boundary. Bound actual growth and preserve explicit
-Host policy, conflicts and cycle checks before retiring a ceiling.
-Retest with separately built units in 19.
+probes and four duplicate parses. [Shared package projections](scale-audit/g-libraries.md#g3--12--package-projections-share-immutable-alias-tables)
+retain 64 keys across 256 importers of 64 defaults. Explicit acquisition
+budgets and graph checks remain. Retest independent units in 19.
 
 ### 13–15 Bound parallel work
 
@@ -3652,9 +3641,9 @@ sequence in 08 before [24](#value-layout-and-allocation).
    Recheck the four threshold pairs and isolate the masked backward limit.
    Keep optional Watch failure separate from required verification.
 - **12, 19 · Package environment.** [A11.1](#package-acceptance-and-follow-ups)
-   caps construction at 4,096 packages and 16,384 aliases. Bound actual growth
-   across fresh construction, lookup, owner insertion and default imports.
-   Preserve explicit caller policy, alias validity and cycle checks.
+   identified two whole-projection ceilings. Step 12 replaced them with
+   shared ordered defaults and an iterative walk bounded by active owners.
+   Explicit caller policy, alias validity and cycle checks remain.
 - **07–10 · Repeated proofs and lookups.** Start with [parameter types and verified
    field coverage](architecture-audit/README.md#smaller-changes-with-a-narrow-proof).
    Then review closure signatures, URI clipping, VM entry and task resume

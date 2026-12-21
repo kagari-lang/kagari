@@ -3,11 +3,12 @@
 use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
     library_source::{LibrarySource, ModuleSource, PackageSource},
+    package::DependencyAliases,
     source::SourceFile,
     source_database::SourceAssembly,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, LazyLock},
 };
 
@@ -133,7 +134,7 @@ static STANDARD: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| {
 });
 static OUTPUT_DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> =
     LazyLock::new(|| OUTPUT.documents().expect("valid bundled I/O document"));
-static ALIASES: LazyLock<BTreeMap<String, PackageId>> = LazyLock::new(|| LIBRARY.aliases());
+static ALIASES: LazyLock<DependencyAliases> = LazyLock::new(|| LIBRARY.aliases().into());
 static PRELUDE: LazyLock<ModuleIdentity> = LazyLock::new(|| {
     LIBRARY
         .offered_preludes()
@@ -172,7 +173,7 @@ pub fn add_standard_defaults<'a>(
             })
             .collect();
         assembly
-            .add_aliases(defaults, &ALIASES)
+            .add_aliases(defaults, ALIASES.clone())
             .add_prelude(&recipients, &PRELUDE);
     }
 }

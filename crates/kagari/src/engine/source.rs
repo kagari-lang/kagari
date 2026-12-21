@@ -383,7 +383,7 @@ impl SourceSession {
         for file in &captured.documents {
             let owner = file.module_identity().package();
             if let Some(scope) = providers.package_environment().scope(owner) {
-                assembly.add_aliases([owner], &scope.dependency_aliases);
+                assembly.add_aliases([owner], scope.dependency_aliases.clone());
             }
         }
         assembly.add_files(captured.documents);
