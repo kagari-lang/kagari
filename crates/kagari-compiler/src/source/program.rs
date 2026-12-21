@@ -5,7 +5,7 @@ use crate::source::{
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{scheduler::Scheduler, update_requests::RequestQueue},
 };
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{identity::ModuleIdentity, observe};
 use kagari_bytecode::patch::Directory;
 use kagari_exec::updates::UpdateError;
 use kagari_mir::program::{MirChanges, ProgramError, VerifiedMirProgram};
@@ -73,6 +73,7 @@ pub fn lower_program_observed(
     options: &MirLoweringOptions,
     before_optimization: Option<&dyn Fn()>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
+    let _stage = observe::span("instances.plan");
     let root = program.root().clone();
     let exports =
         exports::lower(program, &options.cancel).map_err(|error| SourceProgramError::Lowering {
@@ -103,7 +104,10 @@ pub fn lower_program_observed(
     crate::source::work_metrics::collection_work(collection_start.elapsed());
     #[cfg(test)]
     let candidate_start = Instant::now();
-    let candidate = candidate::build(scheduler.finish()?, inputs, before_optimization)?;
+    let frozen = scheduler.finish()?;
+    drop(_stage);
+    let _candidate = observe::span("mir.candidate");
+    let candidate = candidate::build(frozen, inputs, before_optimization)?;
     #[cfg(test)]
     crate::source::work_metrics::candidate_work(candidate_start.elapsed());
     Ok(candidate)

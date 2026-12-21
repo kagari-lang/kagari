@@ -15,7 +15,10 @@ pub mod update;
 use update::{SourceChanges, UpdatePlan};
 
 use {
-    kagari_base::identity::{ModuleIdentity, definition::DefinitionId},
+    kagari_base::{
+        identity::{ModuleIdentity, definition::DefinitionId},
+        observe,
+    },
     kagari_source::{
         diagnostic::{Diagnostic, Severity},
         identity::{FileId, Revision},
@@ -274,6 +277,7 @@ impl ProjectView {
         cancel: &CancellationToken,
     ) -> Result<(CheckedProgram, SourceChanges), ProgramCheckError> {
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+        let _stage = observe::span("sema.program");
         let root_source = self
             .module(root)
             .ok_or(ProgramCheckError::MissingFile(root))?;
@@ -284,6 +288,7 @@ impl ProjectView {
                 ModuleOrderError::Cancelled => ProgramCheckError::Cancelled,
                 error => ProgramCheckError::Graph(error),
             })?;
+        observe::count("sema.reached_modules", order.len());
         let plan = baseline
             .map(|prior| UpdatePlan::prepare(prior, self, &order, cancel))
             .transpose()?;

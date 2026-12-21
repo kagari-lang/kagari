@@ -11,6 +11,7 @@ use blake3::Hasher as Blake3;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    observe,
 };
 use kagari_source::{identity::FileId, package::PackageEnvironment};
 use kagari_syntax::parser::ParseLimits;
@@ -33,6 +34,7 @@ pub(super) fn workspace_key(
     installed: Option<&CheckedProgram>,
     cancel: &CancellationToken,
 ) -> Result<Option<Fingerprint>, Cancelled> {
+    let _stage = observe::span("sema.workspace_key");
     let mut hash = SemanticHash::new("kagari sema workspace v1");
     let ParseLimits {
         max_diagnostics,
@@ -411,6 +413,7 @@ impl SemanticCache {
             let entries = tier(&mut cache);
             let replaced = entries.insert(key, item);
             if entries.len() > capacity {
+                observe::count("sema.memory_evictions", 1);
                 entries.pop_oldest()
             } else {
                 replaced

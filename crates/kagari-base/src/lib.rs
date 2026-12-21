@@ -3,4 +3,5 @@ pub mod cancellation;
 pub mod decode_limits;
 pub mod identifier;
 pub mod identity;
+pub mod observe;
 pub mod span;

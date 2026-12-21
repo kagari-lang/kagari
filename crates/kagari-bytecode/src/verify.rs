@@ -36,7 +36,10 @@ use crate::{
     program::{CompactFunction, CompactProgram, CompactVTable, ModuleRef, Origin, SwitchTable},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    observe,
+};
 use kagari_exec::{
     abi::representation::SlotType,
     ids::FunctionRef,
@@ -445,6 +448,8 @@ impl VerifiedCompactProgram {
     /// evidence. Returns an error for invalid or unsupported products, exhausted
     /// verification limits, or cancellation.
     pub fn new(program: CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
+        let _stage = observe::span("compact.verify");
+        observe::count("compact.verify_slots", program.functions.len());
         let catalog = catalog::verify_product(&program, None, cancel)?;
         let admission = Admission::collect(catalog, None, cancel)?;
         Self::assemble(program, admission, cancel)

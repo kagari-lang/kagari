@@ -9,6 +9,7 @@ use crate::{analysis::error::AnalysisError, declarations::AuthoredDeclarations};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
+    observe,
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
@@ -114,6 +115,7 @@ pub(super) fn prepare(
     sources: &SourceSnapshot,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
+    let _stage = observe::span("syntax.prepare");
     let files = prepare_active_sources(preparer, cache, sources, cancel);
     cache.finish_prepare(sources.files().count());
     files
@@ -134,6 +136,7 @@ fn prepare_active_sources(
                 .iter()
                 .any(|item| Arc::ptr_eq(source, &item.lowering.lowered.source))
         {
+            observe::count("syntax.prior_modules", logical.len());
             for item in logical {
                 cancel.check()?;
                 files.insert(item.lowering.lowered.source.id(), item.clone());

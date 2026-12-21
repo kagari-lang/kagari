@@ -16,7 +16,7 @@ use crate::{
     function::{MirFunction, MirModule},
     verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir},
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_types::arithmetic::OverflowPolicy;
 use std::slice;
 #[cfg(debug_assertions)]
@@ -105,6 +105,8 @@ pub(crate) fn optimize_with(
     {
         work.trace = Trace::begin(&module, options);
     }
+    let _stage = observe::span("mir.optimize");
+    observe::count("mir.optimized_functions", module.functions.len());
     let mut raw = module.into_unverified();
     let layouts = if work.release {
         Layouts::new(&raw.structures, &raw.enumerations, &mut work)?
@@ -116,6 +118,8 @@ pub(crate) fn optimize_with(
     }
     #[cfg(debug_assertions)]
     let timer = work.trace.take().map(|trace| (trace, Instant::now()));
+    drop(_stage);
+    let _recheck = observe::span("mir.recheck");
     let module = verify(raw, cancel)?;
     #[cfg(debug_assertions)]
     if let Some((trace, start)) = timer {
@@ -132,11 +136,12 @@ fn optimize_function(
 ) -> Result<(), MirVerificationError> {
     let functions = slice::from_mut(function);
 
-    // Keep a single pass sequence. In release builds this expands to just the call and `?`.
+    // Keep the same pass sequence with and without observation.
     macro_rules! pass {
         ($pass:ident::$run:ident($($arg:expr),*)) => {{
             #[cfg(debug_assertions)]
             let timer = work.trace.as_ref().filter(|trace| trace.selects(functions[0].id)).map(|_| Instant::now());
+            let _stage = observe::span(concat!("mir.pass.", stringify!($pass)));
             let result = $pass::$run($($arg),*);
             #[cfg(debug_assertions)]
             if let (Some(trace), Some(start)) = (work.trace.as_mut(), timer) {

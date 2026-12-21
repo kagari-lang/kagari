@@ -10,8 +10,12 @@ use crate::source::{
         statics,
     },
 };
-use kagari_base::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
+use kagari_base::{
+    identity::{
+        DefinitionKind, ModuleIdentity, definition::DefinitionId,
+        references::DefinitionReferenceError,
+    },
+    observe,
 };
 use kagari_exec::{
     exec_types::{ModuleContract, named::FunctionOrigin},
@@ -111,6 +115,7 @@ impl<'a> ModuleLowering<'a> {
         inputs: &ModuleLoweringInputs<'_>,
         options: &MirLoweringOptions,
     ) -> Result<(), MirLoweringError> {
+        let _stage = observe::span("instances.process");
         if self.failed_in.is_some() {
             return Err(MirLoweringError::MissingBinding("failed module lowering"));
         }
@@ -316,6 +321,7 @@ fn lower_body(
     planner: &mut InstancePlanner<'_>,
 ) -> Result<LoweredBody, MirLoweringError> {
     planner.check()?;
+    let _stage = observe::span("mir.lower");
     planner.span_origin = instance.origin.clone();
     let origin = planner.origin(&instance)?;
     let classification = instance.classification.clone();

@@ -4,7 +4,10 @@ use super::{
     SourceCacheStats, error_boundaries::PhysicalParse, recency::Recency,
     semantic_cache::Fingerprint,
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    observe,
+};
 use kagari_hir::{
     collections::HashMap,
     lower::{LoweredModule, lower_module_controlled},
@@ -70,6 +73,7 @@ impl SourceCache {
         let capacity = MIN_DOCUMENT_CAPACITY.max(snapshot_files.saturating_add(SNAPSHOT_HEADROOM));
         while self.documents.len() > capacity {
             self.documents.pop_oldest().expect("overfull source cache");
+            observe::count("syntax.evictions", 1);
             self.stats.evictions += 1;
         }
     }
@@ -86,9 +90,11 @@ impl SourceCache {
             limits,
         };
         if self.documents.contains(&key) {
+            observe::count("syntax.cache_hits", 1);
             self.stats.hits += 1;
         } else {
             self.stats.misses += 1;
+            let _stage = observe::span("syntax.parse");
             let physical = Arc::new(PhysicalParse::new(parse(
                 source,
                 ParseOptions { limits },
@@ -140,17 +146,34 @@ impl CachedDocument {
             && cached_location == location
         {
             cancel.check()?;
+            observe::count("hir.cache_hits", 1);
             return Ok(lowered.clone());
         }
         stats.lowerings += 1;
+        let _stage = observe::span("hir.lower");
         let lowered = Arc::new(lower_module_controlled(source, syntax, cancel));
         // Controlled lowering may return partial HIR on cancellation.
         cancel.check()?;
+        let headers = &lowered.module.headers;
+        observe::count("hir.items", headers.items.len());
+        observe::count("hir.functions", headers.functions.len());
+        observe::count("hir.import_leaves", headers.imports.len());
+        if observe::enabled() {
+            let bytes = headers
+                .imports
+                .iter()
+                .flat_map(|import| &import.segments)
+                .map(String::len)
+                .sum();
+            observe::count("hir.import_bytes", bytes);
+        }
+        let _digest = observe::span("hir.fingerprint");
         let lowered = CachedLowering {
             items_digest: lowered.module.items_fingerprint(),
             lowered,
         };
         cancel.check()?;
+        drop(_digest);
         // Larger documents still lower every logical module. Only the first
         // modules fit the per-document budget.
         if self.lowered.len() < LOWERINGS_PER_DOCUMENT {

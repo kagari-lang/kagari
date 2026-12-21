@@ -14,6 +14,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identifier::is_package_alias,
     identity::{ModuleIdentity, PackageId},
+    observe,
 };
 use kagari_compiler::source::{
     COMPILER_FINGERPRINT,
@@ -136,6 +137,7 @@ impl LibraryUnit {
 }
 
 fn project(checked: &CheckedModule, cancel: &CancellationToken) -> CompileResult<Projection> {
+    let _stage = observe::span("pairs.project");
     let compilation = checked.compilation_input(cancel)?;
     unit::project(&compilation, checked.module_identity().package(), cancel).map_err(|error| {
         match error {
@@ -230,6 +232,7 @@ impl LibraryInputs {
     }
 
     fn closure(&self, cancel: &CancellationToken) -> CompileResult<()> {
+        let _stage = observe::span("pairs.closure");
         let mut pending = self.direct.values().collect::<Vec<_>>();
         let mut visited = BTreeSet::new();
         while let Some(edge) = pending.pop() {
@@ -266,6 +269,7 @@ impl LibraryInputs {
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceSnapshot> {
+        let _stage = observe::span("pairs.assemble");
         self.closure(cancel)?;
         let defaults = providers.library_defaults();
         let mut scopes = source.packages().scopes().clone();
@@ -321,7 +325,9 @@ impl LibraryInputs {
         providers: &Arc<SourceProviders>,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
+        let _stage = observe::span("pairs.verify");
         for unit in self.units.values() {
+            observe::count("pairs.checks", 1);
             check(cancel)?;
             let root = ModuleIdentity::root(unit.owner.clone());
             let file = snapshot
@@ -339,6 +345,7 @@ impl LibraryInputs {
             // A hostile pair can add an orphan physical file without
             // changing the declarations independently checked from its root.
             for file in snapshot.physical_sources().files() {
+                observe::count("pairs.owner_probes", 1);
                 check(cancel)?;
                 let owner = file.module_identity();
                 if owner.package() == unit.package()

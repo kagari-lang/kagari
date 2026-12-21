@@ -11,6 +11,7 @@ use crate::source::lower::{
 use blake3::Hasher;
 use kagari_base::{
     identity::{definition::DefinitionId, wire::PortableDefinitionTable},
+    observe,
     span::Span,
 };
 use kagari_exec::{
@@ -97,8 +98,11 @@ impl<'a> Query<'a> {
     ) -> Option<Self> {
         let session = planner.mir_session()?;
         let owner = &instance.key.declaration;
-        if !session.contains(owner.module().package())
-            || function.kind != FunctionKind::User
+        if !session.contains(owner.module().package()) {
+            return None;
+        }
+        observe::count("mir.session_functions", 1);
+        if function.kind != FunctionKind::User
             || function.is_async
             || typed.implementation != FunctionImplementation::Script
             || typed.bounds.values().any(|bounds| !bounds.is_empty())
@@ -207,6 +211,7 @@ impl<'a> Query<'a> {
         let mut hash = Hasher::new_derive_key("kagari scalar return MIR");
         canonical::write(&mut hash, &inputs).ok()?;
         let key = *hash.finalize().as_bytes();
+        observe::count("mir.supported_functions", 1);
         Some(Self {
             session,
             key,
@@ -227,10 +232,12 @@ impl<'a> Query<'a> {
     }
 
     pub(super) fn candidate(&self) -> Option<Record> {
+        let _stage = observe::span("mir.lookup");
         let bytes = self.session.candidate(&self.key)?;
         if bytes.len() > 128 {
             return None;
         }
+        observe::count("mir.candidates", 1);
         let (record, trailing) = take_from_bytes(bytes).ok()?;
         if !trailing.is_empty() {
             return None;
@@ -239,10 +246,12 @@ impl<'a> Query<'a> {
     }
 
     pub(super) fn record(&self, mir: &MirFunction, planner: &InstancePlanner<'_>) {
+        let _stage = observe::span("mir.record");
         if let Some(record) = Record::capture(mir, planner, self.span)
             && self.matches(&record)
             && let Ok(bytes) = to_allocvec(&record)
         {
+            observe::count("mir.encoded", 1);
             self.session.record(self.key, bytes);
         }
     }
@@ -252,6 +261,7 @@ impl<'a> Query<'a> {
         record: Record,
         mut lowerer: FunctionLowerer<'_, '_>,
     ) -> Result<MirFunction, MirLoweringError> {
+        let _stage = observe::span("mir.replay");
         let value = lowerer.with_debug_span(self.span, |lowerer| {
             let semantic = Ty::builtin(record.semantic);
             let value = match record.operation {

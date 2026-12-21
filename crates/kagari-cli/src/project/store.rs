@@ -20,7 +20,7 @@ use crate::{
 };
 use blake3::{Hasher, hash};
 use kagari::engine::source::driver::Profile;
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
     identity::PackageSelection,
@@ -119,8 +119,10 @@ impl Ticket<'_> {
         compile: impl FnOnce(&[Vec<u8>]) -> Result<(Delivery, Option<Vec<u8>>), CliError>,
     ) -> Result<Published, CliError> {
         if reuse && let Some(product) = self.restore(&input, output, cancel)? {
+            observe::count("cache.exact", 1);
             return Ok(product);
         }
+        observe::count("cache.compile", 1);
         let previous = if reuse {
             self.sessions(cancel)?
         } else {
@@ -142,6 +144,7 @@ impl Ticket<'_> {
         output: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<Published, CliError> {
+        let _stage = observe::span("project.commit");
         delivery.verify(self.kind, cancel)?;
         let generation = Generation::new(&self.owner, input, &delivery)?;
         let bytes = json(&generation)?;
@@ -335,6 +338,7 @@ fn decode<T: DeserializeOwned>(path: &Path, max: usize) -> Result<T, CliError> {
 }
 
 fn read(path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
+    let _stage = observe::span("store.read");
     if !file(path)? {
         return Err(failure(format!("missing managed file {}", path.display())));
     }
@@ -350,6 +354,7 @@ fn read(path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
             path.display()
         )));
     }
+    observe::count("store.read_bytes", bytes.len());
     Ok(bytes)
 }
 

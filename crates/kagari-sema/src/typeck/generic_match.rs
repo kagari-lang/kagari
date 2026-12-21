@@ -10,7 +10,7 @@ use crate::{
     typeck::{GenericBounds, members},
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 /// Available implementation evidence at the inference site. Header matching
@@ -173,10 +173,12 @@ impl Context<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), ImplementationSearchError> {
         let mut selected = None;
+        observe::count("sema.inference_scans", 1);
         for implementation in self.aggregates.implementations() {
             cancel
                 .check()
                 .map_err(|_| ImplementationSearchError::Cancelled)?;
+            observe::count("sema.inference_rows", 1);
             if implementation.trait_type.declaration != target.declaration {
                 continue;
             }

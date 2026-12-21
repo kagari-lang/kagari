@@ -20,6 +20,7 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
+    observe,
     span::Span,
 };
 use kagari_hir::collections::HashMap;
@@ -335,9 +336,11 @@ fn query<K: Eq + Hash, V: Clone>(
     evaluate: impl FnOnce(&mut RootSearch<'_, '_, '_>) -> Result<V, ImplementationSearchError>,
     admissible: impl FnOnce(&V) -> bool,
 ) -> Result<V, ImplementationSearchError> {
+    let _stage = observe::span("sema.solve");
     if let Some(entry) = key.as_ref().and_then(|key| cache.get(key))
         && root.replay(entry.cost)?
     {
+        observe::count("sema.solver_hits", 1);
         return Ok(entry.value.clone());
     }
     let value = evaluate(root)?;

@@ -8,7 +8,7 @@ use crate::{
         discovery::{self, Discovery},
     },
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
@@ -31,6 +31,7 @@ pub(super) fn load(
     policy: MemberDiscovery,
     cancel: &CancellationToken,
 ) -> Result<WorkspaceInputs, PackageError> {
+    let _stage = observe::span("input.discover");
     cancel.check()?;
 
     let directory = path::join(

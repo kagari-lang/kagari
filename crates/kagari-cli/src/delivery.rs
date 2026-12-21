@@ -2,7 +2,7 @@
 
 use crate::{CliError, embedding_error};
 use kagari::error::EmbeddingError;
-use kagari_base::{cancellation::CancellationToken, identity::PackageId};
+use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
 use kagari_package::snapshot::ProgramInputs;
 use std::collections::BTreeMap;
@@ -45,6 +45,7 @@ impl Delivery {
         names: &BTreeMap<String, impl AsRef<str>>,
         cancel: &CancellationToken,
     ) -> Result<Self, CliError> {
+        let _stage = observe::span("delivery.encode");
         if kind == ArtifactKind::Application {
             let root = artifact
                 .to_application_bytes(cancel)
@@ -83,6 +84,7 @@ impl Delivery {
 
     /// Apply ordinary bounded artifact admission to the entire set.
     pub fn verify(&self, kind: ArtifactKind, cancel: &CancellationToken) -> Result<(), CliError> {
+        let _stage = observe::span("delivery.verify");
         let deps: Vec<_> = self
             .dependencies
             .iter()
@@ -101,6 +103,7 @@ impl Delivery {
         names: &BTreeMap<String, String>,
         cancel: &CancellationToken,
     ) -> Option<Self> {
+        let _stage = observe::span("delivery.replay");
         let artifact = admit(root, deps, kind, cancel).ok()?;
         let mut selected = BTreeMap::new();
         if kind == ArtifactKind::Package {

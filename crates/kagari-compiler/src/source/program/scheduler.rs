@@ -11,7 +11,10 @@ use crate::source::{
         executable::Requirements, exports, update_records, update_requests::RequestQueue,
     },
 };
-use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_base::{
+    identity::{ModuleIdentity, definition::DefinitionId},
+    observe,
+};
 use kagari_bytecode::patch::Directory;
 use kagari_exec::{
     exec_types::ConcreteFunctionIdentity, exports::ProgramExports, updates::BodyClassification,
@@ -169,6 +172,7 @@ impl<'a> Scheduler<'a> {
                 module: Box::new(self.root.clone()),
                 kind: ProgramErrorKind::Cancelled,
             })?;
+            let _stage = observe::span("instances.round");
             let processed = self.process_pending()?;
             self.discovery.scan(
                 &mut self.states,
@@ -233,6 +237,7 @@ impl<'a> Scheduler<'a> {
             batch.insert(self.compilation.module_index(owner).expect("checked owner"));
         }
         let mut processed = Vec::with_capacity(batch.len());
+        observe::count("instances.owner_visits", batch.len());
         for index in batch {
             if !self.states.contains_key(&index) {
                 self.initialize(index)?;

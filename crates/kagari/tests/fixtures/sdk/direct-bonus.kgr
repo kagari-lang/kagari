@@ -1,0 +1,3 @@
+pub fn points() -> i32 {
+    19 + rules::bonus(1)
+}

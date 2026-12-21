@@ -4,6 +4,7 @@
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId},
+    observe,
 };
 use kagari_hir::{collections::HashMap, imports::ModuleGraph};
 use kagari_source::identity::FileId;
@@ -89,11 +90,26 @@ impl<'a> Schedule<'a> {
         check: impl Fn(FileId, E) -> Result<T, Cancelled> + Sync,
         cancel: &CancellationToken,
     ) -> Result<Vec<(FileId, T)>, Cancelled> {
+        let _stage = observe::span("sema.schedule");
         let mut packages = self.packages(cancel)?;
+        observe::count("sema.packages", packages.len());
         let mut ready = packages
             .iter()
             .filter_map(|(&id, package)| (package.pending == 0).then_some(id))
             .collect::<BTreeSet<_>>();
+        if observe::enabled() {
+            observe::count("sema.initial_ready", ready.len());
+            for (id, package) in &packages {
+                observe::count("sema.edges", package.pending);
+                observe::peak("sema.largest_package", package.files.len());
+                // Each reciprocal dependency contributes two directed edges.
+                for consumer in &package.consumers {
+                    if packages[consumer].consumers.contains(id) {
+                        observe::count("sema.reciprocal_edges", 1);
+                    }
+                }
+            }
+        }
         let mut results = Vec::with_capacity(inputs.len());
         while !inputs.is_empty() {
             cancel.check()?;
@@ -101,6 +117,9 @@ impl<'a> Schedule<'a> {
             // snapshots. All signatures are known, so preserve serial checking
             // for a residual cycle and any packages waiting on it.
             if ready.is_empty() {
+                observe::count("sema.serial_residual", inputs.len());
+                observe::count("sema.blocked_packages", packages.len());
+                let _residual = observe::span("sema.residual");
                 for identity in self.order {
                     cancel.check()?;
                     let file = self.graph.node(identity).expect("reachable module").file;
@@ -150,8 +169,17 @@ fn run_wave<E: Send, T: Send>(
     cancel: &CancellationToken,
     results: &mut Vec<(FileId, T)>,
 ) -> Result<(), Cancelled> {
+    let _wave = observe::span(if wave.len() > 1 {
+        "sema.parallel_wave"
+    } else {
+        "sema.serial_wave"
+    });
+    observe::count("sema.ready", wave.len());
+    observe::peak("sema.max_ready", wave.len());
     let workers = wave.len().min(jobs);
     if workers <= 1 {
+        observe::peak("sema.workers", workers);
+        let _task = (workers == 1).then(|| observe::span("sema.serial_task"));
         for (file, input) in wave.into_iter().flatten() {
             cancel.check()?;
             results.push((file, check(file, input)?));
@@ -160,13 +188,18 @@ fn run_wave<E: Send, T: Send>(
     }
     let queue = Mutex::new(wave.into_iter());
     let work = || {
+        let _worker = observe::span("sema.worker");
         let mut completed = Vec::new();
         loop {
             cancel.check()?;
-            let next = queue.lock().unwrap().next();
+            let next = {
+                let _queue = observe::span("sema.queue");
+                queue.lock().unwrap().next()
+            };
             let Some(batch) = next else {
                 return Ok::<_, Cancelled>(completed);
             };
+            let _task = observe::span("sema.parallel_task");
             for (file, input) in batch {
                 cancel.check()?;
                 completed.push((file, check(file, input)?));
@@ -178,7 +211,9 @@ fn run_wave<E: Send, T: Send>(
         let helpers = (1..workers)
             .map_while(|_| Builder::new().spawn_scoped(scope, work).ok())
             .collect::<Vec<_>>();
+        observe::peak("sema.workers", helpers.len() + 1);
         results.extend(work()?);
+        let _stage = observe::span("sema.join");
         for helper in helpers {
             results.extend(helper.join().expect("package worker panicked")?);
         }

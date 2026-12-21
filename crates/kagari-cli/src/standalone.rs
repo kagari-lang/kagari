@@ -21,7 +21,7 @@ use kagari::engine::source::{
     driver::Driver,
     standalone::{SourceMode, Standalone},
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_stdlib::selection::Selection;
 
@@ -219,6 +219,7 @@ impl Compiler {
         paths: &BTreeMap<Emit, PathBuf>,
         cancel: &CancellationToken,
     ) -> Result<Products, CliError> {
+        let _stage = observe::span("kgc.compile");
         let mode = if self.single_file {
             SourceMode::SingleFile
         } else {
@@ -264,8 +265,10 @@ impl Compiler {
             .transpose()?
             .flatten();
         let mut products = if let Some(hit) = cached {
+            observe::count("cache.exact", 1);
             hit
         } else {
+            observe::count("cache.compile", 1);
             let driver = unit.driver();
             if self.kind == Kind::Lib {
                 let library = capture
@@ -294,6 +297,7 @@ impl Compiler {
         names: &BTreeMap<String, String>,
         options: &ArtifactOptions,
     ) -> Result<Products, CliError> {
+        let _stage = observe::span("kgc.encode");
         let mut products = Products::default();
         if paths.keys().any(|output| *output != Emit::DepInfo) {
             let cancel = &options.lowering.cancel;

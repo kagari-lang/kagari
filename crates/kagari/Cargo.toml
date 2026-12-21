@@ -179,4 +179,4 @@ required-features = ["source", "derive"]
 
 [[example]]
 name = "mega_scale"
-required-features = ["source", "stdlib", "jit"]
+required-features = ["source", "stdlib"]

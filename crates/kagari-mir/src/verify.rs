@@ -10,7 +10,7 @@ use crate::{
     },
 };
 use kagari_base::{
-    cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
+    cancellation::CancellationToken, identity::definition::DefinitionId, observe, span::Span,
 };
 use kagari_exec::{
     abi::representation::ValueType,
@@ -236,6 +236,8 @@ pub(crate) fn verify_local(
         cancel,
     };
     context.check_cancel()?;
+    let _stage = observe::span("mir.verify");
+    observe::count("mir.verified_functions", module.functions.len());
     let named = layout::verify(&module, context)?;
     let mut interfaces = HashSet::new();
     for instance in &module.interface_instances {

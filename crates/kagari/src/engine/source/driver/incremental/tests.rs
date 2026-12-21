@@ -96,7 +96,11 @@ fn equivalent(left: &PackageProduct, right: &PackageProduct) {
 
 #[test]
 fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> CompileResult<()> {
-    let initial = compile(COMBAT, RULES, ENTRY, Some(&[]))?;
+    // This control needs an inferred direct call so changing only the
+    // argument requests a new specialization. The graph also tests a pinned
+    // function value, which is outside the persisted expression subset.
+    let direct = include_str!("../../../../../tests/fixtures/sdk/direct-bonus.kgr");
+    let initial = compile(direct, RULES, ENTRY, Some(&[]))?;
     let first = initial.generation.unwrap();
     assert_eq!(first.bodies.reused, 0);
     // Two functions in the entry and rules, one per branch.
@@ -106,7 +110,7 @@ fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> Compil
     assert_eq!(first.mir.retained, 3);
     assert_eq!(first.mir.reused, 0);
     let mut previous = [first.bytes];
-    let updated = COMBAT.replace("19 +", "20 +");
+    let updated = direct.replace("19 +", "20 +");
     let shifted = format!("// heading\n\n{ENTRY}");
     let warm = compile(&updated, RULES, &shifted, Some(&previous))?;
     let cold = compile(&updated, RULES, &shifted, None)?;

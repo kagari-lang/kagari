@@ -12,6 +12,7 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, definition::DefinitionId},
+    observe,
     span::Span,
 };
 use kagari_hir::{hir::item::Item, lower::LoweredModule};
@@ -100,6 +101,7 @@ impl<'a> ImplementationOverlapIndex<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         cancel.check()?;
+        let _stage = observe::span("sema.overlap");
         for candidates in self.traits.values_mut() {
             candidates.diagnose(visible, &source_span, diagnostics, cancel)?;
         }
@@ -116,17 +118,22 @@ impl TraitCandidates<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let mut reachable = Vec::new();
+        observe::count("sema.provider_visits", self.providers.len());
         for (&provider, candidates) in &self.providers {
             cancel.check()?;
             if !visible.includes_module(provider) {
                 continue;
             }
             // Same-module pairs are checked before the catalog admits the headers.
+            observe::count("sema.pair_probes", reachable.len());
             for &(earlier, previous) in &reachable {
                 cancel.check()?;
                 let overlaps = match self.pairs.entry([earlier, provider]) {
                     Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(compare(previous, candidates, cancel)?),
+                    Entry::Vacant(entry) => {
+                        observe::count("sema.pair_misses", 1);
+                        entry.insert(compare(previous, candidates, cancel)?)
+                    }
                 };
                 for &[left, right] in overlaps.iter() {
                     cancel.check()?;
@@ -186,6 +193,7 @@ fn compare(
             cancel.check()?;
             let a = previous.rows[left].implementation;
             let b = second.implementation;
+            observe::count("sema.overlap_comparisons", 1);
             if impl_headers_overlap(
                 &a.for_type,
                 &a.trait_type.arguments,

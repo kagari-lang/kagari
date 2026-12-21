@@ -7,6 +7,7 @@ use blake3::Hasher;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::PackageId,
+    observe,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -87,6 +88,7 @@ impl BodySession {
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
+        let _stage = observe::span("session.decode");
         let mut layers = [Layer::default(), Layer::default()];
         for bytes in generations.into_iter().take(2) {
             if let Some(records) = parse(&domain, bytes, cancel)? {
@@ -115,6 +117,16 @@ impl BodySession {
     /// Missing or unsupported bodies are checked again on demand.
     pub fn encode(&self, cancel: &CancellationToken) -> Result<Vec<u8>, Cancelled> {
         cancel.check()?;
+        let _stage = observe::span("session.encode");
+        if observe::enabled() {
+            let bodies = self.stats();
+            let derived = self.derived().stats();
+            observe::count("session.checked", bodies.checked);
+            observe::count("session.body_hits", bodies.reused);
+            observe::count("session.retained_bodies", bodies.retained);
+            observe::count("session.mir_hits", derived.reused);
+            observe::count("session.retained_mir", derived.retained);
+        }
         let mut bytes = MAGIC.to_vec();
         let pos = bytes.len();
         bytes.extend_from_slice(&[0; 4]);
@@ -199,6 +211,10 @@ impl Layer {
         let records = self.next.lock().unwrap();
         for (key, record) in &records.records {
             cancel.check()?;
+            if observe::enabled() && self.candidate(key) == Some(record.as_ref()) {
+                observe::count("session.identical_records", 1);
+                observe::count("session.identical_bytes", PREFIX + record.len());
+            }
             bytes.extend_from_slice(key);
             bytes.extend_from_slice(&(record.len() as u32).to_le_bytes());
             bytes.extend_from_slice(record);
@@ -221,6 +237,8 @@ impl Layer {
     fn record(&self, key: Fingerprint, bytes: Vec<u8>) {
         if (1..=MAX_RECORD).contains(&bytes.len()) {
             self.next.lock().unwrap().insert(key, bytes.into());
+        } else {
+            observe::count("session.oversize", 1);
         }
     }
 }
@@ -230,12 +248,14 @@ impl Generation {
         // Deterministic selection even when ready packages finish in different
         // orders. Keep a bounded prefix in stable query-key order.
         if self.ceiling.is_some_and(|limit| key >= limit) || self.records.contains_key(&key) {
+            observe::count("session.skipped", 1);
             return;
         }
         self.bytes += PREFIX + record.len();
         self.records.insert(key, record);
         while self.bytes + OVERHEAD > MAX_LAYER || self.records.len() > MAX_ENTRIES {
             let (limit, evicted) = self.records.pop_last().expect("nonempty generation");
+            observe::count("session.evictions", 1);
             self.ceiling = Some(limit);
             self.bytes -= PREFIX + evicted.len();
         }

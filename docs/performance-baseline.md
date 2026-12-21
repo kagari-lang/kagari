@@ -1,5 +1,471 @@
 # Performance Measurements
 
+## Step 04 on macOS
+
+**Mac series, reduced coverage, 21 December 2026.** Started from clean `39b84b5d5`.
+All timings predate the [source reload correction](implementation-roadmap.md#source-reload-dependency-correction-before-04)
+in `733eb293d`. The integrated checkout has a different fingerprint.
+Rebuild the tools for a fresh series and keep the original samples separate.
+macOS 26.6.2 arm64 (native), MacBookPro18,2 M1 Max 8P + 2E, 32 GiB,
+355 GiB free, AC, 1,387.5 MiB swap in use, 72% reported system-wide
+free, no thermal warning. Rust 1.100.0 aarch64-apple-darwin, Cargo
+1.100.0, uv 0.12.19, Python 3.14.7. Release CLI defaults, Cargo default
+parallelism, dev scripts, Core/Alloc and six standard groups. OS file
+cache uncontrolled. Keep this series separate from Windows.
+
+The initial release CLI failed before compilation with a source anchor
+mismatch for `kagari-core::panic`. The [image check](native-registration.md#regenerate-the-bundled-images)
+also rejected Core. Regenerate Core, then Std against the LF checkout.
+The check passed and the source compiler was usable again. No validation
+or format changes. Before instrumentation both [audit witnesses](scale-audit/evidence.md)
+matched the recorded outcomes at every listed size and both roots.
+The 100k original smoke input had 97,490 lines including the manifest.
+A four-package cold and warm build returned 42. Injecting E0101 and
+interrupting the following attempt preserved both passes and retried only
+the interrupted work from the saved primed tree. Child controls covered
+32 MiB of touched pages, 1 MiB per stream, exit 17 and cancellation.
+Darwin wait4 reports single-child RSS in bytes.
+
+### Controls and validity
+
+With the instrumented release kgc, changing `A1 + Z` to `Z + A1`
+at 1,365 traits left 5,775 initial assumptions and 18,245 closure
+visits in each invocation. Total refinement rounds rose from 3,767 to
+3,768 and requirement attempts from 6,704 to 8,069 (+1,365). At 1,366
+both started with 5,778 initial assumptions. The reversed order attempted
+8,072 requirements against 6,707 and failed with E0503. These are
+process counts including providers. The failing attempt is counted before
+the charge. [Expansion](../crates/kagari-sema/src/aggregates/refinements.rs)
+compares the initial insertion order to the sorted refinement, and
+subtracts each completed round from the remaining budget. This agrees
+with the extra pass and the 4,096 local expansion limit. The 2,049
+control fails in both orders. No mixed result can certify order invariance.
+
+The [SDK direct-call control](../crates/kagari/src/engine/source/driver/incremental/tests.rs)
+first failed with 5 of 6 records. The shared combat fixture had changed
+in `f1819d554` to a function value explicitly specialized at i32. That
+expression cannot round-trip through the [local table](../crates/kagari-sema/src/typeck/table/persistent.rs).
+Changing only the argument to a float also leaves that signature fixed.
+Use a [direct inferred call](../crates/kagari/tests/fixtures/sdk/direct-bonus.kgr)
+for this test. The original assertions now pass, including the new
+specialization and comparisons with fresh bytes. Keep the actual named
+function in the CLI graph and update its type argument and value together.
+The CLI and SDK graphs have different entries and persistence coverage.
+
+### Four-package results
+
+The [fresh CLI control](../benchmarks/README.md#fresh-cli-processes)
+uses the named-function fixture and the printing CLI entry. Median wall
+ms [min–max], three fresh processes per column, two requested jobs.
+Cold incremental publication took 205.6 [199.6–213.4] ms. Each valid
+artifact printed the expected 42, 43 or 41. The last two columns use
+separate diagnostic processes. A dash indicates an exact delivery hit.
+
+| Input | Primed | Forced | Session checked / rebound | MIR rebound / retained |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged | 52.0 [50.6–53.1] | 189.9 [189.7–196.8] | — | — |
+| Body | 190.4 [184.9–191.2] | 194.1 [188.0–197.6] | 1 / 4 | 2 / 2 |
+| Signature + caller | 188.5 [186.2–190.0] | 193.8 [193.2–199.0] | 5 / 0 | 2 / 2 |
+| Additional specialization | 186.6 [182.2–187.1] | 190.4 [189.5–192.9] | 1 / 4 | 2 / 3 |
+
+The body edit still entered 456 body checks including providers and
+non-session work. Six retained records matched previous keys and payloads.
+The signature edit entered 460 checks. The scheduler saw seven packages
+and twelve directed edges including one reciprocal pair. No package was
+ready, so all 55 files ran in the serial residual. Project shape alone
+does not establish worker activity.
+
+### Mixed inputs and coverage
+
+The [input builder](../scripts/scale04_inputs.py) uses the original
+combat, inventory, quest FSM, codec, pipeline and table rules bodies,
+seed 42 and call seed 1,234,567. Single duplicates the program for
+game and viewer. Split shares rules through combat and inventory.
+Pairs compile the same dependencies with kgc and remove supplier
+source after each producer. Game and viewer each use both branches.
+The broad trace visits every L2 evaluator. Viewer adds one to the
+base broad result. Manifests contribute another 6 lines across two
+single projects or 32 in the workspace.
+
+| Size | Business lines | Single game lines / files | Split lines / files, both roots | Split glue | Routes measured once unless stated |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 100k | 97,487 | 98,660 / 249 | 98,749 / 257 | 1,262 | All 158 B–D cases, selected E/F and repeats |
+| 250k | 247,705 | 249,198 / 609 | 249,290 / 620 | 1,585 | All 158 B–D cases |
+| 500k | 494,849 | 496,882 / 1,209 | 496,979 / 1,225 | 2,130 | All 158 B–D cases, selected E/F |
+| 1M | 1,000,592 | 1,003,774 / 2,410 | 1,003,882 / 2,437 | 3,290 | Check, KBC, all single CLI edits, split through constant and forced generic, cold pairs and exact delivery |
+| 2M, 5M, 10M | — | — | — | — | Deferred by request for shorter sampling. No capacity result. |
+
+Each 158-case set includes diagnostic runs. Ten isolated edits per layout
+use independent empty-cache forced oracles. Warm runs require the
+same input digest, application bytes and both results, or E0229 at
+`leaf_salt` and a runnable prior product. Cross-layout checks compare
+values and intended diagnostics because identities can change.
+The six cumulative SDK patches use forced snapshots, check a retained
+closure, reject the last edit, then prove recovery. The 5k checksum
+and broad result are pinned at 471,001,068 and 3,285,080,179.
+These checks sample behavior. They do not execute every function.
+
+### Publication, loading and execution
+
+First unobserved trials in seconds, jobs 1, empty caches. Check, KBC
+and game KAPP each use a separate process. CPU and RSS columns cover
+the two serial single-package KAPP publishers. Loading uses a fresh
+VM with sources removed. First result includes read through checksum
+inside the host. The last two columns isolate execution.
+
+| Size | Check | KBC | Game KAPP | Viewer KAPP | CPU s / max GiB | KBC first ms | KAPP verify / link / first ms | Checksum / broad ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k | 4.39 | 7.21 | 7.11 | 7.10 | 14.04 / 0.69 | 162 | 89 / 52 / 155 | 0.54 / 4.26 |
+| 250k | 13.02 | 20.00 | 19.98 | 19.62 | 39.44 / 1.68 | 364 | 221 / 138 / 374 | 0.59 / 11.94 |
+| 500k | 30.42 | 44.57 | 45.13 | 44.42 | 89.34 / 3.21 | 719 | 465 / 292 / 781 | 1.55 / 28.30 |
+| 1M | 82.85 | 113.70 | 114.39 | 112.90 | 226.76 / 6.20 | 1,438 | 926 / 556 / 1,507 | 1.62 / 51.98 |
+
+The game returned 976,577,927 and 59,873,961,903 at 100k, then
+1,526,563,063 and 563,366,227,646 at 1M. KAPP grew from 2,920,658
+to 29,297,131 bytes, 7,418 to 71,496 functions and 526,017 to
+5,319,946 Compact words. Throughput at 1M was 8.8k source lines/s.
+The [10M planning goals](implementation-roadmap.md#proposed-operating-targets)
+use a different machine. Neither scaling time linearly nor treating
+one process peak as whole-tree memory establishes feasibility.
+
+The independent eager JIT host spent 15.55 / 40.42 / 80.08 s linking
+at 100k / 250k / 500k. Each checksum entered native code 187 times.
+Broad entries were 595 / 1,495 / 2,989. Multiple transfers may
+enter one body. Combined VM worker processes including source,
+installation and updates took 6.72 / 18.75 / 42.30 s, combined JIT
+22.10 / 58.19 / 122.45 s. No 1M JIT or resident run. Offline AOT
+requires Windows x64 MSVC and remains open.
+
+### Where compilation spends time
+
+First observed 500k single game, milliseconds. Nesting includes
+instance planning around MIR lowering, analysis under verification,
+and verification inside other boundaries. Never add these rows.
+The outer child measured 45,598 wall and 45,494 CPU. About 38 wall
+ms fell outside the CLI span, including launch and teardown.
+The CLI span itself had 149 ms outside its children. Very short
+thread CPU spans include clock overhead and quantization.
+
+| Boundary | Calls | Inclusive wall | Own wall | Inclusive CPU | Own CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CLI | 1 | 45,559 | 149 | 45,467 | 147 |
+| Provider setup | 1 | 25 | 19 | 19 | 14 |
+| Project acquisition | 1 | 404 | 50 | 401 | 49 |
+| Physical parsing across owners | 2,469 | 547 | 547 | 547 | 547 |
+| HIR lowering | 1,269 | 269 | 255 | 270 | 255 |
+| Import resolution | 1 | 184 | 67 | 184 | 67 |
+| Sema | 1 | 32,638 | 19 | 32,631 | 19 |
+| Signatures | 1 | 221 | 33 | 221 | 33 |
+| Constant setup | 1 | 9 | 7 | 9 | 7 |
+| Function checks | 24,245 | 31,874 | 31,773 | 31,870 | 31,747 |
+| Solver spans | 87,630 | 28 | 28 | 45 | 45 |
+| Instance planning | 1 | 4,172 | 71 | 4,172 | 72 |
+| MIR lowering | 35,812 | 3,712 | 3,710 | 3,720 | 3,718 |
+| MIR verification | 2,478 | 1,448 | 873 | 1,448 | 861 |
+| MIR analysis | 71,644 | 575 | 575 | 587 | 587 |
+| MIR optimization | 1,239 | 994 | 163 | 995 | 111 |
+| Compact emission | 1 | 815 | 110 | 815 | 110 |
+| Compact verification | 9 | 643 | 643 | 642 | 642 |
+| Compression | 2 | 31 | 31 | 31 | 31 |
+| Delivery encoding | 1 | 168 | 136 | 168 | 136 |
+| Delivery verification | 1 | 528 | 217 | 528 | 218 |
+| Store writes | 8 | 60 | 60 | 5 | 5 |
+
+| Game | Body checks | Body wall s | Implementation checks | Script requests / distinct | Generic instances | MIR lower s | MIR analyses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k | 5,283 | 4.58 | 2,546,962 | 11,542 / 5,716 | 862 | 0.72 | 14,836 |
+| 250k | 12,437 | 13.58 | 6,593,518 | 28,010 / 13,670 | 1,762 | 1.87 | 36,076 |
+| 500k | 24,245 | 31.87 | 13,195,967 | 55,314 / 26,806 | 3,256 | 3.71 | 71,644 |
+
+In the separate observed 1M check, function checks took 81.15 of
+86.07 s with 48,275 bodies and 26,155,992 implementation checks.
+Across 100k / 250k / 500k / 1M checks,
+[signature diagnostics](../crates/kagari-sema/src/db/signatures.rs)
+invoked overlap checking 309 / 669 / 1,269 / 2,470 times. Each visit
+iterates all trait providers before testing visibility. The resulting
+provider visits grew from 37,698 through 115,068 and 323,595 to
+1,064,570. Distinct pair misses stayed at 165. Even at 1M this stage
+cost 175 ms.
+
+Function checks consume 70% of the observed 500k build. The solver
+span covers only a subset of lookups. Implementation checks include
+repeated candidates and rejections. Requests already coalesce during
+instance discovery. A separate 100k game check sampled with macOS
+`sample` at 1 ms recorded 3,495 of 3,839 main-thread samples under
+`solve_body`. Top frames included 339 in [interface enumeration](../crates/kagari-sema/src/typeck/members.rs),
+391 in `_xzm_free` and 380 in `_xzm_xzone_malloc_tiny`. Enumeration
+combines declared implementations and intrinsic protocols.
+[Matching](../crates/kagari-sema/src/aggregates/implementations.rs)
+checks constraints and constructs canonical types. This suggests
+measuring temporary construction there. Sampling cannot assign all
+allocator time to matching or explain the full growth per body.
+
+### Fresh edits and shared suppliers
+
+Graph wall seconds, first unobserved trial. All three rows per size
+produce two applications. Clean includes incremental record creation.
+Exact restores the whole clean tree and issues all producer commands.
+Leaf changes one combat module. Forced starts with empty outputs and
+disables incremental work. Prebuilt starts with pairs alone. Delivery
+also restores consumer caches and skips supplier commands.
+
+| Size | Layout | Clean | Exact | Leaf | Forced leaf | Private helper | Prebuilt | Delivery |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k | Single | 14.21 | 0.49 | 14.37 | 13.20 | 14.12 | — | — |
+| | Split | 14.25 | 0.49 | 14.08 | 13.09 | 14.06 | — | — |
+| | Pairs | 19.17 | 1.14 | 17.55 | 19.07 | 19.17 | 13.72 | 0.78 |
+| 250k | Single | 39.60 | 1.08 | 39.33 | 36.43 | 39.36 | — | — |
+| | Split | 38.33 | 1.05 | 38.02 | 35.45 | 38.07 | — | — |
+| | Pairs | 50.58 | 2.49 | 45.99 | 50.03 | 50.17 | 36.60 | 1.88 |
+| 500k | Single | 89.55 | 2.06 | 88.99 | 83.64 | 88.94 | — | — |
+| | Split | 86.26 | 2.00 | 85.73 | 79.72 | 85.94 | — | — |
+| | Pairs | 108.35 | 4.89 | 100.49 | 107.63 | 108.19 | 78.82 | 3.74 |
+| 1M | Single | 227.29 | 3.97 | 226.35 | 215.08 | 226.10 | — | — |
+| | Split | 227.20 | 3.93 | 227.32 | 215.06 | 232.18 | — | — |
+| | Pairs | 260.32 | — | — | — | — | — | 7.60 |
+
+At 1M game alone took 2.00 s unchanged and 113.48 s after a leaf
+edit. Contrast the **resident** VM SDK. At 500k with supplied
+file edits, three successive leaf publications took 64.4, 59.0 and
+59.3 ms. The fanout change took 66.7 ms and the addition 73.3 ms.
+Rejection took 40.1 ms, recovery 64.5 ms. Subsequent checksum calls
+took 0.52–0.54 ms. The 100k and 250k three-edit medians were 12.6
+and 30.9 ms. These are successive changes in one process per size.
+
+| Single game | Cold session checked / retained | Leaf checked / hits | MIR hits / retained | Identical records / bytes | Cold memory evictions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100k | 4,828 / 267 | 4,562 / 266 | 198 / 199 | 464 / 113,594 | 1,187 |
+| 250k | 11,982 / 660 | 11,323 / 659 | 498 / 499 | 1,157 / 280,578 | 8,498 |
+| 500k | 23,790 / 1,314 | 22,477 / 1,313 | 998 / 999 | 2,311 / 558,166 | 20,906 |
+
+Cold encodable body counts equalled retained counts. The 500k gap of
+22,476 bodies is outside successful persistence. The counters cannot
+separate every unsupported shape from other capture exclusions.
+[Memory tier evictions](../crates/kagari-sema/src/db/semantic_cache.rs)
+are independent. Leaf reused almost everything saved, yet saved
+records covered only 5.5% of session bodies. Including providers,
+checks fell from 24,245 to 22,932. Body time moved from 31.87 to
+31.77 s and MIR analysis remained at 71,644 invocations. Re-encoding
+identical payloads is small here (total session encode 0.7 ms).
+Unchanged 100k game did zero body work but parsed 249 files, read
+2,922,061 store bytes and re-exported 2,920,658 bytes. Cold did
+249 acquisition and 300 compiler parses.
+
+At 100k both source layouts recovered 266 body records after a
+private, generic or fanout edit, 264 after a constant change and
+zero after signature, additive or trait changes. The last three
+still recovered 199 scalar MIR records. A viewer-only specialization
+kept game exact. In producer order rules, combat, inventory, game,
+viewer, the corresponding kgc hit maps were `HHHHH` unchanged,
+`HMHMM` for leaf or addition, `HHHHM` for the new specialization
+and `MMMMM` for the other valid changes. H denotes an exact hit.
+The [broad semantic key](../crates/kagari-sema/src/db/semantic_cache.rs)
+can change before the [body read list](../crates/kagari-sema/src/typeck/check/body_memo.rs)
+gets a chance to prove reuse.
+
+At 500k the split publishers took 43.32 and 42.94 s (86.12 CPU s,
+3.34 GiB maximum). Cold kgc took 0.39, 20.63, 8.70, 39.39 and 39.25 s
+(107.95 CPU s, 3.51 GiB maximum). Cumulative products and local caches
+after each supplier occupied 7.54, 298.32 and 557.25 MB on disk.
+The final cache alone occupied 306.00 MB vs 55.87 MB for split.
+Body checks across the five processes were 1,123, 13,936, 11,424,
+24,245 and 24,245. At 100k they were 895, 3,307, 2,863, 5,283
+and 5,283. Upstream work occurs across independent snapshots even
+when a process can share its own analysis.
+
+| Game | Pair MB / files | Cold owner probes | Cold read / decode / reconstruct ms | Cold supplier verification s | Delivery reconstruct ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100k | 54.85 / 253 | 918 | 10 / 30 / 195 | 4.39 | 196 |
+| 250k | 139.33 / 616 | 2,007 | 23 / 76 / 494 | 12.10 | 504 |
+| 500k | 278.62 / 1,221 | 3,822 | 45 / 151 / 993 | 26.58 | 1,034 |
+
+[Standalone capture](../crates/kagari/src/engine/source/standalone.rs)
+precedes the cache decision. At 100k canonical re-emission consumed
+180 of 195 ms in reconstruction. Even exact delivery read all pairs,
+read 2,756,634 cached bytes and wrote a 2,756,594-byte product. It
+avoided the three supplier checks and all body checks. At 100k
+game, kg / kgc provider setup took 15.1 / 15.3 ms and the time outside
+the CLI span was 13.9 / 13.0 ms. Provider setup and launch alone
+cannot explain the consumer cost.
+
+### Parallelism and growth controls
+
+First unobserved 100k split game with 1 / 2 / 4 / 8 / 10 jobs
+took 7.51 / 7.35 / 7.34 / 7.30 / 7.31 s wall and
+7.39 / 7.24 / 7.25 / 7.23 / 7.15 CPU s. This occupied about one
+CPU at each setting. No repeat evidence for a preferred setting.
+Observed ten-job runs showed the following.
+
+| Size | Wall / CPU s | Ready / packages | Files in serial residual | Residual s | Max file ms | Body checks / max ms | Lowerings / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k | 7.31 / 7.25 | 0 / 7 | 315 | 4.60 | 59.4 | 5,283 / 6.1 | 7,408 / 6.4 |
+| 500k | 44.45 / 44.34 | 0 / 7 | 1,283 | 28.28 | 114.0 | 24,245 / 22.1 | 35,812 / 6.6 |
+
+The [scheduler](../crates/kagari-sema/src/db/views/schedule.rs)
+includes providers, deduplicates cross-package edges and requires
+zero pending suppliers before starting a package. Of 17 directed
+edges at 100k, two were reciprocal. [Core panic](../library/core/core/panic.kgr)
+imports Alloc String and [String](../library/core/alloc/string.kgr)
+imports Core. No wave started. Worker wait is inapplicable. The
+whole residual lies on the observed critical path. If all file work
+could run independently after prerequisites, its ten-worker lower
+bound at 100k would be max(4.60 s / 10, 59.4 ms) = 460 ms. The
+remaining 2.71 s includes instance planning and publication. This
+idealization ignores dependencies, memory and scheduling costs.
+Only the serial execution was observed. The two 100k split roots each
+checked 5,283 bodies and ran 14,836 MIR analyses serially.
+
+One observed game per variation, versus game in the observed dual-root
+base. Business mix and both results were held fixed. Package changes
+also change glue. Counts describe work in this graph.
+
+* Regrouping files reduced workspace files from 257 to 61 and
+  physical parses from 561 to 169, still 5,283 checked bodies.
+  Combining 16 small bodies into one changed analysis work from
+  8,595,755 to 8,613,881 units. Using 64 types for the same 64
+  generic calls instead of one increased distinct generic instances
+  from 862 to 925.
+* With 8 / 16 / 32 disjoint providers, pair probes were
+  48,531 / 74,875 / 187,275. First pair visits were 165 / 257 / 633,
+  exactly 137 plus P(P−1)/2. No header comparisons survived the
+  receiver filter. [Overlap diagnosis](../crates/kagari-sema/src/aggregates/implementations/overlap.rs)
+  enters the pair cache for every reachable preceding provider
+  before checking disjoint heads. The 500k repeat with 8
+  and 32 providers also moved from 165 to 633 first visits. Probes
+  rose from 208,251 to 800,019, again without header comparisons.
+* Adding two relays raised workspace edges from 6 to 8 and pair probes
+  to 48,861. Increasing consumers from 2 to 8 raised edges to 24 and
+  probes to 53,481. These are source controls only.
+* Increasing one grouped prefix from 8 to 2,048 bytes added 261,120
+  import segment bytes, exactly 128 times the change. The
+  [directive construction](../crates/kagari-hir/src/imports/resolve.rs)
+  cloned an extra 783,360 segment bytes across resolution visits.
+  Preserve per-leaf aliases and sites when sharing prefix storage.
+* Four to eight live references increased cumulative dense charges
+  from 6,393,800 to 6,500,504 bytes at the same 790,180 reachable
+  points and 1,561,297 intersection words. [Slot sets](../crates/kagari-mir/src/analysis.rs)
+  spill past four inline IDs. The five-reference case remains open.
+  These charges accumulate across passes and exclude other heap data.
+
+### Repeatability and scope
+
+At 100k, three fresh trials per group, two roots, seconds. The first
+trial was in the main pass. The later two reversed and restored edit
+order with the same clean prime. The spread includes machine drift.
+Very small deltas cannot establish a speedup.
+
+| Graph | Wall median [min–max] | Median CPU |
+| --- | ---: | ---: |
+| Single clean | 14.209 [14.188–14.658] | 14.058 |
+| Single unchanged | 0.488 [0.486–0.506] | 0.450 |
+| Single leaf | 14.615 [14.370–15.098] | 14.477 |
+| Single forced leaf | 13.483 [13.204–13.626] | 13.352 |
+| Pairs clean | 19.310 [19.167–19.931] | 19.144 |
+| Pairs prebuilt | 13.873 [13.721–14.263] | 13.816 |
+| Pairs delivery | 0.786 [0.784–0.805] | 0.756 |
+| Single clean, observed | 15.130 [14.557–15.163] | 14.949 |
+
+With observation enabled the median single clean time changed by
++6.5%. Keep traced cases separate. Without tracing,
+the median leaf rebuild cost 8.4% more than forced with
+incremental disabled, while an exact hit avoided 96.6% of clean time.
+Prebuilt pairs saved 5.44 s of graph time against producing them afresh.
+These are ratios and differences of medians on this workload.
+
+The reduced selection passed all 747 cases (36 diamond, 158 small,
+189 at 100k, 158 at 250k, 160 at 500k and 46 at 1M). The longer
+manifest retains 263 pending cases including nine capacity probes
+and one additional interrupted attempt outside this selection.
+The largest completed graph took 260.32 s of compiler wall time.
+No individual kg or kgc process exceeded 119 CPU seconds.
+Across 2,227 boundary and periodic readings the machine stayed on AC,
+pressure level 1, without thermal warnings. Compressor occupancy was
+6.06–9.13 GiB. Swap use stayed at 1,387.5 MiB and swapouts did not
+increase. Minimum free disk was 324.6 GiB. No temperature, frequency
+or allocation trace was collected. No observed clock failure.
+
+### Reproduce and resume
+
+For a routine comparison after the builds below, the following filter
+covers clean, exact, leaf and their forced controls for all three
+layouts plus prebuilt and delivery. These 17 first attempts took 211 s
+in total including setup and host checks on this Mac. Use the original
+run ID to reuse successes or a fresh one to repeat measurements.
+
+```sh
+uv run python scripts/scale04.py quick04 --jit --case '^100k-(single|split|pairs)-(clean-base|forced-(base|leaf)|warm-(base|leaf)|prebuilt-base|delivery-base)-j1-base-r2-0$'
+```
+
+The local run uses series `d09af5533c0b9dcb`. The tracked diff over
+`crates`, `Cargo.lock` and `scripts` had SHA-256
+`db23b3fda21cc15df1d3bf9ea39e19322fbb995362e9ce863b7245ce5b50ae35`.
+The series digest also includes the actual binaries, new scripts and
+input fixtures. Start in the repository root after
+the image check. Build serially outside all samples. Copy the VM executable before enabling Cranelift.
+The CLI uses default features throughout. The extra SDK executable uses
+the same provider selection and enables the optional JIT. Omit its
+build, copy and the `--jit` flag for the VM-only series. Use the platform
+executable suffix when copying on Windows. `caffeinate -i` is optional
+and applies only to the child command on macOS.
+
+```sh
+cargo build --locked --release -p kagari-cli --bin kg --bin kgc
+cargo build --locked --release -p kagari --example mega_scale --features stdlib
+cp target/release/examples/mega_scale target/release/examples/scale04_vm
+cargo build --locked --release -p kagari --example mega_scale --features stdlib,jit
+cp target/release/examples/mega_scale target/release/examples/scale04_jit
+uv run python scripts/scale04.py mac04 --jit --list
+uv run python scripts/scale04.py mac04 --jit --case '^4-diamond-clean-base-j2-base-r1-0$'
+
+# Exact sampled set on this ten-CPU host, in prerequisite order.
+base='^((4|5k)-|(100k|250k|500k)-(?!split-.*-r1).*j1-base-r[12](-obs)?-0$|1m-single-((clean|warm|forced)-\w+-j1-base-r2|(check|kbc)-base-j1-base-r1)-0$|1m-split-((clean|warm|forced)-(base|leaf|fanout_l0|additive_decl|invalid_rollback|private|signature|constant)|forced-generic)-j1-base-r2-0$)'
+extra='^(1m-(pairs-(clean|delivery)-base-j1-base-r2-0|single-check-base-j1-base-r1-obs-0)|100k-split-clean-base-j(1|2|4|8|10)-base-r1-0|100k-split-clean-base-j10-base-r1-obs-0|100k-split-clean-base-j1-(files2|body2|generics2|traits2?|depth2|fanout2|prefix2|refs2)-r1-obs-0|500k-split-clean-base-(j10-base|j1-traits2)-r1-obs-0|100k-single-clean-base-j1-base-r2-obs-[12]|100k-single-(clean-base|warm-base|warm-leaf|forced-leaf)-j1-base-r2-[12]|100k-pairs-(clean|delivery|prebuilt)-base-j1-base-r2-[12])$'
+caffeinate -i uv run python scripts/scale04.py mac04 --jit --case "$base|$extra"
+```
+
+Repeat the filtered command with the same revision, diff, binaries and
+environment to resume the short study. To resume **all**
+remaining core cases, including the interrupted split generic edit, use
+`caffeinate -i uv run python scripts/scale04.py mac04 --jit`.
+After the core and repeats, append `--capacity --size 2m 5m 10m`
+for conditional sizing. To reproduce the statistical sample, copy
+`inputs/100k-single-base/tree/game` from the series into fresh scratch,
+run `target/release/kg check --offline --message-format=json --manifest-path
+SCRATCH/game/Kagari.toml` in the background and immediately run
+`sample "$!" -mayDie -file SCRATCH/sema-sample.txt` on macOS, outside
+all timed runs.
+
+The [driver](../scripts/scale04.py) prints its series directory under
+`target/scale04/<run-id>/`. Keep that directory intact. A different
+compiler, input producer, measurement configuration or host receives
+a new fingerprint. The [journal](../scripts/scale04_journal.py)
+reconciles incomplete attempts and regenerates progress and summaries
+from sealed results. Each case starts with a new working copy. Only a
+validated clean graph supplies the immutable prime. Retry after correcting
+a transient failure. A filtered warm or edited case requires its clean
+and forced references from the same series. SIGINT interrupts the active
+child and preserves completed attempts. For CSV use
+`uv run python scripts/report_scale04.py DIRECTORY --view groups`
+or select `processes`, `stages` or `reloads`.
+
+The unobserved process timer covers launch through exit, including CLI
+publication and teardown. Host processes run separately after removing
+the working sources. Each receives only product paths. The SDK path
+times publication and the next typed call separately. Graph totals sum
+serial child times and use the maximum single-child RSS. These commands
+do not launch overlapping compilers. RSS excludes the controller and
+is not a simultaneous tree or retained allocation measurement. Stage
+observations require `KAGARI_OBSERVE` pointing at a new file. Omit it
+for primary timings. The [collector](../crates/kagari-base/src/observe.rs)
+merges per-thread aggregates at exit. Inclusive and own intervals are
+per thread, own time excludes nested intervals on that thread. Use the
+outer process wall for elapsed time. Clock failures are flagged. Count
+fields mean calls for spans, work units for counters. The max field is
+the longest call in nanoseconds or a high-water counter. No allocation
+profiler or scheduler change is involved. The child CPU field uses
+POSIX wait4 and is unavailable in the current Windows runner. Only
+the macOS implementation was exercised locally.
+
 ## Managed JIT on M1 Max, 2026-12-14
 
 The [JV07 comparison](jit-v2-architecture-design.md#jv07-final-evidence)

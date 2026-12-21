@@ -13,7 +13,7 @@ use kagari::{
     engine::source::units::{LibraryInputs, LibraryUnit},
     error::EmbeddingError,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use std::{
     collections::BTreeMap,
     fs,
@@ -44,6 +44,7 @@ pub(super) struct Suppliers {
 
 impl Libraries {
     pub(super) fn capture(&self, cancel: &CancellationToken) -> Result<Suppliers, CliError> {
+        let _stage = observe::span("pairs.capture");
         let direct = self
             .direct
             .iter()
@@ -69,6 +70,10 @@ impl Libraries {
                 cancel,
             )
             .map_err(at)?;
+            observe::count(
+                "pairs.read_bytes",
+                unit.metadata().len() + unit.implementation().len(),
+            );
             captured
                 .names
                 .insert(unit.package().as_str().to_owned(), unit.name().to_owned());
@@ -102,6 +107,7 @@ fn directory(path: &Path) -> Result<PathBuf, CliError> {
 }
 
 fn member(path: &Path, cancel: &CancellationToken) -> Result<Vec<u8>, CliError> {
+    let _stage = observe::span("pairs.read");
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         CliError::message(
             1,

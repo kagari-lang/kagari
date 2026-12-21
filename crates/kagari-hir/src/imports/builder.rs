@@ -18,6 +18,7 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId},
+    observe,
     span::Span,
 };
 use kagari_source::{
@@ -81,7 +82,12 @@ impl ModuleGraph {
         } else {
             seed_namespaces(&units.sources, &mut base, cancel)?;
         }
+        let solving = observe::span("hir.solve");
         let solved = solve(&units.sources, base, cancel, limits)?;
+        drop(solving);
+        observe::count("hir.module_visits", solved.work.module_visits);
+        observe::count("hir.changed_entries", solved.work.changed_entries);
+        observe::count("hir.candidate_work", solved.work.candidate_work);
         Ok(finish_graph(units, solved, cancel)?)
     }
 
@@ -113,10 +119,12 @@ impl ModuleGraph {
         root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<Vec<ModuleIdentity>, ModuleOrderError> {
+        let _stage = observe::span("hir.reachability");
         let mut reachable = BTreeSet::new();
         let mut pending = vec![root];
         while let Some(module) = pending.pop() {
             cancel.check().map_err(|_| ModuleOrderError::Cancelled)?;
+            observe::count("hir.closure_visits", 1);
             if !reachable.insert(module) {
                 continue;
             }
@@ -129,6 +137,7 @@ impl ModuleGraph {
             }
             pending.extend(node.dependencies());
         }
+        observe::count("hir.closure_modules", reachable.len());
         Ok(reachable.into_iter().cloned().collect())
     }
 }
@@ -146,6 +155,7 @@ fn index_modules<'a>(
     prior: Option<&NamespaceCatalog>,
     cancel: &CancellationToken,
 ) -> Result<(IndexedModules<'a>, NamespaceCatalog), ImportSolveError> {
+    let _stage = observe::span("hir.index");
     let mut sources = sources.into_iter().collect::<Vec<_>>();
     sources.sort_by(|a, b| {
         a.source

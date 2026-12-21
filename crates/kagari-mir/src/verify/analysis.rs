@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, mem, sync::Arc};
 
+use kagari_base::observe;
 use kagari_exec::abi::representation::ValueType;
 
 use crate::{
@@ -69,6 +70,7 @@ pub(super) fn build(
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
+    let _stage = observe::span("mir.analysis");
     let initialized = flow::initialize(function, context, budget)?;
     let mut blocks = build_points(function, &initialized, context, budget)?;
     let (control, mut entries) = initialized.finish();
@@ -77,6 +79,8 @@ pub(super) fn build(
     entries.clear();
     live_entries(function, control, &mut entries, context, budget)?;
     record_liveness(function, &mut blocks, entries, context, budget)?;
+    observe::count("mir.dense_bytes", budget.dense_bytes);
+    observe::count("mir.analysis_work", budget.work);
     Ok(FunctionAnalysis { blocks })
 }
 
@@ -265,6 +269,15 @@ fn record_liveness(
     for (index, block) in blocks.iter_mut().enumerate() {
         if !block.reachable {
             continue;
+        }
+        if observe::enabled() {
+            observe::count("mir.reachable_points", block.points.len());
+            if heap.is_some() {
+                observe::count(
+                    "mir.intersection_words",
+                    block.points.len().saturating_mul(words),
+                );
+            }
         }
         live_at_terminator(
             function, index, &entries, &mut state, context, budget, false,

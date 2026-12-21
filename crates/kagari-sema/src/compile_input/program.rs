@@ -17,6 +17,7 @@ use kagari_base::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences},
     },
+    observe,
     span::Span,
 };
 use kagari_hir::{
@@ -142,6 +143,7 @@ impl<'a> CheckedSourceModule<'a> {
         cancel: &CancellationToken,
     ) -> Result<Vec<Self>, SourceInputError> {
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+        let _stage = observe::span("sema.admit");
         let mut modules = Vec::with_capacity(program.modules().len());
         for module in program.modules() {
             let file = module.lowered.source.id();

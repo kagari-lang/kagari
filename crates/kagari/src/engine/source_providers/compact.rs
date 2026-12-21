@@ -8,7 +8,7 @@ use crate::{
     engine::bundled_image::compact::{core_owners, core_sources},
     error::EmbeddingError,
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_core_image as core_image;
 use kagari_exec::{
@@ -27,6 +27,7 @@ use std::{collections::BTreeSet, fmt::Display, sync::Arc};
 
 impl SourceProviders {
     pub(in crate::engine) fn load_core(cancel: &CancellationToken) -> CompileResult<Arc<Self>> {
+        let _stage = observe::span("provider.core");
         let (source, evidence) = project_core(embedded_core(cancel)?, core_image::PAIR.1, cancel)?;
         let bundle = InstalledBundle {
             owners: source.package_ids(),
@@ -52,6 +53,7 @@ impl SourceProviders {
         selection: Selection,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
+        let _stage = observe::span("provider.setup");
         if selection.is_empty() {
             return Self::load_core(cancel);
         }

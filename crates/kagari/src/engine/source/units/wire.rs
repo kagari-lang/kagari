@@ -4,7 +4,7 @@
 use super::{Digest, Header, LibraryUnit, check, syntax};
 use crate::{CompileResult, engine::source::inputs::source_error, error::EmbeddingError};
 use blake3::Hasher;
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
 use kagari_compiler::source::{COMPILER_FINGERPRINT, unit::Projection};
 use kagari_exec::{canonical, record_io::Comparison};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -50,6 +50,7 @@ impl LibraryUnit {
         projection: Projection,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
+        let _stage = observe::span("pairs.encode");
         let mut implementation = IMPL.to_vec();
         implementation.extend_from_slice(&[0; 32]);
         let mut files = source.files().collect::<Vec<_>>();
@@ -62,6 +63,7 @@ impl LibraryUnit {
             implementation.try_reserve(4).map_err(invalid)?;
             implementation.extend_from_slice(&[0; 4]);
             syntax::encode(file, &mut implementation, cancel)?;
+            observe::count("pairs.encoded_files", 1);
             let length = (implementation.len() - length_field - 4) as u32;
             implementation[length_field..length_field + 4].copy_from_slice(&length.to_le_bytes());
         }
@@ -98,6 +100,7 @@ impl LibraryUnit {
         implementation: impl Into<Cow<'a, [u8]>>,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
+        let _stage = observe::span("pairs.decode");
         check(cancel)?;
         let metadata = metadata.into();
         let implementation = implementation.into();
@@ -148,6 +151,7 @@ impl LibraryUnit {
         documents: &mut Vec<Arc<SourceFile>>,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
+        let _stage = observe::span("pairs.reconstruct");
         let mut input = &self.implementation[PREFIX..];
         let mut previous = None;
         let mut ordinal = 0;
@@ -166,6 +170,7 @@ impl LibraryUnit {
             let uri = format!("unit://{}/{ordinal}.kgr", self.package());
             let file = syntax::decode(tree, uri, owner.clone(), cancel)?;
             documents.try_reserve(1).map_err(invalid)?;
+            observe::count("pairs.files", 1);
             documents.push(Arc::new(file));
             previous = Some(owner);
             ordinal += 1;

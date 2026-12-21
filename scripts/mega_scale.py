@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import time
 
-from hot_startup import finish
+from scale04_process import execute
 
 OUT_ROOT = Path("target/mega-scale")
 EXE = Path("target/release/examples/mega_scale" + (".exe" if os.name == "nt" else ""))
@@ -998,15 +998,13 @@ pub fn call_saved_closure() -> i64 {
 
 
 def run_child(cmd: list[str]) -> tuple[dict, int]:
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
-        stdout, stderr = child.communicate()
-        peak = finish(child)
-        if child.returncode != 0:
-            raise RuntimeError(
-                f"command failed (exit {child.returncode}): {' '.join(cmd)}\n"
-                f"--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
-            )
-    return json.loads(stdout.strip().splitlines()[-1]), peak
+    result = execute(cmd)
+    if result.status:
+        raise RuntimeError(
+            f"command failed (exit {result.status}): {' '.join(cmd)}\n"
+            f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
+        )
+    return json.loads(result.stdout.strip().splitlines()[-1]), result.peak_bytes
 
 
 def build_runner() -> None:

@@ -12,7 +12,7 @@ use crate::{
 };
 use blake3::{Hash, Hasher};
 use kagari::{engine::source::units::LibraryUnit, error::EmbeddingError};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::MAX_ENVELOPE_BYTES;
 use std::{
     collections::BTreeMap,
@@ -78,6 +78,7 @@ impl<'a> Cache<'a> {
         names: &BTreeMap<String, String>,
         cancel: &CancellationToken,
     ) -> Result<Option<Products>, CliError> {
+        let _stage = observe::span("cache.validate");
         let bytes = {
             let _guard = self.store.read(cancel)?;
             let path = self.path(false)?;
@@ -86,6 +87,7 @@ impl<'a> Cache<'a> {
             }
             contracts::read(&path, isize::MAX as usize, cancel).ok()
         };
+        observe::count("cache.read_bytes", bytes.as_ref().map_or(0, Vec::len));
         let products = bytes
             .as_deref()
             .and_then(|bytes| self.decode(bytes, names, cancel));
@@ -162,6 +164,7 @@ impl<'a> Cache<'a> {
         products: &Products,
         cancel: &CancellationToken,
     ) -> Result<(), CliError> {
+        let _stage = observe::span("cache.publish");
         let mut bytes = Vec::new();
         for slot in slots(self.paths) {
             check(cancel)?;
@@ -181,6 +184,7 @@ impl<'a> Cache<'a> {
         let _guard = self.store.write(cancel)?;
         let path = self.path(true)?;
         file(&path)?;
+        observe::count("cache.write_bytes", bytes.len());
         let staged = Staged::write(&path, &bytes)?;
         check(cancel)?;
         staged.replace(&path)

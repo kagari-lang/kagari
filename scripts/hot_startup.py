@@ -87,6 +87,7 @@ def finish(child):
         return counters[-8]
     _, status, usage = os.wait4(child.pid, 0)
     child.returncode = os.waitstatus_to_exitcode(status)
+    child.cpu_ns = round((usage.ru_utime + usage.ru_stime) * 1e9)
     return usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 

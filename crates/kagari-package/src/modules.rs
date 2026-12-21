@@ -4,6 +4,7 @@ use crate::{error::PackageError, identity::validate_source_id, path};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentityError},
+    observe,
 };
 use kagari_source::{
     diagnostic::Diagnostic,
@@ -412,9 +413,11 @@ impl<T: SourceInput> Loader<'_, T> {
                     && previous.diagnostics().is_empty()
                     && previous.source().text() == source.text.as_ref() =>
             {
+                observe::count("input.previous_parse", 1);
                 previous.clone()
             }
             _ => {
+                let _stage = observe::span("input.parse");
                 let captured = SourceFile::new(&source.origin, source.text.as_ref());
                 parse(&captured, options, self.cancel)?
             }

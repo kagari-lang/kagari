@@ -6,7 +6,7 @@ use super::{
     read, revision_checked,
 };
 use crate::{CliError, delivery::Delivery, storage::directory};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use std::path::Path;
 
 impl Ticket<'_> {
@@ -16,6 +16,7 @@ impl Ticket<'_> {
         output: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<Option<Published>, CliError> {
+        let _stage = observe::span("cache.validate");
         if self.predecessor.is_none() {
             return Ok(None);
         }

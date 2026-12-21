@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{CompileResult, engine::input::read_bounded, error::EmbeddingError};
 use blake3::Hasher;
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 
 use kagari_package::{
@@ -138,6 +138,7 @@ impl<'a> Driver<'a> {
     where
         'a: 'input,
     {
+        let _stage = observe::span("kgc.capture");
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let path = Path::new(session.sources.borrow().root()).join(path);
         let capture = match mode {
@@ -183,6 +184,7 @@ impl StandaloneCapture<'_> {
     /// file IDs and revisions. Product options and artifact integrity remain the
     /// caller's responsibility. Returns an error on cancellation or changed limits.
     pub fn fingerprint(&self, cancel: &CancellationToken) -> CompileResult<String> {
+        let _stage = observe::span("input.match");
         self.validate(cancel)?;
         let mut hash = Hasher::new_derive_key("kagari standalone compiler input v1");
         hash.update(self.session.source_providers.fingerprint());
@@ -260,6 +262,7 @@ impl StandaloneCapture<'_> {
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> CompileResult<LibraryUnit> {
+        let _stage = observe::span("kgc.library");
         self.validate(cancel)?;
         let selection = self
             .selection
@@ -288,6 +291,7 @@ impl StandaloneCapture<'_> {
     }
 
     fn analyze(self, cancel: &CancellationToken) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
+        let _stage = observe::span("kgc.analyze");
         self.validate(cancel)?;
         let snapshot = self.driver.snapshot(self.session, self.prepared, cancel)?;
         self.libraries

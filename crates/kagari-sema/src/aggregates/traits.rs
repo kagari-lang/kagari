@@ -14,6 +14,7 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
+    observe,
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
@@ -302,6 +303,7 @@ pub fn trait_inheritance_closure(
     let mut seen = HashSet::default();
     let mut pending = vec![(interface.clone(), Vec::<DefinitionId>::new())];
     while let Some((applied, mut path)) = pending.pop() {
+        observe::count("sema.trait_visits", 1);
         cancel
             .check()
             .map_err(|_| ImplementationSearchError::Cancelled)?;
@@ -309,6 +311,7 @@ pub fn trait_inheritance_closure(
             return Err(ImplementationSearchError::LimitExceeded);
         }
         if !seen.insert(applied.clone()) {
+            observe::count("sema.trait_duplicates", 1);
             continue;
         }
         let (parameters, supertraits) =

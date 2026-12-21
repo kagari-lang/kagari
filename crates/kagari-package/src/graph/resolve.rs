@@ -9,7 +9,7 @@ use crate::{
     path,
     workspace::{WorkspaceInputs, WorkspacePackage},
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use semver::Version;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -87,6 +87,7 @@ fn resolve_graph(
     limits: GraphLimits,
     cancel: &CancellationToken,
 ) -> Result<ResolvedGraph, PackageError> {
+    let _stage = observe::span("input.resolve");
     let mut resolver = Resolver {
         input,
         hosts,

@@ -19,7 +19,10 @@ use crate::{
         constants::ImportedConstants, functions::ImportedFunctions, statics::ImportedStatics,
     },
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    observe,
+};
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::ids::BodyOwner,
@@ -97,6 +100,7 @@ impl SignatureFacts {
         cancel: &CancellationToken,
     ) -> Result<HashMap<FileId, BodyEnvironment<'_>>, AnalysisError> {
         cancel.check()?;
+        let _stage = observe::span("sema.environments");
         let mut owners = HashSet::default();
         let mut dependencies = HashMap::default();
         // Both the namespace catalog and signed-file index use the project graph's
@@ -119,6 +123,7 @@ impl SignatureFacts {
                 .map(|source| source.unit.file)
                 .chain([*id])
                 .collect();
+            observe::count("sema.constant_edges", required.len());
             owners.extend(required.iter().copied());
             dependencies.insert(
                 *id,
@@ -136,6 +141,8 @@ impl SignatureFacts {
         let mut result = HashMap::default();
         let mut owners = owners.into_iter().collect::<Vec<_>>();
         owners.sort_unstable();
+        observe::count("sema.constant_owners", owners.len());
+        let _owners = observe::span("sema.constant_setup");
         for id in &owners {
             cancel.check()?;
             let Some(record) = self.files.get(id) else {
@@ -156,6 +163,7 @@ impl SignatureFacts {
             {
                 #[cfg(test)]
                 self.cache.as_ref().unwrap().count_const();
+                observe::count("sema.constant_owner_hits", 1);
                 checked.insert(*id, OwnerConstants::Pure(cached.clone()));
                 owner_keys.insert(*id, key.expect("cached owner key"));
                 continue;
@@ -214,6 +222,7 @@ impl SignatureFacts {
             let constants = if let Some(restored) = restored {
                 #[cfg(test)]
                 self.cache.as_ref().unwrap().count_const();
+                observe::count("sema.constant_owner_hits", 1);
                 owner_keys.insert(*id, key.expect("restored owner key"));
                 restored
             } else {
@@ -235,6 +244,7 @@ impl SignatureFacts {
                 result.insert(*id, environment);
             }
         }
+        drop(_owners);
         for (id, environment) in &mut result {
             let imports = dependencies
                 .remove(id)
@@ -287,6 +297,11 @@ impl BodyEnvironment<'_> {
     ) -> Result<CheckedConstants, Cancelled> {
         // Lexical handles suffice for checking. Navigation is assembled at the
         // final body/module boundary from the current resolver and declarations.
+        let _stage = observe::span("sema.constants");
+        observe::count(
+            "sema.const_decls",
+            record.lowered.module.headers.consts.len(),
+        );
         let constants = check_bodies_controlled(
             &record.lowered,
             self.resolver.constant_names(),

@@ -12,7 +12,7 @@ use crate::{
 use blake3::hash;
 use clap::ValueEnum;
 use kagari::{engine::source::units::LibraryUnit, error::EmbeddingError};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
@@ -246,6 +246,7 @@ impl Products {
         context: &str,
         report: &mut Report,
     ) -> Result<(), CliError> {
+        let _stage = observe::span("kgc.publish");
         let check = || {
             cancel
                 .check()

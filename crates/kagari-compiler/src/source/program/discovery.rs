@@ -20,6 +20,7 @@ use kagari_base::{
         ModuleIdentity,
         references::{DefinitionReferenceError, check_cancel},
     },
+    observe,
 };
 use kagari_exec::{
     call_contracts::construction::{
@@ -151,6 +152,7 @@ impl Discovery {
         required: &mut Requirements,
         options: &MirLoweringOptions,
     ) -> Result<(), SourceProgramError> {
+        let _stage = observe::span("instances.discover");
         let compilation = inputs.compilation;
         let sources = compilation.modules();
         let root = compilation.root();
@@ -279,6 +281,7 @@ impl Discovery {
             {
                 #[cfg(test)]
                 crate::source::work_metrics::scanned_body();
+                observe::count("instances.scanned", 1);
                 let uses = function
                     .callable_uses(&options.cancel)
                     .map_err(|cause| error(construction_error(cause)))?;

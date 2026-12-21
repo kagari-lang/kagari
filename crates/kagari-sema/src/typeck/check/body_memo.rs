@@ -15,7 +15,10 @@ use crate::{
         table::{BodyCheckResult, TypeTable, persistent},
     },
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    observe,
+};
 use kagari_hir::{
     collections::HashMap,
     hir::{
@@ -229,9 +232,11 @@ impl<'a> DiskBody<'a> {
         names: &ResolvedNames,
         table: &mut TypeTable,
     ) -> Result<bool, Cancelled> {
+        let _stage = observe::span("sema.body_restore");
         let Some(bytes) = self.session.candidate(&self.key) else {
             return Ok(false);
         };
+        observe::count("sema.disk_candidates", 1);
         let Ok((reads, bytes)) = take_from_bytes::<Reads>(bytes) else {
             return Ok(false);
         };
@@ -271,6 +276,7 @@ impl<'a> DiskBody<'a> {
         table: &TypeTable,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
+        let _stage = observe::span("sema.body_save");
         let Some(body) = table.body(self.owner) else {
             return Ok(());
         };
@@ -281,6 +287,7 @@ impl<'a> DiskBody<'a> {
             return Ok(());
         };
         bytes.extend_from_slice(&facts);
+        observe::count("sema.encodable_bodies", 1);
         self.session.record(self.key, bytes);
         Ok(())
     }

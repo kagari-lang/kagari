@@ -6,7 +6,7 @@ use crate::wire::{
     io::{Budget, Input, Output, reserve},
     limit, require,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use lz4_flex::block::{compress, decompress_into, get_maximum_output_size};
 
 const BLOCK: usize = 64 * 1024;
@@ -21,10 +21,12 @@ pub(super) fn pack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, 
 }
 
 pub(in crate::wire) fn pack_blocks(rest: &[u8], output: &mut Output<'_>) -> Result<(), Error> {
+    let _stage = observe::span("archive.compress");
     let cancel = output.cancel;
     output.w(u32::try_from(rest.len()).map_err(|_| Error::Limit("expanded section length"))?)?;
     for block in rest.chunks(BLOCK) {
         check_cancel(cancel)?;
+        observe::count("archive.input_bytes", block.len());
         let encoded = compress(block);
         if encoded.len() >= block.len() {
             output.w(RAW | block.len() as u32)?;
@@ -65,6 +67,7 @@ pub(in crate::wire) fn read_blocks(
     input: &mut Input<'_, '_>,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
+    let _stage = observe::span("archive.inflate");
     let cancel = input.cancel;
     let total = input.w()? as usize;
     // Each block has a length field and at least one data byte.

@@ -37,6 +37,7 @@ use kagari_base::{
         DefinitionKind, ModuleIdentity, definition::DefinitionId,
         references::DefinitionReferenceError,
     },
+    observe,
 };
 use kagari_exec::{
     abi::representation::semantic_representation,
@@ -211,6 +212,7 @@ pub fn compile_program(
         module: Box::new(root.clone()),
         kind: update_error(cause),
     };
+    let _stage = observe::span("mir.evidence");
     let update_evidence = updates::capture_before_optimization(
         &modules,
         update_evidence,
@@ -220,6 +222,7 @@ pub fn compile_program(
         cancel,
     )
     .map_err(evidence_error)?;
+    drop(_stage);
     link_program(
         MirProgram {
             overflow,
@@ -302,6 +305,7 @@ fn link_program(
     cancel
         .check()
         .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
+    let _stage = observe::span("mir.link");
     let mut modules = Vec::with_capacity(inputs.len());
     let mut indices = HashMap::new();
     let mut bindings = HashMap::new();
@@ -318,6 +322,7 @@ fn link_program(
     {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }
+    let _stage = observe::span("mir.inputs");
     let mut verified_inputs = Vec::with_capacity(inputs.len());
     for module in inputs {
         cancel
@@ -339,6 +344,7 @@ fn link_program(
         };
         verified_inputs.push(module);
     }
+    drop(_stage);
     if optimization.is_some()
         && let Some(listings) = &listings
     {

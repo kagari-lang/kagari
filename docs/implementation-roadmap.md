@@ -7,8 +7,8 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is [04 on macOS](#04-overnight-execution-on-macos), followed by
-[05–06](#0406-measure-before-changing-ownership).** The
+**[04 on macOS](#04-overnight-execution-on-macos) has a sampled baseline.
+Full 04 acceptance is open. [05–06](#0406-measure-before-changing-ownership) remain queued.** The
 [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
 landed in `64e855c21`. [Application foundations](stdlib/essentials.md) and
 [local measurements](stdlib-expansion-plan.md#local-foundation-measurements)
@@ -205,6 +205,10 @@ first call alone cannot establish steady-state memory.
 
 ### Where the current measurements stop
 
+The [Mac publication and execution results](performance-baseline.md#publication-loading-and-execution)
+now reach 1M. The earlier Windows measurements below retain different
+provider, workload and revision assumptions.
+
 | Mixed workload at 494,852 lines | Observation | What remains unknown |
 | --- | --- | --- |
 | [Source runs at `544ef06a1`](performance-baseline.md#rebinding-and-declaration-invalidation) | VM startup 47.89 s, KAPP production 47.97 s. VM process peak 2,429.9 MiB. | The VM run includes installation and updates. KAPP production excludes the subsequent independent verification. Isolate build-only memory and time. |
@@ -263,6 +267,117 @@ in the [performance baseline](performance-baseline.md). Use paired runs
 and report medians and ranges. Label one-off sizing samples explicitly.
 
 #### 04 overnight execution on macOS
+
+**Local checkpoint.** The [Mac baseline](performance-baseline.md#step-04-on-macos)
+covers preflight and attribution (04-0/A), all 158 B–D cases per
+size through 500k and all three cold layouts at 1M. The shorter
+sampling request reduced the remaining repetitions and E/F variations.
+The [reproduction commands](performance-baseline.md#reproduce-and-resume)
+include a 17-case comparison and the measured selection.
+`caffeinate -i uv run python scripts/scale04.py mac04 --jit`
+resumes the full matrix with the same series fingerprint. The first outstanding
+1M comparison is the warm split generic edit. The interrupted attempt
+was excluded. Further 1M edits, resident and JIT controls, outstanding
+job and factor combinations, repeated 500k comparisons and conditional
+2M–10M sizing remain unmeasured. No larger capacity failure was observed
+because these probes did not run. Windows x64 MSVC AOT remains a
+platform prerequisite. No backend port or compiler optimization here.
+
+**04-G local validation.** [747 selected cases](performance-baseline.md#repeatability-and-scope)
+passed. The [workspace example](../examples/package-workspace/README.md)
+checked and built both members. Its direct i32 entry exited 42 as
+[specified](spec/packages.md#cli-entry-and-exit-status), which stops
+a shell running with `set -e`. The release SDK example separately
+asserted 40, 2 and 42. Six Python resource, recovery and input controls
+and 17 targeted Rust tests passed after correcting the inferred-call
+fixture. The selection exercises input limits and cancellation, imports,
+parallel checks, trait overlap, constants, MIR analysis, specialization,
+archive and package verification, incremental rebinding and source-free
+libraries. Image consistency for the selected groups, fixture formatting,
+structure (1,970 Rust files, zero violations), workspace formatting,
+workspace all-target Clippy with warnings denied and diff checks passed.
+After integrating `733eb293d`, the SDK first-use reload regression
+passed with the instrumented compiler. The performance figures still
+describe the earlier measured checkout. Reviewed instrumentation
+ownership, imports, visibility, effective size
+and test boundaries. No new structure exceptions. Full workspace tests
+and exhaustive feature and platform combinations remain CI-only.
+
+**Priorities from the [Mac measurements](performance-baseline.md#where-compilation-spends-time).**
+The order below ranks risks and likely impact for this workload. It
+does not change step dependencies. Keep 05–06 separate.
+
+1. **Correctness first, then the cost of checking (07).** At 1,366
+   traits the reversed order still takes one more refinement round
+   and rejects a previously accepted input. Normalize ahead of the
+   first comparison and retest both orders under the same expansion
+   contract. The main throughput cost is elsewhere. At 500k, 31.87 of
+   45.60 s went into body checks, with 13.20 million implementation
+   checks. Follow [member enumeration](../crates/kagari-sema/src/typeck/members.rs)
+   into [candidate matching](../crates/kagari-sema/src/aggregates/implementations.rs).
+   Test use of the existing receiver and trait indexes plus borrowed
+   canonical inputs before retaining new answers. Preserve evidence for
+   absence, ambiguity, bounds, visibility and search budgets. The
+   [overlap loop](../crates/kagari-sema/src/aggregates/implementations/overlap.rs)
+   has a separate pair-growth issue. Prune provably disjoint concrete
+   heads earlier, keeping wildcard cases. It took only 49 ms on the
+   ordinary 500k single input.
+2. **Reuse expensive bodies (16, 18).** A 500k leaf edit in a fresh
+   game process took 44.65 s despite 1,313 hits. The
+   [portable table](../crates/kagari-sema/src/typeck/table/persistent.rs)
+   admits a narrow set of expression rows and requires rebinding.
+   [MIR reuse](../crates/kagari-compiler/src/source/lower/function/reuse.rs)
+   covers selected scalar returns. Increasing retention alone cannot
+   capture the missing work. Rank rejected shapes by computation saved
+   after decoding. Separate stable body identity from the
+   [workspace header digest](../crates/kagari-sema/src/db/semantic_cache.rs)
+   only where reads are complete. Reuse after validating those answers,
+   rebind current origins and regenerate changed code. Compare against
+   unrelated declarations, new impls and changed constants. In
+   [rustc 1.85](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_query_system/src/dep_graph/graph.rs#L782-L807)
+   promotion depends on prior dependencies being green. Kagari has
+   partial read lists and external pairs. Neither supports blanket
+   promotion. Preserve fallback for unsupported records. The
+   [session writer](../crates/kagari-sema/src/db/persistence.rs)
+   re-emitted 2,311 identical records, but encoding took less than
+   1 ms. Defer a new store until net savings justify it.
+3. **Remove repeated local work and migrate supplier consumers
+   (11–12, 17, 19).** Reuse a coherent acquisition parse when limits,
+   owners and bytes match. Group physical files by package once in
+   [unit verification](../crates/kagari/src/engine/source/units.rs)
+   instead of scanning all files per unit. Keep the orphan check.
+   Elide a [stable export](../crates/kagari-cli/src/project/store.rs)
+   only if destination identity and contents are still established.
+   These local changes cannot recover 26.58 s of supplier verification
+   per cold 500k game. Separate admitted interfaces from body demand
+   and share one checked supplier per graph. Changing a private helper
+   missed all five exact keys. Preserve eligible caller checks but
+   relink both applications. A viewer-only specialization needs the
+   implementation and its private dependencies, while game stays exact.
+   Keep external syntax, declaration, dependency and stale-pair rejection
+   until the new consumer proves equivalent admission.
+4. **Expose independent work before raising jobs (13–15).** The
+   [scheduler](../crates/kagari-sema/src/db/views/schedule.rs) saw
+   zero ready packages with ten jobs at 100k. All 315 file tasks fell
+   into the serial residual. Splitting only ready packages would
+   miss this graph. First isolate the cyclic component and release
+   its consumers when the component completes. Prove equivalence with
+   serial checks on legally cyclic snapshots before changing readiness.
+   Test file tasks after shared signatures and constants. Retain one
+   concrete-demand owner and distribute independent lowering and MIR
+   only after inputs settle. [Go 1.23](https://github.com/golang/go/blob/go1.23.0/src/cmd/compile/internal/gc/compile.go#L86-L186)
+   gives longer bodies priority. Compare that ordering against measured
+   scratch overlap under a shared caller budget, with stable IDs,
+   deterministic diagnostics, cancellation and ordered publication.
+5. **Keep load and execution checks independent (08–10).** At 1M
+   verification and linking took 926 and 556 ms before a 1.62 ms
+   checksum. At 500k the eager JIT linked for 80 s. Measure decoding
+   scratch, installed metadata and optional projections in their own
+   phases. Neither a local build hit nor a short call trace licenses
+   skipping independent verification, changing roots, dropping fallback
+   data or losing pinned generations. The two MIR verification passes
+   straddle transformations. Compare unmodified functions before
+   considering retained facts. Preserve checks of changed output.
 
 **Goal.** Establish where build time goes, which work repeats, what the
 current caches save and how much independent work exists. Implement the
@@ -327,15 +442,15 @@ development. Continue after an overnight session if work remains.
   ```
 
 - Separate generation, CLI build, source-free execution, resident reload
-  and optional JIT. The [existing example](../crates/kagari/examples/mega_scale.rs)
-  requires JIT and the old driver runs it unconditionally. Verify the core
-  matrix can run without that feature. Probe JIT with a small native-entry
+  and optional JIT. The [example](../crates/kagari/examples/mega_scale.rs)
+  now builds with stdlib alone. Keep a VM-only executable separate
+  from the optional JIT control. Probe JIT with a small native-entry
   witness before timing it. Record unsupported backends explicitly. The
   [Cranelift AOT producer](../crates/kagari-codegen-cranelift/src/lib.rs)
   requires Windows x64 MSVC. Carry offline AOT timing to Windows.
 - Test [child resource accounting](../scripts/hot_startup.py) on macOS.
-  The current driver calls `communicate()` before `wait4`, which can reap
-  the child twice. Give one owner responsibility for draining output,
+  The former driver called `communicate()` before `wait4`, risking
+  a second reap. Give one owner responsibility for draining output,
   cancellation, status and reaping. Check a known successful child with touched
   memory, a nonzero exit, output larger than a pipe and cancellation. Convert
   Darwin `ru_maxrss` from bytes. Label single-process peaks separately

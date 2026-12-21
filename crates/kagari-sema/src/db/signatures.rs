@@ -29,6 +29,7 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, references::DefinitionReferenceError},
+    observe,
     span::Span,
 };
 use kagari_hir::{
@@ -219,13 +220,16 @@ pub(super) fn prepare_signatures(
     baseline: Option<&CheckedProgram>,
     cancel: &CancellationToken,
 ) -> Result<(SignatureFacts, Option<PureSignatures>), AnalysisError> {
+    let _stage = observe::span("sema.signatures");
     let mut cache = cache;
     let replay = cache.as_ref().and_then(WorkspaceCache::signatures);
+    let surfaces_stage = observe::span("sema.type_surfaces");
     let (surfaces, restored) = WorkspaceTypeSurfaces::prepare(
         declared.values().map(|file| &file.header),
         replay.as_ref().map(|pure| &pure.types),
         cancel,
     )?;
+    drop(surfaces_stage);
     let cached = match replay {
         Some(pure) if restored => {
             #[cfg(test)]
@@ -298,6 +302,9 @@ pub(super) fn prepare_signatures(
         }
         files.insert(*id, signed);
     }
+    observe::count("sema.callable_hits", reuse.callable_contracts);
+    observe::count("sema.signature_validations", needs_validation.len());
+    let _catalog = observe::span("sema.catalog");
     let mut builder = CatalogBuilder::default();
     for file in files.values() {
         builder.add_module(
@@ -315,6 +322,8 @@ pub(super) fn prepare_signatures(
             overlaps.add_module(file.lowered(), file.declarations(), &workspace, cancel)?;
         }
     }
+    drop(_catalog);
+    let _validation = observe::span("sema.validate");
     let mut shared_valid = true;
     for (id, file) in &mut files {
         cancel.check()?;

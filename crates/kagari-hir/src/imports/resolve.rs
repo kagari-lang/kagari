@@ -17,6 +17,7 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
+    observe,
     span::Span,
 };
 use kagari_source::{
@@ -145,6 +146,13 @@ pub(super) fn resolve_imports(
             unit,
             slot: u32::try_from(slot).expect("import capacity"),
         };
+        if observe::enabled() {
+            observe::count(
+                "hir.directive_bytes",
+                import.segments.iter().map(String::len).sum(),
+            );
+            observe::count("hir.directives", 1);
+        }
         let mut directive = ImportDirective {
             id,
             segments: import.segments.clone(),

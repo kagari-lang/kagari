@@ -12,7 +12,7 @@ use crate::{
     typeck::GenericBounds,
     types::NamedGenericParam,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_types::ty::{
     NominalTy, Ty, TyKind,
     refinements::{check_refinement, direct_sibling, merge, output_projection},
@@ -44,6 +44,7 @@ impl CatalogView<'_> {
         if bounds.is_empty() {
             return Ok(GenericBounds::default());
         }
+        let _stage = observe::span("sema.expand");
         let mut remaining = ImplementationSearchLimits {
             max_checks: 4096,
             max_depth: 64,
@@ -53,6 +54,7 @@ impl CatalogView<'_> {
             let available = current.entry(receiver.clone()).or_default();
             for interface in constraints {
                 for bound in self.trait_closure(interface, receiver, cancel)? {
+                    observe::count("sema.initial_assumptions", 1);
                     remaining.max_checks = remaining
                         .max_checks
                         .checked_sub(1)
@@ -67,6 +69,7 @@ impl CatalogView<'_> {
         // discovered on a different receiver. Read an immutable generation
         // and publish a complete new one. Never select a partial diamond.
         for _ in 0..remaining.max_depth {
+            observe::count("sema.refinement_rounds", 1);
             let search = ImplementationSearchContext {
                 assumptions: &current,
                 limits: remaining,
@@ -104,6 +107,7 @@ impl CatalogView<'_> {
                 None
             };
             for original in requirements {
+                observe::count("sema.requirement_attempts", 1);
                 root.charge_requirement()?;
                 let mut applied = original.clone();
                 if original

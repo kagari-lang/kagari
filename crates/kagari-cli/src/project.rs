@@ -19,7 +19,7 @@ use kagari::engine::source::{
     SourceSession,
     driver::{Profile, incremental::QueryInputs},
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
     error::PackageError,
@@ -158,6 +158,8 @@ fn run_from(
         .jobs
         .unwrap_or_else(|| available_parallelism().unwrap_or(NonZeroUsize::MIN));
     build_roots(roots, request, report, |unit, inputs| {
+        let _root = observe::span("project.root");
+        observe::peak("project.jobs", jobs.get());
         let ticket = target.begin(inputs.root(), kind, cancel)?;
         let package = session
             .package_fingerprint(inputs, cancel)
@@ -285,6 +287,7 @@ pub(crate) struct Acquisition {
 
 impl Acquisition {
     pub fn load(args: &ProjectArgs, cwd: &Path, request: &Request) -> Result<Self, CliError> {
+        let _stage = observe::span("project.acquire");
         request.selecting();
         let (source, directory) = locate(args, cwd)?;
         let options = ProjectOptions {
@@ -325,6 +328,7 @@ impl Acquisition {
         cwd: &Path,
         request: &Request,
     ) -> Result<SourceSession, CliError> {
+        let _stage = observe::span("project.providers");
         let mut session = compact::source_session(&request.cancel)?;
         let boundary = args.input_root.as_ref().map(|_| self.source.root());
         args.contracts
@@ -333,6 +337,7 @@ impl Acquisition {
     }
 
     pub fn publish_lock(&self, request: &Request) -> Result<(), CliError> {
+        let _stage = observe::span("project.lock");
         if self.project.is_complete() {
             self.project
                 .lock

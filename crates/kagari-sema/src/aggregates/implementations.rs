@@ -28,6 +28,7 @@ use search::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    observe,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -992,6 +993,7 @@ impl<'a> CatalogView<'a> {
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<ImplementationMatch, ImplementationSearchError> {
+        observe::count("sema.candidate_checks", 1);
         budget.charge_check()?;
         // Canonicalization changes nested value types, never the root trait or
         // its arity. Reject impossible headers before cloning/expanding types,

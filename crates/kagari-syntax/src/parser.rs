@@ -10,6 +10,7 @@ use crate::tests::cancellation::{Checkpoint, checkpoint};
 
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
+    observe,
     span::Span,
 };
 use kagari_source::source::SourceFile;
@@ -206,7 +207,10 @@ pub fn parse(
     options: ParseOptions,
     cancel: &CancellationToken,
 ) -> Result<Parse, Cancelled> {
+    let _stage = observe::span("syntax.physical");
+    observe::count("syntax.bytes", source.text().len());
     let tokens = lex_with_cancellation(source.text(), cancel)?;
+    observe::count("syntax.tokens", tokens.len());
     let lexical = Lexical::new(source.text(), tokens, cancel)?;
     cancel.check()?;
     let mut parser = Parser::new(source, lexical, options.limits, cancel.clone());

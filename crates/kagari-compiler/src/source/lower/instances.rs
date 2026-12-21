@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
+    observe,
     span::Span,
 };
 use kagari_exec::{
@@ -904,6 +905,7 @@ impl<'a> InstancePlanner<'a> {
                 return Err(unresolved_type(argument, span));
             }
         }
+        observe::count("instances.script_requests", 1);
         let key = if self.owns(declaration) {
             InstanceKey {
                 generated: None,
@@ -921,6 +923,10 @@ impl<'a> InstancePlanner<'a> {
         };
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
+        }
+        observe::count("instances.script_distinct", 1);
+        if !key.arguments.is_empty() {
+            observe::count("instances.generic_distinct", 1);
         }
         let id = self.next_specialization_id(declaration, span)?;
         let substitution = typed

@@ -1,6 +1,7 @@
 //! Prepare a complete file alongside its destination. Replacement changes a
 //! directory entry without truncating an earlier file or following an output link.
 
+use kagari_base::observe;
 use std::{
     fs::{self, OpenOptions},
     io::{self, ErrorKind, Write},
@@ -15,6 +16,8 @@ pub(super) struct Staged(PathBuf);
 
 impl Staged {
     pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<Self, CliError> {
+        let _stage = observe::span("store.write");
+        observe::count("store.write_bytes", bytes.len());
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..128 {
             let temporary = path.with_file_name(format!(

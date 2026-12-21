@@ -15,8 +15,8 @@ cargo run -p kagari --features stdlib --example package_workspace
 ```
 
 The first command maintains the checked-in shared `Kagari.lock`. Build outputs are under this
-workspace's `target/kagari`; the script entry computes `42` and the run command
-exits successfully (ordinary scalar returns are not printed). The SDK example loads
+workspace's `target/kagari`. The entry returns `42` directly as `i32`, so
+`kg run` exits with status 42 and prints no scalar. The SDK example loads
 read-only and invokes `on_login`, `tick` and the re-exported `damage` from the
 same Program, producing
 `on_login=40, tick=2, damage(21)=42`. It does not invoke `main` implicitly.

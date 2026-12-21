@@ -9,7 +9,10 @@ use crate::{
     semantic::selection::BodySelection,
     typeck::{BodyInputs, check::check_bodies_controlled, const_budget::ConstLimits},
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    observe,
+};
 use kagari_source::diagnostic::Diagnostic;
 use std::sync::Arc;
 
@@ -33,6 +36,7 @@ fn analyze_prepared(
     if let Some(old) = policy.prior.and_then(|prior| prior.unchanged(prepared))
         && let Some(names) = old.names.rebind(prepared.names.facts())
     {
+        observe::count("sema.module_rebinds", 1);
         return Ok(AnalysisResult {
             diagnostics: prepared.names.diagnostics.clone(),
             facts: AnalyzedModule {
@@ -49,10 +53,13 @@ fn analyze_prepared(
             },
         });
     }
+    let _stage = observe::span("sema.resolve");
     let names = resolver.finish(BodySelection::All)?;
     let declarations = prepared.declarations.with_bindings(lowered, &names, cancel);
+    drop(_stage);
     let signatures = prepared.signatures.clone();
     let catalog = aggregates.scope(cancel)?;
+    let _stage = observe::span("sema.bodies");
     let typed = check_bodies_controlled(
         lowered,
         &names,

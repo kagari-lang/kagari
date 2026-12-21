@@ -18,6 +18,7 @@ use kagari_base::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences},
     },
+    observe,
 };
 use kagari_core_image as core_image;
 use kagari_exec::declarations::{
@@ -299,6 +300,7 @@ impl<'a> CheckedCompilation<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        let _stage = observe::span("compiler.admit");
         let mut providers = HashMap::default();
         for (owner, provider) in evidence {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;

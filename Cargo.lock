@@ -647,12 +647,14 @@ dependencies = [
 name = "kagari-base"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "postcard",
  "rstest",
  "serde",
  "serde_json",
  "smallvec",
  "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

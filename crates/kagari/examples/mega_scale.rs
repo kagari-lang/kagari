@@ -1,17 +1,20 @@
 //! Mega-scale package benchmark runner for `scripts/mega_scale.py`.
 //! Measures compile, cold/warm execution, KAPP emit/verify/link, and live hot-reload patches.
 
+#[cfg(feature = "jit")]
+use kagari::engine::with_jit;
 use kagari::{
-    Engine, Error, Executable, RuntimeLimits, SharedProgram, TypedFunc,
+    Engine, Error, Executable, Runtime, RuntimeLimits, SharedProgram, TypedFunc,
     engine::source::{SourceSession, export},
+    error::EmbeddingError,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::verify_executable;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},
 };
-use kagari_stdlib::portable;
+use kagari_stdlib::{portable, selection::Selection};
 use serde::Deserialize;
 use serde_json::{Value, from_str, json};
 use std::{
@@ -69,153 +72,7 @@ fn format_error(err: &Error) -> String {
     }
 }
 
-fn run_package(
-    manifest: &Path,
-    use_jit: bool,
-    seed: i64,
-    expected: Option<i64>,
-    reload_spec: Option<&Path>,
-) {
-    let t0 = Instant::now();
-    let mut builder = Engine::builder()
-        .with_stdlib()
-        .with_runtime_limits(RuntimeLimits {
-            max_heap_bytes: 512 * 1024 * 1024,
-            ..Default::default()
-        });
-    if use_jit {
-        builder = builder.with_jit();
-    }
-    let engine = builder
-        .build()
-        .unwrap_or_else(|e| panic!("engine build failed:\n{}", format_error(&e)));
-    let shared: SharedProgram = engine
-        .compile_package(manifest)
-        .unwrap_or_else(|e| panic!("compile_package failed:\n{}", format_error(&e)))
-        .into_shared();
-    let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-    let mut actor = shared.actor();
-    let main_fn: TypedFunc<(i64,), i64> = shared
-        .bind("main_checksum")
-        .unwrap_or_else(|e| panic!("bind main_checksum failed: {}", format_error(&e)));
-    let hot_leaf_fn: TypedFunc<(i64,), i64> = shared
-        .bind("hot_leaf")
-        .unwrap_or_else(|e| panic!("bind hot_leaf failed: {}", format_error(&e)));
-    let save_fn: TypedFunc<(i64,), i64> = shared
-        .bind("save_closure")
-        .unwrap_or_else(|e| panic!("bind save_closure failed: {}", format_error(&e)));
-    let call_saved_fn: TypedFunc<(), i64> = shared
-        .bind("call_saved_closure")
-        .unwrap_or_else(|e| panic!("bind call_saved_closure failed: {}", format_error(&e)));
-
-    let t_cold = Instant::now();
-    let cold_val = actor
-        .call(main_fn, (seed,))
-        .unwrap_or_else(|e| panic!("cold main_checksum failed: {e}"));
-    let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
-    if let Some(exp) = expected {
-        assert_eq!(
-            cold_val, exp,
-            "oracle checksum mismatch: got {cold_val}, expected {exp}"
-        );
-    }
-
-    let warm_iters = 10usize;
-    let t_warm = Instant::now();
-    for _ in 0..warm_iters {
-        let v = actor
-            .call(main_fn, (seed,))
-            .unwrap_or_else(|e| panic!("warm main_checksum failed: {e}"));
-        assert_eq!(v, cold_val);
-    }
-    let warm_ms = (t_warm.elapsed().as_secs_f64() * 1000.0) / warm_iters as f64;
-    let jit_entries = actor.jit_entries();
-
-    let mut reload_reports: Vec<Value> = Vec::new();
-    if let Some(spec_path) = reload_spec {
-        let raw = fs::read_to_string(spec_path).expect("read reload_patches.json");
-        let spec: PatchSpec = from_str(&raw).expect("parse reload_patches.json");
-        let root_dir = manifest.parent().expect("manifest parent dir");
-
-        // Pin a closure before any hot reload to verify retained body + live inner call selection.
-        let captured_initial = actor
-            .call(save_fn, (spec.seed,))
-            .unwrap_or_else(|e| panic!("save_closure failed: {e}"));
-        let mut prev_checksum = cold_val;
-
-        for patch in &spec.patches {
-            let target_file = root_dir.join(&patch.file);
-            let backup = fs::read_to_string(&target_file).expect("backup target before patch");
-            fs::write(&target_file, &patch.content).expect("write patch content");
-
-            let tr = Instant::now();
-            let res = shared.reload_package();
-            let reload_ms = tr.elapsed().as_secs_f64() * 1000.0;
-
-            let is_ok = res.is_ok();
-            assert_eq!(
-                is_ok, patch.expect_ok,
-                "reload `{}` expected ok={}, got {:?}",
-                patch.kind, patch.expect_ok, res
-            );
-            if !is_ok {
-                // Restore file after verifying rejected patch rolled back cleanly.
-                fs::write(&target_file, &backup).expect("restore after rejected patch");
-            }
-
-            let got_check = actor
-                .call(main_fn, (spec.seed,))
-                .unwrap_or_else(|e| panic!("post-reload checksum failed: {e}"));
-            if patch.expect_checksum_change {
-                assert_ne!(
-                    got_check, prev_checksum,
-                    "post-reload `{}` expected checksum to change from {prev_checksum}",
-                    patch.kind
-                );
-            } else {
-                assert_eq!(
-                    got_check, prev_checksum,
-                    "post-reload `{}` expected checksum unchanged ({prev_checksum}), got {got_check}",
-                    patch.kind
-                );
-            }
-            prev_checksum = got_check;
-
-            let live_leaf = actor
-                .call(hot_leaf_fn, (spec.seed,))
-                .unwrap_or_else(|e| panic!("post-reload hot_leaf failed: {e}"));
-            let expected_closure = mix64(captured_initial, live_leaf);
-            let got_closure = actor
-                .call(call_saved_fn, ())
-                .unwrap_or_else(|e| panic!("post-reload closure failed: {e}"));
-            assert_eq!(
-                got_closure, expected_closure,
-                "post-reload `{}` retained closure mismatch: got {got_closure}, expected {expected_closure}",
-                patch.kind
-            );
-
-            reload_reports.push(json!({
-                "kind": patch.kind,
-                "ok": is_ok,
-                "ms": (reload_ms * 100.0).round() / 100.0,
-            }));
-        }
-    }
-
-    let report = json!({
-        "jit": use_jit,
-        "compile_ms": (compile_ms * 100.0).round() / 100.0,
-        "cold_ms": (cold_ms * 1000.0).round() / 1000.0,
-        "warm_ms": (warm_ms * 1000.0).round() / 1000.0,
-        "checksum": cold_val,
-        "jit_entries": jit_entries,
-        "reloads": reload_reports,
-    });
-    println!("{report}");
-}
-
-fn run_kapp(manifest: &Path, kapp_out: &Path, seed: i64, expected: Option<i64>) {
+fn emit_kapp(manifest: &Path, kapp_out: &Path) -> (f64, usize) {
     let root_dir = manifest.parent().expect("manifest parent dir");
     let cancel = CancellationToken::default();
 
@@ -233,99 +90,415 @@ fn run_kapp(manifest: &Path, kapp_out: &Path, seed: i64, expected: Option<i64>) 
         .to_application_bytes(&cancel)
         .expect("serialize KAPP bytes");
     fs::write(kapp_out, &bytes).expect("write KAPP");
-    let emit_ms = t_emit.elapsed().as_secs_f64() * 1000.0;
-    let kapp_len = bytes.len();
-    drop(bytes);
-    drop(artifact);
-    drop(checked);
-    drop(session);
+    (ms(t_emit), bytes.len())
+}
 
-    let disk_bytes = fs::read(kapp_out).expect("read KAPP");
-    let t_ver = Instant::now();
-    let verified = verify_executable(&disk_bytes, &[], &cancel).expect("verify KAPP");
-    let verify_ms = t_ver.elapsed().as_secs_f64() * 1000.0;
+#[derive(Default)]
+struct Options {
+    seed: i64,
+    expected: Option<i64>,
+    reload: Option<PathBuf>,
+    files: bool,
+    jit: bool,
+    entries: bool,
+    broad: bool,
+    deps: Vec<PathBuf>,
+}
 
-    let t_link = Instant::now();
-    let engine = portable::installation(Default::default(), &cancel)
-        .expect("standard providers")
-        .into_engine();
-    let program = engine.link(verified, &cancel).expect("link KAPP");
-    let link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+fn ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.0
+}
 
-    let t_run = Instant::now();
-    let mut actor = program.runtime(Default::default());
-    let main_fn = program
-        .bind::<(i64,), i64>("main_checksum")
-        .expect("bind main_checksum");
-    let val = actor
-        .call_with_cancel(main_fn, (seed,), &cancel)
-        .expect("run KAPP main_checksum");
-    let run_ms = t_run.elapsed().as_secs_f64() * 1000.0;
+type Entry = TypedFunc<(i64,), i64>;
 
-    if let Some(exp) = expected {
-        assert_eq!(
-            val, exp,
-            "KAPP checksum mismatch: got {val}, expected {exp}"
+struct Reading {
+    value: i64,
+    ms: f64,
+    jit_entries: u64,
+    transfers: Option<Value>,
+}
+
+fn call(actor: &mut Runtime, entry: Entry, opts: &Options, name: &'static str) -> Reading {
+    let _stage = observe::span(name);
+    if opts.entries {
+        actor.start_backend_observation();
+    }
+    let before = actor.jit_entries();
+    let start = Instant::now();
+    let value = actor
+        .call(entry, (opts.seed,))
+        .expect("call benchmark entry");
+    let elapsed = ms(start);
+    let transfers = actor.take_backend_observation().map(
+        |counts| json!({"interpreted": counts.interpreted, "jit": counts.jit, "aot": counts.aot}),
+    );
+    Reading {
+        value,
+        ms: elapsed,
+        jit_entries: actor.jit_entries() - before,
+        transfers,
+    }
+}
+
+struct Entries {
+    checksum: Entry,
+    broad: Option<Entry>,
+}
+
+impl Entries {
+    fn measure(&self, actor: &mut Runtime, opts: &Options) -> (Reading, Option<Reading>) {
+        let first = call(actor, self.checksum, opts, "sdk.next_call");
+        let broad = self
+            .broad
+            .map(|entry| call(actor, entry, opts, "host.broad"));
+        (first, broad)
+    }
+}
+
+// The SDK file route consumes supplied edits only. The original package
+// control rereads a mutable project, including its dependency closure.
+fn apply(
+    shared: &SharedProgram,
+    root: &Path,
+    patch: &PatchItem,
+    files: bool,
+) -> (f64, Option<String>) {
+    let target = root.join(&patch.file);
+    let backup = if files {
+        None
+    } else {
+        let original = (!patch.expect_ok).then(|| fs::read(&target).expect("backup"));
+        fs::write(&target, &patch.content).expect("write patch");
+        original
+    };
+    let before = (!patch.expect_ok).then(|| shared.patch_predecessor().expect("patch support"));
+    let stage = observe::span(match patch.kind.as_str() {
+        "fanout_l0" => "sdk.fanout",
+        "additive_decl" => "sdk.addition",
+        "invalid_rollback" => "sdk.rejection",
+        "restore_fanout" => "sdk.recovery",
+        _ => "sdk.leaf",
+    });
+    let start = Instant::now();
+    let result = if files {
+        shared.reload_files([(&patch.file, &patch.content)])
+    } else {
+        shared.reload_package()
+    };
+    let elapsed = ms(start);
+    drop(stage);
+    if let Some(backup) = backup {
+        fs::write(target, backup).expect("restore rejected patch");
+    }
+    if let Some(before) = before {
+        let error = result.expect_err("expected incompatible declaration");
+        assert!(
+            matches!(&error, Error::Preparation(e)
+                if matches!(&**e, EmbeddingError::Source {message}
+                    if message.starts_with("changed installed source declaration")
+                       && message.contains("leaf_salt"))),
+            "{error:?}"
         );
+        assert_eq!(shared.patch_predecessor(), Some(before));
+        (elapsed, Some(format_error(&error)))
+    } else {
+        result.unwrap_or_else(|e| panic!("{}: {}", patch.kind, format_error(&e)));
+        (elapsed, None)
+    }
+}
+
+fn reloads(
+    shared: &SharedProgram,
+    actor: &mut Runtime,
+    entries: &Entries,
+    manifest: &Path,
+    opts: &Options,
+    initial: (i64, Option<i64>),
+) -> (Vec<Value>, Option<Value>) {
+    let Some(path) = &opts.reload else {
+        return (Vec::new(), None);
+    };
+    let raw = fs::read_to_string(path).expect("read reload_patches.json");
+    let spec: PatchSpec = from_str(&raw).expect("parse reload_patches.json");
+    assert_eq!(opts.seed, spec.seed);
+    let root = manifest.parent().expect("manifest directory");
+    let hot_leaf = shared.bind::<(i64,), i64>("hot_leaf").unwrap();
+    let save = shared.bind::<(i64,), i64>("save_closure").unwrap();
+    let saved = shared.bind::<(), i64>("call_saved_closure").unwrap();
+    let captured = actor.call(save, (spec.seed,)).expect("save_closure");
+    let check_saved = |actor: &mut Runtime| {
+        let live = actor.call(hot_leaf, (spec.seed,)).expect("hot_leaf");
+        let got = actor.call(saved, ()).expect("call_saved_closure");
+        assert_eq!(got, mix64(captured, live), "retained closure");
+        got
+    };
+
+    let mut previous = initial;
+    let mut restore = None;
+    let mut reports = Vec::new();
+    for patch in &spec.patches {
+        if patch.kind == "fanout_l0" {
+            // Reverting only this body after rejection recreates the last
+            // leaf result. The intervening declaration has no callers.
+            let reverse = PatchItem {
+                kind: "restore_fanout".into(),
+                file: patch.file.clone(),
+                content: fs::read_to_string(root.join(&patch.file)).expect("original fanout"),
+                expect_ok: true,
+                expect_checksum_change: true,
+            };
+            restore = Some((reverse, previous));
+        }
+        let (elapsed, diagnostic) = apply(shared, root, patch, opts.files);
+        let (next, broad) = entries.measure(actor, opts);
+        let values = (next.value, broad.as_ref().map(|r| r.value));
+        assert_eq!(
+            values.0 != previous.0,
+            patch.expect_checksum_change,
+            "{}",
+            patch.kind
+        );
+        if !patch.expect_checksum_change {
+            assert_eq!(values, previous, "{}", patch.kind);
+        }
+        previous = values;
+        let retained = check_saved(actor);
+        reports.push(json!({
+            "kind": patch.kind, "ok": diagnostic.is_none(), "diagnostic": diagnostic,
+            "ms": elapsed, "call_ms": next.ms, "checksum": next.value, "retained": retained,
+            "jit_entries": next.jit_entries, "transfers": next.transfers,
+            "broad": values.1, "broad_ms": broad.as_ref().map(|r| r.ms),
+            "broad_jit_entries": broad.as_ref().map(|r| r.jit_entries),
+            "broad_transfers": broad.and_then(|r| r.transfers),
+        }));
     }
 
-    let report = json!({
-        "emit_ms": (emit_ms * 100.0).round() / 100.0,
-        "kapp_bytes": kapp_len,
-        "kapp_mib": ((kapp_len as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0,
-        "verify_ms": (verify_ms * 100.0).round() / 100.0,
-        "link_ms": (link_ms * 100.0).round() / 100.0,
-        "run_ms": (run_ms * 1000.0).round() / 1000.0,
-        "checksum": val,
+    let recovery = restore.map(|(reverse, expected)| {
+        let (elapsed, _) = apply(shared, root, &reverse, opts.files);
+        let (next, broad) = entries.measure(actor, opts);
+        let values = (next.value, broad.map(|r| r.value));
+        assert_eq!(values, expected, "operation after rejection");
+        let retained = check_saved(actor);
+        json!({"kind": reverse.kind, "ms": elapsed, "call_ms": next.ms,
+              "checksum": values.0, "broad": values.1, "retained": retained})
     });
-    println!("{report}");
+    (reports, recovery)
+}
+
+fn run_package(manifest: &Path, opts: &Options) -> Value {
+    let setup = observe::span("host.providers");
+    let start = Instant::now();
+    let builder = Engine::builder()
+        .with_stdlib()
+        .with_runtime_limits(RuntimeLimits {
+            max_heap_bytes: 512 * 1024 * 1024,
+            ..Default::default()
+        });
+    #[cfg(feature = "jit")]
+    let builder = if opts.jit {
+        builder.with_jit()
+    } else {
+        builder
+    };
+    let engine = builder
+        .build()
+        .unwrap_or_else(|e| panic!("engine build failed:\n{}", format_error(&e)));
+    let providers_ms = ms(start);
+    drop(setup);
+    let compile = observe::span("sdk.compile");
+    let shared = engine
+        .compile_package(manifest)
+        .unwrap_or_else(|e| panic!("compile_package failed:\n{}", format_error(&e)))
+        .into_shared();
+    let compile_ms = ms(start);
+    drop(compile);
+
+    let mut actor = shared.actor();
+    let entries = Entries {
+        checksum: shared.bind("main_checksum").expect("bind main_checksum"),
+        broad: opts
+            .broad
+            .then(|| shared.bind("broad_trace").expect("bind broad_trace")),
+    };
+    let cold = call(&mut actor, entries.checksum, opts, "host.call");
+    if let Some(expected) = opts.expected {
+        assert_eq!(cold.value, expected, "source checksum");
+    }
+    let warm_iters = 10;
+    let warm = Instant::now();
+    for _ in 0..warm_iters {
+        let v = actor
+            .call(entries.checksum, (opts.seed,))
+            .expect("warm main_checksum");
+        assert_eq!(v, cold.value);
+    }
+    let warm_ms = ms(warm) / f64::from(warm_iters);
+    let jit_entries = actor.jit_entries();
+    let broad = entries
+        .broad
+        .map(|entry| call(&mut actor, entry, opts, "host.broad"));
+    let initial = (cold.value, broad.as_ref().map(|r| r.value));
+    let (reloads, recovery) = reloads(&shared, &mut actor, &entries, manifest, opts, initial);
+
+    json!({
+        "jit": opts.jit, "compile_ms": compile_ms, "providers_ms": providers_ms,
+        "cold_ms": cold.ms, "warm_ms": warm_ms, "checksum": cold.value,
+        "jit_entries": jit_entries, "cold_jit_entries": cold.jit_entries,
+        "transfers": cold.transfers, "broad": initial.1, "broad_ms": broad.as_ref().map(|r| r.ms),
+        "broad_jit_entries": broad.as_ref().map(|r| r.jit_entries),
+        "broad_transfers": broad.and_then(|r| r.transfers),
+        "files": opts.files, "reloads": reloads, "recovery": recovery,
+    })
+}
+
+// This route takes only an executable graph. The combined control calls it
+// after export, with all compiler and project handles already dropped.
+fn run_artifact(path: &Path, opts: &Options) -> Value {
+    let cancel = CancellationToken::default();
+    let read = observe::span("host.read");
+    let start = Instant::now();
+    let disk = fs::read(path).expect("read executable");
+    let deps: Vec<_> = opts
+        .deps
+        .iter()
+        .map(|p| fs::read(p).expect("read companion"))
+        .collect();
+    let inputs: Vec<_> = deps.iter().map(Vec::as_slice).collect();
+    let bytes = disk.len() + inputs.iter().map(|b| b.len()).sum::<usize>();
+    let read_ms = ms(start);
+    drop(read);
+    let stage = observe::span("host.verify");
+    let verify = Instant::now();
+    let verified = verify_executable(&disk, &inputs, &cancel).expect("verify executable");
+    let verify_ms = ms(verify);
+    drop(stage);
+    drop(deps);
+    drop(disk);
+    let graph = verified.program();
+    let modules = graph.modules.len();
+    let functions = graph.functions.len();
+    let words = graph.functions.iter().map(|f| f.words.len()).sum::<usize>();
+    let generic_bodies = graph
+        .functions
+        .iter()
+        .filter(|f| !f.identity.arguments.is_empty())
+        .count();
+
+    let stage = observe::span("host.providers");
+    let providers = Instant::now();
+    let engine = portable::install(Selection::standard(), Default::default(), &cancel)
+        .expect("standard providers")
+        .into_engine();
+    #[cfg(feature = "jit")]
+    let engine = if opts.jit {
+        with_jit(engine).expect("initialize JIT")
+    } else {
+        engine
+    };
+    let providers_ms = ms(providers);
+    drop(stage);
+    let stage = observe::span("host.link");
+    let link = Instant::now();
+    let program = engine.link(verified, &cancel).expect("link executable");
+    let link_ms = ms(link);
+    drop(stage);
+    let stage = observe::span("host.bind");
+    let bind = Instant::now();
+    let mut actor = program.runtime(Default::default());
+    let main = program
+        .bind::<(i64,), i64>("main_checksum")
+        .expect("bind main_checksum");
+    let bind_ms = ms(bind);
+    drop(stage);
+    let cold = call(&mut actor, main, opts, "host.call");
+    let first_ms = ms(start);
+    if let Some(expected) = opts.expected {
+        assert_eq!(cold.value, expected, "artifact checksum");
+    }
+    let broad = opts.broad.then(|| {
+        let entry = program
+            .bind::<(i64,), i64>("broad_trace")
+            .expect("bind broad_trace");
+        call(&mut actor, entry, opts, "host.broad")
+    });
+    json!({
+        "bytes": bytes, "modules": modules, "functions": functions,
+        "generic_bodies": generic_bodies, "words": words,
+        "read_ms": read_ms, "verify_ms": verify_ms, "providers_ms": providers_ms,
+        "link_ms": link_ms, "bind_ms": bind_ms, "run_ms": cold.ms, "first_ms": first_ms,
+        "checksum": cold.value, "jit": opts.jit, "jit_entries": cold.jit_entries,
+        "transfers": cold.transfers, "broad": broad.as_ref().map(|r| r.value),
+        "broad_ms": broad.as_ref().map(|r| r.ms),
+        "broad_jit_entries": broad.as_ref().map(|r| r.jit_entries),
+        "broad_transfers": broad.and_then(|r| r.transfers),
+    })
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
+    let _observation = observe::start();
+    let _total = observe::span("host.total");
+    let mut args = env::args().skip(1);
+    let sub = args.next().unwrap_or_default();
+    let Some(path) = args.next() else {
         eprintln!(
-            "Usage:\n  mega_scale run <manifest> [--jit] [--seed N] [--expected N] [--reload-spec <json>]\n  mega_scale kapp <manifest> <kapp_out> [--seed N] [--expected N]"
+            "Usage: mega_scale (run MANIFEST [--reload-spec FILE [--files]] | kapp MANIFEST OUT | artifact PATH [--dep KBC]...) [--jit] [--entries] [--broad] [--seed N] [--expected N]"
         );
         process::exit(2);
-    }
-
-    let sub = args[1].as_str();
-    let mut seed = 1_234_567i64;
-    let mut expected: Option<i64> = None;
-    let mut use_jit = false;
-    let mut reload_spec: Option<PathBuf> = None;
-
-    let mut i = if sub == "kapp" { 4 } else { 3 };
-    while i < args.len() {
-        match args[i].as_str() {
-            "--jit" => use_jit = true,
+    };
+    let out = (sub == "kapp").then(|| args.next().expect("missing output"));
+    let mut opts = Options {
+        seed: 1_234_567,
+        ..Options::default()
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--jit" => opts.jit = true,
+            "--entries" => opts.entries = true,
+            "--broad" => opts.broad = true,
+            "--files" => opts.files = true,
             "--seed" => {
-                i += 1;
-                seed = args[i].parse().expect("invalid --seed");
+                opts.seed = args
+                    .next()
+                    .expect("missing seed")
+                    .parse()
+                    .expect("invalid seed")
             }
             "--expected" => {
-                i += 1;
-                expected = Some(args[i].parse().expect("invalid --expected"));
+                opts.expected = Some(
+                    args.next()
+                        .expect("missing checksum")
+                        .parse()
+                        .expect("invalid checksum"),
+                )
             }
-            "--reload-spec" => {
-                i += 1;
-                reload_spec = Some(PathBuf::from(&args[i]));
-            }
+            "--reload-spec" => opts.reload = Some(args.next().expect("missing spec").into()),
+            "--dep" => opts
+                .deps
+                .push(args.next().expect("missing companion").into()),
             other => panic!("unknown arg: {other}"),
         }
-        i += 1;
     }
-
-    match sub {
-        "run" => run_package(
-            Path::new(&args[2]),
-            use_jit,
-            seed,
-            expected,
-            reload_spec.as_deref(),
-        ),
-        "kapp" => run_kapp(Path::new(&args[2]), Path::new(&args[3]), seed, expected),
+    assert!(
+        !opts.jit || cfg!(feature = "jit"),
+        "build with the jit feature"
+    );
+    assert!(opts.deps.is_empty() || sub == "artifact");
+    assert!(opts.reload.is_none() || sub == "run");
+    assert!(!opts.files || opts.reload.is_some());
+    let path = Path::new(&path);
+    let report = match sub.as_str() {
+        "run" => run_package(path, &opts),
+        "artifact" => run_artifact(path, &opts),
+        "kapp" => {
+            let out = Path::new(out.as_ref().unwrap());
+            let (emit_ms, len) = emit_kapp(path, out);
+            let mut row = run_artifact(out, &opts);
+            row["emit_ms"] = json!(emit_ms);
+            row["kapp_bytes"] = json!(len);
+            row["kapp_mib"] = json!(len as f64 / (1024.0 * 1024.0));
+            row
+        }
         other => panic!("unknown subcommand: {other}"),
-    }
+    };
+    println!("{report}");
 }

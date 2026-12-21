@@ -11,6 +11,7 @@ use crate::{
     },
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
+use kagari_base::observe;
 use kagari_hir::{
     collections::HashSet,
     hir::{
@@ -219,10 +220,12 @@ impl BodyChecker<'_> {
                 continue;
             }
             let mut candidates = Vec::new();
+            observe::count("sema.inference_scans", 1);
             for implementation in self.aggregates.implementations() {
                 if self.interrupted() {
                     return;
                 }
+                observe::count("sema.inference_rows", 1);
                 if implementation.trait_type.declaration != interface.declaration {
                     continue;
                 }

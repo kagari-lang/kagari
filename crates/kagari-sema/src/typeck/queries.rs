@@ -21,6 +21,7 @@ use kagari_base::{
         definition::DefinitionId,
         wire::{PortableDefinitionError, PortableDefinitionRef, PortableDefinitionTable},
     },
+    observe,
 };
 use kagari_hir::{
     collections::HashSet,
@@ -360,6 +361,7 @@ pub(crate) struct Reads {
 impl Reads {
     pub(crate) fn validate(&self, inputs: TypeIndexes<'_>) -> Result<bool, Cancelled> {
         inputs.cancel.check()?;
+        let _stage = observe::span("sema.validate_reads");
         let Ok(bytes) = serialized_size(&self.definitions) else {
             return Ok(false);
         };
@@ -377,9 +379,11 @@ impl Reads {
             let Some(query) = query.map(|id| definitions.resolve(*id).ok()) else {
                 return Ok(false);
             };
+            observe::count("sema.read_probes", 1);
             let answer = budget.answer(&query, inputs);
             inputs.cancel.check()?;
             if answer != Some(*expected) {
+                observe::count("sema.read_mismatches", 1);
                 return Ok(false);
             }
         }

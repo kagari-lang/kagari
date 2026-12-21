@@ -25,6 +25,7 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
+    observe,
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
@@ -174,6 +175,7 @@ impl ProjectData {
         let mut environments =
             signatures.body_environments(&selected, self.inputs.const_limits(), cancel)?;
         let check = |id: FileId, environment| {
+            let _stage = observe::span("sema.file");
             cancel.check()?;
             analyze_parsed(
                 &signatures.files[&id],
@@ -187,6 +189,7 @@ impl ProjectData {
                 cancel,
             )
         };
+        let _stage = observe::span("sema.dispatch");
         let completed = if let Some(schedule) = schedule {
             schedule.run(environments, check, cancel)?
         } else {

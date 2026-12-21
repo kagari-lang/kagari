@@ -12,7 +12,7 @@ use crate::{
     declarations::{AuthoredDeclarations, Declarations},
     language::{SOURCE_ATTRIBUTES, items as language_items, types::validate_constructors},
 };
-use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS};
+use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS, observe};
 use kagari_hir::{
     imports::{
         ModuleGraph, ModuleImportFacts, catalog::NamespaceCatalog, collect::collect_declarations,
@@ -110,6 +110,7 @@ impl SemanticDb {
         let modules = lowered_files
             .values()
             .map(|file| file.lowering.lowered.as_ref());
+        let _stage = observe::span("hir.imports");
         let graph = ModuleGraph::build_with_limits(
             modules,
             source.packages(),
@@ -118,6 +119,7 @@ impl SemanticDb {
             None,
             prior.and_then(|prior| prior.catalog.upgrade()).as_deref(),
         )?;
+        drop(_stage);
         finish_declarations(lowered_files, graph, cancel)
     }
 }
@@ -127,6 +129,8 @@ pub(super) fn finish_declarations(
     graph: ModuleGraph,
     cancel: &CancellationToken,
 ) -> Result<(ModuleGraph, BTreeMap<FileId, ModuleEntry>), AnalysisError> {
+    let _stage = observe::span("sema.declarations");
+    observe::count("sema.modules", lowered_files.len());
     let mut files = BTreeMap::new();
     for (id, prepared) in lowered_files {
         cancel.check()?;

@@ -6,7 +6,7 @@ use crate::{
     modules::{SourceInput, SourceText},
     path,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_source::declaration_tree::DEFAULT_DIRECTORY;
 use std::{
     fs::{self, File},
@@ -177,6 +177,7 @@ impl SourceInput for FilesystemSources {
         max_bytes: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<SourceText>, PackageError> {
+        let _stage = observe::span("input.read");
         cancel.check()?;
         let Some(canonical) = self.canonical_path(relative)? else {
             return Ok(None);
@@ -210,6 +211,7 @@ impl SourceInput for FilesystemSources {
             })?;
             bytes.extend_from_slice(&chunk[..length]);
         }
+        observe::count("input.read_bytes", bytes.len());
         let text = String::from_utf8(bytes)
             .map_err(|error| PackageError::input(&origin, error.to_string()))?;
         cancel.check()?;

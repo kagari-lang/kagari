@@ -2,7 +2,7 @@
 
 pub mod incremental;
 
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit::emit_with_level,
@@ -142,6 +142,7 @@ impl<'a> Driver<'a> {
         inputs: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
+        let _stage = observe::span("driver.analyze");
         let source = inputs.source_snapshot(&mut session.sources.borrow_mut(), cancel)?;
         let source = match self.prior {
             Some(prior) => prior.share_documents(source, cancel)?,
@@ -186,6 +187,7 @@ impl<'a> Driver<'a> {
         analysis: &SourceAnalysis,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
+        let _stage = observe::span("driver.check");
         self.stage(CompileStage::TypeChecking, cancel)?;
         analysis.check_with_jobs(self.jobs.unwrap_or(NonZeroUsize::MIN), cancel)
     }
@@ -199,6 +201,7 @@ impl<'a> Driver<'a> {
     where
         'a: 'input,
     {
+        let _stage = observe::span("driver.lower");
         Lowered::new(checked, options, self)
     }
 
@@ -297,6 +300,7 @@ fn emit(
     options: &MirLoweringOptions,
     driver: Driver<'_>,
 ) -> CompileResult<VerifiedCompactProgram> {
+    let _stage = observe::span("driver.emit");
     let cancel = &options.cancel;
     driver.stage(CompileStage::BytecodeEmission, cancel)?;
     let program = emit_with_level(&mir, options.optimization.level, cancel)

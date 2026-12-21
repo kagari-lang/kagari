@@ -9,7 +9,7 @@ use crate::{
     storage::{directory, file},
 };
 use blake3::{Hash, Hasher};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use std::{
     fs::File,
     io::Read,
@@ -23,12 +23,14 @@ const COUNT: usize = 2;
 
 impl Ticket<'_> {
     pub(super) fn sessions(&self, cancel: &CancellationToken) -> Result<Vec<Vec<u8>>, CliError> {
+        let _stage = observe::span("session.read");
         let _guard = self.target.store.read(cancel)?;
         self.require_current()?;
         let scope = self.owner.scope()?;
         let mut previous = Vec::new();
         if receipt(&self.dir, &scope)?.is_some() {
             visit(&self.dir, &scope, cancel, |_, bytes| {
+                observe::count("session.read_bytes", bytes.len());
                 previous.push(bytes);
                 true
             })?;
@@ -119,6 +121,7 @@ pub(super) fn stage(
     blob: Vec<u8>,
     cancel: &CancellationToken,
 ) -> Result<Option<Staged>, CliError> {
+    let _stage = observe::span("session.stage");
     if blob.len() > LIMIT {
         return Ok(None);
     }

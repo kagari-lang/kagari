@@ -8,7 +8,7 @@ use crate::{
     error::EmbeddingError,
 };
 use blake3::Hasher;
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_package::snapshot::ProgramInputs;
@@ -45,6 +45,7 @@ impl QueryInputs<'_> {
         inputs: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<BodySession> {
+        let _stage = observe::span("session.open");
         let environment = session
             .analysis
             .borrow()
@@ -83,6 +84,7 @@ impl Driver<'_> {
         options: ArtifactOptions,
         queries: Option<QueryInputs<'_>>,
     ) -> CompileResult<PackageProduct> {
+        let _stage = observe::span("driver.build");
         let cancel = &options.lowering.cancel;
         let bodies = queries
             .map(|request| request.start(session, inputs, cancel))

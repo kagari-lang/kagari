@@ -3,7 +3,7 @@
 use crate::{CliError, args::ScriptBuild, embedding_error};
 use blake3::{Hash, Hasher};
 use kagari::{engine::source::driver::Profile, error::EmbeddingError};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::snapshot::ProgramInputs;
 #[cfg(not(target_os = "linux"))]
@@ -27,6 +27,7 @@ impl Toolchain {
     /// Hash once per request, including the linked compiler and its fixed
     /// lowering defaults. A workspace version alone cannot identify local builds.
     pub(super) fn capture(cancel: &CancellationToken) -> Result<Self, CliError> {
+        let _stage = observe::span("input.toolchain");
         check(cancel)?;
         // Linux binds the loaded image even after a rename. Other platforms
         // assume a trusted installation that remains in place while kg runs.
@@ -47,6 +48,7 @@ impl Toolchain {
         let mut hash = Hasher::new();
         let mut buffer = [0; 64 * 1024];
         let mut remaining = before.len();
+        observe::count("input.executable_bytes", remaining as usize);
         while remaining != 0 {
             check(cancel)?;
             let n = remaining.min(buffer.len() as u64) as usize;
@@ -107,6 +109,7 @@ impl Toolchain {
         kind: ArtifactKind,
         cancel: &CancellationToken,
     ) -> Result<String, CliError> {
+        let _stage = observe::span("input.match");
         check(cancel)?;
         let mut hash = self.key(
             "kagari CLI project build input v1",

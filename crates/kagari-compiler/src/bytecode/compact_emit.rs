@@ -16,7 +16,7 @@ use self::{
     function::Optimization,
     metadata::{Links, ModuleTables, Origins},
 };
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, observe, span::Span};
 use kagari_bytecode::{
     patch::{Directory, Patch},
     program::{CompactProgram, ModuleRef},
@@ -98,6 +98,7 @@ pub fn emit_with_roots(
     cancel: &CancellationToken,
 ) -> Result<CompactProgram, EmitError> {
     check_cancel(cancel)?;
+    let _stage = observe::span("compact.emit");
     let mut links = Links::new(mir, None, cancel)?;
     let mut program = lower(&links, level, cancel)?;
     links.close(&mut program, roots, cancel)?;
@@ -123,6 +124,7 @@ pub fn emit_patch(
     cancel: &CancellationToken,
 ) -> Result<EmittedPatch, EmitError> {
     check_cancel(cancel)?;
+    let _stage = observe::span("compact.patch");
     let mut links = Links::new(mir, Some(base), cancel)?;
     let mut fragment = lower(&links, level, cancel)?;
     links.close(&mut fragment, &[], cancel)?;
@@ -136,6 +138,7 @@ fn lower(
     level: OptLevel,
     cancel: &CancellationToken,
 ) -> Result<CompactProgram, EmitError> {
+    let _stage = observe::span("compact.lower");
     let mir = links.mir;
     let origins = Origins::new(mir.update_evidence().source_manifest.as_ref(), cancel)?;
     let mut functions = Vec::new();
@@ -171,6 +174,13 @@ fn lower(
         modules.push(links.module(module, tables, cancel)?);
     }
     links.direct_edges(&mut modules, &mut functions, foreign, cancel)?;
+    if observe::enabled() {
+        observe::count("compact.functions", functions.len());
+        observe::count(
+            "compact.words",
+            functions.iter().map(|function| function.words.len()).sum(),
+        );
+    }
     Ok(CompactProgram {
         overflow: mir.overflow(),
         root: links.module_ref(mir.root()),

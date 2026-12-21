@@ -41,7 +41,10 @@ use crate::{
     },
     types::TyExt,
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    observe,
+};
 use kagari_hir::{
     collections::HashMap,
     hir::{
@@ -790,6 +793,7 @@ pub(crate) fn check_bodies_controlled(
             {
                 // The declaration comparison already established that every
                 // installed local target is present in the candidate.
+                observe::count("sema.prior_bodies", 1);
                 memo.retain(owner, previous.hash);
                 type_table.install_body(arena, owner, previous.facts);
                 continue;
@@ -798,6 +802,7 @@ pub(crate) fn check_bodies_controlled(
             if let Some(cached) = key.and_then(|key| memo.get(key, lowered, owner))
                 && type_table.bind_body(arena, owner, &cached.facts, cancel)?
             {
+                observe::count("sema.memory_rebinds", 1);
                 project_diagnostics(&cached, lowered, owner, &mut diagnostics, cancel)?;
                 if !shared_valid && cached.facts.is_valid() {
                     type_table.set_body_validity(arena, owner, false);
@@ -830,6 +835,7 @@ pub(crate) fn check_bodies_controlled(
             #[cfg(test)]
             body_compute_checkpoint();
             cancel.check()?;
+            let _stage = observe::span("sema.check_function");
             let diagnostic_start = diagnostics.len();
             let mut env = BodyTypeEnv::default();
             if let Some(typed_function) = body_signatures.function(function.id) {
@@ -891,6 +897,7 @@ pub(crate) fn check_bodies_controlled(
                 let recorder = disk.as_ref().map(|_| Recorder::default());
                 checker.record_reads(recorder.as_ref());
                 checker.set_async(function.is_async);
+                observe::count("sema.body_checks", 1);
                 let mismatch = checker.solve_body(body, &mut env, typed_function);
                 checker.finish()?;
                 let body_span = lowered.module.block_span(body);

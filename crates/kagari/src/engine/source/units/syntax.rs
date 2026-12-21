@@ -15,7 +15,7 @@ use crate::{
     engine::source::inputs::{append_source_text, source_error},
     error::EmbeddingError,
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},
@@ -65,6 +65,7 @@ fn emit(
     if source.text().len() > MAX_SOURCE_DOCUMENT_BYTES {
         return Err(invalid("document too large"));
     }
+    let _stage = observe::span("pairs.syntax");
     let parsed =
         parse(source, ParseOptions::default(), cancel).map_err(|_| EmbeddingError::Cancelled)?;
     if !parsed.diagnostics().is_empty() {
@@ -214,6 +215,7 @@ pub(super) fn decode(
     // the virtual document. A valid parse alone would permit forged subtrees.
     let source = SourceFile::new_in_module(uri, text, owner)
         .map_err(|error| source_error(error.to_string()))?;
+    let _stage = observe::span("pairs.canonical");
     let mut expected = bytes;
     emit(&source, cancel, &mut |part| {
         expected = expected

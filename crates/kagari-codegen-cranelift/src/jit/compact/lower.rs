@@ -30,7 +30,7 @@ use cranelift_codegen::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_codegen::{
     compact::{
         graph::Polls,
@@ -100,6 +100,7 @@ pub(super) fn define_linked(
     bodies: &[Option<JitBody>],
     compilation: &Compilation,
 ) -> Result<Definition, BackendCompileError> {
+    let _stage = observe::span("jit.define");
     if body.param_count > body.slots.len() || body.ref_count > body.refs.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
