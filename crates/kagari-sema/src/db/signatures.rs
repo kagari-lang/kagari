@@ -343,7 +343,8 @@ pub(super) fn prepare_signatures(
         builder.add_module(
             &file.lowered,
             &file.declarations,
-            file.signatures.facts(),
+            &file.signatures,
+            &declared[id].diagnostics,
             cancel,
         )?;
         if file.declarations.derived_impls().next().is_some() {

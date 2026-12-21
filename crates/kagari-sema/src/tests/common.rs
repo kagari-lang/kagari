@@ -73,7 +73,8 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
         .add_module(
             lowered,
             &declarations,
-            signatures.facts(),
+            &signatures,
+            &[],
             &Default::default(),
         )
         .unwrap();

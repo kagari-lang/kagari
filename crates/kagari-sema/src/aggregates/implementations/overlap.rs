@@ -8,6 +8,7 @@ use crate::{
         implementations::ImplementationSignature,
     },
     declarations::Declarations,
+    language::attributes::DERIVABLE,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -25,7 +26,7 @@ use kagari_types::ty::{
     matching::{impl_headers_overlap, validate_overlap_header_shape},
     substitution::TypeTransformError,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
 
 #[cfg(test)]
 mod tests;
@@ -119,14 +120,12 @@ impl<'a> ImplementationOverlapIndex<'a> {
         // diagnostics projected onto each reporting source in provider order.
         let package = source.module_identity().package();
         if self.clean_packages.contains(package) {
-            let mut requested = BTreeSet::new();
-            for (_, request) in declarations.derived_impls() {
-                cancel.check()?;
-                if let Some(id) = visible.protocol(request.protocol) {
-                    requested.insert(id);
-                }
+            if declarations.derived_impls().next().is_none() {
+                return Ok(());
             }
-            for id in requested {
+            let mut protocols = DERIVABLE.map(|protocol| visible.protocol(protocol));
+            protocols.sort_unstable();
+            for id in protocols.into_iter().flatten() {
                 if let Some(local) = self
                     .traits
                     .get(id)

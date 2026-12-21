@@ -12,6 +12,7 @@ use kagari_types::{
 };
 
 use crate::{
+    AnalysisResult,
     aggregates::{
         candidates::{CandidateBuilder, CandidateIndexes},
         implementations::ImplementationSignature,
@@ -35,6 +36,7 @@ use kagari_hir::{
     imports::{ModuleGraph, SourceDeclRef, SourceItem, SourceUnit},
     lower::LoweredModule,
 };
+use kagari_source::diagnostic::{Diagnostic, Severity};
 use std::{
     borrow::Borrow,
     collections::{BTreeMap, BTreeSet},
@@ -479,7 +481,8 @@ impl CatalogBuilder {
         &mut self,
         lowered: &LoweredModule,
         declarations: &Declarations,
-        signatures: &ModuleSignatures,
+        signatures: &AnalysisResult<ModuleSignatures>,
+        header_diagnostics: &[Diagnostic],
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         cancel.check()?;
@@ -488,17 +491,21 @@ impl CatalogBuilder {
         };
         let identity = lowered.source.module_identity();
         let module = self.modules.entry(identity.clone()).or_default();
-        module.add_signatures(lowered, unit, declarations, signatures, cancel)?;
+        module.add_signatures(lowered, unit, declarations, signatures.facts(), cancel)?;
         // A canonical path alone is insufficient evidence for a generated method.
         for (&role, id) in declarations.language_items() {
-            // Recovery can drop failed bounds from both traits and methods.
-            // Only error-free signatures can establish a language contract.
-            if let Some(ResolvedName::Trait(item)) = declarations.definition_target(id)
-                && let Some(actual) = module.indexes.traits.get(id)
-                && !signatures
-                    .diagnostics()
-                    .iter()
-                    .any(|error| error.is_error_in(lowered, Item::Trait(item)))
+            // Both parser recovery and unresolved constraints can leave a
+            // plausible but incomplete trait. Consume the original errors.
+            let Some(ResolvedName::Trait(item)) = declarations.definition_target(id) else {
+                continue;
+            };
+            let span = lowered.module.item_site(Item::Trait(item)).full;
+            let mut errors = header_diagnostics.iter().chain(signatures.diagnostics());
+            if !errors.any(|d| {
+                d.severity == Severity::Error
+                    && d.span
+                        .is_some_and(|range| span.start <= range.start && range.end <= span.end)
+            }) && let Some(actual) = module.indexes.traits.get(id)
                 && shapes::valid(actual, role.protocol())
             {
                 self.language_items.insert(role, id.clone());

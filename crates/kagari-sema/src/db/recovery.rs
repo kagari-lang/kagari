@@ -73,7 +73,8 @@ pub(crate) fn recover_invalid_identity(
         .add_module(
             &prepared.lowered,
             &prepared.declarations,
-            prepared.signatures.facts(),
+            &prepared.signatures,
+            parsed.diagnostics(),
             &cancel,
         )
         .expect("uncancelled recovery signatures");

@@ -126,15 +126,6 @@ impl ItemAnchor {
 }
 
 impl AnchoredDiagnostic<ItemAnchor> {
-    pub(crate) fn is_error_in(&self, lowered: &LoweredModule, item: Item) -> bool {
-        self.severity == Severity::Error
-            && self
-                .anchor
-                .span(lowered)
-                .and_then(|site| self.range.at(site))
-                .is_some_and(|range| contains(lowered.module.item_site(item).full, range))
-    }
-
     /// Projects a signature diagnostic using the result's matching lowering.
     pub fn project(&self, lowered: &LoweredModule) -> Diagnostic {
         self.at(|anchor| anchor.span(lowered))

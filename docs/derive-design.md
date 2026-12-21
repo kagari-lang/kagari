@@ -513,6 +513,14 @@ controls passed with workspace Clippy, formatting and diff checks. A
 structure finding on a pending unattached DR03 test was resolved with
 explicit test imports. CI retains the full suite.
 
+**Review of 5d8bc2fac.** Parser recovery can also yield a valid-looking
+method with a missing parenthesis. Use the source-relative parser,
+declaration and signature diagnostics together at role admission and
+delete the intermediate anchor helper. The expanded retry test covers
+this input. Clean packages now query the four supported protocol slots
+once per requesting module and allocate no set per list. Ten role and
+coherence tests plus all four local checkpoint checks passed.
+
 * Before signature publication, allocate requests in the defining module.
   Use the existing anonymous impl occurrence space. On a fresh build,
   allocate authored impls first and derived impls in canonical owner and

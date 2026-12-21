@@ -22,7 +22,7 @@ pub(crate) struct Attributes {
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
-const DERIVABLE: [Protocol; 4] = [
+pub(crate) const DERIVABLE: [Protocol; 4] = [
     Protocol::Debug,
     Protocol::PartialEq,
     Protocol::Eq,
