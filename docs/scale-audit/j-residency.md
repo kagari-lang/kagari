@@ -104,6 +104,66 @@ grouping and relocation. Step 10 should measure vector slack before
 retaining a second representation for deferred projection. Keep the
 return, fault, fallback and GC consumers in [the backend review](k-backends.md).
 
+## 09 · Installed metadata
+
+The [06 control](#06--source-free-control) was replayed with the metadata
+changes alone against the same `be6d400a6` KBC. Rebuild the matching DLL
+for every instrumented loader. One sample per side, same setup, heap MiB.
+
+| Route | Installed before → after | Link peak before → after | Second broad trace before → after |
+| --- | ---: | ---: | ---: |
+| VM | 37.03 → 30.01 | 87.36 → 86.25 | 37.35 → 30.32 |
+| AOT | 37.74 → 30.71 | 89.83 → 86.87 | 37.89 → 30.86 |
+| Tiered | 92.13 → 84.71 | 147.98 → 146.88 | 92.49 → 85.07 |
+
+All three produced both 06 results and the edited value 59873961907.
+Cold and warm transfers matched, including the two interpreted calls
+after AOT replacement and the warmed tier's 7,197 JIT transfers.
+The changes affect shared definitions. Static cells, static root banks
+and application objects remain actor-owned. Most installed bytes saved
+are freed too late to reduce link peak by the same amount.
+
+- **PC maps.** [MethodSymbols](../../crates/kagari-runtime/src/code/symbols.rs)
+  and captured frames share one Arc for the version and exact word map.
+  A block covers 32 word PCs. Presence and run-start bits differ, so
+  an extension can carry its own range and a hole between two matching
+  ranges stays absent. Count preceding runs plus starts through the key.
+  Keep the sparse array when indexing would grow the payload or optional
+  reservation fails. This uses 3,558,068 payload bytes across 7,198 indexed
+  and 233 sparse or empty maps. Compare [HotSpot JDK 21+35](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/oops/method.hpp#L844-L873)
+  line deltas. A debugger needs borrowed exact byte ranges at arbitrary keys.
+- **Frame sites.** [Frame::access](../../crates/kagari-bytecode/src/verify/frame.rs)
+  uses the [instruction start rank technique](../../crates/kagari-bytecode/src/verify/positions.rs)
+  on ordinals. The VM index fell from 1,256,008 to 98,048 bytes with
+  the same 53,097 accesses. The 7,431 local body-index/function pairs
+  lost 118,896 bytes from the smaller symbols field. Keep slot and
+  lexical indexes distinct for replacement and retained execution.
+- **Root maps.** [HotSpot JDK 21+35](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/compiler/oopMap.cpp#L709-L743)
+  reuses identical consecutive maps. Here nonadjacent functions frequently
+  have equal complete maps. A temporary set in [projection and bundle
+  admission](../../crates/kagari-bytecode/src/native.rs) shares immutable
+  results by full equality after derivation. Drop the set before publishing.
+  The VM retained 140 allocations. Placement and usage stay per body,
+  with no change to dynamic roots or Watch visibility.
+
+For a separate diagnostic pass compare every key through the last key
+plus two words with the original sorted entries. Check each frame access
+against the old dense ordinal index. Time 16 scans per body with opaque
+indices and returned references. For 8,653,760 origin queries the flat
+and selected tables took 85.0 and 24.2 ms sequentially, 100.3 and 36.0 ms
+at `(i * 113) % length`. For 5,024,032 sequential frame lookups the dense
+and ranked tables took 5.19 and 7.09 ms. Accept that isolated lookup cost
+for 1.10 MiB less retained memory. Shared-host execution times varied
+substantially. These samples cannot establish an end-to-end speedup.
+
+Focused tests covered mixed dense and empty blocks, hole and span
+boundaries, wide calls, native return PCs, loop faults, aggregate GC,
+Watch masks, debugger stepping, parked and cold Futures across reload,
+Host field authority and snapshot cancellation. The restricted test
+source views now include the actual `alloc::string` dependencies. Host
+fault assertions resolve a body-local ordinal against the selected
+entry's lease. Workspace and platform matrices remain with CI.
+
 ## Current control flow
 
 ```mermaid

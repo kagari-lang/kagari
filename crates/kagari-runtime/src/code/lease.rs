@@ -40,7 +40,7 @@ impl PreparedFunc {
     #[inline]
     pub(crate) fn needs_transfer(&self, target: &Self) -> bool {
         (self.values.is_some() || target.values.is_some())
-            && !Arc::ptr_eq(&self.symbols.version.image, &target.symbols.version.image)
+            && !Arc::ptr_eq(&self.symbols.image, &target.symbols.image)
     }
 }
 

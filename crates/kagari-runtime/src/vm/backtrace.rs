@@ -50,7 +50,7 @@ impl fmt::Debug for ErrorTrace {
 }
 
 struct CapturedFrame {
-    symbols: MethodSymbols,
+    symbols: Arc<MethodSymbols>,
     pc: u32,
     tail_calls_elided: bool,
 }
@@ -58,9 +58,9 @@ struct CapturedFrame {
 impl CapturedFrame {
     fn resolve(&self) -> ErrorFrame {
         ErrorFrame {
-            image_id: self.symbols.version.image.image_id,
-            epoch: self.symbols.version.image.epoch,
-            function: Arc::clone(&self.symbols.version.function),
+            image_id: self.symbols.image.image_id,
+            epoch: self.symbols.image.epoch,
+            function: Arc::clone(&self.symbols.function),
             pc: self.pc as usize,
             tail_calls_elided: self.tail_calls_elided,
             source: self.symbols.source(self.pc as usize),
@@ -91,7 +91,7 @@ impl Execution<'_> {
             let body = self.body(frame);
             let pc = body.word_pc(frame.pc);
             frames.push(CapturedFrame {
-                symbols: body.symbols.clone(),
+                symbols: Arc::clone(&body.symbols),
                 pc: pc as u32,
                 tail_calls_elided: frame.tail_calls_elided(),
             });
@@ -154,7 +154,7 @@ fn dump_snapshot(execution: &Execution<'_>, stack: &[CallFrame], frames: &[Captu
     let omitted = stack.len() - frames.len();
     let _ = writeln!(out, "JIT_STACK,frames={},omitted={omitted}", frames.len());
     for (&frame, captured) in stack.iter().rev().zip(frames) {
-        let version = &captured.symbols.version.image;
+        let version = &captured.symbols.image;
         let _ = writeln!(
             out,
             "JIT_FRAME,{},reentry={},image={},epoch={},body={},word={},elided={}",

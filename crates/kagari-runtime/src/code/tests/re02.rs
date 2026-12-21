@@ -97,12 +97,8 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .child(staged.image.body_index(slot).unwrap(), target);
     let resume = owner.body(target).unwrap();
     assert!(resume.is_async);
-    assert_ne!(*resume.symbols.version.function, factory);
-    assert!(
-        staged
-            .bind_named(&resume.symbols.version.function)
-            .is_none()
-    );
+    assert_ne!(*resume.symbols.function, factory);
+    assert!(staged.bind_named(&resume.symbols.function).is_none());
     assert_eq!((resume.ref_param_count, resume.scalar_param_count), (2, 2));
 
     let pc = resume

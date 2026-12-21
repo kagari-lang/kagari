@@ -1,6 +1,6 @@
 //! Wire codec and pre-load admission for multi-body Compact bundles.
 
-use super::{jit::project, scalar::ProjectionError};
+use super::{RootMaps, jit::project, scalar::ProjectionError};
 use crate::verify::{ClosureEntry, VerifiedCompactProgram};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -329,6 +329,7 @@ pub fn verify_bodies(
     verified
         .try_reserve_exact(manifest.0.bodies.len())
         .map_err(|_| BundleError::Size)?;
+    let mut maps = RootMaps::default();
     for body in manifest.0.bodies {
         check()?;
         let function = body.function;
@@ -355,7 +356,10 @@ pub fn verify_bodies(
         match project(program, id, cancel) {
             Ok(projected) => verified.push(VerifiedBody {
                 metadata: body,
-                local_roots: projected.ssa.local_roots.map(|facts| facts.map),
+                local_roots: projected.ssa.local_roots.map(|mut facts| {
+                    maps.share(&mut facts.map);
+                    facts.map
+                }),
             }),
             Err(ProjectionError::Unsupported { .. }) => {
                 return Err(BundleError::Unsupported { function });

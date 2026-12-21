@@ -145,7 +145,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             .rev()
             .copied()
             .find_map(|frame| {
-                let function = &execution.body(frame).symbols.version.function;
+                let function = &execution.body(frame).symbols.function;
                 (function.declaration.module().package().as_str() != "kagari-core")
                     .then(|| Location::frame(execution.frame_lease(frame), frame))
             });

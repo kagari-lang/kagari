@@ -71,8 +71,33 @@ pub struct Frame {
     pub inputs: Box<[u16]>,
     homes: Box<[Option<Home>]>,
     stages: Box<[Stage]>,
-    sites: Box<[u32]>,
+    sites: Box<[Sites]>,
     accesses: Box<[Access]>,
+}
+
+/// Access rows are in instruction order. Each group of 32 ordinals
+/// records how many rows precede it and which positions have a row.
+#[derive(Debug, Default)]
+struct Sites {
+    first: u32,
+    present: u32,
+}
+
+impl Sites {
+    #[inline]
+    fn index(&self, ordinal: usize) -> Option<usize> {
+        let bit = 1 << (ordinal % 32);
+        (self.present & bit != 0)
+            .then(|| (self.first + (self.present & (bit - 1)).count_ones()) as usize)
+    }
+
+    fn insert(&mut self, ordinal: usize, index: usize) {
+        if self.present == 0 {
+            // There is at most one access per bounded Compact word.
+            self.first = index as u32;
+        }
+        self.present |= 1 << (ordinal % 32);
+    }
 }
 
 impl Frame {
@@ -113,7 +138,7 @@ impl Frame {
 
     #[inline]
     pub fn access(&self, ordinal: usize) -> Option<&Access> {
-        self.accesses.get(self.sites[ordinal] as usize)
+        Some(&self.accesses[self.sites[ordinal / 32].index(ordinal)?])
     }
 }
 
@@ -239,7 +264,8 @@ impl Frame {
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let flow = &product.flow[i];
-        let mut sites = Vec::with_capacity(product.decoded[i].len());
+        let mut sites = Vec::new();
+        sites.resize_with(product.decoded[i].len().div_ceil(32), Sites::default);
         let id = FunctionRef::new(i);
         let iteration = product.iterations.get(&id);
         let storage = product.groups.get(&id);
@@ -274,7 +300,6 @@ impl Frame {
                     Some(Action::Cell { .. })
                 )
             {
-                sites.push(u32::MAX);
                 continue;
             }
             let mut local = |slot| {
@@ -337,21 +362,40 @@ impl Frame {
                 && output.is_none()
                 && !(consumes && self.extent[0] > self.locals.roots)
             {
-                sites.push(u32::MAX);
-            } else {
-                sites.push(accesses.len() as u32);
-                accesses.push(Access {
-                    scalars: self.scalar_run(&inputs, output, cancel)?,
-                    inputs: inputs.into(),
-                    output,
-                    case: case as u16,
-                    consumes,
-                    projection,
-                });
+                continue;
             }
+            sites[ordinal / 32].insert(ordinal, accesses.len());
+            accesses.push(Access {
+                scalars: self.scalar_run(&inputs, output, cancel)?,
+                inputs: inputs.into(),
+                output,
+                case: case as u16,
+                consumes,
+                projection,
+            });
         }
         self.sites = sites.into();
         self.accesses = accesses.into();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Sites;
+
+    #[test]
+    fn site_rank_crosses_dense_empty_and_partial_blocks() {
+        let mut sites: [Sites; 4] = Default::default();
+        let rows: Vec<_> = (0..32).chain([32, 47, 63, 96, 99]).collect();
+        for (index, &ordinal) in rows.iter().enumerate() {
+            sites[ordinal / 32].insert(ordinal, index);
+        }
+        for ordinal in 0..100 {
+            assert_eq!(
+                sites[ordinal / 32].index(ordinal),
+                rows.iter().position(|&row| row == ordinal)
+            );
+        }
     }
 }

@@ -224,7 +224,7 @@ pub struct TaskOrigin {
 
 impl TaskOrigin {
     pub(super) fn from_body(body: &PreparedFunc) -> Self {
-        let version = &body.symbols.version;
+        let version = &body.symbols;
         Self {
             image_id: version.image.image_id,
             epoch: version.image.epoch,

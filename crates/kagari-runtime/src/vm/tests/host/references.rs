@@ -22,7 +22,7 @@ use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
-    code::{Bindings, NamedEntry, ProgramImage, StagedProgram},
+    code::{Bindings, CodeLease, NamedEntry, StagedProgram},
     host::{HostBindings, HostFault, HostFieldBinding, HostHandle, HostSchema, HostStore},
     vm::{
         Argument, ExecutionError, Fault, RuntimeLimits, Value, Vm,
@@ -30,7 +30,7 @@ use crate::{
     },
 };
 
-use super::{compile_with_host_provider, run_ref};
+use super::{compile_with_host_provider, entry_code, run_ref};
 
 const URI: &str = "compact-kernel-host-references.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-host-references.kgr");
@@ -134,6 +134,9 @@ impl ReferenceFields {
                                 | "cmp"
                                 | "result"
                                 | "convert"
+                                | "char"
+                                | "str"
+                                | "fmt"
                         )
                     )
                     || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"])
@@ -228,7 +231,7 @@ fn host_string_snapshots_survive_gc_and_preparation_cancellation_follows_policy(
         &cancel,
     );
     if EXECUTION_CANCELLATION {
-        let fault = field_fault(&vm.active, result, Opcode::HostSetFieldRef);
+        let fault = field_fault(entry_code(&vm, &rename), result, Opcode::HostSetFieldRef);
         assert!(matches!(fault, Fault::Cancelled), "{fault:?}");
     } else {
         assert!(matches!(result, Ok(Value::Unit)));
@@ -299,7 +302,7 @@ fn host_field_handle_transfers_preserve_authority_and_reject_invalid_inputs() {
         &[Argument::Ref(&returned), Argument::Scalar(10)],
         &cancel,
     );
-    let fault = field_fault(&vm.active, error, Opcode::HostSetFieldScalar);
+    let fault = field_fault(entry_code(&vm, &write), error, Opcode::HostSetFieldScalar);
     assert!(
         matches!(fault, Fault::Host(HostFault::Readonly)),
         "{fault:?}"
@@ -312,7 +315,7 @@ fn host_field_handle_transfers_preserve_authority_and_reject_invalid_inputs() {
         &[Argument::Ref(&owner_root)],
         &cancel,
     );
-    let fault = field_fault(&vm.active, error, Opcode::HostSetFieldRef);
+    let fault = field_fault(entry_code(&vm, &set), error, Opcode::HostSetFieldRef);
     assert!(
         matches!(fault, Fault::Host(HostFault::ScopedRetention)),
         "{fault:?}"
@@ -321,7 +324,7 @@ fn host_field_handle_transfers_preserve_authority_and_reject_invalid_inputs() {
 
     vm.remove_host(handle).unwrap();
     let error = vm.run_named(&read, &[Argument::Ref(&owner_root)], &cancel);
-    let fault = field_fault(&vm.active, error, Opcode::HostGetFieldRef);
+    let fault = field_fault(entry_code(&vm, &read), error, Opcode::HostGetFieldRef);
     assert!(
         matches!(fault, Fault::Host(HostFault::StaleHandle)),
         "{fault:?}"
@@ -338,25 +341,19 @@ fn host_field_handle_transfers_preserve_authority_and_reject_invalid_inputs() {
             ..Holder::default()
         };
         let error = vm.run_scoped_host(&holder, &mut value, &read, &[], &cancel);
-        let fault = field_fault(&vm.active, error, Opcode::HostGetFieldRef);
+        let fault = field_fault(entry_code(&vm, &read), error, Opcode::HostGetFieldRef);
         assert!(matches!(fault, Fault::Host(e) if e == expected));
     }
     assert_idle(vm.dedicated.as_deref().unwrap());
 }
 
-fn field_fault(
-    image: &ProgramImage,
-    result: Result<Value, ExecutionError>,
-    opcode: Opcode,
-) -> Fault {
+fn field_fault(code: &CodeLease, result: Result<Value, ExecutionError>, opcode: Opcode) -> Fault {
     let Err(error) = result else {
         panic!("expected {opcode:?} to trap");
     };
     let location = error.location.unwrap();
     assert_eq!(
-        image
-            .code
-            .body(location.body)
+        code.body(location.body)
             .unwrap()
             .instruction(location.pc)
             .opcode(),

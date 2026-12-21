@@ -193,15 +193,7 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
         panic!("inherited helper must keep its defining unit");
     };
     assert_eq!(
-        Target::Script(
-            unit.body(*index)
-                .unwrap()
-                .symbols
-                .version
-                .function
-                .as_ref()
-                .clone()
-        ),
+        Target::Script(unit.body(*index).unwrap().symbols.function.as_ref().clone()),
         helper.0
     );
 

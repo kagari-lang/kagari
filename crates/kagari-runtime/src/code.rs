@@ -63,7 +63,7 @@ use self::{
     reload::{Catalog, descriptions::Labels},
     slots::BindingPages,
     statics::StaticSlots,
-    symbols::{ImageSymbols, MethodSymbols, MethodVersion},
+    symbols::{ImageSymbols, MethodSymbols},
 };
 use super::{
     compact::jit::{JitPreparationConfig, JitPreparationError, tier::Body},
@@ -762,7 +762,7 @@ pub(super) struct PreparedFunc {
     /// Pin the dispatch identity while the defining unit is reachable.
     closure_tag: Option<Box<Tag>>,
     pub(super) signature: Signature,
-    pub(super) symbols: MethodSymbols,
+    pub(super) symbols: Arc<MethodSymbols>,
     pub(super) entry_pc: ExecPc,
     pub(super) is_async: bool,
     /// The installation's policy, also available to a retained or inlined body.
@@ -1013,13 +1013,7 @@ impl PreparedFunc {
                 [refs, scalars]
             }),
             signature: body.signature,
-            symbols: MethodSymbols {
-                version: Arc::new(MethodVersion {
-                    function: Arc::new(body.identity),
-                    image: Arc::clone(link.symbols),
-                }),
-                origins: body.debug.origins.into(),
-            },
+            symbols: MethodSymbols::new(body.identity, link.symbols, body.debug.origins, cancel)?,
             entry_pc: projection.start(entry_pc),
             is_async: body.role == BodyRole::Resume,
             overflow: link.overflow,

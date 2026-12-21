@@ -749,17 +749,10 @@ same artifacts on VM and reloadable AOT before changing backend defaults.
   cover both fingerprint domains and remove the expanded-operand debit.
   [Suspension, forward state and Watch](scale-audit/i-verifier.md#08--forward-state-suspension-and-watch-replay)
   now use bounded work and the ordinary root solver shares the backward
-  pass machinery. All four threshold pairs passed. Keep ordered Switch arms for dispatch. Carry distinct targets
-  through [VM predecessor and root recording](scale-audit/i-verifier.md)
-  before relaxing expansion admission. Compare repeated and distinct
-  targets, including a second use at a different PC. Measure retained
-  Await maps separately from non-overlapping forward and backward scratch.
-  Validate scalar-only Watch locations without allocating reference demand
-  where unnecessary. Release optional rows on downgrade. Preserve program
-  masks, checked allocation, cancellation and the four threshold pairs.
-- **09.** Compare [exact span runs and sparse access sites](scale-audit/j-residency.md)
-  at low and high density. Confirm every original PC and range. Count
-  shared images separately from per-actor static cells and root banks.
+  pass machinery. All four threshold pairs passed.
+- **09.** [Exact span runs, sparse access sites and shared root maps](scale-audit/j-residency.md#09--installed-metadata)
+  reduced the VM's installed heap by 7.02 MiB in the 06 control. Every
+  key and frame access matched the original. Actor storage stays local.
 - **10.** [Tiering can retain SSA before a call](scale-audit/k-backends.md).
   Compare delayed projection with the bytes of verified inputs it would
   keep alive. Count first-call latency, grouped roots and actual fallback

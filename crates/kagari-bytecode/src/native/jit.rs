@@ -11,7 +11,7 @@ mod tests;
 
 use self::managed::Layouts;
 use super::{
-    check,
+    RootMaps, check,
     scalar::{ProjectionError, Rejection, constant},
     ssa::definitions::Definitions,
 };
@@ -83,7 +83,7 @@ impl ProjectionFacts {
         cancel: &CancellationToken,
     ) -> Result<Self, ProjectionError> {
         cancel.check()?;
-        let projected = if let Some(request) = jit {
+        let mut projected = if let Some(request) = jit {
             project_bodies(product, request, cancel)?
         } else {
             Vec::new()
@@ -92,8 +92,17 @@ impl ProjectionFacts {
         local_roots
             .try_reserve_exact(product.body_count())
             .map_err(|_| ProjectionError::Allocation("local root maps"))?;
+        let mut maps = RootMaps::default();
         for (index, body) in product.program().functions.iter().enumerate() {
             cancel.check()?;
+            let native = projected
+                .get_mut(index)
+                .and_then(Option::as_mut)
+                .and_then(|body| body.ssa.local_roots.as_mut())
+                .map(|facts| {
+                    maps.share(&mut facts.map);
+                    &facts.map
+                });
             if body.refs.is_empty() || body.role == BodyRole::Resume {
                 local_roots.push(None);
                 continue;
@@ -104,11 +113,7 @@ impl ProjectionFacts {
             } else if let Some(image) = aot {
                 image.entry(index).and_then(JitEntry::local_roots)
             } else {
-                projected
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .and_then(|body| body.ssa.local_roots.as_ref())
-                    .map(|facts| &facts.map)
+                native
             };
             local_roots.push(match prepared {
                 Some(map) => Some(Arc::clone(map)),
@@ -117,7 +122,11 @@ impl ProjectionFacts {
                     .map_err(|error| match error {
                         VerifyError::Cancelled => ProjectionError::Cancelled,
                         error => ProjectionError::Roots(error),
-                    })?,
+                    })?
+                    .map(|mut map| {
+                        maps.share(&mut map);
+                        map
+                    }),
             });
         }
         Ok(Self {

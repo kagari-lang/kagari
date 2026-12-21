@@ -22,13 +22,13 @@ pub struct Usage {
 
 /// Order local uses, suspended calls and successful continuations at
 /// one original word. Only a call can have a suspended position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Point {
     pc: u32,
     phase: Phase,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Phase {
     Before,
     Suspended,
@@ -63,14 +63,14 @@ impl Point {
 
 /// Points since the preceding run through this point (inclusive)
 /// have the same live bits. Missing trailing runs are empty.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Run {
     pub through: Point,
     pub live: u64,
 }
 
 /// Each lane covers 64 consecutive declarations in the defining body.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct LocalRoots {
     pub locals: usize,
     pub lanes: Box<[Box<[Run]>]>,

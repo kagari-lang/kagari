@@ -298,9 +298,9 @@ impl Location {
     fn at(lease: &CodeLease, index: BodyIndex, pc: usize, origin_pc: usize, tail: bool) -> Self {
         let body = lease.body(index).expect("selected compact body");
         Self {
-            image_id: body.symbols.version.image.image_id,
-            epoch: body.symbols.version.image.epoch,
-            function: body.symbols.version.function.clone(),
+            image_id: body.symbols.image.image_id,
+            epoch: body.symbols.image.epoch,
+            function: body.symbols.function.clone(),
             body: lease.local_index(index),
             pc,
             tail_calls_elided: tail,
