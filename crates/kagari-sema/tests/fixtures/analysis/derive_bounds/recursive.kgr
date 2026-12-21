@@ -2,9 +2,14 @@ use core::hash::Hash;
 use core::option::Option;
 
 #[derive(Hash)]
+struct Wrap<U> {
+    val content: U,
+}
+
+#[derive(Hash)]
 enum Chain<T> {
     End,
-    Next(T, Chain<T>),
+    Next(T, Wrap<Chain<T>>),
 }
 
 #[derive(Hash)]
@@ -32,9 +37,13 @@ struct Link<N, Tag> {
     val next: N,
 }
 
-impl<N: Hash, Tag: Allowed> Hash for Link<N, Tag> {
+trait Accepts<N> {}
+
+impl<N: Hash> Accepts<N> for i32 {}
+
+impl<N, Tag: Allowed> Hash for Link<N, Tag> where i32: Accepts<N> {
     fn hash(self) -> i64 {
-        self.next.hash()
+        0
     }
 }
 
@@ -43,7 +52,22 @@ struct Ring<T> {
     val link: Link<Ring<T>, T>,
 }
 
+trait Step {
+    type Next;
+}
+
+impl Step for i32 {
+    type Next = i32;
+}
+
+#[derive(Hash)]
+enum Stable<T: Step> where T::Next: Step<Next = T::Next> {
+    End,
+    More(T, Stable<T::Next>),
+}
+
 struct Samples {
+    val stable: Stable<i32>,
     val chain_int: Chain<i32>,
     val chain_float: Chain<f64>,
     val node_int: Node<i32>,

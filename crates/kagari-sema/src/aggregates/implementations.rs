@@ -62,7 +62,7 @@ pub struct ImplementationSearchContext<'a> {
 }
 
 /// Per-search candidate/depth accounting, caller assumptions and guarded intrinsic-default exploration.
-struct SearchBudget<'a> {
+pub(super) struct SearchBudget<'a> {
     checks_left: usize,
     depth: usize,
     limits: ImplementationSearchLimits,
@@ -78,7 +78,9 @@ struct SearchBudget<'a> {
 }
 
 impl<'a> SearchBudget<'a> {
-    fn new(context: ImplementationSearchContext<'a>) -> Result<Self, ImplementationSearchError> {
+    pub(super) fn new(
+        context: ImplementationSearchContext<'a>,
+    ) -> Result<Self, ImplementationSearchError> {
         context
             .cancel
             .check()
@@ -241,9 +243,9 @@ pub struct ImplementationSignature {
 /// Outgoing obligations for a potential derive cycle. A matched header is
 /// provisional until ordinary search has proved the original requirement.
 #[derive(Default)]
-pub(crate) struct DeriveDependencies {
-    pub(crate) implementation: Option<DefinitionId>,
-    pub(crate) requirements: Vec<(Ty, NominalTy)>,
+pub(super) struct DeriveDependencies {
+    pub(super) implementation: Option<(DefinitionId, TypeSubstitution)>,
+    pub(super) requirements: Vec<(Ty, NominalTy)>,
 }
 
 enum ImplementationMatch {

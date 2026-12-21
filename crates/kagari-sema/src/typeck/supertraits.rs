@@ -19,6 +19,7 @@ use crate::{
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
+    collections::HashMap,
     hir::item::{Item, Module, behavior::TraitDef},
     lower::LoweredModule,
 };
@@ -167,6 +168,7 @@ pub(crate) fn validate(
             cancel,
         };
         if let Some(request) = request {
+            let mut proofs = HashMap::default();
             visit_members(
                 catalog,
                 &lowered.module,
@@ -177,10 +179,13 @@ pub(crate) fn validate(
                     if ty.is_unresolved() {
                         return Ok(());
                     }
-                    if !matches!(
-                        catalog.proves_requirement(&implementation.trait_type, &ty, search),
-                        Ok(true)
-                    ) {
+                    let holds = proofs.entry(ty).or_insert_with_key(|ty| {
+                        matches!(
+                            catalog.proves_requirement(&implementation.trait_type, ty, search),
+                            Ok(true)
+                        )
+                    });
+                    if !*holds {
                         cancel.check()?;
                         diagnostics.push(
                             Diagnostic::error(DiagnosticKind::InvalidDerive {

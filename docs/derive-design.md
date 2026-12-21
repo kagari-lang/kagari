@@ -591,6 +591,29 @@ Full suites and platform matrices remain in CI.
 header is malformed. The rejection itself is correct. DR08 owns the
 diagnostic wording and must preserve the original header error.
 
+**Review of deca7dcfa.** Reproduced a rejected valid Ring through
+`i32: Accepts<Ring<T>>`. The applied trait, not just its receiver, can
+carry an open input. Track distinct full goals with reverse edges under
+one member search budget, including blankets on bare parameters. Shared
+branches and manual cycles no longer expand once per path. For an applied
+derived wrapper such as `Wrap<Chain<T>>`, inspect the wrapper's actual
+open members under the matched substitution. A phantom argument cannot
+supply an edge. Plain binder renamings use the original graph. A separate
+probe confirmed a false growth diagnostic on `Node<T::Next>` with an
+equality fixing the next projection. Normalize the repeated application
+before calling it growth and retain the specialized member requirements.
+
+Closed headers skip graph construction. Identical member types share
+discovery and final proof within the same implementation scope. Ordinary
+proof still checks the original obligations and reports failing sites.
+Drop identity propagation and process the remaining edges by component
+with cancellation and checked queue growth. The strengthened recursive
+fixture and ten related solver cases passed. All checkpoint checks passed
+on the integrated tree after formatting pending update tests. The
+intermediate commit keeps the pre-activation test gate count aligned.
+DR08 also owns carrying failed member evidence through equality operators
+and qualified calls, where current selection drops that detail.
+
 * Build requirements per receiver and protocol from resolved member types.
   Normalize aliases and projections using the existing [solver](../crates/kagari-sema/src/typeck/trait_solver.rs).
   Preserve open composite predicates. Check independent closed

@@ -113,13 +113,14 @@ fn derived_recursive_bounds_retry_after_cancellation_and_require_external_proofs
     assert!(project.signature_reuse().is_none());
 
     let cancel = CancellationToken::default();
-    let errors = after_gates(file.signature_diagnostics(&cancel).unwrap(), 5);
+    let errors = after_gates(file.signature_diagnostics(&cancel).unwrap(), 7);
     assert!(errors.is_empty(), "{errors:?}");
     let aggregates = file.aggregates(&cancel).unwrap();
     let catalog = aggregates.scope(&cancel).unwrap();
     check_applications(
         &catalog,
         &[
+            ("stable", Protocol::Hash, true),
             ("chain_int", Protocol::Hash, true),
             ("chain_float", Protocol::Hash, false),
             ("node_int", Protocol::Hash, true),

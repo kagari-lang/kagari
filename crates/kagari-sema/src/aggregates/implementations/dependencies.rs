@@ -1,7 +1,7 @@
 //! Single-step dependency discovery before derived headers are sealed.
 
 use super::{
-    DeriveDependencies, ImplementationSearchContext, ImplementationSearchError, SearchBudget,
+    DeriveDependencies, ImplementationMatch, ImplementationSearchError, SearchBudget,
     search::RootSearch,
 };
 use crate::aggregates::CatalogView;
@@ -12,7 +12,7 @@ use kagari_types::{
 };
 
 impl DeriveDependencies {
-    fn record(
+    pub(in crate::aggregates) fn record(
         &mut self,
         actual: &Ty,
         required: NominalTy,
@@ -31,17 +31,17 @@ impl CatalogView<'_> {
     /// Discover the prerequisites of a normalized, potentially recursive goal.
     /// Coherence rules out competing headers. During recovery leave ambiguous
     /// goals intact for ordinary proof against the completed catalog.
-    pub(crate) fn derive_dependencies(
+    pub(in crate::aggregates) fn derive_dependencies(
         &self,
         receiver: &Ty,
         required: &NominalTy,
-        context: ImplementationSearchContext<'_>,
+        budget: &mut SearchBudget<'_>,
     ) -> Result<DeriveDependencies, ImplementationSearchError> {
-        let mut budget = SearchBudget::new(context)?;
+        budget.check_cancel()?;
         if receiver.is_unresolved()
             || required.is_unresolved()
             || budget.assumes(required, receiver)
-            || RootSearch::receiver_bound_holds(self, receiver, required, &mut budget)?
+            || RootSearch::receiver_bound_holds(self, receiver, required, budget)?
         {
             return Ok(DeriveDependencies::default());
         }
@@ -55,31 +55,28 @@ impl CatalogView<'_> {
         }
         let mut visiting = HashSet::default();
         let mut dependencies = DeriveDependencies::default();
-        for candidate in self.implementation_candidates(required, receiver, context.cancel) {
+        for candidate in self.implementation_candidates(required, receiver, budget.cancel) {
             let candidate = candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
             let mut pending = DeriveDependencies::default();
-            if self
-                .match_candidate(
-                    candidate,
-                    required,
-                    receiver,
-                    &mut visiting,
-                    &mut budget,
-                    |required, actual, _, budget| {
-                        if protocol == Some(Protocol::Debug) {
-                            // A manual method with unsatisfied bounds falls back.
-                            Ok(true)
-                        } else {
-                            pending.record(actual, required, budget)
-                        }
-                    },
-                )?
-                .is_exact()
-            {
+            if let ImplementationMatch::Exact(matched) = self.match_candidate(
+                candidate,
+                required,
+                receiver,
+                &mut visiting,
+                budget,
+                |required, actual, _, budget| {
+                    if protocol == Some(Protocol::Debug) {
+                        // A manual method with unsatisfied bounds falls back.
+                        Ok(true)
+                    } else {
+                        pending.record(actual, required, budget)
+                    }
+                },
+            )? {
                 if dependencies.implementation.is_some() {
                     return Ok(DeriveDependencies::default());
                 }
-                pending.implementation = Some(candidate.id.clone());
+                pending.implementation = Some((candidate.id.clone(), matched));
                 dependencies = pending;
             }
         }
@@ -93,7 +90,7 @@ impl CatalogView<'_> {
                 protocol,
                 receiver,
                 &mut visiting,
-                &mut budget,
+                budget,
                 |member, _, budget| dependencies.record(member, required.clone(), budget),
             )?;
         }
