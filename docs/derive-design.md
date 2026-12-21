@@ -1179,6 +1179,22 @@ The 13 evaluation cases passed with the coverage feature set
 `stdlib,jit,cancellation`. The inventory recognized 296 inputs.
 Structure, formatting, workspace Clippy and diff checks passed.
 
+**Final review of 29483d8b9 and ea909d61b.** The editor lookup review
+found no remaining blocker. In the compiler, the checked Core slots
+take only Self parameters. Apply the implementation type once, keep the
+concreteness check and share the encoded receiver between parameters,
+projections and the tag prefix. Counting receiver substitutions in these
+paths, PartialEq drops from four to one and Debug and Hash from three
+to one. Member instantiation remains separate. No timing claim follows
+from these call counts. The tag test now includes another generic enum
+with the same variant names. Six distinct inputs survive reordering.
+
+Five compiler cases, one reopened incremental case, four composition
+cases (including cancellation and trap recovery), one real JIT update
+and the separate Cranelift AOT case passed. The fixture format check,
+structure, workspace Clippy, formatting and diff checks passed. The
+remaining CI matrix and shared representation limits move to the roadmap.
+
 ### Checkpoint policy
 
 Use [repository acceptance](../AGENTS.md#validation-and-execution) and

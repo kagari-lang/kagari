@@ -112,6 +112,14 @@ pub(crate) fn lower_derived<'a>(
         .ok_or(MirLoweringError::MissingBinding("derived implementation"))?;
     let span = derived.request.site;
     let receiver = planner.argument(&implementation.for_type, &instance.substitution, span)?;
+    // The checked Core slots take only Self parameters. Apply and encode
+    // that type once for both the signature and the member projections.
+    let receiver = planner.encode_type(&receiver);
+    if !receiver.is_concrete() {
+        return Err(MirLoweringError::MissingBinding(
+            "concrete nominal instance",
+        ));
+    }
     let method = catalog
         .trait_method(derived.slot)
         .ok_or(MirLoweringError::MissingBinding("derived method slot"))?;
@@ -123,13 +131,7 @@ pub(crate) fn lower_derived<'a>(
     };
     let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     for parameter in &method.params {
-        let ty = parameter.ty.with_self(&method.owner, &receiver);
-        lowerer.add_parameter(
-            parameter.name.clone(),
-            lowerer.semantic_type(&ty)?,
-            span,
-            None,
-        );
+        lowerer.add_parameter(parameter.name.clone(), receiver.clone(), span, None);
     }
     if !lowerer.close_impossible_entry() {
         lowerer.with_debug_span(span, |lowerer| {

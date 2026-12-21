@@ -103,7 +103,6 @@ impl FunctionLowerer<'_, '_> {
     ) -> Lowered {
         let mut join = Join::Unreached;
         let mut failure = None;
-        let owner = self.nominal_instance(receiver)?;
         self.planner
             .record_concrete_layout(receiver.clone(), method.request.site);
         match receiver.kind() {
@@ -130,7 +129,7 @@ impl FunctionLowerer<'_, '_> {
                 let case = DerivedCase {
                     protocol: method.request.protocol,
                     hash_prefix: None,
-                    owner: &owner,
+                    owner: nominal,
                     variant: None,
                     members: &members,
                 };
@@ -152,7 +151,7 @@ impl FunctionLowerer<'_, '_> {
                     .zip(nominal.arguments.iter().cloned())
                     .collect();
                 let prefix = (method.request.protocol == Protocol::Hash)
-                    .then(|| self.enum_hash_prefix(&owner))
+                    .then(|| self.enum_hash_prefix(nominal))
                     .transpose()?;
                 for variant in &contract.variants {
                     self.planner.check()?;
@@ -172,16 +171,16 @@ impl FunctionLowerer<'_, '_> {
                     let case = DerivedCase {
                         protocol: method.request.protocol,
                         hash_prefix: prefix.as_deref(),
-                        owner: &owner,
+                        owner: nominal,
                         variant: Some(variant),
                         members: &members,
                     };
                     let next = self.new_block();
                     self.with_debug_span(method.variant_span(variant.slot), |this| {
-                        this.derived_variant(&owner, variant.slot, args[0], next);
+                        this.derived_variant(nominal, variant.slot, args[0], next);
                         if method.request.protocol == Protocol::PartialEq {
                             let fail = *failure.get_or_insert_with(|| this.new_block());
-                            this.derived_variant(&owner, variant.slot, args[1], fail);
+                            this.derived_variant(nominal, variant.slot, args[1], fail);
                         }
                     });
                     let result = self.derived_case(&case, args, &mut failure)?;

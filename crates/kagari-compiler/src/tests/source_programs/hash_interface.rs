@@ -172,21 +172,15 @@ fn enum_hash_inputs_follow_symbolic_variants_and_applied_owners() {
                         })
                     })
                     .expect("the unit case supplies its tag to the hash tuple");
-                inputs.insert(
-                    (
-                        enumeration.arguments[0].clone(),
-                        names[*variant].to_string(),
-                    ),
-                    tag,
-                );
+                inputs.insert((enumeration.clone(), names[*variant].to_string()), tag);
             }
         }
         inputs
     };
     // Inspect inputs before runtime mixing. Unequal values can have equal hashes.
     let original = tags(source, ["Clear", "Set"]);
-    assert_eq!(original.len(), 4);
-    assert_eq!(original.values().collect::<HashSet<_>>().len(), 4);
+    assert_eq!(original.len(), 6);
+    assert_eq!(original.values().collect::<HashSet<_>>().len(), 6);
     let reordered = source.replace("Clear,\n    Set,", "Set,\n    Clear,");
     assert_eq!(original, tags(&reordered, ["Set", "Clear"]));
 }

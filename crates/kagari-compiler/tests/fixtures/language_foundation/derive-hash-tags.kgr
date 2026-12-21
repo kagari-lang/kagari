@@ -6,6 +6,12 @@ enum Flag<T> {
     Set,
 }
 
-pub fn digest(small: Flag<i32>, large: Flag<i64>) -> (i64, i64) {
-    (small.hash(), large.hash())
+#[derive(Hash)]
+enum Mode<T> {
+    Clear,
+    Set,
+}
+
+pub fn digest(small: Flag<i32>, large: Flag<i64>, other: Mode<i32>) -> (i64, i64, i64) {
+    (small.hash(), large.hash(), other.hash())
 }
