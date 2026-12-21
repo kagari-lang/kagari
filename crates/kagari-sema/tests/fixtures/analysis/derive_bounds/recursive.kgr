@@ -1,3 +1,4 @@
+use core::cmp::PartialEq;
 use core::hash::Hash;
 use core::option::Option;
 
@@ -49,7 +50,20 @@ impl<N, Tag: Allowed> Hash for Link<N, Tag> where i32: Accepts<N> {
 
 #[derive(Hash)]
 struct Ring<T> {
-    val link: Link<Ring<T>, T>,
+    val link: Outer<i32, T>,
+}
+
+#[derive(Hash)]
+struct Outer<P, T> {
+    val value: Inner<P, T>,
+}
+
+struct Inner<P, T> {}
+
+impl<T> Hash for Inner<i32, T> where Link<Ring<T>, T>: Hash {
+    fn hash(self) -> i64 {
+        0
+    }
 }
 
 trait Step {
@@ -63,10 +77,39 @@ impl Step for i32 {
 #[derive(Hash)]
 enum Stable<T: Step> where T::Next: Step<Next = T::Next> {
     End,
-    More(T, Stable<T::Next>),
+    More(T, StableLink<T::Next>),
+}
+
+#[derive(Hash)]
+struct StableLink<U: Step> where U::Next: Step<Next = U::Next> {
+    val link: Stable<U>,
+}
+
+struct Across<X> {
+    val x: X,
+}
+
+impl<X: PartialEq> Hash for Across<X> {
+    fn hash(self) -> i64 {
+        0
+    }
+}
+
+impl<X: Hash> PartialEq for Across<X> {
+    fn eq(self, other: Self) -> bool {
+        true
+    }
+}
+
+#[derive(Hash, PartialEq)]
+enum Cross<T> {
+    End,
+    More(T, Across<Cross<T>>),
 }
 
 struct Samples {
+    val both: Cross<i32>,
+    val partial_only: Cross<f64>,
     val stable: Stable<i32>,
     val chain_int: Chain<i32>,
     val chain_float: Chain<f64>,

@@ -163,11 +163,15 @@ impl AggregateCatalog {
                     &mut files,
                     cancel,
                 )?;
-                graph[start].extend(discovered.iter().flat_map(|m| {
-                    m.goals
-                        .iter()
-                        .filter_map(|goal| goal.target.as_ref().map(|(index, _)| *index))
-                }));
+                for member in &discovered {
+                    cancel.check()?;
+                    graph[start].extend(
+                        member
+                            .goals
+                            .iter()
+                            .filter_map(|goal| goal.target.as_ref().map(|(index, _)| *index)),
+                    );
+                }
                 members.push(discovered);
                 start += 1;
             }
@@ -185,7 +189,14 @@ impl AggregateCatalog {
             cancel.check()?;
             for &index in &component {
                 for member in mem::take(&mut members[index]) {
-                    member.collect(index, &groups, &mut callers, &mut bounds[index], cancel)?;
+                    member.collect(
+                        index,
+                        &groups,
+                        &mut callers,
+                        &mut bounds[index],
+                        headers[index].request.protocol,
+                        cancel,
+                    )?;
                 }
             }
             if component.iter().any(|&i| !callers[i].is_empty()) {
@@ -226,6 +237,16 @@ impl AggregateCatalog {
 }
 
 impl Header<'_> {
+    // A header with only direct recursive fields contributes no external
+    // predicates under any permutation. Its own graph still checks growth.
+    fn only_self_calls(&self, receiver: &Ty) -> bool {
+        let (TyKind::Struct(owner) | TyKind::Enum(owner)) = receiver.kind() else {
+            unreachable!("derived receiver");
+        };
+        self.members.iter().all(|seed| matches!(seed.ty.kind(),
+            TyKind::Struct(member) | TyKind::Enum(member) if member.declaration == owner.declaration))
+    }
+
     fn discover(
         &self,
         catalog: &CatalogView<'_>,
@@ -291,12 +312,9 @@ impl Seed {
         ordinals: &HashMap<&DefinitionId, usize>,
         headers: &[Header<'_>],
     ) -> Result<Member, ImplementationSearchError> {
-        let ty = if self.ty.contains_projection() {
-            catalog.normalize_application(&self.ty, context)?
-        } else {
-            self.ty.clone()
-        };
         let mut budget = SearchBudget::new(context)?;
+        let mut visiting = HashSet::default();
+        let ty = catalog.normalize_for_search(&self.ty, &mut visiting, &mut budget)?;
         let mut seen = HashMap::default();
         let required = &implementation.trait_type;
         let mut goals = vec![Goal::new(ty, required.clone())];
@@ -317,20 +335,27 @@ impl Seed {
                 // Only the missing, inferred member predicates can add new edges.
                 step.requirements.clear();
                 let same = id == implementation.id;
+                // Only the same implementation on the same arguments is
+                // an identity edge. A different protocol can require more.
+                let identity = same && goal.ty == implementation.for_type;
+                let projected = goal.ty.contains_projection();
                 let fixed = same
-                    && goal.ty.contains_projection()
+                    && projected
                     && within_expansion_limit(&goal.ty, &matched, context.cancel)
-                    && catalog.normalize_application(&goal.ty.substitute(&matched), context)?
-                        == goal.ty;
-                // A wrapper applied to Node<T> can introduce a back edge
-                // through a member declared as a bare U in the wrapper.
-                // Plain renamings already have all their edges in the graph.
-                if (!same || fixed)
-                    && callee.request.protocol != Protocol::Debug
-                    && matched.values().any(|arg| {
-                        arg.contains_parameter() && !matches!(arg.kind(), TyKind::Parameter(_))
-                    })
-                {
+                    && catalog.normalize_for_search(
+                        &goal.ty.substitute(&matched),
+                        &mut visiting,
+                        &mut budget,
+                    )? == goal.ty;
+                // A closed argument can enable a more specific manual header.
+                // A constructed argument can expose a back edge inside a wrapper.
+                // Expand projections in the caller's scope, where their equalities
+                // are known, before classifying constructor growth.
+                let specialize = !same
+                    && matched
+                        .values()
+                        .any(|arg| !matches!(arg.kind(), TyKind::Parameter(_)));
+                if (specialize || fixed) && !callee.only_self_calls(&goal.ty) {
                     for seed in &callee.members {
                         if !within_expansion_limit(&seed.ty, &matched, context.cancel) {
                             context
@@ -340,17 +365,13 @@ impl Seed {
                             return Err(ImplementationSearchError::LimitExceeded);
                         }
                         let ty = seed.ty.substitute(&matched);
-                        let ty = if ty.contains_projection() {
-                            catalog.normalize_application(&ty, context)?
-                        } else {
-                            ty
-                        };
+                        let ty = catalog.normalize_for_search(&ty, &mut visiting, &mut budget)?;
                         step.record(&ty, goal.required.clone(), &mut budget)?;
                     }
                 }
                 // For a projection with a proven fixed point, the specialized
                 // members above already describe every subsequent application.
-                let translate = !fixed && goal.ty != implementation.for_type;
+                let translate = !(identity || fixed || (specialize && projected));
                 goals[index].target = Some((target, translate.then_some(matched)));
             }
             if step.requirements.is_empty() {
@@ -389,6 +410,7 @@ impl Member {
         groups: &[usize],
         callers: &mut [Vec<Edge>],
         bounds: &mut Inferred,
+        protocol: Protocol,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let mut recursive = vec![false; self.goals.len()];
@@ -413,7 +435,8 @@ impl Member {
         for (index, goal) in self.goals.into_iter().enumerate() {
             cancel.check()?;
             if !recursive[index] {
-                if (index == 0 || goal.parents.iter().any(|&p| recursive[p]))
+                if (index == 0
+                    || protocol != Protocol::Debug && goal.parents.iter().any(|&p| recursive[p]))
                     && open(&goal.ty, &goal.required)
                 {
                     bounds

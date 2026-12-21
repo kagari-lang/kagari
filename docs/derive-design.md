@@ -614,6 +614,19 @@ intermediate commit keeps the pre-activation test gate count aligned.
 DR08 also owns carrying failed member evidence through equality operators
 and qualified calls, where current selection drops that detail.
 
+**Review of a916f8f01.** Reproduced lost cross-protocol edges and a
+false growth diagnostic on a stable two-type projection. Only an
+identical implementation and receiver can remove an identity edge.
+The recursive control now also goes through a specialized
+`Inner<i32, T>` whose matching impl would be invisible with two open
+parameters. Normalize wrapper members and repeated projections under
+one shared search budget. Include Debug wrapper calls in growth
+discovery without requiring their optional formatter. A header with only
+direct self calls introduces no external predicate, so avoid enumerating
+its permutations through a wrapper. Poll cancellation while collecting
+member graphs. The strengthened control passed along with ten other Sema
+cases and all four local checks on the integrated tree.
+
 * Build requirements per receiver and protocol from resolved member types.
   Normalize aliases and projections using the existing [solver](../crates/kagari-sema/src/typeck/trait_solver.rs).
   Preserve open composite predicates. Check independent closed

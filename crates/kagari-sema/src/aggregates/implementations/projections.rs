@@ -129,7 +129,7 @@ impl CatalogView<'_> {
         Ok(normalized.ty)
     }
 
-    pub(super) fn normalize_for_search(
+    pub(in crate::aggregates) fn normalize_for_search(
         &self,
         ty: &Ty,
         visiting: &mut HashSet<(NominalTy, Ty)>,
