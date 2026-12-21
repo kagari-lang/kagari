@@ -493,7 +493,10 @@ For an artifact and optional local compiler records, use
 Pass `None` to bypass persistent queries. Otherwise supply `QueryInputs`
 with the compiler build, target and effective codegen settings hashed
 into `toolchain` and up to two prior generations for this root, newest
-first. Use only records from a trusted local compiler store. The returned
+first. The `previous` field accepts `Cow<'_, [Vec<u8>]>`. Pass
+`frames.into()` to transfer a vector and release it after admission or
+`frames.as_slice().into()` to retain it in the caller.
+Use only records from a trusted local compiler store. The returned
 generation belongs to this successful product. Publish it alongside the
 delivery and retain its bytes for the next request. `Generation::bodies` counts
 actual checks, rebindings and retained tables for acquired packages.

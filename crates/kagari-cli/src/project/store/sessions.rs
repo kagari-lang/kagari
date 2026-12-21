@@ -137,20 +137,25 @@ pub(super) fn stage(
         )?;
     }
     let seal = checksum(scope, generation.as_bytes(), &blob, cancel)?;
-    let mut bytes = Vec::with_capacity(HEADER + blob.len());
-    bytes.extend_from_slice(&(blob.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(generation.as_bytes());
-    bytes.extend_from_slice(seal.as_bytes());
-    bytes.extend_from_slice(&blob);
-    drop(blob);
+    let mut first = [0; HEADER];
+    first[..4].copy_from_slice(&(blob.len() as u32).to_le_bytes());
+    first[4..36].copy_from_slice(generation.as_bytes());
+    first[36..].copy_from_slice(seal.as_bytes());
+    let mut prior = None;
     visit(dir, scope, cancel, |header, previous| {
+        observe::count("session.reread_bytes", previous.len());
         if &header[4..36] == generation.as_bytes() {
             return true;
         }
-        bytes.extend_from_slice(header);
-        bytes.extend_from_slice(&previous);
+        prior = Some((*header, previous));
         false
     })?;
     check(cancel)?;
-    Staged::write(&path, &bytes).map(Some)
+    let staged = match prior {
+        Some((header, previous)) => {
+            Staged::write_parts(&path, &[&first, &blob, &header, &previous])
+        }
+        None => Staged::write_parts(&path, &[&first, &blob]),
+    };
+    staged.map(Some)
 }

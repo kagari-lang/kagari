@@ -68,7 +68,7 @@ fn queries(
         ArtifactOptions::default(),
         Some(QueryInputs {
             toolchain: [23; 32],
-            previous,
+            previous: previous.into(),
         }),
     )
 }

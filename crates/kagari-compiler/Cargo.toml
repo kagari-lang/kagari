@@ -22,7 +22,7 @@ thiserror.workspace = true
 kagari-hir = { workspace = true, optional = true }
 kagari-sema = { workspace = true, optional = true }
 kagari-syntax = { workspace = true, optional = true }
-postcard = { workspace = true, optional = true, features = ["alloc"] }
+postcard = { workspace = true, optional = true, features = ["use-std"] }
 blake3 = "1"
 indexmap = { version = "2", optional = true }
 rpds = { version = "1.2", optional = true }

@@ -2,6 +2,14 @@ fn choose<T>(left: T, right: T) -> T {
     left
 }
 
+fn forward<T>(a: T, b: T) -> T {
+    choose(a, b)
+}
+
+fn ignore<T>(unused: T) -> i32 {
+    40
+}
+
 fn main() -> i32 {
-    choose(40, 42)
+    choose(forward(ignore(40), 42), combat::points())
 }

@@ -116,7 +116,7 @@ impl Ticket<'_> {
         output: Option<&Path>,
         reuse: bool,
         cancel: &CancellationToken,
-        compile: impl FnOnce(&[Vec<u8>]) -> Result<(Delivery, Option<Vec<u8>>), CliError>,
+        compile: impl FnOnce(Vec<Vec<u8>>) -> Result<(Delivery, Option<Vec<u8>>), CliError>,
     ) -> Result<Published, CliError> {
         if reuse && let Some(product) = self.restore(&input, output, cancel)? {
             observe::count("cache.exact", 1);
@@ -129,8 +129,7 @@ impl Ticket<'_> {
             Vec::new()
         };
         check(cancel)?;
-        let (delivery, session) = compile(&previous)?;
-        drop(previous);
+        let (delivery, session) = compile(previous)?;
         self.commit(input, delivery, session.filter(|_| reuse), output, cancel)
     }
 
@@ -151,6 +150,7 @@ impl Ticket<'_> {
         let store = &self.target.store;
         let profile = self.target.profile_dir();
         let _guard = store.write(cancel)?;
+        let _writer = observe::span("project.writer");
         check(cancel)?;
         let revision = revision_checked(&self.dir, &self.owner)?;
         let candidate = hash(&bytes);

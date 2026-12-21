@@ -2,11 +2,11 @@
 //! This is local compiler storage. It must never be used to import libraries.
 //! Only successful compilations submit the new generation to the store.
 
-use super::semantic_cache::Fingerprint;
+use super::semantic_cache::{Fingerprint, SemanticHash};
 use blake3::Hasher;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::PackageId,
+    identity::{PackageId, definition::DefinitionId},
     observe,
 };
 use std::{
@@ -22,6 +22,7 @@ const MAX_RECORD: usize = 256 * 1024;
 const PREFIX: usize = 32 + 4;
 const OVERHEAD: usize = MAGIC.len() + 4 + 32;
 type Records = BTreeMap<Fingerprint, Arc<[u8]>>;
+type BorrowedRecords<'a> = Vec<(Fingerprint, &'a [u8])>;
 
 /// Per-snapshot candidates, restricted to the acquired script packages.
 /// Retain the handle only until publishing the corresponding generation.
@@ -95,7 +96,12 @@ impl BodySession {
                 for (layer, records) in layers.iter_mut().zip(records) {
                     for (key, record) in records {
                         cancel.check()?;
-                        layer.previous.entry(key).or_insert(record);
+                        // Validate both complete layers before admitting any entry.
+                        // Overlapping generations only own the newest payload.
+                        layer
+                            .previous
+                            .entry(key)
+                            .or_insert_with(|| Arc::from(record));
                     }
                 }
             }
@@ -164,6 +170,10 @@ impl BodySession {
         self.0.bodies.promote(key);
     }
 
+    pub(crate) fn may_encode(&self, key: &Fingerprint) -> bool {
+        self.0.bodies.may_encode(key)
+    }
+
     pub(crate) fn record(&self, key: Fingerprint, bytes: Vec<u8>) {
         self.0.bodies.record(key, bytes);
     }
@@ -182,6 +192,14 @@ impl DerivedQueries {
         self.owners.contains(package)
     }
 
+    /// Stable owner identity for local lowering keys. Include the whole
+    /// parent path, matching the semantic layer without encoding a wire table.
+    pub fn declaration_key(id: &DefinitionId) -> Fingerprint {
+        let mut hash = SemanticHash::new("kagari query declaration");
+        hash.definition(id);
+        hash.finish_digest()
+    }
+
     /// Look up a portable lowering record by its concrete input fingerprint.
     pub fn candidate(&self, key: &Fingerprint) -> Option<&[u8]> {
         self.layer.candidate(key)
@@ -190,6 +208,12 @@ impl DerivedQueries {
     /// Count and retain an earlier candidate after successful rebinding.
     pub fn promote(&self, key: Fingerprint) {
         self.layer.promote(key);
+    }
+
+    /// A false result excludes fresh encoding for this generation. This
+    /// is independent of prior lookup. Insertion rechecks concurrent changes.
+    pub fn may_encode(&self, key: &Fingerprint) -> bool {
+        self.layer.may_encode(key)
     }
 
     /// Submit a successfully lowered record for bounded retention.
@@ -234,6 +258,16 @@ impl Layer {
         }
     }
 
+    fn may_encode(&self, key: &Fingerprint) -> bool {
+        // The exclusive ceiling can only decrease after an eviction.
+        // Release the lock before capturing and encoding checked results.
+        if self.next.lock().unwrap().excluded(key) {
+            observe::count("session.excluded_before_encode", 1);
+            return false;
+        }
+        true
+    }
+
     fn record(&self, key: Fingerprint, bytes: Vec<u8>) {
         if (1..=MAX_RECORD).contains(&bytes.len()) {
             self.next.lock().unwrap().insert(key, bytes.into());
@@ -244,10 +278,14 @@ impl Layer {
 }
 
 impl Generation {
+    fn excluded(&self, key: &Fingerprint) -> bool {
+        self.ceiling.as_ref().is_some_and(|limit| key >= limit)
+    }
+
     fn insert(&mut self, key: Fingerprint, record: Arc<[u8]>) {
         // Deterministic selection even when ready packages finish in different
         // orders. Keep a bounded prefix in stable query-key order.
-        if self.ceiling.is_some_and(|limit| key >= limit) || self.records.contains_key(&key) {
+        if self.excluded(&key) || self.records.contains_key(&key) {
             observe::count("session.skipped", 1);
             return;
         }
@@ -276,11 +314,11 @@ fn seal(
     Ok(*hash.finalize().as_bytes())
 }
 
-fn parse(
+fn parse<'a>(
     domain: &Fingerprint,
-    bytes: &[u8],
+    bytes: &'a [u8],
     cancel: &CancellationToken,
-) -> Result<Option<[Records; 2]>, Cancelled> {
+) -> Result<Option<[BorrowedRecords<'a>; 2]>, Cancelled> {
     if !(OVERHEAD..=2 * MAX_LAYER).contains(&bytes.len()) || !bytes.starts_with(MAGIC) {
         return Ok(None);
     }
@@ -304,8 +342,11 @@ fn parse(
     Ok(parse_layer(derived, cancel)?.map(|second| [first, second]))
 }
 
-fn parse_layer(mut body: &[u8], cancel: &CancellationToken) -> Result<Option<Records>, Cancelled> {
-    let mut records = Records::new();
+fn parse_layer<'a>(
+    mut body: &'a [u8],
+    cancel: &CancellationToken,
+) -> Result<Option<BorrowedRecords<'a>>, Cancelled> {
+    let mut records = Vec::new();
     while !body.is_empty() {
         cancel.check()?;
         let Some((key, len, tail)) = body.split_first_chunk::<32>().and_then(|(key, rest)| {
@@ -318,15 +359,58 @@ fn parse_layer(mut body: &[u8], cancel: &CancellationToken) -> Result<Option<Rec
             || len > MAX_RECORD
             || len > tail.len()
             || records.len() >= MAX_ENTRIES
-            || records
-                .last_key_value()
-                .is_some_and(|(prev, _)| prev >= &key)
+            || records.last().is_some_and(|(prev, _)| prev >= &key)
         {
             return Ok(None);
         }
         let (record, rest) = tail.split_at(len);
-        records.insert(key, Arc::from(record));
+        records.push((key, record));
         body = rest;
     }
     Ok(Some(records))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(index: usize) -> Fingerprint {
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        key
+    }
+
+    #[test]
+    fn early_exclusion_preserves_prior_reads_and_order_independent_selection() {
+        let count = MAX_ENTRIES + 3;
+        let run = |reverse: bool| {
+            let mut layer = Layer::default();
+            let old = key(count);
+            layer.previous.insert(old, Arc::from([9]));
+            let mut encoded = 0;
+            for i in 0..count {
+                let key = key(if reverse { count - 1 - i } else { i });
+                if layer.may_encode(&key) {
+                    encoded += 1;
+                    layer.record(key, vec![7]);
+                }
+            }
+            assert!(!layer.may_encode(&old));
+            assert_eq!(layer.candidate(&old), Some([9].as_slice()));
+            layer.promote(old);
+            let selected = layer.next.into_inner().unwrap();
+            assert_eq!(selected.reused, 1);
+            assert_eq!(selected.records.len(), MAX_ENTRIES);
+            assert_eq!(
+                selected.records.last_key_value().unwrap().0,
+                &key(MAX_ENTRIES - 1)
+            );
+            (selected.records, encoded)
+        };
+        let (forward, early) = run(false);
+        let (backward, late) = run(true);
+        assert_eq!(forward, backward);
+        assert_eq!(early, MAX_ENTRIES + 1);
+        assert_eq!(late, count);
+    }
 }

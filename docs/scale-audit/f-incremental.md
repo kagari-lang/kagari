@@ -3,7 +3,7 @@
 [Audit index](README.md)
 
 Scope covers [steps 16–18](../implementation-roadmap.md#1619-reuse-work-across-processes) at `896408c6d`.
-The paths and limits below are source observations. Counts for generated workloads are predictions.
+The initial observations are followed by measured controls for steps 16 and 18.
 The [tool contract](../spec/toolchain-tools.md#exact-build-reuse) separates exact product replay from
 [local compiler sessions](../architecture.md#local-compiler-sessions). Losing every session record must still allow a valid build.
 
@@ -36,7 +36,7 @@ has [exact product decoding](../../crates/kagari-cli/src/standalone/cache.rs#L10
 flowchart TD
     T["CLI ticket for one root"] --> M["Manifest revision, claims and managed product objects"]
     T --> H["Optional sessions.bin, two generation frames"]
-    H -->|"borrow bytes during build"| Q["Driver QueryInputs plus current environment"]
+    H -->|"transfer frames for admission"| Q["Driver QueryInputs plus current environment"]
     Q --> S["Sema BodySession for this snapshot"]
     S --> B["Body layer, validated by Sema"]
     S --> D["Derived layer, validated by compiler lowering"]
@@ -187,8 +187,8 @@ frame, duplication and eviction controls for larger sessions.
 ## F2 · High · Two generations can retain the same prefix and repeatedly encode the rest
 
 [Each layer](../../crates/kagari-sema/src/db/persistence.rs#L17-L23) admits 4,096 records, 16 MiB including overhead and 256 KiB per record.
-[Selection](../../crates/kagari-sema/src/db/persistence.rs#L209-L242) evicts the greatest fingerprint and lowers a ceiling under a mutex.
-[Save](../../crates/kagari-sema/src/typeck/check/body_memo.rs#L268-L285) already paid for [capture, round-trip binding and serialization](../../crates/kagari-sema/src/typeck/table/persistent.rs#L41-L73) before this decision.
+[Selection](../../crates/kagari-sema/src/db/persistence.rs) evicts the greatest fingerprint and lowers a ceiling under a mutex.
+Before step 18, [save](../../crates/kagari-sema/src/typeck/check/body_memo.rs) always paid for [capture, round-trip binding and serialization](../../crates/kagari-sema/src/typeck/table/persistent.rs) before this decision.
 These thresholds restrict optional coverage. Increasing them leaves the repeated work intact.
 
 Consider 10,000 stable eligible keys with hypothetical 512-byte payloads in one layer.
@@ -196,21 +196,149 @@ The retained prefix takes 4,096 × 548 + 41 bytes, below 16 MiB. Force successiv
 Both generations select the same 4,096 keys. At least 5,904 have no disk candidate on each fresh build despite valid dependencies.
 This example assumes no other reuse path. Different key sets can benefit from the second generation.
 
-In 18 first skip fresh encoding when the current ceiling already excludes the key. Preserve prior lookup and recheck at insertion without holding a lock across encoding.
-Compare ascending and descending submission, one and many workers, attempted bytes, discarded bytes and retained keys. Descending order may save nothing.
-Require identical selected records and forced-build behavior. If coverage dominates, compare independently addressable bounded records with shared unchanged payloads.
+Step 18 skips fresh encoding when the current ceiling already excludes the key. The compiler preserves prior lookup and rechecks at insertion without holding a lock across encoding.
+The [selection test](../../crates/kagari-sema/src/db/persistence.rs) submits 4,099
+ordered one-byte records forward and backward. Ascending submission attempts
+4,097 payload bytes and discards one. Descending attempts 4,099 and discards
+three. Both retain the first 4,096 keys, with another 36 bytes per record
+on disk. A prior candidate remains usable beyond the ceiling.
 
 ## F3 · Medium · A sparse lookup reads whole frames and publication rereads history
 
 [CLI acquisition](../../crates/kagari-cli/src/project/store/sessions.rs#L19-L36) may read two 32 MiB frames under a shared lock.
 [Frame checks](../../crates/kagari-cli/src/project/store/sessions.rs#L78-L110) skip a damaged payload but stop at a broken length.
-[Parsing](../../crates/kagari-sema/src/db/persistence.rs#L259-L312) verifies the seal and materializes complete valid maps before any lookup.
+[Parsing](../../crates/kagari-sema/src/db/persistence.rs) verifies the seal and admits complete valid frames before any lookup.
 With S valid payload bytes and R records, setup scans S bytes and takes up to O(R log R) map work before even one O(log R) lookup.
 [Staging](../../crates/kagari-cli/src/project/store/sessions.rs#L113-L152) rereads the first distinct predecessor under the writer lock.
 Reusing the precompile copy risks losing a concurrent repair under the same manifest revision.
 
-For step 18 measure frame bytes, peak live buffers, distinct hits and writer hold time separately from [exact delivery checks](../../crates/kagari-cli/src/project/store/snapshot.rs#L13-L48).
-Compare an immutable per-root record index with atomic selection of the current predecessor and bounded reclamation against the existing file.
-Keep [ownership, clean epoch and commit order](../../crates/kagari-cli/src/project/store.rs#L146-L218).
-Replay [concurrent publication and clean](../../crates/kagari-cli/src/project/store/tests.rs#L14-L34) and [damage recovery](../../crates/kagari-cli/src/project/store/tests.rs#L133-L155).
-Reject added storage complexity if sparse reads save less than indexing, validation and cleanup cost.
+### Step 18 · Ownership and selection
+
+Following [Rust's query model](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html),
+stable declaration identities can be hashed directly from their structural
+path, including every parent. Kagari validates current scalar operands and
+rebinds planner effects on each hit. A complete dependency graph would
+permit skipping more work. See [local sessions](../architecture.md#local-compiler-sessions)
+for the record contract.
+
+**Leaf edit.** One observation per configuration on Windows x64,
+i9-12900K, 24 logical processors, Rust 1.100.1. Use default Cargo jobs,
+`cargo build --release -p kagari-cli --bin kg --features aot`, default
+script profile, warm filesystem without flushing and fresh processes.
+Other builds shared the machine. In [the generator](../../scripts/scale04_inputs.py)
+use `generate(directory, 100000, "single")`, select the 98,660-line
+game project, change the first `leaf_salt` literal in
+`src/l2/g000/m00000.kgr` from `5i64` to `6i64` then `8i64`.
+The control included an intermediate `7i64` edit. Each measured edit
+changes one byte with two prior generations. For each compiler use a
+fresh target directory, then keep it for successive builds. Use a fresh
+output and `KAGARI_OBSERVE` file per invocation.
+
+```text
+kg build --manifest-path game/Kagari.toml --incremental --target-dir <dir> -o <out>.kbc -j 4
+```
+
+Compare step 16 with matching observation spans, step 18 and the final
+source with `--no-incremental`. Poll process working set and private bytes
+every 5 ms. Wall includes startup, delivery and exit. All three KBC files
+matched. Both incremental runs checked 1,504 bodies and rebound 3,324.
+MIR hits rose from 198 to 201 of 5,028 instances.
+
+| Build | Process s | Peak working set MiB | Peak private MiB | Frame bytes | Read ms | Decode ms | Writer lock ms | Session stage ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 3.48 | 566.05 | 563.47 | 16,808,702 | 16.42 | 12.10 | 57.84 | 27.28 |
+| 18 | 4.60 | 541.39 | 537.71 | 16,809,160 | 14.92 | 7.67 | 76.04 | 33.54 |
+| Forced | 5.02 | 525.29 | 522.44 | 0 | — | — | — | — |
+
+Frame bytes exclude two 68-byte headers. The CLI releases 16.03 MiB
+after admission, before body checking. Of 3,527 stored records in the new
+run, 3,525 matched prior payloads. Borrowed parsing avoids allocating
+a second payload for shadowed keys. The writer includes staged sync,
+manifest and export work. Session staging inside that interval still
+rereads 8,404,351 or 8,404,580 predecessor bytes respectively, but
+[streams the parts](../../crates/kagari-cli/src/publication.rs)
+without a combined frame buffer. The [publication test](../../crates/kagari-cli/src/project/store/tests.rs)
+covers competing writers, cancellation, cleanup, stale tickets, corrupt
+and truncated generations. Timing and process peaks cannot isolate
+individual changes.
+
+**Independent records trial.** In a release probe on the same host use
+the two verified step 16 frames (16,808,838 bytes). Of 3,526 distinct layer and key pairs,
+3,522 appear twice with identical payloads totaling 8,277,303 bytes.
+Pack one copy per key, with two generation IDs, a u32 count, 74 bytes
+per entry (layer, generation mask, 32-byte key, u32 offset and length,
+BLAKE3 digest), then a 32-byte index digest. This takes 261,024 index
+bytes and 8,277,589 payload bytes. Building from resident frames took
+9.36 ms and writing with sync took 6.53 ms. Reading and checking the
+index and one middle record took 0.36 ms for 263,289 requested bytes.
+Reading the 3,522 hits in sorted order including map assembly took
+13.09 ms for 8,538,327 bytes. This optimistic trial omits distinct
+payload variants, concurrent repair and reclamation. In this dense case
+even the entire original read and decode were below 1% of process wall.
+A shared index would also couple recovery of the two generations.
+Keep the two independently sealed frames, atomic replacement and existing ceilings.
+
+### Step 18 · Instance and object reuse
+
+**Scalar call control.** Same host and commands. Generate eight public
+modules `mI` with a private `fn choose<T>(a: T, b: T) -> T { a }` each.
+For J from 0 through 524 emit public `stepJ(seed: i32) -> i32`
+returning `choose(choose(I+J, seed), I+2*J)` using evaluated integer
+literals. Change the entry from `m0::step0(0)` to `m0::step0(1)`.
+Of 4,209 instances, prior MIR hits rose from eight to 4,096. Sema
+rebound 4,095 bodies and checked 114. Cold capture attempted 4,207
+body saves and encoded 4,208 MIR records. Three exclusions preceded
+encoding and 223 evictions followed. One and four workers produced
+identical session files and KBC. Forced KBC matched. The [SDK test](../../crates/kagari/src/engine/source/driver/incremental/tests.rs)
+also changes equal-typed parameter positions, argument order and an
+unused concrete type argument against forced builds. Coverage still
+excludes control flow, protocols and generated adapters. The latter
+retain full parent identity. No Compact fragments are persisted.
+
+Four-worker process wall changed from 0.47 to 1.73 s. Summed lowering
+spans rose from 59.71 to 192.18 ms, including one 56.64 ms span.
+Current shape matching, validation, demand and budget replay still cost
+work. The counts demonstrate broader binding coverage. These samples
+provide no evidence of an end-to-end speedup.
+
+**Integration.** The decoded candidate previously duplicated the typed
+sequence already needed for operand and call validation. The final path
+streams that sequence into the stable key, compares its storage encoding
+directly against the entire saved recipe and replays the matching steps.
+This eliminates a second step array, decoder and temporary canonical byte
+buffer. The cold path still compares against independent MIR. Keys changed,
+so the two bounded selections need not evict the same instances as above.
+
+With the same nested-call input, default release CLI features and fresh
+targets on the same machine, the final four-worker control hit 4,095 of
+4,209 MIR instances, checked 114 script bodies and reused 4,095. Cold
+capture skipped two encodings and later evicted 224 records. Serial and
+four-worker session bytes matched. Both KBC files matched a forced
+four-worker build. Process wall was 0.551, 0.452 and 0.450 s respectively
+for the edit. The incremental four-worker lowering spans totaled 57.12 ms.
+The small program still pays for checking and replaying call operands,
+planning instances and producing a verified linked image. Retain the
+bounded scalar coverage without extending it to whole functions on the
+strength of hit counts. The leaf measurements above precede this final
+change to key and comparison handling.
+
+**AOT object trial.** Use the [513-body input](k-backends.md#step-15--offline-handoff)
+with four workers and LLD 16.0.4 on the same host. In a temporary
+same-process control save the 364,499-byte COFF object after image
+projection and Cranelift emission, plus 4,617 bytes for presence,
+code and stack sizes per slot (one byte and two little-endian u32s).
+Hash with BLAKE3 and verify on read. Check both against the original
+object and evidence, rebuild export bindings using the same verified
+artifact and dependencies and publish each through the normal linker
+to separate fresh destinations. Preparation took 244.67 ms, save
+1.37 ms and warm restore and rebind 0.46 ms. The restored object
+linked in 404.20 ms within 441.09 ms of publication. Fresh linking
+took 668.23 ms within 676.05 ms. KBC, DLL and manifest bytes matched.
+The single text section had zero relocation records. Calls use the
+invocation context and external relocations are rejected. This samples
+real linking but cannot quantify nonzero relocation cost.
+
+The trial knows the original object. A disk cache would have to prove
+code and stack evidence, target settings and whole-graph inlining
+dependencies again after edits. Keep exact native bundle admission
+separate from disposable compiler sessions.

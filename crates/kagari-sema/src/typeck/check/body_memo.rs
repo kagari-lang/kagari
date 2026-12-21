@@ -383,6 +383,10 @@ impl<'a> DiskBody<'a> {
         table: &TypeTable,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
+        cancel.check()?;
+        if !self.session.may_encode(&self.key) {
+            return Ok(());
+        }
         let _stage = observe::span("sema.body_save");
         let Some(body) = table.body(self.owner) else {
             return Ok(());

@@ -16,6 +16,7 @@ use kagari_bytecode::artifact::CompactArtifact;
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_package::snapshot::ProgramInputs;
 use kagari_sema::db::persistence::{BodySession, BodyStats, DerivedStats};
+use std::borrow::Cow;
 
 /// Managed local inputs from a trusted store. Never supply downloaded records,
 /// caller-supplied library units or files from an untrusted target directory.
@@ -23,7 +24,9 @@ pub struct QueryInputs<'a> {
     /// Full identity of the running compiler build, target and codegen options.
     pub toolchain: [u8; 32],
     /// Up to two earlier generations of the same selected root, newest first.
-    pub previous: &'a [Vec<u8>],
+    /// Transfer disposable buffers to release them immediately after decoding,
+    /// or borrow bytes already owned by a longer-lived compiler store.
+    pub previous: Cow<'a, [Vec<u8>]>,
 }
 
 /// A new local query generation. Publish only with its successful delivery.
@@ -43,7 +46,7 @@ pub struct PackageProduct {
 
 impl QueryInputs<'_> {
     fn start(
-        &self,
+        self,
         session: &SourceSession,
         inputs: &ProgramInputs,
         cancel: &CancellationToken,

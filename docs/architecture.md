@@ -641,7 +641,14 @@ two previous local generations. Each generation seals two separately
 bounded maps. Each map retains at most 4,096 entries of at most 256 KiB
 within 16 MiB. A prefix in stable digest order makes capacity decisions
 independent of worker completion. Successful rebindings are candidates
-for the next generation. The target directory requires trusted writers.
+for the next generation. Once eviction excludes a key, the ceiling can
+only decrease. Producers still try prior records but can skip fresh
+encoding, and insertion always checks the current ceiling under the lock.
+Admission validates complete frames using borrowed records. Only the
+newest payload per layer and key is materialized. The CLI releases
+input buffers at that point. Publication selects the predecessor again
+under the writer lock and streams both frames into the same staged file.
+The target directory requires trusted writers.
 
 The approach follows the selective persistence of
 [Rust compiler queries](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/queries.rs#L733-L735)
@@ -677,12 +684,18 @@ indexes. Body-local read order and capture budgets stay independent.
 Other bodies and lint requests keep their normal analysis paths.
 
 [Lowering](../crates/kagari-compiler/src/source/lower/function/reuse.rs)
-can save one unoptimized scalar instruction followed by a return. It keys
-each ordinary function by stable declaration, concrete type arguments,
-parameters, result and the checked operand. An unused type argument still
-distinguishes two specializations. A hit validates the current literal,
-parameter position or direct script target. It rebuilds the frame, temporaries,
-callee demand and source anchors and charges the current instruction budget.
+can save an unoptimized scalar expression followed by a return. Literals,
+parameter loads and direct script calls form a flat sequence in evaluation
+order. Each call takes a suffix of the preceding values. Cold capture
+requires the same operands, spans, semantic results and return value in
+the emitted block. The key binds the stable declaration, concrete type
+arguments, signature and checked sequence. An unused type argument still
+distinguishes two specializations. A hit matches the current literals,
+parameter positions, applied targets and operand order. Compare the
+encoded sequence against the entire stored record before using it.
+The receiving compiler rebuilds the
+frame, temporaries, callee demands, layout roots and source anchors and
+charges the current instruction budget.
 For example, changing a literal in `base()` replaces its record. A previously
 checked `bonus<i32>` returning `base()` can retain its call instruction and
 request the current callee. A new `bonus<f64>` requires separate lowering.

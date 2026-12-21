@@ -928,17 +928,17 @@ for external pairs until an equivalent admission rule is demonstrated.
 Reject mismatched pairs, stale dependencies and invalid declarations even
 after recomputing checksums. Keep these paths separate in measurements.
 
-**18 · Persistent records and generated code.** Measure [duplicate retained keys](scale-audit/f-incremental.md)
-across both generations, work spent encoding later evictions, frame
-reads and publication lock time. Skip encoding only for keys already
-excluded by a monotone ceiling and recheck on insertion. Where 04
-shows lost reuse, compare independently readable bounded records with
-`sessions.bin`. Test concurrent cleanup and interrupted publication.
-Preserve complete input keys, atomic replacement and damage recovery.
-Extend MIR reuse first, retaining full parent identities for adapters.
-Measure AOT object reuse including relocation and linking.
-Defer Compact fragments until origin rebinding, retained updates and
-measured savings justify them.
+**18 · Persistent records and generated code.** [Frame admission](scale-audit/f-incremental.md#step-18--ownership-and-selection)
+releases owned CLI input buffers, avoids shadowed payloads and skips
+exclusions before encoding. Keep independent generation seals and atomic
+publication. The dense leaf trial gave little reason to add an index.
+[Scalar replay](scale-audit/f-incremental.md#step-18--instance-and-object-reuse)
+covers nested generic calls, preserving operand order, instance demand and
+source rebinding. The final control reused 4,095 of 4,209 MIR instances.
+There is no demonstrated end-to-end speedup. Keep full adapter parent
+identity. The Windows object trial exercised linking with zero relocations.
+Persistent native code and Compact fragments remain deferred pending
+safe rebinding, dependency proofs and measured net savings.
 
 **19 · Separate compilation.** Schedule ready suppliers once per selected
 graph under the shared job budget. Release private analysis after the

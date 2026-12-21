@@ -16,8 +16,15 @@ pub(super) struct Staged(PathBuf);
 
 impl Staged {
     pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<Self, CliError> {
+        Self::write_parts(path, &[bytes])
+    }
+
+    /// Synchronize one temporary file without joining large frames in memory.
+    pub(super) fn write_parts(path: &Path, parts: &[&[u8]]) -> Result<Self, CliError> {
         let _stage = observe::span("store.write");
-        observe::count("store.write_bytes", bytes.len());
+        for part in parts {
+            observe::count("store.write_bytes", part.len());
+        }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..128 {
             let temporary = path.with_file_name(format!(
@@ -35,7 +42,10 @@ impl Staged {
                 Err(error) => return Err(failure(path, error)),
             };
             let staged = Self(temporary);
-            let result = file.write_all(bytes).and_then(|()| file.sync_all());
+            let result = parts
+                .iter()
+                .try_for_each(|part| file.write_all(part))
+                .and_then(|()| file.sync_all());
             drop(file);
             result.map_err(|error| failure(path, error))?;
             return Ok(staged);

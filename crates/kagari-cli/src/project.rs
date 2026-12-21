@@ -180,7 +180,7 @@ fn run_from(
                     )
                     .finalize()
                     .as_bytes(),
-                previous,
+                previous: previous.into(),
             });
             let product = driver
                 .build_package(&session, inputs, options, queries)

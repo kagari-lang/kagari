@@ -72,7 +72,7 @@ fn compile_with(
         options,
         previous.map(|previous| QueryInputs {
             toolchain: [19; 32],
-            previous,
+            previous: previous.into(),
         }),
     )
 }
@@ -252,11 +252,25 @@ fn equal_parameter_types_do_not_make_their_slots_interchangeable() -> CompileRes
     let warm = compile(COMBAT, RULES, &shifted, Some(&previous))?;
     equivalent(&warm, &compile(COMBAT, RULES, &shifted, None)?);
     let baseline = warm.generation.unwrap().mir.reused;
-    assert!(baseline > 0);
+    // The two rules bodies, choose<i32>, forward<i32>, ignore<i32> and main.
+    // The latter calls a foreign function after a nested local application.
+    assert_eq!(baseline, 6);
 
     let changed = shifted.replace("    left\n", "    right\n");
     let rebound = compile(COMBAT, RULES, &changed, Some(&previous))?;
     equivalent(&rebound, &compile(COMBAT, RULES, &changed, None)?);
     assert_eq!(rebound.generation.unwrap().mir.reused + 1, baseline);
+
+    let reordered = shifted.replace("choose(a, b)", "choose(b, a)");
+    let warm = compile(COMBAT, RULES, &reordered, Some(&previous))?;
+    equivalent(&warm, &compile(COMBAT, RULES, &reordered, None)?);
+    assert_eq!(warm.generation.unwrap().mir.reused + 1, baseline);
+
+    // Even with the same caller result and callee constant, the demand
+    // in main changed and ignore<f64> needs its own lowered body.
+    let new_demand = shifted.replace("ignore(40)", "ignore(40.0)");
+    let warm = compile(COMBAT, RULES, &new_demand, Some(&previous))?;
+    equivalent(&warm, &compile(COMBAT, RULES, &new_demand, None)?);
+    assert_eq!(warm.generation.unwrap().mir.reused + 2, baseline);
     Ok(())
 }

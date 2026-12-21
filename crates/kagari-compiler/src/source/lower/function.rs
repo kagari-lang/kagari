@@ -235,8 +235,8 @@ pub(crate) fn lower_function<'a>(
         .ok_or(MirLoweringError::MissingBinding("admitted function body"))?;
     let is_factory = function.is_async && !instance.is_future_body();
     let query = MirQuery::new(function, &typed, input, &instance, planner);
-    let replay = query.as_ref().and_then(MirQuery::candidate);
-    let body = if is_factory || replay.is_some() {
+    let replay = query.as_ref().is_some_and(MirQuery::reusable);
+    let body = if is_factory || replay {
         None
     } else {
         Some(Builder::new(input, catalog, &planner.options.cancel)?.finish()?)
@@ -256,8 +256,8 @@ pub(crate) fn lower_function<'a>(
         lowerer.lower_future_factory()?;
         return lowerer.finish();
     }
-    if let Some((query, recipe)) = query.as_ref().zip(replay) {
-        return query.replay(recipe, lowerer);
+    if replay && let Some(query) = query {
+        return query.replay(lowerer);
     }
     lowerer.mark_resume();
     let BodyRoot::Block(body) = lowerer.source_body().root else {
