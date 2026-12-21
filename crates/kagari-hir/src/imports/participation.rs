@@ -162,14 +162,22 @@ pub(super) fn add_scope_bindings(
     }
     // Any module in Core reaches the whole package, including anonymous imports.
     if let Some(hub) = derive_hub
-        && let Err(index) = facts
-            .dependencies
-            .binary_search_by(|dependency| dependency.package().cmp(hub.package()))
+        && let Err(index) = package_dependency(facts, hub.package())
         && !references_package(facts, catalog, hub.package(), cancel)?
     {
         facts.dependencies.insert(index, hub.clone());
     }
     Ok(())
+}
+
+/// Find a package edge or its insertion point in the sorted dependency list.
+pub(super) fn package_dependency(
+    facts: &ModuleImportFacts,
+    package: &PackageId,
+) -> Result<usize, usize> {
+    facts
+        .dependencies
+        .binary_search_by(|dependency| dependency.package().cmp(package))
 }
 
 /// Both lexical bindings and qualified paths can reach a package via a

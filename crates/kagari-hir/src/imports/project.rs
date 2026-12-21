@@ -61,15 +61,16 @@ pub(super) fn reuse(
         let current = new.source_declarations(&unit).expect("indexed source");
         let before = previous.derived_impls().next();
         let after = current.derived_impls().next();
-        if let Some((_, request)) = before.xor(after)
-            && !participation::references_package(
-                facts,
-                old,
-                request.protocol.module().package(),
-                cancel,
-            )?
-        {
-            pending.insert(name.clone());
+        if let Some((_, request)) = before.xor(after) {
+            let provider = request.protocol.module();
+            // On removal the old edge may itself have come from derive.
+            let direct = before.is_none()
+                && participation::package_dependency(facts, provider.package()).is_ok();
+            if !direct
+                && !participation::references_package(facts, old, provider.package(), cancel)?
+            {
+                pending.insert(name.clone());
+            }
         }
         if same_lowering(prior, unit) {
             retained.push((unit, prior));

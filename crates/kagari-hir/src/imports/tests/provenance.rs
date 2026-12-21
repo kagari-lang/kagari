@@ -9,7 +9,11 @@ use crate::{
     lower::lower_module,
 };
 use kagari_base::{identity::ModuleIdentity, span::Span};
-use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
+use kagari_source::{
+    diagnostic::DiagnosticKind,
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+};
 use kagari_syntax::parser::{ParseOptions, parse};
 use kagari_types::{language::Protocol, names::NameNamespace};
 use std::sync::Arc;
@@ -47,6 +51,53 @@ fn derive_participation_can_change_on_the_same_lowering() {
             list.is_some()
         );
     }
+    // An anonymous module import already establishes participation,
+    // without introducing a lexical binding for a Core declaration.
+    let imported = lower_module(
+        &SourceFile::new_in_module(
+            "key",
+            "#[derive(Hash)] struct Key {} use core::hash as _;",
+            app.clone(),
+        )
+        .unwrap(),
+    );
+    let scope = PackageScope {
+        dependency_aliases: [("core".into(), core.package().clone())].into(),
+        ..Default::default()
+    };
+    let packages = PackageEnvironment::new(
+        [
+            (app.package().clone(), scope),
+            (core.package().clone(), PackageScope::default()),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let build = |list, prior| {
+        ModuleGraph::build_with_limits(
+            [(&imported, list), (&hash, None)],
+            &packages,
+            &cancel,
+            None,
+            None,
+            prior,
+        )
+        .unwrap()
+    };
+    let initial = build(None, None);
+    assert!(
+        initial
+            .reachable_order(&app, &cancel)
+            .unwrap()
+            .contains(&core)
+    );
+    let warm = build(Some(&requests), Some(&initial.catalog));
+    let cold = build(Some(&requests), None);
+    assert_eq!(
+        warm.node(&app).unwrap().dependencies(),
+        cold.node(&app).unwrap().dependencies()
+    );
+    assert_eq!(warm.work.module_visits, 0);
 }
 
 #[test]

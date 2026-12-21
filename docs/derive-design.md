@@ -949,6 +949,15 @@ fails. The first local build encountered E0501. Finish lexical trait
 collection before borrowing import facts for the package test. Four
 focused import and update cases plus all local gates passed.
 
+**Review of a89d755f7.** On an unchanged lowering with only an anonymous
+Core import, adding the first request still caused one solver visit. A
+direct edge before any request has independent provenance. Reuse the
+same sorted package lookup as cold construction. Withdrawing the last
+request cannot use this shortcut because the old edge could be implicit.
+The HIR control went from one visit to zero with the same dependencies
+as cold construction. Removal without any independent source still
+drops Core. Both HIR reuse tests and the four local gates passed.
+
 ### DR08 · Integrate tools and the mixed implementation lint
 
 * Feed completion, hover, definition lookup and public API documentation
