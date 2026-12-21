@@ -1,19 +1,34 @@
 //! Ordinary source captures paired with independently verified standard provider evidence.
 
-use crate::namespaces;
+use crate::{
+    namespaces,
+    selection::{Selection, StdModule},
+};
 use kagari_base::identity::ModuleIdentity;
 use kagari_core_source::include_foundation;
 use kagari_source::{
     identity::FileId,
-    library_source::packaged_text,
     package::PackageEnvironment,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
-use kagari_std_source::{LIBRARY, OUTPUT, add_standard_defaults};
+use kagari_std_source::{add_standard_defaults, profile::Profile};
 use std::collections::BTreeMap;
 
 pub(crate) fn capture(name: &str, text: &str, output: bool) -> (SourceSnapshot, FileId) {
-    let (input, root) = capture_authored(name, text, output);
+    // Analyzer dev-dependencies can enable authored groups with no installed provider.
+    let groups = Selection::standard()
+        .iter()
+        .map(StdModule::name)
+        .filter(|&group| output || group != "io");
+    capture_profile(name, text, Profile::from_names(groups).unwrap())
+}
+
+pub(crate) fn capture_profile(
+    name: &str,
+    text: &str,
+    profile: Profile,
+) -> (SourceSnapshot, FileId) {
+    let (input, root) = capture_authored(name, text, profile);
     (
         include_foundation(input, &Default::default()).unwrap(),
         root,
@@ -21,12 +36,12 @@ pub(crate) fn capture(name: &str, text: &str, output: bool) -> (SourceSnapshot, 
 }
 
 // Tests that add a package must do so before projecting foundation imports.
-fn capture_authored(name: &str, text: &str, output: bool) -> (SourceSnapshot, FileId) {
-    let modules = LIBRARY.modules().chain(OUTPUT.modules().filter(|_| output));
+fn capture_authored(name: &str, text: &str, profile: Profile) -> (SourceSnapshot, FileId) {
+    let modules = profile.documents();
     let mut packages = BTreeMap::new();
     let mut documents: Vec<_> = modules
-        .map(|(package, module)| {
-            let identity = package.identity(module).unwrap();
+        .map(|module| {
+            let identity = module.module_identity().clone();
             packages.entry(identity.package().clone()).or_default();
             let name = format!(
                 "{}.kgr",
@@ -36,7 +51,7 @@ fn capture_authored(name: &str, text: &str, output: bool) -> (SourceSnapshot, Fi
                 key: name.clone(),
                 display_name: name,
                 module: identity,
-                text: packaged_text(module.text),
+                text: module.text().to_owned(),
             }
         })
         .collect();

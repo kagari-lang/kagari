@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 #[test]
 fn standard_documentation_examples_check_against_the_authored_library() {
     let cancel = Default::default();
-    let (input, _) = authored_standard::capture("documentation.kgr", "", true);
+    let (input, _) =
+        authored_standard::capture_profile("documentation.kgr", "", Default::default());
     let mut analysis = SemanticDb::default();
     let snapshot = analysis.snapshot(input, &cancel).unwrap();
     let queries = snapshot.queries();
@@ -63,7 +64,11 @@ fn standard_documentation_examples_check_against_the_authored_library() {
     assert!(!examples.is_empty());
     let mut failures = Vec::new();
     for (index, (example, identity)) in examples.iter().enumerate() {
-        let (input, root) = authored_standard::capture(&format!("doc-{index}.kgr"), example, true);
+        let (input, root) = authored_standard::capture_profile(
+            &format!("doc-{index}.kgr"),
+            example,
+            Default::default(),
+        );
         let snapshot = analysis.snapshot(input, &cancel).unwrap();
         let result = snapshot
             .module(root)
