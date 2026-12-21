@@ -95,6 +95,18 @@ impl FunctionLowerer<'_, '_> {
         Ok(Normal(values))
     }
 
+    pub(super) fn join_string_parts(&mut self, elements: ValueBuffer) -> MirValue {
+        let element = Ty::builtin(BuiltinType::String);
+        let array = self.alloc_temp(Ty::array(Box::new(element.clone())));
+        self.emit(Instruction::MakeArray {
+            element,
+            dst: array,
+            elements,
+        });
+        let separator = self.lower_constant(Constant::Str(String::new()), BuiltinType::String);
+        self.emit_intrinsic(RuntimePrimitive::StringPartsJoin, &[array, separator])
+    }
+
     pub(super) fn lower_expr(&mut self, expr_id: ExprId) -> Lowered {
         self.lower_into(expr_id, &mut Demand::Value)?.value()
     }
@@ -432,19 +444,7 @@ impl FunctionLowerer<'_, '_> {
                 let Normal(elements) = self.lower_values(&parts)? else {
                     return Ok(Diverged);
                 };
-                let element = Ty::builtin(BuiltinType::String);
-                let array = self.alloc_temp(Ty::array(Box::new(element.clone())));
-                self.emit(Instruction::MakeArray {
-                    element,
-                    dst: array,
-                    elements,
-                });
-                let separator =
-                    self.lower_constant(Constant::Str(String::new()), BuiltinType::String);
-                Ok(Normal(self.emit_intrinsic(
-                    RuntimePrimitive::StringPartsJoin,
-                    &[array, separator],
-                )))
+                Ok(Normal(self.join_string_parts(elements)))
             }
             CheckedExprKind::Await { future } => return self.lower_await(expr_id, future, demand),
             CheckedExprKind::Propagate { value, protocol } => {

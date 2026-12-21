@@ -2,6 +2,7 @@
 
 use crate::{
     CheckedAnalysis,
+    aggregates::{implementations::ImplementationSignature, traits::MethodSignature},
     analysis::error::AnalysisError,
     compile_input::{
         body::{BodyKey, CheckedBodyInput},
@@ -25,10 +26,11 @@ use kagari_hir::{
     hir::{
         ids::{BodyOwner, HirOwner, ImplId, StaticId},
         item::{
-            Item, ModuleItems,
+            Item, Module, ModuleItems,
             function::{Function, FunctionImplementation as HirImplementation},
         },
     },
+    imports::{SourceItem, declared::DeriveRequest},
 };
 use kagari_source::source::SourceFile;
 use std::borrow::Cow;
@@ -125,6 +127,40 @@ pub struct CheckedSourceModule<'a> {
     analysis: &'a CheckedAnalysis,
     implementations: HashMap<ImplId, ImplementationInput<'a>>,
     environment: CheckedEnvironment<'a>,
+}
+
+/// A generated body borrows the checked implementation, Core slot and
+/// original type sites from one defining module. It has no authored body ID.
+pub struct DerivedMethod<'a> {
+    pub request: &'a DeriveRequest,
+    pub implementation: &'a ImplementationSignature,
+    pub method: &'a MethodSignature,
+    module: &'a Module,
+}
+
+impl DerivedMethod<'_> {
+    /// Type site of a declared struct field or an enum payload in declaration order.
+    /// Both indices must come from this receiver's checked aggregate signature.
+    pub fn member_span(&self, variant: Option<usize>, slot: usize) -> Span {
+        let headers = &self.module.headers;
+        let ty = match (self.request.owner, variant) {
+            (SourceItem::Struct(id), None) => headers.structs[id.index()].fields[slot].ty,
+            (SourceItem::Enum(id), Some(arm)) => {
+                headers.enums[id.index()].variants[arm].payload[slot]
+            }
+            _ => unreachable!("member of the checked derive receiver"),
+        };
+        self.module.type_ref_span(ty)
+    }
+
+    /// Declaration site of the checked enum variant at this ordinal.
+    pub fn variant_span(&self, variant: usize) -> Span {
+        let SourceItem::Enum(id) = self.request.owner else {
+            unreachable!("variant of a checked enum")
+        };
+        let variant = &self.module.headers.enums[id.index()].variants[variant];
+        self.module.variant_site(variant.id).full
+    }
 }
 
 impl<'a> CheckedSourceModule<'a> {
@@ -413,6 +449,25 @@ impl<'a> CheckedSourceModule<'a> {
     /// Borrows declaration metadata without exposing the shared body node tables.
     pub fn headers(&self) -> &'a ModuleItems {
         &self.analysis.lowered.module.headers
+    }
+
+    /// Resolves an impl-owned method definition to its generated body input.
+    /// A marker, an authored method or a definition from another module has no such input.
+    pub fn derived_method(&self, target: &DefinitionId) -> Option<DerivedMethod<'a>> {
+        let parent = target.parent()?;
+        let request = self.environment.declarations().derived_impl(parent)?;
+        let catalog = self.environment.aggregates();
+        let implementation = catalog.implementation_signature(parent)?;
+        let slot = implementation
+            .methods
+            .iter()
+            .find_map(|(slot, id)| (id == target).then_some(slot))?;
+        Some(DerivedMethod {
+            request,
+            implementation,
+            method: catalog.trait_method(slot)?,
+            module: &self.analysis.lowered.module,
+        })
     }
 
     /// Function-local cells in this source arena, independent of current reads.

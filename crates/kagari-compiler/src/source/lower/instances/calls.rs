@@ -1,15 +1,15 @@
 //! Plan concrete calls from checked declaration applications.
-use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
+use crate::source::lower::{
+    MirLoweringError,
+    instances::{InstancePlanner, NamedFunction},
+};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 
 use kagari_mir::instruction::{CallTarget, SourceFunctionContract};
 use kagari_sema::{
-    aggregates::traits::MethodDefault, callable::AppliedCallSignature,
-    resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation,
-    types::TypeSubstitution,
+    aggregates::traits::MethodDefault, callable::AppliedCallSignature, types::TypeSubstitution,
 };
 use kagari_types::ty::Ty;
-use std::slice;
 
 impl InstancePlanner<'_> {
     /// Plan a direct call after substituting the caller's type arguments.
@@ -24,13 +24,7 @@ impl InstancePlanner<'_> {
     ) -> Result<CallTarget, MirLoweringError> {
         let arguments = self.arguments(arguments, substitution, span)?;
         let params = self.arguments(&application.params, substitution, span)?;
-        let result = self
-            .arguments(
-                slice::from_ref(&application.return_type),
-                substitution,
-                span,
-            )?
-            .remove(0);
+        let result = self.argument(&application.return_type, substitution, span)?;
         if !arguments
             .iter()
             .chain(&params)
@@ -61,42 +55,33 @@ impl InstancePlanner<'_> {
         let module = self
             .declaration_module(&declaration)
             .ok_or(MirLoweringError::MissingBinding("direct function module"))?;
-        if let Some(ResolvedName::Function(id)) = module
-            .environment()
-            .declarations()
-            .definition_target(&declaration)
-        {
-            let signature = module
-                .environment()
-                .signatures()
-                .function(id)
-                .ok_or(MirLoweringError::MissingTypedFunction(id))?;
-            if signature.implementation != FunctionImplementation::Script {
-                return Err(MirLoweringError::MissingBinding(
-                    "unimplemented direct callable",
-                ));
-            }
-        } else if !self
-            .catalog
-            .default_method(&declaration)
-            .is_some_and(|(_, method)| method.default == Some(MethodDefault::Script))
-        {
-            return Err(MirLoweringError::MissingBinding(
-                "direct function declaration",
-            ));
-        }
-        if self.owns(&declaration) && !self.installed(&declaration, &arguments)? {
-            Ok(CallTarget::Function(self.enqueue_declaration(
+        let named = NamedFunction::lookup(module, &declaration)?;
+        let local = self.owns(&declaration);
+        if local && !self.installed(&declaration, &arguments)? {
+            Ok(CallTarget::Function(self.enqueue_resolved(
                 &declaration,
+                named,
                 arguments,
                 span,
             )?))
         } else {
+            let script = match named {
+                Some(function) => function.script.is_some(),
+                None => self
+                    .catalog
+                    .default_method(&declaration)
+                    .is_some_and(|(_, method)| method.default == Some(MethodDefault::Script)),
+            };
+            if !script {
+                return Err(MirLoweringError::MissingBinding(
+                    "unimplemented direct callable",
+                ));
+            }
             let arguments = arguments
                 .iter()
                 .map(|ty| self.encode_type(ty))
                 .collect::<Vec<_>>();
-            if !self.owns(&declaration) {
+            if !local {
                 self.record_foreign_origin(&declaration, &arguments, span)?;
             }
             Ok(CallTarget::SourceFunction(Box::new(

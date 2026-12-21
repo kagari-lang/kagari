@@ -1,0 +1,5 @@
+pub mod award;
+
+pub fn same(left: award::Award, right: award::Award) -> bool {
+    left == right
+}

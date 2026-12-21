@@ -1,6 +1,21 @@
+use std::fmt::Debug;
+
+use std::hash::Hash;
+
 use std::io::println;
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Player {
+    val id: i32,
+}
+
+fn same_key<T: Eq + Hash>(left: T, right: T) -> bool {
+    left == right && left.hash() == right.hash()
+}
+
 fn main() {
-    val score = combat::score();
-    println("score={score}");
+    val award = combat::award(Player { id: 7 });
+    val same = same_key(award, combat::award(Player { id: 7 }));
+    val description = award.debug();
+    println("{description} same={same}");
 }

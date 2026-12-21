@@ -4,7 +4,10 @@
 //! this planner owns implementation search, native/default selection and call evidence.
 
 use crate::source::{
-    lower::{MirLoweringError, instances::InstancePlanner},
+    lower::{
+        MirLoweringError,
+        instances::{InstancePlanner, NamedFunction},
+    },
     types,
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
@@ -18,7 +21,6 @@ use kagari_hir::hir::expr::ops::BinaryOp as HirBinaryOp;
 use kagari_mir::instruction::CallTarget;
 use kagari_sema::{
     callable::AppliedCallSignature,
-    resolver::resolved::ResolvedName,
     typeck::GenericBounds,
     types::{TyExt, TypeSubstitution},
 };
@@ -29,8 +31,6 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
-
-use std::slice;
 
 pub(crate) struct MethodApplication<'a> {
     pub interface: &'a NominalTy,
@@ -67,6 +67,7 @@ impl InstancePlanner<'_> {
     pub(super) fn enqueue_interface_method(
         &mut self,
         declaration: &DefinitionId,
+        named: Option<NamedFunction<'_>>,
         arguments: &[Ty],
         span: Span,
     ) -> Result<(), MirLoweringError> {
@@ -74,38 +75,25 @@ impl InstancePlanner<'_> {
         if !arguments.iter().all(Ty::is_concrete) {
             return Err(invalid());
         }
-        let implementation = declaration
-            .parent()
-            .and_then(|owner| self.catalog.implementation_signature(owner));
-        let parameters =
-            if let Some((implementation, method)) = self.catalog.default_method(declaration) {
-                let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
-                implementation.generic_params.len() + method.generic_params.len()
-                    - contract.generic_params.len()
-            } else if let Some(function) = self.native_function(declaration) {
-                function.generic_params.len()
-            } else {
-                let Some(ResolvedName::Function(function)) = self
-                    .module
-                    .environment()
-                    .declarations()
-                    .definition_target(declaration)
-                else {
-                    return Err(invalid());
-                };
-                self.module
-                    .environment()
-                    .signatures()
-                    .function(function)
-                    .ok_or(MirLoweringError::MissingTypedFunction(function))?
-                    .generic_params
-                    .len()
-            };
+        let parameters = if let Some(function) = &named {
+            function.generic_params.len()
+        } else {
+            let (implementation, method) = self
+                .catalog
+                .default_method(declaration)
+                .ok_or_else(invalid)?;
+            let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
+            implementation.generic_params.len() + method.generic_params.len()
+                - contract.generic_params.len()
+        };
         if arguments.len() != parameters {
             if arguments.len() < parameters
-                && implementation.is_some_and(|implementation| {
-                    arguments.len() == implementation.generic_params.len()
-                })
+                && declaration
+                    .parent()
+                    .and_then(|owner| self.catalog.implementation_signature(owner))
+                    .is_some_and(|implementation| {
+                        arguments.len() == implementation.generic_params.len()
+                    })
             {
                 // Method-local binders belong to static calls, not table applications.
                 return Ok(());
@@ -115,7 +103,7 @@ impl InstancePlanner<'_> {
         if self.native_declaration(declaration).is_some() {
             self.prepare_native_slot(declaration, arguments, span)?;
         } else if !self.installed(declaration, arguments)? {
-            self.enqueue_declaration(declaration, arguments.to_vec(), span)?;
+            self.enqueue_resolved(declaration, named, arguments.to_vec(), span)?;
         }
         Ok(())
     }
@@ -134,12 +122,9 @@ impl InstancePlanner<'_> {
             arguments: method_arguments,
         } = application;
         let arguments = self.arguments(method_arguments, substitution, span)?;
-        let receiver = self
-            .arguments(slice::from_ref(receiver), substitution, span)?
-            .remove(0);
+        let receiver = self.argument(receiver, substitution, span)?;
         let TyKind::Trait(interface) = self
-            .arguments(&[Ty::interface(interface.clone())], substitution, span)?
-            .remove(0)
+            .argument(&Ty::interface(interface.clone()), substitution, span)?
             .into_kind()
         else {
             unreachable!()

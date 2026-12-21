@@ -13,7 +13,7 @@ use kagari_sema::{language::semantics::ordering_type, types::TyExt};
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::{Ty, TyKind, substitution::MAX_TYPE_NODES},
 };
 
 use kagari_mir::instruction::{
@@ -205,24 +205,15 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         protocol: Protocol,
         inputs: &[(Ty, Vec<MirValue>)],
-        tag: Option<Constant>,
+        variant: Option<(&Ty, usize)>,
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
         if protocol == Protocol::Hash {
-            let mut hashes = ValueBuffer::new();
-            if let Some(tag) = tag {
-                let ty = if matches!(tag, Constant::Str(_)) {
-                    BuiltinType::String
-                } else {
-                    BuiltinType::I64
-                };
-                hashes.push(self.lower_constant(tag, ty));
-            }
+            let mut hashes = self.hash_inputs(inputs.len(), variant)?;
             for (ty, args) in inputs {
                 hashes.push(self.lower_protocol(protocol, ty, args, depth + 1)?);
             }
-            let tuple = self.make_tuple(hashes)?;
-            return Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, &[tuple]));
+            return self.combine_hashes(hashes);
         }
         let dst = self.alloc_builtin(BuiltinType::Bool);
         let fail = self.new_block();
@@ -292,12 +283,7 @@ impl FunctionLowerer<'_, '_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 inputs.push((member.clone(), values));
             }
-            let tag = if protocol == Protocol::Hash {
-                Some(self.enum_hash_tag(ty, *variant)?)
-            } else {
-                None
-            };
-            let result = self.combine_protocol(protocol, &inputs, tag, depth)?;
+            let result = self.combine_protocol(protocol, &inputs, Some((ty, *variant)), depth)?;
             self.jump_with_arguments(join, &[(dst, result)]);
             self.switch_to_block(next);
         }
@@ -313,9 +299,62 @@ impl FunctionLowerer<'_, '_> {
         Ok(dst)
     }
 
+    pub(in crate::source::lower) fn hash_inputs(
+        &mut self,
+        count: usize,
+        variant: Option<(&Ty, usize)>,
+    ) -> Result<ValueBuffer, MirLoweringError> {
+        let mut hashes = ValueBuffer::new();
+        if let Some((ty, variant)) = variant {
+            let tag = self.enum_hash_tag(ty, variant)?;
+            hashes.push(self.lower_constant(tag, BuiltinType::String));
+        }
+        hashes
+            .try_reserve_exact(count)
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        Ok(hashes)
+    }
+
+    /// A flat tuple consumes one wire type node for its root and one per input
+    /// (a symbolic string tag or an i64 hash). Fold wide sequences only after
+    /// all member callbacks have run, carrying the prefix into each next tuple.
+    pub(in crate::source::lower) fn combine_hashes(
+        &mut self,
+        hashes: ValueBuffer,
+    ) -> Result<MirValue, MirLoweringError> {
+        const WIDTH: usize = MAX_TYPE_NODES - 1;
+        if hashes.len() <= WIDTH {
+            return self.hash_tuple(hashes);
+        }
+        let mut remaining = hashes.as_slice();
+        let mut prefix = None;
+        loop {
+            self.planner.check()?;
+            let count = usize::from(prefix.is_some());
+            let (chunk, tail) = remaining.split_at(remaining.len().min(WIDTH - count));
+            let mut parts = ValueBuffer::new();
+            parts
+                .try_reserve_exact(count + chunk.len())
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+            parts.extend(prefix);
+            parts.extend_from_slice(chunk);
+            let hash = self.hash_tuple(parts)?;
+            if tail.is_empty() {
+                return Ok(hash);
+            }
+            prefix = Some(hash);
+            remaining = tail;
+        }
+    }
+
+    fn hash_tuple(&mut self, hashes: ValueBuffer) -> Result<MirValue, MirLoweringError> {
+        let tuple = self.make_tuple(hashes)?;
+        Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, &[tuple]))
+    }
+
     fn enum_hash_tag(&self, ty: &Ty, variant: usize) -> Result<Constant, MirLoweringError> {
         let TyKind::Enum(nominal) = ty.kind() else {
-            return Ok(Constant::I64(variant as i64));
+            return Err(MirLoweringError::MissingBinding("enum hash receiver"));
         };
         // Hash tags encode symbolic identities, not current slots or process-local IDs.
         let declaration = &self

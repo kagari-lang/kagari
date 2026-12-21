@@ -27,10 +27,7 @@ use kagari_sema::{
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::{
-    collections::{HashMap, HashSet},
-    slice,
-};
+use std::collections::{HashMap, HashSet};
 
 /// Executable signature independent of whether the authored body is a function or static.
 pub(super) struct LoweringSignature {
@@ -178,9 +175,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         }
 
         let concrete = |ty: &Ty| {
-            let ty = planner
-                .arguments(slice::from_ref(ty), &instance.substitution, span)?
-                .remove(0);
+            let ty = planner.argument(ty, &instance.substitution, span)?;
             Ok::<_, MirLoweringError>(planner.encode_type(&ty))
         };
         function.semantic.result = Some(concrete(&signature.return_type)?);
@@ -227,14 +222,11 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
     }
 
     pub(crate) fn semantic_type(&self, ty: &Ty) -> Result<Ty, MirLoweringError> {
-        let concrete = self
-            .planner
-            .arguments(
-                slice::from_ref(ty),
-                &self.instance.substitution,
-                self.function.debug.source_span,
-            )?
-            .remove(0);
+        let concrete = self.planner.argument(
+            ty,
+            &self.instance.substitution,
+            self.function.debug.source_span,
+        )?;
         Ok(self.planner.encode_type(&concrete))
     }
 

@@ -44,9 +44,8 @@ use kagari_sema::{
         traits::MethodDefault,
     },
     db::persistence::DerivedQueries,
-    declarations::DeclarationId,
     resolver::resolved::ResolvedName,
-    semantic::signatures::{FunctionImplementation, TypedFunction},
+    semantic::signatures::FunctionImplementation,
     typeck::GenericBounds,
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -58,7 +57,7 @@ use kagari_types::{
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    ptr, slice,
+    ptr,
 };
 
 use key::InstanceKey;
@@ -154,7 +153,7 @@ impl Default for MirLoweringOptions {
 pub(super) struct Instance {
     pub classification: InstanceClassification,
     pub callable: Option<CallableInstance>,
-    /// Authored body or call site. A generated protocol request has no source site.
+    /// Declaring module for a named body, or the originating adapter call site.
     pub origin: Option<ModuleIdentity>,
     pub id: InstanceId,
     pub body: InstanceBody,
@@ -193,6 +192,7 @@ impl InstanceClassification {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum InstanceBody {
     Function(FunctionId),
+    Derived(Span),
     Static(StaticId),
     Protocol(Span),
 }
@@ -202,14 +202,14 @@ impl InstanceBody {
         match self {
             Self::Function(id) => Some(BodyOwner::Function(id)),
             Self::Static(id) => Some(BodyOwner::Static(id)),
-            Self::Protocol(_) => None,
+            Self::Derived(_) | Self::Protocol(_) => None,
         }
     }
 
     pub fn function(self) -> Option<FunctionId> {
         match self {
             Self::Function(id) => Some(id),
-            Self::Static(_) | Self::Protocol(_) => None,
+            Self::Derived(_) | Self::Static(_) | Self::Protocol(_) => None,
         }
     }
 
@@ -219,11 +219,56 @@ impl InstanceBody {
         let item = match self {
             Self::Function(id) => Item::Function(id),
             Self::Static(id) => Item::Static(id),
-            Self::Protocol(span) => return span,
+            Self::Derived(span) | Self::Protocol(span) => return span,
         };
         module
             .declaration_span(item)
             .expect("admitted instance declaration")
+    }
+}
+
+/// The binders used to request a named function and, for Script, its body.
+/// Inherited defaults need a separate substitution into the declaring trait.
+struct NamedFunction<'a> {
+    generic_params: &'a [NamedGenericParam],
+    bounds: &'a GenericBounds,
+    script: Option<InstanceBody>,
+}
+
+impl<'a> NamedFunction<'a> {
+    fn lookup(
+        module: &CheckedModule<'a>,
+        declaration: &DefinitionId,
+    ) -> Result<Option<Self>, MirLoweringError> {
+        if let Some(ResolvedName::Function(id)) = module
+            .environment()
+            .declarations()
+            .definition_target(declaration)
+        {
+            return Self::authored(module, id).map(Some);
+        }
+        Ok(module.derived_method(declaration).map(|derived| Self {
+            generic_params: &derived.implementation.generic_params,
+            bounds: &derived.implementation.bounds,
+            script: Some(InstanceBody::Derived(derived.request.site)),
+        }))
+    }
+
+    fn authored(
+        module: &CheckedModule<'a>,
+        function: FunctionId,
+    ) -> Result<Self, MirLoweringError> {
+        let typed = module
+            .environment()
+            .signatures()
+            .function(function)
+            .ok_or(MirLoweringError::MissingTypedFunction(function))?;
+        Ok(Self {
+            generic_params: &typed.generic_params,
+            bounds: &typed.bounds,
+            script: (typed.implementation == FunctionImplementation::Script)
+                .then_some(InstanceBody::Function(function)),
+        })
     }
 }
 
@@ -559,35 +604,25 @@ impl<'a> InstancePlanner<'a> {
         Ok(id)
     }
 
-    pub fn native_function(&self, declaration: &DefinitionId) -> Option<&TypedFunction> {
-        let module = self.declaration_module(declaration)?;
-        let ResolvedName::Function(id) = module
-            .environment()
-            .declarations()
-            .definition_target(declaration)?
-        else {
-            return None;
-        };
-        module
-            .environment()
-            .signatures()
-            .function(id)
-            .filter(|function| function.implementation == FunctionImplementation::Native)
-    }
-
     pub fn enqueue_declaration(
         &mut self,
         declaration: &DefinitionId,
         arguments: Vec<Ty>,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
-        if let Some(ResolvedName::Function(function)) = self
-            .module
-            .environment()
-            .declarations()
-            .definition_target(declaration)
-        {
-            return self.enqueue(function, arguments, span);
+        let named = NamedFunction::lookup(self.module, declaration)?;
+        self.enqueue_resolved(declaration, named, arguments, span)
+    }
+
+    fn enqueue_resolved(
+        &mut self,
+        declaration: &DefinitionId,
+        named: Option<NamedFunction<'_>>,
+        arguments: Vec<Ty>,
+        span: Span,
+    ) -> Result<InstanceId, MirLoweringError> {
+        if let Some(named) = named {
+            return self.enqueue_named(declaration, named, arguments, span);
         }
         let (implementation, method) =
             self.catalog
@@ -784,7 +819,8 @@ impl<'a> InstancePlanner<'a> {
                     .collect();
                 self.require_parent_interfaces(&receiver, &interface, &assumptions, span)?;
                 for method in self.catalog.implementation_methods(contract) {
-                    self.enqueue_interface_method(&method, arguments, span)?;
+                    let named = NamedFunction::lookup(self.module, &method)?;
+                    self.enqueue_interface_method(&method, named, arguments, span)?;
                 }
             }
         }
@@ -850,14 +886,16 @@ impl<'a> InstancePlanner<'a> {
         substitution: &TypeSubstitution,
         span: Span,
     ) -> Result<(), MirLoweringError> {
-        let concrete = self
-            .arguments(slice::from_ref(ty), substitution, span)?
-            .remove(0);
+        let concrete = self.argument(ty, substitution, span)?;
+        self.record_concrete_layout(concrete, span);
+        Ok(())
+    }
+
+    pub(super) fn record_concrete_layout(&mut self, concrete: Ty, span: Span) {
         self.layout_roots.push((
             concrete,
             self.span_origin.clone().map(|origin| (origin, span)),
         ));
-        Ok(())
     }
 
     pub fn enqueue(
@@ -875,29 +913,28 @@ impl<'a> InstancePlanner<'a> {
         module: &'a CheckedModule<'a>,
         function: FunctionId,
         arguments: Vec<Ty>,
+        span: Span,
+    ) -> Result<InstanceId, MirLoweringError> {
+        let declaration = module
+            .environment()
+            .definition(ResolvedName::Function(function))
+            .ok_or(MirLoweringError::MissingBinding("function declaration"))?;
+        let named = NamedFunction::authored(module, function)?;
+        self.enqueue_named(declaration, named, arguments, span)
+    }
 
+    fn enqueue_named(
+        &mut self,
+        declaration: &DefinitionId,
+        named: NamedFunction<'_>,
+        arguments: Vec<Ty>,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         self.check()?;
-        let declaration = module
-            .environment()
-            .declarations()
-            .target(ResolvedName::Function(function))
-            .ok_or(MirLoweringError::MissingBinding("function declaration"))?;
-        let DeclarationId::Definition(declaration) = &declaration.id else {
-            return Err(MirLoweringError::MissingBinding("function identity"));
-        };
-        let typed = module
-            .environment()
-            .signatures()
-            .function(function)
-            .ok_or(MirLoweringError::MissingTypedFunction(function))?;
-        if typed.implementation != FunctionImplementation::Script {
-            return Err(MirLoweringError::MissingBinding(
-                "script body implementation",
-            ));
-        }
-        if arguments.len() != typed.generic_params.len() {
+        let body = named.script.ok_or(MirLoweringError::MissingBinding(
+            "script body implementation",
+        ))?;
+        if arguments.len() != named.generic_params.len() {
             return Err(MirLoweringError::MissingBinding("checked type arguments"));
         }
         for argument in &arguments {
@@ -929,7 +966,7 @@ impl<'a> InstancePlanner<'a> {
             observe::count("instances.generic_distinct", 1);
         }
         let id = self.next_specialization_id(declaration, span)?;
-        let substitution = typed
+        let substitution = named
             .generic_params
             .iter()
             .cloned()
@@ -939,9 +976,9 @@ impl<'a> InstancePlanner<'a> {
         self.instances.push(Instance {
             classification: InstanceClassification::Named(declaration.clone()),
             callable: None,
-            origin: Some(module.source().module_identity().clone()),
+            origin: Some(declaration.module().clone()),
             id,
-            body: InstanceBody::Function(function),
+            body,
             key,
             substitution,
             closure: None,
@@ -1042,13 +1079,14 @@ impl<'a> InstancePlanner<'a> {
             .collect()
     }
 
-    pub fn value_type(
+    /// A single independently budgeted type. Argument lists share their
+    /// node budget across the entire application through `arguments`.
+    pub(super) fn argument(
         &self,
         ty: &Ty,
         substitution: &TypeSubstitution,
         span: Span,
-    ) -> Result<ValueType, MirLoweringError> {
-        self.check()?;
+    ) -> Result<Ty, MirLoweringError> {
         let mut remaining = self.options.max_type_nodes;
         let ty = instantiate(
             ty,
@@ -1058,7 +1096,16 @@ impl<'a> InstancePlanner<'a> {
             0,
             span,
         )?;
-        let ty = self.normalize_instance(&ty)?;
+        Ok(self.normalize_instance(&ty)?)
+    }
+
+    pub fn value_type(
+        &self,
+        ty: &Ty,
+        substitution: &TypeSubstitution,
+        span: Span,
+    ) -> Result<ValueType, MirLoweringError> {
+        let ty = self.argument(ty, substitution, span)?;
         if !ty.is_concrete() {
             return Err(unresolved_type(&ty, span));
         }

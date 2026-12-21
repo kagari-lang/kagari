@@ -1,0 +1,96 @@
+use std::fmt::{Debug, Display};
+
+use std::hash::Hash;
+
+#[derive(PartialEq, Hash, Debug)]
+struct Empty {}
+
+#[derive(PartialEq, Debug)]
+enum Event {
+    Idle,
+    Move(i32, i32),
+    Hit {
+        id: i32,
+    },
+}
+
+struct Token {
+    var calls: i32,
+}
+
+impl Debug for Token {
+    fn debug(self) -> String {
+        self.calls += 1;
+        "custom"
+    }
+}
+
+#[derive(Debug)]
+struct Label<T> {
+    val direct: T,
+    val nested: (Token, i32),
+    val text: String,
+}
+
+impl<T> Display for Label<T> {
+    fn display(self) -> String {
+        "label"
+    }
+}
+
+fn format<T: Debug>(value: T) -> String {
+    value.debug()
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Void {}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Impossible {
+    val stop: !,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Maybe<T> {
+    Live,
+    Dead(T),
+}
+
+fn main() -> i32 {
+    val live: Maybe<!> = Maybe::Live;
+    if live != live || live.hash() != live.hash() || live.debug() != "Maybe::Live" {
+        return 7;
+    }
+    val empty = Empty {};
+    if empty != (Empty {}) || empty.debug() != r"Empty {}" || empty.hash() != (Empty {}).hash() {
+        return 1;
+    }
+    val hit = Event::Hit { id: 7 };
+    if Event::Idle != Event::Idle ||
+        hit == (Event::Hit { id: 8 }) ||
+        Event::Idle.debug() != "Event::Idle" ||
+        Event::Move(2, 7).debug() != "Event::Move(2, 7)" ||
+        hit.debug() != r"Event::Hit { id: 7 }" {
+        return 2;
+    }
+    val token = Token { calls: 0 };
+    val label = Label { direct: token, nested: (token, 7), text: "a\nb" };
+    val expected = "Label {{ direct: custom, nested: (Token {{ .. }}, 7), text: \"a\\nb\" }}";
+    val view: Debug = label;
+    if format(label) != expected || token.calls != 1 || view.debug() != expected || token.calls != 2 {
+        return 3;
+    }
+    if "{label}:{label:?}" != "label:{expected}" || token.calls != 3 {
+        return 4;
+    }
+    val erased: Debug = token;
+    val forwarded = Label { direct: erased, nested: label.nested, text: label.text };
+    if forwarded.debug() != expected || token.calls != 4 {
+        return 5;
+    }
+    val fallback = Label { direct: || 7, nested: label.nested, text: label.text };
+    if format(fallback) != r"Label { .. }" || token.calls != 4 {
+        return 6;
+    }
+    42
+}

@@ -214,6 +214,7 @@ impl<'a> UpdatePlan<'a> {
                 lookups.compare(
                     old,
                     &signatures.files[&file],
+                    &signatures.aggregates,
                     plan.headers.is_none(),
                     &mut plan.changes,
                     cancel,

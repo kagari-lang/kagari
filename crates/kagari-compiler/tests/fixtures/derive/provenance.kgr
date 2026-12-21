@@ -1,0 +1,10 @@
+#[derive(PartialEq, Eq)]
+struct Key<T> {
+    val value: T,
+}
+
+#[derive(PartialEq)]
+enum Message {
+    Empty,
+    Item(Key<i32>),
+}

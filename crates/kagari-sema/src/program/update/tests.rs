@@ -1,12 +1,18 @@
 use super::*;
 use crate::{
+    aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     db::SemanticDb,
     tests::{insert_import_test_source, with_foundation_sources},
+    typeck::table::CallTarget,
 };
 use kagari_hir::imports::ModuleOrderError;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
 };
 use std::ptr;
 
@@ -320,12 +326,143 @@ fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
         .unwrap();
     let (latest, changes) = edited.check_update(root, &next, &cancel).unwrap();
     assert!(Arc::ptr_eq(&next.root().lowered, &latest.root().lowered));
+    // Aligning installed IDs must preserve the import decisions of this edit.
+    assert!(Arc::ptr_eq(
+        &edited.module(root).unwrap().names().imports,
+        &latest.root().names.imports,
+    ));
     assert_eq!(
         latest.root().declarations.impl_identity(moved),
         Some(identity)
     );
     assert_eq!(changes.changed.len(), 1);
     assert!(changes.changed.iter().any(|id| id.name() == Some("value")));
+}
+
+#[test]
+fn derived_update_preserves_installed_relationships_and_generic_calls() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let initial = include_str!("../../../tests/fixtures/analysis/derive-update.kgr");
+    let root = insert_import_test_source(&mut sources, "app", initial);
+    let view = db
+        .snapshot(with_foundation_sources(sources.snapshot()), &cancel)
+        .unwrap();
+    let baseline = view.check_program(root, &cancel).unwrap();
+    let mut edited = |text: String| {
+        sources
+            .set("mem://app", text, SourceLayer::Overlay)
+            .unwrap();
+        view.source_reuse()
+            .snapshot(
+                &mut db,
+                with_foundation_sources(sources.snapshot()),
+                &cancel,
+            )
+            .unwrap()
+    };
+    // No caller uses Debug or PartialEq. Neither removal nor addition is compatible.
+    for (list, reason) in [
+        ("Hash", "removed or changed installed implementation"),
+        ("Debug, Hash, PartialEq", "installed outer type"),
+    ] {
+        let next = edited(initial.replace("Debug, Hash", list));
+        let Err(ProgramCheckError::Update(message)) = next.check_update(root, &baseline, &cancel)
+        else {
+            panic!("missing source rejection for {list}");
+        };
+        assert!(message.contains(reason), "{message}");
+    }
+
+    let selected = |program: &CheckedProgram| {
+        let module = program.root();
+        let &[site] = module.names.method_calls("hash") else {
+            panic!("expected a single hash call");
+        };
+        let types = module.typed.type_table();
+        let call = types.call_resolution(site).unwrap();
+        let CallTarget::TraitMethod { method, interface } = call.target else {
+            panic!("expected a Hash method");
+        };
+        let receiver = types.expr_type(call.receiver.unwrap()).unwrap();
+        let (target, arguments) = module
+            .aggregates
+            .implementation_method(
+                &method,
+                &interface,
+                &receiver,
+                ImplementationSearchContext {
+                    assumptions: &Default::default(),
+                    limits: ImplementationSearchLimits {
+                        max_checks: 4096,
+                        max_depth: 64,
+                    },
+                    cancel: &cancel,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(arguments, [Ty::builtin(BuiltinType::I32)]);
+        let owner = target.parent().unwrap();
+        let row = module.aggregates.implementation_signature(owner).unwrap();
+        assert!(
+            matches!(row.for_type.kind(), TyKind::Struct(t) if t.declaration.name() == Some("B"))
+        );
+        target
+    };
+    let installed = selected(&baseline);
+    let reordered = initial.replace("Debug, Hash", "Hash, Debug");
+    let (same, delta) = edited(reordered.clone())
+        .check_update(root, &baseline, &cancel)
+        .unwrap();
+    assert!(delta.changed.is_empty());
+    assert_eq!(selected(&same), installed);
+
+    // The same source installs B before A here and after A in a fresh program.
+    let both = reordered.replace(
+        "#[derive(Hash, Debug)]",
+        "#[derive(Hash)] struct A {}\n#[derive(Hash, Debug)]",
+    );
+    let view = edited(both.clone());
+    let clean = view.check_program(root, &cancel).unwrap();
+    let (appended, delta) = view.check_update(root, &same, &cancel).unwrap();
+    assert_ne!(selected(&clean), installed);
+    assert_eq!(selected(&appended), installed);
+    let hash = delta
+        .changed
+        .iter()
+        .find(|id| id.name() == Some("hash"))
+        .unwrap();
+    assert_eq!(delta.changed.len(), 3);
+    assert!(delta.changed.contains(hash.parent().unwrap()));
+    let row = appended
+        .root()
+        .aggregates
+        .implementation_signature(hash.parent().unwrap())
+        .unwrap();
+    assert!(
+        matches!(row.for_type.kind(), TyKind::Struct(t) if t.declaration.name() == Some("A") && delta.changed.contains(&t.declaration))
+    );
+
+    let written = both + "\nstruct Extra {} impl Hash for Extra { fn hash(self) -> i64 { 1 } }";
+    let (mixed, _) = edited(written.clone())
+        .check_update(root, &appended, &cancel)
+        .unwrap();
+    assert_eq!(selected(&mixed), installed);
+    let (latest, delta) = edited(written.replace("{ 1 }", "{ 2 }"))
+        .check_update(root, &mixed, &cancel)
+        .unwrap();
+    assert_eq!(selected(&latest), installed);
+    let [written] = &latest.root().lowered.module.headers.impls[..] else {
+        panic!("expected one written impl");
+    };
+    let method = latest
+        .root()
+        .declarations
+        .definition(ResolvedName::Function(written.methods[0].function))
+        .unwrap();
+    assert_eq!(delta.changed, [method.clone()].into_iter().collect());
 }
 
 #[test]

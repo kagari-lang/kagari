@@ -1,0 +1,66 @@
+use std::collections::{HashMap, HashSet};
+
+use std::hash::Hash;
+
+#[derive(Eq)]
+struct Id {
+    val value: i32,
+}
+
+impl PartialEq for Id {
+    fn eq(self, other: Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Hash for Id {
+    fn hash(self) -> i64 {
+        0i64
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Chain<T> {
+    End,
+    Next(T, Chain<T>),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    val server: i32,
+    val path: Chain<Id>,
+}
+
+fn key(server: i32, tail: i32) -> Key {
+    val path = Chain::Next(Id { value: 1 }, Chain::Next(Id { value: tail }, Chain::End));
+    Key { server, path }
+}
+
+fn main() -> i32 {
+    val a = key(2, 7);
+    val b = key(2, 7);
+    val collision = key(2, 8);
+    if a === b || a != b || a.hash() != b.hash() || a == key(3, 7) {
+        return 1;
+    }
+    if a == collision || a.hash() != collision.hash() {
+        return 2;
+    }
+    val map: HashMap<Key, i32> = HashMap::new();
+    map.insert(a, 1);
+    map.insert(collision, 2);
+    if map.insert(b, 3) != Some(1) ||
+        map.len() != 2u64 ||
+        map.get(key(2, 7)) != Some(3) ||
+        map.get(key(2, 8)) != Some(2) {
+        return 3;
+    }
+    val set: HashSet<Key> = HashSet::new();
+    set.insert(a);
+    set.insert(b);
+    set.insert(collision);
+    if set.len() != 2u64 || !set.contains(key(2, 7)) || set.contains(key(2, 9)) {
+        return 4;
+    }
+    42
+}

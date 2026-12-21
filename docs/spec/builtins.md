@@ -570,7 +570,7 @@ call-target error.
 
 ### Derived Debug
 
-**Target contract for [built-in derive](syntax.md#built-in-derive).**
+**[Built-in derive](syntax.md#built-in-derive).**
 An applicable [derived implementation](traits.md#derived-implementations)
 takes the same precedence over automatic Debug as a handwritten one. If its
 bounds fail for an application, ordinary automatic Debug remains available

@@ -168,8 +168,10 @@ impl Applications<'_> {
                 .declarations()
                 .definition_target(declaration)
             else {
-                if planner.module_catalog.default_method(declaration).is_some() {
-                    self.retain(declaration, planner)?;
+                if let Some(derived) = module.derived_method(declaration) {
+                    self.retain(declaration, planner, derived.request.site)?;
+                } else if planner.module_catalog.default_method(declaration).is_some() {
+                    self.retain(declaration, planner, Span::default())?;
                 }
                 continue;
             };
@@ -189,7 +191,7 @@ impl Applications<'_> {
             {
                 planner.enqueue(id, Vec::new(), Span::default())?;
             } else {
-                self.retain(declaration, planner)?;
+                self.retain(declaration, planner, Span::default())?;
             }
         }
         Ok(())
@@ -199,6 +201,7 @@ impl Applications<'_> {
         &self,
         declaration: &DefinitionId,
         planner: &mut InstancePlanner<'_>,
+        span: Span,
     ) -> Result<(), MirLoweringError> {
         let key = match self.symbols.get(declaration.module()) {
             Some(symbols) => symbols.definition(declaration)?,
@@ -211,7 +214,7 @@ impl Applications<'_> {
         }
         applications.sort_unstable();
         for arguments in applications {
-            planner.enqueue_declaration(declaration, arguments.clone(), Span::default())?;
+            planner.enqueue_declaration(declaration, arguments.clone(), span)?;
         }
         Ok(())
     }

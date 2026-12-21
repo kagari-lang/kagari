@@ -93,6 +93,11 @@ i32 language/default_methods/shared_nominal_layouts_preserve_nested_fields_and_e
 i32 language/default_methods/tuple_operations/concrete_composed_tuple_operations.kgr
 bool language/default_methods/tuple_operations/concrete_tuple_protocols.kgr
 i32 language/default_methods/tuple_operations/shared_tuple_comparison_composes_element_operations.kgr
+callback language/derive/callbacks.kgr
+i32 language/derive/dispatch.kgr
+i32 language/derive/hash_only.kgr
+i32 language/derive/keys.kgr
+i32 language/derive/timing.kgr
 i32 language/generic_associated_types/family_input_and_output_bounds_follow_the_trait_contract.kgr
 i32 language/generic_associated_types/family_input_bounds_substitute_the_owning_self_type.kgr
 i32 language/generic_associated_types/generic_impl_families_where_bounds_and_nested_outputs_execute.kgr

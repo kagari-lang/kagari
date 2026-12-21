@@ -1,0 +1,4 @@
+#[derive(PartialEq, Eq)]
+struct Key<T> {
+    val value: T,
+}

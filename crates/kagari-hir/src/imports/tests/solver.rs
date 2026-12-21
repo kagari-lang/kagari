@@ -7,12 +7,14 @@ use crate::{
         bindings::LookupOutcome,
         catalog::{LookupContext, LookupResult},
         resolve::{ImportSeed, ResolutionInputs, resolve_imports},
-        solver::{Observation, PendingGlobs},
+        solver::{ImportSolveError, Observation, PendingGlobs},
         tests::{identity, insert},
     },
     lower::lower_module,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{
+    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -274,6 +276,63 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
         DiagnosticKind::ImportNotPublic { .. }
     ));
     assert_eq!(lookup(&restricted, "client", "alias"), None);
+}
+
+#[test]
+fn impl_order_reuses_imports_and_projects_methods_in_the_current_catalog() {
+    let mut db = SourceDatabase::default();
+    let cancel = CancellationToken::default();
+    let api = insert(
+        &mut db,
+        "api",
+        "pub struct Key {} impl Key { pub fn make() {} } impl Key { pub fn other() {} }",
+    );
+    insert(&mut db, "client", "use pkg::api::Key::make as create;");
+    let modules = db
+        .snapshot()
+        .files()
+        .map(|source| lower_module(source))
+        .collect::<Vec<_>>();
+    let original = ModuleGraph::build(&modules, &cancel).unwrap();
+    let imports = &original.node(&identity("client")).unwrap().imports;
+    let Some(ResolvedTarget::Source(method)) = imports
+        .scope
+        .lookup("create", NameNamespace::Value)
+        .and_then(|hit| hit.target())
+    else {
+        panic!("expected the imported inherent method")
+    };
+    let rebuild = |prior: &ModuleGraph, order| {
+        ModuleGraph::build_with_limits(
+            modules.iter().map(|module| (module, None)),
+            &Default::default(),
+            &cancel,
+            None,
+            order,
+            Some(&prior.catalog),
+        )
+    };
+    let invalid = [(api, vec![1, 1])].into_iter().collect();
+    assert!(matches!(
+        rebuild(&original, Some(&invalid)),
+        Err(ImportSolveError::Identity(
+            DefinitionReferenceError::InvalidContract
+        ))
+    ));
+    let orders = [(api, vec![1, 0])].into_iter().collect();
+    let installed = rebuild(&original, Some(&orders)).unwrap();
+    let fresh = rebuild(&installed, None).unwrap();
+    assert_eq!(installed.work.module_visits, 0);
+    assert_eq!(fresh.work.module_visits, 0);
+    for (graph, occurrence) in [(&installed, 1), (&fresh, 0), (&original, 0)] {
+        assert!(Arc::ptr_eq(
+            imports,
+            &graph.node(&identity("client")).unwrap().imports
+        ));
+        let id = graph.catalog.source_definition(&method).unwrap();
+        assert_eq!(id.name(), Some("make"));
+        assert_eq!(id.parent().unwrap().occurrence(), Some(occurrence));
+    }
 }
 
 #[test]

@@ -343,7 +343,7 @@ or hash. The custom hash does not include the variant.
 
 ### Derived comparison and hashing
 
-**Target contract for [built-in derive](syntax.md#built-in-derive).**
+**[Built-in derive](syntax.md#built-in-derive).**
 These [explicit implementations](traits.md#derived-implementations) use
 member composition. Derived `PartialEq` compares fields in declaration order,
 reading the left and right values immediately before each comparison. A

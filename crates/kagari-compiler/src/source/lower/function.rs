@@ -30,6 +30,7 @@ use kagari_types::{
 };
 use std::iter;
 
+mod derived;
 mod reuse;
 
 fn completed_output(future: &Ty) -> Result<Ty, MirLoweringError> {
@@ -93,6 +94,50 @@ pub(crate) fn lower_callable<'a>(
         lowerer.set_terminator(Terminator::Return(value));
     }
     lowerer.planner.check()?;
+    lowerer.finish()
+}
+
+pub(crate) fn lower_derived<'a>(
+    module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
+    instance: Instance,
+    planner: &mut InstancePlanner<'a>,
+) -> Result<MirFunction, MirLoweringError> {
+    let derived = module
+        .derived_method(&instance.key.declaration)
+        .ok_or(MirLoweringError::MissingBinding("checked derived method"))?;
+    let span = derived.request.site;
+    let receiver = planner.argument(
+        &derived.implementation.for_type,
+        &instance.substitution,
+        span,
+    )?;
+    let method = derived.method;
+    let typed = LoweringSignature {
+        name: method.name.clone(),
+        params: Default::default(),
+        return_type: method.return_type.with_self(&method.owner, &receiver),
+        bounds: derived.implementation.bounds.clone(),
+    };
+    let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
+    for parameter in &method.params {
+        let ty = parameter.ty.with_self(&method.owner, &receiver);
+        lowerer.add_parameter(
+            parameter.name.clone(),
+            lowerer.semantic_type(&ty)?,
+            span,
+            None,
+        );
+    }
+    if !lowerer.close_impossible_entry() {
+        lowerer.with_debug_span(span, |lowerer| {
+            let args = lowerer.load_parameters()?;
+            if let Normal(value) = lowerer.derived_body(&derived, &receiver, &args)? {
+                lowerer.set_terminator(Terminator::Return(Some(value)));
+            }
+            lowerer.planner.check()
+        })?;
+    }
     lowerer.finish()
 }
 

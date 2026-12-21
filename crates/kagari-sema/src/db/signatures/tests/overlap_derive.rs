@@ -21,7 +21,7 @@ fn derived_hash_conflicts_with_renamed_blankets_only_on_the_same_owner() {
     let diagnostics = |package, module| {
         let identity = ModuleIdentity::new(package, [module]).unwrap();
         let file = project.module_by_identity(&identity).unwrap();
-        after_gates(file.signature_diagnostics(&cancel).unwrap(), 1)
+        file.signature_diagnostics(&cancel).unwrap()
     };
     let request = |text: &str| {
         let start = text.find("Hash)]").unwrap();
@@ -77,7 +77,7 @@ fn derived_eq_marker_requires_an_applicable_parent_at_the_request() {
     let file = project.module(id).unwrap();
     let cancel = CancellationToken::default();
     // Manual must satisfy RequiresEq using its handwritten PartialEq.
-    let errors = after_gates(file.signature_diagnostics(&cancel).unwrap(), 2);
+    let errors = file.signature_diagnostics(&cancel).unwrap();
     let [error] = errors else {
         panic!("expected only the missing parent: {errors:?}");
     };

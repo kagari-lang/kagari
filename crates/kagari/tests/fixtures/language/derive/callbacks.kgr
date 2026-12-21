@@ -1,0 +1,87 @@
+use std::fmt::Debug;
+
+use std::hash::Hash;
+
+static var TRACE: i32 = 0;
+
+pub fn take_trace() -> i32 {
+    val result = TRACE;
+    TRACE = 0;
+    result
+}
+
+struct Probe {
+    val digit: i32,
+}
+
+impl PartialEq for Probe {
+    fn eq(self, other: Self) -> bool {
+        TRACE = TRACE * 10 + self.digit;
+        1 / (self.digit - 2);
+        self.digit == other.digit
+    }
+}
+
+impl Hash for Probe {
+    fn hash(self) -> i64 {
+        TRACE = TRACE * 10 + self.digit;
+        1 / (self.digit - 2);
+        self.digit.hash()
+    }
+}
+
+impl Debug for Probe {
+    fn debug(self) -> String {
+        TRACE = TRACE * 10 + self.digit;
+        1 / (self.digit - 2);
+        self.digit.debug()
+    }
+}
+
+#[derive(PartialEq, Hash, Debug)]
+enum Batch {
+    Empty,
+    Items(Probe, Probe, Probe),
+}
+
+fn batch(first: i32) -> Batch {
+    Batch::Items(Probe { digit: first }, Probe { digit: 2 }, Probe { digit: 3 })
+}
+
+pub fn mismatch() -> bool {
+    batch(1) == Batch::Empty || batch(1) == batch(4)
+}
+
+pub fn compare() {
+    batch(1) == batch(1);
+}
+
+pub fn digest() {
+    batch(1).hash();
+}
+
+pub fn render() {
+    batch(1).debug();
+}
+
+#[derive(PartialEq)]
+struct Node {
+    var next: Option<Node>,
+}
+
+pub fn cycle() -> bool {
+    val node = Node { next: None };
+    node.next = Some(node);
+    node == node
+}
+
+#[derive(Debug)]
+struct Parts {
+    val left: String,
+    val marker: Probe,
+    val right: String,
+}
+
+pub fn join_parts(text: String) -> String {
+    Parts { left: text, marker: Probe { digit: 1 }, right: text }.debug()
+}

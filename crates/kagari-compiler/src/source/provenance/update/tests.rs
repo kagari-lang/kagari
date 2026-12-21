@@ -1,8 +1,12 @@
-use super::{FactKind, SourceBodyKind, SourceEvidence, collect};
-use crate::tests::common::program_ok;
+use super::{FactKind, SourceBody, SourceBodyKind, SourceEvidence, collect, library};
+use crate::{
+    source::provenance::{collect_authored_sources, collect_body_sources},
+    tests::common::{compilation, program_ok},
+};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_sema::{CheckedAnalysis, db::SemanticDb};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_types::{language::Protocol, ty::TyKind};
 
 fn evidence(module: &CheckedAnalysis) -> SourceEvidence {
     collect(module, &CancellationToken::default()).unwrap()
@@ -180,5 +184,78 @@ fn identical_initializer_tokens_retain_direct_import_identity() {
                     target.name().unwrap() == name && target.module().path_eq(&[path])
                 })));
         }
+    }
+}
+
+#[test]
+fn tokenless_derived_methods_keep_template_dependencies_and_physical_request_sites() {
+    let source = include_str!("../../../../tests/fixtures/derive/provenance.kgr");
+    let program = program_ok(source);
+    let input = compilation(&program);
+    let cancel = CancellationToken::default();
+    let (templates, ordinary) = library::collect(program.root(), &cancel).unwrap();
+    let ([key], [message]) = (templates.bodies.as_slice(), ordinary.bodies.as_slice()) else {
+        panic!("generic Key and concrete Message each supply one method");
+    };
+    let members = |body: &SourceBody| {
+        body.facts
+            .iter()
+            .filter(|fact| fact.kind == FactKind::Member)
+            .flat_map(|fact| &fact.targets)
+            .map(|id| id.name().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(members(key), ["value"]);
+    assert_eq!(members(message), ["Empty", "Item"]);
+    let field = key
+        .facts
+        .iter()
+        .find(|fact| fact.kind == FactKind::Member)
+        .unwrap();
+    let TyKind::Parameter(parameter) = field.types[0].kind() else {
+        panic!("value must retain the implementation binder");
+    };
+    assert_eq!(parameter.owner.authored(), key.declaration.parent());
+    assert!(message.facts.iter().flat_map(|fact| &fact.types).any(
+        |ty| matches!(ty.kind(), TyKind::Struct(item) if item.declaration.name() == Some("Key"))
+    ));
+
+    let all = collect_authored_sources(&input, |owner| owner == input.root(), &cancel).unwrap();
+    let selected = collect_body_sources(
+        &input,
+        [&key.declaration, &message.declaration].into_iter(),
+        &cancel,
+    )
+    .unwrap();
+    for body in [key, message] {
+        assert!(body.tokens.is_empty());
+        assert!(body.facts.iter().any(|fact| fact.kind == FactKind::Protocol
+            && fact.targets[0].parent() == Some(&Protocol::PartialEq.definition())));
+        let owner = body.declaration.parent().unwrap();
+        let anchor = all
+            .declarations
+            .iter()
+            .find(|anchor| &anchor.declaration == owner)
+            .unwrap();
+        let method = selected
+            .declarations
+            .iter()
+            .find(|record| record.declaration == body.declaration)
+            .unwrap();
+        assert_eq!(method.kind, Some(SourceBodyKind::Function));
+        assert_eq!(method.range.start, anchor.range.start);
+        assert_eq!(&source[anchor.range.start..anchor.range.end], "PartialEq");
+        let extent = &source[method.range.start..method.range.end];
+        assert!(extent.ends_with('}'));
+        assert!(extent.contains(if body.declaration == key.declaration {
+            "val value: T"
+        } else {
+            "Item(Key<i32>)"
+        }));
+        assert!(
+            all.declarations
+                .iter()
+                .any(|d| d.declaration == body.declaration && d.range == method.range)
+        );
     }
 }

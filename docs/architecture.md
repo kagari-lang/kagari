@@ -489,6 +489,20 @@ ordering to the shared canonical bound normalizer: if two parameters both become
 merge and sort by exact definition identity, independently of ID allocation order.
 Source lowering and Native declaration builders consume that same result.
 
+[Built-in derive](spec/traits.md#derived-implementations) uses the same
+implementation table and selection rules as handwritten impls. HIR retains
+each requested name and its range. Sema assigns anonymous implementation
+identities in canonical order, binds Core roles and computes open member
+requirements before publishing a checked catalog. For recursive types it
+translates external obligations across the recursive group and rejects
+constructor growth. The checked receiver, method identity and member
+declarations are sufficient for the compiler to emit ordinary MIR on
+demand. A non-generic implementation supplies ordinary roots. Eq has no
+method. Source-free libraries retain declaration and dependency evidence
+even when a method has no authored body tokens. Installed occurrences are
+matched by owner and protocol so reordering a list preserves live calls.
+Compact and the execution engines use ordinary methods throughout.
+
 For a [dependent trait requirement](spec/traits.md#ordinary-associated-types),
 the [shared type operations](../crates/kagari-types/src/ty/refinements.rs)
 identify parent applications and construct sibling projections. A projection

@@ -23,7 +23,9 @@ use kagari_exec::{
         host::requires_host_policy,
     },
     exec_types::{
-        InterfaceTable, ModuleContract, PublicItem, inherent::InherentTable, named::FunctionOrigin,
+        InterfaceTable, ModuleContract, PublicItem,
+        inherent::InherentTable,
+        named::{FunctionOrigin, NamedContract, NamedDeclaration},
     },
 };
 use kagari_hir::hir::item::{
@@ -32,7 +34,11 @@ use kagari_hir::hir::item::{
     function::{Function, FunctionKind},
 };
 use kagari_sema::{
-    aggregates::{CatalogView, traits::MethodDefault},
+    aggregates::{
+        CatalogView,
+        implementations::ImplementationSignature,
+        traits::{MethodDefault, MethodSignature},
+    },
     compile_input::declarations::ImplementationInput,
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
@@ -107,13 +113,18 @@ pub(super) fn project(
     natives.sort_unstable_by_key(|(id, _)| id.index());
     let mut selected = Vec::new();
     let mut implementations = Vec::new();
+    let mut derived = Vec::new();
+    let declarations = environment.declarations();
     let items = if let Some(demand) = demand {
-        let declarations = environment.declarations();
         for owner in demand {
             let item = if owner.kind() == Some(DefinitionKind::Impl) {
-                let id = declarations
-                    .impl_target(owner)
-                    .ok_or(MirLoweringError::MissingBinding("source implementation"))?;
+                let Some(id) = declarations.impl_target(owner) else {
+                    if declarations.derived_impl(owner).is_none() {
+                        return Err(MirLoweringError::MissingBinding("source implementation"));
+                    }
+                    derived.push(owner);
+                    continue;
+                };
                 implementations.push(&headers.impls[id.index()]);
                 Item::Impl(id)
             } else {
@@ -230,9 +241,26 @@ pub(super) fn project(
             }
             continue;
         };
-        public_items.push(PublicItem::InterfaceTable(Box::new(implementation_table(
-            module, catalog, header, &input,
-        ))));
+        let mut table = implementation_table(module, catalog, &input);
+        authored_members(module, catalog, header, &input, &mut table);
+        public_items.push(PublicItem::InterfaceTable(Box::new(table)));
+    }
+    for owner in derived.into_iter().chain(
+        demand
+            .is_none()
+            .then(|| declarations.derived_impls())
+            .into_iter()
+            .flatten()
+            .map(|(owner, _)| owner),
+    ) {
+        let signature = catalog
+            .implementation_signature(owner)
+            .ok_or(MirLoweringError::MissingBinding("derived implementation"))?;
+        let input = ImplementationInput::trait_implementation(signature);
+        named_declarations.push(named::implementation(&input, catalog));
+        let mut table = implementation_table(module, catalog, &input);
+        derived_members(catalog, signature, &mut table, &mut named_declarations);
+        public_items.push(PublicItem::InterfaceTable(Box::new(table)));
     }
 
     let native_declarations: Vec<_> = natives
@@ -259,28 +287,14 @@ pub(super) fn project(
 fn implementation_table(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
-    header: &Impl,
     input: &ImplementationInput<'_>,
 ) -> InterfaceTable {
     let environment = module.environment();
     let interface = input.interface.expect("checked trait implementation");
     let trait_type = Ty::interface(interface.clone());
     InterfaceTable {
-        method_origins: implementation_origins(module, catalog, header),
-        associated_consts: header
-            .associated_consts
-            .iter()
-            .map(|member| {
-                let constant = environment
-                    .local_constant(member.initializer.expect("impl initializer"))
-                    .expect("admitted constant");
-                ConstDef {
-                    name: member.name.clone(),
-                    ty: (constant.ty).clone(),
-                    value: const_abi_value(constant.value),
-                }
-            })
-            .collect(),
+        method_origins: Vec::new(),
+        associated_consts: Vec::new(),
         key: input.declaration.clone().into(),
         name: format!(
             "{} as {}",
@@ -291,17 +305,33 @@ fn implementation_table(
         bounds: checked_bounds(catalog, &input.bounds),
         trait_type: trait_type.map_children(|ty| catalog.canonical_value_type(ty)),
         for_type: abi_type(catalog, input.receiver),
-        methods: implementation_methods_abi(module, catalog, header, input),
+        methods: Vec::new(),
     }
 }
 
-fn implementation_methods_abi(
+fn authored_members(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
     item: &Impl,
     owner: &ImplementationInput<'_>,
-) -> Vec<FnDecl> {
-    let mut result = item
+    table: &mut InterfaceTable,
+) {
+    let environment = module.environment();
+    table.associated_consts = item
+        .associated_consts
+        .iter()
+        .map(|member| {
+            let constant = environment
+                .local_constant(member.initializer.expect("impl initializer"))
+                .expect("admitted constant");
+            ConstDef {
+                name: member.name.clone(),
+                ty: (constant.ty).clone(),
+                value: const_abi_value(constant.value),
+            }
+        })
+        .collect();
+    table.methods = item
         .methods
         .iter()
         .filter_map(|method| {
@@ -321,109 +351,138 @@ fn implementation_methods_abi(
         })
         .collect::<Vec<_>>();
     let implementation = catalog
-        .implementation_signature(
-            module
-                .environment()
-                .declarations()
-                .impl_identity(item.id)
-                .expect("impl identity"),
-        )
-        .expect("impl signature");
-    let defaults = catalog
-        .implementation_methods(implementation)
-        .into_iter()
-        .filter_map(|target| {
-            catalog
-                .default_method(&target)
-                .map(|(implementation, method)| (target, implementation, method))
-        })
-        .collect::<Vec<_>>();
-    for (target, implementation, method) in defaults {
+        .implementation_signature(&owner.declaration)
+        .expect("checked trait implementation");
+    for target in catalog.implementation_methods(implementation) {
+        let Some((implementation, method)) = catalog.default_method(&target) else {
+            continue;
+        };
         assert_eq!(
             method.default,
             Some(MethodDefault::Script),
             "admitted default"
         );
-        let contract = catalog
-            .trait_(&method.owner)
-            .expect("default trait contract");
-        let method_params = &method.generic_params[contract.generic_params.len()..];
-        let own = method_params.iter().enumerate().map(|(position, param)| {
-            (
-                param.clone(),
-                Ty::parameter(GenericParam {
-                    owner: (&target).into(),
-                    position,
-                }),
-            )
-        });
-        let substitution = contract
-            .generic_params
-            .iter()
-            .cloned()
-            .zip(implementation.trait_type.arguments.iter().cloned())
-            .chain(own)
-            .collect();
-        let apply = |ty: &Ty| {
-            ty.with_self(&method.owner, &implementation.for_type)
-                .substitute(&substitution)
-                .with_associated_types(&implementation.trait_type, &implementation.for_type)
-        };
-        let normalize = |ty: &Ty| abi_type(catalog, &apply(ty));
-        let bounds = method
-            .bounds
-            .iter()
-            .map(|(ty, constraints)| GenericBound {
-                ty: normalize(ty),
-                constraints: constraints
-                    .iter()
-                    .filter(|constraint| {
-                        !contract
-                            .bounds
-                            .get(ty)
-                            .is_some_and(|inherited| inherited.contains(constraint))
-                    })
-                    .map(|constraint| {
-                        let TyKind::Trait(ty) = catalog
-                            .normalize_type(&apply(&Ty::interface(constraint.clone())))
-                            .into_kind()
-                        else {
-                            unreachable!("trait bound");
-                        };
-                        constraint_abi(catalog, ty)
-                    })
-                    .collect(),
-            })
-            .collect();
-        result.push(FnDecl {
-            host_policy: None,
-            method_policy: MethodPolicy::default(),
-            implementation: CallableImplementation::Script,
-            signature: FnSignatureCore {
-                name: method.name.clone(),
-                generic_params: method_params
-                    .iter()
-                    .enumerate()
-                    .map(|(position, _)| GenericParam {
-                        owner: (&target).into(),
-                        position,
-                    })
-                    .collect(),
-                bounds: canonical_bounds(bounds),
-                params: method
-                    .params
-                    .iter()
-                    .map(|param| Param {
-                        name: param.name.clone(),
-                        ty: normalize(&param.ty),
-                        mutable: param.writeability.is_var(),
-                    })
-                    .collect(),
-                return_type: normalize(&method.return_type),
-            },
+        table
+            .methods
+            .push(script_method_abi(catalog, &target, implementation, method));
+        table.method_origins.push(FunctionOrigin {
+            placement: target,
+            authored: method.id.clone(),
         });
     }
-    result
+}
+
+fn derived_members(
+    catalog: &CatalogView<'_>,
+    signature: &ImplementationSignature,
+    table: &mut InterfaceTable,
+    named_declarations: &mut Vec<NamedDeclaration>,
+) {
+    for (slot, target) in &signature.methods {
+        let method = catalog.trait_method(slot).expect("checked derive slot");
+        let member = script_method_abi(catalog, target, signature, method);
+        // Core derive slots have no method-owned binders or constraints.
+        // The standalone callable must carry the scope supplied by the table.
+        let mut function = member.clone();
+        function
+            .signature
+            .generic_params
+            .clone_from(&table.generic_params);
+        function.signature.bounds.clone_from(&table.bounds);
+        named_declarations.push(NamedDeclaration {
+            declaration: target.clone(),
+            visibility: Visibility::Private,
+            contract: NamedContract::Function(function),
+        });
+        table.methods.push(member);
+    }
+}
+
+/// Apply a trait slot to its implementation, leaving impl binders in the table.
+fn script_method_abi(
+    catalog: &CatalogView<'_>,
+    target: &DefinitionId,
+    implementation: &ImplementationSignature,
+    method: &MethodSignature,
+) -> FnDecl {
+    let contract = catalog
+        .trait_(&method.owner)
+        .expect("checked trait contract");
+    let method_params = &method.generic_params[contract.generic_params.len()..];
+    let own = method_params.iter().enumerate().map(|(position, param)| {
+        (
+            param.clone(),
+            Ty::parameter(GenericParam {
+                owner: target.into(),
+                position,
+            }),
+        )
+    });
+    let substitution = contract
+        .generic_params
+        .iter()
+        .cloned()
+        .zip(implementation.trait_type.arguments.iter().cloned())
+        .chain(own)
+        .collect();
+    let apply = |ty: &Ty| {
+        ty.with_self(&method.owner, &implementation.for_type)
+            .substitute(&substitution)
+            .with_associated_types(&implementation.trait_type, &implementation.for_type)
+    };
+    let normalize = |ty: &Ty| abi_type(catalog, &apply(ty));
+    let bounds = method
+        .bounds
+        .iter()
+        .map(|(ty, constraints)| GenericBound {
+            ty: normalize(ty),
+            constraints: constraints
+                .iter()
+                .filter(|constraint| {
+                    !contract
+                        .bounds
+                        .get(ty)
+                        .is_some_and(|inherited| inherited.contains(constraint))
+                })
+                .map(|constraint| {
+                    let TyKind::Trait(ty) = catalog
+                        .normalize_type(&apply(&Ty::interface(constraint.clone())))
+                        .into_kind()
+                    else {
+                        unreachable!("trait bound");
+                    };
+                    constraint_abi(catalog, ty)
+                })
+                .collect(),
+        })
+        .collect();
+    FnDecl {
+        host_policy: None,
+        method_policy: MethodPolicy::default(),
+        implementation: CallableImplementation::Script,
+        signature: FnSignatureCore {
+            name: method.name.clone(),
+            generic_params: method_params
+                .iter()
+                .enumerate()
+                .map(|(position, _)| GenericParam {
+                    owner: target.into(),
+                    position,
+                })
+                .collect(),
+            bounds: canonical_bounds(bounds),
+            params: method
+                .params
+                .iter()
+                .map(|param| Param {
+                    name: param.name.clone(),
+                    ty: normalize(&param.ty),
+                    mutable: param.writeability.is_var(),
+                })
+                .collect(),
+            return_type: normalize(&method.return_type),
+        },
+    }
 }
 
 fn function_abi(
@@ -464,34 +523,6 @@ fn function_abi(
             return_type: abi_type(catalog, &typed.return_type),
         },
     })
-}
-
-fn implementation_origins(
-    module: &CheckedModule<'_>,
-    catalog: &CatalogView<'_>,
-    header: &Impl,
-) -> Vec<FunctionOrigin> {
-    let environment = module.environment();
-    let signature = catalog
-        .implementation_signature(
-            environment
-                .declarations()
-                .impl_identity(header.id)
-                .expect("checked impl identity"),
-        )
-        .expect("checked impl");
-    catalog
-        .implementation_methods(signature)
-        .into_iter()
-        .filter_map(|placement| {
-            catalog
-                .default_method(&placement)
-                .map(|(_, method)| FunctionOrigin {
-                    placement,
-                    authored: method.id.clone(),
-                })
-        })
-        .collect()
 }
 
 fn abi_type(catalog: &CatalogView<'_>, ty: &Ty) -> Ty {

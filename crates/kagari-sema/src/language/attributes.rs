@@ -67,17 +67,14 @@ pub(crate) fn classify(
             }
         };
         // All outer attributes on one declaration precede its members.
-        if let Some((target, first, start, gate)) = previous
+        if let Some((target, first, start)) = previous
             && target == owner
         {
-            if derives.len() > start {
-                derives.truncate(start);
-                diagnostics.remove(gate);
-            }
+            derives.truncate(start);
             diagnostics.push(invalid("use a single derive list", site.full).with_related(first));
             continue;
         }
-        previous = Some((owner, site.full, derives.len(), diagnostics.len()));
+        previous = Some((owner, site.full, derives.len()));
         let AttributeForm::Arguments(arguments) = &attribute.form else {
             diagnostics.push(invalid("expected #[derive(...)]", site.full));
             continue;
@@ -107,13 +104,6 @@ pub(crate) fn classify(
             }
             names[index] = Some(span);
         }
-        // DR07 removes the source gate once every consumer admits these methods.
-        diagnostics.push(
-            Diagnostic::error(DiagnosticKind::UnknownAttribute {
-                name: attribute.name.clone(),
-            })
-            .with_span(site.full),
-        );
         for (protocol, span) in DERIVABLE.into_iter().zip(names) {
             if let Some(site) = span {
                 derives.push(DeriveRequest {

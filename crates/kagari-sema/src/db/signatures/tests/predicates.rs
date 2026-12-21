@@ -1,6 +1,6 @@
 use super::{
     AnalysisError, CancellationToken, CatalogView, DiagnosticKind, FileId, ProjectView, SemanticDb,
-    SourceDatabase, SourceLayer, Span, TyKind, after_gates, query,
+    SourceDatabase, SourceLayer, Span, TyKind, query,
 };
 use crate::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
@@ -52,7 +52,7 @@ fn derived_bounds_follow_the_member_type_and_the_requested_protocol() {
     let (project, id) = project_with(text);
     let file = project.module(id).unwrap();
     let cancel = CancellationToken::default();
-    let errors = after_gates(file.signature_diagnostics(&cancel).unwrap(), 4);
+    let errors = file.signature_diagnostics(&cancel).unwrap();
     assert!(errors.is_empty(), "{errors:?}");
     let aggregates = file.aggregates(&cancel).unwrap();
     let catalog = aggregates.scope(&cancel).unwrap();
@@ -113,7 +113,7 @@ fn derived_recursive_bounds_retry_after_cancellation_and_require_external_proofs
     assert!(project.signature_reuse().is_none());
 
     let cancel = CancellationToken::default();
-    let errors = after_gates(file.signature_diagnostics(&cancel).unwrap(), 12);
+    let errors = file.signature_diagnostics(&cancel).unwrap();
     assert!(errors.is_empty(), "{errors:?}");
     let aggregates = file.aggregates(&cancel).unwrap();
     let catalog = aggregates.scope(&cancel).unwrap();
@@ -144,7 +144,7 @@ fn derived_bounds_reject_closed_members_and_growing_recursion_at_their_types() {
     let (project, id) = project_with(text);
     let file = project.module(id).unwrap();
     let cancel = CancellationToken::default();
-    let errors = after_gates(file.signature_diagnostics(&cancel).unwrap(), 4);
+    let errors = file.signature_diagnostics(&cancel).unwrap();
     assert_eq!(errors.len(), 5, "{errors:?}");
     let application = errors.iter().find(|d| matches!(&d.kind,
         DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name } if type_name == "Chain<f64>" && trait_name == "Hash"

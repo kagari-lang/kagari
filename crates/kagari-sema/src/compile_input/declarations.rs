@@ -48,7 +48,8 @@ pub struct ImplementationInput<'a> {
 }
 
 impl<'a> ImplementationInput<'a> {
-    pub(super) fn trait_implementation(signature: &'a ImplementationSignature) -> Self {
+    /// Borrows the checked header shared by authored and generated trait implementations.
+    pub fn trait_implementation(signature: &'a ImplementationSignature) -> Self {
         Self {
             declaration: signature.id.clone(),
             receiver: &signature.for_type,

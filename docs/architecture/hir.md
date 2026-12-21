@@ -910,9 +910,17 @@ last catalog. The [builder](../../crates/kagari-hir/src/imports/builder.rs)
 indexes the current source set and reconstructs package prefixes.
 [Projection](../../crates/kagari-hir/src/imports/project.rs) requires a live
 catalog with clean import results, the same package bindings, and the same
-unique logical modules. Changed membership, explicit solver limits and
-implementation permutations use a full solve. Reused data holds no chain
-of previous catalogs.
+unique logical modules. Changed membership and explicit solver limits
+use a full solve. Reused data holds no chain of previous catalogs.
+
+The [declaration inventory](../../crates/kagari-hir/src/imports/declared.rs)
+checks installed implementation permutations before projection. A method
+import stores the source unit and function slot. In an unchanged lowering
+these still identify the same method when its impl occurrence changes.
+Each catalog resolves that address through its own inventory. The only
+definition IDs retained by import facts identify traits, whose owners are
+independent of impl numbering. Adding or removing the last derive request
+still changes Core participation.
 
 ### Which addresses changed?
 

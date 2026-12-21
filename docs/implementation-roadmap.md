@@ -16,8 +16,8 @@ guided [08–10](#deployment-and-runtime-memory) on the same KBC.
 [Shared inputs](#inputs-and-supplier-validation), [parallel work](#1315-bound-parallel-work)
 and [checked reuse](#1619-reuse-work-across-processes) have focused local
 evidence through 19. Full tests and platform coverage remain with CI.
-Start [built-in derive](derive-design.md#implementation-and-acceptance) at
-DR00 with the language contract and handwritten controls.
+Finish [built-in derive](derive-design.md#implementation-and-acceptance)
+with tooling and execution measurements in DR08 and DR09.
 The next scale acceptance is [20](#scale-and-sustained-operation).
 Keep interleaved library work and later JIT cliffs in their scheduled rows.
 Follow the [quick measurement policy](#quick-measurements) in each step.
@@ -101,7 +101,7 @@ key retains its identity.
 | Alongside 13–19 | [Utilities](stdlib/packages.md#utilities) | Add archive and compression tools, digests, decimal, statistics, Unicode and collection algorithms. |
 | 13–15 | [Parallel compilation](#1315-bound-parallel-work) | Schedule ready work within measured memory and job budgets. |
 | 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
-| **DR00–DR09** | [Built-in derive](derive-design.md#implementation-and-acceptance) | Begin at DR00. Settle the four protocols and mixed implementation policy, then close the Hash-only composition failures before derived hashing. All derive phases are pending. |
+| **DR00–DR09** | [Built-in derive](derive-design.md#implementation-and-acceptance) | DR00 through DR07 are implemented. Finish tooling and measured execution acceptance. |
 | Alongside 20–30 | [Official packages](stdlib/packages.md#official-packages) | Verify portable consumption of optional packages and tooling in fresh projects and stripped deployments. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
 | 24–26 · NI08 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Eliminate temporary compound results at 24, then measure escaping values and retained storage. |
@@ -3198,8 +3198,9 @@ changes established three reusable boundaries.
 records misses, ancestor access, prelude and glob reads. Only changed
 lookup inputs and affected readers re-enter the solver. A consumer's
 unchanged lowering alone cannot authenticate a previous scope. Retain
-full preparation for changed membership, package bindings, recovery,
-implementation permutations and explicit budgets. The [update checker](../crates/kagari-sema/src/program/update.rs)
+full preparation for changed membership, package bindings, recovery
+and explicit budgets. Validate installed impl permutations in the current
+inventory before reusing import decisions. The [update checker](../crates/kagari-sema/src/program/update.rs)
 still checks constant propagation, normalized aliases, method selection
 and admission. Keep the independent solve and fresh update comparisons.
 

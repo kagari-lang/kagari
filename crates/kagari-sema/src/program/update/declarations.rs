@@ -1,9 +1,9 @@
-//! Check written declaration contracts together with their resolved targets.
+//! Check written declarations and generated relationships against installed contracts.
 use super::{Result, SourceChanges, check, reject};
 use crate::program::ProgramCheckError;
 use crate::{
-    CheckedAnalysis, db::signatures::SignedModule, declarations::Declarations,
-    resolver::resolved::ResolvedName, semantic::body_slots::BodyNode,
+    CheckedAnalysis, aggregates::AggregateCatalog, db::signatures::SignedModule,
+    declarations::Declarations, resolver::resolved::ResolvedName, semantic::body_slots::BodyNode,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -66,6 +66,7 @@ impl Lookups {
         &mut self,
         old: &CheckedAnalysis,
         new: &SignedModule,
+        aggregates: &AggregateCatalog,
         same_headers: bool,
         changes: &mut SourceChanges,
         cancel: &CancellationToken,
@@ -167,6 +168,54 @@ impl Lookups {
                 "removed installed source declaration: {name:?}"
             )));
         }
+        if !same_headers {
+            self.compare_derived(
+                old,
+                &new.declarations,
+                aggregates,
+                &mut changes.changed,
+                cancel,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn compare_derived(
+        &mut self,
+        old: &CheckedAnalysis,
+        declarations: &Declarations,
+        aggregates: &AggregateCatalog,
+        changed: &mut HashSet<DefinitionId>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let mut requests = declarations.derived_impls().peekable();
+        if requests.peek().is_none() {
+            return Ok(());
+        }
+        // Alignment rejected removals and reserved fresh occurrences for additions.
+        // The sealed signature includes inferred bounds absent from the written owner.
+        let before = old
+            .aggregates
+            .scope(cancel)
+            .map_err(|_| ProgramCheckError::Cancelled)?;
+        let after = aggregates
+            .scope(cancel)
+            .map_err(|_| ProgramCheckError::Cancelled)?;
+        for (id, _) in requests {
+            check(cancel)?;
+            let next = after.implementation_signature(id).expect("checked derive");
+            if let Some(previous) = before.implementation_signature(id) {
+                if previous != next {
+                    return Err(reject(format!(
+                        "changed installed derived implementation: {id:?}"
+                    )));
+                }
+            } else {
+                self.add_receiver(Some(next.for_type.kind()))?;
+                changed.insert(id.clone());
+                changed.extend(next.methods.values().cloned());
+            }
+        }
         Ok(())
     }
 
@@ -189,22 +238,23 @@ impl Lookups {
                 let receiver = declaration
                     .for_type
                     .and_then(|ty| module.signatures.facts().signature_facts().type_ref(ty));
-                match receiver.map(|r| r.ty.kind()) {
-                    Some(TyKind::Struct(t) | TyKind::Enum(t)) => {
-                        self.receivers.push(t.declaration.clone())
-                    }
-                    _ => {
-                        return Err(reject(
-                            "new implementation requires a fresh outer nominal type",
-                        ));
-                    }
-                }
+                self.add_receiver(receiver.map(|r| r.ty.kind()))?;
             }
             Item::Struct(_) | Item::Enum(_) => {
                 self.fresh.insert(id.clone());
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn add_receiver(&mut self, receiver: Option<&TyKind>) -> Result<()> {
+        let Some(TyKind::Struct(t) | TyKind::Enum(t)) = receiver else {
+            return Err(reject(
+                "new implementation requires a fresh outer nominal type",
+            ));
+        };
+        self.receivers.push(t.declaration.clone());
         Ok(())
     }
 

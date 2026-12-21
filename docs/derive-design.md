@@ -1,8 +1,8 @@
 # Built-in derive for Script types
 
-**Implementation plan · DR00–DR09.** DR00 through DR03 passed local checks.
-DR04–DR07 own lowering and activation. Valid requests still produce
-`E0059` until activation. Invalid requests report `E0063`. The
+**Implementation plan · DR00–DR09.** DR00 through DR07 are implemented.
+Valid lists now install ordinary methods and markers. Invalid requests
+report `E0063`. DR08 and DR09 own tools and final acceptance. The
 [roadmap](implementation-roadmap.md#implementation-order) owns scheduling.
 
 | Work | Starting point | Required result |
@@ -493,9 +493,8 @@ clean result the snapshot overlap index checks only local pairs on its
 other roots. M modules each providing one distinct Hash head previously
 visited M providers per root. The first clean root now visits them once,
 with local lookups thereafter. This is a traversal count, not a timing.
-Conflicts still use source-relative reports in provider order. DR07 owns
-the review finding that an already installed nonidentity ordering can
-force a full graph rebuild on the next body edit.
+Conflicts still use source-relative reports in provider order. DR07
+addresses import reuse when an installed order differs from source order.
 The focused HIR and Sema rerun passed 2 import and 8 inventory, collision,
 role and overlap cases. Structure, formatting, workspace Clippy and both
 diff checks passed. No exhaustive workspace run was performed.
@@ -689,6 +688,10 @@ requirements. Test a missing external proof, growing substitution,
 cancellation and a valid retry. A same-type cycle in data still uses
 ordinary runtime depth handling.
 
+**Review of a530c0777.** Confirmed the constructor cycle is checked
+before skipping optional Debug requirements. The specialized tuple case
+now operates on seven external predicates. Review found no blocking issue.
+
 ### DR04 · Lower PartialEq and admit Eq
 
 * Extend [checked input](../crates/kagari-sema/src/compile_input/program.rs),
@@ -799,6 +802,17 @@ must now have either its callable body or a methodless marker.
    with only a derived `B`, then insert a fresh derived `A` ordered before
    `B`. Compare with a clean build of both. Each history must select the
    correct methods even when the numeric slots differ.
+
+   **Impl order and imports.** An installed order previously forced a
+   new import solve on every edit, including a body edit in another file.
+   [HIR projection](architecture/hir.md#reusing-import-decisions-after-an-edit)
+   now retains eligible imports after checking the new inventory. In the
+   [two-module alias case](../crates/kagari-hir/src/imports/tests/solver.rs)
+   installing the permutation reduced solver visits from two to zero.
+   Restoring source order also takes zero visits. The method's owner
+   occurrence changes from 0 to 1 and back to 0. Indexing, declaration
+   preparation and update admission still run.
+
 3. **Publication.** Extend matching, provenance and change detection
    for generated targets. Include modules without handwritten impls
    in baseline symbols. Seed [installed applications](../crates/kagari-compiler/src/source/lower/changes.rs)
@@ -827,6 +841,61 @@ with consistent outer digests through independent reprojection. Check
 a stripped KBC without source or sidecars, a compatible update, a failed
 update and a subsequent valid update. Verify outputs, publication state
 and diagnostics. Keep external input checks independent of local reuse.
+
+**DR04–DR07 integrated checkpoint.** All three methods share a
+checked body origin and the same demand, ABI, source and publication
+paths. A single activation avoids publishing lists with missing methods.
+No synthetic function ID, source text, runtime hook, execution opcode
+or format bump. A body is scheduled under the selected Script definition
+before its own dependencies. A marker supplies no code. Case lowering
+walks one variant at a time and emits a projection only when the next
+operation consumes it. A callback mutating a later field is observable.
+Impossible cases have no payload read.
+
+The first retained-source build failed in BytecodeLowering because a
+request name alone did not cover field instructions. Keep the request as
+the definition site and extend the method range through the declaration
+for instruction mapping. Existing validation remains in force. Symbolic
+tags and member hashes share the existing tuple combiner. A tuple root
+uses one of 4096 type nodes. After all callbacks, wide inputs fold a
+prefix hash into the next group. Structs of width 0, 4095 and 4096 and
+a 512-field Debug string matched independent witnesses. A generated and
+a handwritten enum extractor both ran with 256 payloads and rejected
+position 256 of 257 with the specified [instruction index limit](spec/bytecode/encoding.md).
+Debug uses the checked string join. Two separately valid half-MiB members
+can exceed 1 MiB together. One oversized member traps before the next call.
+
+Genericity partitions tokenless methods for library evidence. Reuse the
+checked signature, member, type and protocol references and the physical
+attribute. Supplier reprojection still rejects changed, resealed evidence.
+The original live checker admitted a new unused relationship on an
+installed receiver. Compare sealed signatures during admission, keep
+installed occurrences and admit fresh receiver types. A retained closure
+kept its literal and reached the new inner implementation after two updates.
+An incompatible edit left the current calls unchanged.
+
+Selected local checks on the integration tree:
+
+* HIR, Sema and compiler library filters passed 1 import projection, 11
+  signature and update cases and 3 ABI and provenance controls. Rechecked
+  recursive predicates after the DR03 repair.
+* The CLI libraries target and two checked-unit SDK tests passed after
+  deleting supplier source and demanding a generic method downstream.
+  A private access probe failed with E0101 as required. Reopened and warm
+  package builds produced byte-identical packages and fingerprints to
+  forced builds for shifted trivia, a request addition, a changed field
+  and an edited equality method. Warm trivia reused the snapshot without
+  writing body records. Compare each reopened edit against the original
+  generation so an empty warm generation cannot mask reuse.
+* The compact composition and JIT filters exercised fresh and stripped
+  routes, Hash-only dispatch, exact formatting, collection collisions,
+  late reads, first traps, depth exhaustion and reuse. Independent
+  HashMap and HashSet probes both diagnosed missing Eq with E0225.
+  Forced JIT entered the caller, generated method and member with zero VM
+  or AOT entries. Final rerun with stdlib, jit-entry-counts and cancellation
+  passed four composition cases and one actual JIT case. Structure, workspace
+  formatting, workspace Clippy and both diff checks passed. Full matrices
+  and whole-workspace tests remain in CI.
 
 ### DR08 · Integrate tools and the mixed implementation lint
 

@@ -1,0 +1,10 @@
+use core::hash::Hash;
+
+#[derive(Debug, Hash)]
+struct B<T> {
+    val key: T,
+}
+
+fn read(value: B<i32>) -> i64 {
+    value.hash()
+}

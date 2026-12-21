@@ -958,7 +958,7 @@ specialization or negative impl.
 
 ### Derived implementations
 
-**Target contract for [built-in derive](syntax.md#built-in-derive).** Each
+**[Built-in derive](syntax.md#built-in-derive).** Each
 requested protocol contributes one implementation in the type's declaring
 module. The same coherence rules apply to handwritten and derived headers.
 An overlap for the same trait, including one in a sibling module, is an error

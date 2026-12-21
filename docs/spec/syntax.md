@@ -415,6 +415,7 @@ Notes:
   The [linter](toolchain-tools.md#configuration-and-precedence) interprets
   `tool::allow`, `tool::warn` and `tool::deny`; ordinary checking preserves these
   opaquely. Invalid lint policy never suppresses required language diagnostics.
+  [Built-in derive](#built-in-derive) supplies standard trait implementations.
   `#[reflect]` is reserved and diagnosed until its behavior is implemented.
   Legacy `#[requires]` and `#[profile]` remain rejected; they do not establish
   runtime permissions. Other unqualified names are diagnosed as unknown.
@@ -425,10 +426,8 @@ Notes:
 
 #### Built-in derive
 
-**Target syntax.** Invalid requests report `E0063`. Until activation,
-ordinary checking still rejects well-formed lists with `E0059`.
-The target permits one outer list on a Script struct or enum, including generic
-and empty declarations.
+A Script struct or enum can have one outer `#[derive(...)]` list, including
+on generic and empty declarations. Invalid requests report `E0063`.
 
 ```kagari
 #[derive(Debug, PartialEq, Eq, Hash)]

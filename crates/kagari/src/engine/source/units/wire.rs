@@ -297,7 +297,7 @@ mod tests {
         let capture = |name| {
             Driver::default().capture_standalone(
                 &session,
-                Path::new("tests/fixtures/sdk/v1/src/lib.kgr"),
+                Path::new("tests/fixtures/sdk/units/lib.kgr"),
                 SourceMode::ModuleTree,
                 Some(name),
                 &cancel,
@@ -306,6 +306,13 @@ mod tests {
         let policy = OverflowPolicy::from_checks(true);
         let unit = capture("rules")?.compile_library(policy, &cancel)?;
         let owner = unit.package().clone();
+        // Only the derived PartialEq reads this private field. Change its
+        // dependency in the ordinary section, leaving the grammar intact.
+        let field = unit
+            .symbols()
+            .windows(b"points".len())
+            .position(|symbol| symbol == b"points")
+            .expect("derived field dependency");
         let (mut metadata, mut implementation) = unit.into_parts();
         let mut forged = metadata.clone();
         forged[META.len()..META.len() + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -338,8 +345,7 @@ mod tests {
             consume(&revised, body)
         };
         let mut altered = implementation.clone();
-        assert!(u64::from_le_bytes(altered[PREFIX..SYMBOLS].try_into().unwrap()) > 0);
-        altered[SYMBOLS] ^= 1;
+        altered[SYMBOLS + field..][..b"points".len()].copy_from_slice(b"scores");
         assert!(
             matches!(reseal(&mut altered),Err(EmbeddingError::Source {message}) if message.contains("checked declarations differ"))
         );

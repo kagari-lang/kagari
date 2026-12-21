@@ -18,8 +18,14 @@ use kagari_base::{
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{ids::FunctionId, item::Item},
+    imports::{SourceItem, declared::DeriveRequest},
 };
-use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
+use kagari_sema::{
+    CheckedAnalysis,
+    aggregates::{CatalogView, implementations::ImplementationSignature},
+    resolver::resolved::ResolvedName,
+    semantic::signatures::FunctionImplementation,
+};
 use kagari_source::{
     identity::{FileId, Revision},
     source::SourceFile,
@@ -28,7 +34,8 @@ use std::sync::Arc;
 
 pub mod update;
 
-/// One complete declaration, including its signature and body when present.
+/// One physical declaration, including its signature and body when present.
+/// Generated implementations point to the request. A method also covers its member sites.
 #[derive(Debug, Clone)]
 pub struct AuthoredSource {
     pub declaration: DefinitionId,
@@ -57,6 +64,52 @@ impl DefinitionReferences for AuthoredSourceIndex {
         }
         Ok(())
     }
+}
+
+/// Visit checked local implementations in request order without acquiring a
+/// catalog filter for modules with only authored headers.
+fn visit_derived(
+    module: &CheckedAnalysis,
+    cancel: &CancellationToken,
+    mut visit: impl FnMut(
+        &CatalogView<'_>,
+        &ImplementationSignature,
+        &DeriveRequest,
+    ) -> Result<(), DefinitionReferenceError>,
+) -> Result<(), DefinitionReferenceError> {
+    let mut requests = module.declarations.derived_impls().peekable();
+    if requests.peek().is_none() {
+        return Ok(());
+    }
+    let catalog = module
+        .aggregates
+        .scope(cancel)
+        .map_err(|_| DefinitionReferenceError::Cancelled)?;
+    for (owner, request) in requests {
+        check_cancel(cancel)?;
+        let implementation = catalog
+            .implementation_signature(owner)
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
+        visit(&catalog, implementation, request)?;
+    }
+    Ok(())
+}
+
+// The method starts at its requested name. Its instruction origins can
+// point into any field or variant of the declaration carrying that list.
+fn method_extent(
+    module: &CheckedModule<'_>,
+    request: &DeriveRequest,
+) -> Result<Span, DefinitionReferenceError> {
+    let item = match request.owner {
+        SourceItem::Struct(id) => Item::Struct(id),
+        SourceItem::Enum(id) => Item::Enum(id),
+        _ => unreachable!("checked derive owner"),
+    };
+    let owner = module
+        .declaration_span(item)
+        .ok_or(DefinitionReferenceError::InvalidContract)?;
+    Ok(Span::new(request.site.start, owner.end))
 }
 
 /// Collect exact full syntax extents for selected owners in checked program order.
@@ -140,6 +193,29 @@ pub fn collect_authored_sources(
                 cancel,
             )?;
         }
+        visit_derived(
+            module.checked_analysis(),
+            cancel,
+            |_, implementation, request| {
+                collector.add(
+                    module,
+                    implementation.id.clone(),
+                    request.site,
+                    None,
+                    cancel,
+                )?;
+                for target in implementation.methods.values() {
+                    collector.add(
+                        module,
+                        target.clone(),
+                        method_extent(module, request)?,
+                        Some(SourceBodyKind::Function),
+                        cancel,
+                    )?;
+                }
+                Ok(())
+            },
+        )?;
     }
     check_cancel(cancel)?;
     Ok(collector.index)
@@ -173,7 +249,16 @@ pub(in crate::source) fn collect_body_sources<'a>(
                 Some(SourceBodyKind::StaticInitializer),
                 cancel,
             )?,
-            _ => return Err(invalid),
+            _ => {
+                let method = module.derived_method(declaration).ok_or(invalid)?;
+                collector.add(
+                    module,
+                    declaration.clone(),
+                    method_extent(module, method.request)?,
+                    Some(SourceBodyKind::Function),
+                    cancel,
+                )?;
+            }
         }
     }
     Ok(collector.index)

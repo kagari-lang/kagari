@@ -68,7 +68,6 @@ impl ModuleGraph {
 
         if let Some(previous) = prior
             && limits.is_none()
-            && impl_orders.is_none()
             && project::reuse(&units.sources, previous, &mut base, cancel)?
         {
             units.sources.retain(|module| {

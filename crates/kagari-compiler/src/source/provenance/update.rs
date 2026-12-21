@@ -3,6 +3,7 @@
 //! Reload compares only static expressions. Library projection uses the same
 //! local checked facts for templates without extending reload protection.
 
+use super::visit_derived;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -87,7 +88,7 @@ pub enum SourceBodyKind {
     Required,
 }
 
-/// Authored owner. In reload records, only static initializers carry tokens and checked local facts.
+/// Checked body owner. Only static initializers carry tokens and local facts in reload records.
 /// For `static val N: i32 = ((helper()));`, tokens cover `((helper()))`, and
 /// the call fact names `helper` without retaining or traversing its body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +106,7 @@ pub(in crate::source) struct SourceInitializer {
     pub declaration: DefinitionId,
 }
 
-/// Complete authored body inventory and static-only comparison roots.
+/// Complete checked body inventory and static-only comparison roots.
 ///
 /// Compiler admission collects these records from each checked module. Update
 /// lowering validates them against the emitted inventory.
@@ -116,7 +117,7 @@ pub(in crate::source) struct SourceInitializer {
 /// continues to own the exact source and lowering used to collect the evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::source) struct SourceEvidence {
-    /// Authored declarations, with local expression evidence only for static initializers.
+    /// Checked declarations, with local expression evidence only for static initializers.
     pub bodies: Vec<SourceBody>,
     /// Static declarations whose initializer expressions participate in update checks.
     pub initializers: Vec<SourceInitializer>,
@@ -176,6 +177,30 @@ impl BodyBuilder {
         types: Vec<Ty>,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
+        self.body
+            .fact(self.site(span), kind, targets, types, cancel)
+    }
+}
+
+impl SourceBody {
+    fn empty(declaration: DefinitionId, kind: SourceBodyKind) -> Self {
+        Self {
+            declaration,
+            kind,
+            tokens: Vec::new(),
+            initializer: None,
+            facts: Vec::new(),
+        }
+    }
+
+    fn fact(
+        &mut self,
+        site: TokenRange,
+        kind: FactKind,
+        targets: Vec<DefinitionId>,
+        types: Vec<Ty>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
         if targets.len() > 4096
             || types.len() > 4096
             || types.iter().any(|ty| !ty.within_wire_limits())
@@ -183,8 +208,8 @@ impl BodyBuilder {
             return Err(DefinitionReferenceError::LimitExceeded);
         }
         check_cancel(cancel)?;
-        self.body.facts.push(SourceFact {
-            site: self.site(span),
+        self.facts.push(SourceFact {
+            site,
             kind,
             targets,
             types,
@@ -212,13 +237,7 @@ fn provenance(
     cancel: &CancellationToken,
 ) -> Result<SourceBody, DefinitionReferenceError> {
     check_cancel(cancel)?;
-    Ok(SourceBody {
-        declaration: definition(module, name)?,
-        kind,
-        tokens: vec![],
-        initializer: None,
-        facts: vec![],
-    })
+    Ok(SourceBody::empty(definition(module, name)?, kind))
 }
 
 fn builder(
@@ -281,7 +300,7 @@ fn builder(
     })
 }
 
-/// Collect authored identities and static expressions without following callees.
+/// Collect checked body identities and static expressions without following callees.
 /// Missing identities/ranges, cancellation and excessive fact shape fail atomically.
 pub(in crate::source) fn collect(
     module: &CheckedAnalysis,
@@ -308,6 +327,14 @@ pub(in crate::source) fn collect(
             cancel,
         )?);
     }
+    visit_derived(module, cancel, |_, implementation, _| {
+        for target in implementation.methods.values() {
+            result
+                .bodies
+                .push(SourceBody::empty(target.clone(), SourceBodyKind::Function));
+        }
+        Ok(())
+    })?;
     for item in &hir.headers.consts {
         result.bodies.push(provenance(
             module,

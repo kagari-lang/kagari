@@ -5,6 +5,8 @@ mod edit;
 #[path = "support/patch.rs"]
 mod patch;
 
+#[path = "compact_jit/derive.rs"]
+mod derive;
 #[cfg(feature = "stdlib")]
 #[path = "compact_jit/effect_calls.rs"]
 mod effect_calls;

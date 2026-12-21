@@ -310,9 +310,7 @@ impl Layouts {
                         .collect();
                     let mut fields = Vec::new();
                     for field in &template.fields {
-                        let ty = planner
-                            .arguments(slice::from_ref(&field.ty), &substitution, span)?
-                            .remove(0);
+                        let ty = planner.argument(&field.ty, &substitution, span)?;
                         planner.value_type(&ty, &substitution, span)?;
                         fields.push(StructFieldLayout {
                             visibility: field.visibility,

@@ -1,0 +1,36 @@
+use alloc::string::String;
+use core::fmt::Debug;
+use core::option::{None, Option, Some};
+
+struct Leaf {}
+
+impl Debug for Leaf {
+    fn debug(self) -> String {
+        "old"
+    }
+}
+
+#[derive(Hash, Debug)]
+struct Label<T> {
+    val inner: T,
+}
+
+static var SAVED: Option<fn() -> String> = None;
+
+pub fn save() {
+    val value = Label { inner: Leaf {} };
+    SAVED = Some(|| "first {value:?}");
+}
+
+pub fn invoke() -> String {
+    match SAVED {
+        Some(f) => f(),
+        None => "missing",
+    }
+}
+
+pub fn fresh() -> String {
+    (Label { inner: Leaf {} }).debug()
+}
+
+fn main() {}

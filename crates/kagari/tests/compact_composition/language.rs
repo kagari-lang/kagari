@@ -11,6 +11,7 @@ use kagari_types::{language::Protocol, ty::TyKind};
 use rstest::rstest;
 use std::{fs, path::Path, slice};
 
+mod derive;
 mod entry_values;
 mod evaluation;
 mod packages;
@@ -115,6 +116,7 @@ fn scalar(
 #[case::collection_interfaces("language/collection_interfaces/")]
 #[case::conversion_traits("language/conversion_traits/")]
 #[case::default_methods("language/default_methods/")]
+#[case::derive("language/derive/")]
 #[case::generic_associated_types("language/generic_associated_types/")]
 #[case::instantiation("language/instantiation/")]
 #[case::interface_identity("language/interface_identity/")]

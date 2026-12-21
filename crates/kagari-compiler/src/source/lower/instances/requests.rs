@@ -1,14 +1,15 @@
 //! Route concrete requests into the owning module's checked instance queues.
 
-use crate::source::lower::{LoweringRequests, MirLoweringError, instances::InstancePlanner};
+use crate::source::lower::{
+    LoweringRequests, MirLoweringError,
+    instances::{InstancePlanner, NamedFunction},
+};
 use kagari_base::{identity::references::DefinitionReferenceError, span::Span};
 use kagari_exec::exec_types::{
     ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
     bridges::{InterfaceTableKey, ProtocolHelper},
 };
-use kagari_sema::{
-    resolver::resolved::ResolvedName, typeck::table::ResolvedInterfaceImplementation,
-};
+use kagari_sema::typeck::table::ResolvedInterfaceImplementation;
 use kagari_types::ty::TyKind;
 
 impl InstancePlanner<'_> {
@@ -78,27 +79,17 @@ impl InstancePlanner<'_> {
         if !self.owns(&request.declaration) {
             return Err(MirLoweringError::MissingBinding("requested instance owner"));
         }
-        if let Some(ResolvedName::Function(function)) = self
-            .module
-            .environment()
-            .declarations()
-            .definition_target(&request.declaration)
-        {
-            let typed = self
-                .module
-                .environment()
-                .signatures()
-                .function(function)
-                .ok_or(MirLoweringError::MissingTypedFunction(function))?;
+        let named = NamedFunction::lookup(self.module, &request.declaration)?;
+        if let Some(function) = &named {
             self.options.check_application(
                 self.catalog,
-                &typed.generic_params,
-                &typed.bounds,
+                function.generic_params,
+                function.bounds,
                 &request.arguments,
             )?;
         }
         if !self.prepare_native_target(&request.declaration, &request.arguments, span)? {
-            self.enqueue_interface_method(&request.declaration, &request.arguments, span)?;
+            self.enqueue_interface_method(&request.declaration, named, &request.arguments, span)?;
         }
         Ok(())
     }

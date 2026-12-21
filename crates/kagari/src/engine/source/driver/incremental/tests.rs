@@ -7,6 +7,7 @@ use kagari_package::{
     project::{ProjectInputs, ProjectOptions},
     workspace::MemberSelection,
 };
+use std::slice;
 
 const COMBAT: &str = include_str!("../../../../../tests/fixtures/sdk/graph/combat/src/lib.kgr");
 const RULES: &str = include_str!("../../../../../tests/fixtures/sdk/graph/rules/src/lib.kgr");
@@ -116,6 +117,55 @@ fn equivalent(left: &PackageProduct, right: &PackageProduct) {
         packages(left) == packages(right),
         "cached and clean packages differ"
     );
+}
+
+#[test]
+fn derive_edits_rebind_after_reopening_the_generation() -> CompileResult<()> {
+    let source = include_str!("../../../../../tests/fixtures/sdk/derive-incremental.kgr");
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(Some("/"), &cancel)?;
+    let driver = Driver::default();
+    let mut baseline = None;
+    for edit in [
+        source.to_owned(),
+        format!("// moved\n{source}"),
+        source.replace("derive(PartialEq)", "derive(Debug, PartialEq)"),
+        source.replace("val salt: i32,", "val salt: i64,"),
+        source.replace("self.n == other.n", "self.n != other.n"),
+    ] {
+        let project = graph(&edit, RULES, ENTRY, Default::default(), &cancel)?;
+        let inputs = project.programs().values().next().unwrap();
+        let warm = driver.build_package(
+            &session,
+            inputs,
+            ArtifactOptions {
+                retain_source: true,
+                ..Default::default()
+            },
+            Some(QueryInputs {
+                toolchain: [19; 32],
+                previous: Cow::Borrowed(baseline.as_slice()),
+            }),
+        )?;
+        let forced = compile(&edit, RULES, ENTRY, None)?;
+        equivalent(&warm, &forced);
+        let generation = warm.generation.unwrap();
+        if let Some(previous) = &baseline {
+            let reopened = compile(&edit, RULES, ENTRY, Some(slice::from_ref(previous)))?;
+            equivalent(&reopened, &forced);
+            let bodies = reopened.generation.unwrap().bodies;
+            // A warm trivia hit emits no new body records. Independently
+            // reopen the original generation for each isolated edit.
+            if edit.starts_with("//") {
+                assert_eq!(generation.bodies.checked, 0);
+                assert_eq!(bodies.reused, bodies.retained);
+            }
+            assert!(bodies.reused >= 2, "{bodies:?}");
+        } else {
+            baseline = Some(generation.bytes);
+        }
+    }
+    Ok(())
 }
 
 #[test]

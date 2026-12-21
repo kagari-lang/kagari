@@ -1,0 +1,75 @@
+use std::fmt::Debug;
+
+use std::hash::Hash;
+
+struct Hook {
+    var target: Option<Record>,
+}
+
+impl Hook {
+    fn update(self) {
+        match self.target {
+            Some(record) => {
+                record.value += 1;
+            },
+            None => {},
+        }
+    }
+}
+
+impl PartialEq for Hook {
+    fn eq(self, other: Self) -> bool {
+        self.update();
+        true
+    }
+}
+
+impl Hash for Hook {
+    fn hash(self) -> i64 {
+        self.update();
+        7i64
+    }
+}
+
+impl Debug for Hook {
+    fn debug(self) -> String {
+        self.update();
+        "changed"
+    }
+}
+
+#[derive(PartialEq, Hash, Debug)]
+struct Record {
+    val hook: Hook,
+    var value: i32,
+}
+
+#[derive(PartialEq)]
+struct Reading {
+    val sample: f64,
+}
+
+fn main() -> i32 {
+    val reading = Reading { sample: 0.0f64 / 0.0f64 };
+    if reading == reading {
+        return 1;
+    }
+    val left = Record { hook: Hook { target: None }, value: 0 };
+    val right = Record { hook: Hook { target: None }, value: 1 };
+    left.hook.target = Some(left);
+    if left != right || left.value != 1 {
+        return 2;
+    }
+    left.hook.target = Some(right);
+    if left == right || right.value != 2 {
+        return 3;
+    }
+    left.hook.target = Some(left);
+    if left.hash() != right.hash() || left.value != 2 {
+        return 4;
+    }
+    if left.debug() != r"Record { hook: changed, value: 3 }" || left.value != 3 {
+        return 5;
+    }
+    42
+}

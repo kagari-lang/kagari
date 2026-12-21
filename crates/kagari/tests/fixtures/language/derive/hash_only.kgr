@@ -1,0 +1,50 @@
+use std::hash::Hash;
+
+struct Leaf {
+    var calls: i32,
+}
+
+impl Hash for Leaf {
+    fn hash(self) -> i64 {
+        self.calls += 1;
+        7i64
+    }
+}
+
+#[derive(Hash)]
+enum Tagged<T> {
+    Empty,
+    Item(T),
+}
+
+fn through<T: Hash>(value: T) -> i64 {
+    value.hash()
+}
+
+fn main() -> i32 {
+    val leaf = Leaf { calls: 0 };
+    val item = Tagged::Item(leaf);
+    val erased: Hash = item;
+    val direct = item.hash();
+    if leaf.calls != 1 ||
+        through(item) != direct ||
+        leaf.calls != 2 ||
+        erased.hash() != direct ||
+        leaf.calls != 3 {
+        return 1;
+    }
+    val tuple = (item, 1).hash();
+    if leaf.calls != 4 || through((item, 1)) != tuple || leaf.calls != 5 {
+        return 2;
+    }
+    val present = Some(item).hash();
+    if leaf.calls != 6 || through(Some(item)) != present || leaf.calls != 7 {
+        return 3;
+    }
+    val nested = Tagged::Item((Some(leaf), leaf));
+    through(nested);
+    if leaf.calls != 9 {
+        return 4;
+    }
+    42
+}

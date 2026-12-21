@@ -13,7 +13,7 @@ use kagari_base::{
 };
 use kagari_hir::collections::HashMap;
 use kagari_sema::{
-    compile_input::program::CheckedSourceModule,
+    compile_input::{declarations::ImplementationInput, program::CheckedSourceModule},
     program::{
         CheckedProgram,
         exports::{ExportNamespace, TypeExport},
@@ -72,7 +72,8 @@ impl<'a> CheckedCompilation<'a> {
         let mut symbols = HashTrieMapSync::new_sync();
         for module in self.modules() {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-            if !module.headers().impls.is_empty() {
+            let declarations = module.environment().declarations();
+            if !module.headers().impls.is_empty() || declarations.derived_impls().next().is_some() {
                 symbols.insert_mut(
                     module.source().module_identity().clone(),
                     implementation_symbols(module, cancel)?,
@@ -256,6 +257,19 @@ fn implementation_symbols(
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         declarations.push(named::implementation(
             module.implementation(header.id)?.as_ref(),
+            &catalog,
+        ));
+    }
+    for (owner, _) in module.environment().declarations().derived_impls() {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        let signature =
+            catalog
+                .implementation_signature(owner)
+                .ok_or(AdmissionError::InvalidModule(
+                    "missing derived implementation",
+                ))?;
+        declarations.push(named::implementation(
+            &ImplementationInput::trait_implementation(signature),
             &catalog,
         ));
     }

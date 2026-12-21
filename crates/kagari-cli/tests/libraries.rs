@@ -35,6 +35,7 @@ fn execute(project: &Project, artifact: &wire::Artifact, expected: &[u8]) {
 #[test]
 fn library_units_close_private_templates_after_source_removal() {
     const RULES: &str = include_str!("../../kagari-compiler/tests/fixtures/library-unit.kgr");
+    const EXPECTED: &[u8] = b"Award { player: Player { id: 7 }, points: 42 } same=true\n";
     let project = Project::new();
     project.write("rules.kgr", RULES);
     let build_rules = [
@@ -93,6 +94,7 @@ fn library_units_close_private_templates_after_source_removal() {
     compile(&project, &combat);
     fs::remove_file(project.0.join("combat.kgr")).unwrap();
 
+    // Only the downstream root knows Player, the type argument for Award's derived methods.
     project.write("server.kgr", include_str!("fixtures/units/server.kgr"));
     let base = ["server.kgr", "--extern=combat=combat", "--out-dir=out"];
     reject(&project, &base, "missing required library unit rules");
@@ -121,7 +123,7 @@ fn library_units_close_private_templates_after_source_removal() {
         assert!(deps.contains(input), "{deps}");
     }
     assert!(!deps.contains("rules.kgr") && !deps.contains("combat.kgr"));
-    execute(&project, package, b"score=42\n");
+    execute(&project, package, EXPECTED);
 
     // Relocation must reuse code but rebind dep-info to this invocation.
     let cache = fs::read_dir(project.0.join("consumer/kagari/standalone"))
@@ -164,7 +166,7 @@ fn library_units_close_private_templates_after_source_removal() {
             .iter()
             .all(|path| Path::new(path).parent().unwrap().ends_with("copy"))
     );
-    execute(&project, copy, b"score=42\n");
+    execute(&project, copy, EXPECTED);
     fs::rename(project.0.join("moved"), project.0.join("combat")).unwrap();
     fs::write(&cache, b"partial").unwrap();
     compile(&project, &server);
@@ -217,5 +219,5 @@ fn library_units_close_private_templates_after_source_removal() {
         &server,
         "incompatible selection of library unit rules",
     );
-    execute(&project, package, b"score=42\n");
+    execute(&project, package, EXPECTED);
 }

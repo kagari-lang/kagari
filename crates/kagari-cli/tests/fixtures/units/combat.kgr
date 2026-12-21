@@ -1,3 +1,13 @@
 pub fn score() -> i32 {
     formula::calculate(35) + formula::REWARD
 }
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Award<T> {
+    val player: T,
+    val points: i32,
+}
+
+pub fn award<T>(player: T) -> Award<T> {
+    Award { player, points: score() }
+}

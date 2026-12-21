@@ -1,6 +1,6 @@
-use super::const_abi_value;
+use super::{const_abi_value, project};
 use crate::source::lower::{module_contract, support::lower_scalar};
-use crate::tests::common::compilation;
+use crate::tests::common::{compilation, program_ok};
 use crate::tests::standard::capture;
 use kagari_base::identity::DefinitionKind;
 use kagari_base::identity::definition::DefinitionId;
@@ -11,7 +11,10 @@ use kagari_exec::{
     },
     exec_types as abi,
     exec_types::{
-        PublicItem, inherent::native_signatures_match, named::verify as named_verify, verify,
+        PublicItem,
+        inherent::native_signatures_match,
+        named::{NamedContract, verify as named_verify},
+        verify,
     },
 };
 use kagari_mir::instruction::Constant;
@@ -419,6 +422,79 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
             .unwrap()
     );
     assert!(arguments.is_empty());
+}
+
+#[test]
+fn derived_method_keeps_its_impl_scope_only_on_the_standalone_signature() {
+    let program = program_ok(include_str!("../../../../tests/fixtures/derive/abi.kgr"));
+    let input = compilation(&program);
+    let module = input.module(input.root()).unwrap();
+    let cancel = Default::default();
+    let catalog = module.environment().aggregates().scope(&cancel).unwrap();
+    let full = module_contract(module, &cancel).unwrap();
+    let records = named_verify::validate(
+        &full.named_declarations,
+        &full.public_items,
+        input.root(),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(records.len(), 3, "two impls and only PartialEq::eq");
+    assert_eq!(full.public_items.len(), 2);
+    for (item, protocol) in full
+        .public_items
+        .iter()
+        .zip([Protocol::PartialEq, Protocol::Eq])
+    {
+        let PublicItem::InterfaceTable(table) = item else {
+            panic!("expected a derived interface table");
+        };
+        let owner = table.key.authored().unwrap();
+        let delta = project(module, &catalog, Some(slice::from_ref(owner)), false).unwrap();
+        assert_eq!(delta.public_items.as_slice(), slice::from_ref(item));
+        assert!(
+            delta.named_declarations.iter().eq(full
+                .named_declarations
+                .iter()
+                .filter(|record| owner.contains(&record.declaration)))
+        );
+        assert!(table.method_origins.is_empty());
+        let TyKind::Trait(interface) = table.trait_type.kind() else {
+            panic!("expected a Core trait");
+        };
+        assert_eq!(interface.declaration, protocol.definition());
+        let [parameter] = table.generic_params.as_slice() else {
+            panic!("Key<T> has one impl binder");
+        };
+        assert_eq!(parameter.owner.authored(), Some(owner));
+        let [bound] = table.bounds.as_slice() else {
+            panic!("the member requires T to satisfy the derived protocol");
+        };
+        assert_eq!(bound.ty, parameter.as_type());
+        assert_eq!(bound.constraints.as_slice(), slice::from_ref(interface));
+        if protocol == Protocol::Eq {
+            assert!(table.methods.is_empty());
+            continue;
+        }
+        let [member] = table.methods.as_slice() else {
+            panic!("PartialEq supplies one implementation method");
+        };
+        assert_eq!(member.implementation, CallableImplementation::Script);
+        assert!(member.signature.generic_params.is_empty());
+        assert!(member.signature.bounds.is_empty());
+        let [receiver, other] = member.signature.params.as_slice() else {
+            panic!("eq(self, other: Self)");
+        };
+        assert_eq!(receiver.ty, table.for_type);
+        assert_eq!(other.ty, table.for_type);
+        let target = owner.child(DefinitionKind::Method, "eq", 0).unwrap();
+        let NamedContract::Function(function) = &records[&target].contract else {
+            panic!("missing standalone eq");
+        };
+        assert_eq!(function.signature.generic_params, table.generic_params);
+        assert_eq!(function.signature.bounds, table.bounds);
+        assert_eq!(function.signature.params, member.signature.params);
+    }
 }
 
 #[test]

@@ -401,9 +401,9 @@ impl ProjectView {
             }
             _ => Arc::new(ProgramExports::collect(&program, plan.as_ref(), cancel)?),
         };
-        // A missing pending row now also proves reuse of the exact impl
-        // arena and semantic environment. A fresh arena with no changed
-        // executable body still needs its own header admission.
+        // A fresh authored impl arena needs header admission even with no
+        // changed body. Generated methods borrow sealed signatures directly
+        // and have neither authored ImplId nor BodyOwner slots.
         let mut pending = HashMap::<_, Vec<_>>::default();
         if let Some(edit) = &plan
             && baseline.is_some_and(|prior| prior.admitted.get().is_some())

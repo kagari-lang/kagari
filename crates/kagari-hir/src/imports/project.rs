@@ -50,10 +50,12 @@ pub(super) fn reuse(
         let Some(facts) = old.source_facts.get(&prior) else {
             return Ok(false);
         };
-        let previous = old.source_declarations(&prior).expect("indexed source");
-        if !facts.diagnostics.is_empty() || previous.reordered_impls() {
+        if !facts.diagnostics.is_empty() {
             return Ok(false);
         }
+        // Imports retain source handles and trait IDs. Impl occurrences only
+        // affect the declaration inventory already checked by index_modules.
+        let previous = old.source_declarations(&prior).expect("indexed source");
         // The public graph builder can supply new requests independently of
         // the lowering. Only participation in Core affects import facts.
         let current = new.source_declarations(&unit).expect("indexed source");

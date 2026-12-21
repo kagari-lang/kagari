@@ -14,10 +14,7 @@ fn derive_headers_own_their_parameters_and_bind_checked_core_members() {
     let view = query(&mut SemanticDb::default(), &sources);
     let file = view.module(id).unwrap();
     let diagnostics = file.signature_diagnostics(&cancel).unwrap();
-    assert!(
-        matches!(diagnostics, [d] if matches!(d.kind, DiagnosticKind::UnknownAttribute {..})),
-        "{diagnostics:?}"
-    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let declarations = file.signature_declarations(&cancel).unwrap();
     let aggregates = file.aggregates(&cancel).unwrap();
     let catalog = aggregates.scope(&cancel).unwrap();

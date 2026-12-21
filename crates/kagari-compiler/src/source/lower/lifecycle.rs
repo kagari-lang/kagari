@@ -325,18 +325,21 @@ fn lower_body(
     planner.span_origin = instance.origin.clone();
     let origin = planner.origin(&instance)?;
     let classification = instance.classification.clone();
-    let authored = match instance.body {
-        InstanceBody::Function(id) => Some(ResolvedName::Function(id)),
-        InstanceBody::Static(id) => Some(ResolvedName::Static(id)),
+    let definition = |name| {
+        origin
+            .environment()
+            .definition(name)
+            .cloned()
+            .ok_or(MirLoweringError::MissingBinding(
+                "emitted body source owner",
+            ))
+    };
+    let source = match instance.body {
+        InstanceBody::Function(id) => Some(definition(ResolvedName::Function(id))?),
+        InstanceBody::Static(id) => Some(definition(ResolvedName::Static(id))?),
+        InstanceBody::Derived(_) => Some(instance.key.declaration.clone()),
         InstanceBody::Protocol(_) => None,
     };
-    let source = authored
-        .map(|authored| {
-            origin.environment().definition(authored).cloned().ok_or(
-                MirLoweringError::MissingBinding("emitted body source owner"),
-            )
-        })
-        .transpose()?;
     if !instance.key.arguments.is_empty()
         && let Some(source) = &source
     {
@@ -360,6 +363,9 @@ fn lower_body(
                     .filter(|function| function.id == id)
                     .ok_or(MirLoweringError::MissingTypedFunction(id))?;
                 function::lower_function(origin, catalog, function, instance, planner)?
+            }
+            InstanceBody::Derived(_) => {
+                function::lower_derived(origin, catalog, instance, planner)?
             }
             InstanceBody::Static(id) => {
                 statics::lower_initializer(origin, catalog, id, instance, planner)?
