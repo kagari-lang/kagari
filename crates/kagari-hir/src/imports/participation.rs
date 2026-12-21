@@ -122,7 +122,7 @@ fn fingerprint<'a>(
 pub(super) fn add_scope_bindings(
     facts: &mut ModuleImportFacts,
     catalog: &NamespaceCatalog,
-    mut derive_hub: Option<&ModuleIdentity>,
+    derive_hub: Option<&ModuleIdentity>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let unit = facts.scope.source_unit();
@@ -144,28 +144,12 @@ pub(super) fn add_scope_bindings(
             {
                 if Some(&source.unit) != unit {
                     facts.foreign_sources.insert(source);
-                    // A binding through a prelude or re-export already reaches
-                    // its package. A first derive must preserve that topology.
-                    if let Some(hub) = derive_hub
-                        && let Some(owner) = catalog.module_for_unit(&source.unit)
-                        && owner.package() == hub.package()
-                    {
-                        derive_hub = None;
-                    }
                 }
                 if namespace == NameNamespace::Type {
                     add_trait(hit.target);
                 }
             }
         }
-    }
-    // Any module in Core reaches the whole package, including anonymous imports.
-    if let Some(hub) = derive_hub
-        && let Err(index) = facts
-            .dependencies
-            .binary_search_by(|dependency| dependency.package().cmp(hub.package()))
-    {
-        facts.dependencies.insert(index, hub.clone());
     }
     for directive in &facts.directives {
         cancel.check()?;
@@ -176,7 +160,36 @@ pub(super) fn add_scope_bindings(
             }
         }
     }
+    // Any module in Core reaches the whole package, including anonymous imports.
+    if let Some(hub) = derive_hub
+        && let Err(index) = facts
+            .dependencies
+            .binary_search_by(|dependency| dependency.package().cmp(hub.package()))
+        && !references_package(facts, catalog, hub.package(), cancel)?
+    {
+        facts.dependencies.insert(index, hub.clone());
+    }
     Ok(())
+}
+
+/// Both lexical bindings and qualified paths can reach a package via a
+/// re-export. Neither needs a second edge for an implicit protocol.
+pub(super) fn references_package(
+    facts: &ModuleImportFacts,
+    catalog: &NamespaceCatalog,
+    package: &PackageId,
+    cancel: &CancellationToken,
+) -> Result<bool, Cancelled> {
+    for source in &facts.foreign_sources {
+        cancel.check()?;
+        if catalog
+            .module_for_unit(&source.unit)
+            .is_some_and(|owner| owner.package() == package)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Clone, Copy)]

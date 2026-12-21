@@ -921,9 +921,11 @@ Each catalog resolves that address through its own inventory. The only
 definition IDs retained by import facts identify traits, whose owners are
 independent of impl numbering. Changing whether a module has any
 derive requests requires reconsidering Core participation. A resolved Core
-binding (including through the standard prelude) or direct Core dependency
-already reaches the package. Only add a hub dependency when those existing
-facts do not establish participation.
+binding or qualified path (including through a prelude or re-export) in the
+foreign source set proves the ordinary graph already reaches Core. Reuse
+the imports across this change when the other lookup inputs still hold.
+Only add a hub dependency if neither a direct Core dependency nor such a
+reference establishes participation.
 
 ### Which addresses changed?
 

@@ -937,6 +937,18 @@ nested Never paths were confirmed in review. DR09 compares long names
 across unit variants for identity and formatting cost. Six focused
 compiler, HIR and Sema regressions and all four local checks passed.
 
+**Review of 6802785e5.** With the prelude disabled, a signature using
+`crate::facade::Option<i32>` also exposed the update rejection. The
+qualified path and lexical scope both contribute to the existing foreign
+source set. Query that set once when no direct Core dependency suffices.
+When the first or last request changes, the old set can also establish
+that the old imports need no extra edge. Changes to paths and their
+providers still invalidate the import facts as usual. The update now
+agrees with cold construction in both cases. An actual new import still
+fails. The first local build encountered E0501. Finish lexical trait
+collection before borrowing import facts for the package test. Four
+focused import and update cases plus all local gates passed.
+
 ### DR08 · Integrate tools and the mixed implementation lint
 
 * Feed completion, hover, definition lookup and public API documentation

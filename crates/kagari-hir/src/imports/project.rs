@@ -59,7 +59,16 @@ pub(super) fn reuse(
         // The public graph builder can supply new requests independently of
         // the lowering. Only participation in Core affects import facts.
         let current = new.source_declarations(&unit).expect("indexed source");
-        if previous.derived_impls().next().is_some() != current.derived_impls().next().is_some() {
+        let before = previous.derived_impls().next();
+        let after = current.derived_impls().next();
+        if let Some((_, request)) = before.xor(after)
+            && !participation::references_package(
+                facts,
+                old,
+                request.protocol.module().package(),
+                cancel,
+            )?
+        {
             pending.insert(name.clone());
         }
         if same_lowering(prior, unit) {

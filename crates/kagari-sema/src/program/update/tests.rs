@@ -8,7 +8,7 @@ use crate::{
 use kagari_hir::imports::ModuleOrderError;
 use kagari_source::{
     diagnostic::DiagnosticKind,
-    source_database::{SourceDatabase, SourceLayer},
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -340,21 +340,35 @@ fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
 }
 
 #[test]
-fn first_derive_reuses_standard_participation_without_admitting_new_imports() {
+fn first_derive_reuses_core_participation_without_admitting_new_imports() {
+    // The standard prelude supplies a lexical binding. Without it, only
+    // the qualified reference through the facade reveals the Core origin.
+    let mut standard = SourceDatabase::default();
+    check_first_derive(&mut standard, "fn existing() {}", with_standard_sources);
+    let mut foundation = SourceDatabase::default();
+    insert_import_test_source(&mut foundation, "facade", "pub use core::option::Option;");
+    check_first_derive(
+        &mut foundation,
+        "fn existing(x: crate::facade::Option<i32>) {}",
+        with_foundation_sources,
+    );
+}
+
+fn check_first_derive(
+    sources: &mut SourceDatabase,
+    initial: &str,
+    include: fn(SourceSnapshot) -> SourceSnapshot,
+) {
     let cancel = CancellationToken::default();
     let mut db = SemanticDb::default();
-    let mut sources = SourceDatabase::default();
-    let initial = "fn existing() {}";
-    let root = insert_import_test_source(&mut sources, "app", initial);
-    let view = db
-        .snapshot(with_standard_sources(sources.snapshot()), &cancel)
-        .unwrap();
+    let root = insert_import_test_source(sources, "app", initial);
+    let view = db.snapshot(include(sources.snapshot()), &cancel).unwrap();
     let baseline = view.check_program(root, &cancel).unwrap();
     let mut update = |text: String| {
         sources
             .set("mem://app", text, SourceLayer::Overlay)
             .unwrap();
-        let inputs = with_standard_sources(sources.snapshot());
+        let inputs = include(sources.snapshot());
         let edited = view
             .source_reuse()
             .snapshot(&mut db, inputs.clone(), &cancel)
