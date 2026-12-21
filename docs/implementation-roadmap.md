@@ -996,8 +996,10 @@ is a separate post-30 question requiring live-heap evidence.
 
 ## Built-in derive: pending CI
 
-Run full workspace, feature, supported platform and documentation site
-checks in CI for the [derive contract](spec/traits.md#derived-implementations).
+Run the full workspace tests, feature and backend matrices, supported
+platform checks and documentation site build in CI for the
+[derive contract](spec/traits.md#derived-implementations). Include the
+`compact-jit` and `windows-aot` jobs in the [CI workflow](../.github/workflows/ci.yml).
 The [Windows sample](performance-baseline.md#built-in-derive-on-windows)
 covers VM, eager JIT and a representative Cranelift AOT path. Static LLVM
 and other targets remain separate. At [step 24](#value-layout-and-allocation)
