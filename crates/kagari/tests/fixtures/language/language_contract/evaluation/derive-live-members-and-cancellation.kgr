@@ -1,0 +1,51 @@
+use std::io::print;
+
+use observe as test;
+
+static val MEMORY: [i32] = test::vector();
+
+pub fn committed() -> i32 {
+    MEMORY[0]
+}
+
+struct Probe {
+    val value: i32,
+}
+
+impl PartialEq for Probe {
+    fn eq(self, other: Self) -> bool {
+        if self.value == 0 {
+            var n = 0;
+            var last: Vec<i32> = Vec::new();
+            while n < 2048 {
+                last = Vec::from([n]);
+                n += 1;
+            }
+            return last[0] == 2047;
+        }
+        if self.value == 20 {
+            MEMORY[0] = self.value + other.value;
+            print("committed");
+            return true;
+        }
+        if self.value == 1 {
+            print("pending");
+            loop {}
+        }
+        print("unreachable");
+        false
+    }
+}
+
+#[derive(PartialEq)]
+enum Batch {
+    Items(Probe, Probe, Probe, Probe),
+}
+
+fn make(n: i32) -> Batch {
+    Batch::Items(Probe { value: 0 }, Probe { value: n }, Probe { value: 1 }, Probe { value: 2 })
+}
+
+fn main() {
+    make(20) == make(22);
+}

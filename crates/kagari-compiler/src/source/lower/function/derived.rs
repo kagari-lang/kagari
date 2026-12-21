@@ -30,7 +30,7 @@ mod hash;
 /// stay in the object until immediately before the corresponding callback.
 struct DerivedCase<'a> {
     protocol: Protocol,
-    receiver: &'a Ty,
+    hash_prefix: Option<&'a str>,
     owner: &'a NominalTy,
     variant: Option<&'a VariantSignature>,
     members: &'a [AppliedMember<'a>],
@@ -129,7 +129,7 @@ impl FunctionLowerer<'_, '_> {
                 )?;
                 let case = DerivedCase {
                     protocol: method.request.protocol,
-                    receiver,
+                    hash_prefix: None,
                     owner: &owner,
                     variant: None,
                     members: &members,
@@ -151,6 +151,7 @@ impl FunctionLowerer<'_, '_> {
                     .cloned()
                     .zip(nominal.arguments.iter().cloned())
                     .collect();
+                let prefix = self.enum_hash_prefix(method.request.protocol, nominal)?;
                 for variant in &contract.variants {
                     self.planner.check()?;
                     let labels = variant.shape.labels();
@@ -168,7 +169,7 @@ impl FunctionLowerer<'_, '_> {
                     }
                     let case = DerivedCase {
                         protocol: method.request.protocol,
-                        receiver,
+                        hash_prefix: prefix.as_deref(),
                         owner: &owner,
                         variant: Some(variant),
                         members: &members,

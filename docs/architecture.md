@@ -503,6 +503,15 @@ even when a method has no authored body tokens. Installed occurrences are
 matched by owner and protocol so reordering a list preserves live calls.
 Compact and the execution engines use ordinary methods throughout.
 
+The [shared hash lowering](../crates/kagari-compiler/src/source/lower/expr/equality.rs)
+combines member results in declaration order. An enum tag combines a
+fingerprint of the canonical applied owner with the active variant name.
+Compute the fingerprint once per emitted body. Its value is only an input
+to hashing. Loading, linking and publication still use complete identities.
+When a flat tuple would exceed the portable type representation, fold
+chunks after all callbacks finish. See the [measurements](performance-baseline.md#built-in-derive-on-windows)
+for tuple allocations and code size.
+
 For a [dependent trait requirement](spec/traits.md#ordinary-associated-types),
 the [shared type operations](../crates/kagari-types/src/ty/refinements.rs)
 identify parent applications and construct sibling projections. A projection

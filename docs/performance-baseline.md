@@ -1,5 +1,168 @@
 # Performance Measurements
 
+## Built-in derive on Windows
+
+**22 December 2026, focused samples.** Compare an ordinary hand-written
+implementation with `#[derive(PartialEq, Eq, Hash, Debug)]` on the same
+type. Release build at `2610508e5` plus the enum hash change below, before
+the final editor and qualified re-export fixes. Windows 11 build 26300,
+Core i9-12900K, 24 logical processors, rustc 1.100.1 x86_64-pc-windows-msvc,
+Cargo default jobs. Use `kagari` with `stdlib,jit`, one driver thread,
+standard providers and an uncontrolled OS file cache. Instrumentation
+was off for timings. All stripped artifacts verified independently.
+
+### Compilation and size
+
+Use a fresh process and standard source session for each input, three
+rounds in shuffled order. Measure `compile_source`, release export and
+`to_bytes` together. File input, session setup and independent bytecode
+load are outside this interval. Peak working set is the process high
+water mark through encoding (Windows K32GetProcessMemoryInfo), including
+setup. The four matched programs took 18.5–18.8 ms median for setup and
+1.5–1.6 ms for load. The setup peak was about 15 MiB. Table entries give
+median (min–max). KBC is compressed bytes. Count Compact words in the
+root module's comparison, hash and formatting methods only.
+
+| Input | Compile ms | Peak MiB | KBC bytes | Roots | Instances | Method words | Tuple sites |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| record manual | 107.74 (107.01–113.31) | 41.68 (41.53–41.88) | 25765 | 8 | 0 | 46 | 1 |
+| record derived | 108.90 (106.60–126.46) | 41.82 (41.66–41.92) | 25729 | 8 | 0 | 46 | 1 |
+| enum manual | 114.49 (110.92–119.78) | 41.70 (41.68–41.89) | 26317 | 8 | 0 | 123 | 2 |
+| enum derived | 108.04 (106.64–112.38) | 41.95 (41.79–42.14) | 26273 | 8 | 0 | 109 | 2 |
+
+The record is `Key { server: i32, id: i64 }`. The enum has two variants,
+`Move` and `Stop`, each carrying `(i32, i64)`. Both programs import HashMap,
+Hash and Debug. Manual methods use ordered short circuit comparisons,
+nested matches, tuple hashes and interpolated member debug strings. For
+cost parity the manual enum hash uses the emitted tag literals. This
+comparison cannot check the tag encoding independently. The
+[behavioral tests](../crates/kagari/tests/compact_composition/language.rs)
+exercise equality, callbacks, collisions and collection semantics.
+
+A separate uninstrumented release link of the same four artifacts
+measured compiled body text using `Program::native_code_bytes`. The
+whole eager JIT image, including library bodies and excluding allocation
+overhead, occupied 167,405 → 167,334 bytes for the record and
+172,867 → 172,483 for the enum (manual → generated). All four VM
+images reported zero. These are single observations before execution.
+
+All four have 133 bodies, including eight non-generic application roots
+(five workloads and three methods). Eq has no body. For the record,
+manual and generated `eq/hash/debug` occupy 15/12/19 and 17/12/17 words.
+For the enum the split is 51/31/41 and 41/31/37. The record's two extra
+comparison words implement the explicit boolean join. Derived enum
+comparisons test the matching second tag directly and load the next pair
+only after the previous pair compares equal.
+
+**Scale inputs.** For each N, vary just one dimension. Use N i32 fields,
+N variants of two fields as above, or two variants each carrying N i32
+values. All three retain three concrete method roots without callers.
+For generic demand, keep 128 comparison functions taking two
+`Wrapped<(A, B, C)>` arguments. Cycle over the first N triples in product
+order from i16, i32, i64, u16, u32 and u64. The wrapper has one field
+of type T. Each distinct argument contributes one equality instance.
+The other generic methods stay uninstantiated.
+
+| Input | Compile ms | Peak MiB | KBC bytes | Roots | Instances | Method words | Tuple sites |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| generic | 103.87 (100.97–108.09) | 41.09 (41.03–41.10) | 18585 | 5 | 1 | 39 | 1 |
+| instances 8 | 114.78 (113.55–116.63) | 43.77 (43.70–43.96) | 25977 | 128 | 8 | 284 | 0 |
+| instances 32 | 117.03 (112.41–117.36) | 44.11 (43.86–44.31) | 27672 | 128 | 32 | 1140 | 0 |
+| instances 128 | 128.91 (127.61–149.25) | 45.73 (45.55–45.85) | 35076 | 128 | 128 | 4526 | 0 |
+| payload 8 | 103.87 (102.85–107.63) | 41.04 (40.86–41.27) | 19650 | 3 | 0 | 299 | 2 |
+| payload 32 | 108.85 (101.60–109.60) | 41.14 (40.97–41.20) | 23664 | 3 | 0 | 1067 | 2 |
+| payload 128 | 113.38 (108.30–115.71) | 41.95 (41.92–42.02) | 40351 | 3 | 0 | 4664 | 2 |
+| variants 8 | 102.22 (102.05–104.10) | 40.78 (40.74–40.81) | 20540 | 3 | 0 | 469 | 8 |
+| variants 32 | 104.94 (102.08–110.08) | 41.30 (41.28–41.54) | 27587 | 3 | 0 | 1861 | 32 |
+| variants 128 | 116.87 (114.42–118.00) | 43.46 (43.11–43.51) | 61139 | 3 | 0 | 7429 | 128 |
+| width 8 | 106.23 (105.55–106.89) | 40.78 (40.61–40.97) | 19020 | 3 | 0 | 141 | 1 |
+| width 32 | 105.61 (100.65–107.16) | 41.00 (40.91–41.17) | 21626 | 3 | 0 | 525 | 1 |
+| width 128 | 106.57 (103.12–107.45) | 41.74 (41.70–41.77) | 32486 | 3 | 0 | 2323 | 1 |
+
+A separate mixed input had five roots (two functions plus three unused
+methods on an ordinary record) and one equality instance shared by two
+uses of `Wrapped<i32>`. The width and variant series show no cross product
+of variants. The scale series measured Compact output only and does not
+establish asymptotic bounds. Compact payload indexes still limit an individual variant
+to 256 fields. A 256-field payload ran and 257 failed encoding. The
+shared hash combiner ran at 4095 and 4096 record members, straddling the
+flat tuple type boundary.
+
+### Warm VM and JIT calls
+
+Load stripped KBC once per route and input. Warm each entry for 64
+iterations, then time three calls of 20,000 iterations. Values are median
+ns per loop iteration (min–max), including loop and result checks.
+Use key (2, 7), alternate two runtime-supplied comparison objects with
+first field 2 or both first fields 3 for misses. Check the last-field
+mismatch separately. Compare each hash to an equal object's hash and
+each rendering to the expected literal. Look up another equal object in
+a one-entry map holding 42. All counters matched the requested iteration
+count. JIT can inline the comparison, so sub-nanosecond values measure
+the optimized loop including the counter and branch instructions.
+
+| Shape | Route | Method | Equal | First mismatch | Hash | Debug | Map hit |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| record | VM | manual | 65.5 (65.4-68.7) | 59.2 (58.4-60.2) | 270.1 (264.2-291.9) | 468.3 (449.6-471.9) | 800.5 (789.5-805.0) |
+| record | VM | derived | 68.1 (66.6-68.8) | 58.4 (57.6-60.4) | 274.3 (274.1-293.1) | 435.4 (431.2-437.6) | 853.0 (838.6-900.5) |
+| record | JIT | manual | 0.55 (0.55-0.55) | 0.47 (0.47-0.48) | 310.7 (309.7-357.9) | 782.5 (774.9-785.2) | 631.2 (613.0-642.9) |
+| record | JIT | derived | 0.56 (0.55-0.56) | 0.51 (0.51-0.51) | 324.7 (313.8-347.5) | 712.7 (661.4-734.6) | 608.8 (603.3-620.6) |
+| enum | VM | manual | 163.2 (163.0-175.4) | 158.8 (158.4-160.2) | 373.1 (366.9-386.9) | 557.1 (554.6-563.3) | 1221.9 (1207.5-1223.6) |
+| enum | VM | derived | 158.0 (155.9-160.5) | 132.4 (132.0-134.0) | 383.7 (383.6-400.2) | 536.2 (527.1-545.2) | 1210.5 (1202.0-1226.5) |
+| enum | JIT | manual | 2.70 (2.67-2.71) | 2.87 (2.67-3.29) | 514.8 (511.8-517.1) | 784.1 (783.5-793.0) | 932.4 (909.5-949.6) |
+| enum | JIT | derived | 2.67 (2.67-2.71) | 2.67 (2.67-2.67) | 523.0 (506.1-535.6) | 774.9 (756.6-802.0) | 934.2 (888.2-938.9) |
+
+Small timing differences are inconclusive. In particular the record VM
+map hit was slower in this sample. The hash instruction and allocation
+counts match and the equal path retains a two-word difference. An earlier
+three-sample run reversed the ordering (850 vs 839 ns). There is no
+evidence of a second lookup or an extra generated allocation.
+
+**Work counts.** Rebuild with `stdlib,jit-entry-counts,kagari-runtime/jit-dump`.
+Collect backend observations and `measure_invocation` separately, subtract a
+zero-iteration call and divide by 128. VM calls recorded no JIT entries
+and every JIT invocation entered native code with zero interpreted entries.
+Record equality inlined and enum equality used one private native entry per
+iteration. Hash used a private entry for records and one runtime-dispatched
+JIT entry for enums. Debug used one runtime-dispatched JIT entry on each.
+
+| Operation | Managed allocations per iteration, both routes | JIT helpers, manual → derived |
+| --- | --- | --- |
+| Equal or first mismatch | 0 | 0 → 0 |
+| Hash or map hit | 1, 32 bytes total | record 2 → 2, enum 3 → 3 |
+| Debug | 4, 104 bytes total | 6 → 4 |
+
+Each record hash contains one `MakeTuple`, each enum hash two (one
+per variant). Three unrelated sites are in the standard library. Only
+the active tuple executes. The allocation is shared by manual and
+generated hashing. Native helpers include tuple creation and hashing.
+The enum has another direct call. Generated Debug skips two conversions
+of already formatted strings. These are managed heap counters. They
+exclude Rust allocator traffic and native code memory.
+
+### Symbolic enum tags
+
+A 128-unit-variant probe varied the enum identifier from 8 to 4096 ASCII
+bytes. Previously each variant serialized the entire applied owner and
+its definition table and expanded the result to hex. Fingerprint the
+canonical applied owner once per emitted hash body with the compiler's
+existing BLAKE3 dependency and append the unique variant name. No slots,
+source offsets or process identities enter the tag. Like other Hash
+results, the output can collide and carries no persistent identity
+guarantee.
+
+| Protocols | Before, short → long KBC bytes | After, short → long KBC bytes | Long peak MiB before → after |
+| --- | ---: | ---: | ---: |
+| Hash | 8,845 → 16,105 | 8,528 → 8,583 | 44.0 → 39.7 |
+| Hash and Debug | 31,795 → 41,390 | 31,099 → 33,671 | 48.5 → 43.8 |
+
+These are single samples. Debug alone still grew from 23,915 to 26,524
+bytes (41.7 to 43.1 MiB). Unit cases return ready-made literals containing
+the full owner name. Splitting that prefix into a runtime join would add
+work and allocation on every such call. Keep the literal path pending
+evidence from workloads with long names. PartialEq alone changed from
+8,325 to 8,380 bytes.
+
 ## Step 04 on macOS
 
 **Mac series, reduced coverage, 21 December 2026.** Started from clean `39b84b5d5`.

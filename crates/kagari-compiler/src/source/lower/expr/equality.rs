@@ -2,6 +2,7 @@ use crate::source::lower::{
     MirLoweringError, instances::selection::ProtocolPlan, state::FunctionLowerer,
     support::impossible_product,
 };
+use blake3::hash;
 use kagari_base::identity::{
     references::{DefinitionReferenceError, DefinitionReferences},
     wire::{PortableDefinitionError, PortableDefinitionTable},
@@ -14,13 +15,13 @@ use kagari_sema::{language::semantics::ordering_type, types::TyExt};
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
-    ty::{Ty, TyKind, substitution::MAX_TYPE_NODES},
+    ty::{NominalTy, Ty, TyKind, substitution::MAX_TYPE_NODES},
 };
 
 use kagari_mir::instruction::{
     CallTarget, Constant, Instruction, MirValue, OperationResult, Terminator, ValueBuffer,
 };
-use std::{collections::HashSet, fmt::Write};
+use std::collections::HashSet;
 
 fn protocol_result(protocol: Protocol) -> BuiltinType {
     if protocol == Protocol::PartialEq {
@@ -187,6 +188,7 @@ impl FunctionLowerer<'_, '_> {
                         .map(|variant| {
                             (
                                 variant.slot,
+                                variant.name.as_str(),
                                 variant
                                     .payload
                                     .iter()
@@ -195,7 +197,8 @@ impl FunctionLowerer<'_, '_> {
                             )
                         })
                         .collect::<Vec<_>>();
-                    self.enum_protocol(protocol, ty, args, &variants, depth)
+                    let prefix = self.enum_hash_prefix(protocol, nominal)?;
+                    self.enum_protocol(protocol, ty, args, &variants, prefix.as_deref(), depth)
                 }
                 _ => unreachable!(),
             },
@@ -206,7 +209,7 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         protocol: Protocol,
         inputs: &[(Ty, Vec<MirValue>)],
-        variant: Option<(&Ty, usize)>,
+        variant: Option<(&str, &str)>,
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
         if protocol == Protocol::Hash {
@@ -243,13 +246,14 @@ impl FunctionLowerer<'_, '_> {
         protocol: Protocol,
         ty: &Ty,
         args: &[MirValue],
-        variants: &[(usize, Vec<Ty>)],
+        variants: &[(usize, &str, Vec<Ty>)],
+        prefix: Option<&str>,
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
         let dst = self.alloc_builtin(protocol_result(protocol));
         let join = self.new_block();
         let fail = self.new_block();
-        for (variant, members) in variants {
+        for (variant, name, members) in variants {
             // A variant with a Never payload cannot be constructed or projected.
             if members.iter().any(impossible_product) {
                 continue;
@@ -284,7 +288,8 @@ impl FunctionLowerer<'_, '_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 inputs.push((member.clone(), values));
             }
-            let result = self.combine_protocol(protocol, &inputs, Some((ty, *variant)), depth)?;
+            let result =
+                self.combine_protocol(protocol, &inputs, prefix.map(|key| (key, *name)), depth)?;
             self.jump_with_arguments(join, &[(dst, result)]);
             self.switch_to_block(next);
         }
@@ -303,11 +308,11 @@ impl FunctionLowerer<'_, '_> {
     pub(in crate::source::lower) fn hash_inputs(
         &mut self,
         count: usize,
-        variant: Option<(&Ty, usize)>,
+        variant: Option<(&str, &str)>,
     ) -> Result<ValueBuffer, MirLoweringError> {
         let mut hashes = ValueBuffer::new();
-        if let Some((ty, variant)) = variant {
-            let tag = self.enum_hash_tag(ty, variant)?;
+        if let Some((prefix, variant)) = variant {
+            let tag = Constant::Str(format!("{prefix}:{variant}"));
             hashes.push(self.lower_constant(tag, BuiltinType::String));
         }
         hashes
@@ -353,21 +358,19 @@ impl FunctionLowerer<'_, '_> {
         Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, &[tuple]))
     }
 
-    fn enum_hash_tag(&self, ty: &Ty, variant: usize) -> Result<Constant, MirLoweringError> {
-        let TyKind::Enum(nominal) = ty.kind() else {
-            return Err(MirLoweringError::MissingBinding("enum hash receiver"));
-        };
-        // Hash tags encode symbolic identities, not current slots or process-local IDs.
-        let declaration = &self
-            .planner
-            .catalog
-            .enumeration(&nominal.declaration)
-            .ok_or(MirLoweringError::MissingBinding("enum hash identity"))?
-            .variants[variant]
-            .id;
+    // A variant name is unique in one checked enum. Fingerprint the applied
+    // symbolic owner once, independently of slots, then append each name.
+    pub(in crate::source::lower) fn enum_hash_prefix(
+        &self,
+        protocol: Protocol,
+        nominal: &NominalTy,
+    ) -> Result<Option<String>, MirLoweringError> {
+        if protocol != Protocol::Hash {
+            return Ok(None);
+        }
         let nominal = self.planner.encode_nominal(nominal);
         let cancel = &self.planner.options.cancel;
-        let mut references = HashSet::from([declaration.clone()]);
+        let mut references = HashSet::new();
         nominal.visit_definition_ids(
             &mut |id| {
                 references.insert(id.clone());
@@ -388,15 +391,7 @@ impl FunctionLowerer<'_, '_> {
                 }
             })?;
         let nominal = NominalTyRecord::encode(&nominal, &encoding, cancel)?;
-        let variant = encoding
-            .reference(declaration)
-            .map_err(|_| DefinitionReferenceError::InvalidContract)?;
-        let bytes =
-            canonical::bytes(&(encoding.table, nominal, variant)).expect("validated enum identity");
-        let mut encoded = String::new();
-        for byte in bytes {
-            write!(encoded, "{byte:02x}").expect("String write");
-        }
-        Ok(Constant::Str(encoded))
+        let bytes = canonical::bytes(&(encoding.table, nominal)).expect("validated enum identity");
+        Ok(Some(hash(&bytes).to_hex().to_string()))
     }
 }

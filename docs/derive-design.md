@@ -1,8 +1,8 @@
 # Built-in derive for Script types
 
-**Implementation plan · DR00–DR09.** DR00 through DR08 are implemented.
+**Implementation plan · DR00–DR09.** DR00 through DR09 have local evidence.
 Valid lists now install ordinary methods and markers. Invalid requests
-report `E0063`. DR09 owns final execution and cost checks. The
+report `E0063`. Final review precedes retirement. The
 [roadmap](implementation-roadmap.md#implementation-order) owns scheduling.
 
 | Work | Starting point | Required result |
@@ -1091,6 +1091,49 @@ matching outcomes, no unexplained fallback or lost diagnostics, and
 passing required checks in their designated environments. Move lasting
 contracts to architecture and specs and remaining work to the roadmap
 before retiring this plan.
+
+**DR09 local evidence.** The [Windows results](performance-baseline.md#built-in-derive-on-windows)
+record the input shapes, environment, routes, min/median/max, roots,
+instances, KBC bytes and managed costs. Release timings and counters
+used separate builds. For two-field record and two-case payload enum,
+manual → generated method words were 46 → 46 and 123 → 109. Both paths
+execute one 32-byte hash tuple, zero comparison allocations and four
+allocations totaling 104 bytes for Debug. The generated formatter skips
+two helpers. Map lookup recorded seven VM entries and two native calls
+per record hit on both paths. A slower VM record hit in one series did
+not reproduce in the earlier run. No general speedup is claimed.
+
+The long identifier probe confirmed repeated symbolic encoding in the
+shared enum lowering. As in Rust 1.92's variant-aware Hash expansion
+below, combine an enum tag with only the active payload. Kagari uses a
+stable symbolic owner independent of slots and includes type arguments.
+Reuse the existing canonical encoding and BLAKE3 dependency once per
+body, then append the variant spelling. No cache or wire change. The
+4096-byte identifier Hash case fell from 16,105 to 8,583 KBC bytes.
+Debug unit literals keep the displayed prefix to avoid adding per-call
+joins. The tuple allocation, extremely long Debug names and Compact
+payload width belong to shared representation work if further required.
+The structure checker caught the initial qualified hash call. Use a
+module import.
+
+Local execution passed with `cargo test -p kagari --features
+stdlib,jit-entry-counts,cancellation --no-fail-fast --test compact_jit
+--test compact_composition -- derive standard_traits` (five selected
+cases). In the small heap control 2048 vector allocations precede a
+later read of both payload objects. The second callback commits 42,
+the third cancels, no later effect runs and the actor remains usable.
+The native live-update test records three JIT entries without VM entry.
+The separate `aot-build` library test
+`independent_image_requires_ordinary_calls_before_entry` executed an
+actual Cranelift DLL on Windows x64 MSVC with lld-link 16.0.4 and four
+jobs. Bundled and separate Core routes entered three AOT frames on
+match and second-field mismatch and two on tag mismatch, with zero
+VM or JIT entries. Static LLVM and other platforms were not sampled.
+
+The bundled standard image check, both execution fixture format checks,
+structure, workspace Clippy, formatting and diff checks passed. Full
+workspace tests, exhaustive backend and feature combinations, the site
+build and platform coverage remain in CI.
 
 ### Checkpoint policy
 

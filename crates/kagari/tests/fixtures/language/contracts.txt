@@ -145,6 +145,7 @@ evaluation language/language_contract/evaluation/assignment-evaluates-target-fir
 evaluation language/language_contract/evaluation/declaration-initializer-cancellation-preserves-earlier-write.kgr
 evaluation language/language_contract/evaluation/declaration-initializer-runs-once-including-ignored-fields.kgr
 evaluation language/language_contract/evaluation/declaration-initializer-trap-preserves-earlier-write.kgr
+evaluation language/language_contract/evaluation/derive-live-members-and-cancellation.kgr
 evaluation language/language_contract/evaluation/nested-location-evaluated-once.kgr
 evaluation language/language_contract/evaluation/plain-assignment-evaluates-target-first.kgr
 evaluation language/language_contract/evaluation/rhs-removes-compound-target.kgr

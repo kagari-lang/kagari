@@ -192,6 +192,7 @@ const OBSERVE: &str = "language/language_contract/observe-vector.kgr";
 #[case::discarded("declaration-initializer-runs-once-including-ignored-fields", &["discarded","initializer","right","left","left","right"],Outcome::Returned(2))]
 #[case::trap("declaration-initializer-trap-preserves-earlier-write", &["committed"], Outcome::Bounds)]
 #[case::cancel("declaration-initializer-cancellation-preserves-earlier-write", &["committed","pending"], Outcome::Cancel)]
+#[case::derive_cancel("derive-live-members-and-cancellation", &["committed","pending"], Outcome::Cancel)]
 #[case::default_cancel("struct-update-default-cancellation-preserves-base-write", &["explicit","base","default-cancel"],Outcome::Cancel)]
 #[case::overridden("struct-update-fields-precede-once-only-default-even-when-all-overridden",&["default","right","left","default"],Outcome::Returned(42))]
 #[case::pressure("struct-update-pending-explicit-heap-value-survives-collecting-default", &["explicit","default-enter","default-exit"],Outcome::Returned(2088))]

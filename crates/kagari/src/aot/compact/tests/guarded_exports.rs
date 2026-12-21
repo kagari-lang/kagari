@@ -129,5 +129,20 @@ fn independent_image_requires_ordinary_calls_before_entry() {
                 ..Default::default()
             })
         );
+
+        // Both derived methods are ordinary exports, even with a separate Core image.
+        let same_key = program.bind::<(i32, i32), bool>("same_key").unwrap();
+        for (server, id, equal, frames) in [(2, 7, true, 3), (2, 8, false, 3), (-1, 7, false, 2)] {
+            actor.start_backend_observation();
+            assert_eq!(actor.call(same_key, (server, id)).unwrap(), equal);
+            // A tag mismatch skips Key.eq inside Lookup<Key>.eq.
+            assert_eq!(
+                actor.take_backend_observation(),
+                Some(BackendCounts {
+                    aot: frames,
+                    ..Default::default()
+                })
+            );
+        }
     }
 }

@@ -15,6 +15,27 @@ pub fn ordinary(x: i32) -> i32 {
     x + 1
 }
 
+#[derive(PartialEq)]
+struct Key {
+    val server: i32,
+    val id: i32,
+}
+
+#[derive(PartialEq)]
+enum Lookup<T> {
+    Missing,
+    Found(T),
+}
+
+pub fn same_key(server: i32, id: i32) -> bool {
+    val result = if server < 0 {
+        Lookup::Missing
+    } else {
+        Lookup::Found(Key { server, id })
+    };
+    result == Lookup::Found(Key { server: 2, id: 7 })
+}
+
 pub fn range(x: f64, lo: f64, hi: f64) -> f64 {
     x.clamp(lo, hi)
 }
