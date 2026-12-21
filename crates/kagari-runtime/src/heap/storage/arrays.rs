@@ -1,5 +1,7 @@
 //! Array headers, checked tail layout and short, actor-exclusive projections.
 
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use std::{
     alloc::Layout,
     mem::{self, MaybeUninit},
@@ -380,6 +382,8 @@ impl Array {
     #[inline]
     unsafe fn move_slots(&self, from: usize, dst: &Self, to: usize, count: usize) {
         let width = self.kind.width();
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::record(|c| c.copied_bytes += count * width);
         // SAFETY: both byte ranges fit their checked layouts. `copy` is an
         // untyped memmove, preserving provenance even for overlapping GcSlots.
         unsafe {

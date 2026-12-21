@@ -37,6 +37,14 @@ pub struct InvocationWork {
     pub runtime_entries: u64,
     pub private_entries: u64,
     pub helpers: usize,
+    /// Transfers through the general Native invoker, including from helpers.
+    pub native_calls: usize,
+    /// Calls into the compiled Native leaf bridge.
+    pub leaves: usize,
+    /// Bytes written by bulk slot moves and flat string writers.
+    pub copied_bytes: usize,
+    /// Managed bytes live at the last sweep, if a collection ran.
+    pub last_live: Option<usize>,
     pub allocations: usize,
     pub allocated_bytes: usize,
     pub collections: usize,

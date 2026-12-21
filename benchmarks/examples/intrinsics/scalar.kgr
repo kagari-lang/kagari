@@ -1,0 +1,706 @@
+fn helper_imin(x: i32) -> i32 {
+    if x < 127 {
+        x
+    } else {
+        127
+    }
+}
+
+pub fn imin_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 200;
+        val v = x.min(127);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn imin_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 200;
+        val v = helper_imin(x);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn imin_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 200;
+        val v = if x < 127 {
+            x
+        } else {
+            127
+        };
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_clip(x: i32) -> i32 {
+    if x < 0 {
+        0
+    } else if x > 255 {
+        255
+    } else {
+        x
+    }
+}
+
+pub fn clip_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 127;
+        val v = x.clamp(0, 255);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn clip_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 127;
+        val v = helper_clip(x);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn clip_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 127;
+        val v = if x < 0 {
+            0
+        } else if x > 255 {
+            255
+        } else {
+            x
+        };
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_absval(x: f64) -> f64 {
+    if x < 0.0 {
+        -x
+    } else if x == 0.0 {
+        0.0
+    } else {
+        x
+    }
+}
+
+pub fn absval_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = ((z - 127) as f64) * 0.125;
+        val v = x.abs();
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
+pub fn absval_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = ((z - 127) as f64) * 0.125;
+        val v = helper_absval(x);
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
+pub fn absval_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = ((z - 127) as f64) * 0.125;
+        val v = if x < 0.0 {
+            -x
+        } else if x == 0.0 {
+            0.0
+        } else {
+            x
+        };
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_rotate(x: u32) -> u32 {
+    (x << 5u32) | (x >> 27u32)
+}
+
+pub fn rotate_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as u32) << 21u32;
+        val v = x.rotate_left(5u32);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn rotate_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as u32) << 21u32;
+        val v = helper_rotate(x);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn rotate_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as u32) << 21u32;
+        val v = (x << 5u32) | (x >> 27u32);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_saturate(x: u32) -> u32 {
+    if x > 4294967167u32 {
+        4294967295u32
+    } else {
+        x + 128u32
+    }
+}
+
+pub fn saturate_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 4294966784u32 + (z as u32);
+        val v = x.saturating_add(128u32);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn saturate_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 4294966784u32 + (z as u32);
+        val v = helper_saturate(x);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn saturate_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 4294966784u32 + (z as u32);
+        val v = if x > 4294967167u32 {
+            4294967295u32
+        } else {
+            x + 128u32
+        };
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_ascii(x: char) -> bool {
+    x >= '0' && x <= '9'
+}
+
+pub fn ascii_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = if z < 256 {
+            '7'
+        } else {
+            'x'
+        };
+        val v = x.is_ascii_digit();
+        acc += if v {
+            1.0
+        } else {
+            0.0
+        };
+        i += 1;
+    }
+    acc
+}
+
+pub fn ascii_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = if z < 256 {
+            '7'
+        } else {
+            'x'
+        };
+        val v = helper_ascii(x);
+        acc += if v {
+            1.0
+        } else {
+            0.0
+        };
+        i += 1;
+    }
+    acc
+}
+
+pub fn ascii_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = if z < 256 {
+            '7'
+        } else {
+            'x'
+        };
+        val v = x >= '0' && x <= '9';
+        acc += if v {
+            1.0
+        } else {
+            0.0
+        };
+        i += 1;
+    }
+    acc
+}
+
+fn helper_empty(x: String) -> bool {
+    x.len() == 0u64
+}
+
+pub fn empty_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = if z < 256 {
+            ""
+        } else {
+            "abc"
+        };
+        val v = x.is_empty();
+        acc += if v {
+            1.0
+        } else {
+            0.0
+        };
+        i += 1;
+    }
+    acc
+}
+
+pub fn empty_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = if z < 256 {
+            ""
+        } else {
+            "abc"
+        };
+        val v = helper_empty(x);
+        acc += if v {
+            1.0
+        } else {
+            0.0
+        };
+        i += 1;
+    }
+    acc
+}
+
+pub fn empty_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = if z < 256 {
+            ""
+        } else {
+            "abc"
+        };
+        val v = x.len() == 0u64;
+        acc += if v {
+            1.0
+        } else {
+            0.0
+        };
+        i += 1;
+    }
+    acc
+}
+
+fn helper_sqrtval(x: f64) -> f64 {
+    x.sqrt()
+}
+
+pub fn sqrtval_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as f64) * 0.125;
+        val v = x.sqrt();
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
+pub fn sqrtval_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as f64) * 0.125;
+        val v = helper_sqrtval(x);
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_sinval(x: f64) -> f64 {
+    x.sin()
+}
+
+pub fn sinval_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as f64) * 0.125;
+        val v = x.sin();
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
+pub fn sinval_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as f64) * 0.125;
+        val v = helper_sinval(x);
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
+fn general_imin(x: i32, limit: i32) -> i32 {
+    if x < limit {
+        x
+    } else {
+        limit
+    }
+}
+
+pub fn imin_gen(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 200;
+        val v = general_imin(x, 127);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn general_rotate(x: u32, count: u32) -> u32 {
+    val k = count & 31u32;
+    (x << k) | (x >> ((32u32 - k) & 31u32))
+}
+
+pub fn rotate_gen(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as u32) << 21u32;
+        val v = general_rotate(x, 5u32);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn general_saturate(x: u32, rhs: u32) -> u32 {
+    if x > 4294967295u32 - rhs {
+        4294967295u32
+    } else {
+        x + rhs
+    }
+}
+
+pub fn saturate_gen(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 4294966784u32 + (z as u32);
+        val v = general_saturate(x, 128u32);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn general_clip(x: i32, lo: i32, hi: i32) -> i32 {
+    if lo > hi {
+        panic("invalid clamp bounds");
+    };
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+pub fn clip_gen(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 127;
+        val v = general_clip(x, 0, 255);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_wrap(x: u32) -> u32 {
+    (((x as u64) * 17u64) & 4294967295u64) as u32
+}
+
+pub fn wrap_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as u32) << 23u32;
+        val v = x.wrapping_mul(17u32);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn wrap_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as u32) << 23u32;
+        val v = helper_wrap(x);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn wrap_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = (z as u32) << 23u32;
+        val v = (((x as u64) * 17u64) & 4294967295u64) as u32;
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_checked(x: i32) -> i32 {
+    if x > 2147483519 {
+        0
+    } else {
+        x + 128
+    }
+}
+
+pub fn checked_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 2147483136 + z;
+        val v = x.checked_add(128).unwrap_or(0);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn checked_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 2147483136 + z;
+        val v = helper_checked(x);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn checked_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 2147483136 + z;
+        val v = if x > 2147483519 {
+            0
+        } else {
+            x + 128
+        };
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn helper_fclip(x: f64) -> f64 {
+    if x < 0.0 {
+        0.0
+    } else if x > 1.0 {
+        1.0
+    } else {
+        x
+    }
+}
+
+pub fn fclip_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = ((z - 127) as f64) * 0.00390625;
+        val v = x.clamp(0.0, 1.0);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn fclip_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = ((z - 127) as f64) * 0.00390625;
+        val v = helper_fclip(x);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn fclip_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = ((z - 127) as f64) * 0.00390625;
+        val v = if x < 0.0 {
+            0.0
+        } else if x > 1.0 {
+            1.0
+        } else {
+            x
+        };
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+fn unvalidated_clip(x: i32, lo: i32, hi: i32) -> i32 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+pub fn clip_valid(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = z - 127;
+        val v = unvalidated_clip(x, 0, 255);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}

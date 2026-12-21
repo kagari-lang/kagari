@@ -9,6 +9,8 @@ pub(crate) mod host;
 mod tests;
 pub(crate) mod traced;
 
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use std::{slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
@@ -614,6 +616,8 @@ impl Execution<'_> {
             #[cfg(test)]
             displaced_edges: Vec::new(),
         };
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::record(|c| c.native_calls += 1);
         let output = match &linked.invoker {
             NativeInvoker::Scalar(operation) => {
                 let result = match operation {

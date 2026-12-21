@@ -1,5 +1,7 @@
 //! Raw allocation owners and typed projections of managed object layouts.
 
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use std::{
     alloc::{Layout, alloc, dealloc},
     mem::offset_of,
@@ -1018,6 +1020,8 @@ impl StringWriter {
     /// The writer must have exclusive access to this unpublished allocation.
     pub(super) unsafe fn push(&mut self, ptr: GcPtr, text: &str) {
         assert!(text.len() <= (self.len - self.written) as usize);
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::record(|c| c.copied_bytes += text.len());
         // SAFETY: the end is bounded by the checked allocation. The pending
         // block has no external aliases, and each input is valid UTF-8.
         unsafe {

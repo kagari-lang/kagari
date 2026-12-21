@@ -1,0 +1,246 @@
+use alloc::buffer::Buffer;
+use alloc::string::StringBuilder;
+
+fn corpus(seed: i32) -> String {
+    if seed == 0 {
+        "a,b\nc,d!"
+    } else if seed == 1 {
+        "a,界\nβ,d!"
+    } else {
+        "a,🙂\n🌏,d!"
+    }
+}
+
+pub fn bytescan(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        for b in text.bytes() {
+            sum += b as u64;
+        }
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn charscan(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        for ch in text.chars() {
+            sum += u32::from(ch) as u64;
+        }
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn tokens(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        for b in text.bytes() {
+            if b == 44u8 || b == 10u8 {
+                sum += 1u64;
+            };
+        }
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn boundary(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        if text.is_char_boundary((i as u64) % text.len()) {
+            sum += 1u64;
+        };
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn length(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        sum += text.len();
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn count(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        sum += text.char_count();
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn prefix(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        if text.starts_with("a,") {
+            sum += 1u64;
+        };
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn suffix(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        if text.ends_with(",d!") {
+            sum += 1u64;
+        };
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn compare(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        if text == corpus(i % 3) {
+            sum += 1u64;
+        };
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn search(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        sum += text.find("!").unwrap_or(0u64);
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn split(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        for part in text.split(",") {
+            sum += part.len();
+        }
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn lines(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        for line in text.lines() {
+            sum += line.len();
+        }
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn slice(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        sum += text.slice(2u64, text.len()).len();
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn concat(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        sum += (text + text).len();
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn interpolate(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        sum += "{text}:{text}".len();
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn append(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    val builder = StringBuilder::with_capacity((n as u64) * text.len());
+
+    var i = 0;
+    while i < n {
+        builder.push_str(text);
+        i += 1;
+    }
+    builder.len() as f64
+}
+
+pub fn growth(n: i32, seed: i32) -> f64 {
+    val text = corpus(seed);
+    val builder = StringBuilder::new();
+
+    var i = 0;
+    while i < n {
+        builder.push_str(text);
+        i += 1;
+    }
+    builder.len() as f64
+}
+
+pub fn arraycopy(n: i32, seed: i32) -> f64 {
+    val a = [seed as u8; 65u64];
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        a.copy_within(0u64, 1u64, 64u64);
+        sum += a[64] as u64;
+        i += 1;
+    }
+    sum as f64
+}
+
+pub fn buffered(n: i32, seed: i32) -> f64 {
+    val a: Buffer<u8> = Buffer::new(65u64);
+    a.write(0u64, seed as u8);
+    var sum = 0u64;
+    var i = 0;
+    while i < n {
+        a.copy(0u64, a, 1u64, 64u64);
+        sum += a.read(64u64) as u64;
+        i += 1;
+    }
+    sum as f64
+}
