@@ -9,7 +9,8 @@ Completed phases and command logs belong in Git history, not this queue.
 
 **Use the existing [04 measurements](performance-baseline.md#step-04-on-macos)
 to proceed.** [NI07](native-execution-architecture-design.md#ni07-scalar-math) measured installed scalar leaves.
-The large-project track continues with **05 · compiler memory**.
+The [05 build profile](scale-audit/d-pipeline.md#step-05--windows-build-only-sample)
+locates the peak in input verification. Release unused MIR analysis in 07.
 Follow the [quick measurement policy](#quick-measurements) in each step.
 
 [NI01–NI06](native-execution-architecture-design.md#standard-library-intrinsics)
