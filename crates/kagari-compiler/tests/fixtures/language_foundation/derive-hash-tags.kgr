@@ -1,0 +1,11 @@
+use core::hash::Hash;
+
+#[derive(Hash)]
+enum Flag<T> {
+    Clear,
+    Set,
+}
+
+pub fn digest(small: Flag<i32>, large: Flag<i64>) -> (i64, i64) {
+    (small.hash(), large.hash())
+}

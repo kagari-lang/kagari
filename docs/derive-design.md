@@ -858,8 +858,9 @@ the definition site and extend the method range through the declaration
 for instruction mapping. Existing validation remains in force. Symbolic
 tags and member hashes share the existing tuple combiner. A tuple root
 uses one of 4096 type nodes. After all callbacks, wide inputs fold a
-prefix hash into the next group. Structs of width 0, 4095 and 4096 and
-a 512-field Debug string matched independent witnesses. A generated and
+prefix hash into the next group. Initial Hash probes of width 0, 4095 and
+4096 checked repeatability. A 512-field Debug string matched an
+independently generated literal. A generated and
 a handwritten enum extractor both ran with 256 payloads and rejected
 position 256 of 257 with the specified [instruction index limit](spec/bytecode/encoding.md).
 Debug uses the checked string join. Two separately valid half-MiB members
@@ -1145,6 +1146,30 @@ The bundled standard image check, both execution fixture format checks,
 structure, workspace Clippy, formatting and diff checks passed. Full
 workspace tests, exhaustive backend and feature combinations, the site
 build and platform coverage remain in CI.
+
+**Review of 58e94dcbd.** The compiler's canonical writer accepts a digest
+directly. Follow the existing symbol generator to avoid the intermediate
+byte vector and its allocation panic. The derived owner is already
+applied and canonical. Pass it through unchanged. The MIR input test
+checks the tag entering each unit-case tuple for two instantiations
+before and after reordering. It catches lost tags and slot dependence
+without constraining the final hash. All three hash interface tests
+passed. The performance samples predate this streaming-only change.
+
+The earlier wide-record probes checked repeatability. Independent
+comparisons against explicit tuples now return 42 at widths 4095 and
+4096, with values 37 and 41 straddling the split. At width zero,
+`()` is Unit, so hashing it is not a valid oracle for the empty sequence.
+The 257th projection is the Compact limitation. This does not set a
+declaration limit on variant field count.
+
+Backend observation now brackets entry execution before actor reuse.
+Sixteen composition cases and one native reload case passed with
+`jit-entry-counts`. Keep route checks local to evaluation tests because
+the coverage inventory reserves route output for other contracts.
+The 13 evaluation cases passed with the coverage feature set
+`stdlib,jit,cancellation`. The inventory recognized 296 inputs.
+Structure, formatting, workspace Clippy and diff checks passed.
 
 ### Checkpoint policy
 

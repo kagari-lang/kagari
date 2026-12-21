@@ -5,7 +5,7 @@
 **22 December 2026, focused samples.** Compare an ordinary hand-written
 implementation with `#[derive(PartialEq, Eq, Hash, Debug)]` on the same
 type. Release build at `2610508e5` plus the enum hash change below, before
-the final editor and qualified re-export fixes. Windows 11 build 26300,
+the final editor, import reuse and streaming digest changes. Windows 11 build 26300,
 Core i9-12900K, 24 logical processors, rustc 1.100.1 x86_64-pc-windows-msvc,
 Cargo default jobs. Use `kagari` with `stdlib,jit`, one driver thread,
 standard providers and an uncontrolled OS file cache. Instrumentation
@@ -83,10 +83,12 @@ A separate mixed input had five roots (two functions plus three unused
 methods on an ordinary record) and one equality instance shared by two
 uses of `Wrapped<i32>`. The width and variant series show no cross product
 of variants. The scale series measured Compact output only and does not
-establish asymptotic bounds. Compact payload indexes still limit an individual variant
-to 256 fields. A 256-field payload ran and 257 failed encoding. The
-shared hash combiner ran at 4095 and 4096 record members, straddling the
-flat tuple type boundary.
+establish asymptotic bounds. Compact payload projections address slots 0 through 255.
+Hashing a 256-field payload ran. The projection of field 257 failed
+encoding when hashing all fields. For record widths 4095 and 4096,
+compare with an explicit tuple of 4095 member hashes and then a pair
+containing that digest and the final hash. The last two input values
+were 37 and 41 at width 4096. Both checks returned 42.
 
 ### Warm VM and JIT calls
 
@@ -139,6 +141,14 @@ generated hashing. Native helpers include tuple creation and hashing.
 The enum has another direct call. Generated Debug skips two conversions
 of already formatted strings. These are managed heap counters. They
 exclude Rust allocator traffic and native code memory.
+
+**AOT execution control.** The [independent image test](../crates/kagari/src/aot/compact/tests/guarded_exports.rs)
+ran with `aot-build` on Windows x64 MSVC, Cranelift with four jobs and
+lld-link 16.0.4. Link stripped code against bundled and independently
+verified Core providers. The public caller, generated generic enum equality
+and record equality gave three AOT entries on equality and a second-field
+miss. A variant mismatch skipped the record and gave two. All three paths
+had zero VM and JIT entries. This checks admission and execution only.
 
 ### Symbolic enum tags
 

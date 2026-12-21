@@ -2,7 +2,7 @@ use crate::source::lower::{
     MirLoweringError, instances::selection::ProtocolPlan, state::FunctionLowerer,
     support::impossible_product,
 };
-use blake3::hash;
+use blake3::Hasher;
 use kagari_base::identity::{
     references::{DefinitionReferenceError, DefinitionReferences},
     wire::{PortableDefinitionError, PortableDefinitionTable},
@@ -197,7 +197,9 @@ impl FunctionLowerer<'_, '_> {
                             )
                         })
                         .collect::<Vec<_>>();
-                    let prefix = self.enum_hash_prefix(protocol, nominal)?;
+                    let prefix = (protocol == Protocol::Hash)
+                        .then(|| self.enum_hash_prefix(&self.planner.encode_nominal(nominal)))
+                        .transpose()?;
                     self.enum_protocol(protocol, ty, args, &variants, prefix.as_deref(), depth)
                 }
                 _ => unreachable!(),
@@ -362,13 +364,8 @@ impl FunctionLowerer<'_, '_> {
     // symbolic owner once, independently of slots, then append each name.
     pub(in crate::source::lower) fn enum_hash_prefix(
         &self,
-        protocol: Protocol,
         nominal: &NominalTy,
-    ) -> Result<Option<String>, MirLoweringError> {
-        if protocol != Protocol::Hash {
-            return Ok(None);
-        }
-        let nominal = self.planner.encode_nominal(nominal);
+    ) -> Result<String, MirLoweringError> {
         let cancel = &self.planner.options.cancel;
         let mut references = HashSet::new();
         nominal.visit_definition_ids(
@@ -390,8 +387,10 @@ impl FunctionLowerer<'_, '_> {
                     DefinitionReferenceError::InvalidContract
                 }
             })?;
-        let nominal = NominalTyRecord::encode(&nominal, &encoding, cancel)?;
-        let bytes = canonical::bytes(&(encoding.table, nominal)).expect("validated enum identity");
-        Ok(Some(hash(&bytes).to_hex().to_string()))
+        let nominal = NominalTyRecord::encode(nominal, &encoding, cancel)?;
+        let mut hash = Hasher::new();
+        canonical::write(&mut hash, &(encoding.table, nominal))
+            .map_err(|_| DefinitionReferenceError::InvalidContract)?;
+        Ok(hash.finalize().to_hex().to_string())
     }
 }

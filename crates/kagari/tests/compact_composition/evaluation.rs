@@ -218,7 +218,7 @@ fn evaluation_order(#[case] name: &str, #[case] expected: &[&str], #[case] outco
     let bytes = image.to_bytes(&cancel).unwrap();
     let messages = Arc::new(Mutex::new(Vec::new()));
     let active = Arc::new(Mutex::new(CancellationToken::default()));
-    for (engine, _) in engines(|| {
+    for (engine, jit) in engines(|| {
         let sink = Arc::clone(&messages);
         let signal = Arc::clone(&active);
         let output = io::bindings(move |text, suffix| {
@@ -253,7 +253,11 @@ fn evaluation_order(#[case] name: &str, #[case] expected: &[&str], #[case] outco
         messages.lock().unwrap().clear();
         let running = CancellationToken::default();
         *active.lock().unwrap() = running.clone();
+        actor.start_backend_observation();
         let result = actor.run_entry(&running);
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!(counts.interpreted > 0, !jit, "{path} {counts:?}");
+        assert_eq!(counts.jit > 0, jit, "{path} {counts:?}");
         match outcome {
             Outcome::Returned(value) => assert_eq!(result.unwrap().scalar::<i32>(), Some(value)),
             Outcome::Shared => assert_eq!(result.unwrap().scalar::<bool>(), Some(true)),

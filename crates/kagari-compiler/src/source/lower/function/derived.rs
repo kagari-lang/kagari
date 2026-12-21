@@ -151,7 +151,9 @@ impl FunctionLowerer<'_, '_> {
                     .cloned()
                     .zip(nominal.arguments.iter().cloned())
                     .collect();
-                let prefix = self.enum_hash_prefix(method.request.protocol, nominal)?;
+                let prefix = (method.request.protocol == Protocol::Hash)
+                    .then(|| self.enum_hash_prefix(&owner))
+                    .transpose()?;
                 for variant in &contract.variants {
                     self.planner.check()?;
                     let labels = variant.shape.labels();
