@@ -36,7 +36,7 @@ use kagari_types::{
 };
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
-    mem,
+    mem, slice,
     sync::Arc,
 };
 
@@ -45,6 +45,7 @@ struct Header<'a> {
     request: &'a DeriveRequest,
     file: usize,
     members: Vec<Seed>,
+    external: Option<Inferred>,
 }
 
 type Inferred = BTreeMap<(Ty, NominalTy), DefinitionId>;
@@ -96,7 +97,8 @@ impl AggregateCatalog {
         let mut headers = Vec::new();
         let mut ordinals = HashMap::default();
         let catalog = self.scope(cancel)?;
-        for (file, (module, declarations, diagnostics)) in files.iter_mut().enumerate() {
+        for file in 0..files.len() {
+            let declarations = files[file].1;
             for (id, request) in declarations.derived_impls() {
                 cancel.check()?;
                 let Some(implementation) = catalog.implementation_signature(id) else {
@@ -105,22 +107,45 @@ impl AggregateCatalog {
                 if implementation.generic_params.is_empty() {
                     continue;
                 }
-                let members = seeds(
+                let mut members = Vec::new();
+                let mut seen = HashSet::default();
+                visit_members(
                     &catalog,
-                    module,
+                    files[file].0,
                     request,
                     implementation,
-                    diagnostics,
-                    cancel,
+                    |ty, site, origin| {
+                        cancel.check()?;
+                        if ty.contains_parameter() && !ty.is_unresolved() && seen.insert(ty.clone())
+                        {
+                            members.push(Seed {
+                                ty,
+                                site,
+                                origin: origin.clone(),
+                            });
+                        }
+                        Ok(())
+                    },
                 )?;
                 if !members.is_empty() {
                     ordinals.insert(id, headers.len());
-                    headers.push(Header {
+                    let mut header = Header {
                         id,
                         request,
                         file,
                         members,
-                    });
+                        external: None,
+                    };
+                    if header.permutes(&implementation.for_type) {
+                        let visible = self.for_module(id.module(), cancel)?;
+                        header.external = header.external_requirements(
+                            &visible.scope(cancel)?,
+                            implementation,
+                            &mut files,
+                            cancel,
+                        )?;
+                    }
+                    headers.push(header);
                 }
             }
         }
@@ -224,89 +249,66 @@ impl AggregateCatalog {
     }
 }
 
-// Close direct parameter renamings on member types before a caller
-// specializes them. Rotating and swapping seven parameters can produce
-// 5040 receivers while a field of type A produces just seven obligations.
-fn seeds(
-    catalog: &CatalogView<'_>,
-    module: &Module,
-    request: &DeriveRequest,
-    implementation: &ImplementationSignature,
-    diagnostics: &mut DiagnosticBuffer,
-    cancel: &CancellationToken,
-) -> Result<Vec<Seed>, Cancelled> {
-    let mut members = Vec::new();
-    let mut seen = HashSet::default();
-    let mut renamings = Vec::new();
-    let (TyKind::Struct(owner) | TyKind::Enum(owner)) = implementation.for_type.kind() else {
-        unreachable!("derived receiver");
-    };
-    visit_members(
-        catalog,
-        module,
-        request,
-        implementation,
-        |ty, site, origin| {
-            cancel.check()?;
-            if !ty.contains_parameter() || ty.is_unresolved() || !seen.insert(ty.clone()) {
-                return Ok(());
-            }
-            if let TyKind::Struct(item) | TyKind::Enum(item) = ty.kind()
-                && item.declaration == owner.declaration
-                && item
-                    .arguments
-                    .iter()
-                    .all(|arg| matches!(arg.kind(), TyKind::Parameter(_)))
-            {
-                if ty != implementation.for_type && request.protocol != Protocol::Debug {
-                    let rename = implementation
-                        .generic_params
-                        .iter()
-                        .map(|param| param.identity())
-                        .zip(item.arguments.iter().cloned())
-                        .collect::<TypeSubstitution>();
-                    renamings.push((rename, site, origin.clone()));
-                }
-            } else {
-                members.push(Seed {
-                    ty,
-                    site,
-                    origin: origin.clone(),
-                });
-            }
-            Ok(())
-        },
-    )?;
-    let mut next = 0;
-    while !renamings.is_empty() && next < members.len() {
-        for (rename, site, origin) in &renamings {
-            cancel.check()?;
-            let ty = members[next].ty.substitute(rename);
-            if seen.insert(ty.clone()) {
-                if members.len() >= BODY_SEARCH_LIMITS.max_checks || members.try_reserve(1).is_err()
-                {
-                    diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::InvalidDerive {
-                            reason: "recursive member exceeds trait search limits",
-                        })
-                        .with_span(*site)
-                        .with_related(request.site),
-                    );
-                    return Ok(Vec::new());
-                }
-                members.push(Seed {
-                    ty,
-                    site: *site,
-                    origin: origin.clone(),
-                });
-            }
-        }
-        next += 1;
-    }
-    Ok(members)
-}
-
 impl Header<'_> {
+    fn permutes(&self, receiver: &Ty) -> bool {
+        let (TyKind::Struct(owner) | TyKind::Enum(owner)) = receiver.kind() else {
+            unreachable!("derived receiver")
+        };
+        self.members.iter().any(|seed| {
+            matches!(seed.ty.kind(), TyKind::Struct(n) | TyKind::Enum(n)
+                if n.declaration == owner.declaration && seed.ty != *receiver
+                && n.arguments.iter().all(|arg| matches!(arg.kind(), TyKind::Parameter(_))))
+        })
+    }
+
+    // A wrapper sees predicates of the generic declaration. Expanding its
+    // raw recursive fields under a partial application can enumerate every
+    // permutation of a receiver, even inside an otherwise closed tuple.
+    // Reduce local recursion first. Keep the original edges for the full
+    // graph, including the growth check across other declarations.
+    fn external_requirements(
+        &self,
+        catalog: &CatalogView<'_>,
+        implementation: &ImplementationSignature,
+        files: &mut [File<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Option<Inferred>, Cancelled> {
+        let mut ordinals = HashMap::default();
+        ordinals.insert(self.id, 0);
+        let headers = slice::from_ref(self);
+        let members = self.discover(catalog, implementation, &ordinals, headers, files, cancel)?;
+        let mut callers = [Vec::new()];
+        let mut bounds = Inferred::default();
+        for member in members {
+            member.collect(
+                0,
+                &[0],
+                &mut callers,
+                &mut bounds,
+                self.request.protocol,
+                cancel,
+            )?;
+        }
+        // Only parameter edges can permute the same set of arguments.
+        // Leave constructors and their growth diagnostics to the full graph.
+        if callers[0].iter().any(|edge| {
+            edge.substitution
+                .values()
+                .any(|arg| !matches!(arg.kind(), TyKind::Parameter(_)))
+        }) {
+            return Ok(None);
+        }
+        propagate(
+            &[0],
+            headers,
+            &mut callers,
+            slice::from_mut(&mut bounds),
+            files,
+            cancel,
+        )?;
+        Ok(Some(bounds))
+    }
+
     fn discover(
         &self,
         catalog: &CatalogView<'_>,
@@ -416,17 +418,33 @@ impl Seed {
                         .values()
                         .any(|arg| !matches!(arg.kind(), TyKind::Parameter(_)));
                 if specialize || fixed {
-                    for seed in &callee.members {
-                        if !within_expansion_limit(&seed.ty, &matched, context.cancel) {
+                    let mut expand = |subject: &Ty, required: &NominalTy| {
+                        if !within_expansion_limit(subject, &matched, context.cancel)
+                            || !within_expansion_limit(
+                                &Ty::interface(required.clone()),
+                                &matched,
+                                context.cancel,
+                            )
+                        {
                             context
                                 .cancel
                                 .check()
                                 .map_err(|_| ImplementationSearchError::Cancelled)?;
                             return Err(ImplementationSearchError::LimitExceeded);
                         }
-                        let ty = seed.ty.substitute(&matched);
+                        let ty = subject.substitute(&matched);
                         let ty = catalog.normalize_for_search(&ty, &mut visiting, &mut budget)?;
-                        step.record(&ty, goal.required.clone(), &mut budget)?;
+                        step.record(&ty, required.substitute(&matched), &mut budget)?;
+                        Ok(())
+                    };
+                    if let Some(external) = &callee.external {
+                        for (ty, required) in external.keys() {
+                            expand(ty, required)?;
+                        }
+                    } else {
+                        for seed in &callee.members {
+                            expand(&seed.ty, &goal.required)?;
+                        }
                     }
                 }
                 // For a projection with a proven fixed point, the specialized

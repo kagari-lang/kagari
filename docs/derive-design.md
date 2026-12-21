@@ -636,6 +636,22 @@ checks the final substituted parameter fails Hash for f64. All seven
 selected owner tests, fixture formatting and the four checkpoint checks
 passed on the integration tree.
 
+**Review of 87889a297.** Reproduced two regressions. Rotating raw
+fields before decomposing a tuple created 5040 obligations for a single
+recursive reference. Dropping a swap also hid a growing Debug cycle and
+misattributed a second Hash error to the swap. Preserve the original
+parameter flow graph. For a header with direct parameter renaming, apply
+the same dependency discovery and propagation in its own scope with
+only local self edges before another declaration specializes it. A tuple
+that recurs without contributing a predicate now disappears from the
+substitution workload. Keep constructed edges in full discovery. The
+extra local pass is limited to this recursion shape and its result lives
+only until sealing. Both strengthened controls failed before the change
+and passed with five related selection, proof and overlap tests. A run
+during the DR08 selection API edit failed to compile its old consumers.
+After their migration all seven tests, fixture checks and the four local
+checkpoint checks passed on the integration tree.
+
 * Build requirements per receiver and protocol from resolved member types.
   Normalize aliases and projections using the existing [solver](../crates/kagari-sema/src/typeck/trait_solver.rs).
   Preserve open composite predicates. Check independent closed

@@ -111,6 +111,7 @@ enum Cross<T> {
 enum Perm<A, B, C, D, E, F, G> {
     End,
     Data(A),
+    Again((i32, Perm<A, B, C, D, E, F, G>)),
     Rotate(Perm<B, C, D, E, F, G, A>),
     Swap(Perm<B, A, C, D, E, F, G>),
 }

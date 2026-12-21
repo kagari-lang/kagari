@@ -174,14 +174,14 @@ fn derived_bounds_reject_closed_members_and_growing_recursion_at_their_types() {
         reason
     };
     let unused = reason("f64");
-    let growth = reason("Grow<(T, T)>");
+    let growth = reason("Grow<(U, U), U>");
     let debug = text.find("Debug").unwrap();
     assert!(errors.iter().any(|error| {
         matches!(error.kind, DiagnosticKind::InvalidDerive { reason } if reason == growth)
             && error.related() == Some(Span::new(debug, debug + 5))
             && error
                 .span
-                .is_some_and(|site| &text[site.start..site.end] == "Grow<(T, T)>")
+                .is_some_and(|site| &text[site.start..site.end] == "Grow<(U, U), U>")
     }));
     let deferred = reason("Chain<f64>");
     assert_ne!(growth, unused);

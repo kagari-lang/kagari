@@ -7,8 +7,9 @@ enum Score<T> {
 }
 
 #[derive(Debug, Hash)]
-struct Grow<T> {
-    val next: Grow<(T, T)>,
+enum Grow<T, U> {
+    Swap(Grow<U, T>),
+    Next(Grow<(U, U), U>),
 }
 
 #[derive(Hash)]
