@@ -50,12 +50,15 @@ pub(super) fn reuse(
         let Some(facts) = old.source_facts.get(&prior) else {
             return Ok(false);
         };
-        if !facts.diagnostics.is_empty()
-            || old
-                .source_declarations(&prior)
-                .is_some_and(|d| d.reordered_impls())
-        {
+        let previous = old.source_declarations(&prior).expect("indexed source");
+        if !facts.diagnostics.is_empty() || previous.reordered_impls() {
             return Ok(false);
+        }
+        // The public graph builder can supply new requests independently of
+        // the lowering. Only participation in Core affects import facts.
+        let current = new.source_declarations(&unit).expect("indexed source");
+        if previous.derived_impls().next().is_some() != current.derived_impls().next().is_some() {
+            pending.insert(name.clone());
         }
         if same_lowering(prior, unit) {
             retained.push((unit, prior));
@@ -64,14 +67,8 @@ pub(super) fn reuse(
             units.insert(prior, unit);
             if !same_imports(module, facts, cancel)? {
                 changes.all(name);
-            } else if old
-                .source_declarations(&prior)
-                .is_some_and(|d| d.derived_impls().next().is_some())
-                != new
-                    .source_declarations(&unit)
-                    .is_some_and(|d| d.derived_impls().next().is_some())
-                || participation::reference_fingerprint(module, cancel)?
-                    != facts.participation_fingerprint
+            } else if participation::reference_fingerprint(module, cancel)?
+                != facts.participation_fingerprint
             {
                 pending.insert(name.clone());
             }

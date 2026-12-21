@@ -165,6 +165,9 @@ mod tests {
         let declarations = file.declarations();
         let written = declarations.impl_identity(ImplId::new(0)).unwrap();
         assert_eq!(written.occurrence(), Some(2));
+        for id in declarations.implementation_ids() {
+            assert!(declarations.owns_definition(id));
+        }
         assert_eq!(declarations.impl_target(written), Some(ImplId::new(0)));
         assert!(declarations.derived_impl(written).is_none());
         assert!(declarations.impl_identity(ImplId::new(1)).is_none());

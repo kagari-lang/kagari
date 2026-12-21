@@ -67,6 +67,7 @@ fn derive_rejects_an_incomplete_core_without_publishing_siblings_and_retries() {
             r#"#[lang = "hash"] #[lang = "hash"]"#,
         ),
         ("fn hash(self) -> i64;", "fn hash(self) -> i32;"),
+        ("pub trait Hash {", "pub trait Hash: Missing {"),
     ] {
         let (invalid, _) = edit_source(&core, provider, |s| s.replace(from, to));
         let view = db.snapshot(invalid, &cancel).unwrap();

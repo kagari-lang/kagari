@@ -2,16 +2,52 @@ use crate::{
     hir::item::module::ImportLeaf,
     imports::{
         InstalledPrefixId, LocalName, ModuleGraph, ModuleOrderError, NamespaceId, ResolvedTarget,
-        SourceUnit,
+        SourceItem, SourceUnit,
         catalog::{LookupContext, LookupResult, NamespaceResult},
+        declared::DeriveRequest,
     },
     lower::lower_module,
 };
 use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_syntax::parser::{ParseOptions, parse};
-use kagari_types::names::NameNamespace;
+use kagari_types::{language::Protocol, names::NameNamespace};
 use std::sync::Arc;
+
+#[test]
+fn derive_participation_can_change_on_the_same_lowering() {
+    let cancel = Default::default();
+    let app = ModuleIdentity::new("app", ["key"]).unwrap();
+    let core = Protocol::Hash.module();
+    let key = lower_module(
+        &SourceFile::new_in_module("key", "#[derive(Hash)] struct Key {}", app.clone()).unwrap(),
+    );
+    let hash = lower_module(&SourceFile::new_in_module("hash", "", core.clone()).unwrap());
+    let requests = Arc::from([DeriveRequest {
+        owner: SourceItem::Struct(key.module.headers.structs[0].id),
+        protocol: Protocol::Hash,
+        site: Span::new(9, 13),
+    }]);
+    let mut graph = ModuleGraph::build([&key, &hash], &cancel).unwrap();
+    for list in [Some(&requests), None] {
+        graph = ModuleGraph::build_with_limits(
+            [(&key, list), (&hash, None)],
+            &Default::default(),
+            &cancel,
+            None,
+            None,
+            Some(&graph.catalog),
+        )
+        .unwrap();
+        assert_eq!(
+            graph
+                .reachable_order(&app, &cancel)
+                .unwrap()
+                .contains(&core),
+            list.is_some()
+        );
+    }
+}
 
 #[test]
 fn catalog_checks_exact_source_units_and_actual_prefix_membership() {

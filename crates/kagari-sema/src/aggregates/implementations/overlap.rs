@@ -11,7 +11,7 @@ use crate::{
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{ModuleIdentity, definition::DefinitionId},
+    identity::{ModuleIdentity, PackageId, definition::DefinitionId},
     observe,
     span::Span,
 };
@@ -25,7 +25,7 @@ use kagari_types::ty::{
     matching::{impl_headers_overlap, validate_overlap_header_shape},
     substitution::TypeTransformError,
 };
-use std::collections::{BTreeMap, HashMap, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +33,7 @@ mod tests;
 #[derive(Default)]
 pub(crate) struct ImplementationOverlapIndex<'a> {
     traits: BTreeMap<&'a DefinitionId, TraitCandidates<'a>>,
+    clean_packages: HashSet<PackageId>,
 }
 
 #[derive(Default)]
@@ -112,8 +113,24 @@ impl<'a> ImplementationOverlapIndex<'a> {
     ) -> Result<(), Cancelled> {
         cancel.check()?;
         let _stage = observe::span("sema.overlap");
+        // All modules in one package reach the same providers via its hub.
+        // Share only a clean result for this frozen index. Conflicts need
+        // diagnostics projected onto each reporting source in provider order.
+        let package = source.module_identity().package();
+        let checked = self.clean_packages.contains(package);
+        let before = diagnostics.len();
         for candidates in self.traits.values_mut() {
-            candidates.diagnose(visible, source, diagnostics, cancel)?;
+            cancel.check()?;
+            if checked {
+                if let Some(local) = candidates.providers.get(source.module_identity()) {
+                    local.diagnose_local(source, diagnostics, cancel)?;
+                }
+            } else {
+                candidates.diagnose(visible, source, diagnostics, cancel)?;
+            }
+        }
+        if !checked && diagnostics.len() == before {
+            self.clean_packages.insert(package.clone());
         }
         Ok(())
     }

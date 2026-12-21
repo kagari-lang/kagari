@@ -454,7 +454,13 @@ fn diamond_has_deterministic_reachable_order() {
 fn inline_and_physical_child_module_collision_is_ambiguous() {
     let mut db = SourceDatabase::default();
     insert(&mut db, "api", "pub fn child() -> i32 { 1 }");
-    insert(&mut db, "api::child", "");
+    // Only the physical child owns an implementation. The empty inline
+    // child must never be queried for its source range during recovery.
+    insert(
+        &mut db,
+        "api::child",
+        "struct K {} trait M {} impl M for K {}",
+    );
     let root = insert(&mut db, "root", "use pkg::api; use pkg::api::child;");
     let mut analysis = SemanticDb::default();
     // Distinct type/value namespace spellings are valid in the original snapshot.

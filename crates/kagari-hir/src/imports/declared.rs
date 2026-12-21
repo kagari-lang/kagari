@@ -532,6 +532,14 @@ impl SourceDeclarations {
         name: &str,
         occurrence: u32,
     ) -> Option<&DefinitionId> {
+        if kind == DefinitionKind::Impl {
+            if parent != &self.root || !name.is_empty() {
+                return None;
+            }
+            return self
+                .implementations
+                .get(self.slot_for_occurrence(occurrence)?);
+        }
         self.members.member(parent, kind, name, occurrence)
     }
 
@@ -585,12 +593,15 @@ impl SourceDeclarations {
         self.implementations.len() - self.requests().len()
     }
 
+    fn slot_for_occurrence(&self, occurrence: u32) -> Option<usize> {
+        Some(match &self.reordered_impls {
+            Some(inverse) => *inverse.get(occurrence as usize)? as usize,
+            None => occurrence as usize,
+        })
+    }
+
     fn impl_slot(&self, owner: &DefinitionId) -> Option<usize> {
-        let index = owner.occurrence()? as usize;
-        let slot = match &self.reordered_impls {
-            Some(inverse) => *inverse.get(index)? as usize,
-            None => index,
-        };
+        let slot = self.slot_for_occurrence(owner.occurrence()?)?;
         (self.implementations.get(slot)? == owner).then_some(slot)
     }
 
@@ -677,8 +688,9 @@ impl Builder<'_> {
                 slot
             };
             let id = result
-                .members
-                .insert(&result.root, DefinitionKind::Impl, "", occurrence)?;
+                .root
+                .child(DefinitionKind::Impl, "", occurrence)
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
             result.implementations.push(id);
         }
         result.reordered_impls = moved.then_some(inverse);

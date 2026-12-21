@@ -422,6 +422,10 @@ list, leaving the next token to dispatch if only the outer close is
 missing. A long valid prefix reports one syntax error and retains the
 following function. The same four syntax tests and checkpoint checks
 passed after correcting an overlapping DR02 signature borrow and import.
+Review of 4b4c35505 confirmed those cases. If both list brackets are
+missing, `host` is still a legal path element under missing-comma
+recovery. Do not reinterpret that token as a modifier only in lookahead.
+This is ambiguous malformed input outside the complete-value recovery rule.
 
 * Reuse the outer-attribute grammar and [name validation](../crates/kagari-sema/src/db/declarations.rs).
   Carry argument sites in the matching lowering's source map, including
@@ -473,6 +477,28 @@ workspace Clippy and diff checks. During integration Clippy and tests
 caught E0502 while consuming pending diagnostics. Borrowing the identity
 from the declared input fixed it. The structure check caught a qualified
 mem import, now resolved. Full suite and platform coverage remain with CI.
+
+**Review of 492f02a39.** Reproduced a panic at the supertrait source
+lookup when an empty inline child collided with a physical child carrying
+an impl. A logical module with multiple units cannot contribute a shared
+inventory. Keep the duplicate diagnostics and admit neither source.
+Also reject a recovered role whose missing parent was filtered from the
+semantic list. Core repair tests include an unresolved Hash parent.
+
+The occurrence vector now serves anonymous member lookup, deleting a
+single-entry name map per impl. HIR reuse observes Core participation
+even for independent request changes on the same lowering. All roots
+in one package reach the same provider set via the package hub. After a
+clean result the snapshot overlap index checks only local pairs on its
+other roots. M modules each providing one distinct Hash head previously
+visited M providers per root. The first clean root now visits them once,
+with local lookups thereafter. This is a traversal count, not a timing.
+Conflicts still use source-relative reports in provider order. DR07 owns
+the review finding that an already installed nonidentity ordering can
+force a full graph rebuild on the next body edit.
+The focused HIR and Sema rerun passed 2 import and 8 inventory, collision,
+role and overlap cases. Structure, formatting, workspace Clippy and both
+diff checks passed. No exhaustive workspace run was performed.
 
 * Before signature publication, allocate requests in the defining module.
   Use the existing anonymous impl occurrence space. On a fresh build,

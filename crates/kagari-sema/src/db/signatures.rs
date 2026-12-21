@@ -325,6 +325,15 @@ pub(super) fn prepare_signatures(
     let mut builder = CatalogBuilder::default();
     let mut derived = Vec::new();
     for (id, file) in &mut files {
+        // Two source units for one logical module have no shared occurrence
+        // space. Keep their import diagnostics but publish neither inventory.
+        if graph
+            .catalog
+            .source_unit(file.source().module_identity())
+            .is_none()
+        {
+            continue;
+        }
         builder.add_module(
             &file.lowered,
             &file.declarations,
