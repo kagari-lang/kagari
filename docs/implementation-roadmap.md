@@ -10,7 +10,8 @@ Completed phases and command logs belong in Git history, not this queue.
 **Next up is [NI01–NI06 · standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics).**
 The [NI01 controls](native-execution-architecture-design.md#ni01-local-control)
 reproduced the entry and transfer costs. The [NI02 binding evidence](native-execution-architecture-design.md#ni02-deployment-evidence)
-now covers guarded AOT exports. Continue with NI03 graph expansion.
+now covers guarded AOT exports. The [NI03 guarded calls](native-execution-architecture-design.md#ni03-guarded-calls)
+now retain the cold path. Continue with NI04 numeric lowering.
 Complete NI06 before resuming [04](#04-overnight-execution-on-macos).
 The [Mac sample](performance-baseline.md#step-04-on-macos) remains historical.
 Start a fresh 04–06 series on the post-NI06 revision and keep that revision

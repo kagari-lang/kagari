@@ -256,6 +256,7 @@ impl Analysis {
         {
             return Err(e);
         }
+        guards.resolve_admission(body, &facts.dominance, budget, cancel)?;
         facts.guards = Arc::new(guards);
         Ok(facts)
     }

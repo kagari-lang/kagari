@@ -233,8 +233,11 @@ No collector or reentrant callback can observe an unrepresented
 activation or an unpublishable live root. Keep the ordinary call when
 an expansion might need such a transfer. Its evaluated arguments and
 admission checks remain intact. A total, read-only decision can bypass a
-recursive transfer or expose a [guarded allocation](#non-collecting-reservation).
+nested transfer or expose a [guarded allocation](#non-collecting-reservation).
 A bypass first checks capacity and runs the call poll before any effect.
+When argument propagation proves that every path requiring a physical
+call is unreachable, the call is fully eliminated. It retains its poll
+and needs no child storage.
 Keep nested polls in order with other observations. A checked operation
 or store can move to the returning path only if no decision depends on
 it and every returning path requires the same sequence. A miss cannot

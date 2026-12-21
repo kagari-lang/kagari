@@ -224,13 +224,16 @@ A loop carries its original back-edge poll. An expanded store executes
 in program order. A later trap cannot replay any completed work.
 
 A [partial expansion](../../../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
-must defer an identity to the residual call or bypass a path to a
-recursive transfer. Only total, read-only operations may select the
+can defer an identity to the residual call, bypass recursion or select
+a scalar path around a nested call. Only total, read-only operations may select the
 path. A miss enters the original call with its evaluated arguments.
 On a normal return, check capacity and execute the original call poll
 before the first observable operation. A checked increment before
 a depth test can run on this path when the test is independent of
 the increment. Keep its original position relative to other effects.
+When all non-capacity edges to the residual call are proven untaken
+after argument substitution, no physical child is needed. The final
+branch proof folds the capacity decision while keeping the successful poll.
 Reject conflicting effect sequences, dependencies through a branch
 or a join, changes in binding and unrepresentable safepoints. See the
 [storage contract](../../spec/jit.md#non-collecting-reservation).

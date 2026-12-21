@@ -14,14 +14,18 @@ use self::{
 };
 use super::{
     check_cancel,
-    graph::{self, Budget, OptConfig, flow, values::Values},
+    graph::{
+        self, Budget, OptConfig,
+        flow::{self, Dominance},
+        values::Values,
+    },
 };
 use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     jit::{
-        EnumOp, FieldLayout, FieldShape, JitBody, JitInstruction, NativeEffect, ScalarOperand,
-        ScalarTerminator, Transfer,
+        EnumOp, FieldLayout, FieldShape, JitBody, JitInstruction, NativeEffect, ScalarCondition,
+        ScalarOperand, ScalarTerminator, Transfer,
     },
     numeric_exec::payload::operation::ScalarOperation,
 };
@@ -88,6 +92,57 @@ enum Tag {
 }
 
 impl Guards {
+    /// A prefix becomes a full expansion if the evaluated arguments
+    /// exclude every ordinary-call edge except the storage probe itself.
+    /// Keep both CFG edges and their origins for verification. Lowering
+    /// folds only the branch and leaves the successful call poll intact.
+    pub(super) fn resolve_admission(
+        &mut self,
+        body: &JitBody,
+        dom: &Dominance,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<(), Error> {
+        for fragment in &body.ssa.working.fragments {
+            check_cancel(cancel)?;
+            let slow = fragment.residual;
+            let Some(entry) = dom.parent(slow) else {
+                continue;
+            };
+            let block = &body.blocks[entry];
+            let ScalarTerminator::Branch {
+                condition: ScalarCondition::Truthy(id),
+                yes,
+                no,
+            } = block.terminator
+            else {
+                continue;
+            };
+            let preds = &dom.predecessors[slow];
+            budget.spend(block.instructions.len() + preds.len(), 32)?;
+            if no != slow || yes == slow || !block.instructions.iter().any(|op| {
+                matches!(op, JitInstruction::FrameFits {dst, pc, ..} if *dst == id && *pc == fragment.call)
+            }) {
+                continue;
+            }
+            let excluded = |&pred: &u32| {
+                let from = pred as usize;
+                if from == entry {
+                    return true;
+                }
+                let ScalarTerminator::Branch { yes, no, .. } = body.blocks[from].terminator else {
+                    return false;
+                };
+                matches!(self.branches.get(&from), Some(BranchChange::Constant(taken))
+                    if (if *taken {yes} else {no}) != slow)
+            };
+            if preds.iter().all(excluded) {
+                self.branches.insert(entry, BranchChange::Constant(true));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn prefer_fallthrough(&mut self, block: usize) {
         self.branches.entry(block).or_insert(BranchChange::Invert);
     }

@@ -1,0 +1,32 @@
+use core::panic::panic;
+
+fn bounded(x: i32, lo: i32, hi: i32) -> i32 {
+    if lo > hi {
+        panic("invalid bounds");
+    };
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+pub fn fixed(x: i32) -> i32 {
+    bounded(x, 0, 255)
+}
+
+pub fn make() -> [i32] {
+    [0]
+}
+
+pub fn read(state: [i32]) -> i32 {
+    state[0]
+}
+
+pub fn dynamic(state: [i32], lo: i32, hi: i32) -> i32 {
+    state[0] += 1;
+    val value = bounded(state[0], lo, hi);
+    value + state[0]
+}

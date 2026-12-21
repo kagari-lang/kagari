@@ -93,9 +93,16 @@ struct Cost {
     minimum: usize,
     total: bool,
     reaches_cycle: bool,
+    // A successful scalar decision can avoid a nested transfer even
+    // without recursion or a fresh aggregate to sink.
+    guarded_transfer: bool,
 }
 
 impl Cost {
+    fn benefits_from_prefix(&self) -> bool {
+        self.reaches_cycle || self.guarded_transfer
+    }
+
     fn measure(body: &JitBody) -> Self {
         let (steps, bytes) = footprint(body);
         let growth = body
@@ -119,6 +126,7 @@ impl Cost {
             minimum: growth,
             total: false,
             reaches_cycle: false,
+            guarded_transfer: false,
         }
     }
 }
@@ -332,7 +340,7 @@ impl Expander<'_> {
             let before = footprint(&body).0;
             let (changed, sinks) =
                 escape::replace(&mut body, original, &facts, self.budget, self.cancel)?;
-            // A fragment must either bypass a recursive transfer or
+            // A fragment must either bypass a nested transfer or
             // sink an allocation to the very same residual call.
             let old = partial_skipped.len();
             for f in &body.ssa.working.fragments {
@@ -342,7 +350,7 @@ impl Expander<'_> {
                         .working
                         .scopes
                         .iter()
-                        .any(|s| s.call == f.call && self.costs[s.target].reaches_cycle)
+                        .any(|s| s.call == f.call && self.costs[s.target].benefits_from_prefix())
                 {
                     partial_skipped.insert(f.call);
                 }

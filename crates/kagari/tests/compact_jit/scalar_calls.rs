@@ -16,7 +16,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
-    compact::{DriveStatus, RuntimeLimits},
+    compact::{ArrayRoot, DriveStatus, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -755,4 +755,51 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn guarded_scalar_expansion_admits_only_the_reachable_child() {
+    let cancel = CancellationToken::default();
+    let product = compile(
+        "memory:///guarded-scalar.kgr",
+        include_str!("../fixtures/embedding/jit/guarded-scalar.kgr"),
+        &cancel,
+    );
+    let panic_pc = opcode_pc(&product, "bounded", Opcode::CallNative);
+    let call_pc = opcode_pc(&product, "dynamic", Opcode::CallDirect);
+    let fixed_only = scratch_for(&product, &["fixed"]);
+    let dynamic_only = scratch_for(&product, &["dynamic"]);
+    let program = link_jit(product, &cancel);
+    let fixed = program.bind::<(i32,), i32>("fixed").unwrap();
+    let make = program.bind::<(), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let dynamic = program
+        .bind::<(ArrayRoot<i32>, i32, i32), i32>("dynamic")
+        .unwrap();
+
+    // Constant arguments exclude the only call that needs a materialized child.
+    let mut tiny = program.runtime(fixed_only);
+    assert_eq!(tiny.call(fixed, (300,)).unwrap(), 255);
+    assert_eq!(tiny.jit_entries(), 1);
+
+    let mut shallow = program.runtime(dynamic_only);
+    let state = shallow.call(make, ()).unwrap();
+    let denied = shallow.call(dynamic, (&state, 9, 2)).unwrap_err();
+    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(denied.location().unwrap().word_pc(), call_pc);
+    assert_eq!(shallow.call(read, (&state,)).unwrap(), 1);
+
+    let mut actor = program.runtime(Default::default());
+    let state = actor.call(make, ()).unwrap();
+    let error = actor.call(dynamic, (&state, 9, 2)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptPanic);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("bounded"));
+    assert_eq!(at.word_pc(), panic_pc);
+    assert_eq!(actor.call(read, (&state,)).unwrap(), 1);
+    actor.start_backend_observation();
+    assert_eq!(actor.call(dynamic, (&state, 4, 7)).unwrap(), 6);
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.interpreted, seen.jit, seen.aot), (0, 1, 0));
+    assert_eq!(actor.call(read, (&state,)).unwrap(), 2);
 }

@@ -675,7 +675,7 @@ matrix remain CI gates. Executable SSA remains open.
 
 ### Standard library intrinsics
 
-**NI01–NI02 implemented locally. NI03 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
+**NI01–NI03 implemented locally. NI04 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
 owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
 and the matched probes are starting evidence. No migration quota follows
 from the counts. Optimize the operation that survives in the caller.
@@ -889,6 +889,36 @@ fixed-library patch rejection, retained callers, independent Native
 admission, signed zero and failed deployment. Structure, formatting,
 workspace Clippy and diff checks passed. Cross-target and full tests stay
 in CI.
+
+#### NI03 guarded calls
+
+A cold call previously defeated full expansion and then missed the
+partial path, which required recursion or a fresh aggregate. As in the
+[Go 1.24 comparison](#implementation-precedents), account for residual
+calls independently. A nested Runtime transfer needs the real Kagari
+frame. Reuse [partial expansion](architecture/runtime/calls.md) to exclude
+the transfer from the returning region before expanding its nested calls.
+The original callee owns the residual path, even for an unrepresentable
+inner call. No side effect can be replayed. Do not generalize this to
+arbitrary safepoints inside virtual frames.
+
+Use the existing interval solver on substituted SSA arguments after
+splicing. This avoids a second folding pass before candidate selection.
+In the first trial, keeping an unconditional capacity probe cost 1.65 ns
+and a cold actor could repeatedly miss. The final proof uses the existing
+predecessors and only discharges admission when all other paths to the
+residual call are excluded. Unknown bounds keep real admission and the
+original failure PC. Expansion budgets and reloadable AOT policy are unchanged.
+
+NI01 conditions gave 0.824 ns (0.813–0.862) per JIT guarded iteration,
+one entry versus 65,537 and 0.830 ns without the guard. Bounds derived
+from the seed took 1.219 ns. The independent dynamic-bound fixture
+checked admission, panic PC, effects, cleanup and execution after failure.
+Local samples passed with cancellation on and off, including reference,
+recursive, reload and Host reentry controls. Release `verify cliff 16`
+passed 672 pairs and 192 taken checks. The embedding reload check and
+local structure, format, Clippy and diff gates passed. LLVM execution
+and exhaustive coverage remain outside this sample.
 
 #### Later intrinsic work
 

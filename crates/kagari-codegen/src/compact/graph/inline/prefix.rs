@@ -81,11 +81,18 @@ pub(super) fn summarize(
     for (id, source) in input.iter().enumerate() {
         let Some(body) = source else { continue };
         eligible[id] = true;
-        for block in &body.blocks {
+        for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
             budget.spend(block.instructions.len() + 1, 0)?;
             eligible[id] &= control(&block.terminator);
+            // Only a later transfer can be bypassed. The entry block
+            // itself must execute before the first decision.
+            let conditional = index != 0 && body.ref_count == 0;
+            costs[id].guarded_transfer |=
+                conditional && matches!(block.terminator, Term::NativeFailure { .. });
             for op in &block.instructions {
+                costs[id].guarded_transfer |=
+                    conditional && matches!(op, Op::Call(_) | Op::Direct(_) | Op::Dispatch(_));
                 if let Op::Direct(call) = op
                     && input.get(call.target).is_some_and(Option::is_some)
                     && let Some(users) = uses.get_mut(call.target)
@@ -405,7 +412,7 @@ impl Expander<'_> {
                 && (self
                     .costs
                     .get(site.target)
-                    .is_some_and(|cost| cost.reaches_cycle)
+                    .is_some_and(Cost::benefits_from_prefix)
                     || site
                         .args
                         .deferred_roots(&body.ssa.operands)
