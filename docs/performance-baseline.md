@@ -5,7 +5,8 @@
 **22 December 2026, focused samples.** Compare an ordinary hand-written
 implementation with `#[derive(PartialEq, Eq, Hash, Debug)]` on the same
 type. Release build at `2610508e5` plus the enum hash change below, before
-the final editor, import reuse and streaming digest changes. Windows 11 build 26300,
+the final editor, import reuse, streaming digest and receiver reuse
+changes. Windows 11 build 26300,
 Core i9-12900K, 24 logical processors, rustc 1.100.1 x86_64-pc-windows-msvc,
 Cargo default jobs. Use `kagari` with `stdlib,jit`, one driver thread,
 standard providers and an uncontrolled OS file cache. Instrumentation

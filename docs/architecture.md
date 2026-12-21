@@ -503,6 +503,14 @@ even when a method has no authored body tokens. Installed occurrences are
 matched by owner and protocol so reordering a list preserves live calls.
 Compact and the execution engines use ordinary methods throughout.
 
+Rust 1.92's [derive expansion](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_builtin_macros/src/deriving/generic/mod.rs)
+builds syntax for an impl. Kagari can use checked member declarations
+directly. The [Rust comparison expansion](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_builtin_macros/src/deriving/cmp/partial_eq.rs)
+can group scalar comparisons first. In Kagari, comparing the first field
+can mutate the second through an alias. Emit each pair of reads just
+before its comparison and branch on the result before reading the next
+pair. Ordinary call selection preserves reload behavior for each callback.
+
 The [shared hash lowering](../crates/kagari-compiler/src/source/lower/expr/equality.rs)
 combines member results in declaration order. An enum tag combines a
 fingerprint of the canonical applied owner with the active variant name.

@@ -925,7 +925,9 @@ binding or qualified path (including through a prelude or re-export) in the
 foreign source set proves the ordinary graph already reaches Core. Reuse
 the imports across this change when the other lookup inputs still hold.
 Only add a hub dependency if neither a direct Core dependency nor such a
-reference establishes participation.
+reference establishes participation. An indirect dependency with no local
+evidence may still require a fresh installation when a first request
+changes the installed graph.
 
 ### Which addresses changed?
 

@@ -16,8 +16,6 @@ guided [08–10](#deployment-and-runtime-memory) on the same KBC.
 [Shared inputs](#inputs-and-supplier-validation), [parallel work](#1315-bound-parallel-work)
 and [checked reuse](#1619-reuse-work-across-processes) have focused local
 evidence through 19. Full tests and platform coverage remain with CI.
-Finish [built-in derive](derive-design.md#implementation-and-acceptance)
-with tooling and execution measurements in DR08 and DR09.
 The next scale acceptance is [20](#scale-and-sustained-operation).
 Keep interleaved library work and later JIT cliffs in their scheduled rows.
 Follow the [quick measurement policy](#quick-measurements) in each step.
@@ -101,7 +99,6 @@ key retains its identity.
 | Alongside 13–19 | [Utilities](stdlib/packages.md#utilities) | Add archive and compression tools, digests, decimal, statistics, Unicode and collection algorithms. |
 | 13–15 | [Parallel compilation](#1315-bound-parallel-work) | Schedule ready work within measured memory and job budgets. |
 | 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
-| **DR00–DR09** | [Built-in derive](derive-design.md#implementation-and-acceptance) | DR00 through DR07 are implemented. Finish tooling and measured execution acceptance. |
 | Alongside 20–30 | [Official packages](stdlib/packages.md#official-packages) | Verify portable consumption of optional packages and tooling in fresh projects and stripped deployments. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
 | 24–26 · NI08 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Eliminate temporary compound results at 24, then measure escaping values and retained storage. |
@@ -997,6 +994,19 @@ is a separate post-30 question requiring live-heap evidence.
 | Verification and maintenance | Track [open CI results](#verification-and-open-ci-acceptance), [continuous verification](#continuous-verification-and-automated-testing), [test cost](#test-execution-cost) and [dependencies](#dependency-maintenance) continuously. Correctness and reload failures take priority at their owner. |
 | Proposals awaiting selection | [Language reviews](#review-follow-up-order), [collections and debugger](#other-queued-designs), [live operations](#transient-live-ops-scripts), [artifact protection](#deferred-bytecode-protection-and-obfuscation) and [FFI](#c-abi-and-cross-language-bindings) retain their own decisions. No delivery order is implied by their local numbers. |
 
+## Built-in derive: pending CI
+
+Run full workspace, feature, supported platform and documentation site
+checks in CI for the [derive contract](spec/traits.md#derived-implementations).
+The [Windows sample](performance-baseline.md#built-in-derive-on-windows)
+covers VM, eager JIT and a representative Cranelift AOT path. Static LLVM
+and other targets remain separate. At [step 24](#value-layout-and-allocation)
+include the shared Hash tuple in temporary allocation analysis. Preserve
+callback order, GC safety and cancellation. Revisit long Debug literals
+if observed project inputs justify the runtime join cost. Wider payload
+projections require shared Compact work. The current instruction addresses
+[slots 0–255](spec/bytecode/encoding.md).
+
 ## Compact module identities: pending CI
 
 The [representation plan](module-identity-representation-design.md#local-outcome-and-remaining-acceptance)
@@ -1703,7 +1713,7 @@ candidates include unused
 imports, dead declarations, ignored Results, unreachable code, dead stores,
 expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
-part of the six-rule release.
+part of the current rule set.
 
 LSP09 is implemented before step 04. Its [A–E sequence](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export)
 owns the source projection, editor defaults, Host publication, navigation
@@ -4264,7 +4274,7 @@ parser/capture/incremental tests and staging passed, but are not host rendering
 evidence. Retry the [existing pinned build/host workflow](../editors/README.md#syntax-change-workflow)
 when SDK acquisition is available; do not substitute SDK 29 or infer host acceptance.
 
-Derive, automatic enum selection, field declaration initializers,
+Deriving Default, automatic enum selection, field declaration initializers,
 host/view update, new native instructions and broader standard Default implementations
 remain separate. Default is not a language protocol or special runtime constructor.
 
