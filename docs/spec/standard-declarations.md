@@ -125,6 +125,14 @@ is sufficient. They are not available for provider registration or replacement.
 
 ### Core image and bindings
 
+Embedded Core, Alloc and Std documents, including selected prelude variants,
+use LF for each physical CRLF pair. Materialize this text before parsing,
+computing byte offsets or fingerprinting. Keep all other bytes, including
+lone CR, escape sequences and the presence or absence of a final newline.
+Editor views, image generation and source installation use that same text.
+Source anchors still require exact URI, length and fingerprint matches.
+Project files and Host declarations retain their original text.
+
 [`crates/kagari-core-image/core.kbc`](../../crates/kagari-core-image/core.kbc) and
 [`crates/kagari-core-image/core.map`](../../crates/kagari-core-image/core.map)
 are paired build products of the same checked `library/core` source. The compiler

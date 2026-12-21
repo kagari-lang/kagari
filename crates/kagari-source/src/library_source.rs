@@ -24,7 +24,17 @@ pub struct PackageSource {
 pub struct ModuleSource {
     pub path: &'static [&'static str],
     pub uri: &'static str,
+    /// Raw embedded resource. Use [`packaged_text`] when building its document.
     pub text: &'static str,
+}
+
+/// Materialize one embedded library resource with checkout-independent line endings.
+///
+/// The compiler, image generator and editor share offsets into this exact text.
+/// Preserve lone CR, escapes and final newlines. Project and Host sources keep
+/// their original bytes and never pass through this boundary.
+pub fn packaged_text(resource: &str) -> String {
+    resource.replace("\r\n", "\n")
 }
 
 impl PackageSource {
@@ -91,7 +101,7 @@ impl LibrarySource {
                     owners.insert(owner.clone()),
                     "duplicate module owner {owner}"
                 );
-                SourceFile::new_in_module(name, module.text, owner).map(Arc::new)
+                SourceFile::new_in_module(name, packaged_text(module.text), owner).map(Arc::new)
             })
             .collect()
     }
@@ -101,6 +111,26 @@ impl LibrarySource {
 mod tests {
     use super::*;
     use kagari_base::identity::MAX_IDENTITY_PATH_BYTES;
+
+    #[test]
+    fn packaged_documents_normalize_only_physical_crlf() {
+        const RAW: &str = "a\r\nβ\n\\r\\n\rZ\r\n";
+        let library = LibrarySource {
+            packages: &[PackageSource {
+                id: "test",
+                alias: None,
+                ordinary_modules: &[ModuleSource {
+                    path: &["sample"],
+                    uri: "mem://sample",
+                    text: RAW,
+                }],
+                offered_prelude: None,
+            }],
+        };
+        let documents = library.documents().unwrap();
+        assert_eq!(documents[0].text(), "a\nβ\n\\r\\n\rZ\n");
+        assert_eq!(SourceFile::new("project.kgr", RAW).text(), RAW);
+    }
 
     #[test]
     fn documents_reject_an_unrepresentable_prelude() {

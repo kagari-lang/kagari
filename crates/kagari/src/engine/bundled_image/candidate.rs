@@ -63,7 +63,9 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
             "json",
             "random",
             "debug",
-            "io"
+            "io",
+            #[cfg(feature = "std-log")]
+            "log",
         ]
     );
     let installed = &images[0];

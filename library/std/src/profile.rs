@@ -1,7 +1,7 @@
 //! Select authored Std files without loading executable images or services.
 
 use crate::{output_modules, packaged_modules, prelude};
-use kagari_source::source::SourceFile;
+use kagari_source::{library_source::packaged_text, source::SourceFile};
 use kagari_std_profile::{closures, std_groups};
 use std::sync::{Arc, OnceLock};
 
@@ -80,14 +80,14 @@ impl Profile {
 }
 
 fn prelude_file(file: &Arc<SourceFile>, collections: bool, math: bool) -> Arc<SourceFile> {
-    let text = prelude(collections, math);
-    if text == file.text() {
+    if (collections, math) == (cfg!(feature = "collections"), cfg!(feature = "math")) {
         return Arc::clone(file);
     }
     static VARIANTS: [[OnceLock<Arc<SourceFile>>; 2]; 2] =
         [const { [const { OnceLock::new() }; 2] }; 2];
     Arc::clone(
         VARIANTS[collections as usize][math as usize].get_or_init(|| {
+            let text = packaged_text(prelude(collections, math));
             Arc::new(
                 SourceFile::new_in_module(file.name(), text, file.module_identity().clone())
                     .expect("valid authored Std prelude"),

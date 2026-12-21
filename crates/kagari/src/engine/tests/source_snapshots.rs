@@ -26,7 +26,9 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 #[cfg(feature = "stdlib")]
-use kagari_std_source::{LIBRARY, add_standard, output_modules, packaged_modules};
+use kagari_std_source::{LIBRARY, add_standard};
+#[cfg(feature = "stdlib")]
+use kagari_stdlib::{documents, selection::Selection};
 use kagari_syntax::parser::ParseLimits;
 use kagari_types::ty::Ty;
 #[cfg(feature = "stdlib")]
@@ -61,7 +63,8 @@ fn prelude_selection_is_source_input_without_rust_installation() {
     );
 
     let mut available_assembly = raw.clone().assembly();
-    available_assembly.add_files(packaged_modules().iter().chain(output_modules()).cloned());
+    // Cargo may also embed optional documents outside this session's selection.
+    available_assembly.add_files(documents::selected(Selection::standard()));
     let available = available_assembly.finish(&cancel).unwrap();
     for engine in [core_session(), standard_session()] {
         let result = engine.analyze(available.clone(), &cancel).unwrap();
@@ -84,9 +87,8 @@ fn prelude_selection_is_source_input_without_rust_installation() {
         )
         .unwrap(),
     );
-    let mut custom_assembly = raw.clone().assembly();
+    let mut custom_assembly = available.assembly();
     custom_assembly
-        .add_files(packaged_modules().iter().chain(output_modules()).cloned())
         .add_files([custom_doc])
         .add_prelude([&package], &custom_prelude);
     let custom = custom_assembly.finish(&cancel).unwrap();

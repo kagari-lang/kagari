@@ -193,14 +193,21 @@ embedded core image. It writes [`core.kbc`](../crates/kagari-core-image/core.kbc
 and the exact [`core.map`](../crates/kagari-core-image/core.map) together.
 The full run also generates a [KBC and map per Std group](../crates/kagari-stdlib/image).
 Group installation shares the checked Core and Alloc seed and resolves
-collection dependencies before JSON and random.
+collection dependencies before JSON and random. Include `std-log` explicitly
+to generate or check the optional log image alongside the six standard groups.
+
+The generator and source tools consume the same [packaged documents](../crates/kagari-source/src/library_source.rs).
+A switch between CRLF and LF alone should leave every pair byte-identical.
+For a reported stale image, run the check below first. If it passes but an
+installed CLI still reports a source anchor mismatch, rebuild that CLI from
+the same revision. It embeds the source and provider bytes at build time.
 
 If the embedded core pair is stale and you are regenerating both sets, run the
 core-only step first so Cargo embeds the refreshed pair before generating std:
 
 ```sh
 cargo run --locked -p kagari --no-default-features --features source --example generate_standard_image
-cargo run --locked -p kagari --features stdlib --example generate_standard_image
+cargo run --locked -p kagari --features stdlib,std-log --example generate_standard_image
 ```
 
 The first command requires only `source` and leaves all Std products unchanged. Add
@@ -209,5 +216,5 @@ the full command alone is sufficient. To
 check all generated image/map pairs without writing them, run:
 
 ```sh
-cargo run --locked -p kagari --features stdlib --example generate_standard_image -- --check
+cargo run --locked -p kagari --features stdlib,std-log --example generate_standard_image -- --check
 ```

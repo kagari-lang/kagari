@@ -5,6 +5,7 @@ use kagari_base::identity::ModuleIdentity;
 use kagari_core_source::include_foundation;
 use kagari_source::{
     identity::FileId,
+    library_source::packaged_text,
     package::PackageEnvironment,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
@@ -35,7 +36,7 @@ fn capture_authored(name: &str, text: &str, output: bool) -> (SourceSnapshot, Fi
                 key: name.clone(),
                 display_name: name,
                 module: identity,
-                text: module.text.into(),
+                text: packaged_text(module.text),
             }
         })
         .collect();

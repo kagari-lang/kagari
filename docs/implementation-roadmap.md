@@ -14,6 +14,15 @@ landed in `64e855c21`. [Application foundations](stdlib/essentials.md) and
 [local measurements](stdlib-expansion-plan.md#local-foundation-measurements)
 now define the library baseline. Freeze the revision, toolchain, features,
 provider selections, image pairs and fixture inputs for all three steps.
+Use the [complete image check](native-registration.md#regenerate-the-bundled-images)
+including `std-log` before comparing providers across machines. The previous
+log image carried CRLF anchors for `panic.kgr` and `log.kgr` while the Core
+image used LF. Keep application source bytes fixed for these comparisons.
+Only [packaged documents](spec/standard-declarations.md#core-image-and-bindings)
+normalize physical CRLF at ingestion. On Windows the mixed checkout and
+isolated all-LF and all-CRLF library inputs reproduced all eight image/map
+pairs. Both `kg check` and `kgc` accepted the same CRLF application file.
+Keep the cross-platform CI checks for actual platform coverage.
 
 The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
 closed the synchronous formatting and cold Future gaps locally. Keep the
