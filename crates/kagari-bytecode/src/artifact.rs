@@ -140,7 +140,7 @@ impl CompactArtifact {
         program: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, CompactArtifactError> {
-        let fingerprint = wire::fingerprint(program.program(), cancel)?;
+        let fingerprint = wire::fingerprint(&program, cancel)?;
         Ok(Self {
             program,
             fingerprint,
@@ -296,7 +296,7 @@ impl CompactArtifact {
     ) -> Result<Self, CompactArtifactError> {
         let (linked, source) = read_delivery(bytes, deps, catalog, cancel)?;
         let program = VerifiedCompactProgram::new(linked.program, cancel)?;
-        let fingerprint = wire::fingerprint(program.program(), cancel)?;
+        let fingerprint = wire::fingerprint(&program, cancel)?;
         let mut artifact = Self {
             program,
             fingerprint,

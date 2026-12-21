@@ -20,7 +20,7 @@ use self::{
     CompactCodecError as Error,
     archive::{Delivery, emit},
 };
-use crate::{artifact::framing, program::CompactProgram};
+use crate::{artifact::framing, program::CompactProgram, verify::VerifiedCompactProgram};
 use kagari_base::cancellation::CancellationToken;
 use thiserror::Error;
 
@@ -70,7 +70,7 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
 }
 
 pub(crate) fn fingerprint(
-    program: &CompactProgram,
+    program: &VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<u64, Error> {
     emit::fingerprint(program, cancel)

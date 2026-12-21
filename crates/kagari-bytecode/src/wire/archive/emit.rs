@@ -25,6 +25,7 @@ use crate::{
         require,
         types::Pool,
     },
+    word::CompactOp,
 };
 use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
@@ -328,85 +329,107 @@ impl<'c> Graph<'c> {
             functions.bytes(key)?;
             location(&mut functions, &function.location)?;
         }
-        manifest_bytes(
+        let mut out = Output::new(self.cancel);
+        Manifest {
             program,
-            self.role,
-            &mut self.pool,
-            &self.header.modules,
-            &self.header.packages,
+            role: self.role,
+            pool: &mut self.pool,
+            modules: &self.header.modules,
+            directory: &self.header.packages,
             functions,
-            &self.extras,
-        )
+            extras: &self.extras,
+        }
+        .write(|part| out.bytes(part))?;
+        Ok(out.bytes)
     }
 }
 
-fn manifest_bytes(
-    program: &CompactProgram,
+struct Manifest<'a> {
+    program: &'a CompactProgram,
     role: Role,
-    pool: &mut Pool,
-    modules: &[ModuleEntry],
-    directory: &[Package],
-    functions: Output<'_>,
-    extras: &[u8],
-) -> Result<Vec<u8>, Error> {
-    let cancel = functions.cancel;
-    let mut rows = Output::new(cancel);
-    let declared: HashSet<_> = directory.iter().map(|p| p.id.as_str()).collect();
-    rows.count(modules.len())?;
-    for (i, (owner, entry)) in program.modules.iter().zip(modules).enumerate() {
-        rows.index(entry.package)?;
-        let group = &directory[entry.package].id;
-        let name = names::module_name(
-            &owner.identity,
-            group.as_str(),
-            role.realizations(entry.package, i, program.root.index())
-                .then_some(&declared),
-        );
-        rows.u(pool.string(&name)?)?;
-        rows.count(entry.dependencies.len())?;
-        for dep in &entry.dependencies {
-            rows.index(dep.index())?;
-        }
-        location(&mut rows, &entry.location)?;
-    }
-    let mut packages = Output::new(cancel);
-    packages.count(directory.len())?;
-    for package in directory {
-        packages.u(pool.string(package.id.as_str())?)?;
-        match &package.supply {
-            Supply::Local => packages.b(0)?,
-            Supply::Companion(key) => {
-                packages.b(1)?;
-                packages.bytes(key)?;
+    pool: &'a mut Pool,
+    modules: &'a [ModuleEntry],
+    directory: &'a [Package],
+    functions: Output<'a>,
+    extras: &'a [u8],
+}
+
+impl Manifest<'_> {
+    fn write(self, mut emit: impl FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+        let Self {
+            program,
+            role,
+            pool,
+            modules,
+            directory,
+            functions,
+            extras,
+        } = self;
+        let cancel = functions.cancel;
+        let mut rows = Output::new(cancel);
+        let declared: HashSet<_> = directory.iter().map(|p| p.id.as_str()).collect();
+        rows.count(modules.len())?;
+        for (i, (owner, entry)) in program.modules.iter().zip(modules).enumerate() {
+            rows.index(entry.package)?;
+            let group = &directory[entry.package].id;
+            let name = names::module_name(
+                &owner.identity,
+                group.as_str(),
+                role.realizations(entry.package, i, program.root.index())
+                    .then_some(&declared),
+            );
+            rows.u(pool.string(&name)?)?;
+            rows.count(entry.dependencies.len())?;
+            for dep in &entry.dependencies {
+                rows.index(dep.index())?;
             }
-            Supply::Platform(key) => {
-                packages.b(2)?;
-                packages.bytes(key)?;
+            location(&mut rows, &entry.location)?;
+        }
+        let mut packages = Output::new(cancel);
+        packages.count(directory.len())?;
+        for package in directory {
+            packages.u(pool.string(package.id.as_str())?)?;
+            match &package.supply {
+                Supply::Local => packages.b(0)?,
+                Supply::Companion(key) => {
+                    packages.b(1)?;
+                    packages.bytes(key)?;
+                }
+                Supply::Platform(key) => {
+                    packages.b(2)?;
+                    packages.bytes(key)?;
+                }
             }
         }
+        let mut out = Output::new(cancel);
+        let policy = if program.overflow == OverflowPolicy::Wrapping {
+            WRAPPING
+        } else {
+            0
+        };
+        let root =
+            u32::try_from(program.root.index()).map_err(|_| Error::Limit("root module index"))?;
+        limit(root as usize, (WRAPPING - 1) as usize, "root module index")?;
+        out.w(root | policy)?;
+        out.strings(&pool.strings)?;
+        emit(&out.bytes)?;
+        emit(&packages.bytes)?;
+        out.bytes.clear();
+        pool.write_types(&mut out)?;
+        emit(&out.bytes)?;
+        emit(&rows.bytes)?;
+        out.bytes.clear();
+        out.count(program.functions.len())?;
+        emit(&out.bytes)?;
+        emit(&functions.bytes)?;
+        out.bytes.clear();
+        out.flag(program.entry.is_some())?;
+        if let Some(entry) = program.entry {
+            out.index(entry.index())?;
+        }
+        emit(&out.bytes)?;
+        emit(extras)
     }
-    let mut out = Output::new(cancel);
-    let policy = if program.overflow == OverflowPolicy::Wrapping {
-        WRAPPING
-    } else {
-        0
-    };
-    let root =
-        u32::try_from(program.root.index()).map_err(|_| Error::Limit("root module index"))?;
-    limit(root as usize, (WRAPPING - 1) as usize, "root module index")?;
-    out.w(root | policy)?;
-    out.strings(&pool.strings)?;
-    out.bytes(&packages.bytes)?;
-    pool.write_types(&mut out)?;
-    out.bytes(&rows.bytes)?;
-    out.count(program.functions.len())?;
-    out.bytes(&functions.bytes)?;
-    out.flag(program.entry.is_some())?;
-    if let Some(entry) = program.entry {
-        out.index(entry.index())?;
-    }
-    out.bytes(extras)?;
-    Ok(out.bytes)
 }
 
 fn location(out: &mut Output<'_>, record: &Location) -> Result<(), Error> {
@@ -417,7 +440,7 @@ fn location(out: &mut Output<'_>, record: &Location) -> Result<(), Error> {
 
 /// Canonical uncompressed graph with local entries and no optional sections.
 pub(in crate::wire) fn fingerprint(
-    program: &CompactProgram,
+    program: &VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<u64, Error> {
     let hash = canonical(Canonical::Executable(program), cancel)?;
@@ -425,50 +448,44 @@ pub(in crate::wire) fn fingerprint(
 }
 
 pub(in crate::wire) enum Canonical<'a> {
-    Executable(&'a CompactProgram),
+    Executable(&'a VerifiedCompactProgram),
     Publication(&'a VerifiedCompactProgram),
 }
 
-/// P2 uses the original verified instructions and the checked 03 from
-/// the same seal. Editable fingerprints still need the raw word reader.
+/// Both domains consume the original checked words. Only publication
+/// includes section 03. The manifest precedes all F5 record bytes.
 pub(in crate::wire) fn canonical(
     input: Canonical<'_>,
     cancel: &CancellationToken,
 ) -> Result<[u8; 32], Error> {
-    let (program, verified, publication, context) = match input {
-        Canonical::Executable(program) => (program, None, None, "kagari compact executable"),
+    let (verified, publication, context) = match input {
+        Canonical::Executable(verified) => (verified, None, "kagari compact executable"),
         Canonical::Publication(verified) => {
-            let program = verified.program();
-            let reload = program
+            let reload = verified
+                .program()
                 .reload
                 .as_ref()
                 .ok_or(Error::Invalid("missing publication evidence"))?;
-            (
-                program,
-                Some(verified),
-                Some(reload),
-                "kagari compact publication base",
-            )
+            (verified, Some(reload), "kagari compact publication base")
         }
     };
+    let program = verified.program();
     let Modules {
         mut pool,
         mut modules,
         packages,
         records,
     } = Modules::build(program, Delivery::Application, cancel)?;
-    // P2 fixes all suppliers and ordinals up front. Emit each directory row
-    // when its local maps are complete. Only the framed F5 bytes need to
-    // survive until the manifest (including its final dictionaries) is hashed.
-    let mut framed = Output::new(cancel);
-    for (i, (module, (_, bytes))) in modules.iter_mut().zip(records).enumerate() {
+    for (i, module) in modules.iter_mut().enumerate() {
         check_cancel(cancel)?;
         module.location.supplier = module.package;
         module.location.ordinal = i;
-        framed.blob(&bytes)?;
     }
     let mut functions = Output::new(cancel);
-    let mut record = Output::new(cancel);
+    let mut fragments = Output::new(cancel);
+    let mut bodies = Vec::new();
+    reserve(&mut bodies, program.functions.len())?;
+    let mut edits = Vec::new();
     let mut current = Location::default();
     for (i, body) in program.functions.iter().enumerate() {
         check_cancel(cancel)?;
@@ -481,17 +498,17 @@ pub(in crate::wire) fn canonical(
             .checked_add(i)
             .ok_or(Error::Limit("record ordinal"))?;
         current.maps.clear();
-        record.bytes.clear();
-        let decoded = verified.map(|seal| seal.relocation_candidates(FunctionRef::new(i)));
-        record = Writer::append(&mut pool, Relocation::local(&mut current.maps), record)
-            .body(body, decoded)?;
-        // P2 targets were checked at admission. All other indices come
-        // directly from this pool. Editable input still needs bounds checks.
-        if verified.is_none() {
-            validate(&current, &pool, program)?;
-        }
+        let decoded = verified.relocation_candidates(FunctionRef::new(i));
+        let (next, words) =
+            Writer::append(&mut pool, Relocation::local(&mut current.maps), fragments)
+                .deferred_body(body, decoded, &mut edits)?;
+        fragments = next;
+        bodies.push(BodyParts {
+            words,
+            end: fragments.bytes.len(),
+            edits: edits.len(),
+        });
         location(&mut functions, &current)?;
-        framed.blob(&record.bytes)?;
     }
     let mut sections = Writer::new(&mut pool, Relocation::global(), cancel);
     sections.out.count(usize::from(publication.is_some()))?;
@@ -499,25 +516,73 @@ pub(in crate::wire) fn canonical(
         sections.publication(reload)?;
     }
     let extras = sections.out.bytes;
-    let manifest = manifest_bytes(
-        program,
-        Role::Application,
-        &mut pool,
-        &modules,
-        &packages,
-        functions,
-        &extras,
-    )?;
     let mut hash = Hasher::new_derive_key(context);
     hash.update(&MAGIC);
     hash.update(&ISA_VERSION.to_le_bytes());
-    for bytes in [manifest, framed.bytes] {
+    let mut emit = |bytes: &[u8]| {
         for chunk in bytes.chunks(64 * 1024) {
             check_cancel(cancel)?;
             hash.update(chunk);
         }
+        Ok(())
+    };
+    Manifest {
+        program,
+        role: Role::Application,
+        pool: &mut pool,
+        modules: &modules,
+        directory: &packages,
+        functions,
+        extras: &extras,
+    }
+    .write(&mut emit)?;
+    drop((pool, modules, packages, extras, current));
+    let mut buffer = Output::new(cancel);
+    for (_, bytes) in records {
+        buffer.bytes.clear();
+        buffer.index(bytes.len())?;
+        emit(&buffer.bytes)?;
+        emit(&bytes)?;
+    }
+    const WORDS: usize = 4096;
+    let (mut first, mut edit) = (0, 0);
+    for (part, body) in bodies.into_iter().zip(&program.functions) {
+        let len = body
+            .words
+            .len()
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(part.end - first))
+            .ok_or(Error::Limit("word bytes"))?;
+        buffer.bytes.clear();
+        buffer.index(len)?;
+        emit(&buffer.bytes)?;
+        emit(&fragments.bytes[first..part.words])?;
+        for (i, words) in body.words.chunks(WORDS).enumerate() {
+            buffer.bytes.clear();
+            reserve(&mut buffer.bytes, words.len() * 4)?;
+            buffer
+                .bytes
+                .extend(words.iter().flat_map(|word| word.0.to_le_bytes()));
+            while edit < part.edits && (edits[edit].0 as usize) / WORDS == i {
+                let (pc, CompactOp(extension)) = edits[edit];
+                let at = pc as usize % WORDS * 4;
+                buffer.bytes[at..at + 4].copy_from_slice(&extension.to_le_bytes());
+                edit += 1;
+            }
+            emit(&buffer.bytes)?;
+        }
+        emit(&fragments.bytes[part.words..part.end])?;
+        first = part.end;
     }
     Ok(hash.finalize().into())
+}
+
+/// Boundaries into the non-word fragments and the changed F5 extensions.
+/// The original instruction stream stays with the verified body.
+struct BodyParts {
+    words: usize,
+    end: usize,
+    edits: usize,
 }
 
 pub(super) fn encode(

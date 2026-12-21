@@ -195,6 +195,30 @@ impl<'a> Relocation<'a> {
         self.functions.apply(id)
     }
 
+    /// Visit translated extensions in first-use order. Only the last
+    /// word of a direct function operand can change under F5.
+    pub(super) fn extensions(
+        &mut self,
+        words: &[CompactOp],
+        decoded: &[DecodedInstruction],
+        cancel: &CancellationToken,
+        mut emit: impl FnMut(usize, CompactOp) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        for chunk in decoded.chunks(1024) {
+            check_cancel(cancel)?;
+            for op in chunk {
+                if let Some(target) = op.operands.script_target() {
+                    let last = op.next_pc - 1;
+                    let extension = self.relocated(target, words[last])?;
+                    if extension != words[last] {
+                        emit(last, extension)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Write translated extensions in order without cloning the entire body.
     pub(super) fn write_words(
         &mut self,
@@ -218,17 +242,10 @@ impl<'a> Relocation<'a> {
                     .extend(chunk.iter().flat_map(|word| word.0.to_le_bytes()));
             }
             let bytes = &mut output.bytes[start..];
-            for chunk in decoded.chunks(1024) {
-                check_cancel(output.cancel)?;
-                for op in chunk {
-                    if let Some(target) = op.operands.script_target() {
-                        let last = op.next_pc - 1;
-                        let extension = self.relocated(target, words[last])?;
-                        bytes[last * 4..op.next_pc * 4].copy_from_slice(&extension.0.to_le_bytes());
-                    }
-                }
-            }
-            return Ok(());
+            return self.extensions(words, decoded, output.cancel, |last, extension| {
+                bytes[last * 4..][..4].copy_from_slice(&extension.0.to_le_bytes());
+                Ok(())
+            });
         }
         let mut pc = 0;
         while pc < words.len() {

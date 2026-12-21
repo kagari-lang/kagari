@@ -6,7 +6,7 @@ mod sections;
 
 use super::{
     Error, SHORT, check_cancel,
-    io::Output,
+    io::{Output, reserve},
     limit, names,
     relocation::Relocation,
     require,
@@ -19,7 +19,7 @@ use crate::{
         TypedConstant,
         contract::{BodyRole, ExportTarget, Key, Row, ServiceRole, Shape},
     },
-    word::DecodedInstruction,
+    word::{CompactOp, DecodedInstruction},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -185,11 +185,38 @@ impl<'p, 'c> Writer<'p, 'c> {
         Ok(self.out)
     }
 
+    /// Encode the non-word fragments now, while the manifest dictionaries
+    /// are open. Retain only changed extensions for the later word stream.
+    pub(super) fn deferred_body(
+        mut self,
+        body: &CompactFunction,
+        decoded: &[DecodedInstruction],
+        edits: &mut Vec<(u32, CompactOp)>,
+    ) -> Result<(Output<'c>, usize), Error> {
+        self.out.b(1)?;
+        self.before_words(body)?;
+        let at = self.out.bytes.len();
+        self.map
+            .extensions(&body.words, decoded, self.out.cancel, |index, word| {
+                reserve(edits, 1)?;
+                edits.push((index as u32, word));
+                Ok(())
+            })?;
+        self.after_words(body)?;
+        Ok((self.out, at))
+    }
+
     fn payload(
         &mut self,
         body: &CompactFunction,
         decoded: Option<&[DecodedInstruction]>,
     ) -> Result<(), Error> {
+        self.before_words(body)?;
+        self.map.write_words(&body.words, decoded, &mut self.out)?;
+        self.after_words(body)
+    }
+
+    fn before_words(&mut self, body: &CompactFunction) -> Result<(), Error> {
         self.ty(&signature(&body.signature))?;
         self.out.b(match body.role {
             BodyRole::Ordinary => 0,
@@ -202,8 +229,10 @@ impl<'p, 'c> Writer<'p, 'c> {
         self.slots(&body.scalars)?;
         self.out.u(body.max_out_refs.into())?;
         self.out.u(body.max_out_scalars.into())?;
-        self.out.count(body.words.len())?;
-        self.map.write_words(&body.words, decoded, &mut self.out)?;
+        self.out.count(body.words.len())
+    }
+
+    fn after_words(&mut self, body: &CompactFunction) -> Result<(), Error> {
         self.out.count(body.switches.len())?;
         for table in &body.switches {
             self.out.count(table.cases.len())?;

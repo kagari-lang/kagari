@@ -420,6 +420,9 @@ pub(crate) fn decode_body(
             .map_err(|_| VerifyError::Limit("decoded body"))?;
         decoded.push(instruction);
     }
+    // Admission keeps completed bodies alive through linking, including
+    // those decoded before patch relocation. Release growth capacity now.
+    decoded.shrink_to_fit();
     Ok(decoded)
 }
 
@@ -852,7 +855,6 @@ impl VerifiedCompactProgram {
 struct Budget<'a> {
     cancel: &'a CancellationToken,
     work: usize,
-    expanded_bytes: usize,
     park_bytes: usize,
 }
 
@@ -874,7 +876,6 @@ impl<'a> Budget<'a> {
         Self {
             cancel,
             work: 64_usize.saturating_mul(owned).saturating_add(32_768),
-            expanded_bytes: 16 * 1024 * 1024,
             park_bytes: 64 * 1024 * 1024,
         }
     }
@@ -883,7 +884,6 @@ impl<'a> Budget<'a> {
         Self {
             cancel,
             work: 32 * 1024 * 1024,
-            expanded_bytes: 0,
             park_bytes: 64 * 1024 * 1024,
         }
     }
@@ -895,14 +895,6 @@ impl<'a> Budget<'a> {
     fn work(&mut self, count: usize) -> Result<(), VerifyError> {
         self.check()?;
         charge(&mut self.work, count, "instruction verification work")
-    }
-
-    fn expanded<T>(&mut self, count: usize) -> Result<(), VerifyError> {
-        charge(
-            &mut self.expanded_bytes,
-            count.saturating_mul(size_of::<T>()),
-            "expanded window and switch bytes per function",
-        )
     }
 
     fn park_bytes(&mut self, count: usize) -> Result<(), VerifyError> {

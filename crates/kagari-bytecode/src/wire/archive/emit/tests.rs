@@ -145,7 +145,12 @@ fn publication_reuses_first_use_ordinals_across_short_and_long_maps() {
     let caller = &mut program.functions[0];
     let end = caller.words.pop().unwrap();
     caller.words.clear();
-    for target in [10, 3, 4, 5, 6, 7, 8, 9, 3, 1, 2, 10] {
+    // Change extensions on both sides of the fingerprint word buffer.
+    for target in [10, 3, 4, 5, 6, 7, 8, 9, 3, 1, 2, 10]
+        .into_iter()
+        .cycle()
+        .take(2050)
+    {
         let call = instruction(
             Opcode::CallDirect,
             Operands::CallDirect {
@@ -204,8 +209,9 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     // the next body just because the digest writer reuses scratch storage.
     let context = "kagari compact executable";
     let material = [b"KBC2\x02\0".as_slice(), &manifest, &pools[0]].concat();
+    let verified = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
     assert_eq!(
-        canonical(Canonical::Executable(&program), &cancel).unwrap(),
+        canonical(Canonical::Executable(&verified), &cancel).unwrap(),
         blake3::derive_key(context, &material)
     );
     // Independent local spelling, without the Kagari writer's quotation.
