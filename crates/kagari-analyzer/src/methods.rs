@@ -9,7 +9,9 @@ use kagari_hir::hir::item::Item;
 use kagari_sema::{
     aggregates::{
         CatalogView,
-        implementations::{ImplementationSearchError, ImplementationSearchLimits},
+        implementations::{
+            ImplementationSearchError, ImplementationSearchLimits, ImplementationSignature,
+        },
     },
     callable::CallableSignature,
     declarations::{DeclarationId, Declarations},
@@ -59,16 +61,12 @@ impl FileQueries<'_> {
         }
     }
 
-    fn collect_methods(
+    fn method_bounds(
         &self,
         catalog: &CatalogView<'_>,
-        receiver: &Ty,
         offset: usize,
         cancel: &CancellationToken,
-    ) -> Result<Vec<CompletionCandidate>, ImplementationSearchError> {
-        if receiver.is_unresolved() {
-            return Ok(Vec::new());
-        }
+    ) -> Result<GenericBounds, ImplementationSearchError> {
         let facts = self.facts();
         let empty = GenericBounds::default();
         let assumptions = facts
@@ -88,7 +86,42 @@ impl FileQueries<'_> {
             .min_by_key(|(length, _)| *length)
             .map(|(_, bounds)| bounds)
             .unwrap_or(&empty);
-        let expanded = catalog.expanded_bounds(assumptions, cancel)?;
+        catalog.expanded_bounds(assumptions, cancel)
+    }
+
+    // Debug may be satisfied by automatic formatting even when a conditional
+    // implementation does not apply. Only the trait is recorded on the call.
+    pub(crate) fn selects_debug(
+        &self,
+        header: &ImplementationSignature,
+        receiver: &Ty,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        let catalog = self.facts().aggregates.scope(cancel)?;
+        let bounds = match self.method_bounds(&catalog, offset, cancel) {
+            Ok(bounds) => bounds,
+            Err(ImplementationSearchError::Cancelled) => return Err(Cancelled),
+            Err(ImplementationSearchError::LimitExceeded) => return Ok(false),
+        };
+        Ok(
+            explicit_implementation(&catalog, &header.trait_type, receiver, &bounds, cancel)?
+                .is_some_and(|selected| selected.id == header.id),
+        )
+    }
+
+    fn collect_methods(
+        &self,
+        catalog: &CatalogView<'_>,
+        receiver: &Ty,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<CompletionCandidate>, ImplementationSearchError> {
+        if receiver.is_unresolved() {
+            return Ok(Vec::new());
+        }
+        let facts = self.facts();
+        let expanded = self.method_bounds(catalog, offset, cancel)?;
         let assumptions = &expanded;
         let query = members::MemberQuery {
             aggregates: catalog,
@@ -140,21 +173,9 @@ impl FileQueries<'_> {
             let Some(contract) = catalog.trait_(&interface.declaration) else {
                 continue;
             };
-            let implementation = match catalog.concrete_interface_implementation(
-                &interface,
-                receiver,
-                assumptions,
-                ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64,
-                },
-                cancel,
-            ) {
-                Ok(implementation) => implementation,
-                Err(ImplementationSearchError::LimitExceeded) => None,
-                Err(error) => return Err(error),
-            }
-            .and_then(|(id, _)| catalog.implementation_signature(&id));
+            let implementation =
+                explicit_implementation(catalog, &interface, receiver, assumptions, cancel)
+                    .map_err(|_| ImplementationSearchError::Cancelled)?;
             for method in &contract.methods {
                 if inherent_names.contains(&method.name)
                     || !method.params.first().is_some_and(|p| p.name == "self")
@@ -207,6 +228,29 @@ impl FileQueries<'_> {
         candidates.retain(|candidate| identities.insert(candidate.declaration.clone()));
         candidates.sort_by(|a, b| a.label.cmp(&b.label));
         Ok(candidates)
+    }
+}
+
+fn explicit_implementation<'a>(
+    catalog: &CatalogView<'a>,
+    interface: &NominalTy,
+    receiver: &Ty,
+    assumptions: &GenericBounds,
+    cancel: &CancellationToken,
+) -> Result<Option<&'a ImplementationSignature>, Cancelled> {
+    match catalog.concrete_interface_implementation(
+        interface,
+        receiver,
+        assumptions,
+        ImplementationSearchLimits {
+            max_checks: 4096,
+            max_depth: 64,
+        },
+        cancel,
+    ) {
+        Ok(Some((id, _))) => Ok(catalog.implementation_signature(&id)),
+        Ok(None) | Err(ImplementationSearchError::LimitExceeded) => Ok(None),
+        Err(ImplementationSearchError::Cancelled) => Err(Cancelled),
     }
 }
 

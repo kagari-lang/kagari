@@ -1,0 +1,6 @@
+#[derive(Debug, Hash)]
+pub struct Key<T, Phantom> {
+    val secret: T,
+}
+
+fn unused(probe: i32) {}

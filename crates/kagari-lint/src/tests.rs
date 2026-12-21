@@ -5,10 +5,12 @@ use crate::{
 };
 
 use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
+use kagari_core_source::include_foundation;
 use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     diagnostic::Severity,
     error_codes,
+    presentation::LabelStyle,
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
@@ -212,6 +214,85 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
             .iter()
             .all(|record| record.severity == Severity::Error)
     );
+}
+
+#[test]
+fn derived_hash_uses_unopened_sibling_headers_and_policy_at_the_request() {
+    let model = include_str!("../tests/fixtures/rules/derive-model.kgr");
+    let manual = include_str!("../tests/fixtures/rules/derive-manual.kgr");
+    let (mut db, mut sources, snapshot, root) = analyze_with(
+        &[
+            ("root", "mod model; mod manual;"),
+            ("model", model),
+            ("manual", manual),
+        ],
+        100,
+        |source| include_foundation(source, &Default::default()).unwrap(),
+    );
+    let model_id = sources.file_id("model.kgr").unwrap();
+    let manual_id = sources.file_id("manual.kgr").unwrap();
+    let cancel = CancellationToken::default();
+    let evidence = lint_files(&snapshot, [model_id], &cancel).unwrap();
+    assert!(
+        snapshot
+            .module(manual_id)
+            .unwrap()
+            .checked_analysis()
+            .is_none()
+    );
+    snapshot.check_program(root, &cancel).unwrap();
+    let records = evidence.replay(&Policy::default(), &cancel).unwrap();
+    assert_eq!(records, default_records(&snapshot, root));
+    let [warning] = records.as_slice() else {
+        panic!("expected a single mixed implementation warning: {records:?}");
+    };
+    assert_eq!(warning.code, "derived_hash_with_manual_eq");
+    assert_eq!(warning.severity, Severity::Warning);
+    let site = warning.span.unwrap();
+    assert_eq!(site.file, model_id);
+    assert_eq!(site.range.start, model.find("Hash").unwrap());
+    assert_eq!(&model[site.range.start..site.range.end], "Hash");
+    let [label] = warning.labels.as_slice() else {
+        panic!("expected only the matching handwritten implementation");
+    };
+    assert_eq!(label.style, LabelStyle::Secondary);
+    assert_eq!(label.span.file, manual_id);
+    assert_eq!(
+        label.span.revision,
+        snapshot.source(manual_id).unwrap().revision()
+    );
+    let start = manual.find("impl Compare for ModelKey").unwrap();
+    assert_eq!(label.span.range.start, start);
+    assert_eq!(label.span.range.end, manual.trim_end().len());
+    let mut policy = Policy::default();
+    policy
+        .overrides
+        .insert(LintId::DerivedHashWithManualEq, Level::Deny);
+    let forced = evidence.replay(&policy, &cancel).unwrap();
+    assert_eq!(forced.len(), 2, "{forced:?}");
+    assert!(
+        forced
+            .iter()
+            .all(|record| record.severity == Severity::Error)
+    );
+
+    // The remaining handwritten Key<T> belongs to a different module.
+    sources
+        .set("manual.kgr", manual[..start].into(), SourceLayer::Base)
+        .unwrap();
+    let edited = db
+        .snapshot(
+            include_foundation(sources.snapshot(), &cancel).unwrap(),
+            &cancel,
+        )
+        .unwrap();
+    edited.check_program(root, &cancel).unwrap();
+    let scoped = lint_files(&edited, [model_id], &cancel)
+        .unwrap()
+        .replay(&Policy::default(), &cancel)
+        .unwrap();
+    assert!(scoped.is_empty(), "{scoped:?}");
+    assert_eq!(scoped, default_records(&edited, root));
 }
 
 #[test]

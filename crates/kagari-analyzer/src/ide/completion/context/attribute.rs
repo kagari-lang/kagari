@@ -1,4 +1,4 @@
-//! Cursor positions of positional lint policy arguments.
+//! Cursor positions of positional attribute arguments.
 
 use kagari_lint::policy::attribute_level;
 use kagari_syntax::{
@@ -6,9 +6,10 @@ use kagari_syntax::{
     token::TokenKind,
 };
 
-pub(super) fn lint_rule_context<'a>(
+pub(super) fn argument_context<'a>(
     enclosing: &[NodeRef<'a>],
     offset: usize,
+    quoted: bool,
 ) -> Option<Vec<&'a str>> {
     let (index, attribute) = enclosing
         .iter()
@@ -32,10 +33,13 @@ pub(super) fn lint_rule_context<'a>(
         let span = name.body_span();
         &text[span.start..span.end]
     });
-    let (namespace, name) = (names.next()?, names.next()?);
-    if names.next().is_some() || attribute_level(namespace, name).is_none() {
-        return None;
-    }
+    let path = match (names.next()?, names.next(), names.next()) {
+        ("derive", None, None) if !quoted => vec!["derive"],
+        (namespace, Some(name), None) if attribute_level(namespace, name).is_some() => {
+            vec![namespace, name]
+        }
+        _ => return None,
+    };
     let args = attribute.args()?;
     let mut start = None;
     let mut end = args.body_span().end;
@@ -49,5 +53,5 @@ pub(super) fn lint_rule_context<'a>(
             _ => {}
         }
     }
-    (start? <= offset && offset <= end).then(|| vec![namespace, name])
+    (start? <= offset && offset <= end).then_some(path)
 }

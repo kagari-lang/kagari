@@ -163,7 +163,8 @@ pub(crate) fn validate_shapes(
         if aggregates.protocol(role.protocol()) != Some(id) {
             diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
                 role: role.name().into(),
-                reason: "declaration binders, parents or member shapes differ from language requirements".into(),
+                reason: "check module headers and the required binders, parents and member shapes"
+                    .into(),
             }));
         }
     }

@@ -1,8 +1,8 @@
 # Built-in derive for Script types
 
-**Implementation plan · DR00–DR09.** DR00 through DR07 are implemented.
+**Implementation plan · DR00–DR09.** DR00 through DR08 are implemented.
 Valid lists now install ordinary methods and markers. Invalid requests
-report `E0063`. DR08 and DR09 own tools and final acceptance. The
+report `E0063`. DR09 owns final execution and cost checks. The
 [roadmap](implementation-roadmap.md#implementation-order) owns scheduling.
 
 | Work | Starting point | Required result |
@@ -958,6 +958,40 @@ warning and its suppression. Edit only the unopened sibling and require
 the open file's warning to appear or disappear in agreement with the CLI.
 Keep standalone Hash, both-generated, both-manual and disjoint receiver
 controls quiet.
+
+**DR08 checkpoint.** The failed member now follows the failing
+prerequisite through the existing proof and selection results. Equality
+and a qualified static call through a manual blanket report the derived
+member. An ordinary mismatch and a manual failure keep their existing
+errors. E0501 no longer misattributes other provider errors to a method
+shape. The original header error remains visible.
+
+Completion uses the canonical protocol list and the selected method.
+A method reference resolves through the receiver bucket to its request
+and the request links to the virtual Core supplier. A control with
+`Key<fn() -> i32, bool>` exposed incorrect Debug navigation. The call
+proves Debug but can use automatic formatting. Check applicability only
+for conditional Debug using the same selection and assumptions as
+completion. Both revisions now resolve this call to Core. Render inferred
+conditions for public declarations, hiding inaccessible local predicates.
+Keep source documentation and navigation locations separate.
+
+Lint shares the coherence receiver index and uses the current package
+snapshot. A selected Hash site gathers related locations from overlapping
+manual PartialEq declarations without checking sibling bodies. The CLI
+probe warned once at Hash, with the manual impl as a second label.
+Allow suppressed it, deny promoted both relevant sites including a source
+allow, and removing just the sibling implementation cleared the warning.
+Neither checking nor selection depends on lint policy.
+
+Local checks passed for 22 lint tests, two CLI policy and help cases,
+eight selected Sema diagnostics and solver cases, eight analyzer library
+and two LSP cases, and the formatter's attributed generic golden case.
+The latter retains comments, ordering and a trailing comma through a
+second pass. Astro checked 40 files with three hints and zero errors.
+Structure, formatting, workspace Clippy and diff checks passed.
+The documentation site build and exhaustive suites remain in CI.
+
 
 ### DR09 · Verify execution, cost and remaining risks
 

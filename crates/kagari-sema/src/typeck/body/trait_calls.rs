@@ -1,7 +1,7 @@
 //! Resolve static and receiver syntax to the same checked trait call path.
 
 use crate::{
-    aggregates::implementations::ImplementationSearchError,
+    aggregates::implementations::{ImplementationSearchError, search::SelectionOutcome},
     typeck::{
         BodyTypeEnv, body::BodyChecker, generic_match, members::MethodTraitScope,
         queries::SemaQueries, trait_solver::BODY_SEARCH_LIMITS, ty,
@@ -105,7 +105,7 @@ impl BodyChecker<'_> {
             };
             if available.iter().any(|n| n.satisfies(&requested)) {
                 available.retain(|n| n.declaration != contract.id || n.satisfies(&requested));
-            } else if let Some(applied) =
+            } else if let SelectionOutcome::Unique(applied) =
                 self.prove_declared_call_interface(callee, &site.receiver_type, &requested)
             {
                 available.retain(|n| n.declaration != contract.id);
@@ -121,7 +121,7 @@ impl BodyChecker<'_> {
         callee: ExprId,
         receiver: &Ty,
         requested: &NominalTy,
-    ) -> Option<NominalTy> {
+    ) -> SelectionOutcome<NominalTy> {
         match self.trait_solver.declared_interface(
             requested,
             receiver,
@@ -131,7 +131,7 @@ impl BodyChecker<'_> {
             Ok(applied) => applied,
             Err(ImplementationSearchError::Cancelled) => {
                 self.stopped = true;
-                None
+                SelectionOutcome::Unmatched(None)
             }
             Err(ImplementationSearchError::LimitExceeded) => {
                 self.diagnostics.push(
@@ -141,7 +141,7 @@ impl BodyChecker<'_> {
                     })
                     .with_span(self.lowered.module.expr_span(callee)),
                 );
-                None
+                SelectionOutcome::Unmatched(None)
             }
         }
     }
@@ -217,35 +217,40 @@ impl BodyChecker<'_> {
             }
             return None;
         }
-        if !matches!((receiver).kind(), TyKind::Trait(_))
-            && let Some(applied) = self
+        let mut missing_member = None;
+        if !matches!(receiver.kind(), TyKind::Trait(_)) {
+            if let Some(applied) = self
                 .trait_bounds_for(receiver, Some(&interface.declaration))
                 .into_iter()
                 .find(|bound| bound.satisfies(interface))
-                .or_else(|| self.prove_declared_call_interface(callee, receiver, interface))
-                .or_else(|| {
-                    let contract = self.queries().trait_signature(&interface.declaration)?;
-                    if contract.conversion_adapter.is_none()
-                        && Protocol::from_definition(&contract.id).is_none()
-                    {
-                        return None;
-                    }
-                    self.select_operator(receiver, interface.clone())
-                        .map(|(applied, _)| applied)
-                        .filter(|applied| applied.satisfies(interface))
-                })
-        {
-            return Some(applied);
+            {
+                return Some(applied);
+            }
+            match self.prove_declared_call_interface(callee, receiver, interface) {
+                SelectionOutcome::Unique(applied) => return Some(applied),
+                SelectionOutcome::Unmatched(member) => missing_member = member,
+                SelectionOutcome::Ambiguous => {}
+            }
+            if let Some(contract) = self.queries().trait_signature(&interface.declaration)
+                && (contract.conversion_adapter.is_some()
+                    || Protocol::from_definition(&contract.id).is_some())
+                && let Some((applied, _)) = self.select_operator(receiver, interface.clone())
+                && applied.satisfies(interface)
+            {
+                return Some(applied);
+            }
         }
-        self.diagnostics.push(
-            Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
-                type_name: self.declarations.display_type(receiver),
-                trait_name: self
-                    .declarations
-                    .display_type(&Ty::interface(interface.clone())),
-            })
-            .with_span(self.lowered.module.expr_span(callee)),
-        );
+        let mut diagnostic = Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
+            type_name: self.declarations.display_type(receiver),
+            trait_name: self
+                .declarations
+                .display_type(&Ty::interface(interface.clone())),
+        })
+        .with_span(self.lowered.module.expr_span(callee));
+        if let Some(member) = missing_member {
+            diagnostic = diagnostic.with_member(member);
+        }
+        self.diagnostics.push(diagnostic);
         None
     }
 

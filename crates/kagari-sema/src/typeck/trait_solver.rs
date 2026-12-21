@@ -165,14 +165,7 @@ impl<'a> TraitSolver<'a> {
             key,
             &mut root,
             |root| root.proof(required, receiver),
-            |outcome| {
-                matches!(
-                    outcome,
-                    ProofOutcome::Proven
-                        | ProofOutcome::Unsatisfied
-                        | ProofOutcome::MissingMember(_)
-                )
-            },
+            cacheable_proof,
         )
     }
 
@@ -182,7 +175,7 @@ impl<'a> TraitSolver<'a> {
         receiver: &Ty,
         bounds: &BoundScope,
         limits: ImplementationSearchLimits,
-    ) -> Result<bool, ImplementationSearchError> {
+    ) -> Result<ProofOutcome, ImplementationSearchError> {
         let empty = GenericBounds::default();
         let mut root = self.root(Some(bounds), &empty, limits)?;
         let mut caches = self.caches.borrow_mut();
@@ -190,14 +183,13 @@ impl<'a> TraitSolver<'a> {
             .scope(Some(bounds))
             .filter(|_| !receiver.is_unresolved())
             .map(|scope| ProofGoal::Standard(scope, protocol, receiver.clone()));
-        let outcome = query(
+        query(
             &mut caches.proofs,
             key,
             &mut root,
             |root| root.standard(protocol, receiver),
-            |outcome| matches!(outcome, ProofOutcome::Proven | ProofOutcome::Unsatisfied),
-        )?;
-        Ok(outcome == ProofOutcome::Proven)
+            cacheable_proof,
+        )
     }
 
     pub(super) fn concrete_implementation(
@@ -209,10 +201,8 @@ impl<'a> TraitSolver<'a> {
     ) -> Result<Option<(DefinitionId, Vec<Ty>)>, ImplementationSearchError> {
         let empty = GenericBounds::default();
         let mut root = self.root(Some(bounds), &empty, limits)?;
-        let SelectionOutcome::Unique {
-            implementation,
-            substitution,
-        } = self.select(requested, receiver, bounds, &mut root)?
+        let SelectionOutcome::Unique((implementation, substitution)) =
+            self.select(requested, receiver, bounds, &mut root)?
         else {
             return Ok(None);
         };
@@ -239,18 +229,16 @@ impl<'a> TraitSolver<'a> {
         receiver: &Ty,
         bounds: &BoundScope,
         limits: ImplementationSearchLimits,
-    ) -> Result<Option<NominalTy>, ImplementationSearchError> {
+    ) -> Result<SelectionOutcome<NominalTy>, ImplementationSearchError> {
         let empty = GenericBounds::default();
         let mut root = self.root(Some(bounds), &empty, limits)?;
-        let SelectionOutcome::Unique {
-            implementation,
-            substitution,
-        } = self.select(requested, receiver, bounds, &mut root)?
-        else {
-            return Ok(None);
-        };
-        root.instantiate(requested, &implementation, &substitution)
-            .map(Some)
+        match self.select(requested, receiver, bounds, &mut root)? {
+            SelectionOutcome::Unique((implementation, substitution)) => root
+                .instantiate(requested, &implementation, &substitution)
+                .map(SelectionOutcome::Unique),
+            SelectionOutcome::Unmatched(member) => Ok(SelectionOutcome::Unmatched(member)),
+            SelectionOutcome::Ambiguous => Ok(SelectionOutcome::Ambiguous),
+        }
     }
 
     fn select(
@@ -268,10 +256,10 @@ impl<'a> TraitSolver<'a> {
             root,
             |root| root.select(requested, receiver),
             |outcome| match outcome {
-                SelectionOutcome::Unique { substitution, .. } => {
+                SelectionOutcome::Unique((_, substitution)) => {
                     substitution.values().all(|ty| !ty.is_unresolved())
                 }
-                SelectionOutcome::None => true,
+                SelectionOutcome::Unmatched(_) => true,
                 SelectionOutcome::Ambiguous => false,
             },
         )
@@ -334,6 +322,13 @@ impl<'a> TraitSolver<'a> {
             },
         )
     }
+}
+
+fn cacheable_proof(outcome: &ProofOutcome) -> bool {
+    matches!(
+        outcome,
+        ProofOutcome::Proven | ProofOutcome::Unsatisfied | ProofOutcome::MissingMember(_)
+    )
 }
 
 fn query<K: Eq + Hash, V: Clone>(

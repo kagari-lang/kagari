@@ -267,7 +267,7 @@ impl SnapshotQueries<'_> {
             SiteKind::ImplMember(node) => {
                 impl_members::candidates(self.analysis, module, *node, site.replacement, cancel)?
             }
-            SiteKind::Attribute { segments } => attributes::candidates(segments, module),
+            SiteKind::Attribute { segments } => attributes::candidates(segments, module, &site),
         };
         candidates.sort_by(|a, b| (&a.label, a.kind).cmp(&(&b.label, b.kind)));
         candidates.dedup();
@@ -343,12 +343,18 @@ impl SnapshotQueries<'_> {
         cancel.check()?;
         for mut method in file.methods_for(&catalog, &receiver, anchor, cancel)? {
             cancel.check()?;
-            if method.origin.is_none() {
-                method.origin = method
-                    .declaration
-                    .as_ref()
-                    .and_then(|id| self.analysis.declaration(id))
-                    .map(|decl| decl.origin);
+            if method.origin.is_none()
+                && let Some(id) = &method.declaration
+            {
+                method.origin = self.analysis.declaration(id).map(|decl| decl.origin);
+                if method.origin.is_none()
+                    && let DeclarationId::Definition(target) = id
+                    && let Some(parent) = target.parent()
+                    && let Some(owner) = self.analysis.module_by_identity(parent.module())
+                    && let Some(request) = owner.declarations().derived_impl(parent)
+                {
+                    method.origin = owner.source().span(request.site);
+                }
             }
             candidates.push(method);
         }

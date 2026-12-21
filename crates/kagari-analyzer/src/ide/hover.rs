@@ -6,12 +6,14 @@ mod tests;
 
 use crate::{
     AnalyzerQueries,
+    declarations::definition_visibility,
+    documentation::implementation_header,
     file::{FileQueries, SelectedBody},
     snapshot::CursorTarget,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::DefinitionKind,
+    identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
 use kagari_hir::imports::NamespaceId;
@@ -61,7 +63,32 @@ pub fn hover_at(
     let offset = range.start;
     let selected = SelectedBody::at(module, offset, cancel)?;
     let query = selected.as_ref().map(|body| body.queries(cancel));
+    let private =
+        |id: &DefinitionId| !definition_visibility(view, id).allows(id.module(), module.identity());
     let target = queries.cursor_target(module, query.as_ref(), offset, cancel)?;
+    if let Some(CursorTarget::Derived(declaration, implementation)) = &target {
+        let mut header = implementation_header(implementation, private);
+        let mut docs = String::new();
+        if let DeclarationId::Definition(id) = &declaration.id
+            && id.kind() == Some(DefinitionKind::Method)
+            && let Some(contract) = implementation
+                .methods
+                .iter()
+                .find_map(|(contract, placement)| (placement == id).then_some(contract))
+            && let Some(method) = view.aggregates(cancel)?.trait_method(contract)
+            && let Some(source) = authored::at(&queries, &method.declaration, cancel)?
+        {
+            header.push('\n');
+            header.push_str(&source.header);
+            docs = source.docs;
+        }
+        return Ok(Some(HoverInfo {
+            range,
+            markdown: markdown(Some(&header), None, &docs),
+            declaration: declaration.source_location(),
+            ty: None,
+        }));
+    }
     if let Some(CursorTarget::Parameter(site)) = &target {
         let parameter = site.parameter;
         let ty = (!parameter.ty.is_unresolved()).then(|| parameter.ty.clone());
@@ -115,6 +142,19 @@ pub fn hover_at(
     } else {
         None
     };
+    if let Some(text) = &mut authored
+        && let Some(DeclarationId::Definition(id)) = declaration.map(|decl| &decl.id)
+        && matches!(
+            id.kind(),
+            Some(DefinitionKind::Struct | DefinitionKind::Enum)
+        )
+    {
+        queries.visit_derived(id, cancel, |header, _| {
+            text.header.push('\n');
+            text.header
+                .push_str(&implementation_header(header, private));
+        })?;
+    }
     if authored.is_none()
         && declaration.is_none_or(is_callable)
         && let Some(file) = query.as_ref()

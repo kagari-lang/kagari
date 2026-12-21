@@ -1671,7 +1671,7 @@ closure; omit unrelated implementation tools. Release automation, version policy
 and functional publication require their own activation. No package publication
 is authorized by the completed source-package implementation.
 
-The first-release [formatter, checker and six-rule linter](spec/toolchain-tools.md)
+The first-release [formatter, checker and linter](spec/toolchain-tools.md)
 are implemented. CLI owns arguments and IO; formatting uses lossless syntax without
 dependency resolution, and check/lint share HIR analysis and strict language checks.
 Required diagnostics cannot be disabled through optional-rule policy.

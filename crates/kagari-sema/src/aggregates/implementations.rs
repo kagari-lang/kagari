@@ -100,6 +100,12 @@ impl<'a> SearchBudget<'a> {
         })
     }
 
+    fn unsatisfied(&mut self) -> ProofOutcome {
+        self.missing_member
+            .take()
+            .map_or(ProofOutcome::Unsatisfied, ProofOutcome::MissingMember)
+    }
+
     fn nested<T>(
         &mut self,
         search: impl FnOnce(&mut Self) -> Result<T, ImplementationSearchError>,
@@ -710,10 +716,8 @@ impl<'a> CatalogView<'a> {
         receiver: &Ty,
         context: ImplementationSearchContext<'_>,
     ) -> Result<Option<(&ImplementationSignature, Vec<Ty>)>, ImplementationSearchError> {
-        let SelectionOutcome::Unique {
-            implementation,
-            substitution,
-        } = RootSearch::new(self, context)?.select(interface, receiver)?
+        let SelectionOutcome::Unique((implementation, substitution)) =
+            RootSearch::new(self, context)?.select(interface, receiver)?
         else {
             return Ok(None);
         };
@@ -1068,21 +1072,23 @@ impl<'a> CatalogView<'a> {
                     let required = constraint.substitute(&matched);
                     if !budget.nested(|budget| {
                         let required = self.normalize_requirement(required, visiting, budget)?;
+                        // Only a failed prerequisite can supply evidence. An outer derived
+                        // field takes precedence over failures inside its own type.
+                        budget.missing_member = None;
                         apply(required, &actual, visiting, budget)
                     })? {
-                        if visiting.len() == 1 && !self.indexes.member_witnesses.is_empty() {
-                            budget.missing_member = self
-                                .indexes
-                                .member_witnesses
-                                .get(&(
-                                    implementation.id.clone(),
-                                    parameter.clone(),
-                                    constraint.clone(),
-                                ))
-                                .cloned();
+                        if !self.indexes.member_witnesses.is_empty()
+                            && let Some(member) = self.indexes.member_witnesses.get(&(
+                                implementation.id.clone(),
+                                parameter.clone(),
+                                constraint.clone(),
+                            ))
+                        {
+                            budget.missing_member = Some(member.clone());
                         }
                         return Ok(ImplementationMatch::NotApplicable);
                     }
+                    budget.missing_member = None;
                 }
             }
             for (member, expected) in &requested.associated_types {

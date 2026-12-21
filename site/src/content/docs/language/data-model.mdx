@@ -99,7 +99,8 @@ an eligible update base as taught in
 ## Limits and next steps
 
 Fields also obey visibility checks: writeability alone does not grant access.
-Kagari does not automatically derive equality, hashing or Default for user records.
+Use <a href={page('language/traits')}>built-in derive</a> to opt in to
+Debug, PartialEq, Eq or Hash. Write a Default implementation separately.
 Enum variants here are unit or positional-payload variants, not Rust's entire
 aggregate syntax surface.
 

@@ -1,0 +1,15 @@
+#[derive(Hash)]
+pub struct Key<T> {
+    pub val id: i32,
+    val label: T,
+}
+
+#[tool::allow("derived_hash_with_manual_eq")]
+#[derive(Hash)]
+pub struct Allowed {}
+
+#[derive(PartialEq, Hash)]
+struct Both {}
+
+#[derive(Hash)]
+struct Standalone {}

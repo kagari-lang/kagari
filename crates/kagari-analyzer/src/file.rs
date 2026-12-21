@@ -335,11 +335,19 @@ impl<'a> FileQueries<'a> {
 
     /// Finds a declaration site or the declaration selected by a checked source reference.
     pub fn definition_at(&self, offset: usize) -> Option<&'a Declaration> {
+        self.definition_with_receiver(offset).map(|(decl, _)| decl)
+    }
+
+    /// Preserve the applied Self type for cross-module implementation navigation.
+    pub(crate) fn definition_with_receiver(
+        &self,
+        offset: usize,
+    ) -> Option<(&'a Declaration, Option<Ty>)> {
         let facts = self.facts();
         if let Some(declaration) =
             DeclarationQueries::new(facts.lowered, facts.declarations).site_at(offset)
         {
-            return Some(declaration);
+            return Some((declaration, None));
         }
         if let Some(member) = facts
             .aggregates
@@ -356,7 +364,7 @@ impl<'a> FileQueries<'a> {
                     })
             })
         {
-            return Some(&member.declaration);
+            return Some((&member.declaration, None));
         }
         let sites = self.sites().ok()?;
         let declaration = |target: ResolvedName| {
@@ -516,13 +524,16 @@ impl<'a> FileQueries<'a> {
                         facts
                             .declarations
                             .target(ResolvedName::Function(function))?,
+                        None,
                     )),
                     CallTarget::SourceFunction(function) => {
-                        Some((callee_span, self.source_function(&function)?.site))
+                        Some((callee_span, self.source_function(&function)?.site, None))
                     }
                     CallTarget::TraitMethod { method, .. } => Some((
                         callee_span,
                         &facts.aggregates.trait_method(&method)?.declaration,
+                        call.signature
+                            .and_then(|signature| signature.params.into_iter().next()),
                     )),
                     _ => None,
                 }
@@ -537,10 +548,11 @@ impl<'a> FileQueries<'a> {
             .chain(places)
             .chain(initializer_fields)
             .chain(enum_owners)
+            .map(|(span, target)| (span, target, None))
             .chain(calls)
-            .filter(|(span, _)| span.start <= offset && offset < span.end)
-            .min_by_key(|(span, _)| span.end - span.start)
-            .map(|(_, target)| target)
+            .filter(|(span, ..)| span.start <= offset && offset < span.end)
+            .min_by_key(|(span, ..)| span.end - span.start)
+            .map(|(_, target, receiver)| (target, receiver))
             .or_else(|| {
                 type_reference_at(
                     facts.lowered,
@@ -550,6 +562,7 @@ impl<'a> FileQueries<'a> {
                     offset,
                 )
                 .flatten()
+                .map(|target| (target, None))
             })
     }
 

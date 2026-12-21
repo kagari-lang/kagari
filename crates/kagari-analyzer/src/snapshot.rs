@@ -7,12 +7,13 @@ use crate::{
     sites::SourceSites,
     staged::{DeclaredParameter, declared_parameter_at},
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_hir::{
     hir::ids::{BodyOwner, HirOwner},
     imports::{NamespaceId, ResolvedTarget, SourceItem},
 };
 use kagari_sema::{
+    aggregates::implementations::ImplementationSignature,
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
     declarations::{Declaration, DeclarationId},
@@ -20,10 +21,15 @@ use kagari_sema::{
     typeck::table::{ResolvedTypeTarget, TypeReferenceFacts},
 };
 use kagari_source::identity::{FileId, FileSpan};
+use kagari_types::{
+    language::Protocol,
+    ty::{Ty, TyKind},
+};
 use std::{cell::RefCell, collections::HashMap};
 
 pub(crate) enum CursorTarget<'a> {
     Declaration(Declaration),
+    Derived(Declaration, &'a ImplementationSignature),
     Parameter(DeclaredParameter<'a>),
     Namespace(NamespaceId),
 }
@@ -86,7 +92,9 @@ impl<'a> SnapshotQueries<'a> {
             return Ok(None);
         };
         match target {
-            CursorTarget::Declaration(declaration) => Ok(Some(declaration)),
+            CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, _) => {
+                Ok(Some(declaration))
+            }
             CursorTarget::Parameter(site) => {
                 // A signature carries the authored parameter and its type. The
                 // body owns lexical BindingIds, needed only by this identity query.
@@ -113,7 +121,10 @@ impl<'a> SnapshotQueries<'a> {
         cancel: &CancellationToken,
     ) -> Result<Option<FileSpan>, AnalysisError> {
         Ok(match self.target_at(file, offset, cancel)? {
-            Some((_, CursorTarget::Declaration(declaration))) => declaration.source_location(),
+            Some((
+                _,
+                CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, _),
+            )) => declaration.source_location(),
             Some((_, CursorTarget::Parameter(site))) => Some(site.origin),
             _ => None,
         })
@@ -143,8 +154,14 @@ impl<'a> SnapshotQueries<'a> {
         cancel: &CancellationToken,
     ) -> Result<Option<CursorTarget<'a>>, AnalysisError> {
         if let Some(query) = query {
-            if let Some(declaration) = query.definition_at(offset) {
+            if let Some((declaration, receiver)) = query.definition_with_receiver(offset) {
                 cancel.check()?;
+                if let Some(receiver) = receiver
+                    && let Some(target) =
+                        self.derived_method(query, offset, declaration, &receiver, cancel)?
+                {
+                    return Ok(Some(target));
+                }
                 return Ok(Some(CursorTarget::Declaration(declaration.clone())));
             }
             let facts = query.facts();
@@ -163,6 +180,22 @@ impl<'a> SnapshotQueries<'a> {
         {
             return Ok(Some(CursorTarget::Declaration(declaration.clone())));
         }
+        // A request names the compiler-selected supplier, independent of lexical imports.
+        for (id, request) in module.declarations().derived_impls() {
+            cancel.check()?;
+            if request.site.start <= offset && offset < request.site.end {
+                let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
+                if let Some(header) = catalog.implementation_signature(id)
+                    && let Some(contract) = catalog.trait_(&header.trait_type.declaration)
+                {
+                    return Ok(Some(CursorTarget::Derived(
+                        contract.declaration.clone(),
+                        header,
+                    )));
+                }
+                break;
+            }
+        }
         let signatures = module.signatures(cancel)?;
         if let Some(parameter) = declared_parameter_at(module, signatures, offset, cancel)? {
             return Ok(Some(CursorTarget::Parameter(parameter)));
@@ -179,6 +212,93 @@ impl<'a> SnapshotQueries<'a> {
             return Ok(Some(CursorTarget::Declaration(declaration.clone())));
         }
         self.cursor_fallback(module, None, table, &sites, offset, cancel)
+    }
+
+    fn derived_method(
+        &self,
+        query: &FileQueries<'_>,
+        offset: usize,
+        method: &Declaration,
+        receiver: &Ty,
+        cancel: &CancellationToken,
+    ) -> Result<Option<CursorTarget<'a>>, AnalysisError> {
+        let (TyKind::Struct(ty) | TyKind::Enum(ty), DeclarationId::Definition(method_id)) =
+            (receiver.kind(), &method.id)
+        else {
+            return Ok(None);
+        };
+        let Some(owner) = self.analysis.module_by_identity(ty.declaration.module()) else {
+            return Ok(None);
+        };
+        let Some(interface) = method_id.parent() else {
+            return Ok(None);
+        };
+        let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
+        for header in catalog.implementations_overlapping_receiver(interface, receiver, cancel) {
+            let header = header?;
+            let Some(request) = owner.declarations().derived_impl(&header.id) else {
+                continue;
+            };
+            let Some(placement) = header.methods.get(method_id) else {
+                continue;
+            };
+            // Other derived protocols have no fallback for a Script nominal.
+            if request.protocol == Protocol::Debug
+                && header.bounds.values().any(|bounds| !bounds.is_empty())
+                && !query.selects_debug(header, receiver, offset, cancel)?
+            {
+                return Ok(None);
+            }
+            if let Some(origin) = owner.source().span(request.site) {
+                return Ok(Some(CursorTarget::Derived(
+                    Declaration {
+                        id: DeclarationId::Definition(placement.clone()),
+                        name: method.name.clone(),
+                        origin,
+                    },
+                    header,
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Visit the receiver's checked headers and physical request sites in this revision.
+    pub(crate) fn visit_derived(
+        &self,
+        receiver: &DefinitionId,
+        cancel: &CancellationToken,
+        mut visit: impl FnMut(&'a ImplementationSignature, FileSpan),
+    ) -> Result<(), AnalysisError> {
+        let Some(owner) = self.analysis.module_by_identity(receiver.module()) else {
+            return Ok(());
+        };
+        let declarations = owner.declarations();
+        let Some(target) = declarations.definition_target(receiver) else {
+            return Ok(());
+        };
+        let mut catalog = None;
+        for (id, request) in declarations.derived_impls() {
+            cancel.check()?;
+            if ResolvedName::from_source_item(request.owner).as_ref() != Some(&target) {
+                // The inventory groups each declaration's requests contiguously.
+                if catalog.is_some() {
+                    break;
+                }
+                continue;
+            }
+            // Ordinary type hovers need no shared signature preparation.
+            let catalog = match catalog.as_ref() {
+                Some(catalog) => catalog,
+                None => catalog.insert(self.analysis.aggregates(cancel)?.scope(cancel)?),
+            };
+            if let Some(header) = catalog.implementation_signature(id)
+                && let Some(origin) = owner.source().span(request.site)
+            {
+                visit(header, origin);
+            }
+        }
+        Ok(())
     }
 
     fn cursor_fallback(

@@ -1,0 +1,23 @@
+use core::cmp::PartialEq;
+
+struct Missing {}
+
+#[derive(PartialEq)]
+struct Key<T> {
+    val value: T,
+}
+
+trait Check {
+    fn check();
+}
+
+impl<T: PartialEq> Check for T {
+    fn check() {}
+}
+
+fn inspect(a: Key<Missing>, b: Key<Missing>, plain: Missing) {
+    a == b;
+    <Key<Missing> as Check>::check();
+    <Missing as Check>::check();
+    a != plain;
+}

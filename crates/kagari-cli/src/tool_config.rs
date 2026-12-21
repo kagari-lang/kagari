@@ -28,6 +28,7 @@ pub(crate) struct LintConfig {
     pub non_snake_case: Option<Level>,
     pub non_upper_camel_case: Option<Level>,
     pub non_upper_case_globals: Option<Level>,
+    pub derived_hash_with_manual_eq: Option<Level>,
 }
 
 impl LintConfig {
@@ -39,6 +40,10 @@ impl LintConfig {
             (LintId::NonSnakeCase, self.non_snake_case),
             (LintId::NonUpperCamelCase, self.non_upper_camel_case),
             (LintId::NonUpperCaseGlobals, self.non_upper_case_globals),
+            (
+                LintId::DerivedHashWithManualEq,
+                self.derived_hash_with_manual_eq,
+            ),
         ] {
             if let Some(level) = level {
                 policy.configured.insert(id, level);
@@ -71,11 +76,17 @@ mod tests {
     #[test]
     fn config_is_strict_and_style_only() {
         let config = ToolConfig::parse(
-            "[format]\nindent_width=2\nnewline='crlf'\n[lint]\nunused_binding='deny'",
+            "[format]\nindent_width=2\nnewline='crlf'\n[lint]\nunused_binding='deny'\nderived_hash_with_manual_eq='allow'",
         )
         .unwrap();
         assert_eq!(config.format.indent_width, 2);
         assert!(matches!(config.lint.unused_binding, Some(Level::Deny)));
+        let mut policy = Policy::default();
+        config.lint.apply(&mut policy);
+        assert_eq!(
+            policy.configured[&LintId::DerivedHashWithManualEq],
+            Level::Allow
+        );
     }
 
     #[rstest]

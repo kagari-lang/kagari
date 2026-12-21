@@ -213,7 +213,7 @@ configuration and output behavior. Ownership follows the existing source pipelin
 | `kagari-syntax` / `kagari-format` | Lossless grammar; syntax-to-layout rules, comment attachment and width printing |
 | `kagari-hir` | Structural lowering, source maps and module namespaces |
 | `kagari-sema` | Declaration-first project views, demand-driven checking, lexical bindings and positive body eligibility |
-| `kagari-lint` | Six static rules, documented exemptions, levels and suppression validation |
+| `kagari-lint` | Optional static rules, documented exemptions, levels and suppression validation |
 | SDK source API | `SourceAnalysis` handoff under sealed native declarations; strict checked-program gate |
 | `kagari-cli` | Arguments/config, input/output, terminal/JSON rendering and guarded file replacement |
 
@@ -2046,6 +2046,14 @@ Auto-import matches reachable spellings case-insensitively. Lexical postings
 exclude only semantic sources they cover at the selected physical revision.
 The response defers empty-prefix auto-imports and limits published import items
 after all owning views agree. This limit does not apply to program validity.
+
+A [derive request](spec/syntax.md#built-in-derive) links to the virtual
+Core trait. A method use links back to the requested name when the
+generated implementation applies. Conditional Debug can instead use
+automatic formatting, so the analyzer resolves that distinction in the
+caller's scope. Hover and [public API documentation](../crates/kagari-analyzer/src/documentation/implementations.rs)
+render the checked bounds and hide inaccessible predicates. The authored
+syntax query stays separate. There is no editable generated body.
 
 The initial completion response includes checked type or signature detail
 where available. Fixed sorting tiers give priority to the known destination

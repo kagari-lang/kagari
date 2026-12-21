@@ -28,14 +28,38 @@ produces `42`. Inline `T: Read` and a trailing `where` express the same requirem
 
 A bound makes operations available; it does not implicitly construct an interface.
 Generic structs and enums likewise preserve their type arguments. Operators need
-their own evidence: equality requires PartialEq, hashing requires Eq + Hash, and
-addition uses an Add contract with its output. There is no magic broad numeric
+evidence from the matching trait. Equality requires PartialEq, hashing requires
+Hash and addition uses an Add contract with its output. There is no magic broad numeric
 bound that grants every arithmetic and comparison operation.
 
 `AlsoRead: Read` requires a parent contract. Number implements each separately;
 implementing the child does not manufacture a Read implementation. A child bound
 exposes inherited methods. A compatible child interface can also be viewed through
 an expected parent interface type without copying its underlying object.
+
+## Derive standard traits
+
+Put a single list on a Script struct or enum. The names select Core traits
+even if a local declaration has the same spelling.
+
+```kagari
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Key<T> {
+    val server: i32,
+    val id: T,
+}
+```
+
+Two keys compare by server first. If the servers differ, comparison stops
+before reading either ID. A `Key<i32>` can be a map key. A `Key<f64>`
+can still be constructed and compared, but its ID lacks Eq and Hash.
+Derivation puts bounds on the implementation, leaving the type available.
+
+Request only the traits you need. Hash works on its own. Eq requires an
+applicable PartialEq implementation. If your comparison deliberately ignores
+a field, write a matching hash that also ignores it. Debug includes private
+fields, so use a handwritten formatter to hide sensitive data.
+See the <a href={source('docs/spec/traits.md#derived-implementations')}>member requirements</a>.
 
 ## Let an implementation choose an output type
 
@@ -104,8 +128,8 @@ the construction trait named Default.
 
 Scalar associated constants and type-parameterized associated type families are
 also implemented, but traits declaring or inheriting them are static-only.
-Associated type defaults, lifetime/const-parameterized families, specialization
-and automatic derive are not part of this feature set. See the runnable
+Associated type defaults, lifetime/const-parameterized families and
+specialization remain outside this feature set. See the runnable
 <a href={source('examples/syntax/associated-constants.kgr')}>constant</a>,
 <a href={source('examples/syntax/generic-associated-types.kgr')}>type-family</a> and
 <a href={source('examples/syntax/default-methods.kgr')}>default-method</a> examples.

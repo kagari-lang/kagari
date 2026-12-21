@@ -1,20 +1,94 @@
 use crate::snapshot::SnapshotQueries;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::ModuleIdentity,
+    identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_hir::imports::{NamespaceId, ResolvedTarget};
 use kagari_sema::{
+    aggregates::implementations::ImplementationSignature,
     analysis::error::AnalysisError,
     db::ModuleView,
     declarations::{Declaration, DeclarationId},
 };
 use kagari_source::identity::{FileId, FileSpan};
 use kagari_syntax::ast::{borrow::AstNode, module::ModuleSyntax, visit::NodeRef};
+use kagari_types::ty::{Ty, TyKind};
+
+pub mod implementations;
 
 #[cfg(test)]
 mod tests;
+
+/// Render a checked header without expanding fields or inventing a method body.
+pub(crate) fn implementation_header(
+    implementation: &ImplementationSignature,
+    private: impl Fn(&DefinitionId) -> bool,
+) -> String {
+    let inaccessible = |ty: &Ty| {
+        ty.any_component(|ty| match ty.kind() {
+            TyKind::Struct(n)
+            | TyKind::Enum(n)
+            | TyKind::Trait(n)
+            | TyKind::NativeObject(n)
+            | TyKind::Host(n) => private(&n.declaration),
+            TyKind::Projection { interface, .. } => private(&interface.declaration),
+            _ => false,
+        })
+    };
+    let parameters = &implementation.generic_params;
+    let display = |ty: &Ty| {
+        ty.display_with(&|binder| {
+            parameters
+                .get(binder.position)
+                .filter(|param| &param.identity == binder)
+                .map(|param| param.name.as_str())
+        })
+    };
+    let mut header = String::from("impl");
+    if !parameters.is_empty() {
+        header.push('<');
+        header.push_str(
+            &parameters
+                .iter()
+                .map(|param| param.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        header.push('>');
+    }
+    header.push(' ');
+    header.push_str(&display(&Ty::interface(implementation.trait_type.clone())));
+    header.push_str(" for ");
+    header.push_str(&display(&implementation.for_type));
+    let mut predicates = Vec::new();
+    for (subject, bounds) in &implementation.bounds {
+        if bounds.is_empty() {
+            continue;
+        }
+        let mut names = Vec::new();
+        if inaccessible(subject) {
+            header.push_str(" where …");
+            return header;
+        }
+        for bound in bounds {
+            let ty = Ty::interface(bound.clone());
+            if inaccessible(&ty) {
+                header.push_str(" where …");
+                return header;
+            }
+            names.push(display(&ty));
+        }
+        names.sort_unstable();
+        predicates.push(format!("{}: {}", display(subject), names.join(" + ")));
+    }
+    if !predicates.is_empty() {
+        predicates.sort_unstable();
+        header.push_str(" where ");
+        header.push_str(&predicates.join(", "));
+    }
+    header
+}
 
 /// Declaration documentation from the retained source.
 /// Checked call signatures are a separate semantic query.

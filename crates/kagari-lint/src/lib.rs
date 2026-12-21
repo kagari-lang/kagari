@@ -1,4 +1,4 @@
-//! Six optional first-release rules over one retained HIR analysis.
+//! Optional rules over one retained semantic snapshot.
 //! Required language diagnostics remain the responsibility of `check_program`.
 
 mod attributes;
@@ -21,7 +21,7 @@ use kagari_sema::{
 };
 use kagari_source::{
     identity::{FileId, FileSpan},
-    presentation::DiagnosticRecord,
+    presentation::{DiagnosticLabel, DiagnosticRecord},
 };
 use std::{collections::BTreeSet, error::Error, fmt};
 
@@ -80,6 +80,7 @@ struct Finding {
     kind: FindingKind,
     span: Option<FileSpan>,
     message: String,
+    labels: Vec<DiagnosticLabel>,
 }
 
 impl Finding {
@@ -120,7 +121,7 @@ impl LintEvidence {
 }
 
 /// Capture authored modules of the root package, excluding dependency/provider source.
-/// Consumes HIR-owned eligibility and binding facts without semantic reprocessing.
+/// Consumes checked signatures, eligibility and binding facts without semantic reprocessing.
 pub fn lint(
     snapshot: &ProjectView,
     root: FileId,
@@ -143,6 +144,7 @@ pub fn lint(
 
 /// Capture only the requested physical source files, including their inline modules.
 /// Enclosing module declaration policies participate without checking ancestor bodies.
+/// Related locations may refer to other files in the same package.
 pub fn lint_files(
     snapshot: &ProjectView,
     files: impl IntoIterator<Item = FileId>,
@@ -196,7 +198,7 @@ fn lint_modules(
     for file in selected {
         cancel.check()?;
         let start = findings.len();
-        rules::collect(&file, &mut findings, cancel)?;
+        rules::collect(snapshot, &file, &mut findings, cancel)?;
         policy::apply_source(
             &scopes,
             file.source().module_identity(),

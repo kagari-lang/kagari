@@ -876,10 +876,12 @@ name = "kagari-lint"
 version = "0.1.0"
 dependencies = [
  "kagari-base",
+ "kagari-core-source",
  "kagari-hir",
  "kagari-sema",
  "kagari-source",
  "kagari-syntax",
+ "kagari-types",
  "rstest",
  "serde",
 ]

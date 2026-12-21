@@ -3,6 +3,7 @@
 //! invalid operands produce diagnostics without inventing executable operations.
 
 use crate::{
+    aggregates::implementations::search::ProofOutcome,
     builtin::surface,
     language::{semantics as traits, semantics::callable_signature},
     typeck::{
@@ -384,13 +385,13 @@ impl<'a> BodyChecker<'a> {
         match op {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
                 if !self.matching_numeric_operands(&lhs_ty, &rhs_ty) {
-                    self.emit_binary_operand_type_mismatch(
+                    self.diagnostics.push(self.binary_operand_type_mismatch(
                         op,
                         "matching numeric",
                         &lhs_ty,
                         &rhs_ty,
                         rhs_expr,
-                    );
+                    ));
                 }
                 if !produces_operands {
                     Ty::unknown()
@@ -416,13 +417,13 @@ impl<'a> BodyChecker<'a> {
                     || (!matches!(op, BinaryOp::Shl | BinaryOp::Shr)
                         && self.conflicts(&lhs_ty, &rhs_ty))
                 {
-                    self.emit_binary_operand_type_mismatch(
+                    self.diagnostics.push(self.binary_operand_type_mismatch(
                         op,
                         "integer operands or an applicable operator trait",
                         &lhs_ty,
                         &rhs_ty,
                         rhs_expr,
-                    );
+                    ));
                 }
                 if produces_operands {
                     lhs_ty
@@ -441,29 +442,37 @@ impl<'a> BodyChecker<'a> {
                             | TyKind::Array(_)
                     )
                 }) {
-                    self.emit_binary_operand_type_mismatch(
+                    self.diagnostics.push(self.binary_operand_type_mismatch(
                         op,
                         "statically known object types",
                         &lhs_ty,
                         &rhs_ty,
                         rhs_expr,
-                    );
+                    ));
                 }
                 Ty::builtin(BuiltinType::Bool)
             }
             BinaryOp::Eq | BinaryOp::NotEq => {
-                if self.conflicts(&lhs_ty, &rhs_ty)
-                    || [&lhs_ty, &rhs_ty].into_iter().any(|ty| {
-                        !matches!((ty).kind(), TyKind::Unknown | TyKind::Error)
-                            && !self
-                                .trait_solver
+                let failure = if self.conflicts(&lhs_ty, &rhs_ty) {
+                    Some(ProofOutcome::Unsatisfied)
+                } else {
+                    [&lhs_ty, &rhs_ty]
+                        .into_iter()
+                        .filter(|ty| !matches!(ty.kind(), TyKind::Unknown | TyKind::Error))
+                        .map(|ty| {
+                            self.trait_solver
                                 .standard(Protocol::PartialEq, ty, &self.scope, BODY_SEARCH_LIMITS)
-                                .unwrap_or(false)
-                    })
-                {
-                    self.emit_binary_operand_type_mismatch(
-                        op, "matching", &lhs_ty, &rhs_ty, rhs_expr,
-                    );
+                                .unwrap_or(ProofOutcome::Unsatisfied)
+                        })
+                        .find(|outcome| *outcome != ProofOutcome::Proven)
+                };
+                if let Some(outcome) = failure {
+                    let mut diagnostic = self
+                        .binary_operand_type_mismatch(op, "matching", &lhs_ty, &rhs_ty, rhs_expr);
+                    if let ProofOutcome::MissingMember(member) = outcome {
+                        diagnostic = diagnostic.with_member(member);
+                    }
+                    self.diagnostics.push(diagnostic);
                 }
                 Ty::builtin(BuiltinType::Bool)
             }
@@ -480,13 +489,13 @@ impl<'a> BodyChecker<'a> {
                     || !supports_ordering(&lhs_ty)
                     || !supports_ordering(&rhs_ty)
                 {
-                    self.emit_binary_operand_type_mismatch(
+                    self.diagnostics.push(self.binary_operand_type_mismatch(
                         op,
                         "matching PartialOrd",
                         &lhs_ty,
                         &rhs_ty,
                         rhs_expr,
-                    );
+                    ));
                 }
                 Ty::builtin(BuiltinType::Bool)
             }
@@ -494,7 +503,9 @@ impl<'a> BodyChecker<'a> {
                 if self.conflicts(&lhs_ty, &Ty::builtin(BuiltinType::Bool))
                     || self.conflicts(&rhs_ty, &Ty::builtin(BuiltinType::Bool))
                 {
-                    self.emit_binary_operand_type_mismatch(op, "bool", &lhs_ty, &rhs_ty, rhs_expr);
+                    self.diagnostics.push(
+                        self.binary_operand_type_mismatch(op, "bool", &lhs_ty, &rhs_ty, rhs_expr),
+                    );
                 }
                 Ty::builtin(BuiltinType::Bool)
             }
@@ -512,23 +523,21 @@ impl<'a> BodyChecker<'a> {
         surface::supports_arithmetic(lhs, rhs)
     }
 
-    pub(super) fn emit_binary_operand_type_mismatch(
-        &mut self,
+    fn binary_operand_type_mismatch(
+        &self,
         op: BinaryOp,
         expected: &'static str,
         lhs: &Ty,
         rhs: &Ty,
         span_expr: ExprId,
-    ) {
-        self.diagnostics.push(
-            Diagnostic::error(DiagnosticKind::BinaryOperandTypeMismatch {
-                operator: self.binary_operator_name(op),
-                expected: expected.to_owned(),
-                lhs: self.declarations.display_type(lhs),
-                rhs: self.declarations.display_type(rhs),
-            })
-            .with_span(self.lowered.module.expr_span(span_expr)),
-        );
+    ) -> Diagnostic {
+        Diagnostic::error(DiagnosticKind::BinaryOperandTypeMismatch {
+            operator: self.binary_operator_name(op),
+            expected: expected.to_owned(),
+            lhs: self.declarations.display_type(lhs),
+            rhs: self.declarations.display_type(rhs),
+        })
+        .with_span(self.lowered.module.expr_span(span_expr))
     }
 
     pub(super) fn binary_operator_name(&self, op: BinaryOp) -> &'static str {

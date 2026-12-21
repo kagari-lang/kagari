@@ -1,6 +1,6 @@
 //! Classify outer attributes before assigning implementation occurrences.
 
-use super::SOURCE_ATTRIBUTES;
+use super::{DERIVABLE, SOURCE_ATTRIBUTES};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
@@ -13,7 +13,6 @@ use kagari_hir::{
     imports::{SourceItem, declared::DeriveRequest},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::language::Protocol;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -21,13 +20,6 @@ pub(crate) struct Attributes {
     pub(crate) derives: Arc<[DeriveRequest]>,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
-
-pub(crate) const DERIVABLE: [Protocol; 4] = [
-    Protocol::Debug,
-    Protocol::PartialEq,
-    Protocol::Eq,
-    Protocol::Hash,
-];
 
 fn invalid(reason: &'static str, site: Span) -> Diagnostic {
     Diagnostic::error(DiagnosticKind::InvalidDerive { reason }).with_span(site)

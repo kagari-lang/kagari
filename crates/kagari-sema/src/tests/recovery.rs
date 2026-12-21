@@ -1,10 +1,55 @@
-use crate::tests::analyze_with_standard;
+use crate::tests::{analyze_with_foundation, analyze_with_standard};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use kagari_source::{
-    diagnostic::{Diagnostic, DiagnosticKind},
+    diagnostic::{Diagnostic, DiagnosticKind, Evidence},
     source::SourceFile,
 };
+
+#[test]
+fn failed_derived_requirements_identify_the_member_at_each_use() {
+    let text = include_str!("../../tests/fixtures/analysis/derive_bounds/uses.kgr");
+    let analysis = analyze_with_foundation(&SourceFile::new("uses.kgr", text)).unwrap();
+    let diagnostics = analysis.diagnostics();
+    assert_eq!(diagnostics.len(), 4, "{diagnostics:?}");
+    let at = |site: &str| {
+        diagnostics
+            .iter()
+            .find(|d| {
+                d.span
+                    .is_some_and(|span| &text[span.start..span.end] == site)
+            })
+            .unwrap_or_else(|| panic!("{site}: {diagnostics:?}"))
+    };
+    let equality = at("b");
+    let qualified = at("<Key<Missing> as Check>::check");
+    assert!(matches!(
+        equality.kind,
+        DiagnosticKind::BinaryOperandTypeMismatch { operator: "==", .. }
+    ));
+    assert!(
+        matches!(&qualified.kind, DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. } if trait_name == "Check")
+    );
+    for diagnostic in [equality, qualified] {
+        assert!(
+            matches!(diagnostic.evidence.as_deref(), Some(Evidence::Member(id))
+            if id.name() == Some("value") && id.parent().and_then(|owner| owner.name()) == Some("Key")),
+            "{diagnostic:?}"
+        );
+    }
+    let conflict = at("plain");
+    assert!(matches!(
+        conflict.kind,
+        DiagnosticKind::BinaryOperandTypeMismatch { operator: "!=", .. }
+    ));
+    assert!(conflict.evidence.is_none());
+    let ordinary = at("<Missing as Check>::check");
+    assert!(
+        matches!(&ordinary.kind, DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name }
+            if type_name == "Missing" && trait_name == "Check")
+    );
+    assert!(ordinary.evidence.is_none());
+}
 
 #[test]
 fn broken_signatures_preserve_parameter_slots_without_cascading_arity_errors() {

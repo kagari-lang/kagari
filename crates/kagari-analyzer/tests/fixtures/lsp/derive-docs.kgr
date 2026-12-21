@@ -1,0 +1,15 @@
+#[derive(Hash)]
+struct Internal<T> {
+    val state: T,
+}
+
+#[derive(Hash)]
+pub struct Public<T> {
+    val hidden: Internal<T>,
+}
+
+#[derive(Hash)]
+pub enum Message<T> {
+    Empty,
+    Payload(T),
+}

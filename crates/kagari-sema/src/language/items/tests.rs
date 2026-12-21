@@ -68,6 +68,22 @@ fn missing_duplicate_unknown_and_malformed_roles_are_rejected() {
 }
 
 #[test]
+fn malformed_sibling_header_preserves_the_parser_error_and_explains_role_rejection() {
+    let diagnostics = check_core(|source| {
+        if source.contains("pub trait Hash") {
+            source.push_str("\ntrait Broken {");
+        }
+    });
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| matches!(d.kind, DiagnosticKind::ExpectedBlockEnd)),
+        "{diagnostics:?}"
+    );
+    assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "hash" && reason.contains("header"))), "{diagnostics:?}");
+}
+
+#[test]
 fn incorrect_language_member_types_are_rejected() {
     let diagnostics = check_core(|source| {
         *source = source.replace("fn hash(self) -> i64;", "fn hash(self) -> i32;")

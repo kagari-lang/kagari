@@ -10,6 +10,7 @@ pub enum LintId {
     NonSnakeCase,
     NonUpperCamelCase,
     NonUpperCaseGlobals,
+    DerivedHashWithManualEq,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub struct Rule {
     pub limitation: &'static str,
 }
 
-pub const RULES: [Rule; 6] = [
+pub const RULES: [Rule; 7] = [
     Rule {
         default_level: Level::Warn,
         id: LintId::UnusedBinding,
@@ -89,6 +90,16 @@ pub const RULES: [Rule; 6] = [
         scope: "Const and module static declarations; ordinary val and var bindings are excluded.",
         example: "Warn: const limit:i32=1; Pass: const LIMIT:i32=1;",
         limitation: "Uses Unicode case predicates without changing source spelling or resolution.",
+    },
+    Rule {
+        default_level: Level::Warn,
+        id: LintId::DerivedHashWithManualEq,
+        name: "derived_hash_with_manual_eq",
+        stage: Stage::Semantic,
+        rationale: "A derived Hash can include fields that handwritten PartialEq ignores, giving equal keys different hashes.",
+        scope: "Derived Hash requests with an overlapping handwritten PartialEq in the same package.",
+        example: "Warn: #[derive(Hash)] struct Key {} with a manual PartialEq. Pass: #[derive(PartialEq, Hash)] struct Key {}",
+        limitation: "Receiver overlap does not prove a violation. Derive both traits or implement both consistently.",
     },
 ];
 

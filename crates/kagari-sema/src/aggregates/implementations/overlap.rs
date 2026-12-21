@@ -8,7 +8,7 @@ use crate::{
         implementations::ImplementationSignature,
     },
     declarations::Declarations,
-    language::attributes::DERIVABLE,
+    language::DERIVABLE,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -23,6 +23,7 @@ use kagari_source::{
     source::SourceFile,
 };
 use kagari_types::ty::{
+    Ty,
     matching::{impl_headers_overlap, validate_overlap_header_shape},
     substitution::TypeTransformError,
 };
@@ -30,6 +31,25 @@ use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
 
 #[cfg(test)]
 mod tests;
+
+impl<'a> CatalogView<'a> {
+    /// Finds visible implementations of a trait whose receiver may overlap a
+    /// checked receiver pattern. This compares receivers across traits for
+    /// tooling, ignoring trait arguments and bounds. It does not prove selection.
+    pub fn implementations_overlapping_receiver<'probe>(
+        &'probe self,
+        trait_id: &DefinitionId,
+        receiver: &'probe Ty,
+        cancel: &'probe CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
+    {
+        self.trait_implementations(trait_id, Some(receiver), cancel)
+            .filter(move |candidate| match candidate {
+                Ok(row) => impl_headers_overlap(receiver, &[], &row.for_type, &[]),
+                Err(_) => true,
+            })
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ImplementationOverlapIndex<'a> {

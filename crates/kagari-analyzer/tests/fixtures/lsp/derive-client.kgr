@@ -1,0 +1,12 @@
+use core::fmt::Debug;
+use core::hash::Hash;
+
+use crate::model::Key;
+
+fn read(value: Key<i32, bool>) -> i64 {
+    value.hash()
+}
+
+fn automatic(value: Key<fn() -> i32, bool>) {
+    value.debug();
+}

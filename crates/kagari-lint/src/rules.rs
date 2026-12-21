@@ -1,4 +1,4 @@
-//! Rule predicates use syntax spelling and HIR-owned identity/validity facts.
+//! Rule predicates use syntax spelling and checked semantic facts.
 
 use crate::{
     Finding, FindingKind, LintError,
@@ -7,11 +7,19 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_hir::hir::item::Item;
-use kagari_sema::db::ModuleView;
-use kagari_source::identity::FileSpan;
+use kagari_sema::{
+    AnalyzedModule,
+    db::{ModuleView, ProjectView},
+};
+use kagari_source::{
+    identity::FileSpan,
+    presentation::{DiagnosticLabel, LabelStyle},
+};
 use kagari_syntax::ast::{borrow::Ast, misc::ParamList, visit::NodeRef};
+use kagari_types::language::Protocol;
 
 pub(crate) fn collect(
+    snapshot: &ProjectView,
     file: &ModuleView<'_>,
     out: &mut Vec<Finding>,
     cancel: &CancellationToken,
@@ -34,6 +42,9 @@ pub(crate) fn collect(
         })
         .collect();
     let declarations_eligible = file.declarations_eligible(cancel)?;
+    if declarations_eligible {
+        derived_hash(snapshot, facts, out, cancel)?;
+    }
     let syntax = file.syntax();
     for node in syntax.descendants() {
         cancel.check()?;
@@ -114,6 +125,64 @@ pub(crate) fn collect(
     Ok(())
 }
 
+fn derived_hash(
+    snapshot: &ProjectView,
+    facts: &AnalyzedModule,
+    out: &mut Vec<Finding>,
+    cancel: &CancellationToken,
+) -> Result<(), LintError> {
+    let mut requests = facts.declarations.derived_impls().peekable();
+    if requests.peek().is_none() {
+        return Ok(());
+    }
+    let catalog = facts.aggregates.scope(cancel)?;
+    let Some(eq) = catalog.language_trait(Protocol::PartialEq) else {
+        return Ok(());
+    };
+    for (id, request) in requests {
+        cancel.check()?;
+        if request.protocol != Protocol::Hash {
+            continue;
+        }
+        let Some(hash) = catalog.implementation_signature(id) else {
+            continue;
+        };
+        let Some(span) = facts.lowered.source.span(request.site) else {
+            continue;
+        };
+        let mut labels = Vec::new();
+        for candidate in
+            catalog.implementations_overlapping_receiver(&eq.declaration, &hash.for_type, cancel)
+        {
+            let manual = &candidate?.id;
+            if manual.module().package() == id.module().package()
+                && let Some(owner) = snapshot.module_by_identity(manual.module())
+                && owner.declarations().impl_target(manual).is_some()
+                && let Some(span) = owner.implementation_location(manual)
+            {
+                labels.push(DiagnosticLabel {
+                    span,
+                    style: LabelStyle::Secondary,
+                    message: "handwritten `PartialEq` implementation".into(),
+                });
+            }
+        }
+        if !labels.is_empty() {
+            let rule = LintId::DerivedHashWithManualEq.rule();
+            out.push(Finding {
+                kind: FindingKind::Rule {
+                    rule,
+                    source_level: None,
+                },
+                span: Some(span),
+                message: rule.rationale.into(),
+                labels,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn declaration_parameters(
     file: &ModuleView<'_>,
     parameters: Ast<'_, ParamList>,
@@ -162,5 +231,6 @@ fn push(id: LintId, span: FileSpan, message: String, out: &mut Vec<Finding>) {
         },
         span: Some(span),
         message,
+        labels: Vec::new(),
     });
 }

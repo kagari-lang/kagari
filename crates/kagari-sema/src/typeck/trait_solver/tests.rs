@@ -6,7 +6,7 @@ use crate::{
             ImplementationSearchError, ImplementationSearchLimits,
             search::{
                 BoundCheck, ProjectionFailure, ProjectionOutcome, ProofOutcome, RootSearch,
-                SearchCost,
+                SearchCost, SelectionOutcome,
             },
         },
     },
@@ -185,10 +185,12 @@ fn selection_replay_leaves_only_the_remaining_budget_for_associated_outputs() {
         .unwrap();
     assert_eq!(arguments, [receiver.clone(), destination]);
 
-    let applied = solver
+    let SelectionOutcome::Unique(applied) = solver
         .declared_interface(&requested, &receiver, &bounds, limits(4, 4))
         .unwrap()
-        .unwrap();
+    else {
+        panic!("expected the selected Reverse implementation");
+    };
     assert_eq!(applied.associated_types.get(member), Some(&i32_ty));
 }
 
@@ -321,14 +323,14 @@ fn standard_assumption_hit_still_requires_depth() {
     let exhausted = Err(ImplementationSearchError::LimitExceeded);
 
     assert_eq!(standard(0), exhausted);
-    assert_eq!(standard(1), Ok(true));
+    assert_eq!(standard(1), Ok(ProofOutcome::Proven));
     let key = ProofGoal::Standard(ScopeKind::Body, protocol, receiver.clone());
     assert_eq!(
         solver.caches.borrow().proofs[&key].cost.min_remaining_depth,
         1
     );
     assert_eq!(standard(0), exhausted);
-    assert_eq!(standard(1), Ok(true));
+    assert_eq!(standard(1), Ok(ProofOutcome::Proven));
 }
 
 #[test]

@@ -21,7 +21,7 @@ use kagari_types::names::NameNamespace;
 
 mod attribute;
 
-use self::attribute::lint_rule_context;
+use self::attribute::argument_context;
 
 #[cfg(test)]
 mod tests;
@@ -86,7 +86,7 @@ impl<'a> CompletionSite<'a> {
             if literal.lexical_kind() == TokenKind::String && literal.text().starts_with('"') {
                 let replacement = literal.span();
                 let enclosing = enclosing_nodes(body, replacement, cancel)?;
-                if let Some(segments) = lint_rule_context(&enclosing, offset) {
+                if let Some(segments) = argument_context(&enclosing, offset, true) {
                     return Ok(Some(Self {
                         kind: SiteKind::Attribute { segments },
                         prefix: &text[replacement.start + 1..offset],
@@ -199,7 +199,7 @@ fn classify<'a>(
             || previous.is_some_and(|(_, token)| {
                 matches!(token.lexical_kind(), TokenKind::LParen | TokenKind::Comma)
             }))
-            && let Some(segments) = lint_rule_context(enclosing, offset)
+            && let Some(segments) = argument_context(enclosing, offset, false)
         {
             return Ok(Some(SiteKind::Attribute { segments }));
         }

@@ -1,0 +1,9 @@
+use core::cmp::PartialEq;
+
+use crate::model::Key;
+
+impl PartialEq for Key<i32, bool> {
+    fn eq(self, other: Self) -> bool {
+        self === other
+    }
+}

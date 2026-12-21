@@ -144,9 +144,10 @@ cargo run --locked -p kagari-cli --bin kg -- lint --list-rules
 cargo run --locked -p kagari-cli --bin kg -- lint --explain unnecessary_var
 ```
 
-These commands need no project and do not execute scripts. The current six rules
-cover unused bindings/parameters, unnecessary `var` and naming conventions. Rule
-help explains their actual scope and exemptions. `-A RULE`, `-W RULE` and
+These commands need no project and do not execute scripts. The linter
+checks unused bindings and parameters, unnecessary `var` and naming conventions.
+It also warns when derived Hash overlaps handwritten PartialEq.
+Use `kg lint --explain derived_hash_with_manual_eq` for guidance. `-A RULE`, `-W RULE` and
 `-D RULE` change an optional rule's level; `-D warnings` promotes remaining
 warnings. None can suppress a required parser or type error. There is no autofix
 mode.

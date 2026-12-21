@@ -31,12 +31,9 @@ pub(crate) enum ProofOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SelectionOutcome {
-    Unique {
-        implementation: DefinitionId,
-        substitution: TypeSubstitution,
-    },
-    None,
+pub(crate) enum SelectionOutcome<T = (DefinitionId, TypeSubstitution)> {
+    Unique(T),
+    Unmatched(Option<DefinitionId>),
     Ambiguous,
 }
 
@@ -176,10 +173,7 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
             }
             budget.missing_member = None;
             Ok(match catalog.count_with(&required, &actual, budget)? {
-                0 => budget
-                    .missing_member
-                    .take()
-                    .map_or(ProofOutcome::Unsatisfied, ProofOutcome::MissingMember),
+                0 => budget.unsatisfied(),
                 1 => ProofOutcome::Proven,
                 _ => ProofOutcome::Ambiguous,
             })
@@ -194,6 +188,7 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
         self.run(|catalog, budget| {
             budget.observe_application(interface);
             budget.observe_type(receiver);
+            budget.missing_member = None;
             let mut matches = catalog.explicit_applications(
                 interface,
                 receiver,
@@ -201,13 +196,10 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
                 budget,
             )?;
             Ok(match matches.len() {
-                0 => SelectionOutcome::None,
+                0 => SelectionOutcome::Unmatched(budget.missing_member.take()),
                 1 => {
                     let (implementation, substitution) = matches.pop().expect("one match");
-                    SelectionOutcome::Unique {
-                        implementation: implementation.id.clone(),
-                        substitution,
-                    }
+                    SelectionOutcome::Unique((implementation.id.clone(), substitution))
                 }
                 _ => SelectionOutcome::Ambiguous,
             })
@@ -220,11 +212,12 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
         ty: &Ty,
     ) -> Result<ProofOutcome, ImplementationSearchError> {
         self.run(|catalog, budget| {
+            budget.missing_member = None;
             Ok(
                 if catalog.standard_holds(protocol, ty, &mut HashSet::default(), budget)? {
                     ProofOutcome::Proven
                 } else {
-                    ProofOutcome::Unsatisfied
+                    budget.unsatisfied()
                 },
             )
         })

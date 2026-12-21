@@ -381,6 +381,7 @@ newline = "preserve"
 [lint]
 unused_binding = "warn"
 unused_parameter = "warn"
+derived_hash_with_manual_eq = "warn"
 unnecessary_var = "warn"
 non_snake_case = "warn"
 non_upper_camel_case = "warn"
@@ -445,12 +446,18 @@ reported compiler rule or lint.
 
 | Rule | Scope and rationale | Warn / accepted example | Limits and exemptions |
 | --- | --- | --- | --- |
+| `derived_hash_with_manual_eq` | A derived Hash overlaps handwritten PartialEq in the same package. Equal keys must hash alike. | Manual comparison ignores a field but derived hashing includes it / derive both or implement both consistently | Uses coherence overlap, including sibling modules and generic receivers. Does not prove bound satisfiability or inspect method bodies. |
 | `unused_binding` | Local and pattern bindings with no resolved reads; distinct shadowed identities stay distinct | `val unused = record_event();` / `val _unused = record_event();` | Closure reads count; writes alone do not. An initializer may have effects, so deletion is never suggested. |
 | `unused_parameter` | Unread parameters of source function and closure bodies | `fn f(value:i32) {}` / `fn f(_value:i32) {}` | Excludes bodyless signatures, implicit `self`, and underscore names. |
 | `unnecessary_var` | Initialized local `var` with no rebinding | `var count=1; consume(count);` / `var count=1; count+=1;` | Direct/compound writes and nested closure writes count. Member mutation is not rebinding. Captured variables and deferred initialization are conservatively excluded. |
 | `non_snake_case` | Functions/methods, modules, fields, locals and parameters | `fn BadName() {}` / `fn good_name() {}` | Trait implementation methods follow the declaration and are exempt independently; the trait declaration itself can warn. |
 | `non_upper_camel_case` | Named types, traits, generic type parameters, associated types and enum variants | `struct bad_name {}` / `struct GoodName {}` | Acronyms such as `HTTPServer` are accepted; internal underscores are discouraged. |
 | `non_upper_case_globals` | Top-level and associated constants | `const limit:i32=1;` / `const LIMIT:i32=1;` | Ordinary `val` bindings are not constants. |
+
+The mixed implementation warning points at the selected `Hash` request.
+Related locations identify the handwritten implementations, including
+unopened siblings. Suppress it at the request when the two methods agree.
+Hash alone remains valid. The rule does not change type checking.
 
 Naming uses Unicode case predicates without normalizing identifiers or proposing
 ASCII conversions. The current identifier grammar is ASCII. Leading underscores

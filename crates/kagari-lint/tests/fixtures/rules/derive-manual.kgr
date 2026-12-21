@@ -1,0 +1,30 @@
+use core::cmp::PartialEq as Compare;
+use core::hash::Hash;
+
+use crate::model::{Allowed, Key as ModelKey};
+
+impl Compare for Allowed {
+    fn eq(self, other: Self) -> bool {
+        self === other
+    }
+}
+
+struct Key<T> {}
+
+impl<T> Compare for Key<T> {
+    fn eq(self, other: Self) -> bool {
+        self === other
+    }
+}
+
+impl<T> Hash for Key<T> {
+    fn hash(self) -> i64 {
+        0i64
+    }
+}
+
+impl Compare for ModelKey<i32> {
+    fn eq(self, other: Self) -> bool {
+        self.id == other.id
+    }
+}

@@ -1,8 +1,9 @@
+use super::implementations::public_derived_implementations;
 use crate::AnalyzerQueries;
 use crate::file::FileQueries;
 use crate::query_tests::{
     definition_path, fixture_module, project_packages, set_fixture, standard_documents,
-    with_standard_sources,
+    with_foundation, with_standard_sources,
 };
 use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity},
@@ -16,6 +17,38 @@ use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_syntax::ast::borrow::AstNode;
 use kagari_types::language::{Protocol, binding::option_declaration};
 use std::collections::{HashMap, HashSet};
+
+#[test]
+fn public_derive_headers_link_to_the_request_and_hide_private_types() {
+    let text = include_str!("../../tests/fixtures/lsp/derive-docs.kgr");
+    let mut sources = SourceDatabase::default();
+    let root = set_fixture(&mut sources, "mem://docs", fixture_module("pkg", &[]), text);
+    let cancel = Default::default();
+    let snapshot = SemanticDb::default()
+        .snapshot(with_foundation(sources.snapshot()), &cancel)
+        .unwrap();
+    let program = snapshot.check_program(root, &cancel).unwrap();
+    let entries = public_derived_implementations(&program, &cancel).unwrap();
+    assert_eq!(entries.len(), 2);
+    for (name, expected) in [
+        ("Public", "impl<T> Hash for Public<T> where …"),
+        ("Message", "impl<T> Hash for Message<T> where T: Hash"),
+    ] {
+        let row = entries
+            .iter()
+            .find(|row| row.receiver.name() == Some(name))
+            .unwrap();
+        assert_eq!(row.header, expected);
+        let start = text[..text.find(name).unwrap()].rfind("Hash").unwrap();
+        assert_eq!(
+            Some(row.site),
+            snapshot
+                .source(root)
+                .unwrap()
+                .span(Span::new(start, start + 4))
+        );
+    }
+}
 
 #[test]
 fn authored_standard_inventory_preserves_every_named_source_site() {

@@ -796,7 +796,9 @@ fn lint_cli_policy_required_errors_and_rule_help() {
     let project = Project::new();
     let list = project.run(&["lint", "--list-rules"]);
     assert!(list.status.success());
-    assert_eq!(String::from_utf8(list.stdout).unwrap().lines().count(), 6);
+    let rules = String::from_utf8(list.stdout).unwrap();
+    assert_eq!(rules.lines().count(), 7);
+    assert!(rules.contains("derived_hash_with_manual_eq (default: Warn, stage: Semantic)"));
     assert!(!project.0.join("target").exists());
     assert_eq!(
         project

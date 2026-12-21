@@ -1291,7 +1291,8 @@ and Iterator/Iterable, are listed alongside the six optional collection interfac
 [builtins](builtins.md). They use ordinary declaration identities, bounds and
 static method resolution. Intrinsic implementations are compiler/runtime owned;
 user definitions named Eq or Debug do not gain intrinsic behavior. Script Structs
-and enums may explicitly implement PartialEq/Eq/Hash under the [package orphan rule](#coherence-guidance).
+and enums may [derive](#derived-implementations) PartialEq, Eq and Hash or
+provide handwritten implementations under the [package orphan rule](#coherence-guidance).
 Eq inherits PartialEq, which must hold under the Eq implementation's bounds.
 Hash has no supertraits. HashMap keys and HashSet elements require both Eq and
 Hash for the concrete type. There are no identity defaults or implicit user-enum

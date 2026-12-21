@@ -94,7 +94,7 @@ impl CatalogView<'_> {
             if !roots.contains(applied)
                 && matches!(
                     RootSearch::new(self, search)?.select(applied, ty)?,
-                    SelectionOutcome::Unique { .. }
+                    SelectionOutcome::Unique(_)
                 )
             {
                 roots.push(applied.clone());

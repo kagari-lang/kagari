@@ -98,6 +98,7 @@ pub(crate) fn scopes(
                         kind: FindingKind::InvalidPolicy,
                         span: file.source().span(span),
                         message,
+                        labels: Vec::new(),
                     });
                 }
                 continue;
@@ -227,7 +228,7 @@ impl Policy {
             notes: vec![note.into()],
             helps: Vec::new(),
             suggestions: Vec::new(),
-            labels: Vec::new(),
+            labels: finding.labels.clone(),
         })
     }
 }

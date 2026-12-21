@@ -122,8 +122,8 @@ order of key callbacks. Nested reads are allowed during a probe, but writing
 to that table traps, even through an alias. A callback trap leaves the pending
 edit unapplied without undoing earlier effects elsewhere.
 
-For a user struct or enum key, implement `PartialEq`, `Eq` and `Hash` explicitly
-in its defining module. `Eq` promises an equivalence relation, and equal keys
+For a Script struct or enum key, use `#[derive(PartialEq, Eq, Hash)]` when
+all members should participate. You can also write the methods yourself. `Eq` promises an equivalence relation, and equal keys
 must produce equal hashes. Having an object identity alone does not supply those
 implementations. Floats do not supply `Eq + Hash`.
 
