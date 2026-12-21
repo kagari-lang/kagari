@@ -1,0 +1,642 @@
+# Built-in derive for Script types
+
+**Implementation plan · DR00–DR09.** The next step is DR00. The independent
+[Hash contract](spec/value-semantics.md#explicit-struct-and-enum-implementations)
+is a separate prerequisite. Today `#[derive(...)]` still produces
+`E0059`. Examples below describe the target. The
+[roadmap](implementation-roadmap.md#implementation-order) owns scheduling.
+
+| Work | Starting point | Required result |
+| --- | --- | --- |
+| DR00 | [Contract and controls](#dr00--freeze-the-contract-and-establish-controls) | Handwritten witnesses pass, including nested Hash-only calls. |
+| DR01–DR03 | [Requests and declarations](#dr01--capture-requests-and-diagnostic-sites) | One checked set of implementations with stable identities and sufficient predicates. |
+| DR04–DR06 | [Method lowering](#dr04--lower-partialeq-and-admit-eq) | Three executable methods and one marker obey ordinary call and effect rules. |
+| DR07 | [Products and activation](#dr07--integrate-products-invalidation-and-publication) | Source, imported templates and live updates agree before public activation. |
+| DR08–DR09 | [Tools and acceptance](#dr08--integrate-tools-and-the-mixed-implementation-lint) | Diagnostics, navigation, execution and measured costs are verified. |
+
+## One example from declaration to lookup
+
+A game identifies a player by the pair of server and local IDs. The proposed
+declaration supplies four implementations, including diagnostic text.
+
+```kagari
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct PlayerKey {
+    val server: i32,
+    val id: i64,
+}
+```
+
+1. The compiler registers four ordinary implementations for `PlayerKey`.
+   Only three have methods. `Eq` promises an equivalence relation.
+2. Inserting `PlayerKey { server: 2, id: 7 }` into a map computes a hash from
+   both fields in that order. The map uses the hash to narrow the search.
+3. A fresh object with the same values finds the entry. The selected `eq`
+   compares `server` and then `id`. A different server stops comparison
+   before reading either `id`, even if the hashes collide. Object identity
+   (`===`) is unchanged.
+4. Calling `debug()` on the key produces `PlayerKey { server: 2, id: 7 }`.
+   The map never formats a key merely to look it up.
+
+Use `#[derive(Hash)]` alone when only a hash code is needed. It grants neither
+`==` nor key eligibility. A function accepting `T: Hash` can call `value.hash()`.
+The [map](../library/std/std/collections/hash/map.kgr) and
+[set](../library/std/std/collections/hash/set.kgr) independently require
+`Eq + Hash`. A hash code can collide and has no persistence guarantee.
+
+## Surface and policy
+
+Accept one nonempty outer `#[derive(...)]` list on a Script struct or enum,
+including generic declarations, empty structs and unit, positional or named
+variants. Allow a trailing comma. Each argument is one unqualified name from
+the table below. List order has no effect. Resolve those names directly to
+canonical Core [protocol identities](../crates/kagari-types/src/language.rs).
+Import aliases and locally declared traits named `Hash` cannot redirect a
+request. Ordinary method calls still follow normal scope and resolution rules.
+
+| Request | Required of each field or payload | Supplied member |
+| --- | --- | --- |
+| `Debug` | `Debug` | `fn debug(self) -> String` |
+| `PartialEq` | `PartialEq` | `fn eq(self, other: Self) -> bool` |
+| `Eq` | `Eq` plus the usual `Self: PartialEq` parent proof on the enclosing type | No method |
+| `Hash` | `Hash` | `fn hash(self) -> i64` |
+
+Each request is explicit. In particular, `#[derive(Eq)]` works with an
+applicable handwritten `PartialEq`. Without one, suggest adding `PartialEq`
+to the list. Never add it silently. Floats admit `PartialEq` but lack `Eq`
+and `Hash`. All fields participate, including private and mutable fields.
+Deriving `Debug` can expose private contents. Use a manual implementation
+when any field needs redaction.
+
+Reject duplicate lists or names, empty lists, literals, paths with qualifiers,
+named arguments, nested lists and unsupported names at their own spans.
+Reject attributes on fields, variants, aliases, traits, impls, functions,
+Host and opaque Native types. No field options, custom derives, user code
+execution during compilation or changes to the Rust host binding macros.
+Keep `Display`, ordering, copying, defaults and serialization outside this
+first list. They require separate choices about public representation,
+ordering, ownership or construction.
+
+### Mixing handwritten and generated methods
+
+The same protocol cannot have overlapping implementations. Use the existing
+package-wide coherence check, including across sibling modules. Show both sites.
+Different protocols may have different bounds.
+
+The compiler cannot prove that arbitrary code obeys the
+[equal-hash law](spec/value-semantics.md#hash-containers-and-user-obligations).
+For example, comparison by `id` alone treats two labels for one player as equal.
+A generated hash that also uses `label` can put the two keys in different buckets.
+**Recommended default for DR00.** Warn through the linter when generated `Hash`
+overlaps handwritten `PartialEq` on the same receiver. Recommend implementing
+both manually or deriving both. Keep standalone `Hash` legal and warning-free.
+Handwritten hashes still carry the same law. A hash may ignore a field that
+comparison uses, at the cost of more collisions.
+
+## Conditional and recursive implementations
+
+```kagari
+#[derive(PartialEq, Eq, Hash)]
+struct Key<T> {
+    val value: T,
+}
+```
+
+The three headers are equivalent to the following, with ordinary method
+bodies omitted here.
+
+```text
+impl<T: PartialEq> PartialEq for Key<T>
+impl<T: Eq>        Eq        for Key<T>
+impl<T: Hash>      Hash      for Key<T>
+```
+
+* Keep the type's original constraints. Derive additional predicates per
+  implementation from the actual declared member types. A field of type
+  `Wrapper<T>` requires `Wrapper<T>: Hash`. An unused parameter needs no
+  bound. Preserve projections and [composite predicates](spec/traits.md).
+  Never strengthen the type definition or unrelated implementations.
+* Check every variant even if unused. Discharge closed obligations while
+  checking the declaration, after resolving recursive groups. Point an
+  unsupported concrete field such as `score: f64` at its type and relate
+  it to the requested `Hash`. Check open
+  predicates on application and report the unsatisfied member at the use.
+* Register candidate headers before checking bodies. For
+  `enum Chain<T> { End, Next(T, Chain<T>) }`, the next link calls the
+  same implementation. Only `T` adds a member requirement. Do not put
+  `Chain<T>: Hash` on its own header or recursively expand its fields.
+  For mutual recursion, propagate external requirements over the participating
+  declarations until unchanged. Reuse ordinary candidate selection and
+  recursion diagnostics. A cyclic proof by itself cannot discharge a missing
+  external requirement. Detect growing substitutions during header inference
+  before they can exhaust the solver. Preserve later specialization checks.
+* Recursive values follow ordinary call depth, traps and cancellation.
+  No implicit cycle detection, identity shortcut or new recursion quota.
+  Users needing graph equality or cycle-aware output must define it.
+
+## Ownership and data flow
+
+```text
+authored attribute and member sites
+  -> HIR attribute facts
+  -> Sema registers impl headers and checks member obligations
+  -> ordinary method selection and reachable instances
+  -> compiler emits a body from the checked member order
+  -> MIR -> Compact -> existing VM / JIT / AOT paths
+```
+
+| Owner | Responsibility | What crosses the boundary |
+| --- | --- | --- |
+| Syntax and HIR | Reuse the [outer attribute grammar](spec/syntax.md#module-structure) and [attribute facts](../crates/kagari-hir/src/hir/attribute.rs). Recognize the supported form at attribute validation. Preserve the request and member spans. | Type owner, requested protocol and source sites. No generated source file or reparse. |
+| Sema | Create implementation and method declarations beside authored headers, before coherence, [parent checks](../crates/kagari-sema/src/typeck/supertraits.rs) and body checking. Reuse the existing catalog, member types, visibility and trait solver. | Ordinary checked signatures and constraints. A generated body origin refers to the owning declaration and protocol. Keep one authoritative member list. |
+| Compiler | Honor ordinary entry and interface roots. Specialize generics on demand. Apply the checked member requirements through existing concrete selection and instance planning. | Normal MIR calls, tests, branches, joins and returns. No `Eq` body. |
+| Execution | Verify, link and execute those operations as usual. | No derive opcode, runtime attribute lookup, field reflection, backend allowlist or change to key storage. |
+
+Do not synthesize source strings or clone the whole type into each method.
+Match each request by its declaring type and canonical trait, then use
+the trait member to identify its method. DR02 maps those logical keys to
+ordinary anonymous impl occurrences. A list reorder preserves call targets.
+A changed field list may change both the body and its predicates.
+
+### Observable method behavior
+
+**PartialEq.** For structs, emit the equivalent of the following body.
+
+```kagari
+fn eq(self, other: Self) -> bool {
+    self.server == other.server && self.id == other.id
+}
+```
+
+Read each pair left to right immediately before its comparison. An earlier
+callback can mutate a later field through an alias or trap. Loading every
+field before invoking the first callback would change the result. Empty
+structs compare equal. For enums, test the tags first and dispatch once on the
+shared variant. Compare only its payload, in declaration order. Two occurrences
+of the same unit variant compare equal. Avoid a cross-product of variant pairs.
+
+**Hash.** Read and hash each member once in declaration order, including only
+the active payload. Include symbolic enum and variant identity as in existing
+[member composition](spec/value-semantics.md#member-composition). Use the
+empty sequence for an empty struct. Never mix in object addresses or runtime
+slots. Reuse the [compiler's composition logic](../crates/kagari-compiler/src/source/lower/expr/equality.rs)
+for combining results. A surviving `MakeTuple` reaches the
+[VM heap](../crates/kagari-runtime/src/vm/aggregate.rs). Measure how often
+it survives lowering and executes. Keep any change to the mixer common
+to composite hashing and verify the existing outcomes.
+
+**Debug.** Emit the type name, field labels and member text in declaration
+order. Use `Empty {}`, `Event::Idle`, `Event::Move(2, 7)` and
+`Event::Hit { id: 7 }` as formatting witnesses. Select each direct member's
+`Debug` once, left to right, and assemble the result through the existing
+string-parts join. Avoid repeated concatenation of growing prefixes.
+The explicit generated method takes ordinary precedence when applicable.
+Preserve [automatic Debug](spec/builtins.md) where no explicit method applies.
+Automatic formatting of a nested tuple or enum continues to inspect data
+without invoking custom methods inside it. No interpolation grammar changes.
+
+## Separate compilation, reload and tools
+
+* Follow [checked library admission](spec/artifacts.md#checked-library-admission).
+  Project declarations and generic templates through `.kmeta`. Keep ordinary
+  dependencies and physical grammar in `.kimpl`. Reconstruct derived origins
+  from the checked declaration when importing the pair. Downstream
+  specialization must work without upstream source, including private
+  fields. Keep their visibility unchanged. Final KBC needs only normal code
+  and references. Specify any necessary product changes before implementation.
+* Track dependencies on the owner shape, ordered members, selected protocols
+  and generated bodies. Adding a request changes candidate availability.
+  A body change with unchanged signatures invalidates body consumers, including
+  inlined copies. A whitespace edit moves spans without changing semantic
+  identities. Reuse ordinary invalidation and publication checks.
+* Preserve [live call selection](spec/module-activation.md#live-installations-and-call-selection).
+  Ordinary inner calls select current methods. Admitted frames and created
+  closures retain their selected bodies. Reject incompatible edits before
+  publication. A compatible reload can still change behavior. Changing
+  equality or hashes for resident keys violates the key
+  contract. There is no automatic reindexing.
+* Show conditional impls and inferred bounds in hover and generated API docs.
+  Navigate from method uses to the requested name on the type. Attribute
+  errors belong to that request, and member failures also show the field.
+  Preserve list order and comments through formatting. Lints should not
+  treat generated bodies as editable source.
+
+## Architecture review
+
+The useful boundary is the checked implementation. A caller of `Key<T>.hash`
+needs the same candidate, bounds, member identity and code whether a person
+wrote the method or requested it. Only the source of the body differs.
+A second resolver, generated source file or tool-specific list of impls
+would give those callers different answers after edits.
+
+| Finding in the current tree | Decision and owner |
+| --- | --- |
+| [HIR lowering](../crates/kagari-hir/src/lower/attribute.rs) stores the full attribute span. The [argument](../crates/kagari-hir/src/hir/attribute.rs) has no individual site. [Sema](../crates/kagari-sema/src/language.rs) recognizes `meta` and `lang`. | Keep parsing and recovery. Retain argument locations through lowering and give Sema ownership of the allowlist. |
+| [Registration](../crates/kagari-sema/src/aggregates/implementations.rs) maps authored function IDs to definitions. [Cross-module overlap](../crates/kagari-sema/src/aggregates/implementations/overlap.rs) walks HIR impls directly. | Adding a catalog row alone would bypass conflict detection. Keep authored HIR intact. Extend the declaration inventory and expose both origins to semantic consumers. |
+| [Impl identity](../crates/kagari-hir/src/imports/declared.rs) uses unnamed occurrences. [Executable validation](../crates/kagari-exec/src/exec_types/verify.rs) constrains their shape. [Reload](../crates/kagari-sema/src/program/update/implementations.rs) aligns written headers. | Reserve ordinary occurrences for generated impls in the same module. Keep request matching separate from physical numbering. No named synthetic wire IDs. |
+| [The planner](../crates/kagari-compiler/src/source/lower/instances.rs) routes missing authored functions to defaults. `InstanceBody::Protocol` identifies an intrinsic adapter. [Seeding](../crates/kagari-compiler/src/source/lower/lifecycle.rs) includes non-generic methods and interface tables. | A derived method is a named Script target. Add the checked origin to named dispatch before the default fallback. Reuse planning and emission helpers. Preserve existing roots. |
+| [Protocol selection](../crates/kagari-compiler/src/source/lower/instances/selection.rs) probes `PartialEq` in `has_custom_protocol` even for `Hash`. [Composition](../crates/kagari-compiler/src/source/lower/expr/equality.rs) stages tuple and enum operands before callbacks. | Repair shared selection before deriving Hash. For mutable structs, load each member at its actual use. Preserve existing tuple and enum semantics. |
+| [Library projection](../crates/kagari-compiler/src/source/unit.rs) uses [authored body evidence](../crates/kagari-compiler/src/source/provenance/update/library.rs). Export, update and [ABI lowering](../crates/kagari-compiler/src/source/lower/abi.rs) enumerate authored items. | Project the checked declaration and dependencies once. Reuse grammar admission and compare regenerated records. Keep generated operations out of authored token inventories. |
+
+**Removal and migration.** Replace authored-only iteration where it claims
+to enumerate all implementations. Keep authored iteration for editing and
+source tokens. Replace the equality-only probe in shared selection.
+Preserve coherence, independent product admission, current provider
+selection, GC roots, cancellation and checked resource limits. This change
+needs no new cache or runtime switch.
+
+## Implementation and acceptance
+
+**Prerequisite for DR00.** The review used local changes that let Sema
+rely on the declared `Eq: PartialEq` parent and accept independent `Hash`
+implementations. Verify that those changes are present before running
+the controls on a fresh checkout. The
+[parent check](../crates/kagari-sema/src/typeck/supertraits.rs) owns the proof.
+Existing local controls covered a missing parent, standalone hashing,
+`E0225` for either container without `Eq`, and stripped VM standard-trait
+execution. Reuse those results for unchanged paths.
+
+**Review control for DR00.** The existing Windows debug `kg` binary,
+running `kg run main.kgr` with the default VM, exposed a prerequisite
+failure. Give `Leaf` a mutable `calls: i32` initialized to zero. Its only
+impl is `Hash`. Increment `calls` and return `7i64` in `hash`. Let
+`through<T: Hash>(x: T)` return `x.hash()`. Evaluate each expression in a
+fresh program and return `40 + x.calls`. The second run adds only a
+handwritten `PartialEq` comparing the counters. Neither run uses derive.
+
+| Expression | Hash alone | With PartialEq |
+| --- | --- | --- |
+| `x.hash()`, `through(x)` | 41 | 41 |
+| `(x, 1).hash()`, `through((x, 1))` | BytecodeLowering, `compact hash operand or result` | 41 |
+| `Some(x).hash()` | MirLowering, `InvalidGraph` | 41 |
+
+The [Compact operand contract](../crates/kagari-bytecode/src/word/hashing.rs)
+excludes object leaves from primitive tuple hashing. The equality probe
+can misclassify that tuple. The enum failure needs its own MIR trace.
+Recheck both on a fresh build in DR00. This probe used a prebuilt binary
+and establishes neither a single cause nor a passing current build.
+
+**Sequence.** All ten steps are pending. Complete DR00 first. DR01–DR03
+supply one checked input to DR04–DR06. DR07 integrates those methods with
+independent consumers. DR08 completes tools. DR09 closes acceptance.
+Keep DR01–DR06 internal to the implementation branch. Exercise pending
+requests at their owners with test inputs. Keep normal public compilation
+rejecting the attribute until bodies and products are ready. Switch the
+ordinary entry points together in DR07 and remove temporary test entry
+paths. If a slice cannot build separately, land it with its direct
+consumer. No public feature flag, placeholder body or unchecked stub.
+
+### DR00 · Freeze the contract and establish controls
+
+* Settle the four-name list, single-list syntax, exact target kinds, private
+  fields, manual mixing warning and automatic Debug precedence described
+  above. Update [syntax](spec/syntax.md#module-structure),
+  [traits](spec/traits.md#coherence-guidance), [value semantics](spec/value-semantics.md#member-composition)
+  and [formatting](spec/builtins.md#primitive-operations-and-formatting)
+  with proposed examples distinguished from currently accepted input.
+* Trace a handwritten `PlayerKey` and a generic enum through checking,
+  direct and bounded calls, interface construction, library export and
+  reload. Keep their observable behavior as the independent oracle.
+  Reuse the [recursive fixture](../crates/kagari/tests/fixtures/language/standard_traits/explicit_recursive_enum_protocols_compose_with_member_operations.kgr).
+* Reproduce the review control above in the standard trait fixtures.
+  Inspect the selected plan and first invalid operation separately for
+  tuple and Option. Repair shared dispatch as a prerequisite within
+  DR00. Check the requested protocol, stop at an applicable explicit
+  method, and descend only through intrinsic composition. Include a user
+  enum whose manual hash ignores an `f64` payload. Keep Compact checks,
+  equality selection and container eligibility intact. Require exactly
+  one callback on each path, regardless of the presence of PartialEq.
+
+**Exit.** Record decisions and discrepancies here. Match each observed
+failure to its repair step. Require a baseline with the expected method
+calls, exact text, trap location and key lookup results before comparison.
+
+### DR01 · Capture requests and diagnostic sites
+
+* Reuse the outer-attribute grammar and [name validation](../crates/kagari-sema/src/db/declarations.rs).
+  Carry argument sites in the matching lowering's source map, including
+  missing positions. Reuse parsed tokens for qualified names and recovery.
+  Keep offsets out of [semantic fingerprints](../crates/kagari-hir/src/hir/item/fingerprint/attribute.rs).
+* Split request recognition from binding. The module graph currently
+  precedes name validation and language item collection. Have Sema
+  classify the target and spelling once from lowered attributes before
+  allocating impl occurrences. Pass the valid request slots to the
+  declaration builder without requiring HIR to resolve Core. Retain
+  authored order for tools and canonical order for registration.
+  Bind to the checked Core role and method only when available in DR02.
+  Leave `lang`, `meta` and `tool::` handling intact.
+
+**Exit.** Extend [lowering](../crates/kagari-hir/src/tests/lower.rs) and
+[declaration tests](../crates/kagari-sema/src/db/declarations/tests.rs).
+Check exact request and related spans after a comment edit, duplicates,
+a malformed argument followed by a valid item, a wrong target and a
+shadowing local trait. Recovery must preserve the following declaration.
+An invalid list must publish no partial candidates.
+
+### DR02 · Register implementations and named methods
+
+* Before signature publication, allocate requests in the defining module.
+  Use the existing anonymous impl occurrence space. On a fresh build,
+  allocate authored impls first and derived impls in canonical owner and
+  protocol order. Extend the inventory and inverse mapping to cover the
+  combined count with checked conversions. The inverse lookup distinguishes
+  an authored `ImplId` from a request slot. Never index authored headers
+  with a generated occurrence. On update align old logical keys before
+  assigning fresh occurrences across both origins, even in a module
+  containing only derived implementations. DR07 checks admissibility.
+* Rebind the type parameters and declared constraints to the impl owner.
+  Substitute `Self` in the checked Core member signature. Record the member
+  definition under the impl, with a derived origin pointing to the type
+  and protocol. `Eq` creates only a header. Use the catalog's normal
+  method map and type index. Keep source-only function IDs on authored
+  rows. Resolve generated signatures by definition in method lookup,
+  bound calls, imports, operator selection and interface construction.
+* Feed the same rows and request sites through [local overlap](../crates/kagari-sema/src/typeck/check/trait_surface.rs),
+  sibling overlap, orphan, standard override and supertrait checks. Stage
+  the complete set before DR03 solves predicates. Publish only finalized
+  rows. Use one source of member names, types and declaration order.
+
+**Exit.** Check clashes with a handwritten blanket impl in the same and
+a sibling module, both sites, distinct owners of equal short names, an
+empty marker, earlier authored insertions during reload and list reorder.
+No alias or same-named trait redirects the Core request. Check missing
+and malformed Core roles, absence of partial candidates and a successful
+retry after restoring Core.
+
+### DR03 · Solve conditional and recursive bounds
+
+* Build requirements per receiver and protocol from resolved member types.
+  Normalize aliases and projections using the existing [solver](../crates/kagari-sema/src/typeck/trait_solver.rs).
+  Preserve open composite predicates. Check independent closed
+  obligations once and defer recursive checks until headers are sealed.
+  Keep the member witness for a use-site diagnostic. Solve the parent
+  requirement under the final `Eq` bounds, including handwritten parents.
+* Build recursive edges from actual obligations. Decompose built-in tuples
+  and Core enums through their protocol rules. An explicit wrapper exposes
+  only the prerequisites of its selected implementation. Preserve an open
+  composite predicate unless it closes a recursive path. For example,
+  `Node<T>` with `next: Option<Node<T>>` and `value: T` needs `T: Hash`.
+  Retaining `Option<Node<T>>: Hash` would make ordinary lookup reenter
+  the same unsolved obligation. An unconditional manual `Wrapper<T>: Hash`
+  instead ends the search, even if the wrapper stores `T`.
+* Within a strongly connected component, translate
+  external predicates into each impl's binders and propagate only new
+  facts until stable. A same-application back edge can stand for a
+  recursive method call only after the component's external obligations
+  hold. Never treat general solver reentry as success. Preserve independent
+  manual requirements and the protocol-specific fallback rules. After
+  sealing the headers, prove the original member obligations against the
+  completed catalog under each final binder. This checks the inferred
+  predicates without relaxing [ordinary cycle rejection](../crates/kagari-sema/src/aggregates/implementations.rs).
+* Check substitution growth before enqueuing larger types. Use existing
+  type construction and search limits, cancellable worklists and checked
+  allocation. Diagnose unrepresentable expansion at the recursive field.
+  Release temporary edges after sealing the component. Retain only
+  dependencies required for invalidation.
+
+**Exit.** Cover a phantom parameter, `Wrapper<T>`, an associated projection,
+a concrete float in an unused variant, `Chain<T>`, and mutual recursion
+with a bound introduced only on the far side. Require `Node<i32>: Hash`,
+reject `Node<f64>: Hash` and retain a conditional wrapper's additional
+requirements. Test a missing external proof, growing substitution,
+cancellation and a valid retry. A same-type cycle in data still uses
+ordinary runtime depth handling.
+
+### DR04 · Lower PartialEq and admit Eq
+
+* Extend [checked input](../crates/kagari-sema/src/compile_input/program.rs),
+  [baseline symbols](../crates/kagari-compiler/src/source/admission/baseline.rs)
+  and module contracts with the finalized semantic rows. Resolve the
+  checked body origin by definition. Keep the ordinary instance key,
+  binder substitution, definition references, declaring module's access,
+  ancestry checks and diagnostic sites. Register the instance before
+  following recursive calls. Use the ordinary method target for calls
+  from outside the body. Inside it start at the members to avoid an
+  immediate call back to the outer method.
+* Lower equality in declaration order with a shared failure block and
+  a success join. For an enum, select a variant, confirm the second tag
+  and read only matching payloads. Preserve unreachable payload handling.
+  Share comparison and branch emission where it preserves read timing.
+  Attach synthetic operations to the request and member sites without
+  manufacturing editable source. Apply ordinary object safety to `Eq`
+  and `PartialEq`. Neither gains an interface value through derivation.
+* Share shape handling across DR04–DR06. Check all bounds under the
+  [Never rules](spec/syntax.md#never-type) before eliminating impossible
+  paths. After substitution, never project or materialize a `!` payload.
+  Use divergence for an impossible field read. Cover a zero-variant enum,
+  a struct containing `!` and `E<!>` for `enum E<T> { Live, Dead(T) }`.
+  Check ordinary diagnostics where a bound fails and valid Compact for
+  admitted cases. An unreachable field grants no exemption from typing.
+
+**Exit.** Compare distinct equal objects, a same-object comparison with
+a non-reflexive member, empty and unit cases, mismatch before a trapping
+member, and a first callback mutating the next field. Check callback log,
+result, retained effects and trap site. Verify `Eq` with and without a
+valid manual parent. Inspect the module for absence of an `Eq` body.
+
+### DR05 · Lower Hash through shared composition
+
+* Select the requested protocol on each direct member. Reuse the
+  [composition and symbolic tag](../crates/kagari-compiler/src/source/lower/expr/equality.rs)
+  path. Keep each field load next to its call and pass the resulting
+  hashes to the common combiner. Keep primitive and Core aggregate
+  behavior intact. Verify empty and wide inputs against the existing
+  tuple representation before committing to it. If it cannot express
+  a legal shape, resolve composition at the shared owner before enabling
+  that shape. Avoid a derive-specific arity limit.
+* Repeat the repaired DR00 paths with a derived outer type. Exercise
+  bounded generic calls and `Hash` interface calls, including a Hash-only
+  field. Keep the container's independent `Eq + Hash` constraints.
+
+**Exit.** Check the exact callback order, active variant, first trap,
+equal-key hash agreement, lookup with a fresh equivalent key, replacement
+and a controlled collision between unequal keys. Verify Hash-only use
+and missing `Eq` in both containers. Avoid testing for distinct hashes
+of unequal values or freezing process-specific hash numbers.
+
+### DR06 · Lower Debug and close body coverage
+
+* Resolve each direct member's standard `Debug` through the ordinary
+  explicit, generic, dynamic or automatic path. Use the existing
+  [string parts join](../crates/kagari-compiler/src/source/lower/expr.rs).
+  Keep type names and labels as literal parts. Budget output and check
+  cancellation through ordinary operations. Preserve callback order,
+  partial effects and nested automatic formatting.
+* Preserve [operation-specific limits](spec/bytecode/instructions.md).
+  Automatic structural Debug limits depth to 64 and output to 1 MiB.
+  Primitive formatting keeps its own limit. The generated method joins
+  strings with [checked u32 length and cancellation](../crates/kagari-runtime/src/vm/strings.rs).
+  Verify two valid parts whose combined output exceeds 1 MiB and an
+  oversized first formatting operation that traps before the second.
+* Drive dispatch from the selected method, including bound calls,
+  interpolation and a `Debug` interface. For a generic type with a
+  conditional generated method, verify both an applicable instance and
+  one whose member lacks `Debug`. The latter keeps the outer type's
+  ordinary automatic formatting when available. Check that a failing
+  callback never retries with the fallback. Preserve explicit manual
+  implementations on other types and the behavior of `Display`.
+
+**Exit.** Assert the exact struct and variant witnesses above, escaped
+member text, a private field, a custom formatter with effects and a
+nested automatic tuple. Exercise a later trap and verify no later call.
+Check one wide type for linear output assembly. Every accepted request
+must now have either its callable body or a methodless marker.
+
+### DR07 · Integrate products, invalidation and publication
+
+1. **Inventory and products.** Traverse generated signatures, bounds,
+   member references and template dependencies in the ordinary symbol,
+   ABI and library paths. Use the existing declaration as the recipe
+   for the method. Rebuild from the canonical attribute and checked
+   owner rather than serializing generated HIR. Verify the grammar
+   round trip preserves requests. Classify generated templates from
+   checked genericity. The [current split](../crates/kagari-compiler/src/source/provenance/update/library.rs)
+   uses an empty body token list to identify ordinary evidence. A generated
+   method has no authored body tokens in either partition. Project actual
+   references without inventing tokens. Keep ordinary dependencies in
+   the implementation section and template evidence in the interface.
+   Contrast a non-generic body edit with a template dependency edit in
+   the [digest tests](../crates/kagari-compiler/src/source/unit.rs).
+   If a record must change, specify producer, consumer, validation
+   and omission consequences first. Invalidate affected disposable
+   products and keep unpublished identifiers. No new KBC instruction.
+2. **Incremental compilation.** Track the owner shape, normalized request
+   set, inferred constraints, selected methods and ordinary caller
+   dependencies. Rebind spans on trivia edits. Compare changes to a
+   request, a field and a member implementation against a forced build.
+   Check a warm process and reopened products. Unrelated bodies should
+   remain reusable. Include the combined origin-to-occurrence mapping
+   in the [semantic cache key](../crates/kagari-sema/src/db/semantic_cache.rs)
+   and [supplier evidence](../crates/kagari-sema/src/db/supplier.rs).
+   Identical final text can have different installed numbering. Start
+   with only a derived `B`, then insert a fresh derived `A` ordered before
+   `B`. Compare with a clean build of both. Each history must select the
+   correct methods even when the numeric slots differ.
+3. **Publication.** Extend matching, provenance and change detection
+   for generated targets. Include modules without handwritten impls
+   in baseline symbols. Seed [installed applications](../crates/kagari-compiler/src/source/lower/changes.rs)
+   by method definition even when there is no authored `FunctionId`.
+   Compare checked relationships in [source admission](../crates/kagari-sema/src/program/update/declarations.rs).
+   A fresh build can change the set. A live update can reorder requests
+   or introduce a fresh outer type with its complete impls. Reject adding
+   or removing a relationship on an installed outer type, including a
+   previously unused request. Verify an installed generic target after
+   adding a new type with a handwritten impl and updating again.
+   Keep private dependencies in the defining package.
+   Edit a member formatter compatibly. A retained closure keeps its
+   selected body, but ordinary inner calls from it and a fresh caller
+   must both reach the updated formatter. Revalidate absorbed JIT
+   assumptions. Reject incompatible shapes or removed installed
+   implementations atomically. Keep resident-key behavior a user
+   obligation.
+4. **Activation.** Enable the ordinary source path once these checks
+   pass for the whole list. Remove temporary scaffolding and make
+   the DR00 specification describe implemented behavior.
+
+**Exit.** Extend [library coverage](../crates/kagari-cli/tests/libraries.rs)
+with a private member and a new downstream generic application after
+deleting supplier sources. Reject a mismatched pair and a changed dependency
+with consistent outer digests through independent reprojection. Check
+a stripped KBC without source or sidecars, a compatible update, a failed
+update and a subsequent valid update. Verify outputs, publication state
+and diagnostics. Keep external input checks independent of local reuse.
+
+### DR08 · Integrate tools and the mixed implementation lint
+
+* Feed completion, hover, definition lookup and public API documentation
+  from checked implementation facts. Show inferred bounds, route method
+  uses to the requested name, keep virtual supplier locations distinct
+  and avoid exposing private definitions or editable generated text.
+  Reuse formatter attribute layout. Preserve order, comments and recovery.
+* Implement the DR00 policy in `kagari-lint`. Compare generated Hash with
+  handwritten PartialEq by overlapping receiver applications within the
+  package, including siblings. Read the checked package index from the
+  same snapshot even when [linting selected files](../crates/kagari-lint/src/lib.rs).
+  Reuse overlap matching. Emit only for the selected Hash site and carry
+  the manual declaration's related `FileSpan` through [lint policy](../crates/kagari-lint/src/policy.rs).
+  Keep warning levels and suppression independent of Sema validity.
+
+**Exit.** Verify an edited request's new navigation range, inferred generic
+bounds, public docs, comment-preserving format idempotence, a cross-file
+warning and its suppression. Edit only the unopened sibling and require
+the open file's warning to appear or disappear in agreement with the CLI.
+Keep standalone Hash, both-generated, both-manual and disjoint receiver
+controls quiet.
+
+### DR09 · Verify execution, cost and remaining risks
+
+* Extend [standard trait scenarios](../crates/kagari/tests/compact_composition/language.rs)
+  and [actual JIT coverage](../crates/kagari/tests/compact_jit.rs).
+  Compare handwritten and derived cases through source, stripped VM
+  and measured native entry. Exercise representative supported AOT.
+  Keep backend observation separate from timing. Check cancellation,
+  recursive depth exhaustion, GC with live member references and reuse
+  of the same actor after a trap. Include the DR07 supplier and reload
+  controls when the corresponding code changes.
+* Compare the same two-field key and payload enum with equivalent
+  handwritten methods. Measure compile time, emitted bodies, code size,
+  warm calls, helpers, allocations and map hits. Include equal keys and
+  first-field misses. Inspect final `MakeTuple` operations and count
+  executed allocations separately. Investigate regressions at the shared
+  owner. Record any broader Compact redesign as separate roadmap work
+  unless it blocks a required shape or correctness case. Count ordinary
+  non-generic roots separately. An unused generic method adds no concrete
+  instance. Repeated demand for one specialization shares one body.
+  Vary variant count and payload width independently to detect quadratic
+  growth. Report machine, toolchain, profile, features, parallelism, cache
+  state and sample spread under the [quick measurement policy](implementation-roadmap.md#quick-measurements).
+* Review final ownership and remove duplicate member inventories,
+  bypasses and temporary probes. Ordinary structs retain identity.
+  A future [value struct](implementation-roadmap.md#value-struct-decision)
+  can reuse protocol selection while supplying its own storage rules.
+  No value layout change belongs to DR00–DR09.
+
+**Exit.** Report measured differences and unresolved limits here. Require
+matching outcomes, no unexplained fallback or lost diagnostics, and
+passing required checks in their designated environments. Move lasting
+contracts to architecture and specs and remaining work to the roadmap
+before retiring this plan.
+
+### Checkpoint policy
+
+Use [repository acceptance](../AGENTS.md#validation-and-execution) and
+[fixture ownership](testing.md#classify-the-contract-before-choosing-a-format).
+Keep fixed programs in the owning crate's fixture tree. Strengthen existing
+tests where they already exercise the route. Keep manual oracles independent
+of generated code. Select affected owner tests and directly impacted
+integration cases locally. Record actual commands, evidence, failing
+diagnostics, next owner and unrun CI scope at each checkpoint. Use
+`--no-fail-fast` across selected targets. Run structure, formatting,
+workspace Clippy and diff checks for implementation checkpoints. Full
+workspace tests and exhaustive matrices belong to CI. A documentation
+review requires content, link and diff checks only. No automatic commits.
+
+Useful existing controls for DR00 and DR07 are listed below. Confirm
+that each filter executes the intended cases. For DR09 select the new
+native witness in `compact_jit` with `--features stdlib,jit-entry-counts`
+and assert the selected generated method actually enters native code.
+
+```text
+cargo test -p kagari --features stdlib --test compact_composition standard_traits
+cargo test -p kagari-cli --test toolchain library_units_close_private_templates_after_source_removal
+```
+
+## Design references
+
+The [Rust Reference](https://doc.rust-lang.org/reference/attributes/derive.html)
+describes generating implementations. Rust 1.92.0's
+[derive framework](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_builtin_macros/src/deriving/generic/mod.rs)
+expands an impl as syntax. Its
+[PartialEq](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_builtin_macros/src/deriving/cmp/partial_eq.rs)
+and [Hash](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_builtin_macros/src/deriving/hash.rs)
+provide examples of field comparison and variant-aware hashing. Rust's
+comparison expansion can group scalar fields first. In Kagari an earlier
+method can mutate a later scalar through an alias, so preserve declaration
+order and generate from checked members. The
+[Rust Hash contract](https://doc.rust-lang.org/std/hash/trait.Hash.html#hash-and-eq)
+also separates hashing from the equal-key law. Kagari returns an `i64`
+directly, has mutable shared objects, and supports hot replacement of
+methods. Those differences determine when to load fields, how to combine
+hashes and where to preserve normal call selection. A general procedural
+macro system would add a separate compilation and tooling boundary without
+improving the generated operations for these four protocols.
