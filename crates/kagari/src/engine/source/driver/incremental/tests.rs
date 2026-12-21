@@ -110,6 +110,13 @@ fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> Compil
     assert_eq!(first.mir.retained, 3);
     assert_eq!(first.mir.reused, 0);
     let mut previous = [first.bytes];
+    // An unrelated type changes the workspace inventory. The two rules
+    // bodies and the ordinary call to score have no protocol selection.
+    let unrelated = format!("pub struct Spare {{ pub val n: i32 }}\n{RULES}");
+    let after_header = compile(direct, &unrelated, ENTRY, Some(&previous))?;
+    equivalent(&after_header, &compile(direct, &unrelated, ENTRY, None)?);
+    let bodies = after_header.generation.unwrap().bodies;
+    assert_eq!((bodies.reused, bodies.checked), (3, 3));
     let updated = direct.replace("19 +", "20 +");
     let shifted = format!("// heading\n\n{ENTRY}");
     let warm = compile(&updated, RULES, &shifted, Some(&previous))?;
@@ -142,9 +149,9 @@ fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> Compil
 
     // A changed provider signature invalidates the calling expression.
     let incompatible = RULES.replace("bonus<T>(ignored: T)", "bonus(ignored: bool)");
-    let diagnostics = |previous| {
-        let Err(failure) = compile(&updated, &incompatible, &shifted, previous) else {
-            panic!("expected argument type mismatch")
+    let diagnostics = |rules: &str, entry: &str, previous| {
+        let Err(failure) = compile(&updated, rules, entry, previous) else {
+            panic!("expected type checking to fail")
         };
         let report = failure.diagnostics().unwrap();
         report
@@ -153,19 +160,77 @@ fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> Compil
             .map(|record| {
                 (
                     record.code.clone(),
+                    record.span.unwrap().range,
                     report.excerpt(record.span.unwrap()).unwrap().to_owned(),
                 )
             })
             .collect::<Vec<_>>()
     };
-    let errors = diagnostics(Some(&next));
+    let errors = diagnostics(&incompatible, &shifted, Some(&next));
     assert!(
         errors
             .iter()
-            .any(|(code, excerpt)| code == "E0204" && excerpt == "1"),
+            .any(|(code, _, excerpt)| code == "E0204" && excerpt == "1"),
         "{errors:?}"
     );
-    assert_eq!(diagnostics(None), errors);
+    assert_eq!(diagnostics(&incompatible, &shifted, None), errors);
+
+    // The call in main keeps its name, arity, owner, body and resolved
+    // target. Only the recorded answer for score can reject the old result.
+    let changed = shifted
+        .replace("score() -> i32", "score() -> bool")
+        .replace("combat::points() + loot::points()", "true");
+    let errors = diagnostics(RULES, &changed, Some(&next));
+    assert!(
+        errors
+            .iter()
+            .any(|(code, _, excerpt)| code == "E0229" && excerpt == "score()"),
+        "{errors:?}"
+    );
+    assert_eq!(diagnostics(RULES, &changed, None), errors);
+
+    // Only the meaning of a local type annotation changes. Treating
+    // this as a scalar-only body would reuse an invalid local binding.
+    let annotated = format!(
+        "type Rate = i32;\n{}",
+        RULES.replace("    1", "    val amount: Rate = 1i32;\n    amount")
+    );
+    let recorded = compile(&updated, &annotated, &shifted, Some(&[]))?
+        .generation
+        .unwrap();
+    assert_eq!(recorded.bodies.retained, 6);
+    let invalid_type = annotated.replace("Rate = i32", "Rate = bool");
+    let history = [recorded.bytes];
+    let errors = diagnostics(&invalid_type, &shifted, Some(&history));
+    assert!(
+        errors.iter().any(|(_, _, excerpt)| excerpt == "1i32"),
+        "{errors:?}"
+    );
+    assert_eq!(diagnostics(&invalid_type, &shifted, None), errors);
+
+    let factory = include_str!("../../../../../tests/fixtures/sdk/trait-scope.kgr");
+    let checked = compile(&updated, RULES, factory, Some(&[]))?
+        .generation
+        .unwrap();
+    let ambiguous = format!("use crate::types::Other;\n{factory}");
+    let with_factory = [checked.bytes];
+    let errors = diagnostics(RULES, &ambiguous, Some(&with_factory));
+    assert!(
+        errors.iter().any(|(code, _, _)| code == "E0112"),
+        "{errors:?}"
+    );
+    assert_eq!(diagnostics(RULES, &ambiguous, None), errors);
+
+    let constant = format!(
+        "const RATE: i32 = 1;\n{}",
+        RULES.replace("    1", "    RATE")
+    );
+    let old = compile(&updated, &constant, &shifted, Some(&[]))?;
+    let old_generation = [old.generation.unwrap().bytes];
+    let changed = constant.replace("= 1;", "= 42;");
+    let warm = compile(&updated, &changed, &shifted, Some(&old_generation))?;
+    assert_ne!(old.fingerprint, warm.fingerprint);
+    equivalent(&warm, &compile(&updated, &changed, &shifted, None)?);
 
     *previous[0].last_mut().unwrap() ^= 1;
     let damaged = compile(&updated, RULES, &shifted, Some(&previous))?;

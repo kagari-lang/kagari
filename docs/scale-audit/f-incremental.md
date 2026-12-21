@@ -71,6 +71,119 @@ Compare forced diagnostics, ranges, outputs and checks. The existing body edit e
 [Lowering](../../crates/kagari-compiler/src/source/lower/function/reuse.rs#L151-L200) only admits narrow tails such as a scalar, parameter or eligible direct call.
 Count new concrete demands separately from failed body reuse.
 
+### Step 16 · Recheck ordinary direct calls independently
+
+Adding an unused declaration changed the workspace key before Sema
+could compare any recorded read. Computing that digest took only
+0.33 ms in the control below. Lost body matches were the issue.
+The [disk key](../../crates/kagari-sema/src/typeck/check/body_memo.rs)
+uses the same stable owner, span-free content and resolved callable
+facts as resident updates. It hashes the owner's signature with the
+[caller's answer encoder](../../crates/kagari-sema/src/typeck/queries/fingerprint.rs).
+That includes parameter names and order omitted by the content hash.
+Only unbounded free functions using builtin or parameter types,
+literals, locals, parameters and ordinary direct calls use this key.
+The existing codec independently rejects incomplete facts. Caller
+resolution and access checks still run and direct targets must match.
+
+This follows [rustc's ordered validation and stable identifiers](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+and the Rust 1.85.0 comparison above. Kagari checks prepared answers
+until the first difference. It cannot force arbitrary missing queries.
+Operators, formatting, candidate selection, bounds, constants and
+statics retain workspace and prerequisite invalidation. Resident
+diagnostics retain the original key and geometry checks. Constant
+evaluation, demand selection, optimization including inlining, linking
+and publication remain independent. A body hit never selects old code
+or supplies source ranges.
+
+The six-body test first reproduced zero hits on adding an unrelated
+struct. Three bodies now rebind and three involving addition recheck.
+A same-arity result change with the same target rejects the recorded
+answer. Mismatched arguments, result and competing trait imports
+matched forced codes, byte ranges and excerpts. The competing trait
+call itself lies outside the codec. A changed local constant, shifted
+origins, a new inferred generic demand and a damaged generation matched
+fresh package bytes and fingerprints. The edited branch still reuses
+five bodies and three MIR instances. The read-list test independently
+changes a missing answer and adds a method after the old winner.
+
+**One process per build.** Windows x64 i9-12900K, Rust 1.100.1 MSVC,
+default Cargo parallelism and CLI features, dev CLI and scripts.
+Isolated `be6d400a6` with 07 Sema and 13–14, then this key alone.
+Generate `split` at 100000 with [scale04_inputs](../../scripts/scale04_inputs.py),
+seed 42. For each compiler start with an empty target and run
+`kg build --offline --incremental -p game --app -j 1` before and after
+`apply_edit(root, "additive_decl")`. Use a separate `KAGARI_OBSERVE`
+file per process and force the edited build with `--no-incremental`.
+The OS file cache and concurrent builds were uncontrolled. CPU uses
+GetProcessTimes. Sample PeakWorkingSetSize every 25 ms.
+
+| Edited build | Body hits | Checked script bodies | MIR hits | Wall s | CPU s | Peak working set MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Workspace key | 0 | 4829 | 199 | 11.54 | 10.63 | 535.1 |
+| Direct key | 236 | 4593 | 199 | 7.05 | 6.97 | 534.9 |
+| Forced with direct key build | 0 | 4829 | 0 | 7.17 | 6.91 | 535.8 |
+
+All edited KAPP bytes matched. The new run compared 239 answers and
+rebound 236 of 267 prior records. The two cold runs took 12.90 and
+8.66 s despite identical check counts. No end-to-end speedup follows.
+Only 267 of 4828 initial script bodies encoded, well below the
+retention ceiling. The remaining cost is largely outside the subset
+of representable facts. Broader coverage must preserve round-trip
+equality, query guards and fresh binding.
+
+### Step 16 · Persist ordinary control flow
+
+The earlier format could describe an addition and direct call but lost
+the local bindings and assignments of a loop. The [record](../../crates/kagari-sema/src/typeck/table/persistent.rs)
+now projects each expression, pattern, place and written type reference
+in HIR order. It carries selected fields, method targets, call signatures,
+positional enum payloads, and built-in propagation routes that perform no
+conversion. An empty variant mapping differs from an absent mapping.
+Literals are rebound from the current syntax with their checked type.
+The [type dictionary](../../crates/kagari-sema/src/typeck/table/persistent/dictionary.rs)
+shares repeated body values. It encodes shallow aggregates with leaf
+children and reuses the stable definition wire table without introducing
+an executable-layer dependency. A record cannot recursively expand.
+The existing per-record limits apply. Unrepresented types, tables,
+coercions or nested demands fail the whole-facts equality check on save.
+
+A change of alias target can invalidate an annotation whose initializer
+and body text are unchanged. The direct key now limits bindings to plain
+unannotated names. Methods, protocol operators, matches and propagation
+all keep the conservative key. An ordinary helper body edit can reuse
+them, while a workspace header edit can still miss them all. This is the
+remaining loss of precision on the declaration control. Closures,
+interface coercions, nested type payloads, custom propagation calls and
+non-free functions remain outside this record family.
+
+On the split workload above, substitute the `leaf` edit for the declaration
+addition. The larger records made ordered validation visible. The first
+trial used 522 ms of 1020 ms in restore for 58,475 query checks. Siblings
+often ask the same question. [Module answers](../../crates/kagari-sema/src/typeck/queries.rs)
+retain at most one maximum read list's worth of answers until the
+module's immutable indexes expire. Workers share no mutable entries.
+Each hit charges the original expansion to the body so order cannot
+change persistence eligibility. Each recording preserves its own first
+read order. Both wide runs produced the same 3,324 hits and 58,475
+comparisons. The last run shared 72,100 answers across cold recording
+and validation within the edited build. Read validation took 78 ms.
+
+| Leaf edit, one observed process | Body hits | Checked | Read bytes | Restore s | Function checks s | Wall s | CPU s | Peak working set MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Earlier codec with direct key | 266 | 4562 | 113837 | 0.013 | 2.904 | 11.24 | 9.92 | 544.1 |
+| New codec, independent answers | 3324 | 1504 | 8404283 | 1.020 | 0.933 | 9.98 | 9.00 | 574.6 |
+| New codec, module answers | 3324 | 1504 | 8404283 | 0.697 | 0.895 | 13.61 | 9.58 | 574.1 |
+
+All three incremental runs reused 198 concrete MIR instances. Their
+edited KAPP bytes matched all three forced builds. Initial coverage rose
+from 267 to 3,325 of 4,828 script bodies, below both generation ceilings.
+The larger frames cost about 8.3 MB of additional reads. Wall time for
+the three forced runs ranged from 8.27 to 16.34 s under concurrent
+compilation. The measured work reduction and increased storage are clear.
+An end-to-end time advantage remains unproven. Retain the step 18
+frame, duplication and eviction controls for larger sessions.
+
 ## F2 · High · Two generations can retain the same prefix and repeatedly encode the rest
 
 [Each layer](../../crates/kagari-sema/src/db/persistence.rs#L17-L23) admits 4,096 records, 16 MiB including overhead and 256 KiB per record.

@@ -185,7 +185,7 @@ impl<'a> BodyChecker<'a> {
         self.queries
     }
 
-    pub(crate) fn record_reads(&mut self, recorder: Option<&'a Recorder>) {
+    pub(crate) fn record_reads(&mut self, recorder: Option<&'a Recorder<'a>>) {
         self.queries.recorder = recorder;
     }
 

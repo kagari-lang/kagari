@@ -24,7 +24,7 @@ use kagari_base::{
     observe,
 };
 use kagari_hir::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hir::ids::{ConstId, FunctionId, StaticId},
 };
 use kagari_types::ty::Ty;
@@ -66,13 +66,13 @@ pub(super) trait SemaQueries<'a>: Copy {
 #[derive(Clone, Copy)]
 pub(super) struct BorrowedSema<'a> {
     pub(super) inputs: TypeIndexes<'a>,
-    pub(super) recorder: Option<&'a Recorder>,
+    pub(super) recorder: Option<&'a Recorder<'a>>,
 }
 
 impl<'a> BorrowedSema<'a> {
     fn observe(self, kind: Kind, id: &DefinitionId) {
         if let Some(recorder) = self.recorder {
-            recorder.record(Query::Definition(kind, id.clone()), self.inputs);
+            recorder.record(Query::Definition(kind, id.clone()));
         }
     }
 
@@ -196,7 +196,7 @@ impl<'a> SemaQueries<'a> for BorrowedSema<'a> {
         cancel: &'a CancellationToken,
     ) -> impl Iterator<Item = Result<&'a InherentMethodSignature, Cancelled>> {
         if let Some(recorder) = self.recorder {
-            recorder.record(Query::Methods(type_head(receiver)), self.inputs);
+            recorder.record(Query::Methods(type_head(receiver)));
         }
         self.inputs
             .aggregates
@@ -212,15 +212,24 @@ impl<'a> SemaQueries<'a> for BorrowedSema<'a> {
     ) -> impl Iterator<Item = Result<(&'a DefinitionId, &'a InherentConstSignature), Cancelled>>
     {
         if let Some(recorder) = self.recorder {
-            recorder.record(Query::Constants(type_head(receiver)), self.inputs);
+            recorder.record(Query::Constants(type_head(receiver)));
         }
         self.inputs.aggregates.inherent_consts_for(receiver, cancel)
     }
 }
 
-// These records supplement the workspace and constant keys. In particular,
-// protocol selection, name resolution and trait solver proofs still rely on
-// those conservative inputs. Neither source addresses nor local slots survive.
+/// Reuse the same answer encoding and bounds as a read by a direct caller.
+pub(super) fn function_answer(id: &DefinitionId, inputs: TypeIndexes<'_>) -> Option<Fingerprint> {
+    let query = Query::Definition(Kind::Function, id.clone());
+    match Budget::default().answer(&query, inputs)? {
+        Answer::Present(digest) => Some(digest),
+        Answer::Absent => None,
+    }
+}
+
+// These records supplement the enclosing body's capture key. In particular,
+// protocol selection and trait solver proofs still require the workspace
+// and constant keys. Neither source addresses nor local slots survive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Kind {
     Function,
@@ -293,23 +302,62 @@ struct Recording {
     budget: Budget,
 }
 
-/// One immutable body environment. Repeated reads of the same query, including
-/// speculative direct checks, retain their first position in the dependency order.
-pub(crate) struct Recorder(RefCell<Option<Recording>>);
+/// Prepared answers live only for one module's immutable indexes. Recordings
+/// keep their own query order and charge the same per-body expansion even on
+/// a hit. Worker and cache history cannot change eligibility for persistence.
+pub(super) struct ModuleAnswers<'a> {
+    pub(super) inputs: TypeIndexes<'a>,
+    memo: RefCell<HashMap<Query<DefinitionId>, (Answer, usize)>>,
+}
 
-impl Default for Recorder {
-    fn default() -> Self {
-        Self(RefCell::new(Some(Recording::default())))
+impl<'a> ModuleAnswers<'a> {
+    pub(super) fn new(inputs: TypeIndexes<'a>) -> Self {
+        Self {
+            inputs,
+            memo: RefCell::default(),
+        }
+    }
+
+    fn answer(&self, query: &Query<DefinitionId>, budget: &mut Budget) -> Option<Answer> {
+        if let Some(&(answer, nodes)) = self.memo.borrow().get(query) {
+            self.inputs.cancel.check().ok()?;
+            budget.charge(nodes)?;
+            observe::count("sema.shared_answers", 1);
+            return Some(answer);
+        }
+        let before = budget.used();
+        let answer = budget.answer(query, self.inputs)?;
+        let mut memo = self.memo.borrow_mut();
+        // Bound retained scratch by one maximum recording. An uncached
+        // question always follows the ordinary answer path.
+        if memo.len() < MAX_READS {
+            memo.insert(query.clone(), (answer, budget.used() - before));
+        }
+        Some(answer)
+    }
+
+    pub(super) fn recorder(&self) -> Recorder<'_> {
+        Recorder {
+            answers: self,
+            state: RefCell::new(Some(Recording::default())),
+        }
     }
 }
 
-impl Recorder {
+/// Repeated reads, including speculative direct checks, retain their first
+/// position in the dependency order.
+pub(crate) struct Recorder<'a> {
+    answers: &'a ModuleAnswers<'a>,
+    state: RefCell<Option<Recording>>,
+}
+
+impl Recorder<'_> {
     fn discard(&self) {
-        self.0.replace(None);
+        self.state.replace(None);
     }
 
-    fn record(&self, query: Query<DefinitionId>, inputs: TypeIndexes<'_>) {
-        let mut state = self.0.borrow_mut();
+    fn record(&self, query: Query<DefinitionId>) {
+        let mut state = self.state.borrow_mut();
         let Some(recording) = state.as_mut() else {
             return;
         };
@@ -317,7 +365,7 @@ impl Recorder {
             return;
         }
         if recording.reads.len() < MAX_READS
-            && let Some(answer) = recording.budget.answer(&query, inputs)
+            && let Some(answer) = self.answers.answer(&query, &mut recording.budget)
         {
             recording.reads.push((query, answer));
         } else {
@@ -326,7 +374,7 @@ impl Recorder {
     }
 
     pub(crate) fn finish(self) -> Option<Reads> {
-        let recording = self.0.into_inner()?;
+        let recording = self.state.into_inner()?;
         let owners = recording
             .reads
             .iter()
@@ -350,7 +398,7 @@ fn entries<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Entry>, D::
     bounded_vec(deserializer, MAX_READS, "body query read")
 }
 
-/// Only reusable alongside an exact body, enclosing context and workspace key.
+/// Reusable only after matching the body and its capture key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Reads {
     definitions: PortableDefinitionTable,
@@ -359,7 +407,8 @@ pub(crate) struct Reads {
 }
 
 impl Reads {
-    pub(crate) fn validate(&self, inputs: TypeIndexes<'_>) -> Result<bool, Cancelled> {
+    pub(super) fn validate(&self, answers: &ModuleAnswers<'_>) -> Result<bool, Cancelled> {
+        let inputs = answers.inputs;
         inputs.cancel.check()?;
         let _stage = observe::span("sema.validate_reads");
         let Ok(bytes) = serialized_size(&self.definitions) else {
@@ -380,7 +429,7 @@ impl Reads {
                 return Ok(false);
             };
             observe::count("sema.read_probes", 1);
-            let answer = budget.answer(&query, inputs);
+            let answer = answers.answer(&query, &mut budget);
             inputs.cancel.check()?;
             if answer != Some(*expected) {
                 observe::count("sema.read_mismatches", 1);

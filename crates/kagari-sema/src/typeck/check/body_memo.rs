@@ -8,28 +8,40 @@ use crate::{
     },
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
+    semantic::signatures::TypedFunction,
     typeck::{
         TypeIndexes,
         diagnostics::owner_item,
-        queries::Reads,
+        queries::{self, ModuleAnswers, Reads},
         table::{BodyCheckResult, TypeTable, persistent},
     },
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
+    identity::DefinitionKind,
     observe,
 };
 use kagari_hir::{
     collections::HashMap,
     hir::{
+        expr::ExprKind,
         ids::{BodyOwner, FunctionId, HirOwner},
         item::function::FunctionKind,
+        pattern::PatternKind,
+        stmt::StmtKind,
     },
     lower::LoweredModule,
 };
 use kagari_source::diagnostic::Diagnostic;
+use kagari_types::ty::TyKind;
 use postcard::take_from_bytes;
 use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+pub(super) struct BodyKey {
+    pub(super) resident: Fingerprint,
+    content: Fingerprint,
+}
 
 pub(super) struct BodyMemo<'a> {
     reuse: Option<BodyReuse<'a>>,
@@ -62,7 +74,7 @@ impl<'a> BodyMemo<'a> {
         declarations: &Declarations,
         function: FunctionId,
         cancel: &CancellationToken,
-    ) -> Result<Option<Fingerprint>, Cancelled> {
+    ) -> Result<Option<BodyKey>, Cancelled> {
         let Some(reuse) = self.reuse else {
             return Ok(None);
         };
@@ -85,7 +97,10 @@ impl<'a> BodyMemo<'a> {
             .entry(owner)
             .or_insert_with(|| module.body_content_hash(owner));
         cancel.check()?;
-        Ok(hash.map(|hash| reuse.key(id, hash)))
+        Ok(hash.map(|content| BodyKey {
+            resident: reuse.key(id, content),
+            content,
+        }))
     }
 
     pub(super) fn get(
@@ -201,12 +216,100 @@ pub(super) fn project_diagnostics(
     Ok(())
 }
 
+// Direct calls read the prepared local or imported signature. The existing
+// ordered read list checks those answers, and the codec compares every target
+// against fresh lexical resolution. Restrict both ends to types that cannot
+// require a projection, conversion or bound proof. Annotations and pattern
+// selection also depend on the workspace, even with only scalar expressions.
+fn direct_key(
+    lowered: &LoweredModule,
+    owner: BodyOwner,
+    content: Fingerprint,
+    names: &ResolvedNames,
+    indexes: TypeIndexes<'_>,
+) -> Option<Fingerprint> {
+    let module = &lowered.module;
+    let BodyOwner::Function(slot) = owner else {
+        return None;
+    };
+    let function = &module.headers.functions[slot.index()];
+    if function.kind != FunctionKind::User || function.is_async {
+        return None;
+    }
+    let block = module.block(module.function_body(slot)?);
+    for statement in block.statements() {
+        indexes.cancel.check().ok()?;
+        match module.stmt(statement).kind {
+            StmtKind::Expr(_) => {}
+            StmtKind::Binding {
+                pattern,
+                ty: None,
+                else_block: None,
+                ..
+            } if matches!(module.pattern(pattern).kind, PatternKind::Name { .. }) => {}
+            _ => return None,
+        }
+    }
+    let simple = |signature: &TypedFunction| {
+        signature.bounds.values().all(Vec::is_empty)
+            && signature
+                .params
+                .iter()
+                .map(|p| &p.ty)
+                .chain([&signature.return_type])
+                .all(|ty| matches!(ty.kind(), TyKind::Builtin(_) | TyKind::Parameter(_)))
+    };
+    for (expr, _) in module.nodes.body_expression_sites(owner) {
+        indexes.cancel.check().ok()?;
+        match module.expr(expr).kind {
+            ExprKind::Literal(_) => {}
+            ExprKind::Name { .. } => match names.expr_resolution(expr)? {
+                ResolvedName::Local(_) | ResolvedName::Param(_) | ResolvedName::Function(_) => {}
+                ResolvedName::Definition(id) if id.kind()? == DefinitionKind::Function => {}
+                _ => return None,
+            },
+            ExprKind::Call {
+                callee,
+                args,
+                type_args: None,
+            } => {
+                let signature = match names.expr_resolution(callee)? {
+                    ResolvedName::Function(id) => indexes.signatures.function(id)?,
+                    ResolvedName::Definition(id) => {
+                        &indexes.imported_functions.target(&id)?.signature
+                    }
+                    _ => return None,
+                };
+                if args.len() != signature.params.len() || !simple(signature) {
+                    return None;
+                }
+            }
+            // Operators and formatting can consult protocol candidates even
+            // when the selected result and all arguments are scalars.
+            _ => return None,
+        }
+    }
+    let id = indexes
+        .declarations
+        .definition(ResolvedName::Function(slot))?;
+    if !simple(indexes.signatures.function(slot)?) {
+        return None;
+    }
+    let mut hash = SemanticHash::new("kagari sema direct body v1");
+    hash.definition(id);
+    hash.digest(&content);
+    // The structural body excludes its own header. Include the resolved
+    // contract, including parameter names and their order.
+    hash.digest(&queries::function_answer(id, indexes)?);
+    Some(hash.finish_digest())
+}
+
 // One trusted local generation is bound to its compiler and provider domain.
-// Match the workspace, constant prerequisites, owner and structural body key
-// before following recorded query edges. A miss leaves the type table alone.
+// Incomplete query families still require the full workspace and constant key.
+// A miss leaves the type table alone.
 pub(super) struct DiskBody<'a> {
     session: &'a BodySession,
-    pub(super) key: Fingerprint,
+    key: Fingerprint,
     lowered: &'a LoweredModule,
     owner: BodyOwner,
 }
@@ -214,13 +317,16 @@ pub(super) struct DiskBody<'a> {
 impl<'a> DiskBody<'a> {
     pub(super) fn new(
         session: Option<&'a BodySession>,
-        key: Option<Fingerprint>,
+        key: Option<BodyKey>,
         lowered: &'a LoweredModule,
         owner: BodyOwner,
+        names: &ResolvedNames,
+        indexes: TypeIndexes<'_>,
     ) -> Option<Self> {
+        let key = key?;
         Some(Self {
             session: session?,
-            key: key?,
+            key: direct_key(lowered, owner, key.content, names, indexes).unwrap_or(key.resident),
             lowered,
             owner,
         })
@@ -228,10 +334,11 @@ impl<'a> DiskBody<'a> {
 
     pub(super) fn restore(
         &self,
-        indexes: TypeIndexes<'_>,
+        answers: &ModuleAnswers<'_>,
         names: &ResolvedNames,
         table: &mut TypeTable,
     ) -> Result<bool, Cancelled> {
+        let indexes = answers.inputs;
         let _stage = observe::span("sema.body_restore");
         let Some(bytes) = self.session.candidate(&self.key) else {
             return Ok(false);
@@ -240,7 +347,7 @@ impl<'a> DiskBody<'a> {
         let Ok((reads, bytes)) = take_from_bytes::<Reads>(bytes) else {
             return Ok(false);
         };
-        if !reads.validate(indexes)? {
+        if !reads.validate(answers)? {
             return Ok(false);
         }
         let cancel = indexes.cancel;

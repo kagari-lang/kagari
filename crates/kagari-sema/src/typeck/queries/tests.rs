@@ -30,7 +30,8 @@ fn ordered_reads_recheck_absence_typed_answers_and_complete_candidate_buckets() 
     let original =
         include_str!("../../../tests/fixtures/analysis/incremental/executable_recovery.kgr");
     let bytes = with_inputs(original, |inputs| {
-        let recorder = Recorder::default();
+        let answers = ModuleAnswers::new(inputs);
+        let recorder = answers.recorder();
         let query = BorrowedSema {
             inputs,
             recorder: Some(&recorder),
@@ -73,7 +74,11 @@ fn ordered_reads_recheck_absence_typed_answers_and_complete_candidate_buckets() 
     });
     let (reads, tail) = take_from_bytes::<Reads>(&bytes).unwrap();
     assert!(tail.is_empty());
-    let valid = |source: &str| with_inputs(source, |inputs| reads.validate(inputs).unwrap());
+    let valid = |source: &str| {
+        with_inputs(source, |inputs| {
+            reads.validate(&ModuleAnswers::new(inputs)).unwrap()
+        })
+    };
     assert!(valid(&format!(
         "fn unrelated() {{}} {}",
         original.replace("BASE + TOTAL", "3")
@@ -86,6 +91,6 @@ fn ordered_reads_recheck_absence_typed_answers_and_complete_candidate_buckets() 
     )));
     with_inputs(original, |inputs| {
         inputs.cancel.cancel();
-        assert_eq!(reads.validate(inputs), Err(Cancelled));
+        assert_eq!(reads.validate(&ModuleAnswers::new(inputs)), Err(Cancelled));
     });
 }

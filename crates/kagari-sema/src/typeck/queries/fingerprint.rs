@@ -22,6 +22,15 @@ use kagari_types::ty::{NominalTy, Ty, TyKind};
 pub(super) struct Budget(usize);
 
 impl Budget {
+    pub(super) fn used(&self) -> usize {
+        self.0
+    }
+
+    pub(super) fn charge(&mut self, nodes: usize) -> Option<()> {
+        self.0 = self.0.checked_add(nodes)?;
+        (self.0 <= 16_384).then_some(())
+    }
+
     pub(super) fn answer(
         &mut self,
         query: &Query<DefinitionId>,
@@ -76,8 +85,7 @@ struct Digest<'a> {
 impl Digest<'_> {
     fn charge(&mut self) -> Option<()> {
         self.cancel.check().ok()?;
-        self.budget.0 += 1;
-        (self.budget.0 <= 16_384).then_some(())
+        self.budget.charge(1)
     }
 
     fn id(&mut self, id: &DefinitionId) -> Option<()> {

@@ -878,7 +878,15 @@ owner and validation rule.
 | [Local sessions](architecture.md#local-compiler-sessions) | The build driver owns disposable query, body, MIR and eventually AOT records. A missing or evicted record triggers recomputation. A required external input that is absent or invalid fails the build. |
 | KBC, KAPP and AOT | The linker resolves current demands. Runtime verifies executable inputs and installed providers independently. Compiler records carry no installation or reload authority. |
 
-**16 · Invalidation.** Share the dependency facts used by incremental
+**16 · Invalidation.** [Ordered answers](scale-audit/f-incremental.md#step-16--recheck-ordinary-direct-calls)
+now preserve eligible direct calls on unrelated declaration edits.
+[Rebound body records](scale-audit/f-incremental.md#step-16--persist-ordinary-control-flow)
+raised leaf-edit hits from 266 to 3,324 of 4,828 script bodies at the cost
+of 8.3 MB additional reads. Trait and protocol lookups retain the wide
+workspace guard. The SDK and query controls exercised changed signatures,
+constants, aliases, candidates, new demands and shifted origins.
+
+Share the dependency facts used by incremental
 builds and resident updates. Keep live compatibility checks at publication.
 Track interface answers separately from implementation reads, including
 missing names, candidate sets, constants, specialization demand and inline

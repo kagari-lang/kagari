@@ -650,16 +650,31 @@ Kagari uses a conservative capture key alongside the recorded reads. The
 compiler has no complete dependency graph for individual trait goals.
 
 The [body memo](../crates/kagari-sema/src/typeck/check/body_memo.rs)
-prefers resident facts. For disk reuse, Sema matches the definition, body
-structure, declarations, participation, imports and constant prerequisites.
-It validates [query answers](../crates/kagari-sema/src/typeck/queries.rs)
+prefers resident facts. For disk reuse, Sema matches the definition and
+structural body within the selected compiler domain. A free function
+using only literals, local and parameter reads and direct calls can use
+its resolved signature in place of the workspace digest. Both ends of
+each call must have only builtins or type parameters and no bounds.
+Parameter names and order belong to the owner's signature. The current
+resolver still chooses every callee and checks access. Other bodies also
+require the workspace declarations, participation, imports and constant
+prerequisites, including scalar operations that use protocols.
+
+Sema validates [query answers](../crates/kagari-sema/src/typeck/queries.rs)
 in first-read order, including absence and complete candidate buckets.
 A mismatch stops validation and checks the body again. Trait solving uses
 conservative invalidation. Changing one declaration may invalidate unrelated
 bodies. Fresh resolution and current source maps rebind expression positions
 and call targets. Only diagnostic-free, fully representable tables that
-round-trip against a cold check enter the store. Other bodies and lint
-requests keep their normal analysis paths.
+round-trip against a cold check enter the store. The [body records](../crates/kagari-sema/src/typeck/table/persistent.rs)
+rebind expression, pattern, place and annotation rows in the current
+lowering. A flat type dictionary shares repeated values and resolves
+stable definitions. Member calls check the current receiver site and
+spelling. Calls requiring conversion, closure or iteration facts outside
+the codec are checked again. Each module can share computed query
+fingerprints across capture and validation for one immutable set of
+indexes. Body-local read order and capture budgets stay independent.
+Other bodies and lint requests keep their normal analysis paths.
 
 [Lowering](../crates/kagari-compiler/src/source/lower/function/reuse.rs)
 can save one unoptimized scalar instruction followed by a return. It keys

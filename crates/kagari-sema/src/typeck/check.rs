@@ -33,7 +33,7 @@ use crate::{
         const_budget::ConstBudget,
         const_eval, constraints,
         diagnostics::anchor_items,
-        queries::Recorder,
+        queries::{ModuleAnswers, Recorder},
         state::TypeCheckState,
         table::TypeTable,
         trait_solver::BoundScope,
@@ -761,6 +761,16 @@ pub(crate) fn check_bodies_controlled(
             .any(|diagnostic| diagnostic.severity == Severity::Error);
         let mut memo = BodyMemo::new(body_reuse);
         let session = memo.session(lowered);
+        let indexes = TypeIndexes {
+            aggregates,
+            imported_functions,
+            declarations,
+            cancel,
+            signatures: body_signatures,
+            top_level_index: &top_level_index,
+            const_values: Some(&const_values),
+        };
+        let answers = ModuleAnswers::new(indexes);
         let arena = lowered.module.nodes.arena();
         for function in &lowered.module.headers.functions {
             cancel.check()?;
@@ -799,7 +809,7 @@ pub(crate) fn check_bodies_controlled(
                 continue;
             }
             let key = memo.key(lowered, declarations, function.id, cancel)?;
-            if let Some(cached) = key.and_then(|key| memo.get(key, lowered, owner))
+            if let Some(cached) = key.and_then(|key| memo.get(key.resident, lowered, owner))
                 && type_table.bind_body(arena, owner, &cached.facts, cancel)?
             {
                 observe::count("sema.memory_rebinds", 1);
@@ -812,21 +822,12 @@ pub(crate) fn check_bodies_controlled(
                 memo.count_hit();
                 continue;
             }
-            let indexes = TypeIndexes {
-                aggregates,
-                imported_functions,
-                declarations,
-                cancel,
-                signatures: body_signatures,
-                top_level_index: &top_level_index,
-                const_values: Some(&const_values),
-            };
-            let disk = DiskBody::new(session, key, lowered, owner);
+            let disk = DiskBody::new(session, key, lowered, owner, names, indexes);
             if shared_valid
-                && let Some(disk) = &disk
-                && disk.restore(indexes, names, &mut type_table)?
+                && let Some((key, disk)) = key.zip(disk.as_ref())
+                && disk.restore(&answers, names, &mut type_table)?
             {
-                memo.record(disk.key, lowered, owner, &type_table, &[]);
+                memo.record(key.resident, lowered, owner, &type_table, &[]);
                 continue;
             }
             if let Some(session) = session {
@@ -894,7 +895,7 @@ pub(crate) fn check_bodies_controlled(
                         span: lowered.module.block_span(body),
                     },
                 );
-                let recorder = disk.as_ref().map(|_| Recorder::default());
+                let recorder = disk.as_ref().map(|_| answers.recorder());
                 checker.record_reads(recorder.as_ref());
                 checker.set_async(function.is_async);
                 observe::count("sema.body_checks", 1);
@@ -973,7 +974,7 @@ pub(crate) fn check_bodies_controlled(
                     {
                         disk.save(reads, &type_table, cancel)?;
                     }
-                    memo.record(key, lowered, owner, &type_table, body_diagnostics);
+                    memo.record(key.resident, lowered, owner, &type_table, body_diagnostics);
                 }
                 if !shared_valid && local_valid {
                     type_table.set_body_validity(arena, owner, false);

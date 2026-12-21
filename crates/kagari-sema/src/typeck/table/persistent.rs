@@ -1,11 +1,19 @@
-//! Selected, complete body facts for the local compiler cache. The caller verifies
-//! the exact semantic key and ordered reads. This is not a library import format.
-//! One row per current expression preserves typed relative positions, including
-//! the untyped name of a direct callee. No arena, slot, byte offset or span travels.
+//! Checked body facts for a trusted local compiler generation. One row per
+//! current HIR site rebinds relative slots to the fresh lowering. An exact
+//! round trip on save guards all unsupported semantic tables. The caller
+//! matches the body key and replays ordered reads before decoding.
 
-use super::{BodyCheckResult, CallTarget, StoredCall};
+mod calls;
+mod dictionary;
+
+use self::{
+    calls::{Branch, Call},
+    dictionary::{Decoder, Dictionary, Encoder, Name, Type},
+};
+use super::{
+    BodyCheckResult, CallTarget, ResolvedEnumConstructor, ResolvedTypeRef, ResolvedTypeTarget,
+};
 use crate::{
-    callable::AppliedCallSignature,
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     semantic::body_slots::BodyNode,
@@ -14,27 +22,18 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     decode_limits::bounded_vec,
-    identity::{
-        DefinitionKind,
-        definition::DefinitionId,
-        wire::{PortableDefinitionRef, PortableDefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_hir::{
     hir::{
-        expr::{ExprKind, ExprPath, ops::BinaryOp},
-        ids::{BlockId, BodyOwner, ExprId},
+        expr::ExprKind,
+        ids::BodyOwner,
         item::function::{Function, FunctionImplementation, FunctionKind},
         pattern::PatternKind,
-        stmt::StmtKind,
     },
     lower::LoweredModule,
 };
-use kagari_types::{
-    language::Protocol,
-    scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty, TyKind},
-};
+use kagari_types::ty::{Ty, TyKind};
 use postcard::{experimental::serialized_size, take_from_bytes, to_slice};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -100,98 +99,62 @@ pub(crate) fn decode(
     Ok(facts)
 }
 
+fn rows<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+    bounded_vec(d, MAX_ROWS, "body rows")
+}
+
+fn arguments<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+    bounded_vec(d, MAX_ARGUMENTS, "body arguments")
+}
+
+fn project<A, B>(value: Option<A>, convert: impl FnOnce(A) -> Option<B>) -> Option<Option<B>> {
+    match value {
+        None => Some(None),
+        Some(value) => convert(value).map(Some),
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Record {
-    definitions: PortableDefinitionTable,
-    owner: PortableDefinitionRef,
+    dictionary: Dictionary,
+    owner: Name,
     #[serde(deserialize_with = "rows")]
-    expressions: Vec<Row>,
+    expressions: Vec<Expression>,
+    #[serde(deserialize_with = "rows")]
+    patterns: Vec<Pattern>,
+    #[serde(deserialize_with = "rows")]
+    places: Vec<Place>,
+    #[serde(deserialize_with = "rows")]
+    references: Vec<Option<(Type, Option<Name>)>>,
 }
 
 #[derive(Serialize, Deserialize)]
-enum Row {
-    Literal(BuiltinType),
-    Name(Leaf),
-    Callee,
-    Direct(Direct),
-    Add { kind: BuiltinType, protocol: bool },
-    Format(bool),
-    Interpolation,
+struct Expression {
+    ty: Option<Type>,
+    call: Option<Box<Call>>,
+    protocol_receiver: Option<Type>,
+    field: Option<Name>,
+    variant: Option<(Name, Name)>,
+    branch: Option<Branch>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Direct {
-    target: PortableDefinitionRef,
-    #[serde(deserialize_with = "arguments")]
-    arguments: Vec<Leaf>,
-    result: Leaf,
+struct Pattern {
+    ty: Option<Type>,
+    local: Option<Type>,
+    variant: Option<Name>,
+    slots: Option<Slots>,
 }
 
-impl Direct {
-    fn bind(&self, body: &Body<'_>, id: DefinitionId, params: Vec<Ty>) -> Option<(Ty, StoredCall)> {
-        if id.depth() != 1 || id.kind()? != DefinitionKind::Function || id.occurrence()? != 0 {
-            return None;
-        }
-        let target = if id.module() == body.id.module() {
-            CallTarget::Function(id)
-        } else {
-            CallTarget::SourceFunction(id)
-        };
-        let return_type = self.result.bind(body)?;
-        let call = StoredCall {
-            target,
-            receiver: None,
-            type_arguments: self
-                .arguments
-                .iter()
-                .map(|leaf| leaf.bind(body))
-                .collect::<Option<_>>()?,
-            signature: Some(AppliedCallSignature {
-                params,
-                return_type: return_type.clone(),
-            }),
-        };
-        Some((return_type, call))
-    }
-}
+// A unit variant can select an empty payload. Absence means that no
+// positional pattern mapping was selected at this site.
+#[derive(Serialize, Deserialize)]
+struct Slots(#[serde(deserialize_with = "arguments")] Vec<u32>);
 
-fn rows<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Row>, D::Error> {
-    bounded_vec(d, MAX_ROWS, "body expressions")
-}
-
-fn arguments<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Leaf>, D::Error> {
-    bounded_vec(d, MAX_ARGUMENTS, "call type arguments")
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-enum Leaf {
-    Builtin(BuiltinType),
-    Parameter(u32),
-}
-
-impl Leaf {
-    fn capture(ty: &Ty) -> Option<Self> {
-        match ty.kind() {
-            TyKind::Builtin(BuiltinType::Never) => None,
-            TyKind::Builtin(kind) => Some(Self::Builtin(*kind)),
-            TyKind::Parameter(param) => Some(Self::Parameter(param.position.try_into().ok()?)),
-            _ => None,
-        }
-    }
-
-    fn bind(self, body: &Body<'_>) -> Option<Ty> {
-        match self {
-            Self::Builtin(kind) => Some(Ty::builtin(kind)),
-            Self::Parameter(position) => {
-                let position = position as usize;
-                body.function.generic_params.get(position)?;
-                Some(Ty::parameter(GenericParam {
-                    owner: (&body.id).into(),
-                    position,
-                }))
-            }
-        }
-    }
+#[derive(Serialize, Deserialize)]
+struct Place {
+    ty: Option<Type>,
+    field: Option<Name>,
 }
 
 struct Body<'a> {
@@ -233,72 +196,98 @@ impl<'a> Body<'a> {
     }
 
     fn capture(&self, facts: &BodyCheckResult) -> Option<Record> {
-        if !facts.is_valid() || !facts.diagnostics().is_empty() || facts.calls.len() > MAX_ROWS {
+        if !facts.is_valid() || !facts.diagnostics().is_empty() {
             return None;
         }
-        let mut ids = vec![&self.id];
-        for call in facts.calls.values() {
-            self.cancel.check().ok()?;
-            match &call.target {
-                CallTarget::Function(id) | CallTarget::SourceFunction(id) => ids.push(id),
-                CallTarget::TraitMethod { .. } => {}
-                _ => return None,
-            }
-        }
-        let definitions = PortableDefinitionTable::encode(ids).ok()?;
-        let mut expressions = Vec::new();
+        let mut out = Encoder::default();
+        let owner = out.name(&self.id)?;
         let module = &self.lowered.module;
+        let mut expressions = Vec::new();
         for (expr, _) in module.nodes.body_expression_sites(self.owner) {
             self.cancel.check().ok()?;
             if expressions.len() == MAX_ROWS || expressions.len() != expr.index() {
                 return None;
             }
-            let ty = facts.exprs.get(expr.index());
-            let builtin = || match Leaf::capture(ty?)? {
-                Leaf::Builtin(kind) => Some(kind),
-                Leaf::Parameter(_) => None,
-            };
-            expressions.push(match module.expr(expr).kind {
-                ExprKind::Literal(_) => Row::Literal(builtin()?),
-                ExprKind::Name { .. } => match ty {
-                    Some(ty) => Row::Name(Leaf::capture(ty)?),
-                    None => Row::Callee,
-                },
-                ExprKind::Call { .. } => {
-                    let call = facts.calls.get(&expr.relative())?;
-                    let (CallTarget::Function(target) | CallTarget::SourceFunction(target)) =
-                        &call.target
-                    else {
-                        return None;
-                    };
-                    if call.type_arguments.len() > MAX_ARGUMENTS {
-                        return None;
-                    }
-                    Row::Direct(Direct {
-                        target: definitions.reference(target).ok()?,
-                        arguments: call
-                            .type_arguments
-                            .iter()
-                            .map(Leaf::capture)
-                            .collect::<Option<_>>()?,
-                        result: Leaf::capture(ty?)?,
-                    })
-                }
-                ExprKind::Binary {
-                    op: BinaryOp::Add, ..
-                } => Row::Add {
-                    kind: builtin()?,
-                    protocol: facts.calls.contains_key(&expr.relative()),
-                },
-                ExprKind::FormatPart { debug, .. } => Row::Format(debug),
-                ExprKind::InterpolatedString(_) => Row::Interpolation,
-                _ => return None,
+            let slot = expr.relative();
+            expressions.push(Expression {
+                ty: project(facts.exprs.get(expr.index()), |ty| out.ty(ty))?,
+                call: project(facts.calls.get(&slot), |call| {
+                    Call::capture(call, &mut out).map(Box::new)
+                })?,
+                protocol_receiver: project(facts.protocol_receivers.get(&slot), |ty| out.ty(ty))?,
+                field: project(facts.expr_fields.get(&slot), |id| out.name(id))?,
+                variant: project(facts.enum_constructors.get(&slot), |item| {
+                    Some((
+                        out.name(&item.enumeration)?,
+                        out.name(item.variant.as_ref()?)?,
+                    ))
+                })?,
+                branch: project(facts.propagations.get(&slot), |item| {
+                    Branch::capture(item, &mut out)
+                })?,
             });
         }
+        let mut patterns = Vec::new();
+        for (id, _) in module.nodes.body_pattern_sites(self.owner) {
+            self.cancel.check().ok()?;
+            if patterns.len() == MAX_ROWS {
+                return None;
+            }
+            let local = match module.pattern(id).kind {
+                PatternKind::Name { local } => facts.locals.get(local.index()),
+                _ => None,
+            };
+            patterns.push(Pattern {
+                ty: project(facts.pattern_types.get(id.index()), |ty| out.ty(ty))?,
+                local: project(local, |ty| out.ty(ty))?,
+                variant: project(facts.pattern_variants.get(&id.relative()), |id| {
+                    out.name(id)
+                })?,
+                slots: project(facts.pattern_slots.get(&id.relative()), |slots| {
+                    if slots.len() > MAX_ARGUMENTS {
+                        return None;
+                    }
+                    Some(Slots(
+                        slots
+                            .iter()
+                            .map(|slot| (*slot).try_into().ok())
+                            .collect::<Option<_>>()?,
+                    ))
+                })?,
+            });
+        }
+        let mut places = Vec::new();
+        for (id, _) in module.nodes.body_place_sites(self.owner) {
+            self.cancel.check().ok()?;
+            if places.len() == MAX_ROWS {
+                return None;
+            }
+            places.push(Place {
+                ty: project(facts.places.get(id.index()), |ty| out.ty(ty))?,
+                field: project(facts.place_fields.get(&id.relative()), |id| out.name(id))?,
+            });
+        }
+        let mut references = Vec::new();
+        for (id, _) in module.nodes.body_type_ref_sites(self.owner) {
+            self.cancel.check().ok()?;
+            if references.len() == MAX_ROWS {
+                return None;
+            }
+            references.push(project(facts.type_refs.get(id.index()), |item| {
+                let target = project(item.target.as_ref(), |target| match target {
+                    ResolvedTypeTarget::Source(id) => out.name(id),
+                    _ => None,
+                })?;
+                Some((out.ty(&item.ty)?, target))
+            })?);
+        }
         Some(Record {
-            owner: definitions.reference(&self.id).ok()?,
-            definitions: definitions.table,
+            dictionary: out.finish()?,
+            owner,
             expressions,
+            patterns,
+            places,
+            references,
         })
     }
 
@@ -315,11 +304,23 @@ impl<'a> Body<'a> {
         for (expr, _) in module.nodes.body_expression_sites(self.owner) {
             self.cancel.check().ok()?;
             match module.expr(expr).kind {
-                ExprKind::Call { callee, .. } => {
-                    match (
-                        &facts.calls.get(&expr.relative())?.target,
-                        names.expr_resolution(callee)?,
-                    ) {
+                ExprKind::Call { callee, .. }
+                    if !facts.enum_constructors.contains_key(&expr.relative()) =>
+                {
+                    let call = facts.calls.get(&expr.relative())?;
+                    if let ExprKind::Field { receiver, name } = module.expr(callee).kind {
+                        let method = match &call.target {
+                            CallTarget::Function(id) | CallTarget::SourceFunction(id) => id,
+                            CallTarget::TraitMethod { method, .. } => method,
+                            _ => return None,
+                        };
+                        if call.receiver != Some(receiver.relative()) || method.name() != Some(name)
+                        {
+                            return None;
+                        }
+                        continue;
+                    }
+                    match (&call.target, names.expr_resolution(callee)?) {
                         (CallTarget::Function(id), ResolvedName::Function(slot))
                             if declarations.definition(ResolvedName::Function(slot))? == id => {}
                         (CallTarget::SourceFunction(id), ResolvedName::Definition(imported))
@@ -327,7 +328,10 @@ impl<'a> Body<'a> {
                         _ => return None,
                     }
                 }
-                ExprKind::Name { .. } if facts.exprs.get(expr.index()).is_some() => {
+                ExprKind::Name { .. }
+                    if facts.exprs.get(expr.index()).is_some()
+                        && !facts.enum_constructors.contains_key(&expr.relative()) =>
+                {
                     match names.expr_resolution(expr)? {
                         ResolvedName::Local(local)
                             if facts.locals.get(local.index())?
@@ -350,206 +354,150 @@ impl<'a> Body<'a> {
     }
 
     fn bind(&self, record: &Record) -> Option<BodyCheckResult> {
-        let ids = record.definitions.decode(self.cancel).ok()?;
-        if ids.resolve(record.owner).ok()? != self.id {
+        let input = record.dictionary.bind(self)?;
+        if input.name(record.owner)? != self.id {
             return None;
         }
         let module = &self.lowered.module;
-        let block = module.function_body(self.function.id)?;
-        let body_span = module.block_span(block);
+        let body_span = module.block_span(module.function_body(self.function.id)?);
         let text = self.lowered.source.text();
         if text.get(body_span.start..body_span.end)?.len() > MAX_BYTES {
+            return None;
+        }
+        let mut sites = Vec::with_capacity(record.expressions.len());
+        for (id, span) in module.nodes.body_expression_sites(self.owner) {
+            self.cancel.check().ok()?;
+            if sites.len() >= record.expressions.len()
+                || id.index() != sites.len()
+                || span.start < body_span.start
+                || span.end > body_span.end
+                || text.get(span.start..span.end)?.is_empty()
+            {
+                return None;
+            }
+            sites.push(id);
+        }
+        if sites.len() != record.expressions.len() {
             return None;
         }
         let mut facts = BodyCheckResult {
             valid: true,
             ..BodyCheckResult::default()
         };
-        let mut rows = record.expressions.iter();
-        let mut pending_names = 0usize;
-        for (expr, span) in module.nodes.body_expression_sites(self.owner) {
+        for (&id, row) in sites.iter().zip(&record.expressions) {
             self.cancel.check().ok()?;
-            if span.start < body_span.start
-                || span.end > body_span.end
-                || text.get(span.start..span.end)?.is_empty()
-            {
-                return None;
+            let slot = id.relative();
+            if let Some(ty) = row.ty {
+                facts.exprs.insert(id.index(), input.ty(ty)?);
             }
-            let at = |id: ExprId| facts.exprs.get(id.index()).cloned();
-            let ty = match (rows.next()?, module.expr(expr).kind) {
-                (Row::Literal(kind), ExprKind::Literal(literal)) => {
-                    let scalar = ScalarValue::parse_expected(literal, Some(*kind), false).ok()?;
-                    let ty = scalar.ty();
-                    if ty != Ty::builtin(*kind) {
-                        return None;
-                    }
-                    facts.scalars.insert(expr.relative(), scalar);
-                    ty
+            if let ExprKind::Literal(literal) = module.expr(id).kind {
+                let TyKind::Builtin(kind) = facts.exprs.get(id.index())?.kind() else {
+                    return None;
+                };
+                let value = ScalarValue::parse_expected(literal, Some(*kind), false).ok()?;
+                if value.ty() != Ty::builtin(*kind) {
+                    return None;
                 }
-                (
-                    Row::Name(leaf),
-                    ExprKind::Name {
-                        path: ExprPath::Plain(_) | ExprPath::Absolute(_),
+                facts.scalars.insert(slot, value);
+            }
+            if let Some(call) = &row.call {
+                facts.calls.insert(slot, call.bind(&input, &sites)?);
+            }
+            if let Some(ty) = row.protocol_receiver {
+                facts.protocol_receivers.insert(slot, input.ty(ty)?);
+            }
+            if let Some(name) = row.field {
+                facts.expr_fields.insert(slot, input.name(name)?);
+            }
+            if let Some((owner, variant)) = row.variant {
+                facts.enum_constructors.insert(
+                    slot,
+                    ResolvedEnumConstructor {
+                        enumeration: input.name(owner)?,
+                        variant: Some(input.name(variant)?),
+                        field_slots: None,
                     },
-                ) => leaf.bind(self)?,
-                (
-                    Row::Callee,
-                    ExprKind::Name {
-                        path: ExprPath::Plain(_) | ExprPath::Absolute(_),
-                    },
-                ) => {
-                    pending_names += 1;
-                    continue;
-                }
-                (
-                    Row::Direct(direct),
-                    ExprKind::Call {
-                        callee,
-                        args,
-                        type_args: None,
-                    },
-                ) => {
-                    if !matches!(record.expressions.get(callee.index())?, Row::Callee)
-                        || args.len() > MAX_ARGUMENTS
-                    {
-                        return None;
-                    }
-                    pending_names = pending_names.checked_sub(1)?;
-                    let id = ids.resolve(direct.target).ok()?;
-                    let params = args.iter().map(at).collect::<Option<_>>()?;
-                    let (ty, call) = direct.bind(self, id, params)?;
-                    facts.calls.insert(expr.relative(), call);
-                    ty
-                }
-                (
-                    Row::Add { kind, protocol },
-                    ExprKind::Binary {
-                        lhs,
-                        op: BinaryOp::Add,
-                        rhs,
-                    },
-                ) => {
-                    let ty = Ty::builtin(*kind);
-                    if kind.number_type().is_none() || at(lhs)? != ty || at(rhs)? != ty {
-                        return None;
-                    }
-                    if *protocol {
-                        let call = protocol_call(
-                            Protocol::Add,
-                            "add",
-                            lhs,
-                            ty.clone(),
-                            Some(ty.clone()),
-                            ty.clone(),
-                        )?;
-                        facts.calls.insert(expr.relative(), call);
-                    }
-                    ty
-                }
-                (Row::Format(mode), ExprKind::FormatPart { expr: input, debug })
-                    if *mode == debug =>
-                {
-                    let ty = Ty::builtin(BuiltinType::String);
-                    let (protocol, name) = if debug {
-                        (Protocol::Debug, "debug")
-                    } else {
-                        (Protocol::Display, "display")
-                    };
-                    let call = protocol_call(protocol, name, input, at(input)?, None, ty.clone())?;
-                    facts.calls.insert(expr.relative(), call);
-                    ty
-                }
-                (Row::Interpolation, ExprKind::InterpolatedString(parts)) => {
-                    let ty = Ty::builtin(BuiltinType::String);
-                    for part in parts.iter() {
-                        if at(part)? != ty {
-                            return None;
-                        }
-                    }
-                    ty
-                }
-                _ => return None,
-            };
-            facts.exprs.insert(expr.index(), ty);
+                );
+            }
+            if let Some(branch) = &row.branch {
+                facts.propagations.insert(slot, branch.bind(&input)?);
+            }
         }
-        if rows.next().is_some() || pending_names != 0 {
-            return None;
+        self.bind_patterns(record, &input, &mut facts)?;
+        let mut places = record.places.iter();
+        for (id, _) in module.nodes.body_place_sites(self.owner) {
+            self.cancel.check().ok()?;
+            let row = places.next()?;
+            if let Some(ty) = row.ty {
+                facts.places.insert(id.index(), input.ty(ty)?);
+            }
+            if let Some(name) = row.field {
+                facts.place_fields.insert(id.relative(), input.name(name)?);
+            }
         }
-        self.bind_block(block, &mut facts)?;
-        Some(facts)
+        let mut references = record.references.iter();
+        for (id, _) in module.nodes.body_type_ref_sites(self.owner) {
+            self.cancel.check().ok()?;
+            if let Some((ty, target)) = references.next()? {
+                facts.type_refs.insert(
+                    id.index(),
+                    ResolvedTypeRef {
+                        ty: input.ty(*ty)?,
+                        target: project(*target, |id| {
+                            input.name(id).map(ResolvedTypeTarget::Source)
+                        })?,
+                    },
+                );
+            }
+        }
+        (places.next().is_none() && references.next().is_none()).then_some(facts)
     }
 
-    fn bind_block(&self, block: BlockId, facts: &mut BodyCheckResult) -> Option<()> {
+    fn bind_patterns(
+        &self,
+        record: &Record,
+        input: &Decoder,
+        facts: &mut BodyCheckResult,
+    ) -> Option<()> {
         let module = &self.lowered.module;
-        let block = module.block(block);
-        for statement in block.statements() {
+        let mut rows = record.patterns.iter();
+        for (id, _) in module.nodes.body_pattern_sites(self.owner) {
             self.cancel.check().ok()?;
-            match module.stmt(statement).kind {
-                StmtKind::Binding {
-                    pattern,
-                    initializer,
-                    ty: None,
-                    else_block: None,
-                    ..
-                } => {
-                    let PatternKind::Name { local } = module.pattern(pattern).kind else {
+            let row = rows.next()?;
+            let pattern = module.pattern(id);
+            if let Some(ty) = row.ty {
+                let ty = input.ty(ty)?;
+                if let PatternKind::Literal(literal) = pattern.kind {
+                    let TyKind::Builtin(kind) = ty.kind() else {
                         return None;
                     };
-                    let ty = facts.exprs.get(initializer.index())?;
-                    facts.locals.insert(local.index(), ty.clone());
-                    facts.pattern_types.insert(pattern.index(), ty.clone());
+                    let value =
+                        ScalarValue::parse_expected(&literal.value, Some(*kind), literal.negative)
+                            .ok()?;
+                    facts.pattern_scalars.insert(id.relative(), value);
                 }
-                StmtKind::Expr(expr) => {
-                    facts.exprs.get(expr.index())?;
-                }
-                _ => return None,
+                facts.pattern_types.insert(id.index(), ty);
+            }
+            if let Some(ty) = row.local {
+                let PatternKind::Name { local } = pattern.kind else {
+                    return None;
+                };
+                facts.locals.insert(local.index(), input.ty(ty)?);
+            }
+            if let Some(name) = row.variant {
+                facts
+                    .pattern_variants
+                    .insert(id.relative(), input.name(name)?);
+            }
+            if let Some(Slots(slots)) = &row.slots {
+                facts.pattern_slots.insert(
+                    id.relative(),
+                    slots.iter().map(|slot| *slot as usize).collect(),
+                );
             }
         }
-        if let Some(tail) = block.tail_expr() {
-            facts.exprs.get(tail.index())?;
-        }
-        Some(())
+        rows.next().is_none().then_some(())
     }
-}
-
-// These rows stand for the exact checked, reserved protocol identities and
-// uncoerced signatures. No lookup or overload selection occurs on replay.
-fn protocol_call(
-    protocol: Protocol,
-    name: &str,
-    receiver: ExprId,
-    input: Ty,
-    rhs: Option<Ty>,
-    return_type: Ty,
-) -> Option<StoredCall> {
-    let declaration = protocol.definition();
-    let method = declaration.child(DefinitionKind::Method, name, 0).ok()?;
-    let mut interface = NominalTy {
-        declaration,
-        arguments: Vec::new(),
-        associated_types: Default::default(),
-    };
-    let mut params = vec![input];
-    if let Some(rhs) = rhs {
-        let output = interface
-            .declaration
-            .child(DefinitionKind::AssociatedType, "Output", 0)
-            .ok()?;
-        interface.arguments.push(rhs.clone());
-        interface
-            .associated_types
-            .insert(output, return_type.clone());
-        params.push(rhs);
-    }
-    Some(StoredCall {
-        target: CallTarget::TraitMethod { method, interface },
-        receiver: Some(receiver.relative()),
-        type_arguments: Vec::new(),
-        signature: Some(AppliedCallSignature {
-            params,
-            return_type,
-        }),
-    })
 }
 
 #[cfg(test)]
@@ -591,6 +539,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rebound.as_ref(), Some(facts));
+    }
+
+    #[test]
+    fn rebinds_branch_place_and_method_facts_after_an_origin_shift() {
+        let source = include_str!("../../../tests/fixtures/typeck/body-record.kgr");
+        let analyze = |text: &str| {
+            analyze_with_foundation(&SourceFile::new("unit.kgr", text))
+                .unwrap()
+                .into_checked()
+                .unwrap()
+        };
+        let before = analyze(source);
+        let shifted = analyze(&format!("// shifted\n\n{source}"));
+        let owner = BodyOwner::Function(before.lowered.module.headers.functions.last().unwrap().id);
+        let facts = before.typed.body(owner).unwrap();
+        assert_eq!(facts.propagations.len(), 1);
+        assert_eq!(facts.pattern_variants.len(), 2);
+        assert!(facts.pattern_slots.values().any(Vec::is_empty));
+        assert_eq!(facts.place_fields.len(), 1);
+        assert!(facts.calls.values().any(|call| {
+            matches!(&call.target, CallTarget::Function(id) if id.name() == Some("deposit"))
+        }));
+        let cancel = CancellationToken::default();
+        let bytes = encode(facts, &before.lowered, owner, &cancel)
+            .unwrap()
+            .unwrap();
+        let moved =
+            BodyOwner::Function(shifted.lowered.module.headers.functions.last().unwrap().id);
+        let actual = decode(
+            &bytes,
+            &shifted.lowered,
+            moved,
+            &shifted.names,
+            &shifted.declarations,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(&actual, shifted.typed.body(moved).unwrap());
     }
 
     #[test]
