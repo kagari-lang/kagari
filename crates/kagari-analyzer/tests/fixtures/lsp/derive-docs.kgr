@@ -1,8 +1,9 @@
+use core::cmp::PartialEq;
 use core::hash::Hash;
 
 pub mod api {
     mod hidden {
-        #[derive(Hash)]
+        #[derive(PartialEq, Hash)]
         pub struct Internal<T> {
             val state: T,
         }

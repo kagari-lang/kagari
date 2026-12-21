@@ -69,6 +69,25 @@ fn public_derive_headers_link_to_the_request_and_hide_private_types() {
     assert!(method.markdown.contains("fn hash"), "{method:?}");
     assert!(!method.markdown.contains("Internal"), "{method:?}");
 
+    let candidates = snapshot
+        .queries()
+        .completion(root, text.find("hash()").unwrap(), None, &cancel)
+        .unwrap()
+        .unwrap();
+    let eq = candidates
+        .candidates
+        .iter()
+        .find(|item| item.label == "eq")
+        .unwrap();
+    assert_eq!(eq.detail.as_deref(), Some("fn(other: Self) -> bool"));
+    assert!(
+        eq.ty
+            .as_ref()
+            .unwrap()
+            .display_with(&|_| None)
+            .contains("Internal<i32>")
+    );
+
     // The defining module stays private, but a re-export makes the condition usable.
     let exposed = text.replace("hidden::Public;", "hidden::{Internal, Public};");
     sources

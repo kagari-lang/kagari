@@ -280,7 +280,7 @@ pub(crate) fn method_detail<'a>(
     };
     let (parameters, result) = signature;
     let parameters = parameters
-        .map(|(name, ty)| render_type(ty).map(|ty| (name, ty)))
+        .map(|(name, declared)| render_type(declared).map(|ty| (name, declared, ty)))
         .collect::<Result<Vec<_>, _>>()?;
     let result = render_type(result)?;
     let display = |ty: &Ty| {
@@ -294,11 +294,20 @@ pub(crate) fn method_detail<'a>(
     };
     item.detail = Some(callable_detail(
         display,
-        parameters.iter().map(|(name, ty)| (*name, ty)),
+        // A receiver inferred from a call can be inaccessible by name.
+        // Preserve a written Self for display and the applied type for checking.
+        parameters.iter().map(|(name, declared, ty)| {
+            let label = if matches!(declared.kind(), TyKind::SelfType(_)) {
+                *declared
+            } else {
+                ty
+            };
+            (*name, label)
+        }),
         &result,
     ));
     item.ty = Some(Ty::new(TyKind::Function {
-        params: parameters.into_iter().map(|(_, ty)| ty).collect(),
+        params: parameters.into_iter().map(|(_, _, ty)| ty).collect(),
         result: Box::new(result),
     }));
     Ok(item)

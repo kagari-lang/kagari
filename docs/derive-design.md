@@ -1058,6 +1058,17 @@ passed. Both receiver and supplier hover cases passed after correcting
 the private return case. Fixture, structure, formatting, workspace Clippy
 and diff checks passed.
 
+**Review of 40306d639.** With PartialEq on the private returned type,
+completion still displayed `other: Internal<i32>`. Preserve a bare Self
+parameter in method completion labels. Keep the applied function type
+for inference and ranking. The test checks both. A qualified source use
+also proves that a definition is reachable. Consult the module's retained
+foreign sources when simple lexical lookup misses before resorting to
+namespace traversal. No per-hover index or new visibility rules. The
+fallback still applies to inferred types with no local occurrence.
+Five targeted analyzer cases, fixture format, structure, workspace
+Clippy, formatting and diff checks passed.
+
 ### DR09 · Verify execution, cost and remaining risks
 
 * Extend [standard trait scenarios](../crates/kagari/tests/compact_composition/language.rs)

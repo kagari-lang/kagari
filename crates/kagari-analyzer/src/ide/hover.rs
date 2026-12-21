@@ -258,6 +258,19 @@ fn derived_headers(
         !matches!(binding, Some(ResolvedTarget::Source(source))
             if names.catalog.source_definition(&source) == Some(id))
     });
+    // Qualified paths and aliases in this module have already passed lookup.
+    // They need not introduce a binding with the definition's own spelling.
+    if !hidden.is_empty() {
+        for source in names.imports.foreign_sources() {
+            cancel.check()?;
+            if let Some(id) = names.catalog.source_definition(&source) {
+                hidden.remove(id);
+                if hidden.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
     if !hidden.is_empty() {
         names.catalog.any_exposed_type_definition(
             scope,
