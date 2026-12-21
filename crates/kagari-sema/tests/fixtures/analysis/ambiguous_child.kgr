@@ -1,0 +1,16 @@
+struct K {
+    val n: i32,
+}
+
+trait M {}
+
+impl M for K {}
+
+enum E {
+    Value(i32),
+}
+
+fn inspect(key: K) -> E {
+    val K { n: value } = key;
+    E::Value(value)
+}

@@ -28,7 +28,10 @@ use crate::{
     types::NamedGenericParam,
 };
 use kagari_hir::{
-    hir::{item::adt::Field, writeability::Writeability},
+    hir::{
+        item::{Item, adt::Field},
+        writeability::Writeability,
+    },
     imports::{ModuleGraph, SourceDeclRef, SourceItem, SourceUnit},
     lower::LoweredModule,
 };
@@ -488,14 +491,14 @@ impl CatalogBuilder {
         module.add_signatures(lowered, unit, declarations, signatures, cancel)?;
         // A canonical path alone is insufficient evidence for a generated method.
         for (&role, id) in declarations.language_items() {
-            // Recovery drops unresolved parents from the semantic list.
-            // Such a list cannot establish the absence of a supertrait.
+            // Recovery can drop failed bounds from both traits and methods.
+            // Only error-free signatures can establish a language contract.
             if let Some(ResolvedName::Trait(item)) = declarations.definition_target(id)
                 && let Some(actual) = module.indexes.traits.get(id)
-                && actual.supertraits.len()
-                    == lowered.module.headers.traits[item.index()]
-                        .supertraits
-                        .len()
+                && !signatures
+                    .diagnostics()
+                    .iter()
+                    .any(|error| error.is_error_in(lowered, Item::Trait(item)))
                 && shapes::valid(actual, role.protocol())
             {
                 self.language_items.insert(role, id.clone());

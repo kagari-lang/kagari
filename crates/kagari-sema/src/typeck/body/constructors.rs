@@ -130,10 +130,14 @@ impl<'a> BodyChecker<'a> {
             .as_ref()
             .or_else(|| alias.map(|alias| &alias.target))
             .or(expected);
-        let signature = self
-            .queries()
-            .enum_signature(&enumeration)
-            .expect("enum signature catalog");
+        let Some(signature) = self.queries().enum_signature(&enumeration) else {
+            self.diagnostics.push(
+                Diagnostic::error(DiagnosticKind::InvalidValueTarget { name: member })
+                    .with_span(self.lowered.module.expr_span(callee)),
+            );
+            self.infer_call_args(args, env);
+            return Some(Ty::error());
+        };
         let variant = signature
             .variants
             .iter()

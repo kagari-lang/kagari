@@ -456,10 +456,10 @@ fn inline_and_physical_child_module_collision_is_ambiguous() {
     insert(&mut db, "api", "pub fn child() -> i32 { 1 }");
     // Only the physical child owns an implementation. The empty inline
     // child must never be queried for its source range during recovery.
-    insert(
+    let physical = insert(
         &mut db,
         "api::child",
-        "struct K {} trait M {} impl M for K {}",
+        include_str!("../../tests/fixtures/analysis/ambiguous_child.kgr"),
     );
     let root = insert(&mut db, "root", "use pkg::api; use pkg::api::child;");
     let mut analysis = SemanticDb::default();
@@ -481,6 +481,19 @@ fn inline_and_physical_child_module_collision_is_ambiguous() {
     let ambiguous = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
+    let child = ambiguous
+        .module(physical)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
+    assert!(
+        child
+            .diagnostics()
+            .iter()
+            .any(|d| matches!(d.kind, DiagnosticKind::DuplicateDeclaration { .. })),
+        "{:?}",
+        child.diagnostics()
+    );
     assert!(
         ambiguous.module(root).unwrap().signature_diagnostics(&Default::default()).unwrap().iter().any(|d| {
             matches!(&d.kind, DiagnosticKind::AmbiguousImport { path } if path == "pkg::api::child")

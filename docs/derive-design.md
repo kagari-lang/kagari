@@ -500,6 +500,19 @@ The focused HIR and Sema rerun passed 2 import and 8 inventory, collision,
 role and overlap cases. Structure, formatting, workspace Clippy and both
 diff checks passed. No exhaustive workspace run was performed.
 
+**Review of deac5baba.** An unresolved method constraint reproduced
+the same contract loss as a missing parent. Role admission now consults
+the anchored signature errors for that declaration, replacing the parent
+count comparison. The ambiguity control also reproduced a panic when
+checking a struct pattern inside the conflicting child. Its local names
+can still resolve without shared signatures. Pattern and constructor
+recovery now tolerate that absence while the duplicate source remains
+an error. Clean packages visit only the protocols requested by the
+current file for local checks. Eleven Sema role, ambiguity and overlap
+controls passed with workspace Clippy, formatting and diff checks. A
+structure finding on a pending unattached DR03 test was resolved with
+explicit test imports. CI retains the full suite.
+
 * Before signature publication, allocate requests in the defining module.
   Use the existing anonymous impl occurrence space. On a fresh build,
   allocate authored impls first and derived impls in canonical owner and

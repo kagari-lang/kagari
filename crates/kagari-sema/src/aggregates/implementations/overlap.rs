@@ -25,7 +25,7 @@ use kagari_types::ty::{
     matching::{impl_headers_overlap, validate_overlap_header_shape},
     substitution::TypeTransformError,
 };
-use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry};
 
 #[cfg(test)]
 mod tests;
@@ -108,6 +108,7 @@ impl<'a> ImplementationOverlapIndex<'a> {
         &mut self,
         visible: &CatalogView<'_>,
         source: &SourceFile,
+        declarations: &Declarations,
         diagnostics: &mut DiagnosticBuffer,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
@@ -117,19 +118,31 @@ impl<'a> ImplementationOverlapIndex<'a> {
         // Share only a clean result for this frozen index. Conflicts need
         // diagnostics projected onto each reporting source in provider order.
         let package = source.module_identity().package();
-        let checked = self.clean_packages.contains(package);
+        if self.clean_packages.contains(package) {
+            let mut requested = BTreeSet::new();
+            for (_, request) in declarations.derived_impls() {
+                cancel.check()?;
+                if let Some(id) = visible.protocol(request.protocol) {
+                    requested.insert(id);
+                }
+            }
+            for id in requested {
+                if let Some(local) = self
+                    .traits
+                    .get(id)
+                    .and_then(|c| c.providers.get(source.module_identity()))
+                {
+                    local.diagnose_local(source, diagnostics, cancel)?;
+                }
+            }
+            return Ok(());
+        }
         let before = diagnostics.len();
         for candidates in self.traits.values_mut() {
             cancel.check()?;
-            if checked {
-                if let Some(local) = candidates.providers.get(source.module_identity()) {
-                    local.diagnose_local(source, diagnostics, cancel)?;
-                }
-            } else {
-                candidates.diagnose(visible, source, diagnostics, cancel)?;
-            }
+            candidates.diagnose(visible, source, diagnostics, cancel)?;
         }
-        if !checked && diagnostics.len() == before {
+        if diagnostics.len() == before {
             self.clean_packages.insert(package.clone());
         }
         Ok(())

@@ -163,7 +163,13 @@ impl SignedModule {
             &mut diagnostics,
             cancel,
         );
-        overlaps.diagnose(aggregates, &self.lowered.source, &mut diagnostics, cancel)?;
+        overlaps.diagnose(
+            aggregates,
+            &self.lowered.source,
+            &self.declarations,
+            &mut diagnostics,
+            cancel,
+        )?;
         cancel.check()?;
         if diagnostics.is_empty() {
             return Ok(None);

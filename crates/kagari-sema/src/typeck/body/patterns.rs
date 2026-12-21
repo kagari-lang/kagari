@@ -286,12 +286,13 @@ impl<'a> BodyChecker<'a> {
                     identities.push(signature.id);
                     self.check_pattern(field.pattern, &signature.ty, env);
                 }
-                if !has_rest {
+                // A duplicate module can still resolve its local spellings
+                // without owning an unambiguous shared signature.
+                if !has_rest
+                    && let Some(signature) = self.queries().struct_signature(&owner.declaration)
+                {
                     let resolved_fields = identities.iter().cloned().collect::<HashSet<_>>();
-                    let missing = self
-                        .queries()
-                        .struct_signature(&owner.declaration)
-                        .expect("struct signature catalog")
+                    let missing = signature
                         .fields
                         .iter()
                         .filter(|field| !resolved_fields.contains(&field.id))
