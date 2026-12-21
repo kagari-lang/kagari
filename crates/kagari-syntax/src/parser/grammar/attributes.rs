@@ -64,8 +64,10 @@ impl Parser<'_> {
                         TokenKind::Hash => continue 'attributes,
                         TokenKind::LBracket => depth += 1,
                         TokenKind::RBracket => depth -= 1,
-                        TokenKind::Eof => return None,
-                        _ => {}
+                        TokenKind::ColonColon | TokenKind::Comma | TokenKind::Eq => {}
+                        _ if attribute_value_start(&kind) => {}
+                        // Do not take a later declaration's modifier as our own.
+                        _ => break 'attributes,
                     }
                 }
             } else if kind == TokenKind::LParen {
@@ -162,17 +164,7 @@ impl Parser<'_> {
     }
 
     fn attribute_value_starts(&self) -> bool {
-        self.path_starts()
-            || self.at_any(&[
-                TokenKind::Number,
-                TokenKind::Float,
-                TokenKind::String,
-                TokenKind::Char,
-                TokenKind::ByteChar,
-                TokenKind::TrueKw,
-                TokenKind::FalseKw,
-                TokenKind::LBracket,
-            ])
+        attribute_value_start(&self.current_kind())
     }
 
     fn parse_attribute_arg(&mut self) -> Built<AttributeArg> {
@@ -262,4 +254,22 @@ impl Parser<'_> {
             }
         }
     }
+}
+
+fn attribute_value_start(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Ident
+            | TokenKind::CrateKw
+            | TokenKind::SelfKw
+            | TokenKind::SuperKw
+            | TokenKind::Number
+            | TokenKind::Float
+            | TokenKind::String
+            | TokenKind::Char
+            | TokenKind::ByteChar
+            | TokenKind::TrueKw
+            | TokenKind::FalseKw
+            | TokenKind::LBracket
+    )
 }

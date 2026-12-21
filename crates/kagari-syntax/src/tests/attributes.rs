@@ -73,17 +73,25 @@ fn invalid_attribute_forms_are_rejected_and_following_functions_survive() {
         "#[meta(1)] ]",
         "#[meta(1]",
         "#[meta(tags = [1, 2)]",
+        "#[meta = [Eq]",
         "#[]",
     ] {
         let source = SourceFile::new(
             "invalid-attribute.kgr",
-            format!("{prefix}\nfn healthy() -> i32 {{ 42 }}"),
+            format!("{prefix}\nfn healthy() -> i32 {{ 42 }}\n#[meta] native struct N;"),
         );
         let parsed = parse(&source, ParseOptions::default(), &Default::default())
             .expect("fresh cancellation token");
         assert!(!parsed.diagnostics().is_empty(), "{prefix}");
         assert_eq!(parsed.module().text().to_owned(), source.text());
         assert!(parsed.module().items().any(|item| matches!(item, ItemView::FnDef(function) if function.name_text().as_deref() == Some("healthy"))), "{prefix}");
+        assert!(
+            matches!(
+                parsed.module().items().last(),
+                Some(ItemView::NativeTypeDef(_))
+            ),
+            "{prefix}"
+        );
     }
     for prefix in ["@intrinsic(ArrayLen)", "#![intrinsic(ArrayLen)]"] {
         let source = SourceFile::new(

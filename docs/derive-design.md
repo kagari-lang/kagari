@@ -399,6 +399,13 @@ diff checks passed. Workspace Clippy initially caught a pending DR02
 overlap call passing a closure instead of the defining SourceFile. Updating
 that call restored a clean Clippy run. The DR02 integration remains separate.
 
+Review of 0c46763f5 reproduced a recovery regression when a function
+between the missing close and a later attributed Native struct disappeared.
+Lookahead now stops outside the attribute value grammar. The strengthened
+recovery test failed on the intervening function before this change and
+now retains both declarations. Both syntax attribute tests, structure,
+format, workspace Clippy and diff checks passed.
+
 * Reuse the outer-attribute grammar and [name validation](../crates/kagari-sema/src/db/declarations.rs).
   Carry argument sites in the matching lowering's source map, including
   missing positions. Reuse parsed tokens for qualified names and recovery.
