@@ -98,8 +98,45 @@ impl IntegerMethodContract {
     }
 }
 
-/// Installed methods with one direct scalar result. The adapter admits
-/// only non-aggregate integer policies and numeric range domains.
+/// Closed process-local leaves shared by the interpreter and installed JIT.
+/// Only infallible, non-allocating operations without Runtime state belong here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryMath {
+    Sin,
+    Cos,
+    Tan,
+}
+
+macro_rules! math_leaf {
+    ($width:ident) => {
+        pub fn $width(self) -> extern "C" fn($width) -> $width {
+            extern "C" fn sin(x: $width) -> $width {
+                x.sin()
+            }
+
+            extern "C" fn cos(x: $width) -> $width {
+                x.cos()
+            }
+
+            extern "C" fn tan(x: $width) -> $width {
+                x.tan()
+            }
+
+            match self {
+                Self::Sin => sin,
+                Self::Cos => cos,
+                Self::Tan => tan,
+            }
+        }
+    };
+}
+
+impl UnaryMath {
+    math_leaf!(f32);
+    math_leaf!(f64);
+}
+
+/// Installed methods with one direct scalar result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NumericMethod {
     Integer(IntegerMethodContract),
@@ -108,4 +145,5 @@ pub enum NumericMethod {
     Clamp(BuiltinType),
     Abs(FloatType),
     Sqrt(FloatType),
+    Math(FloatType, UnaryMath),
 }

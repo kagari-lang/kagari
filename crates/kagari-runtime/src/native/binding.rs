@@ -335,7 +335,9 @@ impl Operation {
             }
             NumericMethod::Min(ty) | NumericMethod::Max(ty) => (vec![Ty::builtin(ty); 2], ty),
             NumericMethod::Clamp(ty) => (vec![Ty::builtin(ty); 3], ty),
-            NumericMethod::Abs(width) | NumericMethod::Sqrt(width) => {
+            NumericMethod::Abs(width)
+            | NumericMethod::Sqrt(width)
+            | NumericMethod::Math(width, _) => {
                 let ty = width.builtin_type();
                 (vec![Ty::builtin(ty)], ty)
             }

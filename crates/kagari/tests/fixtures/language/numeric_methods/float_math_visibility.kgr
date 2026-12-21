@@ -4,6 +4,10 @@ fn inverse_square<T: std::math::FloatMath>(value: T) -> T {
     value.powi(-2i32)
 }
 
-pub fn main() ->(f32, f64) {
+pub fn angles(x: f32, y: f64) -> (f32, f64, f64) {
+    (x.sin(), y.cos(), y.tan())
+}
+
+pub fn main() -> (f32, f64) {
     ((1.0f32).sin(), inverse_square(2.0f64))
 }

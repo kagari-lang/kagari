@@ -1141,7 +1141,10 @@ ordinary ordered iteration. Runtime binds closed scalar leaves through
 width-aware kernels and exact adapters. Optional `std::math::FloatMath`
 owns extended math for `f32` and `f64`; stdlib binds the ordinary trait impls.
 A selected std prelude or `use std::math::FloatMath;` brings that trait into scope.
-Each concrete declaration retains an independent checked target. Prepared Option
+Each concrete declaration retains an independent checked target.
+The [closed trigonometric leaves](native-execution-architecture-design.md#ni07-scalar-math)
+take only a width-matched float. Only in-process installed JIT code may
+embed their addresses. Prepared Option
 symbols and the ordinary pinned Option/tuple return handoff preserve GC and
 generation ownership; generic execution
 loops do not dispatch numeric method names or acquire another API catalog.

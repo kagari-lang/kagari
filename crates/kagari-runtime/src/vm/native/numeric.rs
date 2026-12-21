@@ -9,6 +9,8 @@ pub(super) fn evaluate(method: NumericMethod, args: &[u64]) -> Result<u64, Fault
     let x = args[0];
     let rhs = || args[1];
     match method {
+        NumericMethod::Math(FloatType::F32, op) => Ok(op.f32()(decode::<f32>(x)?).encode()),
+        NumericMethod::Math(FloatType::F64, op) => Ok(op.f64()(decode::<f64>(x)?).encode()),
         NumericMethod::Integer(contract) => Ok(contract.evaluate(x, rhs()).0 as u64),
         NumericMethod::Abs(FloatType::F32) => Ok(decode::<f32>(x)?.abs().encode()),
         NumericMethod::Abs(FloatType::F64) => Ok(decode::<f64>(x)?.abs().encode()),

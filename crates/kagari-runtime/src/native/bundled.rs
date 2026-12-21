@@ -21,6 +21,10 @@ use kagari_exec::{
     declarations::{NativeDeclaration, TypeDeclaration, host::HostCallPolicy},
     ids::FunctionRef,
     jit::{CallTarget, JitBody, JitInstruction},
+    numeric_exec::{
+        method::{NumericMethod, UnaryMath},
+        payload::operation::FloatType,
+    },
 };
 use kagari_types::{declaration::FnSignatureCore, language::operation::NativeCallableRequirement};
 
@@ -208,6 +212,11 @@ enum Installer {
 pub struct CompactBinding(Installer);
 
 impl CompactBinding {
+    /// Bind one closed, width-matched function without admitting arbitrary callbacks.
+    pub fn unary_math(width: FloatType, op: UnaryMath) -> Self {
+        Operation::numeric(NumericMethod::Math(width, op)).into_binding()
+    }
+
     pub fn host_text(sink: impl Fn(&str) -> Result<(), HostError> + Send + Sync + 'static) -> Self {
         Self(Installer::HostText(Arc::new(sink)))
     }

@@ -1,9 +1,10 @@
 //! Scalar results stay in SSA. Only bad clamp bounds need a fault edge.
-use super::BodyLowering;
+use super::{BodyLowering, abi};
 use crate::internal_error;
 use cranelift_codegen::ir::{
     InstBuilder, Value,
     condcodes::{FloatCC, IntCC},
+    types,
 };
 use kagari_codegen::{
     compact::physical::{Emit, Math},
@@ -11,7 +12,10 @@ use kagari_codegen::{
 };
 use kagari_exec::{
     jit::{JitTrap, ScalarSnapshot},
-    numeric_exec::method::{IntegerMethodContract, NumericMethod},
+    numeric_exec::{
+        method::{IntegerMethodContract, NumericMethod},
+        payload::operation::FloatType,
+    },
 };
 use kagari_types::{
     integer::{IntegerMethod, bounds},
@@ -30,6 +34,24 @@ impl BodyLowering<'_> {
         let result = match method {
             NumericMethod::Abs(_) => self.builder.ins().fabs(x),
             NumericMethod::Sqrt(_) => self.builder.ins().sqrt(x),
+            NumericMethod::Math(width, op) => {
+                // Process addresses belong only to in-process images. Offline
+                // Core selection has no authority over optional Std bindings.
+                if self.maps.is_none() {
+                    return Err(BackendCompileError::unsupported("process-local math leaf"));
+                }
+                let (carrier, target) = match width {
+                    FloatType::F32 => (types::F32, op.f32() as *const ()),
+                    FloatType::F64 => (types::F64, op.f64() as *const ()),
+                };
+                let signature =
+                    abi::import_callback(self.module, &mut self.builder, [carrier], carrier);
+                let callee = self
+                    .builder
+                    .ins()
+                    .iconst(self.pointer, target as usize as i64);
+                self.invoke(signature, callee, &[x])
+            }
             NumericMethod::Integer(contract) => {
                 let (_, y) = self.argument(self.scalar_input(args, 1)?)?;
                 self.integer_method(contract, x, y)?

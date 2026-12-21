@@ -12,7 +12,6 @@ use rstest::rstest;
 #[case::bytes("bytes", "syntax/byte-literals.kgr")]
 #[case::chars("chars", "syntax/char-literals.kgr")]
 #[case::futures("async", "syntax/async.kgr")]
-#[case::math("math", "language/numeric_methods/float_math_visibility.kgr")]
 fn entry_types(#[case] contract: &str, #[case] path: &str) {
     let cancel = CancellationToken::default();
     let session = SourceSession::standard(None, &cancel).unwrap();
@@ -24,12 +23,6 @@ fn entry_types(#[case] contract: &str, #[case] path: &str) {
         match contract {
             "bytes" => assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(1)),
             "chars" => assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<()>(), Some(())),
-            "math" => {
-                let main = linked.bind::<(), (f32, f64)>("main").unwrap();
-                let (sine, power) = actor.call(main, ()).unwrap();
-                assert!((sine - 1.0f32.sin()).abs() < 0.00001);
-                assert_eq!(power, 0.25);
-            }
             "async" => {
                 let blocks = linked.bind_async::<(), i32>("blocks").unwrap();
                 let task = actor.submit(blocks, ()).unwrap();
@@ -41,6 +34,41 @@ fn entry_types(#[case] contract: &str, #[case] path: &str) {
         }
     }
     covered(contract, path);
+}
+
+#[test]
+fn float_math_keeps_selected_leaf_widths_and_general_calls() {
+    let path = "language/numeric_methods/float_math_visibility.kgr";
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let image = build(&session, &format!("memory://{path}"), &input(path));
+    let bytes = image.to_bytes(&cancel).unwrap();
+    let mut fresh = Some(image.into_parts().0);
+    for (engine, jit) in engines(|| standard(&cancel)) {
+        for product in fresh.take().into_iter().chain([load(&bytes, &cancel)]) {
+            let linked = engine.link(product, &cancel).unwrap();
+            let mut actor = linked.runtime(Default::default());
+            let main = linked.bind::<(), (f32, f64)>("main").unwrap();
+            let (sine, power) = actor.call(main, ()).unwrap();
+            assert!((sine - 1.0f32.sin()).abs() < 0.00001);
+            assert_eq!(power, 0.25);
+            let angles = linked
+                .bind::<(f32, f64), (f32, f64, f64)>("angles")
+                .unwrap();
+            actor.start_backend_observation();
+            let (sin, cos, tan) = actor.call(angles, (-0.0, 0.75)).unwrap();
+            assert_eq!(sin.to_bits(), (-0.0f32).to_bits());
+            assert!((cos - 0.75f64.cos()).abs() < 1e-14);
+            assert!((tan - 0.75f64.tan()).abs() < 1e-14);
+            let (sin, cos, tan) = actor.call(angles, (f32::INFINITY, f64::NAN)).unwrap();
+            assert!(sin.is_nan() && cos.is_nan() && tan.is_nan());
+            let seen = actor.take_backend_observation().unwrap();
+            assert_eq!(seen.interpreted, if jit { 0 } else { 2 });
+            assert_eq!(seen.jit, if jit { 2 } else { 0 });
+            stripped_route(path, jit, seen.jit > 0);
+        }
+    }
+    covered("math", path);
 }
 
 #[test]

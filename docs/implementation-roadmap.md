@@ -8,7 +8,7 @@ Completed phases and command logs belong in Git history, not this queue.
 ## Implementation order
 
 **Use the existing [04 measurements](performance-baseline.md#step-04-on-macos)
-to proceed.** The next scheduled item is [NI07](native-execution-architecture-design.md#later-intrinsic-work).
+to proceed.** [NI07](native-execution-architecture-design.md#ni07-scalar-math) measured installed scalar leaves.
 The large-project track continues with **05 · compiler memory**.
 Follow the [quick measurement policy](#quick-measurements) in each step.
 
@@ -63,7 +63,7 @@ key retains its identity.
 | **NI01–NI06 · before 04** | [Standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics) | Implemented shared installed operations, guarded expansion, checked range moves and Core defaults. Rebuild images before measurement. |
 | **CV04-A–C · before 04** | [JIT work and boundary checks](continuous-verification-design.md#metamorphic-jit-checks-cv04) | Run first and warm controls, generated rewrites and structural scans. Keep the reference profile for the workload being compared. |
 | 04 | [Build speed and cache reuse](#0406-measure-before-changing-ownership) | Reuse the Mac diagnosis. Collect missing timings alongside the affected changes. |
-| NI07 · after 04 | [Scalar library calls](native-execution-architecture-design.md#later-intrinsic-work) | Measure a reduced calling convention for eligible leaves. Keep this comparison separate from project-scale measurements. |
+| NI07 · after 04 | [Scalar library calls](native-execution-architecture-design.md#later-intrinsic-work) | VM and JIT use selected trigonometric leaves. Offline Std retains the Runtime call. |
 | 05–06 | [Compiler and deployment memory](#0406-measure-before-changing-ownership) | Measure peak overlap and retained memory on the relevant paths. Reuse compatible products. |
 | After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
 | After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |

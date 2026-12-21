@@ -1413,11 +1413,52 @@ There are no execution measurements here for static LLVM, other operating
 systems or other architectures. Rebuild disposable bundles and caches
 before using the new context or provider images.
 
+#### NI07 scalar math
+
+At `be6d400a6` one `x.sin()` in a loop crossed the typed callback
+boundary on each iteration. Register the closed sin, cos and tan operations
+at both widths through the same [installed numeric adapter](../crates/kagari-runtime/src/native/binding.rs)
+as sqrt. The [Exec implementation](../crates/kagari-exec/src/numeric_exec/method.rs)
+has no captured state, Host authority, allocation, GC, faults or reentry.
+VM uses the selected scalar window, including its normal argument cleanup
+and cancellation checks. [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/numeric.rs)
+calls the corresponding process-lifetime C function with one floating
+argument and result after the existing call poll. The selected installation
+owns eligibility. A name or a scalar signature alone grants nothing.
+Standalone code never embeds a process address. Offline Core selection
+cannot authorize optional Std, so reloadable AOT keeps its Runtime call.
+
+[OpenJDK 17u C2](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/opto/library_call.cpp#L1551-L1562)
+uses a leaf runtime call without memory effects for selected math.
+Kagari needs the actual installed provider and width, retains ordinary
+Compact dependencies and does not replace special domain policies such
+as powi. No new VM context fields, imports, or public callback ABI.
+
+One before/after run of the [NI01 driver](../benchmarks/examples/intrinsics/measure.rs)
+at 65,536, Windows x64 i9-12900K, MSVC Rust 1.100.1, default Cargo
+parallelism, release, default features, fresh processes on a shared
+machine with uncontrolled OS caches. Median within each invocation
+(11 timed calls after two warmups), ns per iteration, excluding builds
+and loading. Treat these as sizing samples.
+
+| Case | VM | JIT | Reloadable AOT |
+| --- | ---: | ---: | ---: |
+| sinval_lib | 81.94 → 38.43 | 84.83 → 5.57 | 83.64 → 65.94 |
+| sinval_fn | 110.85 → 79.73 | 183.48 → 5.59 | 270.98 → 245.00 |
+
+With `--features jit-dump`, the first and second direct calls both
+removed 65,536 Native bridges in VM and JIT. JIT had one actual entry,
+zero Runtime helpers (previously 65,536) and no interpreted entry.
+AOT still counted 65,536 bridges. All three had zero observed GC
+allocations and agreed bitwise. The new stripped control also checks
+signed zero, NaN, infinity and finite cos/tan against independent values.
+Full backend and platform coverage remains with CI.
+
 #### Later intrinsic work
 
 | Phase | Integration and decision |
 | --- | --- |
-| **NI07 · After 04** | Compare direct scalar math leaves such as sin with the original Native route. Use a reduced calling convention only with proven ABI, effects and lifetime. Leave Host, I/O, allocation, GC, async and reentrant services on their required Runtime paths. |
+| **NI07 · After 04** | [Measured scalar math](#ni07-scalar-math) uses closed installed leaves in VM and JIT. Keep effectful services and offline Std calls on their Runtime paths. |
 | **NI08 · Steps 24–26** | Follow checked_add through unwrap_or, overflowing pairs and iterator results. Eliminate proven nonescaping temporaries through [value layout](implementation-roadmap.md#value-layout-and-allocation). Measure escaping controls separately. Inform the later value struct decision without introducing a Native-only representation. |
 | **NI09 · Alongside 28** | Evaluate ordinary cross-function AOT expansion separately from NI02. Compare static and reloadable builds. Preserve [current inner calls](spec/module-activation.md#live-installations-and-call-selection) from retained closures, Futures and admitted frames. Include a changed callee and an unrelated update. Keep rebindable edges wherever assumptions can expire. |
 | **NI10 · At 30** | Recheck integrated execution, build costs, memory and reload. When the demo repository is available, pin its revision and inputs for ray-craft (pixel math), planck-2d and neon-pinball (physics), arena-sim (concurrent ticks) and mini-sql (text and allocation). Report external coverage separately from repository controls. |
