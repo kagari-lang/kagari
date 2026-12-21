@@ -7,9 +7,15 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**[04 on macOS](#04-overnight-execution-on-macos) has a sampled baseline.
-Full 04 acceptance is open. [05–06](#0406-measure-before-changing-ownership) remain queued.** The
-[everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
+**Next up is [NI01–NI06 · standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics).**
+Start with NI01 on the unchanged execution paths. Reproduce the measured
+call costs and add the missing String controls before changing bindings.
+Complete NI06 before resuming [04](#04-overnight-execution-on-macos).
+The [Mac sample](performance-baseline.md#step-04-on-macos) remains historical.
+Start a fresh 04–06 series on the post-NI06 revision and keep that revision
+fixed for all three measurements. Full 04 acceptance remains open.
+
+The [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
 landed in `64e855c21`. [Application foundations](stdlib/essentials.md) and
 [local measurements](stdlib-expansion-plan.md#local-foundation-measurements)
 now define the library baseline. Freeze the revision, toolchain, features,
@@ -40,9 +46,8 @@ Reuse measurements start in 04. Broader persistence waits for evidence
 that a checked answer can be reused safely and profitably.
 
 Read this table top to bottom. Numbered engineering steps retain their
-existing references. Named application rows show where library delivery
-enters the same schedule. The last three can run alongside the numbered
-work in their rows. Codes such as NA05, VL3 and W5 locate designs, workloads or acceptance criteria inside a step.
+existing references. Named rows place library work in the same schedule.
+Codes such as NA05, VL3 and W5 locate designs, workloads or acceptance criteria inside a step.
 For example, step 24 uses the VL3 rules for temporary values and the W5
 workload to check that a rejected key avoids allocation while an accepted
 key retains its identity.
@@ -53,7 +58,10 @@ key retains its identity.
 | **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Implemented feature isolation, aligned mutation results, explicit failures, [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers) and an installed log sink. |
 | **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Implemented locally. The editor embeds library sources, follows optional Host profiles and opens read-only definitions. |
 | **D01–D05 · before 04** | [Dependency and codec refresh](#dependency-and-codec-refresh-before-04) | Implemented locally. Semantic keys and executable formats stay stable. Rebuild auxiliary records and caches before measuring 04. |
-| 04–06 | [Build speed, cache reuse and memory](#0406-measure-before-changing-ownership) | Separate work avoided, peak overlap and retained memory. |
+| **NI01–NI06 · next** | [Standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics) | Establish controls, share binding evidence, improve inlining, lower numeric and memory operations, then migrate proven library bodies. |
+| 04 | [Build speed and cache reuse](#0406-measure-before-changing-ownership) | Separate fixed costs, growth and reusable work on the integrated revision. |
+| NI07 · after 04 | [Scalar library calls](native-execution-architecture-design.md#later-intrinsic-work) | Measure a reduced calling convention for eligible leaves. Keep the 04–06 measurement checkout frozen. |
+| 05–06 | [Compiler and deployment memory](#0406-measure-before-changing-ownership) | Separate peak overlap and retained memory on the same revision as 04. |
 | After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
 | After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |
 | After time | [Data formats](stdlib/data.md) | Supply common conversions, JSON, CSV, TOML, INI, binary text codecs and regex. Validate a configuration before publishing it. |
@@ -67,8 +75,8 @@ key retains its identity.
 | 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
 | Alongside 20–30 | [Official packages](stdlib/packages.md#official-packages) | Verify portable consumption of optional packages and tooling in fresh projects and stripped deployments. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
-| 24–26 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Remove unnecessary objects, then measure the cost of the survivors. |
-| 27–30 | [Interpreter, synchronous JIT, async JIT and integrated acceptance](#execution-performance-and-integration) | Meet the execution and reload targets on the integrated product. |
+| 24–26 · NI08 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Eliminate temporary compound results at 24, then measure escaping values and retained storage. |
+| 27–30 · NI09–NI10 | [Interpreter, synchronous JIT, async JIT and integrated acceptance](#execution-performance-and-integration) | Evaluate reloadable AOT calls alongside 28. Integrate workload and reload evidence at 30. |
 | 31 | [Review explicit `value struct`](#value-struct-decision) | Deferred until 30 passes. Decide semantics and scope before scheduling implementation. |
 
 This is the default order of work. Hard dependencies are stated at the
@@ -277,6 +285,9 @@ and report medians and ranges. Label one-off sizing samples explicitly.
 
 #### 04 overnight execution on macOS
 
+**After NI06**, rebuild the tools and start a new series from preflight.
+Only resume an existing journal when the full fingerprint matches.
+
 **Local checkpoint.** The [Mac baseline](performance-baseline.md#step-04-on-macos)
 covers preflight and attribution (04-0/A), all 158 B–D cases per
 size through 500k and all three cold layouts at 1M. The shorter
@@ -285,7 +296,7 @@ The [reproduction commands](performance-baseline.md#reproduce-and-resume)
 include a 17-case comparison and the measured selection.
 `caffeinate -i uv run python scripts/scale04.py mac04 --jit`
 resumes the full matrix with the same series fingerprint. The first outstanding
-1M comparison is the warm split generic edit. The interrupted attempt
+1M comparison in the original series is the warm split generic edit. The interrupted attempt
 was excluded. Further 1M edits, resident and JIT controls, outstanding
 job and factor combinations, repeated 500k comparisons and conditional
 2M–10M sizing remain unmeasured. No larger capacity failure was observed
@@ -950,6 +961,11 @@ at the responsible stage. Never relax a safety check to hit a number.
 
 ## Value layout and allocation
 
+At 24, [NI08](native-execution-architecture-design.md#later-intrinsic-work)
+uses the existing value layout work for consumed Option, Result and pair
+values. Feed the escaping controls into 25–26 and the decision at 31.
+This requires no new language-level value type.
+
 The [value layout design](#general-value-layout) covers enums, tuples,
 arguments, results and stored elements. Preserve direct payloads, real
 calls with inlining off and the [iterator controls](native-runtime-workloads-plan.md#w2-route-b-integration).
@@ -974,6 +990,11 @@ Run [shared regression checks](native-execution-architecture-design.md#na05-e-wo
 on affected changes throughout. Check existing [LLVM consumers](native-execution-architecture-design.md#na06-llvm-integration)
 whenever shared facts, layouts, roots or call contracts change. Fix a
 regression at that checkpoint. Carry the evidence into 30.
+
+Reuse the [NI01 controls](native-execution-architecture-design.md#intrinsic-measurements)
+in 27–28. Coordinate [NI09 and NI10](native-execution-architecture-design.md#later-intrinsic-work)
+with the AOT owner at 28 and integrated acceptance at 30. Keep offline
+build time, steady execution, retained callers and publication results separate.
 
 | Step | Work and evidence | Existing owner |
 | --- | --- | --- |

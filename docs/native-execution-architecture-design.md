@@ -9,6 +9,10 @@ The [execution contract](spec/execution.md), [backend contract](spec/codegen-bac
 and [JIT ABI](spec/jit.md) describe the running system until the corresponding
 migrations land. The [product decisions](#product-decisions) govern the target.
 
+**Next implementation work** starts with [NI01–NI06](#standard-library-intrinsics)
+before the next 04 series. NI checkpoints use this plan's existing owners
+and feed the later NA acceptance work.
+
 The [runtime workload plan](native-runtime-workloads-plan.md) tracks the
 workload experiments and platform evidence. Follow the [single-machine
 order](#na05-execution-order) below. NA owns shared contracts, interpreter
@@ -216,6 +220,112 @@ opportunities as separate hypotheses.
 | [Reference staging](jit-v2-architecture-design.md#outgoing-capacity-and-site-admission) improved the untaken 17/16 control from 8.395× to 1.016×. The [scalar control](jit-v2-architecture-design.md#scalar-staging-remains-open) still measured 4.634× at 27/26 arguments across a 32-word boundary. | Keep the solved reference case as a regression. Preserve the interpreter storage control. A cold site's width must not select a different call route for an unrelated hot site. |
 | [Selective Speed](jit-v2-architecture-design.md#selective-cranelift-optimization) helps some loops. Global Speed regressed arithmetic and calls on the measured arm64 setup. [Short scalar arguments](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs) already use registers on eligible edges. | Compare generated code, compilation cost and execution per workload before changing the default or replacing the existing path. |
 | [Host retention](jit-v2-architecture-design.md#host-history-and-typed-storage-checks) was narrowed in `e80e98efb`. [Retained closures](jit-v2-architecture-design.md#publication-admission-and-retained-code) still cost 535.337 vs 2.592 µs for the 5,000-call old/fresh control. | Measure attached, used and revoked handles separately. Preserve fast current calls and address long-lived retained code explicitly. |
+
+### Standard library Native calls
+
+At `268d36d1a`, count each authored `native fn` in [Core and Alloc](../library/core/)
+and [Std](../library/std/) once per declaration, including private functions
+and separate scalar widths. Compare package, module path, enclosing impl header
+and method or free function name with the `fn` and `method` rows in
+[core.map](../crates/kagari-core-image/core.map) and all seven
+[Std maps](../crates/kagari-stdlib/image/), including log. 487 matched once
+each. The six remaining functions have the private
+[RangeBound](../crates/kagari-exec/src/native_import/foundation.rs) owner.
+These are 493 declarations in 19 modules. The count excludes user Host
+adapters and counts no generic instantiation separately. The matching
+exercise checks coverage. Image verification still owns signatures.
+
+Each row assigns a first investigation to disjoint declarations. A candidate
+needs equivalent semantics and backend measurements before replacement.
+
+| Count | Candidate or current route | Scope and constraints |
+| ---: | --- | --- |
+| 47 | Try an ordinary source definition | Integer min/max (16), scalar and unit defaults (12), the eight ASCII predicates, char default, UTF lengths and char to u32 (12), String emptiness (1), angle conversions and lerp (6). Check signedness, rounding order, exact endpoints and nested calls. |
+| 96 | Lower a scalar operation | [Integer policies](../crates/kagari-runtime/src/native/bundled/core/numeric/integer.rs) for wrapping arithmetic, rotation and saturation (68), [float operations](../crates/kagari-runtime/src/native/bundled/core/numeric/float.rs) except sqrt and clamp (26), math signum (2). Preserve bit patterns, NaN selection, signed zeros and ties away from zero. |
+| 17 | Check and lower the successful path | Ten clamps, random range width, String byte and character lookup, character byte encoding, boundary test, capacity and repeat length. Keep the typed fault, PC, bounds and overflow policy. |
+| 157 | Follow the result and its consumer | Numeric conversions (86), checked arithmetic excluding power (44), overflowing pairs (24), char digit conversion in both directions and scalar validation (3). Arithmetic alone cannot remove Option, Result or pair materialization. Check escape and layout first. |
+| 76 | Keep the algorithm and measure the call | Integer powers (24), gcd/lcm (2), and remaining paired FloatMath methods (50). Only proven scalar leaves can use a reduced calling convention. Preserve domain policies and faults. |
+| 72 | Retain Runtime ownership | Parsing (11), remaining character services (8), text (21), arrays (5), Buffer insertion and conversion (2), formatting (5), tasks (4), panic, iter, option and result failures (5), collections, debug, I/O, JSON and log (11). Preserve effects, provider selection, GC, limits and cancellation. |
+| 22 | Existing conditional JIT paths | Two square roots, two array operations, four String operations and fourteen Buffer, Guard or failure operations. [Installed selection](../crates/kagari-runtime/src/code/compiled.rs) distinguishes local operations, memory accesses, Runtime leaves and terminal faults. A leaf can still call Runtime. |
+| 6 | Private range endpoints | Retain caller and exact range checks. |
+
+#### Matched VM, JIT and reloadable AOT probes
+
+Windows 11 x86-64 MSVC, i9-12900K, Rust 1.100.1, Cargo release with default
+parallelism and a warm dependency cache. A temporary SDK driver enabled
+`source,stdlib,jit,aot-build`, used one thread and one actor per backend,
+exported one stripped package with `Engine::export_bytes` and loaded it for
+VM and eager JIT. Use the same bytes with `AotBuild::prepare` (Cranelift),
+publish to a fresh directory and link that bundle. No LLVM or Arm result is
+implied. At 65,536 iterations one setup took 233.0 ms for the 30,302-byte
+export, 2.94 ms for VM load, 86.1 ms for JIT load, 88.0 ms for AOT verification,
+production and publication, and 4.69 ms for AOT load and link. Exclude setup
+from steady execution.
+
+Use a separate public loop per spelling. Vary `z = (i * 73 + seed) & 511`
+for `0 <= i < n`. Sum outputs as f64, counting true as one. Use `z - 200`
+for min, `z - 127` for integer clamp, that difference divided by 256 for
+float clamp and by 8 for abs, and `z / 8.0` for sqrt and sin. Shift unsigned
+z left by 21 for rotation or 23 for multiplication. Add z to the integer
+maximum minus 511 for saturating and checked addition. Choose '7' or 'x'
+and empty or 'abc' at z = 256. Compare checksum bits across spellings and
+backends. These inputs cover both addition outcomes but do not prove general
+equivalence on invalid bounds, floating edge cases or arbitrary inputs.
+
+Each cell gives median ns per **whole loop iteration**. The first value
+uses the library call, the second uses a one-argument Kagari helper with
+fixed constants and the third puts its expression directly in the loop. Use comparisons for min, clamps, abs and
+digits, shifts and OR for rotation, threshold tests for addition, widened
+masked multiplication and a length test for emptiness. Checked addition
+compares the consumed result with a fused test. The last two helpers simply
+wrap the library call. Run two warm calls then eleven timed calls, rotating
+the starting kernel by eleven positions, seeds 21 through 33. Observe the
+first warm call separately. All 39 variants matched across the three
+backends at 1,031, 32,768, 65,536 and 131,072 iterations. No observed JIT
+or AOT entry fell back to the interpreter. The table uses 65,536.
+
+| Operation | VM | Cranelift JIT | Reloadable Cranelift AOT |
+| --- | ---: | ---: | ---: |
+| `i32.min(127)` | 67.84 / 62.25 / 32.30 | 70.76 / 0.76 / 0.74 | 70.41 / 189.23 / 1.08 |
+| `i32.clamp(0,255)` | 68.88 / 64.64 / 35.78 | 71.17 / 0.85 / 0.84 | 71.32 / 188.36 / 1.17 |
+| `f64.clamp(0,1)` | 74.96 / 77.91 / 48.95 | 72.93 / 1.07 / 1.05 | 71.91 / 185.52 / 1.41 |
+| `f64.abs()` | 66.78 / 70.78 / 44.05 | 70.53 / 1.09 / 1.06 | 69.80 / 180.56 / 1.47 |
+| `u32.rotate_left(5)` | 86.76 / 76.59 / 53.07 | 83.03 / 0.82 / 0.79 | 85.40 / 180.63 / 1.38 |
+| `u32.saturating_add(128)` | 71.45 / 75.02 / 48.16 | 72.66 / 0.99 / 1.88 | 73.07 / 188.62 / 1.09 |
+| `u32.wrapping_mul(17)` | 77.77 / 76.13 / 51.49 | 74.45 / 0.77 / 0.76 | 76.93 / 183.84 / 1.26 |
+| `char.is_ascii_digit()` | 76.56 / 78.70 / 51.08 | 74.68 / 1.82 / 1.54 | 72.54 / 192.66 / 1.56 |
+| `String.is_empty()` | 85.17 / 116.58 / 77.97 | 70.08 / 1.12 / 0.97 | 72.34 / 248.83 / 58.36 |
+| `i32.checked_add(128).unwrap_or(0)` | 131.58 / 64.84 / 37.26 | 79.69 / 0.87 / 0.83 | 267.16 / 188.28 / 1.24 |
+| `f64.sqrt()` | 65.26 / 92.05 | 1.23 / 1.24 | 67.52 / 254.17 |
+| `f64.sin()` | 79.86 / 112.89 | 83.87 / 188.01 | 85.09 / 275.09 |
+
+The parameterized min, rotate and saturating helpers took 0.83, 0.79 and
+0.97 ns per JIT iteration. For a three-argument integer clamp called with
+0 and 255, adding only an untaken `if lo > hi { panic("invalid clamp bounds"); };`
+changed 0.82 to 219.88 ns and one JIT entry to 65,537. Across all four
+sizes the guarded helper and the sin wrapper recorded n + 1 JIT entries.
+The other variants recorded one. The panic is a control for nested calls.
+It does not implement `InvalidClampBounds`. Keep the actual fault and
+evaluation order. [Expansion](../crates/kagari-codegen/src/compact/graph/inline.rs)
+requires expandable nested sites. Test retaining a call only where original
+PC, stack, roots, polling and cleanup remain representable.
+
+AOT recorded n + 1 entries for every ordinary helper and for the checked
+addition with unwrap. [Offline projection](../crates/kagari/src/program/aot.rs)
+precedes installed primitive selection. The [object emitter](../crates/kagari-codegen-cranelift/src/object.rs)
+uses `Binding::Rebindable`, whose ordinary inline depth is zero. This also
+explains why a JIT sqrt result cannot be extrapolated to offline code.
+Preserve current-call selection after reload. First test installed scalar
+semantics against existing numeric contracts on both compiled paths. An
+offline specialization needs the exact provider assumption checked at link
+or a general route. Never infer authority from the spelling. Defer bulk
+source replacement until all three routes have been compared.
+
+OpenJDK 21+35 [C2 library calls](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/library_call.cpp#L621-L625)
+select min/max by intrinsic identity. Kagari additionally permits distinct
+Host providers and rebindable calls. Keep binding evidence at installation
+and portable calls in Compact. Include source-free inputs, changed providers,
+retained callers and true trap cases in any implementation trial.
 
 ### Windows reload baseline
 
@@ -562,6 +672,128 @@ fmt, all-target Clippy and diff checks passed. Windows AOT and the full
 matrix remain CI gates. Executable SSA remains open.
 
 ## Optimization rules
+
+### Standard library intrinsics
+
+**Proposed, starting at NI01.** The [roadmap](implementation-roadmap.md#implementation-order)
+owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
+and the matched probes are starting evidence. No migration quota follows
+from the counts. Optimize the operation that survives in the caller.
+
+For example, a loop appending a 1 MiB String currently reaches
+[one byte lookup per byte](../library/core/alloc/string.kgr#L873).
+That is 1,048,576 calls in the source loop. Measure the surviving
+[Native transfers](../crates/kagari-runtime/src/native/bundled/string/cursor.rs)
+before attributing time to them. A checked range copy can eliminate the
+loop for appends. A parser inspecting individual bytes still needs a
+cheap checked read. These operations have different effects and tests.
+
+#### Ownership and selection
+
+1. **Library authors** use ordinary KGR for composition, Rust providers
+   for primitives and Runtime services. Keep a correct general implementation
+   for each call. Use the existing Rust registration and prepared invoker
+   to express any additional operation identity. Defer a source attribute
+   until ordinary Script definitions demonstrate a need. An annotation would
+   only nominate a candidate.
+2. **Compact** retains ordinary Script and Native calls, including their
+   dependencies and failure locations. Keep existing equality and
+   `StrConcatN` contracts. NI01–NI06 need no new portable opcode, source
+   dependency, public ABI or manifest permission.
+3. **Runtime** resolves the actual authorized provider, receiver, signature,
+   result encoding and applicable policies at installation. Reuse
+   [installed selection](../crates/kagari-runtime/src/code/compiled.rs)
+   and the [fixed implementation proof](#fixed-infrastructure-across-updates).
+   A name, slot or matching signature cannot prove semantics. Keep ordinary
+   Script inlining under the same lifetime rules. A fixed library can still
+   call a replaceable user function.
+4. **Exec** owns the shared operation and its effects. Preserve the
+   [total scalar contract](../crates/kagari-exec/src/jit.rs#L742) of
+   `Intrinsic`. Represent fallible operations with checked operands,
+   explicit fault edges or existing checked accesses. Keep stores, GC
+   barriers, allocating helpers and reentry visible. A Native leaf may
+   still enter Runtime. Avoid a second operation table per backend.
+5. **VM preparation and JIT** consume installed facts once. Lower to a
+   prepared operation, machine instructions or a helper according to
+   target support. Leave the original call where a proof is missing.
+   Keep name lookup and registration outside the hot loop.
+6. **Offline AOT** projects before installation. Start with a dependency
+   on an exact operation that the linker can validate against its own
+   evidence. Reuse [publication rules](#assumptions-across-publication).
+   An unproven optimization uses the general route before entry. Reject
+   an invalid binding or an unavailable required entry explicitly.
+   Preserve the prior image on failed adoption. Never retry a call after
+   effects have started.
+
+#### Priority work before 04
+
+Run NI01, then NI02. Use the resulting controls and facts for NI03–NI05.
+Complete those checks before migrating the corresponding library bodies
+in NI06. Each phase compares the same inputs before and after the change.
+
+| Phase | Change and exit evidence |
+| --- | --- |
+| **NI01 · Baseline** | Make the [matched probes](#matched-vm-jit-and-reloadable-aot-probes) reproducible in the existing performance tooling. Start with min, sqrt, guarded clamp, is_empty and push_str. Separate call counts, copying and allocation. Capture the remaining numeric and text controls before touching their owners. |
+| **NI02 · Installed operations** | Trace sqrt and byte length from verified calls through VM preparation, JIT and reloadable Cranelift AOT. Demonstrate that eligible AOT sqrt avoids the general call. Test stripped inputs, a different provider in another installation, a rejected fixed-provider change and a retained caller. Preserve the checked route for unsupported targets. |
+| **NI03 · Calls inside expanded functions** | In [graph expansion](../crates/kagari-codegen/src/compact/graph/inline.rs), propagate known arguments and exclude proven unreachable edges before deciding whether nested calls prevent expansion. Keep a reachable inner call when its frame state can be represented. For constant valid bounds, eliminate the repeated helper entry. For dynamic bounds, test success and the exact failure PC, call depth, roots, polls and cleanup. Keep the original call if recovery is unavailable. |
+| **NI04 · Numeric operations** | Start with integer min/max, clamp, rotation, saturating addition, wrapping multiplication and float abs. Reuse typed operations across widths. Preserve once-only evaluation, overflow policy, shift counts, NaN, signed zero and rounding. Check real invalid bounds against the typed fault. Show removed general transfers on eligible paths and record any remaining helpers. |
+| **NI05 · String, Array and Buffer** | Prioritize checked byte reads and bulk append. Measure UTF-8 decoding and boundaries, length and emptiness, comparison and search separately. Reuse range operations where their contracts agree. Demonstrate that append no longer makes a general call per byte. Verify empty, overlapping where permitted, multibyte, invalid boundary, growth and cancellation cases. |
+| **NI06 · Library migration** | Trial ordinary KGR for simple definitions such as is_empty, integer min/max and ASCII predicates. Compare installed, helper and inline forms on all three engines. Migrate only supported wins without unexplained regressions. Remove superseded declarations, adapters and map entries with their last consumer. Rebuild affected images and verify source and stripped deployment. Record retained Native cases and their measured reason. |
+
+For NI05, keep storage and progress in the library where they already live.
+Check source and destination ranges before a bulk operation, preserve
+mutation commits and cancellation on long operations, and keep reference
+array writes behind the GC barrier. A borrowed byte address cannot outlive
+its valid access scope. Reuse the [string workloads](#na05-e-string-costs)
+to separate copies, temporary objects and retained backing storage. Defer
+substring sharing or storage changes to 25–26 unless measurements establish
+a concrete blocker.
+
+#### Intrinsic measurements
+
+Use the [existing methodology](#matched-vm-jit-and-reloadable-aot-probes)
+on matched verified inputs. Record the revision, CPU, OS, toolchain,
+profile, features, parallelism, cache state, warmups and distribution.
+Separate build, install, code generation, link, code size and steady time.
+Use independent result and fault oracles. Compare the final call site or
+machine code with untimed counts for general Native calls, Runtime helpers,
+actual compiled entries, VM fallback, copied bytes, allocation and GC.
+An entry count alone cannot distinguish a compiled loop calling Runtime
+on every iteration from a fully lowered loop.
+
+* Vary input sizes and include the original cold panic control separately
+  from library clamp. Retain a failing dynamic case with observable effects
+  before the failure. Reuse the cliff and post-reload checks.
+* Compare ASCII, mixed Unicode and emoji in bytes, chars, prefix/suffix,
+  find, split and lines. Include short and large appends with spare capacity
+  and growth, interpolation, array and Buffer copies. Preserve the original
+  JSON workload and add a separate token scan for attribution.
+* At each checkpoint sample affected contracts locally, including actual
+  native execution and source-free input. Check [LLVM consumers](#na06-llvm-integration)
+  when shared facts change. Leave exhaustive platform and backend matrices
+  to CI. Record unmeasured paths separately. Diagnose a miss at its owner
+  before attempting a narrower optimization.
+
+#### Later intrinsic work
+
+| Phase | Integration and decision |
+| --- | --- |
+| **NI07 · After 04** | Compare direct scalar math leaves such as sin with the original Native route. Use a reduced calling convention only with proven ABI, effects and lifetime. Leave Host, I/O, allocation, GC, async and reentrant services on their required Runtime paths. |
+| **NI08 · Steps 24–26** | Follow checked_add through unwrap_or, overflowing pairs and iterator results. Eliminate proven nonescaping temporaries through [value layout](implementation-roadmap.md#value-layout-and-allocation). Measure escaping controls separately. Inform the later value struct decision without introducing a Native-only representation. |
+| **NI09 · Alongside 28** | Evaluate ordinary cross-function AOT expansion separately from NI02. Compare static and reloadable builds. Preserve [current inner calls](spec/module-activation.md#live-installations-and-call-selection) from retained closures, Futures and admitted frames. Include a changed callee and an unrelated update. Keep rebindable edges wherever assumptions can expire. |
+| **NI10 · At 30** | Recheck integrated execution, build costs, memory and reload. When the demo repository is available, pin its revision and inputs for ray-craft (pixel math), planck-2d and neon-pinball (physics), arena-sim (concurrent ticks) and mini-sql (text and allocation). Report external coverage separately from repository controls. |
+
+#### Implementation precedents
+
+The [OpenJDK 21 comparison](#standard-library-native-calls) motivates
+selection by operation identity. [Go 1.24](https://github.com/golang/go/blob/go1.24.0/src/cmd/compile/internal/inline/inl.go#L503)
+accounts for calls left inside an inlined body. Kagari additionally needs
+recoverable managed state at those calls. [Rust 1.85](https://github.com/rust-lang/rust/blob/1.85.0/library/alloc/src/string.rs#L1099)
+appends a byte slice to owned storage. Kagari must preserve managed access
+and polling. [.NET 9 ReadyToRun](https://github.com/dotnet/runtime/blob/v9.0.0/docs/design/coreclr/botr/readytorun-overview.md#version-bubbles)
+permits optimization within jointly updated assemblies. Kagari's existing
+[reload scope](spec/module-activation.md#reload-scope) defines which
+implementations stay fixed. No new package opt-out follows from that analogy.
 
 ### Scope of the shared optimizer
 
