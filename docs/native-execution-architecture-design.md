@@ -9,9 +9,9 @@ The [execution contract](spec/execution.md), [backend contract](spec/codegen-bac
 and [JIT ABI](spec/jit.md) describe the running system until the corresponding
 migrations land. The [product decisions](#product-decisions) govern the target.
 
-[NI01–NI06](#standard-library-intrinsics) precede the new 04 series.
-Use the [same-machine comparison](#same-machine-replay) for later NA
-acceptance. Start a fresh 04 measurement on the integrated revision.
+Use the [NI01–NI06 comparison](#same-machine-replay) for later NA
+acceptance. Follow the [roadmap measurement policy](implementation-roadmap.md#quick-measurements)
+for affected builds. Reuse the existing 04 diagnosis.
 
 The [runtime workload plan](native-runtime-workloads-plan.md) tracks the
 workload experiments and platform evidence. Follow the [single-machine

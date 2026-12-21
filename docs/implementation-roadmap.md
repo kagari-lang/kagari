@@ -7,22 +7,25 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is [04 · overnight execution on macOS](#04-overnight-execution-on-macos).**
+**Use the existing [04 measurements](performance-baseline.md#step-04-on-macos)
+to proceed.** The next scheduled item is [NI07](native-execution-architecture-design.md#later-intrinsic-work).
+The large-project track continues with **05 · compiler memory**.
+Follow the [quick measurement policy](#quick-measurements) in each step.
+
 [NI01–NI06](native-execution-architecture-design.md#standard-library-intrinsics)
 passed local acceptance. Use the [same-machine comparison](native-execution-architecture-design.md#same-machine-replay)
 and [demo evidence](native-execution-architecture-design.md#external-demos-and-acceptance)
 when assessing the next series. Keep [NI07–NI10](native-execution-architecture-design.md#later-intrinsic-work)
 in their scheduled phases. Follow up ordinary AOT dispatch for Script
 defaults in NI09.
-The [Mac sample](performance-baseline.md#step-04-on-macos) remains historical.
-Start a fresh 04–06 series after CV04-A through C and keep that revision
-fixed for all three measurements. Full 04 acceptance remains open.
+The Mac results describe an earlier revision. They support prioritization.
+Measure a current control only when the next decision needs it.
 
 The [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
 landed in `64e855c21`. [Application foundations](stdlib/essentials.md) and
 [local measurements](stdlib-expansion-plan.md#local-foundation-measurements)
-now define the library baseline. Freeze the revision, toolchain, features,
-provider selections, image pairs and fixture inputs for all three steps.
+now define the library baseline. Match toolchain, features, providers,
+images and fixture inputs within each comparison. Record both revisions.
 Use the [complete image check](native-registration.md#regenerate-the-bundled-images)
 including `std-log` before comparing providers across machines. The previous
 log image carried CRLF anchors for `panic.kgr` and `log.kgr` while the Core
@@ -35,13 +38,9 @@ Keep the cross-platform CI checks for actual platform coverage.
 
 The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
 closed the synchronous formatting and cold Future gaps locally. Keep the
-cliff matrix and required-entry rejection controls. Preserve the
-[trait-order and two-root cases](scale-audit/evidence.md) on the baseline
-revision. Time a clean build, an unchanged
-rebuild and one edit on the same 100k mixed application in all three
-[package configurations](#cross-package-build-measurements). Measure
-cache work in those builds. Use the same revision for compiler memory
-(05) and deployment (06). Repeat at 250k and 500k, then attempt 1M.
+cliff matrix and required-entry rejection controls. Reuse the
+[trait-order and two-root cases](scale-audit/evidence.md) when changing
+their owners.
 
 The [scale audit](scale-audit/README.md) informs steps 04–23. Correct
 order-dependent acceptance and reduce serial work before adding workers.
@@ -62,10 +61,10 @@ key retains its identity.
 | **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Implemented locally. The editor embeds library sources, follows optional Host profiles and opens read-only definitions. |
 | **D01–D05 · before 04** | [Dependency and codec refresh](#dependency-and-codec-refresh-before-04) | Implemented locally. Semantic keys and executable formats stay stable. Rebuild auxiliary records and caches before measuring 04. |
 | **NI01–NI06 · before 04** | [Standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics) | Implemented shared installed operations, guarded expansion, checked range moves and Core defaults. Rebuild images before measurement. |
-| **CV04-A–C · before 04** | [JIT work and boundary checks](continuous-verification-design.md#metamorphic-jit-checks-cv04) | Run first and warm controls, generated rewrites and structural scans. Keep the fixed-grid profile for the frozen measurement revision. |
-| 04 | [Build speed and cache reuse](#0406-measure-before-changing-ownership) | Separate fixed costs, growth and reusable work on the integrated revision. |
-| NI07 · after 04 | [Scalar library calls](native-execution-architecture-design.md#later-intrinsic-work) | Measure a reduced calling convention for eligible leaves. Keep the 04–06 measurement checkout frozen. |
-| 05–06 | [Compiler and deployment memory](#0406-measure-before-changing-ownership) | Separate peak overlap and retained memory on the same revision as 04. |
+| **CV04-A–C · before 04** | [JIT work and boundary checks](continuous-verification-design.md#metamorphic-jit-checks-cv04) | Run first and warm controls, generated rewrites and structural scans. Keep the reference profile for the workload being compared. |
+| 04 | [Build speed and cache reuse](#0406-measure-before-changing-ownership) | Reuse the Mac diagnosis. Collect missing timings alongside the affected changes. |
+| NI07 · after 04 | [Scalar library calls](native-execution-architecture-design.md#later-intrinsic-work) | Measure a reduced calling convention for eligible leaves. Keep this comparison separate from project-scale measurements. |
+| 05–06 | [Compiler and deployment memory](#0406-measure-before-changing-ownership) | Measure peak overlap and retained memory on the relevant paths. Reuse compatible products. |
 | After 06 | [Files and tools](stdlib/io.md) | Deliver paths, streams, mounted files, CLI input and environment. Run a directory batch without a custom Rust host. |
 | After files | [Time and tasks](stdlib/time.md) | Introduce clocks, calendar operations, timers and bounded composition. Reproduce an event at a date boundary using a test clock. |
 | After time | [Data formats](stdlib/data.md) | Supply common conversions, JSON, CSV, TOML, INI, binary text codecs and regex. Validate a configuration before publishing it. |
@@ -160,9 +159,9 @@ and [separately built libraries](#cross-package-build-measurements) on
 the same application. Keep a single deployable application per root.
 No route should require splits to bypass a compiler or loader quota.
 
-**Start the scale study with 04–06 using the refreshed compiler and caches.**
-Establish compilation, allocation and deployment
-baselines on the same revision before selecting implementation changes.
+**Measure at the owner of each change.** Keep the 04 diagnosis and
+capture the missing lifetime evidence in 05 and 06. A new build-speed
+matrix is optional.
 [01–03](#incremental-build-follow-ups) are the starting point.
 [Audit findings](#cross-layer-audit-follow-ups) supply constraints for
 the steps below. The existing [scale contract](native-execution-architecture-design.md#large-project-acceptance),
@@ -249,9 +248,38 @@ exercises a different dimension from 10 million source lines.
 | **05 · Compiler memory** | Capture live allocations and process peaks at stage boundaries and at the actual high-water mark. For the largest allocations identify producer, sharing, last reader and release. Compare check-only, offline export, editor and reloadable SDK lifetimes. | Identify required program facts, temporary scratch and data retained solely for edits or tools. Select the first lifetime change from the peak overlap. |
 | **06 · Runtime memory** | Reproduce the [artifact experiment](performance-baseline.md#mixed-package-aot-memory) on current main. Compare VM and AOT on the same KBC, then tiered and eager controls. Sample after read, verification, link, first call, warm execution, reload, retirement and release. | Separate transient verifier and linker costs, installed metadata, mapped code, application state and live old revisions. Count distinct entered bodies and actual backend transfers. |
 
-**Cache accounting in 04.** Compare [exact hits and partial sessions](spec/toolchain-tools.md#exact-build-reuse)
+#### Quick measurements
+
+Use this policy for routine performance work throughout the roadmap.
+The [747 selected cases](performance-baseline.md#repeatability-and-scope)
+establish the initial diagnosis. Keep unmeasured routes open. Neither a
+fresh 04 series nor completion of the old journal gates later work.
+
+1. Start with the specific question. Reuse a compatible sample or an
+   existing deterministic control. Skip timing when it cannot change
+   the decision. Keep correctness tests and independent oracles.
+2. When measurement matters, use the smallest representative input and
+   one affected route. Prefer a small reproducer or the 100k mixed case.
+   Run once per side for a before/after comparison. Reuse the same input,
+   jobs, provider set, cache state and host. Label single samples. Report
+   work counts and the actual result alongside time or memory.
+3. Stop when the question is answered. Add one targeted case only if
+   the effect needs a larger input, the result is ambiguous or a distinct
+   boundary is at risk. Keep small timing differences inconclusive. Reserve
+   multi-round runs, full matrices and overnight campaigns for an explicit
+   request. Report unmeasured scale and routes without extrapolating.
+
+| Owner | First useful observation |
+| --- | --- |
+| 05 | Trace one build through peak live allocations and last use. Reuse that run for diagnostic stage counts. Keep timing claims separate from profiling. |
+| 06 | Load a compatible source-free artifact and measure retained memory through a representative execution window. Split VM and AOT results. |
+| 07–12 | Measure the affected check or stage. For Sema, start with candidate visits and body work. For supplier changes, use the shared diamond. |
+| 13–15 | Compare serial and one useful parallel setting on the same graph. Count actual runnable work and idle workers. |
+| 16–19 | Prime once, edit one dependency and compare the incremental result with an independent forced build. Include both roots when testing shared suppliers. |
+
+**Cache accounting for affected builds.** Compare [exact hits and partial sessions](spec/toolchain-tools.md#exact-build-reuse)
 against forced builds on the [four-package control](../benchmarks/README.md#incremental-builds-and-source-reload)
-and the mixed projects. After an exact miss, `kg build` can recover
+or the relevant mixed project. After an exact miss, `kg build` can recover
 selected checked functions and MIR instances from local sessions.
 `kgc --incremental DIR` only reuses exact products today. Track hits,
 unsupported records, evictions, validation, IO and avoided work by stage.
@@ -266,31 +294,12 @@ linking. Record live allocations by owner at the simultaneous peak,
 including completed tasks, source snapshots, analysis rows, native
 projections and output buffers. Do not add independent high-water marks.
 
-**Adversarial controls.** Reproduce [both orders of the same empty traits](scale-audit/evidence.md#trait-assumptions)
-and [the stale middle pairs](scale-audit/evidence.md#two-applications-sharing-a-diamond)
-before changing the compiler. For fixed business work vary import prefix
-length, disjoint trait providers, live reference count, package fanout and
-root count separately. Count pair probes, closure visits, actual body
-checks and encoded records. Use the [cross-layer cost model](scale-audit/architecture.md)
+**Adversarial controls.** Use the [trait-order case](scale-audit/evidence.md#trait-assumptions)
+and [stale middle pairs](scale-audit/evidence.md#two-applications-sharing-a-diamond)
+when changing the corresponding semantics. Use the [cross-layer cost model](scale-audit/architecture.md)
 to separate derived counts from measured time and memory.
 
-Start with 100k, 250k and 500k, then attempt the same mixed 1M case.
-Retain a small control. Preserve the generator seed `42`, execution seed
-`1234567`, six archetypes and six edits. Add a broad entry trace
-alongside the checksum path.
-Run the [cross-package comparison](#cross-package-build-measurements)
-from this first baseline, recording missed dependencies and wasted work.
-Change file count, body size, generic demand and package shape one at a
-time. Run workloads serially, vary compiler jobs within a run, and keep
-allocation tracing out of timing samples. Record revision, hardware,
-toolchain, profile, features, worker counts, cache state and exact inputs
-in the [performance baseline](performance-baseline.md). Use paired runs
-and report medians and ranges. Label one-off sizing samples explicitly.
-
-#### 04 overnight execution on macOS
-
-Rebuild the tools and start a new series from preflight.
-Only resume an existing journal when the full fingerprint matches.
+#### 04 evidence and remaining gaps
 
 **Local checkpoint.** The [Mac baseline](performance-baseline.md#step-04-on-macos)
 covers preflight and attribution (04-0/A), all 158 B–D cases per
@@ -403,41 +412,21 @@ does not change step dependencies. Keep 05–06 separate.
    straddle transformations. Compare unmodified functions before
    considering retained facts. Preserve checks of changed output.
 
-**Goal.** Establish where build time goes, which work repeats, what the
-current caches save and how much independent work exists. Implement the
-measurement tools and run them. Leave a reproducible Mac baseline and a
-ranked diagnosis for steps 07–19. Keep the Windows results separate.
-[04–06](#0406-measure-before-changing-ownership) owns the shared measurement
-rules. Use [cross-package measurements](#cross-package-build-measurements)
-for the three layouts, edits and both application roots in 04-D.
+#### Optional extended 04 protocol
 
-Start from the local checkout containing this plan and the D05 changes.
-Follow [repository instructions](../AGENTS.md), inspect status and preserve
-unrelated work. Keep implementation in existing benchmark, generator and
-stage-owner modules. Limit production changes to opt-in observation and
-necessary fixes to measurement paths. Do not change compiler decisions,
-validation, cache semantics, provider selection or runtime behavior to
-improve a result. Leave scheduler work to [13–15](#1315-bound-parallel-work),
-persistence to [16–19](#1619-reuse-work-across-processes) and memory
-ownership studies to 05–06. Leave macOS AOT porting out of this run.
-Record compiler defects with minimal reproductions and owners. Continue
-independent cases. Do not commit or push unless asked.
+Use this section and the [cross-package matrix](#cross-package-build-measurements)
+only for an explicitly requested extended study. Routine work follows
+[quick measurements](#quick-measurements). The existing runner, generator
+and instrumentation are available. Rebuild tools for a new fingerprint
+and resume only matching successful samples. Keep the macOS and Windows
+series separate.
 
-**Execution order and completion.** Work through the supported 04 scope
-until the acceptance criteria are met or all remaining paths have concrete
-blockers. Checkpoint after each stage and sample. Keep the report and
-recovery instructions current throughout the run, including during tool
-development. Continue after an overnight session if work remains.
-
-1. Complete 04-0, then 04-A. Prove each of 04-B through 04-D on a small case
-   before scaling that route. Use the four-package control for C and D.
-2. Run one valid pass of the coverage matrix, smallest sizes first.
-   Cover all ready routes at each size before advancing. If one route
-   stalls, diagnose it and move the others forward.
-3. Run the 04-E and F controls. Repeat the main comparisons in paired
-   order, then consider larger sizing probes when the machine can support them.
-4. Always perform 04-G. An interrupted or blocked run is a partial result.
-   Resume from the first missing prerequisite or sample on the next run.
+For a full study, validate the runner and stage observations (04-0/A),
+then the requested build, edit and package routes (04-B–D) on a small
+control before scaling. Use 04-E/F to investigate parallelism and
+duplication. Record the actual scope in 04-G. Keep production decisions
+and validation unchanged during measurement. Preserve seed `42`, execution
+seed `1234567` and all six business archetypes.
 
 **04-0 · Prove the runner on the actual machine.**
 
@@ -585,11 +574,9 @@ size and a source-level explanation. Two timings alone cannot establish
 an asymptotic bound. Run the four-package control even if larger graphs
 are blocked.
 
-For quantitative comparisons aim for at least three valid paired samples.
-Prioritize clean KAPP, unchanged builds, a leaf edit and shared supplier
-reuse at 100k and 500k. Report sample counts, medians and ranges. Label
-single observations and incomplete comparisons. Optional 2M, 5M and 10M
-runs are capacity probes after core coverage, subject to resources. Stop that route at the first
+Report the actual sample count. Use medians and ranges only when repeated
+trials were requested. Label single observations and incomplete comparisons.
+Optional 2M, 5M and 10M runs are capacity probes. Stop that route at the first
 blocker. A generated input or a short checksum run cannot establish support.
 
 **04-G · Handoff and acceptance.** Update the existing
@@ -609,21 +596,18 @@ The final handoff must distinguish completed work, blocked routes and
 unattempted cases, identify the first blocker and next concrete action,
 and include the exact resume command. Mark only measured scope complete.
 Keep Windows AOT and any missing acceptance visible in this roadmap.
-Finish the Mac run once all supported measurements and checks are
-complete or remaining blockers are documented and independent work is
-exhausted. Full 04 acceptance still requires the applicable route matrix,
-validated results and a supported Windows AOT run. Stop after 04-G.
+Claims of full 04 coverage require the applicable route matrix, validated
+results and a supported Windows AOT run.
 
 #### Cross-package build measurements
 
-Start in 04–05, before changing the [library unit reader](../crates/kagari/src/engine/source/units.rs).
-The [generator](../scripts/mega_scale.py) currently writes one package.
-Extend it to partition the same six business workloads along dependency
-edges. Use a diamond in the split graph. Combat and inventory both
-import shared rules, and the game imports both consumers. Add a second
-executable using the same suppliers. Vary fanout and depth separately
-at fixed total business code. Record actual lines, glue, files, packages,
-edges and instantiated bodies. Count shared sources once.
+For routine work, select only the affected route and its correctness
+control. The complete comparison below belongs to the optional extended
+study. The [input builder](../scripts/scale04_inputs.py) partitions the
+same six workloads. Combat and inventory share rules. Game and viewer
+use both consumers. Vary fanout and depth separately at fixed business
+size. Record actual lines, glue, files, packages, edges and instantiated
+bodies. Count shared sources once.
 
 | Build route | What to run | What the comparison measures |
 | --- | --- | --- |
@@ -3600,7 +3584,7 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 The [NI01–NI06 review](architecture-audit/ni01-ni06.md) led to
 [guarded call and measurement fixes](native-execution-architecture-design.md#guarded-call-review-replay).
-Measure repeated offline import preparation in 04. Keep fixed Script calls
+Measure repeated offline import preparation with the next offline build study. Keep fixed Script calls
 and the combined retained-body DLL test in NI09. Profile repeated array
 header access and UTF-8 validation before changing storage boundaries.
 
@@ -4898,7 +4882,7 @@ deferred checked operation with the synchronous JIT work in 28. Preserve
 the existing physical admission and fault rules while evaluating changes.
 CV04-D and E own decision attribution and reduced replay. CV04-F and G
 own fixed-host workloads and cross-engine integration alongside 27–30.
-Keep these separate from the compiler measurement revision.
+Keep their timing samples separate from compiler measurements.
 
 Full workspace and platform runs remain CI-only. Phase B generation is
 deferred. See [fuzz/README.md](../fuzz/README.md) for stable replay, Miri,
