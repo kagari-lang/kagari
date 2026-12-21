@@ -1,7 +1,7 @@
 # Built-in derive for Script types
 
-**Implementation plan · DR00–DR09.** DR00 and DR01 passed local checks.
-DR02 owns the combined implementation inventory. Valid requests still produce
+**Implementation plan · DR00–DR09.** DR00 through DR02 passed local checks.
+DR03 owns conditional member predicates. Valid requests still produce
 `E0059` until activation. Invalid requests report `E0063`. The
 [roadmap](implementation-roadmap.md#implementation-order) owns scheduling.
 
@@ -444,6 +444,35 @@ shadowing local trait. Recovery must preserve the following declaration.
 An invalid list must publish no partial candidates.
 
 ### DR02 · Register implementations and named methods
+
+**Local acceptance passed.** The import inventory assigns checked dense
+slots to authored headers then canonical requests. An installed permutation
+alone needs an inverse. Reordering a list and inserting authored and derived
+headers before an installed generic type retained both its occurrences
+and their binder identities. The old authored-only ID map is gone.
+
+An initial no-import test failed because supplying Core does not by itself
+make it reachable. A request now participates via one Core package hub
+edge. Adding or losing the last request invalidates participation. This
+does not put methods or trait names in lexical scope. The catalog admits
+only unique shape-checked language roles, and a failed group contributes
+no rows. Signature preparation registers ordinary impl-owned method IDs.
+Selection uses the checked Core slot with its normal receiver substitution.
+There is no generated FunctionId or second callable signature. Interface
+emission consumes these rows in DR04–DR07. A locally declared receiver
+establishes orphan ownership. The existing overlap buckets compare the
+new rows against earlier headers and sibling modules.
+
+`cargo test -p kagari-sema --lib -- derive_ derived_only_baseline
+overlap_derive overlap_buckets_keep_projection implementation_overlap_reports
+language::items::tests` passed all 15 selected cases, including Core repair,
+marker and parent checks, same-name owners and local and sibling blankets.
+Two kagari-hir import solver controls (body edits and negative reads)
+passed, as did fixture formatting, structure, workspace formatting,
+workspace Clippy and diff checks. During integration Clippy and tests
+caught E0502 while consuming pending diagnostics. Borrowing the identity
+from the declared input fixed it. The structure check caught a qualified
+mem import, now resolved. Full suite and platform coverage remain with CI.
 
 * Before signature publication, allocate requests in the defining module.
   Use the existing anonymous impl occurrence space. On a fresh build,

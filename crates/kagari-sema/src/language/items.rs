@@ -3,7 +3,7 @@ pub(crate) mod conversion;
 #[cfg(test)]
 mod conversion_registration;
 mod projection;
-mod shapes;
+pub(crate) mod shapes;
 #[cfg(test)]
 mod tests;
 use crate::aggregates::traits::TraitSignature;
@@ -34,7 +34,7 @@ use kagari_types::{
     names::NameNamespace,
     visibility::Visibility,
 };
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 /// Collects canonical `#[lang]` identities from actual declarations.
 pub(crate) fn collect(
@@ -43,6 +43,7 @@ pub(crate) fn collect(
     diagnostics: &mut DiagnosticBuffer,
 ) -> BTreeMap<LangRole, DefinitionId> {
     let mut items = BTreeMap::new();
+    let mut duplicates = BTreeSet::new();
     let mut report = |role: &str, reason: &str, span: Span| {
         diagnostics.push(
             Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
@@ -103,7 +104,10 @@ pub(crate) fn collect(
             Entry::Vacant(entry) => {
                 entry.insert(id.clone());
             }
-            Entry::Occupied(_) => report(&name, "duplicate role", span),
+            Entry::Occupied(_) => {
+                duplicates.insert(role);
+                report(&name, "duplicate role", span);
+            }
         }
     }
     if language::is_language_module(lowered.source.module_identity()) {
@@ -115,6 +119,9 @@ pub(crate) fn collect(
                 report(role.name(), "missing required role", Span::default());
             }
         }
+    }
+    for duplicate in duplicates {
+        items.remove(&duplicate);
     }
     items
 }
@@ -153,10 +160,7 @@ pub(crate) fn validate_shapes(
         if cancel.check().is_err() {
             return;
         }
-        if !aggregates
-            .trait_(id)
-            .is_some_and(|actual| shapes::valid(actual, role.protocol()))
-        {
+        if aggregates.protocol(role.protocol()) != Some(id) {
             diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
                 role: role.name().into(),
                 reason: "declaration binders, parents or member shapes differ from language requirements".into(),

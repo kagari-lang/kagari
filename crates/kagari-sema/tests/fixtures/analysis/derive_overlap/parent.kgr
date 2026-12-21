@@ -1,0 +1,17 @@
+use core::cmp::{Eq, PartialEq};
+
+#[derive(Eq)]
+struct Manual {}
+
+#[derive(Eq)]
+struct Missing {}
+
+impl PartialEq for Manual {
+    fn eq(self, other: Self) -> bool {
+        true
+    }
+}
+
+struct RequiresEq<T: Eq> {}
+
+fn check(value: RequiresEq<Manual>) {}

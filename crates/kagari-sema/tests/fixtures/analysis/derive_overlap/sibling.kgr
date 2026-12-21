@@ -1,0 +1,16 @@
+use core::hash::Hash;
+
+use crate::model::Key as ModelKey;
+
+#[derive(Hash)]
+struct Key<T> {}
+
+struct Hashed<T: Hash> {}
+
+fn check(value: Hashed<Key<i32>>) {}
+
+impl<U> Hash for ModelKey<U> {
+    fn hash(self) -> i64 {
+        0
+    }
+}

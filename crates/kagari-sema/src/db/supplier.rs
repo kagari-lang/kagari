@@ -154,11 +154,8 @@ impl CheckedSupplier {
                 }
             }
             let mut implementations = Vec::new();
-            for item in &module.lowered.module.headers.impls {
+            for id in module.declarations.implementation_ids() {
                 cancel.check()?;
-                let Some(id) = module.declarations.impl_identity(item.id) else {
-                    return Ok(BTreeMap::new());
-                };
                 implementations.push(id.clone());
             }
             packages
@@ -339,17 +336,18 @@ impl Package {
             let Some(module) = view.module(member.file) else {
                 return Ok(false);
             };
+            let implementations = module.declarations().implementation_ids();
             if node.file != member.file
                 || node.dependencies() != member.dependencies
                 || module.identity() != &member.identity
                 || !module.declaration_diagnostics().is_empty()
-                || module.items().impls.len() != member.implementations.len()
+                || implementations.len() != member.implementations.len()
             {
                 return Ok(false);
             }
-            for (item, expected) in module.items().impls.iter().zip(&member.implementations) {
+            for (id, expected) in implementations.iter().zip(&member.implementations) {
                 cancel.check()?;
-                if module.declarations().impl_identity(item.id) != Some(expected) {
+                if id != expected {
                     return Ok(false);
                 }
             }

@@ -30,7 +30,7 @@ use kagari_hir::{
     imports::{
         NamespaceId, SourceItem, SourceUnit,
         catalog::{LookupContext, LookupResult, NamespaceCatalog},
-        declared::{SourceDeclarationId, SourceDeclarations, SourceKey},
+        declared::{DeriveRequest, SourceDeclarationId, SourceDeclarations, SourceKey},
         scope::{DeclarationNames, NameTable},
     },
     lower::LoweredModule,
@@ -452,7 +452,28 @@ impl Declarations {
             .is_some_and(|s| s.inventory.reordered_impls())
     }
 
-    /// Maps a stable installed implementation to its current local slot.
+    /// All anonymous impls in authored and then canonical request order.
+    pub(crate) fn implementation_ids(&self) -> &[DefinitionId] {
+        self.module
+            .source
+            .as_ref()
+            .map_or(&[], |s| s.inventory.implementation_ids())
+    }
+
+    /// Generated implementations and their sites in canonical owner and protocol order.
+    pub fn derived_impls(&self) -> impl Iterator<Item = (&DefinitionId, &DeriveRequest)> {
+        self.module
+            .source
+            .iter()
+            .flat_map(|s| s.inventory.derived_impls())
+    }
+
+    /// Finds the request for a local generated implementation identity.
+    pub fn derived_impl(&self, owner: &DefinitionId) -> Option<&DeriveRequest> {
+        self.module.source.as_ref()?.inventory.derived_impl(owner)
+    }
+
+    /// Maps a stable installed implementation to its current authored slot.
     pub fn impl_target(&self, owner: &DefinitionId) -> Option<ImplId> {
         self.module.source.as_ref()?.inventory.impl_target(owner)
     }
@@ -719,7 +740,7 @@ impl Declarations {
     /// Parameters declared by this owner, in declaration order. Inherited method
     /// binders keep their original owner and are not included here.
     pub fn parameters_of(&self, owner: &DefinitionId) -> Vec<NamedGenericParam> {
-        // HIR assigns consecutive owner-local positions to authored binders.
+        // HIR assigns consecutive owner-local positions to authored and rebound binders.
         (0..)
             .map_while(|position| {
                 let declaration = self.get(&DeclarationId::GenericParameter {

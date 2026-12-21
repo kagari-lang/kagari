@@ -31,7 +31,6 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, references::DefinitionReferenceError},
     observe,
-    span::Span,
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
@@ -40,7 +39,7 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_source::{diagnostic::Diagnostic, identity::FileId, source::SourceFile};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, mem, sync::Arc};
 
 pub(super) mod body_environment;
 
@@ -123,7 +122,7 @@ impl SignedModule {
 
     /// Validates signature contracts that require all modules' aggregate declarations to exist.
     fn completed_signatures(
-        &self,
+        &mut self,
         aggregates: &CatalogView<'_>,
         overlaps: &mut ImplementationOverlapIndex<'_>,
         cancel: &CancellationToken,
@@ -132,7 +131,7 @@ impl SignedModule {
         if !self.lowered.source.module_identity().within_path_limit() {
             return Ok(None);
         }
-        let mut diagnostics = DiagnosticBuffer::new();
+        let mut diagnostics = mem::take(&mut self.diagnostics);
         language_items::validate_shapes(
             &self.lowered,
             &self.declarations,
@@ -164,8 +163,7 @@ impl SignedModule {
             &mut diagnostics,
             cancel,
         );
-        let source_span = |span: Span| self.lowered.source.span(span);
-        overlaps.diagnose(aggregates, source_span, &mut diagnostics, cancel)?;
+        overlaps.diagnose(aggregates, &self.lowered.source, &mut diagnostics, cancel)?;
         cancel.check()?;
         if diagnostics.is_empty() {
             return Ok(None);
@@ -325,11 +323,23 @@ pub(super) fn prepare_signatures(
     observe::count("sema.signature_validations", needs_validation.len());
     let _catalog = observe::span("sema.catalog");
     let mut builder = CatalogBuilder::default();
-    for file in files.values() {
+    let mut derived = Vec::new();
+    for (id, file) in &mut files {
         builder.add_module(
             &file.lowered,
             &file.declarations,
             file.signatures.facts(),
+            cancel,
+        )?;
+        if file.declarations.derived_impls().next().is_some() {
+            derived.push((&declared[id].header.declarations, file));
+        }
+    }
+    for (source, signed) in derived {
+        builder.add_derived(
+            source,
+            &mut signed.declarations,
+            &mut signed.diagnostics,
             cancel,
         )?;
     }
@@ -346,8 +356,8 @@ pub(super) fn prepare_signatures(
     let mut shared_valid = true;
     for (id, file) in &mut files {
         cancel.check()?;
-        if needs_validation.contains(id) {
-            let identity = file.source().module_identity();
+        if needs_validation.contains(id) || !file.diagnostics.is_empty() {
+            let identity = declared[id].source().module_identity();
             let visible = aggregates.for_module(identity, cancel)?;
             let catalog = visible.scope(cancel)?;
             if let Some(signatures) = file.completed_signatures(&catalog, &mut overlaps, cancel)? {

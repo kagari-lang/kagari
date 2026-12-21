@@ -64,8 +64,14 @@ pub(super) fn reuse(
             units.insert(prior, unit);
             if !same_imports(module, facts, cancel)? {
                 changes.all(name);
-            } else if participation::reference_fingerprint(module, cancel)?
-                != facts.participation_fingerprint
+            } else if old
+                .source_declarations(&prior)
+                .is_some_and(|d| d.derived_impls().next().is_some())
+                != new
+                    .source_declarations(&unit)
+                    .is_some_and(|d| d.derived_impls().next().is_some())
+                || participation::reference_fingerprint(module, cancel)?
+                    != facts.participation_fingerprint
             {
                 pending.insert(name.clone());
             }

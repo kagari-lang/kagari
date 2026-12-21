@@ -85,9 +85,13 @@ impl SemanticDb {
         let limits = self.import_solver_limits;
         #[cfg(not(test))]
         let limits = None;
-        let modules = lowered_files
-            .values()
-            .map(|file| file.lowering.lowered.as_ref());
+        let modules = lowered_files.values().map(|file| {
+            let lowering = &file.lowering;
+            (
+                lowering.lowered.as_ref(),
+                lowering.attributes.as_ref().map(|attrs| &attrs.derives),
+            )
+        });
         let _stage = observe::span("hir.imports");
         let graph = ModuleGraph::build_with_limits(
             modules,
@@ -166,7 +170,17 @@ pub(crate) fn declare_analysis(
     let (imports, catalog) = if imports.scope.source_unit().is_none()
         && lowered.source.module_identity().within_path_limit()
     {
-        let graph = ModuleGraph::build([lowered.as_ref()], cancel)?;
+        let graph = ModuleGraph::build_with_limits(
+            [(
+                lowered.as_ref(),
+                attributes.as_ref().map(|attrs| &attrs.derives),
+            )],
+            &Default::default(),
+            cancel,
+            None,
+            None,
+            None,
+        )?;
         let unit = graph
             .catalog
             .unit_for_lowering(&lowered)

@@ -3,7 +3,7 @@
 use crate::{
     collections::HashMap,
     hir::item::{Item, function::FunctionKind},
-    imports::declared::SourceDeclarations,
+    imports::declared::{DeriveRequest, SourceDeclarations},
     imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
@@ -43,7 +43,7 @@ impl ModuleGraph {
         cancel: &CancellationToken,
     ) -> Result<Self, ImportSolveError> {
         Self::build_with_limits(
-            sources,
+            sources.into_iter().map(|source| (source, None)),
             &PackageEnvironment::default(),
             cancel,
             None,
@@ -52,13 +52,12 @@ impl ModuleGraph {
         )
     }
 
-    /// An optional implementation order maps syntax slots to installed
-    /// occurrences. Every supplied order must be a permutation of local slots.
-    /// An earlier catalog can lend its authored identities for the same lowering.
+    /// Each lowering carries its optional canonical request list from Sema.
+    /// An installed order permutes authored slots followed by request slots.
+    /// An earlier catalog can lend identities for the same lowering and requests.
     /// Compatible revisions can share immutable scopes closed over retained units.
     pub fn build_with_limits<'a>(
-        sources: impl IntoIterator<Item = &'a LoweredModule>,
-
+        sources: impl IntoIterator<Item = (&'a LoweredModule, Option<&'a Arc<[DeriveRequest]>>)>,
         packages: &PackageEnvironment,
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
@@ -148,8 +147,7 @@ struct IndexedModules<'a> {
 }
 
 fn index_modules<'a>(
-    sources: impl IntoIterator<Item = &'a LoweredModule>,
-
+    sources: impl IntoIterator<Item = (&'a LoweredModule, Option<&'a Arc<[DeriveRequest]>>)>,
     packages: &PackageEnvironment,
     impl_orders: Option<&HashMap<FileId, Vec<u32>>>,
     prior: Option<&NamespaceCatalog>,
@@ -157,7 +155,7 @@ fn index_modules<'a>(
 ) -> Result<(IndexedModules<'a>, NamespaceCatalog), ImportSolveError> {
     let _stage = observe::span("hir.index");
     let mut sources = sources.into_iter().collect::<Vec<_>>();
-    sources.sort_by(|a, b| {
+    sources.sort_by(|(a, _), (b, _)| {
         a.source
             .module_identity()
             .cmp(b.source.module_identity())
@@ -167,7 +165,7 @@ fn index_modules<'a>(
     let mut declarations = HashMap::default();
     let mut modules = BTreeMap::<_, Vec<_>>::new();
     let mut members = BTreeMap::<_, Vec<_>>::new();
-    for module in &sources {
+    for &(module, requests) in &sources {
         cancel.check()?;
         let unit = SourceUnit::of(module, catalog);
         let identity = module.source.module_identity();
@@ -187,15 +185,20 @@ fn index_modules<'a>(
         let retained = prior
             .filter(|_| order.is_none())
             .and_then(|old| old.source_declarations(&old.unit_for_lowering(module)?))
-            .filter(|previous| !previous.reordered_impls());
+            .filter(|previous| !previous.reordered_impls() && previous.shares_requests(requests));
         let records = match retained {
             Some(old) => Arc::clone(old),
-            None => Arc::new(SourceDeclarations::collect(module, order, cancel)?),
+            None => Arc::new(SourceDeclarations::collect(
+                module, requests, order, cancel,
+            )?),
         };
         declarations.insert(unit, records);
     }
     Ok((
-        IndexedModules { sources, members },
+        IndexedModules {
+            sources: sources.into_iter().map(|(module, _)| module).collect(),
+            members,
+        },
         NamespaceCatalog::new(catalog, declarations, modules, packages),
     ))
 }
@@ -233,6 +236,15 @@ fn finish_graph(
             .unit_for_lowering(module)
             .expect("indexed source module");
         let mut facts = resolved.remove(&unit).expect("solved module");
+        // All derive protocols are supplied by Core. One edge to its package
+        // hub makes the supplied roles reachable without importing any names.
+        if let Some((_, request)) = catalog
+            .source_declarations(&unit)
+            .and_then(|declarations| declarations.derived_impls().next())
+            && let Some(core) = members.get(request.protocol.module().package())
+        {
+            facts.dependencies.push(core[0].clone());
+        }
         participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
         participation::add_scope_bindings(&mut facts, &catalog, cancel)?;
         // A package hub avoids a quadratic clique. Rootless packages use their

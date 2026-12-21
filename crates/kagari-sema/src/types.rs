@@ -113,6 +113,18 @@ impl TypeSubstitution {
             .extend(entries.into_iter().map(|(key, value)| (key.into(), value)));
     }
 
+    /// Rebind subjects and requirements together, merging coincident subjects.
+    pub(crate) fn apply_bounds(&self, bounds: &GenericBounds) -> GenericBounds {
+        let mut required = GenericBounds::default();
+        for (subject, constraints) in bounds {
+            required
+                .entry(subject.substitute(self))
+                .or_default()
+                .extend(constraints.iter().map(|bound| bound.substitute(self)));
+        }
+        required
+    }
+
     /// Records/replaces the `Self` type for a declaring owner.
     pub fn insert_receiver(&mut self, owner: DefinitionId, receiver: Ty) {
         self.receivers.insert(owner, receiver);
@@ -150,17 +162,7 @@ impl AssociatedTypeParameters {
                 .map(NamedGenericParam::identity)
                 .zip(arguments.iter().map(NamedGenericParam::as_type)),
         );
-        let mut required = GenericBounds::default();
-        for (subject, constraints) in &self.bounds {
-            required
-                .entry(subject.substitute(&substitution))
-                .or_default()
-                .extend(
-                    constraints
-                        .iter()
-                        .map(|bound| bound.substitute(&substitution)),
-                );
-        }
+        let required = substitution.apply_bounds(&self.bounds);
         (substitution, required)
     }
 }

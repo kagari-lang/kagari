@@ -88,18 +88,13 @@ pub(super) fn workspace_key(
         } else {
             hash.digest(&file.items_digest);
         }
-        let impls = &file.header.lowered.module.headers.impls;
+        // The header digest fixes written headers and canonical requests.
+        // Equal text can still have a different installed occurrence for either origin.
+        let impls = file.header.declarations.implementation_ids();
         hash.number(impls.len());
-        for item in impls {
+        for id in impls {
             cancel.check()?;
-            let Some(occurrence) = file
-                .header
-                .declarations
-                .impl_identity(item.id)
-                .and_then(DefinitionId::occurrence)
-            else {
-                return Ok(None);
-            };
+            let occurrence = id.occurrence().expect("anonymous implementation");
             hash.number(occurrence as usize);
         }
         hash.digest(

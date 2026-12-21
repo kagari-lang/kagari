@@ -1,0 +1,12 @@
+use core::hash::Hash as CoreHash;
+
+trait Hash {}
+
+#[derive(Hash)]
+struct Key<T> {}
+
+impl<U> CoreHash for Key<U> {
+    fn hash(self) -> i64 {
+        0
+    }
+}

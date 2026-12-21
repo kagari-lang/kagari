@@ -1,4 +1,4 @@
-//! Authored declaration inventory shared by the import graph and semantic analysis.
+//! Declaration inventory shared by the import graph and semantic analysis.
 
 use crate::{
     collections::HashMap,
@@ -20,6 +20,18 @@ use kagari_base::{
     span::Span,
 };
 use kagari_source::{identity::FileSpan, source::SourceFile};
+use kagari_types::language::Protocol;
+use std::sync::Arc;
+
+/// One validated request supplied by Sema in canonical order for this lowering.
+/// For `#[derive(Hash)] struct Key<T>`, `owner` is the struct and `site` covers
+/// `Hash`. Only Sema interprets the protocol and binds its Core declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeriveRequest {
+    pub owner: SourceItem,
+    pub protocol: Protocol,
+    pub site: Span,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SourceDeclarationId {
@@ -48,8 +60,11 @@ struct DeclarationRecords {
 pub struct SourceDeclarations {
     root: DefinitionId,
     records: DeclarationRecords,
-    implementations: HashMap<ImplId, DefinitionId>,
-    reordered_impls: Option<Vec<ImplId>>,
+    /// Authored headers by ImplId, followed by one identity per request.
+    implementations: Vec<DefinitionId>,
+    requests: Option<Arc<[DeriveRequest]>>,
+    /// Installed occurrence to combined slot, omitted for the identity permutation.
+    reordered_impls: Option<Vec<u32>>,
     members: MemberNames,
 }
 
@@ -99,6 +114,8 @@ pub enum SourceKey {
     Module(ModuleId),
     Field(FieldId),
     GenericParameter(GenericParamId),
+    /// Canonical request slot and binder position within the generated impl.
+    GeneratedParameter(usize, usize),
     AssociatedType(TypeRefId),
     AssociatedConst(TypeRefId),
 }
@@ -110,9 +127,10 @@ impl From<SourceItem> for SourceKey {
 }
 
 impl SourceDeclarations {
-    /// Collects authored identities before import and signature resolution.
+    /// Collects identities before import and signature resolution.
     pub(crate) fn collect(
         lowered: &LoweredModule,
+        requests: Option<&Arc<[DeriveRequest]>>,
         impl_order: Option<&[u32]>,
         cancel: &CancellationToken,
     ) -> Result<Self, DefinitionReferenceError> {
@@ -127,7 +145,8 @@ impl SourceDeclarations {
             result: Self {
                 root: root.clone(),
                 records: DeclarationRecords::default(),
-                implementations: HashMap::default(),
+                implementations: Vec::new(),
+                requests: requests.cloned(),
                 reordered_impls: None,
                 members: MemberNames::default(),
             },
@@ -310,37 +329,10 @@ impl SourceDeclarations {
                 builder.generic_params(&method_owner, &function.generic_params);
             }
         }
-        if impl_order.is_some_and(|order| order.len() != module.headers.impls.len()) {
-            return Err(DefinitionReferenceError::InvalidContract);
-        }
-        for (slot, item) in module.headers.impls.iter().enumerate() {
+        builder.implementation_ids(impl_order)?;
+        for item in &module.headers.impls {
             check_cancel(cancel)?;
-            let owner = if let Some(order) = impl_order {
-                let occurrence = order[slot];
-
-                let members = &mut builder.result.members;
-                if occurrence as usize >= order.len()
-                    || members
-                        .member(&root, DefinitionKind::Impl, "", occurrence)
-                        .is_some()
-                {
-                    return Err(DefinitionReferenceError::InvalidContract);
-                }
-                if occurrence as usize != slot || builder.result.reordered_impls.is_some() {
-                    let inverse = builder
-                        .result
-                        .reordered_impls
-                        .get_or_insert_with(|| (0..order.len()).map(ImplId::new).collect());
-                    inverse[occurrence as usize] = item.id;
-                }
-                members.insert(&root, DefinitionKind::Impl, "", occurrence)?
-            } else {
-                builder.identity(&root, DefinitionKind::Impl, "")?
-            };
-            builder
-                .result
-                .implementations
-                .insert(item.id, owner.clone());
+            let owner = builder.result.implementations[item.id.index()].clone();
             builder.generic_params(&owner, &item.generic_params);
             for method in &item.methods {
                 cancel
@@ -355,6 +347,33 @@ impl SourceDeclarations {
                     module.item_site(Item::Function(function.id)).name_or_full(),
                 )?;
                 builder.generic_params(&method_owner, &function.generic_params);
+            }
+        }
+        for (slot, request) in requests.into_iter().flat_map(|r| r.iter()).enumerate() {
+            check_cancel(cancel)?;
+            let params = match request.owner {
+                SourceItem::Struct(id) => module
+                    .headers
+                    .structs
+                    .get(id.index())
+                    .map(|s| &s.generic_params),
+                SourceItem::Enum(id) => module
+                    .headers
+                    .enums
+                    .get(id.index())
+                    .map(|e| &e.generic_params),
+                _ => None,
+            }
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
+            let owner = builder.result.implementations[module.headers.impls.len() + slot].clone();
+            for (position, &id) in params.iter().enumerate() {
+                check_cancel(cancel)?;
+                builder.parameter(
+                    &owner,
+                    position,
+                    SourceKey::GeneratedParameter(slot, position),
+                    id,
+                );
             }
         }
         for (members, owner, source_owner) in module
@@ -375,18 +394,13 @@ impl SourceDeclarations {
                     })
             })
             .chain(module.headers.impls.iter().filter_map(|item| {
-                builder
-                    .result
-                    .implementations
-                    .get(&item.id)
-                    .cloned()
-                    .map(|owner| {
-                        (
-                            &item.associated_consts,
-                            owner,
-                            AssociatedOwner::Impl(item.id),
-                        )
-                    })
+                builder.result.impl_identity(item.id).cloned().map(|owner| {
+                    (
+                        &item.associated_consts,
+                        owner,
+                        AssociatedOwner::Impl(item.id),
+                    )
+                })
             }))
             .collect::<Vec<_>>()
         {
@@ -474,18 +488,13 @@ impl SourceDeclarations {
                     })
             })
             .chain(module.headers.impls.iter().filter_map(|item| {
-                builder
-                    .result
-                    .implementations
-                    .get(&item.id)
-                    .cloned()
-                    .map(|owner| {
-                        (
-                            &item.associated_types,
-                            owner,
-                            AssociatedOwner::Impl(item.id),
-                        )
-                    })
+                builder.result.impl_identity(item.id).cloned().map(|owner| {
+                    (
+                        &item.associated_types,
+                        owner,
+                        AssociatedOwner::Impl(item.id),
+                    )
+                })
             }))
             .collect::<Vec<_>>()
         {
@@ -515,7 +524,7 @@ impl SourceDeclarations {
         &self.root
     }
 
-    /// Finds an authored member under its canonical owner and occurrence.
+    /// Finds a member under its canonical owner and occurrence.
     pub fn member(
         &self,
         parent: &DefinitionId,
@@ -560,21 +569,57 @@ impl SourceDeclarations {
         self.reordered_impls.is_some()
     }
 
-    /// Resolve the installed occurrence against this specific source arena.
-    pub fn impl_target(&self, owner: &DefinitionId) -> Option<ImplId> {
-        let index = owner.occurrence()? as usize;
-        if index >= self.implementations.len() {
-            return None;
+    fn requests(&self) -> &[DeriveRequest] {
+        self.requests.as_deref().unwrap_or_default()
+    }
+
+    pub(super) fn shares_requests(&self, requests: Option<&Arc<[DeriveRequest]>>) -> bool {
+        match (&self.requests, requests) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
         }
-        let id = self
-            .reordered_impls
-            .as_ref()
-            .map_or_else(|| ImplId::new(index), |order| order[index]);
-        (self.impl_identity(id) == Some(owner)).then_some(id)
+    }
+
+    fn authored_count(&self) -> usize {
+        self.implementations.len() - self.requests().len()
+    }
+
+    fn impl_slot(&self, owner: &DefinitionId) -> Option<usize> {
+        let index = owner.occurrence()? as usize;
+        let slot = match &self.reordered_impls {
+            Some(inverse) => *inverse.get(index)? as usize,
+            None => index,
+        };
+        (self.implementations.get(slot)? == owner).then_some(slot)
+    }
+
+    /// Identities in authored order followed by canonical request order.
+    pub fn implementation_ids(&self) -> &[DefinitionId] {
+        &self.implementations
+    }
+
+    /// Resolve only an authored block against this specific source arena.
+    pub fn impl_target(&self, owner: &DefinitionId) -> Option<ImplId> {
+        let slot = self.impl_slot(owner)?;
+        (slot < self.authored_count()).then(|| ImplId::new(slot))
     }
 
     pub fn impl_identity(&self, id: ImplId) -> Option<&DefinitionId> {
-        self.implementations.get(&id)
+        self.implementations[..self.authored_count()].get(id.index())
+    }
+
+    /// Generated implementation identities paired with their exact request sites.
+    pub fn derived_impls(&self) -> impl Iterator<Item = (&DefinitionId, &DeriveRequest)> {
+        self.implementations[self.authored_count()..]
+            .iter()
+            .zip(self.requests())
+    }
+
+    /// Resolve only a generated occurrence against this lowering's request list.
+    pub fn derived_impl(&self, owner: &DefinitionId) -> Option<&DeriveRequest> {
+        let slot = self.impl_slot(owner)?.checked_sub(self.authored_count())?;
+        self.requests().get(slot)
     }
 }
 
@@ -587,6 +632,59 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    fn implementation_ids(
+        &mut self,
+        order: Option<&[u32]>,
+    ) -> Result<(), DefinitionReferenceError> {
+        let result = &mut self.result;
+        let count = self
+            .module
+            .headers
+            .impls
+            .len()
+            .checked_add(result.requests().len())
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
+        let end = u32::try_from(count).map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        if order.is_some_and(|slots| slots.len() != count) {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+        result
+            .implementations
+            .try_reserve_exact(count)
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        let mut inverse = Vec::new();
+        let mut moved = false;
+        if order.is_some() {
+            inverse
+                .try_reserve_exact(count)
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+            inverse.resize(count, end);
+        }
+        for slot in 0..end {
+            check_cancel(self.cancel)?;
+            let occurrence = if let Some(order) = order {
+                let occurrence = order[slot as usize];
+                let previous = inverse
+                    .get_mut(occurrence as usize)
+                    .ok_or(DefinitionReferenceError::InvalidContract)?;
+                if *previous != end {
+                    return Err(DefinitionReferenceError::InvalidContract);
+                }
+                *previous = slot;
+                moved |= occurrence != slot;
+                occurrence
+            } else {
+                slot
+            };
+            let id = result
+                .members
+                .insert(&result.root, DefinitionKind::Impl, "", occurrence)?;
+            result.implementations.push(id);
+        }
+        result.reordered_impls = moved.then_some(inverse);
+        Ok(())
+    }
+
     fn generic_params(&mut self, owner: &DefinitionId, params: &[GenericParamId]) {
         let mut position = 0;
         for param in params {
@@ -598,19 +696,27 @@ impl Builder<'_> {
             if self.result.records.targets.contains_key(&key) {
                 continue;
             }
-            let param_id = param;
-            let param = self.module.headers.generic_parameter(*param_id);
-            self.insert(
-                key,
-                SourceDeclarationId::GenericParameter {
-                    owner: owner.clone(),
-                    position,
-                },
-                &param.name,
-                self.module.generic_parameter_site(*param_id).name_or_full(),
-            );
+            self.parameter(owner, position, key, *param);
             position += 1;
         }
+    }
+
+    fn parameter(
+        &mut self,
+        owner: &DefinitionId,
+        position: usize,
+        key: SourceKey,
+        id: GenericParamId,
+    ) {
+        self.insert(
+            key,
+            SourceDeclarationId::GenericParameter {
+                owner: owner.clone(),
+                position,
+            },
+            &self.module.headers.generic_parameter(id).name,
+            self.module.generic_parameter_site(id).name_or_full(),
+        );
     }
 
     fn identity(

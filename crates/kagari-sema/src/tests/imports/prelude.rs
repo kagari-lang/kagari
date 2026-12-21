@@ -296,7 +296,7 @@ fn selected_prelude_requires_one_exact_source_unit() {
             .collect::<Vec<_>>();
         assert!(matches!(
             ModuleGraph::build_with_limits(
-                &lowered,
+                lowered.iter().map(|module| (module, None)),
                 &packages,
                 &cancel,
                 None,

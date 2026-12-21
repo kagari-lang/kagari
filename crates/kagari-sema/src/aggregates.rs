@@ -21,7 +21,7 @@ use crate::{
         traits::TraitSignature,
     },
     declarations::{Declaration, DeclarationId, Declarations},
-    language::semantics as builtin_traits,
+    language::{items::shapes, semantics as builtin_traits},
     resolver::resolved::ResolvedName,
     semantic::signatures::TypedFunction,
     typeck::{GenericBounds, ModuleSignatures, constraints},
@@ -42,6 +42,7 @@ use std::{
 
 pub(crate) mod candidates;
 mod convenience;
+mod derived;
 pub mod implementations;
 mod interfaces;
 mod native;
@@ -482,15 +483,20 @@ impl CatalogBuilder {
         let Some(unit) = declarations.source_unit(lowered) else {
             return Ok(());
         };
-        self.language_items.extend(
-            declarations
-                .language_items()
-                .iter()
-                .map(|(role, id)| (*role, id.clone())),
-        );
         let identity = lowered.source.module_identity();
         let module = self.modules.entry(identity.clone()).or_default();
         module.add_signatures(lowered, unit, declarations, signatures, cancel)?;
+        // A canonical path alone is insufficient evidence for a generated method.
+        for (&role, id) in declarations.language_items() {
+            if module
+                .indexes
+                .traits
+                .get(id)
+                .is_some_and(|actual| shapes::valid(actual, role.protocol()))
+            {
+                self.language_items.insert(role, id.clone());
+            }
+        }
         if module.is_empty() {
             self.modules.remove(identity);
         }

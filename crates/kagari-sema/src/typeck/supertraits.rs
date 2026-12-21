@@ -16,16 +16,15 @@ use crate::{
         ty::{self, TypeContext},
     },
 };
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
-    collections::HashMap,
     hir::item::{Item, Module, behavior::TraitDef},
     lower::LoweredModule,
 };
-use kagari_types::ty::{NominalTy, Ty, TyKind};
-
-use {
-    kagari_base::cancellation::{CancellationToken, Cancelled},
-    kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_types::{
+    language::Protocol,
+    ty::{NominalTy, Ty, TyKind},
 };
 
 pub(crate) fn trait_supertrait_surface(
@@ -122,16 +121,17 @@ pub(crate) fn validate(
             );
         }
     }
-    let mut sites = HashMap::default();
-    for item in &lowered.module.headers.impls {
-        cancel.check()?;
-        if let Some(id) = declarations.impl_identity(item.id) {
-            sites.insert(id, lowered.module.item_site(Item::Impl(item.id)).full);
-        }
-    }
     for implementation in catalog.implementations_in(identity) {
-        let span = sites.get(&implementation.id).copied().unwrap_or_default();
         cancel.check()?;
+        let request = declarations.derived_impl(&implementation.id);
+        let span = if let Some(request) = request {
+            request.site
+        } else {
+            let item = declarations
+                .impl_target(&implementation.id)
+                .expect("authored implementation in inventory");
+            lowered.module.item_site(Item::Impl(item)).full
+        };
         if let Some(reason) = standard_override_error(implementation) {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
@@ -172,6 +172,14 @@ pub(crate) fn validate(
                 Ok(true)
             );
             if !available {
+                let mut reason = format!(
+                    "required supertrait `{}` is not implemented under these bounds",
+                    declarations.display_type(&Ty::interface(parent))
+                );
+                if request.is_some_and(|request| request.protocol == Protocol::Eq) {
+                    reason
+                        .push_str(". Add `PartialEq` to the derive list or implement it manually");
+                }
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
                         trait_name: implementation
@@ -181,10 +189,7 @@ pub(crate) fn validate(
                             .expect("named declaration")
                             .to_owned(),
                         type_name: declarations.display_type(&implementation.for_type),
-                        reason: format!(
-                            "required supertrait `{}` is not implemented under these bounds",
-                            declarations.display_type(&Ty::interface(parent))
-                        ),
+                        reason,
                     })
                     .with_span(span),
                 );

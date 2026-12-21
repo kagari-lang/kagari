@@ -10,18 +10,11 @@ use kagari_hir::{
         attribute::{AttributeForm, AttributeTarget, AttributeValue},
         item::{Item, Module},
     },
-    imports::SourceItem,
+    imports::{SourceItem, declared::DeriveRequest},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::language::Protocol;
 use std::sync::Arc;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DeriveRequest {
-    pub(crate) owner: SourceItem,
-    pub(crate) protocol: Protocol,
-    pub(crate) site: Span,
-}
 
 #[derive(Debug)]
 pub(crate) struct Attributes {

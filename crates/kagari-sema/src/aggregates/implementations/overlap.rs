@@ -19,6 +19,7 @@ use kagari_hir::{hir::item::Item, lower::LoweredModule};
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     identity::FileSpan,
+    source::SourceFile,
 };
 use kagari_types::ty::{
     matching::{impl_headers_overlap, validate_overlap_header_shape},
@@ -45,6 +46,7 @@ struct TraitCandidates<'a> {
 #[derive(Default)]
 struct ProviderCandidates<'a> {
     rows: Vec<Candidate<'a>>,
+    authored: usize,
     by_head: HashMap<TypeHead, Vec<usize>>,
     wildcard: Vec<usize>,
 }
@@ -68,27 +70,35 @@ impl<'a> ImplementationOverlapIndex<'a> {
         if declarations.source_unit(lowered).is_none() {
             return Ok(());
         }
-        for item in &lowered.module.headers.impls {
+        // Installed occurrences can interleave the two origins after reload. Keep
+        // authored rows first so local checks need only visit new request rows.
+        for id in declarations.implementation_ids() {
             cancel.check()?;
-            let Some(implementation) = declarations
-                .impl_identity(item.id)
-                .and_then(|id| aggregates.implementation_signature(id))
-            else {
+            let Some(implementation) = aggregates.implementation_signature(id) else {
                 continue;
             };
-            let local_span = lowered.module.item_site(Item::Impl(item.id)).full;
-            self.traits
+            let provider = self
+                .traits
                 .entry(&implementation.trait_type.declaration)
                 .or_default()
                 .providers
                 .entry(implementation.id.module())
-                .or_default()
-                .push(Candidate {
-                    implementation,
-                    local_span,
-                    defining_span: lowered.source.span(local_span),
-                    head: overlap_head(implementation, cancel)?,
-                });
+                .or_default();
+            let local_span = if let Some(item) = declarations.impl_target(id) {
+                provider.authored += 1;
+                lowered.module.item_site(Item::Impl(item)).full
+            } else {
+                declarations
+                    .derived_impl(id)
+                    .expect("request in inventory")
+                    .site
+            };
+            provider.push(Candidate {
+                implementation,
+                local_span,
+                defining_span: lowered.source.span(local_span),
+                head: overlap_head(implementation, cancel)?,
+            });
         }
         Ok(())
     }
@@ -96,14 +106,14 @@ impl<'a> ImplementationOverlapIndex<'a> {
     pub(crate) fn diagnose(
         &mut self,
         visible: &CatalogView<'_>,
-        source_span: impl Fn(Span) -> Option<FileSpan>,
+        source: &SourceFile,
         diagnostics: &mut DiagnosticBuffer,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         cancel.check()?;
         let _stage = observe::span("sema.overlap");
         for candidates in self.traits.values_mut() {
-            candidates.diagnose(visible, &source_span, diagnostics, cancel)?;
+            candidates.diagnose(visible, source, diagnostics, cancel)?;
         }
         Ok(())
     }
@@ -113,7 +123,7 @@ impl TraitCandidates<'_> {
     fn diagnose(
         &mut self,
         visible: &CatalogView<'_>,
-        source_span: &impl Fn(Span) -> Option<FileSpan>,
+        source: &SourceFile,
         diagnostics: &mut DiagnosticBuffer,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
@@ -127,7 +137,9 @@ impl TraitCandidates<'_> {
             if !visible.includes_module(provider) {
                 continue;
             }
-            // Same-module pairs are checked before the catalog admits the headers.
+            if provider == source.module_identity() {
+                candidates.diagnose_local(source, diagnostics, cancel)?;
+            }
             // Order by visible provider ordinal even when multiple heads
             // identify the same pair. Skip disjoint heads before memoization.
             earlier_indices.clear();
@@ -161,7 +173,7 @@ impl TraitCandidates<'_> {
                     diagnostics.push(overlap_diagnostic(
                         &previous.rows[left],
                         &candidates.rows[right],
-                        source_span,
+                        source,
                     ));
                 }
             }
@@ -200,6 +212,65 @@ impl<'a> ProviderCandidates<'a> {
         }
         self.rows.push(candidate);
     }
+
+    fn diagnose_local(
+        &self,
+        source: &SourceFile,
+        diagnostics: &mut DiagnosticBuffer,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        // The authored surface already rejected conflicting handwritten headers.
+        for right in self.authored..self.rows.len() {
+            let second = &self.rows[right];
+            self.compare_before(second, right, cancel, |left| {
+                let first = &self.rows[left];
+                diagnostics
+                    .push(overlap_diagnostic(first, second, source).with_related(first.local_span));
+            })?;
+        }
+        Ok(())
+    }
+
+    fn compare_before(
+        &self,
+        second: &Candidate<'_>,
+        end: usize,
+        cancel: &CancellationToken,
+        mut report: impl FnMut(usize),
+    ) -> Result<(), Cancelled> {
+        cancel.check()?;
+        let mut compare_left = |left: usize| -> Result<(), Cancelled> {
+            cancel.check()?;
+            let a = self.rows[left].implementation;
+            let b = second.implementation;
+            observe::count("sema.overlap_comparisons", 1);
+            if impl_headers_overlap(
+                &a.for_type,
+                &a.trait_type.arguments,
+                &b.for_type,
+                &b.trait_type.arguments,
+            ) {
+                report(left);
+            }
+            Ok(())
+        };
+        if let Some(head) = &second.head {
+            let exact = self.by_head.get(head).map_or(&[][..], Vec::as_slice);
+            // Both lists are in provider order. Merging here preserves
+            // (right, left) diagnostic order without a post-sort.
+            for left in merge_by(exact, &self.wildcard, |index| *index) {
+                if left >= end {
+                    break;
+                }
+                compare_left(left)?;
+            }
+        } else {
+            for left in 0..end {
+                compare_left(left)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn compare(
@@ -209,34 +280,9 @@ fn compare(
 ) -> Result<Vec<[usize; 2]>, Cancelled> {
     let mut overlaps = Vec::new();
     for (right, second) in current.rows.iter().enumerate() {
-        cancel.check()?;
-        let mut compare_left = |left: usize| -> Result<(), Cancelled> {
-            cancel.check()?;
-            let a = previous.rows[left].implementation;
-            let b = second.implementation;
-            observe::count("sema.overlap_comparisons", 1);
-            if impl_headers_overlap(
-                &a.for_type,
-                &a.trait_type.arguments,
-                &b.for_type,
-                &b.trait_type.arguments,
-            ) {
-                overlaps.push([left, right]);
-            }
-            Ok(())
-        };
-        if let Some(head) = &second.head {
-            let exact = previous.by_head.get(head).map_or(&[][..], Vec::as_slice);
-            // Both lists are in provider order. Merging here preserves
-            // (right, left) diagnostic order without a post-sort.
-            for left in merge_by(exact, &previous.wildcard, |index| *index) {
-                compare_left(left)?;
-            }
-        } else {
-            for left in 0..previous.rows.len() {
-                compare_left(left)?;
-            }
-        }
+        previous.compare_before(second, previous.rows.len(), cancel, |left| {
+            overlaps.push([left, right]);
+        })?;
     }
     Ok(overlaps)
 }
@@ -244,7 +290,7 @@ fn compare(
 fn overlap_diagnostic(
     first: &Candidate<'_>,
     second: &Candidate<'_>,
-    source_span: &impl Fn(Span) -> Option<FileSpan>,
+    source: &SourceFile,
 ) -> Diagnostic {
     let reason = format!(
         "overlapping implementations in {} and {}",
@@ -273,7 +319,7 @@ fn overlap_diagnostic(
     match [second, first].into_iter().find(|candidate| {
         candidate
             .defining_span
-            .is_some_and(|defining| source_span(candidate.local_span) == Some(defining))
+            .is_some_and(|defining| source.span(candidate.local_span) == Some(defining))
     }) {
         Some(local) => diagnostic.with_span(local.local_span),
         None => diagnostic,

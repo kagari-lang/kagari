@@ -18,6 +18,9 @@ use kagari_types::{
 };
 use std::time::Instant;
 
+mod derive;
+mod overlap_derive;
+
 fn query(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(
         with_foundation_sources(sources.snapshot()),

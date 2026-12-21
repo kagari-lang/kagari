@@ -20,7 +20,7 @@ pub(super) fn conversion_targets_valid(
 
 /// Extension defaults are ordinary checked declarations. Only required language
 /// operations are fixed here; no producer-supplied copy can validate its own shape.
-pub(super) fn valid(actual: &TraitSignature, kind: Protocol) -> bool {
+pub(crate) fn valid(actual: &TraitSignature, kind: Protocol) -> bool {
     Protocol::from_definition(&actual.id) == Some(kind)
         && projection::simple_trait(actual).is_some_and(|record| {
             if kind.comparison() {

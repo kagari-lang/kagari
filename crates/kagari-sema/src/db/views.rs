@@ -315,11 +315,13 @@ impl ProjectView {
         if orders.is_empty() {
             return Ok(self.clone());
         }
-        let modules = self
-            .0
-            .modules
-            .values()
-            .map(|file| file.header.lowered.as_ref());
+        let modules = self.0.modules.values().map(|file| {
+            let header = &file.header;
+            (
+                header.lowered.as_ref(),
+                header.attributes.as_ref().map(|attrs| &attrs.derives),
+            )
+        });
         let graph = ModuleGraph::build_with_limits(
             modules,
             self.0.sources.packages(),
@@ -644,19 +646,15 @@ impl<'a> ModuleView<'a> {
         Ok(self.signed(cancel)?.declarations())
     }
 
-    /// Finds the authored block for a checked implementation identity. An impl
-    /// has no named declaration token, so the returned span covers the block.
+    /// Finds the written block or the requested protocol name for a local implementation.
     pub fn implementation_location(&self, id: &DefinitionId) -> Option<FileSpan> {
         let lowered = self.lowered();
-        let item = lowered
-            .module
-            .headers
-            .impls
-            .iter()
-            .find(|item| self.declarations().impl_identity(item.id) == Some(id))?;
-        lowered
-            .source
-            .span(lowered.module.item_site(Item::Impl(item.id)).full)
+        let declarations = self.declarations();
+        let site = match declarations.impl_target(id) {
+            Some(item) => lowered.module.item_site(Item::Impl(item)).full,
+            None => declarations.derived_impl(id)?.site,
+        };
+        lowered.source.span(site)
     }
 
     /// Parse, declaration and signature diagnostics, without body checks.

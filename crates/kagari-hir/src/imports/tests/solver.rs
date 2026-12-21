@@ -179,7 +179,7 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
             }
         });
         let graph = ModuleGraph::build_with_limits(
-            next,
+            next.map(|module| (module, None)),
             &Default::default(),
             &cancel,
             None,
@@ -320,7 +320,7 @@ fn added_value_reaches_negative_reads_and_glob_cycles_only() {
         }
     });
     let new = ModuleGraph::build_with_limits(
-        next,
+        next.map(|module| (module, None)),
         &Default::default(),
         &cancel,
         None,
