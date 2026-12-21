@@ -781,12 +781,13 @@ impl NamespaceCatalog {
         Ok(true)
     }
 
-    /// Checks a foreign type identity supplied without a written source path.
+    /// Tests reachable foreign type identities supplied without a written source path.
     /// Re-exported bindings can expose a declaration whose defining module is private.
-    pub fn exposes_type_definition(
+    /// Stops at the first match. An identity may be reached through several aliases.
+    pub fn any_exposed_type_definition(
         &self,
         names: &NameTable,
-        definition: &DefinitionId,
+        mut matches: impl FnMut(&DefinitionId) -> bool,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
         let Some(unit) = names
@@ -814,7 +815,8 @@ impl NamespaceCatalog {
             if let ResolvedTarget::Source(source) = &target
                 && source.unit != *unit
                 && source.item.namespace() == NameNamespace::Type
-                && self.source_definition(source) == Some(definition)
+                && let Some(definition) = self.source_definition(source)
+                && matches(definition)
             {
                 return Ok(true);
             }

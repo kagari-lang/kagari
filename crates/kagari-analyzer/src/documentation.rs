@@ -1,4 +1,4 @@
-use crate::snapshot::SnapshotQueries;
+use crate::snapshot::{CursorTarget, SnapshotQueries};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, definition::DefinitionId},
@@ -20,22 +20,42 @@ pub mod implementations;
 #[cfg(test)]
 mod tests;
 
-/// Render a checked header without expanding fields or inventing a method body.
-pub(crate) fn implementation_header(
+/// Check only declarations that appear in a rendered condition, including nested arguments.
+pub(crate) fn predicate_mentions(
     implementation: &ImplementationSignature,
-    private: impl Fn(&DefinitionId) -> bool,
-) -> String {
-    let inaccessible = |ty: &Ty| {
+    mut matches: impl FnMut(&DefinitionId) -> bool,
+) -> bool {
+    fn contains(ty: &Ty, matches: &mut impl FnMut(&DefinitionId) -> bool) -> bool {
         ty.any_component(|ty| match ty.kind() {
             TyKind::Struct(n)
             | TyKind::Enum(n)
             | TyKind::Trait(n)
             | TyKind::NativeObject(n)
-            | TyKind::Host(n) => private(&n.declaration),
-            TyKind::Projection { interface, .. } => private(&interface.declaration),
+            | TyKind::Host(n) => matches(&n.declaration),
+            TyKind::Projection { interface, .. } => matches(&interface.declaration),
             _ => false,
         })
-    };
+    }
+
+    implementation.bounds.iter().any(|(subject, bounds)| {
+        !bounds.is_empty()
+            && (contains(subject, &mut matches)
+                || bounds.iter().any(|bound| {
+                    matches(&bound.declaration)
+                        || bound
+                            .arguments
+                            .iter()
+                            .chain(bound.associated_types.values())
+                            .any(|ty| contains(ty, &mut matches))
+                }))
+    })
+}
+
+/// Render a checked header without expanding fields or inventing a method body.
+pub(crate) fn implementation_header(
+    implementation: &ImplementationSignature,
+    hide_predicates: bool,
+) -> String {
     let parameters = &implementation.generic_params;
     let display = |ty: &Ty| {
         ty.display_with(&|binder| {
@@ -61,22 +81,18 @@ pub(crate) fn implementation_header(
     header.push_str(&display(&Ty::interface(implementation.trait_type.clone())));
     header.push_str(" for ");
     header.push_str(&display(&implementation.for_type));
+    if hide_predicates {
+        header.push_str(" where …");
+        return header;
+    }
     let mut predicates = Vec::new();
     for (subject, bounds) in &implementation.bounds {
         if bounds.is_empty() {
             continue;
         }
         let mut names = Vec::new();
-        if inaccessible(subject) {
-            header.push_str(" where …");
-            return header;
-        }
         for bound in bounds {
             let ty = Ty::interface(bound.clone());
-            if inaccessible(&ty) {
-                header.push_str(" where …");
-                return header;
-            }
             names.push(display(&ty));
         }
         names.sort_unstable();
@@ -188,10 +204,15 @@ impl SnapshotQueries<'_> {
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<DeclarationDocumentation>, AnalysisError> {
-        let Some(declaration) = self.definition_at(file, offset, cancel)? else {
-            return Ok(None);
-        };
-        Ok(self.documentation(&declaration.id))
+        // The navigation destination of a generated method is its request.
+        // Its authored signature and documentation still belong to Core.
+        Ok(match self.target_at(file, offset, cancel)? {
+            Some((_, CursorTarget::Derived(_, _, supplier))) => self.documentation(&supplier.id),
+            Some((_, CursorTarget::Declaration(declaration))) => {
+                self.documentation(&declaration.id)
+            }
+            _ => None,
+        })
     }
 }
 

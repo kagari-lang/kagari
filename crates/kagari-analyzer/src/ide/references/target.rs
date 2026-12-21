@@ -1,15 +1,12 @@
 //! Selected declaration identity and its possible caller scope.
 
-use crate::{
-    declarations::definition_visibility,
-    ide::highlight::occurrences::{Occurrences, Site, Symbol},
-};
+use crate::ide::highlight::occurrences::{Occurrences, Site, Symbol};
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_hir::imports::ImportKind;
+use kagari_hir::imports::{BindingOrigin, ImportKind};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::ProjectView,
@@ -19,7 +16,7 @@ use kagari_source::{
     identity::{FileId, FileSpan},
     source::SourceFile,
 };
-use kagari_types::visibility::Visibility;
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::sync::Arc;
 
 pub(super) enum Scope {
@@ -234,4 +231,38 @@ fn declaration<'a>(
         Some(module) => module.signature_declarations(cancel)?.get(id),
         None => None,
     })
+}
+
+fn definition_visibility(view: &ProjectView, definition: &DefinitionId) -> Visibility {
+    let Some(module) = view.module_by_identity(definition.module()) else {
+        return Visibility::Public;
+    };
+    let names = module.names();
+    let mut root = definition;
+    while let Some(parent) = root.parent().filter(|parent| !parent.is_root()) {
+        root = parent;
+    }
+    let Some(name) = root.name() else {
+        return Visibility::Public;
+    };
+    for namespace in NameNamespace::ALL {
+        let Some(entry) = names.imports.scope.entry(name, namespace) else {
+            continue;
+        };
+        for candidate in &entry.strong {
+            let matches = match candidate.origin {
+                BindingOrigin::Declaration(reference) => {
+                    names.catalog.source_definition(&reference) == Some(root)
+                }
+                BindingOrigin::ModuleDeclaration { .. } => {
+                    root.kind() == Some(DefinitionKind::Module)
+                }
+                _ => false,
+            };
+            if matches {
+                return candidate.visibility;
+            }
+        }
+    }
+    Visibility::Public
 }

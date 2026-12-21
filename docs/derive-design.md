@@ -1005,6 +1005,31 @@ Structure, formatting, workspace Clippy and diff checks passed.
 The documentation site build and exhaustive suites remain in CI.
 
 
+**Review of 2610508e5.** Reproduced two editor regressions. A mixed
+implementation query found only the written method. The generated
+placement now uses its implementation location. In a private nested
+module a public leaf was incorrectly exposed in another module's hover.
+Reuse HIR's accessible namespace traversal for unmatched predicate names
+once across the receiver's headers. A public re-export makes the name
+visible again. Reference candidate pruning retains its conservative
+visibility policy. It cannot grant access.
+
+Find the checked receiver's contiguous group by binary search on the
+existing request sequence. Keep physical site lookup separate because
+canonical order differs from source order. Cursor documentation follows
+the authored supplier while navigation follows the request. Borrowing
+the declaration from a temporary body query failed with E0621. Use the
+catalog's method index to borrow the supplier for the snapshot lifetime.
+Equality diagnostics now name PartialEq and identify the member as a
+requirement in the rendered secondary label. Ordinary mismatches retain
+their existing text.
+
+Six analyzer tests and the rendered Sema diagnostic case passed. The
+three directly affected analyzer cases passed again after consolidating
+the fixture and header lookup. Both portable visibility regressions,
+fixture checks, structure, formatting, workspace Clippy and diff checks
+passed.
+
 ### DR09 · Verify execution, cost and remaining risks
 
 * Extend [standard trait scenarios](../crates/kagari/tests/compact_composition/language.rs)

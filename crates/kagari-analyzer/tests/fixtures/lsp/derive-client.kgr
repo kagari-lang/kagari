@@ -1,3 +1,5 @@
+mod model;
+
 use core::fmt::Debug;
 use core::hash::Hash;
 
@@ -9,4 +11,12 @@ fn read(value: Key<i32, bool>) -> i64 {
 
 fn automatic(value: Key<fn() -> i32, bool>) {
     value.debug();
+}
+
+struct Other {}
+
+impl Hash for Other {
+    fn hash(self) -> i64 {
+        0i64
+    }
 }

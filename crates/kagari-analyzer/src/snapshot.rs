@@ -29,7 +29,7 @@ use std::{cell::RefCell, collections::HashMap};
 
 pub(crate) enum CursorTarget<'a> {
     Declaration(Declaration),
-    Derived(Declaration, &'a ImplementationSignature),
+    Derived(Declaration, &'a ImplementationSignature, &'a Declaration),
     Parameter(DeclaredParameter<'a>),
     Namespace(NamespaceId),
 }
@@ -92,7 +92,7 @@ impl<'a> SnapshotQueries<'a> {
             return Ok(None);
         };
         match target {
-            CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, _) => {
+            CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, ..) => {
                 Ok(Some(declaration))
             }
             CursorTarget::Parameter(site) => {
@@ -123,14 +123,14 @@ impl<'a> SnapshotQueries<'a> {
         Ok(match self.target_at(file, offset, cancel)? {
             Some((
                 _,
-                CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, _),
+                CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, ..),
             )) => declaration.source_location(),
             Some((_, CursorTarget::Parameter(site))) => Some(site.origin),
             _ => None,
         })
     }
 
-    fn target_at(
+    pub(crate) fn target_at(
         &self,
         file: FileId,
         offset: usize,
@@ -191,6 +191,7 @@ impl<'a> SnapshotQueries<'a> {
                     return Ok(Some(CursorTarget::Derived(
                         contract.declaration.clone(),
                         header,
+                        &contract.declaration,
                     )));
                 }
                 break;
@@ -249,7 +250,9 @@ impl<'a> SnapshotQueries<'a> {
             {
                 return Ok(None);
             }
-            if let Some(origin) = owner.source().span(request.site) {
+            if let Some(origin) = owner.source().span(request.site)
+                && let Some(supplier) = catalog.trait_method(method_id)
+            {
                 return Ok(Some(CursorTarget::Derived(
                     Declaration {
                         id: DeclarationId::Definition(placement.clone()),
@@ -257,48 +260,44 @@ impl<'a> SnapshotQueries<'a> {
                         origin,
                     },
                     header,
+                    &supplier.declaration,
                 )));
             }
         }
         Ok(None)
     }
 
-    /// Visit the receiver's checked headers and physical request sites in this revision.
-    pub(crate) fn visit_derived(
+    /// Select the receiver's checked headers in canonical protocol order.
+    pub(crate) fn derived_implementations(
         &self,
         receiver: &DefinitionId,
         cancel: &CancellationToken,
-        mut visit: impl FnMut(&'a ImplementationSignature, FileSpan),
-    ) -> Result<(), AnalysisError> {
+    ) -> Result<Vec<&'a ImplementationSignature>, AnalysisError> {
         let Some(owner) = self.analysis.module_by_identity(receiver.module()) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
-        let declarations = owner.declarations();
-        let Some(target) = declarations.definition_target(receiver) else {
-            return Ok(());
+        let names = owner.names();
+        let Some(inventory) = names
+            .imports
+            .scope
+            .source_unit()
+            .and_then(|unit| names.catalog.source_declarations(unit))
+        else {
+            return Ok(Vec::new());
         };
-        let mut catalog = None;
-        for (id, request) in declarations.derived_impls() {
+        let mut requests = inventory.derived_impls_for(receiver).peekable();
+        if requests.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
+        let mut headers = Vec::new();
+        for id in requests {
             cancel.check()?;
-            if ResolvedName::from_source_item(request.owner).as_ref() != Some(&target) {
-                // The inventory groups each declaration's requests contiguously.
-                if catalog.is_some() {
-                    break;
-                }
-                continue;
-            }
-            // Ordinary type hovers need no shared signature preparation.
-            let catalog = match catalog.as_ref() {
-                Some(catalog) => catalog,
-                None => catalog.insert(self.analysis.aggregates(cancel)?.scope(cancel)?),
-            };
-            if let Some(header) = catalog.implementation_signature(id)
-                && let Some(origin) = owner.source().span(request.site)
-            {
-                visit(header, origin);
+            if let Some(header) = catalog.implementation_signature(id) {
+                headers.push(header);
             }
         }
-        Ok(())
+        Ok(headers)
     }
 
     fn cursor_fallback(

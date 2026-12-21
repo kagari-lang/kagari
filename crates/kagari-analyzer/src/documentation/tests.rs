@@ -1,6 +1,7 @@
 use super::implementations::public_derived_implementations;
 use crate::AnalyzerQueries;
 use crate::file::FileQueries;
+use crate::ide::hover::hover_at;
 use crate::query_tests::{
     definition_path, fixture_module, project_packages, set_fixture, standard_documents,
     with_foundation, with_standard_sources,
@@ -24,7 +25,8 @@ fn public_derive_headers_link_to_the_request_and_hide_private_types() {
     let mut sources = SourceDatabase::default();
     let root = set_fixture(&mut sources, "mem://docs", fixture_module("pkg", &[]), text);
     let cancel = Default::default();
-    let snapshot = SemanticDb::default()
+    let mut db = SemanticDb::default();
+    let snapshot = db
         .snapshot(with_foundation(sources.snapshot()), &cancel)
         .unwrap();
     let program = snapshot.check_program(root, &cancel).unwrap();
@@ -48,6 +50,35 @@ fn public_derive_headers_link_to_the_request_and_hide_private_types() {
                 .span(Span::new(start, start + 4))
         );
     }
+    let local = hover_at(&snapshot, root, text.find("Public").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(
+        local.markdown.contains("where Internal<T>: Hash"),
+        "{local:?}"
+    );
+    let external = hover_at(&snapshot, root, text.rfind("Public").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(external.markdown.contains("where …"), "{external:?}");
+    assert!(!external.markdown.contains("Internal"));
+
+    // The defining module stays private, but a re-export makes the condition usable.
+    let exposed = text.replace("hidden::Public;", "hidden::{Internal, Public};");
+    sources
+        .set("mem://docs", exposed.clone(), SourceLayer::Overlay)
+        .unwrap();
+    let edited = db
+        .snapshot(with_foundation(sources.snapshot()), &cancel)
+        .unwrap();
+    edited.check_program(root, &cancel).unwrap();
+    let hover = hover_at(&edited, root, exposed.rfind("Public").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(
+        hover.markdown.contains("where Internal<T>: Hash"),
+        "{hover:?}"
+    );
 }
 
 #[test]

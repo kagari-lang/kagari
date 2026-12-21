@@ -56,6 +56,41 @@ fn project(
 }
 
 #[test]
+fn trait_method_implementations_point_to_derive_requests_and_written_methods() {
+    const MODEL: &str = include_str!("../../../tests/fixtures/lsp/derive-model.kgr");
+    const CLIENT: &str = include_str!("../../../tests/fixtures/lsp/derive-client.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let model = put(
+        &mut sources,
+        "model.kgr",
+        ModuleIdentity::new("lib", ["model"]).unwrap(),
+        MODEL,
+    );
+    let client = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), CLIENT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let request = MODEL.find("Hash").unwrap();
+    let written = CLIENT.find("hash(self)").unwrap();
+    assert_eq!(
+        queries
+            .implementations(client, CLIENT.find("hash()").unwrap(), &cancel)
+            .unwrap(),
+        [
+            physical_span(
+                physical.file(model).unwrap(),
+                Span::new(request, request + 4)
+            ),
+            physical_span(
+                physical.file(client).unwrap(),
+                Span::new(written, written + 4)
+            ),
+        ]
+    );
+}
+
+#[test]
 fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();

@@ -467,8 +467,13 @@ impl<'a> BodyChecker<'a> {
                         .find(|outcome| *outcome != ProofOutcome::Proven)
                 };
                 if let Some(outcome) = failure {
-                    let mut diagnostic = self
-                        .binary_operand_type_mismatch(op, "matching", &lhs_ty, &rhs_ty, rhs_expr);
+                    let expected = if matches!(outcome, ProofOutcome::MissingMember(_)) {
+                        "matching PartialEq"
+                    } else {
+                        "matching"
+                    };
+                    let mut diagnostic =
+                        self.binary_operand_type_mismatch(op, expected, &lhs_ty, &rhs_ty, rhs_expr);
                     if let ProofOutcome::MissingMember(member) = outcome {
                         diagnostic = diagnostic.with_member(member);
                     }

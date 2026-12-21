@@ -627,6 +627,23 @@ impl SourceDeclarations {
             .zip(self.requests())
     }
 
+    /// Find the requests for one receiver in canonical name order. Distinct
+    /// declarations may have the same spelling during error recovery.
+    pub fn derived_impls_for<'a>(
+        &'a self,
+        receiver: &'a DefinitionId,
+    ) -> impl Iterator<Item = &'a DefinitionId> {
+        let name = receiver.name();
+        let owner =
+            |request: &DeriveRequest| self.definition(request.owner).expect("indexed receiver");
+        let start = self.requests().partition_point(|r| owner(r).name() < name);
+        self.derived_impls()
+            .skip(start)
+            .map(move |(id, request)| (id, owner(request)))
+            .take_while(move |(_, decl)| decl.name() == name)
+            .filter_map(move |(id, decl)| (decl == receiver).then_some(id))
+    }
+
     /// Resolve only a generated occurrence against this lowering's request list.
     pub fn derived_impl(&self, owner: &DefinitionId) -> Option<&DeriveRequest> {
         let slot = self.impl_slot(owner)?.checked_sub(self.authored_count())?;

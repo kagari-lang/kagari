@@ -149,7 +149,8 @@ impl Projection<'_> {
             | DiagnosticKind::MatchArmTypeMismatch { expected, .. } => {
                 format!("this branch has type `{expected}`")
             }
-            DiagnosticKind::GenericBoundNotSatisfied { .. } => {
+            DiagnosticKind::GenericBoundNotSatisfied { .. }
+            | DiagnosticKind::BinaryOperandTypeMismatch { .. } => {
                 "the derived implementation requires this member".to_owned()
             }
             DiagnosticKind::DuplicateImport { .. } => "first bound here".to_owned(),

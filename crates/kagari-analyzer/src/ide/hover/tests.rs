@@ -23,7 +23,7 @@ fn derived_methods_follow_the_request_across_revisions_and_keep_the_supplier_dis
     let client = set_fixture(
         &mut sources,
         "mem://client",
-        fixture_module("pkg", &["client"]),
+        fixture_module("pkg", &[]),
         CLIENT,
     );
     let mut db = SemanticDb::default();
@@ -58,6 +58,15 @@ fn derived_methods_follow_the_request_across_revisions_and_keep_the_supplier_dis
             .unwrap()
             .unwrap();
         assert_eq!(target.origin, site);
+        let docs = queries
+            .documentation_at(client, call, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(
+            docs.documentation
+                .contains("Returns this value's hash code")
+        );
+        assert_eq!(docs.declaration.name, "hash");
         let fallback = queries
             .definition_location(client, CLIENT.find("debug()").unwrap(), &cancel)
             .unwrap()

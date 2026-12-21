@@ -640,7 +640,7 @@ impl Declarations {
             return Ok(None);
         }
         Ok(catalog
-            .exposes_type_definition(&self.module.names, declaration, cancel)?
+            .any_exposed_type_definition(&self.module.names, |id| id == declaration, cancel)?
             .then(|| ResolvedName::Definition(declaration.clone())))
     }
 

@@ -1,12 +1,20 @@
-#[derive(Hash)]
-struct Internal<T> {
-    val state: T,
+pub mod api {
+    mod hidden {
+        #[derive(Hash)]
+        pub struct Internal<T> {
+            val state: T,
+        }
+
+        #[derive(Hash)]
+        pub struct Public<T> {
+            val hidden: Internal<T>,
+        }
+    }
+
+    pub use self::hidden::Public;
 }
 
-#[derive(Hash)]
-pub struct Public<T> {
-    val hidden: Internal<T>,
-}
+fn inspect(key: crate::api::Public<i32>) {}
 
 #[derive(Hash)]
 pub enum Message<T> {

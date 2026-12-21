@@ -1,6 +1,6 @@
 //! Checked implementation headers for public API documentation.
 
-use super::implementation_header;
+use super::{implementation_header, predicate_mentions};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
@@ -61,7 +61,7 @@ pub fn public_derived_implementations(
                     .source
                     .span(request.site)
                     .expect("checked derive site"),
-                header: implementation_header(signature, private),
+                header: implementation_header(signature, predicate_mentions(signature, private)),
             });
         }
     }

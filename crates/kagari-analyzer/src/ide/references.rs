@@ -116,7 +116,7 @@ impl<'a> WorkspaceQueries<'a> {
         Ok(locations.into_values().collect())
     }
 
-    /// Resolves explicit implementations of the trait or trait method at the cursor.
+    /// Resolves written and derived implementations of the trait or trait method at the cursor.
     /// Signature lookup checks the catalog without asking unrelated bodies for facts.
     pub fn implementations(
         &self,
@@ -164,8 +164,14 @@ impl<'a> WorkspaceQueries<'a> {
                 let Some(module) = view.module_by_identity(id.module()) else {
                     continue;
                 };
-                let site = if method.is_none() {
-                    module.implementation_location(id)
+                // A generated method shares its implementation's request site.
+                let site = if method.is_none()
+                    || module
+                        .declarations()
+                        .derived_impl(&implementation.id)
+                        .is_some()
+                {
+                    module.implementation_location(&implementation.id)
                 } else {
                     module
                         .signature_declarations(cancel)?

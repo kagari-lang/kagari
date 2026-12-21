@@ -6,21 +6,21 @@ mod tests;
 
 use crate::{
     AnalyzerQueries,
-    declarations::definition_visibility,
-    documentation::implementation_header,
+    documentation::{implementation_header, predicate_mentions},
     file::{FileQueries, SelectedBody},
     snapshot::CursorTarget,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{DefinitionKind, definition::DefinitionId},
+    identity::DefinitionKind,
     span::Span,
 };
-use kagari_hir::imports::NamespaceId;
+use kagari_hir::imports::{NamespaceId, ResolvedTarget};
 use kagari_sema::{
+    aggregates::implementations::ImplementationSignature,
     analysis::error::AnalysisError,
     callable::CallableSignature,
-    db::ProjectView,
+    db::{ModuleView, ProjectView},
     declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
 };
@@ -29,7 +29,8 @@ use kagari_syntax::{
     ast::{module::ModuleSyntax, visit::NodeRef},
     token::TokenKind,
 };
-use kagari_types::ty::Ty;
+use kagari_types::{names::NameNamespace, ty::Ty};
+use std::collections::HashSet;
 
 /// Markdown and exact physical token range for a hover response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,20 +64,12 @@ pub fn hover_at(
     let offset = range.start;
     let selected = SelectedBody::at(module, offset, cancel)?;
     let query = selected.as_ref().map(|body| body.queries(cancel));
-    let private =
-        |id: &DefinitionId| !definition_visibility(view, id).allows(id.module(), module.identity());
     let target = queries.cursor_target(module, query.as_ref(), offset, cancel)?;
-    if let Some(CursorTarget::Derived(declaration, implementation)) = &target {
-        let mut header = implementation_header(implementation, private);
+    if let Some(CursorTarget::Derived(declaration, implementation, supplier)) = &target {
+        let mut header = derived_headers(module, &[*implementation], cancel)?;
         let mut docs = String::new();
-        if let DeclarationId::Definition(id) = &declaration.id
-            && id.kind() == Some(DefinitionKind::Method)
-            && let Some(contract) = implementation
-                .methods
-                .iter()
-                .find_map(|(contract, placement)| (placement == id).then_some(contract))
-            && let Some(method) = view.aggregates(cancel)?.trait_method(contract)
-            && let Some(source) = authored::at(&queries, &method.declaration, cancel)?
+        if matches!(&supplier.id, DeclarationId::Definition(id) if id.kind() == Some(DefinitionKind::Method))
+            && let Some(source) = authored::at(&queries, supplier, cancel)?
         {
             header.push('\n');
             header.push_str(&source.header);
@@ -149,11 +142,12 @@ pub fn hover_at(
             Some(DefinitionKind::Struct | DefinitionKind::Enum)
         )
     {
-        queries.visit_derived(id, cancel, |header, _| {
+        let headers = queries.derived_implementations(id, cancel)?;
+        if !headers.is_empty() {
             text.header.push('\n');
             text.header
-                .push_str(&implementation_header(header, private));
-        })?;
+                .push_str(&derived_headers(module, &headers, cancel)?);
+        }
     }
     if authored.is_none()
         && declaration.is_none_or(is_callable)
@@ -220,6 +214,54 @@ pub fn hover_at(
         declaration: declaration.and_then(|declaration| declaration.source_location()),
         ty,
     }))
+}
+
+/// A public type in a private module needs an accessible path. Resolve any
+/// remaining foreign identities in one namespace walk across all headers.
+fn derived_headers(
+    module: ModuleView<'_>,
+    headers: &[&ImplementationSignature],
+    cancel: &CancellationToken,
+) -> Result<String, Cancelled> {
+    let names = module.names();
+    let scope = &names.imports.scope;
+    let mut hidden = HashSet::new();
+    for header in headers {
+        predicate_mentions(header, |id| {
+            // The request itself already identifies the checked Core supplier.
+            if id.module() != module.identity() && id != &header.trait_type.declaration {
+                hidden.insert(id.clone());
+            }
+            false
+        });
+    }
+    hidden.retain(|id| {
+        let binding = id
+            .name()
+            .and_then(|name| scope.lookup(name, NameNamespace::Type)?.target());
+        !matches!(binding, Some(ResolvedTarget::Source(source))
+            if names.catalog.source_definition(&source) == Some(id))
+    });
+    if !hidden.is_empty() {
+        names.catalog.any_exposed_type_definition(
+            scope,
+            |id| {
+                hidden.remove(id);
+                hidden.is_empty()
+            },
+            cancel,
+        )?;
+    }
+    let mut text = String::new();
+    for header in headers {
+        cancel.check()?;
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let redact = !hidden.is_empty() && predicate_mentions(header, |id| hidden.contains(id));
+        text.push_str(&implementation_header(header, redact));
+    }
+    Ok(text)
 }
 
 fn is_callable(declaration: &Declaration) -> bool {

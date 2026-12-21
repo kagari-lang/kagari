@@ -1,15 +1,25 @@
-use crate::tests::{analyze_with_foundation, analyze_with_standard};
+use crate::{
+    db::SemanticDb,
+    tests::{analyze_with_standard, with_foundation_sources},
+};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind, Evidence},
+    presentation::DiagnosticSource,
     source::SourceFile,
+    source_database::SourceSnapshot,
 };
 
 #[test]
 fn failed_derived_requirements_identify_the_member_at_each_use() {
     let text = include_str!("../../tests/fixtures/analysis/derive_bounds/uses.kgr");
-    let analysis = analyze_with_foundation(&SourceFile::new("uses.kgr", text)).unwrap();
+    let cancel = Default::default();
+    let source = SourceFile::new("uses.kgr", text);
+    let file = source.id();
+    let inputs = with_foundation_sources(SourceSnapshot::single_file(source.into()));
+    let snapshot = SemanticDb::default().snapshot(inputs, &cancel).unwrap();
+    let analysis = snapshot.module(file).unwrap().analyze(&cancel).unwrap();
     let diagnostics = analysis.diagnostics();
     assert_eq!(diagnostics.len(), 4, "{diagnostics:?}");
     let at = |site: &str| {
@@ -31,6 +41,13 @@ fn failed_derived_requirements_identify_the_member_at_each_use() {
         matches!(&qualified.kind, DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. } if trait_name == "Check")
     );
     for diagnostic in [equality, qualified] {
+        let record = snapshot.diagnostic_record(file, diagnostic, |_| DiagnosticSource::Editable);
+        assert_eq!(
+            record.labels[1].message,
+            "the derived implementation requires this member"
+        );
+        let member = record.labels[1].span.range;
+        assert_eq!(&text[member.start..member.end], "value");
         assert!(
             matches!(diagnostic.evidence.as_deref(), Some(Evidence::Member(id))
             if id.name() == Some("value") && id.parent().and_then(|owner| owner.name()) == Some("Key")),
