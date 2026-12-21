@@ -675,7 +675,7 @@ matrix remain CI gates. Executable SSA remains open.
 
 ### Standard library intrinsics
 
-**Proposed, starting at NI01.** The [roadmap](implementation-roadmap.md#implementation-order)
+**NI01 measured. NI02 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
 owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
 and the matched probes are starting evidence. No migration quota follows
 from the counts. Optimize the operation that survives in the caller.
@@ -773,6 +773,92 @@ on every iteration from a fully lowered loop.
   when shared facts change. Leave exhaustive platform and backend matrices
   to CI. Record unmeasured paths separately. Diagnose a miss at its owner
   before attempting a narrower optimization.
+
+#### NI01 local control
+
+At `ffdd2fec4`, use [intrinsics](../benchmarks/examples/intrinsics/measure.rs)
+in the [audit environment](#matched-vm-jit-and-reloadable-aot-probes)
+with lld-link, normal GC, checked arithmetic and cancellation off.
+Build `cargo build --locked --release -p kagari-bench --example intrinsics`.
+Run `target/release/examples/intrinsics` once for each argument set.
+
+* `1031`, `32768`, `65536`, `131072` for the original 39 controls.
+* `65536 dynamic` for guarded and Native clamp with runtime bounds.
+* `4096 ascii`, `4096 mixed`, `4096 emoji` for 8, 11 and 14 byte records.
+  Buffer and array move 64 overlapping bytes and read the last slot.
+* `2 large` for two consecutive 1 MiB appends, with and without reserve.
+
+The median and third/ninth samples follow the same rotation as the audit.
+Rebuild with `--features jit-dump` and repeat the 65536 and memory cases
+for untimed counts. Route and result checks passed at all sizes, with
+no VM fallback. Helpers count transfers at compiled sites. Native
+invocations can occur inside helpers or leaf bridges. Bulk byte counts
+cover flat string writes and storage moves. Account for scalar copies
+separately. GC live bytes refer to the last collection.
+
+One scalar export took 228.49 ms (30,312 B), VM load 2.87 ms, eager JIT
+load 83.49 ms, AOT prepare 26.56 ms, publish 60.52 ms (47,616 B DLL),
+open 4.15 ms and link 1.20 ms. Process peak working set sampled at
+50 ms was 48,373,760 B including setup and all engines.
+
+| Median ns per iteration | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| 65536 `imin_lib` | 69.30 | 70.72 | 71.18 |
+| 65536 `clip_lib` | 69.67 | 71.97 | 72.31 |
+| 65536 `absval_lib` | 68.14 | 70.98 | 69.41 |
+| 65536 `rotate_lib` | 86.65 | 85.87 | 82.81 |
+| 65536 `saturate_lib` | 72.03 | 74.70 | 75.22 |
+| 65536 `ascii_lib` | 76.09 | 72.68 | 72.74 |
+| 65536 `empty_lib` | 83.76 | 71.89 | 72.39 |
+| 65536 `sqrtval_lib` | 64.98 | 1.24 | 66.71 |
+| 65536 `sinval_lib` | 80.06 | 84.64 | 84.19 |
+| 65536 `imin_gen` | 63.16 | 0.83 | 182.27 |
+| 65536 `rotate_gen` | 93.23 | 0.80 | 179.60 |
+| 65536 `saturate_gen` | 76.65 | 0.97 | 183.22 |
+| 65536 `clip_gen` | 73.15 | 216.16 | 187.99 |
+| 65536 `wrap_lib` | 78.00 | 76.29 | 74.77 |
+| 65536 `checked_lib` | 130.63 | 81.22 | 255.00 |
+| 65536 `fclip_lib` | 75.18 | 72.07 | 71.01 |
+| 65536 `clip_valid` | 69.58 | 0.82 | 184.96 |
+| dynamic `dynamic_guard` | 72.47 | 196.35 | 178.23 |
+| dynamic `dynamic_lib` | 70.62 | 67.63 | 68.85 |
+| ascii `bytescan` | 1,682.86 | 1,366.63 | 3,198.51 |
+| ascii `charscan` | 2,400.17 | 2,435.43 | 4,381.64 |
+| ascii `tokens` | 1,759.33 | 1,365.62 | 3,238.87 |
+| ascii `boundary` | 100.81 | 69.58 | 124.61 |
+| ascii `length` | 44.16 | 0.49 | 56.20 |
+| ascii `count` | 52.37 | 71.31 | 70.90 |
+| ascii `prefix` | 65.80 | 66.89 | 67.55 |
+| ascii `suffix` | 66.06 | 68.99 | 68.85 |
+| ascii `compare` | 71.95 | 205.71 | 184.96 |
+| ascii `search` | 190.36 | 320.02 | 252.88 |
+| ascii `split` | 2,105.79 | 1,293.60 | 2,980.91 |
+| ascii `lines` | 1,439.65 | 1,372.19 | 2,073.44 |
+| ascii `slice` | 178.66 | 126.22 | 222.49 |
+| ascii `concat` | 2,181.54 | 2,066.02 | 4,191.97 |
+| ascii `interpolate` | 162.43 | 183.57 | 243.02 |
+| ascii `append` | 805.86 | 732.06 | 1,387.67 |
+| ascii `growth` | 994.34 | 743.36 | 1,412.72 |
+| ascii `arraycopy` | 60.23 | 65.87 | 63.87 |
+| ascii `buffered` | 68.48 | 13.45 | 119.75 |
+| large `append` | 68,686,300.00 | 72,910,950.00 | 71,299,700.00 |
+| large `growth` | 80,625,700.00 | 73,503,100.00 | 71,560,250.00 |
+
+JIT went from one to 65,537 entries with the cold guard. AOT sqrt
+had one entry and 65,536 helper and Native calls. JIT sqrt had none
+of those calls. Two reserved large appends took 2,097,158 / 2,097,153 /
+2,097,158 Native invocations. All modes allocated two managed objects
+(2,097,192 B) with two collections. Growth used four objects
+(3,145,792 B), one collection and an additional 1 MiB prefix copy.
+The ASCII copies moved 262,144 B in each case. JIT used 4,096 general
+array calls versus 4,097 Buffer leaves including allocation.
+
+All five external demos passed three release `--smoke` runs each
+including reload. Compare the same local working tree snapshot of
+`996b42bfdd3b2908441387ce3471c00894b36e82` (Git binary diff blob
+`3ddeffa84a67c4807610e6b82739474a4cedb4a7`), built separately by
+package with the local SDK patch. The external lock needed offline
+resolution in a private copy. CI owns exhaustive tests and platforms.
 
 #### Later intrinsic work
 

@@ -8,8 +8,8 @@ Completed phases and command logs belong in Git history, not this queue.
 ## Implementation order
 
 **Next up is [NI01–NI06 · standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics).**
-Start with NI01 on the unchanged execution paths. Reproduce the measured
-call costs and add the missing String controls before changing bindings.
+The [NI01 controls](native-execution-architecture-design.md#ni01-local-control)
+reproduced the entry and transfer costs. Continue with NI02 binding evidence.
 Complete NI06 before resuming [04](#04-overnight-execution-on-macos).
 The [Mac sample](performance-baseline.md#step-04-on-macos) remains historical.
 Start a fresh 04–06 series on the post-NI06 revision and keep that revision
