@@ -235,7 +235,10 @@ activation or an unpublishable live root. Keep the ordinary call when
 an expansion might need such a transfer. Its evaluated arguments and
 admission checks remain intact. A total, read-only decision can bypass a
 nested transfer or expose a [guarded allocation](#non-collecting-reservation).
-A bypass first checks capacity and runs the call poll before any effect.
+A bypass retains the call poll. If the return requires only this poll
+after the total decision and a miss enters just the original call, only
+the miss needs child storage. Otherwise check capacity before the decision
+and poll before any effect, including deferred work and guarded allocation.
 When argument propagation proves that every path requiring a physical
 call is unreachable, the call is fully eliminated. It retains its poll
 and needs no child storage.

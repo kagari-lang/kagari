@@ -935,10 +935,7 @@ unsafe extern "C" fn measured_move(
     src: *const c_void,
     len: usize,
 ) -> *mut c_void {
-    jit_metrics::record(|c| {
-        c.leaves += 1;
-        c.copied_bytes += len;
-    });
+    jit_metrics::record(|c| c.copied_bytes += len);
     // SAFETY: generated code proved both byte extents before entry.
     unsafe { ptr::copy(src.cast::<u8>(), dst.cast::<u8>(), len) };
     dst

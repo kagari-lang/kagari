@@ -98,6 +98,17 @@ pub(crate) struct PreparedBuffer {
 }
 
 impl PreparedBuffer {
+    /// Slot moves need no incoming value conversion or Host retention.
+    pub(crate) fn is_move(self) -> bool {
+        matches!(
+            self.operation,
+            BufferMethod::Copy
+                | BufferMethod::Release
+                | BufferMethod::Swap
+                | BufferMethod::ShiftLeft
+        )
+    }
+
     /// The verified declaration fixes all operand positions and equalities.
     /// Read the instantiated element type once at link time.
     pub(crate) fn new(

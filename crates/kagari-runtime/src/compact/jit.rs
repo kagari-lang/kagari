@@ -36,10 +36,11 @@ pub struct InvocationWork {
     pub first_entry: Option<InvocationEntry>,
     pub runtime_entries: u64,
     pub private_entries: u64,
+    /// Transfers through a Runtime helper site, excluding raw callbacks.
     pub helpers: usize,
     /// Transfers through the general Native invoker, including from helpers.
     pub native_calls: usize,
-    /// Calls into the compiled Native leaf bridge.
+    /// Calls into the compiled Native leaf bridge. Raw byte moves count only bytes.
     pub leaves: usize,
     /// Bytes written by bulk slot moves and flat string writers.
     pub copied_bytes: usize,

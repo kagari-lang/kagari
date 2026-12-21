@@ -292,14 +292,15 @@ fn assert_no_cliff(
             ("runtime-entry", w.runtime_entries),
             ("private-entry", w.private_entries),
             ("helper", w.helpers as u64),
+            ("native-call", w.native_calls as u64),
+            ("native-leaf", w.leaves as u64),
             ("allocation", w.allocations as u64),
             ("allocated-byte", w.allocated_bytes as u64),
             ("collection", w.collections as u64),
         ]
     };
 
-    for idx in 0..6 {
-        let name = counters(metrics[0].0)[idx].0;
+    for (idx, (name, _)) in counters(metrics[0].0).into_iter().enumerate() {
         let base_vals = metrics.map(|(b, _)| counters(b)[idx].1);
         let changed_vals = metrics.map(|(_, c)| counters(c)[idx].1);
         let excess = [0, 1, 2].map(|s| changed_vals[s].saturating_sub(base_vals[s]));

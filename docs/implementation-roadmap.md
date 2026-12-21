@@ -3597,6 +3597,12 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Cross-layer audit follow-ups
 
+The [NI01–NI06 review](architecture-audit/ni01-ni06.md) led to
+[guarded call and measurement fixes](native-execution-architecture-design.md#guarded-call-review-replay).
+Measure repeated offline import preparation in 04. Keep fixed Script calls
+and the combined retained-body DLL test in NI09. Profile repeated array
+header access and UTF-8 validation before changing storage boundaries.
+
 The [large-project review](scale-audit/README.md) and its [cross-layer
 design](scale-audit/architecture.md) supply the evidence for 04–23.
 Use the [reproductions](scale-audit/evidence.md) to distinguish observed

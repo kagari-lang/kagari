@@ -4,6 +4,7 @@ use kagari::{
     program::aot::{AotBackend, AotBuild},
 };
 use kagari_bytecode::artifact::CompactArtifact;
+use kagari_runtime::compact::StringRoot;
 #[cfg(feature = "jit-dump")]
 use kagari_runtime::compact::jit::measure_invocation;
 use std::{collections::HashMap, env, error::Error, fs, time::Instant};
@@ -79,6 +80,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 .split_once('(')
                 .map(|(name, _)| name)
         })
+        .filter(|name| *name != "snapshot")
         .filter(|name| !large || matches!(*name, "append" | "growth"))
         .collect();
     assert!(!names.is_empty());
@@ -90,6 +92,12 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 answers.insert((name, round), (expected as f64).to_bits());
             }
         }
+    } else if suite == "migration" {
+        for round in -2..11 {
+            let seed = round + 23;
+            answers.insert(("zero", round), (seed as f64).to_bits());
+            answers.insert(("nul", round), ((seed + n) as f64).to_bits());
+        }
     }
     for (mode, program) in [("vm", p), ("jit", q), ("aot", r)] {
         let mut actor = program.actor();
@@ -98,12 +106,12 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             .iter()
             .map(|name| program.bind::<(i32, i32), f64>(name))
             .collect::<KagariResult<Vec<_>>>()?;
-        for round in -2i32..if cfg!(feature = "jit-dump") { -1 } else { 11 } {
+        for round in -2i32..if cfg!(feature = "jit-dump") { 0 } else { 11 } {
             for j in 0..funcs.len() {
                 let i = (j + round.rem_euclid(names.len() as i32) as usize * 11) % funcs.len();
                 let name = names[i];
                 let case = name.split('_').next().unwrap();
-                if round == -2 {
+                if round < 0 {
                     actor.start_backend_observation();
                 }
                 let t = Instant::now();
@@ -112,16 +120,29 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                     let (v, work) = measure_invocation(|| {
                         actor.call(funcs[i], (n, corpus.unwrap_or(round + 23)))
                     });
-                    println!("work {mode} {name} {:?}", work.unwrap());
+                    let work = work.unwrap();
+                    println!("work {mode} {name} {round} {work:?}");
+                    if mode == "jit" && suite == "dynamic" {
+                        assert_eq!(
+                            (work.runtime_entries, work.private_entries),
+                            (1, 0),
+                            "{name}"
+                        );
+                        assert_eq!(
+                            (work.helpers, work.native_calls, work.leaves),
+                            (0, 0, 0),
+                            "{name}"
+                        );
+                    }
                     v?
                 };
                 #[cfg(not(feature = "jit-dump"))]
                 let v = actor.call(funcs[i], (n, corpus.unwrap_or(round + 23)))?;
                 let ns = t.elapsed().as_nanos();
-                if round == -2 {
+                if round < 0 {
                     let counts = actor.take_backend_observation().unwrap();
                     println!(
-                        "route {mode} {name} {} {} {}",
+                        "route {mode} {name} {round} {} {} {}",
                         counts.interpreted, counts.jit, counts.aot
                     );
                     match mode {
@@ -140,6 +161,23 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
         }
+        // Check the same builder loop after measuring it. Materializing
+        // the whole result in every timed call would measure another copy.
+        if let Some(seed) = corpus {
+            let snapshot = program.bind::<(i32, i32, bool), StringRoot>("snapshot")?;
+            let expected = if large {
+                "abcdefgh".repeat(131072 * n as usize)
+            } else {
+                corpus_text(seed as usize).repeat(n as usize)
+            };
+            for reserve in [true, false] {
+                let value = actor.call(snapshot, (n, seed, reserve))?;
+                assert!(
+                    actor.string(&value)? == expected,
+                    "{mode} builder bytes, reserve={reserve}"
+                );
+            }
+        }
         for (name, t) in names.iter().zip(times.iter_mut()) {
             if t.is_empty() {
                 continue;
@@ -156,14 +194,18 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn memory_result(name: &str, seed: i32, n: i32, large: bool) -> usize {
-    let seed = seed as usize;
-    let n = n as usize;
-    let text = [
+fn corpus_text(seed: usize) -> &'static str {
+    [
         "a,b\nc,d!",
         "a,\u{754c}\n\u{3b2},d!",
         "a,\u{1f642}\n\u{1f30f},d!",
-    ][seed];
+    ][seed]
+}
+
+fn memory_result(name: &str, seed: i32, n: i32, large: bool) -> usize {
+    let seed = seed as usize;
+    let n = n as usize;
+    let text = corpus_text(seed);
     let len = text.len();
     n * match name {
         "bytescan" => text.bytes().map(usize::from).sum(),
@@ -185,8 +227,9 @@ fn memory_result(name: &str, seed: i32, n: i32, large: bool) -> usize {
         }
         "concat" => 2 * len,
         "interpolate" => 2 * len + 1,
-        "arraycopy" => seed,
-        "buffered" => return n.saturating_sub(63) * seed,
+        // The head reaches slot 1 immediately and slot 64 on move 64.
+        "arraycopy" => return n * (2 * seed + 1) + n.saturating_sub(63),
+        "buffered" => return (n + n.saturating_sub(63)) * (seed + 1),
         _ => panic!("missing oracle for {name}"),
     }
 }

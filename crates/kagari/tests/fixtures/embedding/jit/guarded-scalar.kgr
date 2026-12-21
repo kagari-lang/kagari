@@ -1,3 +1,5 @@
+use alloc::string::String;
+use core::num as _;
 use core::panic::panic;
 
 fn bounded(x: i32, lo: i32, hi: i32) -> i32 {
@@ -15,6 +17,58 @@ fn bounded(x: i32, lo: i32, hi: i32) -> i32 {
 
 pub fn fixed(x: i32) -> i32 {
     bounded(x, 0, 255)
+}
+
+fn checked_positive(x: i32, lo: i32, hi: i32) -> i32 {
+    if lo > hi {
+        if x > 0 {
+            panic("invalid positive bounds");
+        };
+    };
+    x + 1
+}
+
+pub fn nested(x: i32) -> i32 {
+    checked_positive(x, 23, 150)
+}
+
+fn require_order(x: i32, lo: i32, hi: i32, message: String) -> i32 {
+    if lo > hi {
+        panic("invalid bounds {message}");
+    };
+    x
+}
+
+pub fn guarded_message(n: i32, hi: i32, message: String) -> i32 {
+    var i = 0;
+    while i < n {
+        i = require_order(i + 1, 0, hi, message);
+    }
+    i
+}
+
+fn capture(message: String) -> fn(i32, i32) -> i32 {
+    |n, hi| {
+        var i = 0;
+        while i < n {
+            i = require_order(i + 1, 0, hi, message);
+        }
+        i
+    }
+}
+
+pub fn captured(n: i32, hi: i32, message: String) -> i32 {
+    val run = capture(message);
+    run(n, hi)
+}
+
+pub fn guarded_range(state: [i32], enabled: bool, hi: f64) -> f64 {
+    state[0] += 1;
+    if enabled {
+        3.0.clamp(1.0, hi)
+    } else {
+        3.0
+    }
 }
 
 pub fn make() -> [i32] {

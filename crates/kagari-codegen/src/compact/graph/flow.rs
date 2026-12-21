@@ -248,7 +248,7 @@ impl Analysis {
         if !body.refs.is_empty() || !body.ssa.working.roots.is_empty() {
             facts.liveness(body, &values, budget, cancel)?;
         }
-        let mut guards = Guards::analyze(body, &facts.dominance.order, &values, budget, cancel)?;
+        let mut guards = Guards::analyze(body, Some(&facts.dominance), &values, budget, cancel)?;
         if let Err(e) = facts
             .dominance
             .find_loops(body, &mut guards, budget, cancel)
@@ -256,7 +256,6 @@ impl Analysis {
         {
             return Err(e);
         }
-        guards.resolve_admission(body, &facts.dominance, budget, cancel)?;
         facts.guards = Arc::new(guards);
         Ok(facts)
     }

@@ -196,37 +196,42 @@ pub fn interpolate(n: i32, seed: i32) -> f64 {
     sum as f64
 }
 
-pub fn append(n: i32, seed: i32) -> f64 {
+fn build(n: i32, seed: i32, reserve: bool) -> StringBuilder {
     val text = corpus(seed);
-    val builder = StringBuilder::with_capacity((n as u64) * text.len());
-
+    val builder = if reserve {
+        StringBuilder::with_capacity((n as u64) * text.len())
+    } else {
+        StringBuilder::new()
+    };
     var i = 0;
     while i < n {
         builder.push_str(text);
         i += 1;
     }
-    builder.len() as f64
+    builder
+}
+
+pub fn append(n: i32, seed: i32) -> f64 {
+    build(n, seed, true).len() as f64
 }
 
 pub fn growth(n: i32, seed: i32) -> f64 {
-    val text = corpus(seed);
-    val builder = StringBuilder::new();
+    build(n, seed, false).len() as f64
+}
 
-    var i = 0;
-    while i < n {
-        builder.push_str(text);
-        i += 1;
-    }
-    builder.len() as f64
+pub fn snapshot(n: i32, seed: i32, reserve: bool) -> String {
+    build(n, seed, reserve).to_string()
 }
 
 pub fn arraycopy(n: i32, seed: i32) -> f64 {
     val a = [seed as u8; 65u64];
+    a[0] = (seed + 1) as u8;
+    a[64] = 255u8;
     var sum = 0u64;
     var i = 0;
     while i < n {
         a.copy_within(0u64, 1u64, 64u64);
-        sum += a[64] as u64;
+        sum += (a[1] as u64) + (a[64] as u64);
         i += 1;
     }
     sum as f64
@@ -234,12 +239,12 @@ pub fn arraycopy(n: i32, seed: i32) -> f64 {
 
 pub fn buffered(n: i32, seed: i32) -> f64 {
     val a: Buffer<u8> = Buffer::new(65u64);
-    a.write(0u64, seed as u8);
+    a.write(0u64, (seed + 1) as u8);
     var sum = 0u64;
     var i = 0;
     while i < n {
         a.copy(0u64, a, 1u64, 64u64);
-        sum += a.read(64u64) as u64;
+        sum += (a.read(1u64) as u64) + (a.read(64u64) as u64);
         i += 1;
     }
     sum as f64

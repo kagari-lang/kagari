@@ -72,16 +72,12 @@ impl PreparedBuffer {
     #[inline]
     pub(super) fn is_transfer(self) -> bool {
         match self.operation {
-            BufferOperation::Capacity
-            | BufferOperation::Copy
-            | BufferOperation::Release
-            | BufferOperation::Swap
-            | BufferOperation::ShiftLeft => true,
+            BufferOperation::Capacity => true,
             BufferOperation::Read => self.storage.physical() != ArrayKind::Wide,
             BufferOperation::Write => {
                 !matches!(self.storage.physical(), ArrayKind::Ref | ArrayKind::Wide)
             }
-            _ => false,
+            _ => self.is_move(),
         }
     }
 
@@ -99,10 +95,7 @@ impl PreparedBuffer {
         if self.operation == BufferOperation::Capacity {
             return Ok(Returned::Scalar(unsafe { heap.array_len(receiver) }? as u64));
         }
-        if !matches!(
-            self.operation,
-            BufferOperation::Read | BufferOperation::Write
-        ) {
+        if self.is_move() {
             // SAFETY: these moves share the same verified windows and
             // commit atomically even when source and destination alias.
             return unsafe { self.move_slots(heap, refs, scalars) }.map(|()| Returned::Unit);

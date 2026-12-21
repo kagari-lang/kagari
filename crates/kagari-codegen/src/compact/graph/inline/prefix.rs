@@ -85,9 +85,10 @@ pub(super) fn summarize(
             check_cancel(cancel)?;
             budget.spend(block.instructions.len() + 1, 0)?;
             eligible[id] &= control(&block.terminator);
-            // Only a later transfer can be bypassed. The entry block
-            // itself must execute before the first decision.
-            let conditional = index != 0 && body.ref_count == 0;
+            // A reference input may be needed only on the residual path.
+            // Discover candidates by control flow. Splicing checks the
+            // argument window and the retained region owns its live roots.
+            let conditional = index != 0;
             costs[id].guarded_transfer |=
                 conditional && matches!(block.terminator, Term::NativeFailure { .. });
             for op in &block.instructions {

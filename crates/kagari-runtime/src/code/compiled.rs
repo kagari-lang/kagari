@@ -534,14 +534,10 @@ impl PreparedNativeCall {
             }
             (NativeInvoker::Buffer(buffer), result) => {
                 match (buffer.operation, buffer.storage.logical(), result) {
-                    (
-                        BufferMethod::Copy
-                        | BufferMethod::Release
-                        | BufferMethod::Swap
-                        | BufferMethod::ShiftLeft,
-                        _,
-                        JitSlot::Empty,
-                    ) if matches!(self.result, PreparedNativeResult::Unit) => {
+                    (_, _, JitSlot::Empty)
+                        if buffer.is_move()
+                            && matches!(self.result, PreparedNativeResult::Unit) =>
+                    {
                         InstalledOp::NativeLeaf { slot, dst: None }
                     }
                     (BufferMethod::Read | BufferMethod::Write, _, _)

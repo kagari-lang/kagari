@@ -227,7 +227,9 @@ A [partial expansion](../../../crates/kagari-codegen/src/compact/graph/inline/pr
 can defer an identity to the residual call, bypass recursion or select
 a scalar path around a nested call. Only total, read-only operations may select the
 path. A miss enters the original call with its evaluated arguments.
-On a normal return, check capacity and execute the original call poll
+When the bypass only polls and the residual only calls, the caller
+can decide without spare child storage. A miss still admits the original
+call. For deferred work, check capacity and execute the original call poll
 before the first observable operation. A checked increment before
 a depth test can run on this path when the test is independent of
 the increment. Keep its original position relative to other effects.

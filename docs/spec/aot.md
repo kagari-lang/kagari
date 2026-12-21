@@ -6,9 +6,10 @@ ships a trusted DLL alongside the exact `.kbc` artifact. It shares the
 with JIT. No compiler is needed in the serving process.
 
 Offline compilation uses canonical call sites. In-process links between
-JIT entries, dynamic closure groups, installation-specific primitive
-selection and the initial-image allocation leaf do not become DLL
-dependencies. Cranelift AOT shares checked field, array and enum operations,
+JIT entries, dynamic closure groups and the initial-image allocation leaf
+do not become DLL dependencies. Cranelift can emit Core-dependent exports
+for known installed operations. Link checks the actual installation before
+admitting these exports. Cranelift AOT shares checked field, array and enum operations,
 the executing literal table and exact fault and return PCs. Rebuild
 unpublished native bundles after changes to the context layout. Keep
 the producer, loader, target and layout checks paired.
@@ -62,8 +63,9 @@ Host optimization flags and loader settings cannot override the policy.
 
 `program::aot::AotBuild::prepare(artifact, backend, cancel)` projects the verified artifact
 and prepares an object or LLVM IR for the selected bodies. It returns `None`
-if none are eligible. Libraries can omit `main`. Use `has_normal_entry()`
-when the caller requires a compiled normal entry. `AotBuild::publish` links in a
+if none are eligible. Libraries can omit `main`. `has_normal_entry()`
+reports emission only. Use `AotPolicy::RequireEntry` at link to require an
+admitted compiled entry for this installation. `AotBuild::publish` links in a
 sibling staging directory and publishes only after all three bundle files are
 complete. The destination must not exist. Failure or observed cancellation
 cleans up staging without replacing an existing bundle.

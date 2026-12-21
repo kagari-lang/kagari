@@ -680,6 +680,12 @@ owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
 and the matched probes are starting evidence. No migration quota follows
 from the counts. Optimize the operation that survives in the caller.
 
+The subsequent [red-team review](architecture-audit/ni01-ni06.md)
+records cold-reference and branch-order counterexamples, benchmark
+limitations and which installation and recovery checks must remain.
+See the [follow-up measurements](#guarded-call-review-replay) before
+comparing current work counters to these historical tables.
+
 Before NI05 a 1 MiB append performed 1,048,576 byte lookups. The
 [builder](../library/core/alloc/string.kgr) now issues one checked range
 write. A parser that inspects individual bytes still needs a checked read.
@@ -704,9 +710,10 @@ The two operations have different effects and tests.
    A name, slot or matching signature cannot prove semantics. Keep ordinary
    Script inlining under the same lifetime rules. A fixed library can still
    call a replaceable user function.
-4. **Exec** owns the shared operation and its effects. Preserve the
-   [total scalar contract](../crates/kagari-exec/src/jit.rs#L751) of
-   `Intrinsic`. Represent fallible operations with checked operands,
+4. **Exec** owns the shared operation and its effects. An
+   [intrinsic](../crates/kagari-exec/src/jit.rs#L747) cannot collect but
+   may fault at its call word. `NativeEffect::Local` alone never proves
+   totality for speculation. Represent fallible operations with checked operands,
    explicit fault edges or existing checked accesses. Keep stores, GC
    barriers, allocating helpers and reentry visible. A Native leaf may
    still enter Runtime. Avoid a second operation table per backend.
@@ -782,14 +789,16 @@ Run `target/release/examples/intrinsics` once for each argument set.
 * `1031`, `32768`, `65536`, `131072` for the original 39 controls.
 * `65536 dynamic` for guarded and Native clamp with runtime bounds.
 * `4096 ascii`, `4096 mixed`, `4096 emoji` for 8, 11 and 14 byte records.
-  Buffer and array move 64 overlapping bytes and read the last slot.
+  Buffer and array move 64 overlapping bytes. The original probes read
+  the last slot. Current probes check both ends of the moved range.
 * `2 large` for two consecutive 1 MiB appends, with and without reserve.
 
 The median and third/ninth samples follow the same rotation as the audit.
 Rebuild with `--features jit-dump` and repeat the 65536 and memory cases
 for untimed counts. Route and result checks passed at all sizes, with
 no VM fallback. Helpers count transfers at compiled sites. Native
-invocations can occur inside helpers or leaf bridges. Bulk byte counts
+invocations can occur inside helpers or leaf bridges. Current leaf counts
+exclude raw callbacks, including memmove. Bulk byte counts
 cover flat string writes and storage moves. Account for scalar copies
 separately. GC live bytes refer to the last collection.
 
@@ -903,10 +912,13 @@ arbitrary safepoints inside virtual frames.
 Use the existing interval solver on substituted SSA arguments after
 splicing. This avoids a second folding pass before candidate selection.
 In the first trial, keeping an unconditional capacity probe cost 1.65 ns
-and a cold actor could repeatedly miss. The final proof uses the existing
-predecessors and only discharges admission when all other paths to the
-residual call are excluded. Unknown bounds keep real admission and the
-original failure PC. Expansion budgets and reloadable AOT policy are unchanged.
+and a cold actor could repeatedly miss. Use the final solver state and existing
+predecessors to discharge admission when all other paths to the residual
+call are excluded. For a [read-only decision](spec/jit.md#runtime-abi-and-safepoints)
+whose only exits poll or enter the original call, the caller can also
+decide first. Only the actual miss needs a frame, even with unknown bounds.
+Keep the original failure PC. Expansion budgets and reloadable AOT policy
+are unchanged.
 
 NI01 conditions gave 0.824 ns (0.813–0.862) per JIT guarded iteration,
 one entry versus 65,537 and 0.830 ns without the guard. Bounds derived
@@ -917,6 +929,65 @@ recursive, reload and Host reentry controls. Release `verify cliff 16`
 passed 672 pairs and 192 taken checks. The embedding reload check and
 local structure, format, Clippy and diff gates passed. LLVM execution
 and exhaustive coverage remain outside this sample.
+
+#### Guarded call review replay
+
+[Candidate discovery](../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
+now follows control flow even with reference arguments. Removing the old
+filter alone still gave 17 entries at 16 iterations. The expanded region
+passed recovery checks but the probe needed a spare frame and six reference
+slots. The fresh actor had zero spare frames and one slot. Inspect the
+final exits after sinking. When a total decision ends in only the call poll
+or the original call, only the miss needs physical admission. Keep the
+original checks for staged arguments, live roots, current bindings and
+[guarded allocations](spec/jit.md#non-collecting-reservation).
+
+The [solver](../crates/kagari-codegen/src/compact/guards.rs) now distinguishes
+a dead predecessor from a reachable branch of unknown direction. Reuse
+drained worklist storage to retain final reachability while releasing each
+block's facts. The [nested case](../crates/kagari/tests/fixtures/embedding/jit/guarded-scalar.kgr)
+has a checked increment to exercise this proof independently of the poll-only
+case. With only caller storage it returns 43 for 42. A dynamic miss still
+reports the caller word when denied or the child panic when admitted.
+A skipped invalid clamp remains silent. A taken one keeps its original word
+and the preceding mutation.
+
+Same [review protocol](architecture-audit/ni01-ni06.md#reproduction-and-handoff),
+Windows x64 MSVC, i9-12900K, Rust 1.100.1 release, warmed dependencies,
+default Cargo parallelism and one execution thread. Exclude compilation,
+linking and loading. Three fresh processes at 65,536 iterations, median
+ns per whole loop iteration in each process without `jit-dump`.
+
+| Dynamic bounds | Review baseline | After repair |
+| --- | --- | --- |
+| No diagnostic parameter | 0.914 / 0.912 / 0.911 | 0.891 / 0.870 / 0.890 |
+| Scalar parameter | 1.028 / 1.010 / 1.018 | 0.992 / 0.964 / 1.030 |
+| String parameter | 205.118 / 202.647 / 212.329 | 0.888 / 0.873 / 0.888 |
+
+The [driver](../benchmarks/examples/intrinsics/measure.rs) keeps the
+String case and checks both warm-up routes. On diagnostic runs at 16,
+256 and 4,096 iterations each variant and both nested orders took one JIT
+entry, zero private entries and zero helper transfers on first and repeated
+calls. Both orders gave 1,350, 24,183 and 396,976 for seed 23. The
+[integration control](../crates/kagari/tests/compact_jit/scalar_calls.rs)
+also checks a caller root and a capture, the real panic and post-trap GC.
+The closure can have a separate entry independent of the loop length.
+
+The copy probes check both ends of nonuniform overlapping ranges. Builders
+share their actual loop with an untimed byte-for-byte snapshot check.
+Independently deleting the array move and substituting equal-length wrong
+text now both fail on `4096 mixed`. At that size JIT array and Buffer moves
+each report 262,144 copied bytes and respectively zero and one Native leaf
+calls. This corrects accounting. Both still copy the same number of bytes.
+The prepared Buffer adapter owns move membership without adding storage.
+VM and compiled selection still apply their own layout and transfer rules.
+
+Local checks covered 82 Compact JIT integration tests, 11 guard tests,
+five targeted cancellation-enabled cases, release `verify cliff 16`
+(672 pairs, 8,320 JIT runs), the three Windows engines for dynamic bounds,
+memory and migration controls, and the structure, formatting, workspace
+Clippy and diff gates. Full workspace tests and platform matrices remain
+in CI. No LLVM or external demo timing is implied.
 
 #### NI04 numeric paths
 

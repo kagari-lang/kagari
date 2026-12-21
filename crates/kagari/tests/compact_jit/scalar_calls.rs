@@ -16,7 +16,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
-    compact::{ArrayRoot, DriveStatus, RuntimeLimits},
+    compact::{ArrayRoot, DriveStatus, RuntimeLimits, StringRoot},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -768,9 +768,16 @@ fn guarded_scalar_expansion_admits_only_the_reachable_child() {
     let panic_pc = opcode_pc(&product, "bounded", Opcode::CallNative);
     let call_pc = opcode_pc(&product, "dynamic", Opcode::CallDirect);
     let fixed_only = scratch_for(&product, &["fixed"]);
+    let nested_only = scratch_for(&product, &["nested"]);
+    let message_pc = opcode_pc(&product, "require_order", Opcode::CallNative);
+    let range_pc = opcode_pc(&product, "guarded_range", Opcode::CallNative);
     let dynamic_only = scratch_for(&product, &["dynamic"]);
     let program = link_jit(product, &cancel);
     let fixed = program.bind::<(i32,), i32>("fixed").unwrap();
+    let nested = program.bind::<(i32,), i32>("nested").unwrap();
+    let guarded = program
+        .bind::<(i32, i32, StringRoot), i32>("guarded_message")
+        .unwrap();
     let make = program.bind::<(), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let dynamic = program
@@ -781,6 +788,55 @@ fn guarded_scalar_expansion_admits_only_the_reachable_child() {
     let mut tiny = program.runtime(fixed_only);
     assert_eq!(tiny.call(fixed, (300,)).unwrap(), 255);
     assert_eq!(tiny.jit_entries(), 1);
+
+    // An unreachable predecessor of the cold call requires no physical frame.
+    let mut tiny = program.runtime(nested_only);
+    assert_eq!(tiny.call(nested, (42,)).unwrap(), 43);
+    assert_eq!(tiny.jit_entries(), 1);
+
+    let mut fresh = program.runtime(RuntimeLimits {
+        max_heap_bytes: 32 * 1024,
+        ..Default::default()
+    });
+    let message = fresh.root_string("from caller", &cancel).unwrap();
+    let captured = program
+        .bind::<(i32, i32, StringRoot), i32>("captured")
+        .unwrap();
+    // A closure can retain one separate entry. Neither path should
+    // materialize a child for each iteration, even on first use.
+    for (run, max_entries) in [(guarded, 1), (captured, 2)] {
+        for n in [16, 256] {
+            fresh.start_backend_observation();
+            assert_eq!(fresh.call(run, (n, 1, &message)).unwrap(), n);
+            let seen = fresh.take_backend_observation().unwrap();
+            assert_eq!(seen.interpreted, 0);
+            assert!((1..=max_entries).contains(&seen.jit), "{seen:?}");
+        }
+        let error = fresh.call(run, (1, -1, &message)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptPanic);
+        assert!(error.to_string().contains("invalid bounds from caller"));
+        assert_eq!(error.location().unwrap().word_pc(), message_pc);
+
+        // Allocate more than the heap limit after unwinding. The caller
+        // must still own its message after the intervening collection.
+        let garbage = "a".repeat(4096);
+        for _ in 0..12 {
+            drop(fresh.root_string(&garbage, &cancel).unwrap());
+        }
+        assert_eq!(fresh.string(&message).unwrap(), "from caller");
+    }
+
+    // A local operation can still fault. Neither speculate it across
+    // the branch nor undo the preceding store when it traps.
+    let range = program
+        .bind::<(ArrayRoot<i32>, bool, f64), f64>("guarded_range")
+        .unwrap();
+    let state = fresh.call(make, ()).unwrap();
+    assert_eq!(fresh.call(range, (&state, false, 0.)).unwrap(), 3.);
+    let error = fresh.call(range, (&state, true, 0.)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.location().unwrap().word_pc(), range_pc);
+    assert_eq!(fresh.call(read, (&state,)).unwrap(), 2);
 
     let mut shallow = program.runtime(dynamic_only);
     let state = shallow.call(make, ()).unwrap();

@@ -92,14 +92,15 @@ enum Tag {
 }
 
 impl Guards {
-    /// A prefix becomes a full expansion if the evaluated arguments
-    /// exclude every ordinary-call edge except the storage probe itself.
+    /// Only require spare storage when a partial expansion depends on it.
+    /// An unreachable residual needs none, even for a deferred commit.
     /// Keep both CFG edges and their origins for verification. Lowering
     /// folds only the branch and leaves the successful call poll intact.
-    pub(super) fn resolve_admission(
+    fn resolve_admission(
         &mut self,
         body: &JitBody,
         dom: &Dominance,
+        reachable: &[bool],
         budget: &mut Budget,
         cancel: &CancellationToken,
     ) -> Result<(), Error> {
@@ -127,7 +128,9 @@ impl Guards {
             }
             let excluded = |&pred: &u32| {
                 let from = pred as usize;
-                if from == entry {
+                // A dead block has no recorded branch decision. Only the
+                // converged solver can distinguish it from an unknown edge.
+                if from == entry || !reachable[from] {
                     return true;
                 }
                 let ScalarTerminator::Branch { yes, no, .. } = body.blocks[from].terminator else {
@@ -136,7 +139,19 @@ impl Guards {
                 matches!(self.branches.get(&from), Some(BranchChange::Constant(taken))
                     if (if *taken {yes} else {no}) != slow)
             };
-            if preds.iter().all(excluded) {
+            // Prefix construction moves all observations to the exits.
+            // With just the original poll and call left there, the caller
+            // can decide first. A miss still admits the physical call.
+            // Check the final exits since escape analysis can sink a
+            // producer into them after the initial expansion.
+            let poll_only = matches!(
+                body.blocks[fragment.success].instructions.as_slice(),
+                [JitInstruction::Poll { .. }]
+            ) && matches!(
+                body.blocks[slow].instructions.as_slice(),
+                [JitInstruction::Direct(_)]
+            );
+            if poll_only || preds.iter().all(excluded) {
                 self.branches.insert(entry, BranchChange::Constant(true));
             }
         }
@@ -275,14 +290,13 @@ impl Guards {
     /// Inspect a standalone projected body under the default analysis budget.
     pub fn derive(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Error> {
         let mut budget = Budget::new(OptConfig::default());
-        let order = flow::reverse_postorder(body, cancel)?;
         let nodes = flow::operands(body, &mut budget, cancel)?;
-        Self::analyze(body, &order, &nodes, &mut budget, cancel)
+        Self::analyze(body, None, &nodes, &mut budget, cancel)
     }
 
     pub(super) fn analyze(
         body: &JitBody,
-        order: &[usize],
+        dominance: Option<&Dominance>,
         nodes: &[Vec<Values>],
         budget: &mut Budget,
         cancel: &CancellationToken,
@@ -290,7 +304,7 @@ impl Guards {
         if body.blocks.is_empty() || budget.edge_facts == 0 {
             return Ok(Self::default());
         }
-        match Solver::solve(body, order, nodes, budget, cancel) {
+        match Solver::solve(body, dominance, nodes, budget, cancel) {
             Err(e) if e.is_unsupported() => Ok(Self::default()),
             other => other,
         }
@@ -365,11 +379,18 @@ impl<'a> Solver<'a> {
 
     fn solve(
         body: &'a JitBody,
-        order: &[usize],
+        dominance: Option<&Dominance>,
         nodes: &'a [Vec<Values>],
         budget: &mut Budget,
         cancel: &CancellationToken,
     ) -> Result<Guards, Error> {
+        let standalone;
+        let order = if let Some(dom) = dominance {
+            &dom.order
+        } else {
+            standalone = flow::reverse_postorder(body, cancel)?;
+            &standalone
+        };
         let mut solver = Self {
             body,
             nodes,
@@ -432,11 +453,20 @@ impl<'a> Solver<'a> {
         if widening.contains(&true) {
             solver.narrow(order, &rank, &mut incoming, budget, cancel)?;
         }
+        // Reuse the drained worklist's storage. Drop each block's facts
+        // after its last transfer, retaining only final reachability.
+        let mut reachable = queued;
         for (id, state) in incoming.into_iter().enumerate() {
+            reachable[id] = state.is_some();
             if let Some(mut state) = state {
                 check_cancel(cancel)?;
                 solver.block(id, &mut state, true, budget, cancel)?;
             }
+        }
+        if let Some(dom) = dominance {
+            solver
+                .proofs
+                .resolve_admission(body, dom, &reachable, budget, cancel)?;
         }
         Ok(solver.proofs)
     }

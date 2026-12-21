@@ -32,3 +32,27 @@ pub fn dynamic_lib(n: i32, seed: i32) -> f64 {
     }
     sum
 }
+
+fn message_clip(x: i32, lo: i32, hi: i32, msg: String) -> i32 {
+    if lo > hi {
+        panic("invalid clamp {msg}");
+    };
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+pub fn dynamic_message(n: i32, seed: i32) -> f64 {
+    var sum = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        sum += message_clip(z - 127, seed, seed + 127, "23") as f64;
+        i += 1;
+    }
+    sum
+}
