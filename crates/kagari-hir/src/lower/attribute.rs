@@ -1,12 +1,16 @@
 //! Attribute payload parsing and attachment to already-known declaration identities.
 
 use crate::{
-    hir::attribute::{
-        AttributeArgument, AttributeFact, AttributeForm, AttributePayload, AttributeTarget,
-        AttributeValue,
+    hir::{
+        attribute::{
+            AttributeArgument, AttributeFact, AttributeForm, AttributePayload, AttributeTarget,
+            AttributeValue,
+        },
+        item::source_map::AttributeSite,
     },
     lower::context::{Lowerer, token_span},
 };
+use kagari_base::span::Span;
 use kagari_syntax::ast::{
     borrow::{Ast, AttributeOwner, NodeData},
     item::{
@@ -27,13 +31,17 @@ impl Lowerer {
             if self.cancel.check().is_err() {
                 break;
             }
+            let (form, arguments) = attribute_form(attribute);
             self.attributes.push((
                 AttributeFact {
                     target,
                     name: attribute.name_text().unwrap_or_default(),
-                    form: attribute_form(attribute),
+                    form,
                 },
-                token_span(&attribute),
+                AttributeSite {
+                    full: token_span(&attribute),
+                    arguments,
+                },
             ));
         }
     }
@@ -61,7 +69,7 @@ fn attribute_value(value: Ast<'_, AstAttributeValue>) -> AttributeValue {
                 && value.unexpected().next().is_none()
                 && attribute_separators_are_present(&list.elements) =>
         {
-            AttributeValue::List(attribute_arguments(&list.elements, value.elements()))
+            AttributeValue::List(attribute_arguments(&list.elements, value.elements(), None))
         }
         AstAttributeValue::Path(_) | AstAttributeValue::List(_) | AstAttributeValue::Error(_) => {
             AttributeValue::Malformed
@@ -88,22 +96,35 @@ fn attribute_separators_are_present(list: &SeparatedList<AttributeArg>) -> bool 
 fn attribute_arguments<'a>(
     list: &SeparatedList<AttributeArg>,
     mut arguments: impl Iterator<Item = Ast<'a, AttributeArg>>,
+    mut sites: Option<&mut Vec<Span>>,
 ) -> Vec<AttributeArgument> {
     // Typed iterators omit missing entries; retain their original list positions.
     list.entries
         .iter()
         .map(|entry| match entry.element {
-            Required::Present(_) => attribute_argument(arguments.next().expect("present argument")),
-            Required::Missing { .. } => AttributeArgument {
-                name: None,
-                value: AttributeValue::Missing,
-            },
+            Required::Present(_) => {
+                let argument = arguments.next().expect("present argument");
+                if let Some(sites) = &mut sites {
+                    sites.push(token_span(&argument));
+                }
+                attribute_argument(argument)
+            }
+            Required::Missing { at } => {
+                if let Some(sites) = &mut sites {
+                    sites.push(Span::new(at as usize, at as usize));
+                }
+                AttributeArgument {
+                    name: None,
+                    value: AttributeValue::Missing,
+                }
+            }
         })
         .collect()
 }
 
-fn attribute_form(attribute: Ast<'_, Attribute>) -> AttributeForm {
+fn attribute_form(attribute: Ast<'_, Attribute>) -> (AttributeForm, Box<[Span]>) {
     let data = attribute.data();
+    let mut sites = Vec::new();
     let mut malformed = data.open.as_ref().is_none()
         || data.close.as_ref().is_none()
         || !data.path.as_ref().is_some_and(attribute_path_is_complete)
@@ -122,10 +143,15 @@ fn attribute_form(attribute: Ast<'_, Attribute>) -> AttributeForm {
             malformed |= args.close.as_ref().is_none()
                 || view.unexpected().next().is_some()
                 || !attribute_separators_are_present(&args.arguments);
-            AttributePayload::Arguments(attribute_arguments(&args.arguments, view.arguments()))
+            sites.reserve_exact(args.arguments.entries.len());
+            AttributePayload::Arguments(attribute_arguments(
+                &args.arguments,
+                view.arguments(),
+                Some(&mut sites),
+            ))
         }
     };
-    if malformed {
+    let form = if malformed {
         AttributeForm::Malformed {
             recovered: Some(payload),
         }
@@ -135,5 +161,6 @@ fn attribute_form(attribute: Ast<'_, Attribute>) -> AttributeForm {
             AttributePayload::Value(value) => AttributeForm::Value(value),
             AttributePayload::Arguments(arguments) => AttributeForm::Arguments(arguments),
         }
-    }
+    };
+    (form, sites.into_boxed_slice())
 }

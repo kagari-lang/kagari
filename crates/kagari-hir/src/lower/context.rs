@@ -11,7 +11,12 @@ use crate::hir::{
         BlockId, BodyOwner, ExprId, FunctionId, GenericParamId, HirOwner, LocalId, PatternId,
         PlaceId, StaticId, StmtId, TypeRefId,
     },
-    item::{Module, behavior::GenericParam, function::Function, source_map::DeclarationSite},
+    item::{
+        Module,
+        behavior::GenericParam,
+        function::Function,
+        source_map::{AttributeSite, DeclarationSite},
+    },
     nodes::{BodyRoot, DeclarationTypesBuilder, storage::BodyBuilder},
     path::Path,
     pattern::LoweredPattern,
@@ -26,7 +31,7 @@ use crate::hir::{
 pub(crate) struct Lowerer {
     /// Reserved declaration slots, finalized only when all nested lowering completes.
     pub(crate) functions: Vec<Option<Function>>,
-    pub(crate) attributes: Vec<(AttributeFact, Span)>,
+    pub(crate) attributes: Vec<(AttributeFact, AttributeSite)>,
     /// Block currently receiving statements; saved/restored across nested blocks.
     pub(crate) current_block: Option<BlockId>,
     /// Cancellation observed by traversal loops; publication callers reject cancelled work.
@@ -63,7 +68,7 @@ impl Lowerer {
             .map(|slot| slot.expect("completed function lowering"))
             .collect();
         // Trait/impl lowering visits member categories rather than authored order.
-        self.attributes.sort_by_key(|(_, span)| span.start);
+        self.attributes.sort_by_key(|(_, site)| site.full.start);
         (
             self.module.headers.attributes,
             self.module.item_sources.attributes,

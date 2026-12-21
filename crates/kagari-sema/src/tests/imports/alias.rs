@@ -4,7 +4,7 @@ use crate::tests::imports::{analyze, insert};
 
 use crate::tests::analyze_with_standard;
 use crate::{
-    db::declarations::declare_analysis, declarations::DeclarationId,
+    db::declarations::declare_analysis, declarations::DeclarationId, language::attributes,
     resolver::resolved::ResolvedName, typed_imports::types::WorkspaceTypeSurfaces,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -287,8 +287,16 @@ fn type_alias_rejects_native_only_attributes() {
             .unwrap()
             .imports
             .clone();
-        let declared =
-            declare_analysis(lowered, imports, graph.catalog.clone(), None, &cancel).unwrap();
+        let attributes = attributes::classify(&lowered.module, &cancel).unwrap();
+        let declared = declare_analysis(
+            lowered,
+            attributes,
+            imports,
+            graph.catalog.clone(),
+            None,
+            &cancel,
+        )
+        .unwrap();
         let (surfaces, _) = WorkspaceTypeSurfaces::prepare([&declared], None, &cancel).unwrap();
         let types = surfaces.imported_types();
         let prepared = declared

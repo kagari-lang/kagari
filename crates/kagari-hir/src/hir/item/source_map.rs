@@ -39,6 +39,17 @@ pub struct ImportSite {
     pub root: Span,
 }
 
+/// Authored ranges for one attribute in this lowering.
+///
+/// For `#[tag(a,,b)]`, `arguments` covers `a`, the empty insertion point at
+/// the second comma, and `b`. Positions match the outer argument vector,
+/// including recovered lists. A nested list occupies one argument site.
+#[derive(Debug, Clone)]
+pub struct AttributeSite {
+    pub full: Span,
+    pub arguments: Box<[Span]>,
+}
+
 #[derive(Debug, Clone)]
 struct VariantSite {
     declaration: DeclarationSite,
@@ -60,7 +71,7 @@ pub(crate) struct ModuleSourceMap {
     pub(crate) generic_params: Vec<DeclarationSite>,
     pub(crate) uses: Vec<UseSite>,
     pub(crate) import_leaves: Vec<Span>,
-    pub(crate) attributes: Vec<Span>,
+    pub(crate) attributes: Vec<AttributeSite>,
     pub(crate) static_initializers: Vec<Option<Span>>,
 }
 
@@ -232,10 +243,15 @@ impl Module {
 
     /// Visits attributes with their full source ranges in authored order.
     pub fn attributes(&self) -> impl Iterator<Item = (&AttributeFact, Span)> {
+        self.attribute_sites().map(|(fact, site)| (fact, site.full))
+    }
+
+    /// Visits attributes and their outer argument sites in authored order.
+    pub fn attribute_sites(&self) -> impl Iterator<Item = (&AttributeFact, &AttributeSite)> {
         self.headers
             .attributes
             .iter()
-            .zip(self.item_sources.attributes.iter().copied())
+            .zip(&self.item_sources.attributes)
     }
 
     /// Returns the full written extent of an attribute's target, including recovery.

@@ -88,6 +88,9 @@ pub enum DiagnosticKind {
     UnknownName {
         name: String,
     },
+    InvalidDerive {
+        reason: &'static str,
+    },
     UnknownAttribute {
         name: String,
     },
@@ -501,6 +504,7 @@ impl Display for DiagnosticKind {
             Self::InvalidLanguageRole { role, reason } => {
                 write!(f, "invalid language role `{role}`: {reason}")
             }
+            Self::InvalidDerive { reason } => write!(f, "invalid derive request: {reason}"),
             Self::UnknownAttribute { name } => write!(f, "unknown attribute `#[{name}]`"),
             Self::UnsupportedAttribute { name } => {
                 write!(f, "attribute `#[{name}]` has no compiler behavior yet")

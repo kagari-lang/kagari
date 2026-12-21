@@ -512,11 +512,16 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
         &source[field_span.start..field_span.end],
         "#[meta =[]]\n    val value: i32"
     );
-    let (_, span) = module.attributes().nth(2).unwrap();
+    let (_, site) = module.attribute_sites().nth(2).unwrap();
+    let span = site.full;
     assert_eq!(
         &source[span.start..span.end],
         "#[meta(name = \"answer\", tags = [1, true, sample:: /* qualifier */ tag])]"
     );
+    assert!(site.arguments.iter().map(|s| &source[s.start..s.end]).eq([
+        "name = \"answer\"",
+        "tags = [1, true, sample:: /* qualifier */ tag]",
+    ]));
     let declaration = lowered.module.attribute_target_span(attribute.target);
     assert_eq!(
         &source[declaration.start..declaration.end],
@@ -612,14 +617,32 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
     );
     assert_eq!(
         missing_list_element.form,
-        AttributeForm::Arguments(vec![AttributeArgument {
-            name: None,
-            value: AttributeValue::List(vec![AttributeArgument {
+        AttributeForm::Arguments(vec![
+            AttributeArgument {
+                name: None,
+                value: AttributeValue::List(vec![AttributeArgument {
+                    name: None,
+                    value: AttributeValue::Missing,
+                }]),
+            },
+            AttributeArgument {
                 name: None,
                 value: AttributeValue::Missing,
-            }]),
-        }])
+            },
+            AttributeArgument {
+                name: None,
+                value: AttributeValue::Path("Hash".into()),
+            },
+        ])
     );
+    let (_, site) = lowered.module.attribute_sites().nth(4).unwrap();
+    let [nested, empty, name] = &*site.arguments else {
+        panic!("expected three outer argument sites");
+    };
+    assert_eq!(&source.text()[nested.start..nested.end], "[,]");
+    let comma = source.text().find(",,").unwrap() + 1;
+    assert_eq!((empty.start, empty.end), (comma, comma));
+    assert_eq!(&source.text()[name.start..name.end], "Hash");
     let one = AttributeArgument {
         name: None,
         value: AttributeValue::Literal("1".into()),

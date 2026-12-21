@@ -136,6 +136,7 @@ registry! {
     E0060 Syntax UnsupportedAttribute { .. } => "unsupported-attribute", "Unsupported attribute";
     E0061 Syntax UnsupportedSyntax { .. } => "unsupported-syntax", "Unsupported syntax";
     E0062 Syntax ExpectedEnumBodyStart => "expected-enum-body-start", "Expected enum body start";
+    E0063 Syntax InvalidDerive { .. } => "invalid-derive", "Invalid derive request";
 
     E0101 Resolution UnknownName { .. } => "unknown-name", "Name not found in this scope";
     E0102 Resolution AmbiguousImport { .. } => "ambiguous-import", "Ambiguous import";

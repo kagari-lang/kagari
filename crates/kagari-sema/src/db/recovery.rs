@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     AnalysisResult, AnalyzedModule, aggregates::CatalogBuilder, analysis::error::AnalysisError,
-    resolver::resolve::BodyResolver, typeck::check::prepare_body_signatures,
+    language::attributes, resolver::resolve::BodyResolver, typeck::check::prepare_body_signatures,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_hir::lower::{lower_module_controlled, supplied_module_syntax};
@@ -58,8 +58,10 @@ pub(crate) fn recover_invalid_identity(
         &syntax,
         &cancel,
     ));
+    let attributes = attributes::classify(&lowered.module, &cancel)?;
     let declared = declare_analysis(
         lowered,
+        attributes,
         Default::default(),
         Default::default(),
         None,

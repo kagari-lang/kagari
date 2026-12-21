@@ -4,6 +4,7 @@ use super::{
     SourceCacheStats, error_boundaries::PhysicalParse, recency::Recency,
     semantic_cache::Fingerprint,
 };
+use crate::language::attributes::{self, Attributes};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     observe,
@@ -125,6 +126,7 @@ pub(super) struct CachedDocument {
 
 #[derive(Debug, Clone)]
 pub(super) struct CachedLowering {
+    pub(super) attributes: Option<Arc<Attributes>>,
     pub(super) lowered: Arc<LoweredModule>,
     pub(super) items_digest: Fingerprint,
 }
@@ -169,6 +171,7 @@ impl CachedDocument {
         }
         let _digest = observe::span("hir.fingerprint");
         let lowered = CachedLowering {
+            attributes: attributes::classify(&lowered.module, cancel)?,
             items_digest: lowered.module.items_fingerprint(),
             lowered,
         };

@@ -1,9 +1,8 @@
 # Built-in derive for Script types
 
-**Implementation plan · DR00–DR09.** DR00 establishes the independent
-[Hash contract](spec/value-semantics.md#explicit-struct-and-enum-implementations)
-and the handwritten controls. Today `#[derive(...)]` still produces
-`E0059`. Examples below describe the target. The
+**Implementation plan · DR00–DR09.** DR00 and DR01 passed local checks.
+DR02 owns the combined implementation inventory. Valid requests still produce
+`E0059` until activation. Invalid requests report `E0063`. The
 [roadmap](implementation-roadmap.md#implementation-order) owns scheduling.
 
 | Work | Starting point | Required result |
@@ -336,6 +335,9 @@ on a struct. Only a Core enum can lose a nominal default to an explicit
 comparison. The standard_traits fixture family, structure, format, workspace
 Clippy and diff checks passed again. DR05 must exercise the wire type-node
 bound before relying on the larger Compact tuple atom bound.
+Independent follow-up review of 7add6352b confirmed both repairs. Keep the
+separate helper-body selection because adapter admission has its own search
+budget and can fail independently of an ordinary source call.
 
 * Settle the four-name list, single-list syntax, exact target kinds, private
   fields, manual mixing warning and automatic Debug precedence described
@@ -361,6 +363,20 @@ failure to its repair step. Require a baseline with the expected method
 calls, exact text, trap location and key lookup results before comparison.
 
 ### DR01 · Capture requests and diagnostic sites
+
+**Local acceptance passed.** The HIR source map holds the outer argument
+ranges alongside the attribute, including zero-width holes. Sema classifies
+attributes once with each new lowering before graph construction. It shares
+the result with retained lowerings, without a second cache. Only valid lists
+produce requests, sorted by owner and fixed protocol order. The DR07 gate
+is in `db/declarations.rs`. No name is resolved against local imports.
+
+The kagari-hir library tests for structured attribute targets and header
+fingerprints passed. The two `db::declarations::tests::derive_` cases and
+shared header diagnostics passed in kagari-sema. They check exact sites
+before and after a comment edit, recovery, shadowing and atomic list
+rejection. Structure, workspace format, workspace Clippy and diff checks
+passed. Broader tooling and CI suites remain for DR08 and CI.
 
 * Reuse the outer-attribute grammar and [name validation](../crates/kagari-sema/src/db/declarations.rs).
   Carry argument sites in the matching lowering's source map, including

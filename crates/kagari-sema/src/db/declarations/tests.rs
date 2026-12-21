@@ -5,13 +5,13 @@ use crate::{
     declarations::DeclarationId,
     tests::{authored_sources, with_foundation_sources, with_standard_sources},
 };
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_hir::imports::{ResolvedTarget, SourceDeclRef, SourceItem};
 use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::names::NameNamespace;
+use kagari_types::{language::Protocol, names::NameNamespace};
 
 fn query(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
@@ -111,6 +111,97 @@ fn declaration_query_stops_before_body_resolution_signatures_and_const_evaluatio
     );
     for declaration in file.declarations().iter() {
         assert_eq!(complete.declaration(&declaration.id), Some(declaration));
+    }
+}
+
+#[test]
+fn derive_lists_recover_atomically_and_rebind_argument_sites() {
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    for trivia in ["", "/* edited */ "] {
+        let text = format!(
+            "trait Hash {{}} {trivia}#[derive(Debug, Hash, /* again */ Hash)] struct Duplicate {{}} \
+             #[derive(Hash)] #[derive(Eq)] struct Twice {{}} \
+             #[derive(Hash, , Debug)] struct Broken {{}} \
+             #[derive(Hash, /* here */ Debug,)] enum Good {{ Unit }}"
+        );
+        let id = sources
+            .set("derive.kgr", text.clone(), SourceLayer::Base)
+            .unwrap();
+        let view = query(&mut db, &sources);
+        let file = view.module(id).unwrap();
+        let span = |name: &str| {
+            let start = text.find(name).unwrap();
+            Span::new(start, start + name.len())
+        };
+        let errors: Vec<_> = file
+            .declaration_diagnostics()
+            .iter()
+            .filter(|d| matches!(d.kind, DiagnosticKind::InvalidDerive { .. }))
+            .collect();
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        let first = span("Hash, /* again */").start;
+        let duplicate = span("Hash)] struct Duplicate").start;
+        assert_eq!(errors[0].span, Some(Span::new(duplicate, duplicate + 4)));
+        assert_eq!(errors[0].related(), Some(Span::new(first, first + 4)));
+        assert_eq!(errors[1].span, Some(span("#[derive(Eq)]")));
+        assert_eq!(errors[1].related(), Some(span("#[derive(Hash)]")));
+        let missing = errors[2].span.unwrap();
+        assert_eq!(missing.start, missing.end);
+        assert_eq!(missing.start, span(", Debug)] struct Broken").start);
+        let requests = &file.entry.header.attributes.as_ref().unwrap().derives;
+        let owner = SourceItem::Enum(file.lowered().module.headers.enums[0].id);
+        let selected: Vec<_> = requests
+            .iter()
+            .map(|r| (r.owner, r.protocol, &text[r.site.start..r.site.end]))
+            .collect();
+        assert_eq!(
+            selected,
+            [
+                (owner, Protocol::Debug, "Debug"),
+                (owner, Protocol::Hash, "Hash")
+            ]
+        );
+    }
+}
+
+#[test]
+fn derive_rejects_invalid_targets_and_arguments_at_the_written_site() {
+    for (text, expected) in [
+        ("#[derive(Hash)] fn f() {}", "#[derive(Hash)]"),
+        ("#[derive()] struct S {}", "#[derive()]"),
+        ("#[derive] struct S {}", "#[derive]"),
+        ("#[derive(Debug, fmt::Hash)] struct S {}", "fmt::Hash"),
+        ("#[derive(Display)] struct S {}", "Display"),
+        ("#[derive(true)] struct S {}", "true"),
+        ("#[derive(name = Eq)] struct S {}", "name = Eq"),
+        ("#[derive([Hash])] struct S {}", "[Hash]"),
+        ("struct S { #[derive(Hash)] val n: i32 }", "#[derive(Hash)]"),
+    ] {
+        let mut sources = SourceDatabase::default();
+        let id = sources
+            .set("derive.kgr", text.into(), SourceLayer::Base)
+            .unwrap();
+        let view = query(&mut SemanticDb::default(), &sources);
+        let file = view.module(id).unwrap();
+        let [error] = file.declaration_diagnostics() else {
+            panic!("{text}: {:?}", file.declaration_diagnostics());
+        };
+        assert!(
+            matches!(error.kind, DiagnosticKind::InvalidDerive { .. }),
+            "{text}: {error:?}"
+        );
+        let site = error.span.unwrap();
+        assert_eq!(&text[site.start..site.end], expected);
+        assert!(
+            file.entry
+                .header
+                .attributes
+                .as_ref()
+                .unwrap()
+                .derives
+                .is_empty()
+        );
     }
 }
 

@@ -2,7 +2,7 @@
 #[meta(key = )]
 #[meta = sample::]
 #[meta(1 2)]
-#[meta([,])]
+#[meta([,],, /* recovered */ Hash,)]
 fn main() {}
 
 struct Recovery {

@@ -36,6 +36,16 @@ fn items_fingerprint_ignores_source_identity_and_header_trivia() {
         first.module.item_site(first.module.headers.items[0]),
         shifted.module.item_site(shifted.module.headers.items[0]),
     );
+    for lowered in [&first, &shifted] {
+        let (_, site) = lowered.module.attribute_sites().next().unwrap();
+        let [argument] = &*site.arguments else {
+            panic!("one metadata argument");
+        };
+        assert_eq!(
+            argument.start,
+            lowered.source.text().find("tags =").unwrap()
+        );
+    }
     assert_eq!(expected, shifted.module.items_fingerprint());
 }
 

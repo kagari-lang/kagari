@@ -242,6 +242,7 @@ impl ModuleEntry {
             parsed: self.parsed.clone(),
             authored: self.header.declarations.authored(),
             lowering: CachedLowering {
+                attributes: self.header.attributes.clone(),
                 lowered: self.header.lowered.clone(),
                 items_digest: self.items_digest,
             },

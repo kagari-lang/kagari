@@ -982,7 +982,7 @@ pub(crate) fn normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::declarations::declare_analysis;
+    use crate::{db::declarations::declare_analysis, language::attributes};
     use kagari_hir::lower::lower_module;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
     use kagari_types::language::Protocol;
@@ -1004,8 +1004,10 @@ mod tests {
             .unwrap();
         let source = sources.snapshot().file(file).unwrap().clone();
         let lowered = Arc::new(lower_module(&source));
+        let attributes = attributes::classify(&lowered.module, &Default::default()).unwrap();
         let declared = declare_analysis(
             lowered,
+            attributes,
             Default::default(),
             Default::default(),
             None,

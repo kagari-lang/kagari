@@ -10,7 +10,7 @@ use crate::{
     analysis::error::AnalysisError,
     db::SemanticDb,
     declarations::{AuthoredDeclarations, Declarations},
-    language::{SOURCE_ATTRIBUTES, items as language_items, types::validate_constructors},
+    language::{attributes::Attributes, items as language_items, types::validate_constructors},
 };
 use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS, observe};
 use kagari_hir::{
@@ -34,32 +34,10 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-/// Check attribute names before publishing header diagnostics; `lang` has its own validator.
-pub(crate) fn validate_attribute_names(
-    lowered: &LoweredModule,
-    diagnostics: &mut DiagnosticBuffer,
-    cancel: &CancellationToken,
-) -> Result<(), AnalysisError> {
-    for (attribute, span) in lowered.module.attributes() {
-        cancel.check()?;
-        let kind = match attribute.name.as_str() {
-            name if SOURCE_ATTRIBUTES.contains(&name) => continue,
-            "reflect" | "requires" | "profile" => DiagnosticKind::UnsupportedAttribute {
-                name: attribute.name.clone(),
-            },
-            name if name.starts_with("tool::") => continue,
-            _ => DiagnosticKind::UnknownAttribute {
-                name: attribute.name.clone(),
-            },
-        };
-        diagnostics.push(Diagnostic::error(kind).with_span(span));
-    }
-    Ok(())
-}
-
 /// The exact lowering and pre-signature declarations used by later stages.
 #[derive(Debug)]
 pub(crate) struct DeclaredModule {
+    pub(super) attributes: Option<Arc<Attributes>>,
     pub(crate) lowered: Arc<LoweredModule>,
     pub(crate) names: Arc<AnalysisResult<DeclarationNames>>,
     pub(crate) declarations: Declarations,
@@ -140,6 +118,7 @@ pub(super) fn finish_declarations(
             authored,
         } = prepared;
         let CachedLowering {
+            attributes,
             lowered,
             items_digest,
         } = lowering;
@@ -151,7 +130,14 @@ pub(super) fn finish_declarations(
             .imports_for(&unit)
             .expect("declared module is in graph")
             .clone();
-        let declared = declare_analysis(lowered, imports, graph.catalog.clone(), authored, cancel)?;
+        let declared = declare_analysis(
+            lowered,
+            attributes,
+            imports,
+            graph.catalog.clone(),
+            authored,
+            cancel,
+        )?;
         let has_header_errors = parsed.has_header_errors(&declared.names.diagnostics, cancel)?;
         let mut diagnostics = declared.names.diagnostics.clone();
         diagnostics.extend(parsed.diagnostics().cloned());
@@ -171,6 +157,7 @@ pub(super) fn finish_declarations(
 
 pub(crate) fn declare_analysis(
     lowered: Arc<LoweredModule>,
+    attributes: Option<Arc<Attributes>>,
     imports: Arc<ModuleImportFacts>,
     catalog: Arc<NamespaceCatalog>,
     authored: Option<Arc<AuthoredDeclarations>>,
@@ -193,7 +180,18 @@ pub(crate) fn declare_analysis(
     };
     let (facts, diagnostics) = collect_declarations(&lowered, imports, catalog, cancel);
     let mut names = AnalysisResult { facts, diagnostics };
-    validate_attribute_names(&lowered, &mut names.diagnostics, cancel)?;
+    if let Some(facts) = &attributes {
+        names.diagnostics.extend(facts.diagnostics.iter().cloned());
+        // DR07 removes this activation gate once every consumer admits the methods.
+        if let Some(request) = facts.derives.first() {
+            names.diagnostics.push(
+                Diagnostic::error(DiagnosticKind::UnknownAttribute {
+                    name: "derive".into(),
+                })
+                .with_span(request.site),
+            );
+        }
+    }
     if !lowered.source.module_identity().within_path_limit() {
         names
             .diagnostics
@@ -214,6 +212,7 @@ pub(crate) fn declare_analysis(
         declarations.set_language_items(items);
     }
     Ok(DeclaredModule {
+        attributes,
         lowered,
         names: Arc::new(names),
         declarations,
