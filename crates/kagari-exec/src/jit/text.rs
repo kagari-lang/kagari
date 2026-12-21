@@ -12,6 +12,16 @@ pub enum TextQuery {
     EndsWith,
 }
 
+/// Total operations on a verified Unicode scalar. ASCII sets are fixed
+/// at registration and copied into generated code as two immediate words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharQuery {
+    Code,
+    Utf8,
+    Utf16,
+    Ascii(&'static [u64; 2]),
+}
+
 pub fn decode(source: &str, offset: u64) -> Option<char> {
     source.get(usize::try_from(offset).ok()?..)?.chars().next()
 }

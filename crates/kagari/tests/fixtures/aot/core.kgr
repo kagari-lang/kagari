@@ -1,5 +1,6 @@
 use alloc::buffer::Buffer;
 use core::num as _;
+use core::char as _;
 use alloc::string::String;
 
 pub fn root(x: f64) -> f64 {
@@ -34,4 +35,15 @@ pub fn checked_read(index: u64) -> u8 {
     val buffer: Buffer<u8> = Buffer::new(1u64);
     buffer.write(0u64, 255u8);
     buffer.read(index)
+}
+
+pub fn classify(c: char) -> u64 {
+    var result = c.len_utf16();
+    if c.is_ascii_whitespace() {
+        result += 4u64;
+    }
+    if c.is_ascii_hexdigit() {
+        result += 8u64;
+    }
+    result
 }

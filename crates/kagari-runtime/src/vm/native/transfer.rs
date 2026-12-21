@@ -17,7 +17,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::read::PreparedInstruction;
-use kagari_exec::jit::text::{self, TextQuery};
+use kagari_exec::jit::text::{self, CharQuery, TextQuery};
 
 impl ScalarPrimitive {
     /// # Safety
@@ -32,10 +32,19 @@ impl ScalarPrimitive {
     ) -> Result<u64, Fault> {
         match self {
             Self::Numeric(method) => numeric::evaluate(method, &scalars[s..]),
-            Self::CharCode => Ok(scalars[s]),
-            Self::CharWidth => Ok(char::decode(scalars[s])
-                .ok_or_else(|| NativeFault::InvalidScalar.into_fault())?
-                .len_utf8() as u64),
+            Self::Character(query) => {
+                let ch = char::decode(scalars[s])
+                    .ok_or_else(|| NativeFault::InvalidScalar.into_fault())?;
+                Ok(match query {
+                    CharQuery::Code => ch as u64,
+                    CharQuery::Utf8 => ch.len_utf8() as u64,
+                    CharQuery::Utf16 => ch.len_utf16() as u64,
+                    CharQuery::Ascii(set) => {
+                        let i = ch as usize;
+                        u64::from(i < 128 && (set[i / 64] >> (i % 64)) & 1 != 0)
+                    }
+                })
+            }
             Self::Text(query) => {
                 let source = unsafe { heap.string(refs[r]) }?;
                 let offset = || usize::try_from(scalars[s]).ok();

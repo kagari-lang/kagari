@@ -154,7 +154,9 @@ impl Default for char {
     /// Return the NUL Unicode scalar U+0000.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> char;
+    fn default() -> char {
+        '\0'
+    }
 }
 
 impl From<char> for u32 {

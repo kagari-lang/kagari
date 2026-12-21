@@ -96,7 +96,11 @@ impl i8 {
 
     /// Returns the magnitude. At the signed minimum, negation follows the script overflow policy.
     pub fn abs(self) -> i8 {
-        if self < 0 { -self } else { self }
+        if self < 0 {
+            -self
+        } else {
+            self
+        }
     }
 
     /// Returns the magnitude, or None at the signed minimum.
@@ -158,7 +162,7 @@ impl i8 {
     /// ```kgr
     /// fn example(value: i8, rhs: i8) { val result = value.overflowing_add(rhs); }
     /// ```
-    pub native fn overflowing_add(self, rhs: i8) ->(i8, bool);
+    pub native fn overflowing_add(self, rhs: i8) -> (i8, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
     ///
@@ -167,7 +171,7 @@ impl i8 {
     /// ```kgr
     /// fn example(value: i8, rhs: i8) { val result = value.overflowing_mul(rhs); }
     /// ```
-    pub native fn overflowing_mul(self, rhs: i8) ->(i8, bool);
+    pub native fn overflowing_mul(self, rhs: i8) -> (i8, bool);
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
@@ -176,7 +180,7 @@ impl i8 {
     /// ```kgr
     /// fn example(value: i8, rhs: i8) { val result = value.overflowing_sub(rhs); }
     /// ```
-    pub native fn overflowing_sub(self, rhs: i8) ->(i8, bool);
+    pub native fn overflowing_sub(self, rhs: i8) -> (i8, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
@@ -271,7 +275,11 @@ impl i16 {
 
     /// Returns the magnitude. At the signed minimum, negation follows the script overflow policy.
     pub fn abs(self) -> i16 {
-        if self < 0 { -self } else { self }
+        if self < 0 {
+            -self
+        } else {
+            self
+        }
     }
 
     /// Returns the magnitude, or None at the signed minimum.
@@ -333,7 +341,7 @@ impl i16 {
     /// ```kgr
     /// fn example(value: i16, rhs: i16) { val result = value.overflowing_add(rhs); }
     /// ```
-    pub native fn overflowing_add(self, rhs: i16) ->(i16, bool);
+    pub native fn overflowing_add(self, rhs: i16) -> (i16, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
     ///
@@ -342,7 +350,7 @@ impl i16 {
     /// ```kgr
     /// fn example(value: i16, rhs: i16) { val result = value.overflowing_mul(rhs); }
     /// ```
-    pub native fn overflowing_mul(self, rhs: i16) ->(i16, bool);
+    pub native fn overflowing_mul(self, rhs: i16) -> (i16, bool);
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
@@ -351,7 +359,7 @@ impl i16 {
     /// ```kgr
     /// fn example(value: i16, rhs: i16) { val result = value.overflowing_sub(rhs); }
     /// ```
-    pub native fn overflowing_sub(self, rhs: i16) ->(i16, bool);
+    pub native fn overflowing_sub(self, rhs: i16) -> (i16, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
@@ -446,7 +454,11 @@ impl i32 {
 
     /// Returns the magnitude. At the signed minimum, negation follows the script overflow policy.
     pub fn abs(self) -> i32 {
-        if self < 0 { -self } else { self }
+        if self < 0 {
+            -self
+        } else {
+            self
+        }
     }
 
     /// Returns the magnitude, or None at the signed minimum.
@@ -508,7 +520,7 @@ impl i32 {
     /// ```kgr
     /// fn example(value: i32, rhs: i32) { val result = value.overflowing_add(rhs); }
     /// ```
-    pub native fn overflowing_add(self, rhs: i32) ->(i32, bool);
+    pub native fn overflowing_add(self, rhs: i32) -> (i32, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
     ///
@@ -517,7 +529,7 @@ impl i32 {
     /// ```kgr
     /// fn example(value: i32, rhs: i32) { val result = value.overflowing_mul(rhs); }
     /// ```
-    pub native fn overflowing_mul(self, rhs: i32) ->(i32, bool);
+    pub native fn overflowing_mul(self, rhs: i32) -> (i32, bool);
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
@@ -526,7 +538,7 @@ impl i32 {
     /// ```kgr
     /// fn example(value: i32, rhs: i32) { val result = value.overflowing_sub(rhs); }
     /// ```
-    pub native fn overflowing_sub(self, rhs: i32) ->(i32, bool);
+    pub native fn overflowing_sub(self, rhs: i32) -> (i32, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
@@ -621,7 +633,11 @@ impl i64 {
 
     /// Returns the magnitude. At the signed minimum, negation follows the script overflow policy.
     pub fn abs(self) -> i64 {
-        if self < 0 { -self } else { self }
+        if self < 0 {
+            -self
+        } else {
+            self
+        }
     }
 
     /// Returns the magnitude, or None at the signed minimum.
@@ -683,7 +699,7 @@ impl i64 {
     /// ```kgr
     /// fn example(value: i64, rhs: i64) { val result = value.overflowing_add(rhs); }
     /// ```
-    pub native fn overflowing_add(self, rhs: i64) ->(i64, bool);
+    pub native fn overflowing_add(self, rhs: i64) -> (i64, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
     ///
@@ -692,7 +708,7 @@ impl i64 {
     /// ```kgr
     /// fn example(value: i64, rhs: i64) { val result = value.overflowing_mul(rhs); }
     /// ```
-    pub native fn overflowing_mul(self, rhs: i64) ->(i64, bool);
+    pub native fn overflowing_mul(self, rhs: i64) -> (i64, bool);
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
@@ -701,7 +717,7 @@ impl i64 {
     /// ```kgr
     /// fn example(value: i64, rhs: i64) { val result = value.overflowing_sub(rhs); }
     /// ```
-    pub native fn overflowing_sub(self, rhs: i64) ->(i64, bool);
+    pub native fn overflowing_sub(self, rhs: i64) -> (i64, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
@@ -850,7 +866,7 @@ impl u8 {
     /// ```kgr
     /// fn example(value: u8, rhs: u8) { val result = value.overflowing_add(rhs); }
     /// ```
-    pub native fn overflowing_add(self, rhs: u8) ->(u8, bool);
+    pub native fn overflowing_add(self, rhs: u8) -> (u8, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
     ///
@@ -859,7 +875,7 @@ impl u8 {
     /// ```kgr
     /// fn example(value: u8, rhs: u8) { val result = value.overflowing_mul(rhs); }
     /// ```
-    pub native fn overflowing_mul(self, rhs: u8) ->(u8, bool);
+    pub native fn overflowing_mul(self, rhs: u8) -> (u8, bool);
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
@@ -868,7 +884,7 @@ impl u8 {
     /// ```kgr
     /// fn example(value: u8, rhs: u8) { val result = value.overflowing_sub(rhs); }
     /// ```
-    pub native fn overflowing_sub(self, rhs: u8) ->(u8, bool);
+    pub native fn overflowing_sub(self, rhs: u8) -> (u8, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
@@ -1026,7 +1042,7 @@ impl u16 {
     /// ```kgr
     /// fn example(value: u16, rhs: u16) { val result = value.overflowing_add(rhs); }
     /// ```
-    pub native fn overflowing_add(self, rhs: u16) ->(u16, bool);
+    pub native fn overflowing_add(self, rhs: u16) -> (u16, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
     ///
@@ -1035,7 +1051,7 @@ impl u16 {
     /// ```kgr
     /// fn example(value: u16, rhs: u16) { val result = value.overflowing_mul(rhs); }
     /// ```
-    pub native fn overflowing_mul(self, rhs: u16) ->(u16, bool);
+    pub native fn overflowing_mul(self, rhs: u16) -> (u16, bool);
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
@@ -1044,7 +1060,7 @@ impl u16 {
     /// ```kgr
     /// fn example(value: u16, rhs: u16) { val result = value.overflowing_sub(rhs); }
     /// ```
-    pub native fn overflowing_sub(self, rhs: u16) ->(u16, bool);
+    pub native fn overflowing_sub(self, rhs: u16) -> (u16, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
@@ -1202,7 +1218,7 @@ impl u32 {
     /// ```kgr
     /// fn example(value: u32, rhs: u32) { val result = value.overflowing_add(rhs); }
     /// ```
-    pub native fn overflowing_add(self, rhs: u32) ->(u32, bool);
+    pub native fn overflowing_add(self, rhs: u32) -> (u32, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
     ///
@@ -1211,7 +1227,7 @@ impl u32 {
     /// ```kgr
     /// fn example(value: u32, rhs: u32) { val result = value.overflowing_mul(rhs); }
     /// ```
-    pub native fn overflowing_mul(self, rhs: u32) ->(u32, bool);
+    pub native fn overflowing_mul(self, rhs: u32) -> (u32, bool);
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
@@ -1220,7 +1236,7 @@ impl u32 {
     /// ```kgr
     /// fn example(value: u32, rhs: u32) { val result = value.overflowing_sub(rhs); }
     /// ```
-    pub native fn overflowing_sub(self, rhs: u32) ->(u32, bool);
+    pub native fn overflowing_sub(self, rhs: u32) -> (u32, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
@@ -1378,7 +1394,7 @@ impl u64 {
     /// ```kgr
     /// fn example(value: u64, rhs: u64) { val result = value.overflowing_add(rhs); }
     /// ```
-    pub native fn overflowing_add(self, rhs: u64) ->(u64, bool);
+    pub native fn overflowing_add(self, rhs: u64) -> (u64, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
     ///
@@ -1387,7 +1403,7 @@ impl u64 {
     /// ```kgr
     /// fn example(value: u64, rhs: u64) { val result = value.overflowing_mul(rhs); }
     /// ```
-    pub native fn overflowing_mul(self, rhs: u64) ->(u64, bool);
+    pub native fn overflowing_mul(self, rhs: u64) -> (u64, bool);
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
@@ -1396,7 +1412,7 @@ impl u64 {
     /// ```kgr
     /// fn example(value: u64, rhs: u64) { val result = value.overflowing_sub(rhs); }
     /// ```
-    pub native fn overflowing_sub(self, rhs: u64) ->(u64, bool);
+    pub native fn overflowing_sub(self, rhs: u64) -> (u64, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
@@ -1826,84 +1842,106 @@ impl Default for () {
     /// Return the Unit value ().
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default();
+    fn default() {}
 }
 
 impl Default for bool {
     /// Return false.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> bool;
+    fn default() -> bool {
+        false
+    }
 }
 
 impl Default for i8 {
     /// Return zero of type i8.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> i8;
+    fn default() -> i8 {
+        0i8
+    }
 }
 
 impl Default for i16 {
     /// Return zero of type i16.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> i16;
+    fn default() -> i16 {
+        0i16
+    }
 }
 
 impl Default for i32 {
     /// Return zero of type i32.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> i32;
+    fn default() -> i32 {
+        0i32
+    }
 }
 
 impl Default for i64 {
     /// Return zero of type i64.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> i64;
+    fn default() -> i64 {
+        0i64
+    }
 }
 
 impl Default for u8 {
     /// Return zero of type u8.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> u8;
+    fn default() -> u8 {
+        0u8
+    }
 }
 
 impl Default for u16 {
     /// Return zero of type u16.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> u16;
+    fn default() -> u16 {
+        0u16
+    }
 }
 
 impl Default for u32 {
     /// Return zero of type u32.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> u32;
+    fn default() -> u32 {
+        0u32
+    }
 }
 
 impl Default for u64 {
     /// Return zero of type u64.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> u64;
+    fn default() -> u64 {
+        0u64
+    }
 }
 
 impl Default for f32 {
     /// Return positive zero of type f32.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> f32;
+    fn default() -> f32 {
+        0.0f32
+    }
 }
 
 impl Default for f64 {
     /// Return positive zero of type f64.
     ///
     /// See `core::default::Default` for the construction contract.
-    native fn default() -> f64;
+    fn default() -> f64 {
+        0.0f64
+    }
 }
 
 impl TryFrom<bool> for bool {

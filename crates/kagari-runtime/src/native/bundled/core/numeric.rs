@@ -4,7 +4,7 @@ pub(super) mod conversion;
 mod float;
 mod integer;
 mod utilities;
-use crate::native::bundled::{Binding, CompactBinding, NativeModule};
+use crate::native::bundled::{Binding, NativeModule};
 use kagari_types::{
     conversion::checked_conversion_fallible, scalar::BuiltinType, surface::builtin_type_spec,
 };
@@ -40,13 +40,6 @@ pub(crate) fn register(bindings: &mut NativeModule) {
     utilities::register(bindings);
     float::register(bindings);
 
-    for receiver in [BuiltinType::Unit].into_iter().chain(SCALARS) {
-        bindings.bind(Binding::method(
-            format!("impl Default for {}", scalar_name(receiver)),
-            "default",
-            CompactBinding::scalars([], receiver, |[]| Ok(0)),
-        ));
-    }
     for (source, target) in checked_conversions() {
         bindings.bind(Binding::method(
             format!(

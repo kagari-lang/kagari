@@ -1,5 +1,5 @@
 //! Exact scalar library calls share the checked declaration inventory.
-use std::{array, sync::Arc};
+use std::sync::Arc;
 
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::numeric_exec::{
@@ -27,23 +27,6 @@ use crate::{
 use super::{CompactBinding, Installer, ModuleOperation};
 
 impl CompactBinding {
-    pub(crate) fn scalars<const N: usize>(
-        params: [BuiltinType; N],
-        result: BuiltinType,
-        operation: impl Fn([u64; N]) -> Result<u64, &'static str> + Send + Sync + 'static,
-    ) -> Self {
-        Self::bound(
-            params.into_iter().map(Ty::builtin).collect(),
-            Ty::builtin(result),
-            Arc::new(move |cx, [_, scalar]| {
-                let bits = operation(array::from_fn(|offset| cx.scalar_at(scalar + offset)))
-                    .map_err(NativeFault::Failed)?;
-                Ok(NativeOutput::Value(NativeValue::Scalar(bits)))
-            }),
-            ResultEncoding::Direct,
-        )
-    }
-
     pub(crate) fn integer(contract: IntegerMethodContract) -> Self {
         let method = contract.operation();
         if !method.checked() && !method.overflowing() {

@@ -743,8 +743,7 @@ impl InstalledOp {
 pub enum Intrinsic {
     Numeric(NumericMethod),
     Text(text::TextQuery),
-    CharWidth,
-    CharCode,
+    Character(text::CharQuery),
     /// UTF-8 byte length, array length or Buffer capacity in the header.
     Length,
 }

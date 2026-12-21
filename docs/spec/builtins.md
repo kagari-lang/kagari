@@ -169,8 +169,9 @@ fn make<T: Default>() -> T { T::default() }
 
 The trait is static-only, not an interface value type. Core implements it for
 `Option<T>`, returning `None` without requiring `T: Default`. Core and alloc
-supply scalar defaults, including empty String and the
-[character default](#character-scalar). Std supplies fresh empty `Vec<T>`, `VecDeque<T>`,
+supply scalar defaults. Unit, false, numeric zero (positive zero for floats)
+and the [character default](#character-scalar) are ordinary Core trait bodies.
+String construction returns an empty string under the usual allocation rules. Std supplies fresh empty `Vec<T>`, `VecDeque<T>`,
 `HashMap<K, V>` and `HashSet<T>` values under their normal construction bounds.
 Other types need an explicit implementation. No tuple/array,
 Result, host/view or implicit user-struct implementations are supplied.

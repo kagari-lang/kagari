@@ -23,7 +23,10 @@ use kagari_exec::{
         reference::ReferenceAccess,
     },
     heap::ArrayKind,
-    jit::{InstalledOp, Intrinsic, text::TextQuery},
+    jit::{
+        InstalledOp, Intrinsic,
+        text::{CharQuery, TextQuery},
+    },
     layout::storage::PackedEnums,
     numeric_exec::method::NumericMethod,
 };
@@ -383,18 +386,15 @@ impl Operation {
         )
     }
 
-    pub(super) fn char_code() -> Self {
+    pub(super) fn character(query: CharQuery) -> Self {
+        let signature = match query {
+            CharQuery::Code => signature::<(char,), u32>(),
+            CharQuery::Utf8 | CharQuery::Utf16 => signature::<(char,), u64>(),
+            CharQuery::Ascii(_) => signature::<(char,), bool>(),
+        };
         Self::exact(
-            signature::<(char,), u32>(),
-            NativeInvoker::Scalar(ScalarPrimitive::CharCode),
-            ResultEncoding::Direct,
-        )
-    }
-
-    pub(super) fn char_width() -> Self {
-        Self::exact(
-            signature::<(char,), u64>(),
-            NativeInvoker::Scalar(ScalarPrimitive::CharWidth),
+            signature,
+            NativeInvoker::Scalar(ScalarPrimitive::Character(query)),
             ResultEncoding::Direct,
         )
     }
@@ -426,8 +426,7 @@ pub(crate) const INVALID_OFFSET: NativeFault = NativeFault::Failed("invalid Stri
 pub(crate) enum ScalarPrimitive {
     Numeric(NumericMethod),
     Text(TextQuery),
-    CharWidth,
-    CharCode,
+    Character(CharQuery),
     StringLength,
     ArrayLength,
     Read(ArrayKind),
@@ -437,8 +436,7 @@ impl ScalarPrimitive {
     pub(crate) fn lower(self, dst: u32) -> InstalledOp {
         match self {
             Self::Text(query) => InstalledOp::Intrinsic(Intrinsic::Text(query), dst),
-            Self::CharCode => InstalledOp::Intrinsic(Intrinsic::CharCode, dst),
-            Self::CharWidth => InstalledOp::Intrinsic(Intrinsic::CharWidth, dst),
+            Self::Character(query) => InstalledOp::Intrinsic(Intrinsic::Character(query), dst),
             Self::Numeric(method) => InstalledOp::Intrinsic(Intrinsic::Numeric(method), dst),
             Self::StringLength | Self::ArrayLength => {
                 InstalledOp::Intrinsic(Intrinsic::Length, dst)

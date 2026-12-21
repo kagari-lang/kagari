@@ -675,7 +675,7 @@ matrix remain CI gates. Executable SSA remains open.
 
 ### Standard library intrinsics
 
-**NI01–NI05 implemented locally. NI06 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
+**NI01–NI06 implemented locally. Final comparison in progress.** The [roadmap](implementation-roadmap.md#implementation-order)
 owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
 and the matched probes are starting evidence. No migration quota follows
 from the counts. Optimize the operation that survives in the caller.
@@ -1005,6 +1005,78 @@ image consistency and local implementation checks passed. The first
 repeat rewrite imported Num into a smaller fixture graph. A local bound
 comparison removed that dependency. Interpolation tests now use the
 shared foundation instead of a stale incomplete import list.
+
+#### NI06 library decisions
+
+Reconciled all declarations using the [original inventory](#standard-library-native-calls)
+keys, including private functions and the optional log group. The same
+classes describe candidates, not a count of machine instructions.
+
+| Review class | Before | After | Decision |
+| --- | ---: | ---: | --- |
+| Source candidates | 47 | 34 | Move 12 unit, boolean and number defaults and NUL into Core. Remove their generic scalar closure adapter. |
+| Scalar | 96 | 96 | Preserve registration for operation identity, width and policy. |
+| Guarded | 17 | 19 | Retire char_byte, add write_text, write_char and copy_prefix. |
+| Result shape | 157 | 157 | Keep observable result construction and faults. |
+| Algorithms | 76 | 76 | Keep algorithm and precision policy. |
+| Runtime | 72 | 72 | Includes allocating String default, Unicode tables and effectful services. |
+| Previously conditional | 22 | 22 | Keep declaration even when the prepared body needs no transfer. |
+| Private endpoints | 6 | 6 | Preserve exact caller and range authority. |
+| **Total** | **493** | **482** | **487 to 476 unique map rows**, plus six private endpoints in both. |
+
+Ran `65536 migration` with the [same protocol](#ni01-local-control)
+on 013d336b2 plus this benchmark, then trialled 45 actual Script bodies
+under the same signatures. Use [Rust 1.100.1 char](https://doc.rust-lang.org/src/core/char/methods.rs.html)
+for ASCII membership, [f32](https://doc.rust-lang.org/src/core/num/f32.rs.html)
+and [f64](https://doc.rust-lang.org/src/core/num/f64.rs.html) for the angle
+factors. The trial used the directly rounded f32 degrees factor, matching
+width division elsewhere and both original lerp endpoint checks. An
+ordinary call still observes depth, cancellation and current selection.
+
+| Median ns, installed to Script trial | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| i32 default | 41.2 → 34.5 | 65.2 → 0.20 | 64.6 → 163.1 |
+| char default | 53.2 → 43.1 | 63.3 → 0.30 | 64.1 → 161.5 |
+| integer min | 40.8 → 63.1 | 0.84 → 0.74 | 1.06 → 172.1 |
+| String empty | 52.7 → 92.1 | 0.93 → 0.94 | 1.39 → 184.7 |
+| ASCII digit | 74.2 → 78.5 | 69.7 → 1.54 | 71.8 → 172.4 |
+| ASCII whitespace | 63.0 → 81.2 | 68.6 → 0.91 | 69.3 → 177.0 |
+| UTF-16 width | 62.5 → 60.1 | 67.2 → 0.61 | 68.7 → 176.2 |
+| degrees | 53.7 → 50.0 | 67.4 → 0.41 | 67.8 → 161.3 |
+| lerp | 60.3 → 63.4 | 69.6 → 0.93 | 71.3 → 164.1 |
+
+Defaults are constant trait definitions with no need for an adapter.
+Both VM and JIT benefit. JIT can even eliminate dead arithmetic in this
+loop. The deliberate tradeoff is the cost of 65,537 AOT entries instead
+of one when repeatedly constructing a default. Retain the actual call
+until NI09 can prove the lifetime of ordinary callees. Keep String
+construction in Runtime for allocation and quota handling. Retain integer
+min/max and emptiness under their installed scalar contracts. Retain
+Std math under the selectable provider. The measurements do not justify
+duplicating provider policies or assuming its identity offline.
+
+Use the [registered sets](../crates/kagari-runtime/src/native/bundled/core/character.rs)
+for all eight ASCII predicates. A constant Rust evaluation supplies two
+words per predicate, shared by the prepared VM operation and embedded as
+immediates by Cranelift. Test membership only below 128. For example,
+U+00C1 must fail even though the shift selects the same bit as A.
+Validate vertical tab and form feed independently. Width queries share
+one lowering with different scalar thresholds. Keep explicit char to
+u32 conversion since a numeric cast cannot replace it.
+
+The first trial generator saw stale embedded sources. Rebuilding both
+source crates and regenerating Core before Std restored exact selectors.
+Two tests compiled during publication saw mismatched platform pairs.
+Both passed after recompilation against the completed images. Export,
+independent bytecode, swapped or stale provider rejection, actual JIT,
+stripped AOT and reload tests sampled the affected boundaries.
+
+The first final comparison exposed an extra cost on the JIT Buffer
+copy path (13.04 to 15.04 ns for a 64-byte overlap). Both routes use one
+leaf, but staging and resolving two kinds of move in that leaf remains
+unnecessary. Offline array copy still made 4096 general calls. Revisit
+the shared move before final acceptance, retaining full-width checks
+and Runtime for unsupported storage.
 
 #### Later intrinsic work
 

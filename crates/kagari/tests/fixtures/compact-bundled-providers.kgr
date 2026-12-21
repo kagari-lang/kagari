@@ -21,7 +21,7 @@ use std::collections::{
     Set,
     list_content_equal,
     map_content_equal,
-    set_content_equal
+    set_content_equal,
 };
 
 use std::io::print;
@@ -33,14 +33,15 @@ use std::math::FloatMath;
 use std::task::{TaskScope, join};
 
 pub async fn task_provider(scope: TaskScope) -> i32 {
-    val future = join(
-        async {
-            40
-        },
-        async {
-            2
-        }
-    );
+    val future =
+        join(
+            async {
+                40
+            },
+            async {
+                2
+            },
+        );
     match scope.spawn(future) {
         Ok(task) => {
             val (left, right) = task.await;
@@ -55,7 +56,9 @@ pub fn providers() {
     val scalars = [2u64, 3u64];
     val text = strings.index(0u64).trim_start().trim_end().replace("—", "-");
     val empty = String::default();
-    if !empty.is_empty() || !text.starts_with("é") || !text.ends_with("kagari") ||
+    if !empty.is_empty() ||
+        !text.starts_with("é") ||
+        !text.ends_with("kagari") ||
         !text.contains("-") {
         return;
     }
@@ -85,7 +88,7 @@ pub fn providers() {
 struct Item {
     val value: i32,
     val calls: [i32],
-    var rewrite: Option<[Item]>
+    var rewrite: Option<[Item]>,
 }
 
 impl PartialEq for Item {
@@ -132,9 +135,16 @@ fn numeric_methods() {
     val byte = 0u8;
     val base = -1.0f64;
     val core_float = 1.0f32;
-    if checked && quotient == 63i8 && wrapped == -128i8 && overflow &&
+    if checked &&
+        quotient == 63i8 &&
+        wrapped == -128i8 &&
+        overflow &&
         byte.wrapping_add_signed(-2i8) == 254u8 &&
         i32::default() == 0 &&
+        !bool::default() &&
+        char::default() == '\0' &&
+        f32::default().to_bits() == 0u32 &&
+        f64::default().to_bits() == 0u64 &&
         core_float.clamp(0.0f32, 0.5f32).to_bits() == 1056964608u32 &&
         base.powi(16777217i32) == -1.0f64 {
         println("numeric methods");
@@ -167,7 +177,10 @@ fn scalar_conversions() {
         Ok(value) => value,
         Err(_) => char::default(),
     };
-    if parsed == 18446744073709551615u64 && parsed_overflow && narrow == -63i8 && rejected &&
+    if parsed == 18446744073709551615u64 &&
+        parsed_overflow &&
+        narrow == -63i8 &&
+        rejected &&
         surrogate &&
         u32::from(letter) == 233u32 {
         println(String::from(letter));
@@ -204,7 +217,7 @@ fn reductions() {
 
 struct NarrowList {
     val values: [i8],
-    val count: u64
+    val count: u64,
 }
 
 impl Index<u64> for NarrowList {
@@ -255,7 +268,7 @@ impl Debug for NarrowList {
 
 struct ListPreview {
     val list: List<i8>,
-    val calls: [i32]
+    val calls: [i32],
 }
 
 impl Debug for ListPreview {
@@ -284,6 +297,7 @@ fn preview_list() {
         }
     }
 }
+
 // Compile all six Script formatting implementations, including mutable views.
 pub fn preview_collections(
     list: List<i8>,
@@ -291,7 +305,7 @@ pub fn preview_collections(
     set: Set<i8>,
     mutable_set: MutableSet<i8>,
     map: Map<i8, String>,
-    mutable_map: MutableMap<i8, String>
+    mutable_map: MutableMap<i8, String>,
 ) -> String {
     "{list:?}{mutable_list:?}{set:?}{mutable_set:?}{map:?}{mutable_map:?}"
 }
@@ -304,7 +318,8 @@ fn list_dispatch(list: List<i8>) {
             val same: List<i8> = NarrowList { values: [40i8, -7i8, 9i8], count: 3u64 };
             val reordered: List<i8> = NarrowList { values: [40i8, 9i8, -7i8], count: 3u64 };
             val longer: List<i8> = NarrowList { values: [40i8], count: 4u64 };
-            if list_content_equal(list, same) && !list_content_equal(list, reordered) &&
+            if list_content_equal(list, same) &&
+                !list_content_equal(list, reordered) &&
                 !list_content_equal(list, longer) {
                 println("list interface");
             }
@@ -320,7 +335,7 @@ pub fn inconsistent_list_length() {
 }
 
 struct NarrowSet {
-    val values: [i8]
+    val values: [i8],
 }
 
 impl Iterable for NarrowSet {
@@ -368,7 +383,7 @@ fn compare_sets() {
 
 struct CompareLog {
     val events: [i32],
-    var position: u64
+    var position: u64,
 }
 
 impl CompareLog {
@@ -381,7 +396,7 @@ impl CompareLog {
 struct MapKey {
     val id: i32,
     val group: i32,
-    val log: CompareLog
+    val log: CompareLog,
 }
 
 impl PartialEq for MapKey {
@@ -398,7 +413,7 @@ impl Eq for MapKey {}
 struct MapValue {
     val id: i32,
     val number: i32,
-    val log: CompareLog
+    val log: CompareLog,
 }
 
 impl PartialEq for MapValue {
@@ -412,7 +427,7 @@ struct PairCursor {
     val entries: [(MapKey, MapValue)],
     val filler: (MapKey, MapValue),
     val pull_event: i32,
-    var index: u64
+    var index: u64,
 }
 
 impl Iterator for PairCursor {
@@ -436,7 +451,7 @@ impl Iterator for PairCursor {
 struct PairMap {
     val entries: [(MapKey, MapValue)],
     val log: CompareLog,
-    val id: i32
+    val id: i32,
 }
 
 impl Iterable for PairMap {
@@ -449,7 +464,7 @@ impl Iterable for PairMap {
             entries: self.entries,
             filler: pair(self.log, -1, -1, -1),
             pull_event: 5 + self.id,
-            index: 0u64
+            index: 0u64,
         }
     }
 }
@@ -488,23 +503,55 @@ impl Map<MapKey, MapValue> for PairMap {
     }
 }
 
-fn pair(log: CompareLog, id: i32, group: i32, number: i32) ->(MapKey, MapValue) {
+fn pair(log: CompareLog, id: i32, group: i32, number: i32) -> (MapKey, MapValue) {
     (MapKey { id: id, group: group, log: log }, MapValue { id: id, number: number, log: log })
 }
 
 fn compare_maps() {
     val log = CompareLog { events: [0; 26], position: 0u64 };
     val left: Map<MapKey, MapValue> = PairMap {
-        entries: [pair(log, 0, 0, 1), pair(log, 1, 0, 0), pair(log, 2, 1, 7)], log: log, id: 0
+        entries: [pair(log, 0, 0, 1), pair(log, 1, 0, 0), pair(log, 2, 1, 7)],
+        log: log,
+        id: 0,
     };
     val right: Map<MapKey, MapValue> = PairMap {
-        entries: [pair(log, 0, 0, 0), pair(log, 1, 0, 2), pair(log, 2, 1, 7)], log: log, id: 1
+        entries: [pair(log, 0, 0, 0), pair(log, 1, 0, 2), pair(log, 2, 1, 7)],
+        log: log,
+        id: 1,
     };
     // Left 0 can match right 0 or 1, but left 1 needs right 0.
     // Values run only after a successful key comparison; matching runs neither.
-    if map_content_equal(left, right) && log.position == 26u64 &&
+    if map_content_equal(left, right) &&
+        log.position == 26u64 &&
         log.events ==
-        [1, 2, 3, 4, 6, 6, 6, 6, 5, 10, 20, 11, 21, 12, 5, 13, 23, 14, 24, 15, 5, 16, 17, 18, 28, 5] {
+            [
+                1,
+                2,
+                3,
+                4,
+                6,
+                6,
+                6,
+                6,
+                5,
+                10,
+                20,
+                11,
+                21,
+                12,
+                5,
+                13,
+                23,
+                14,
+                24,
+                15,
+                5,
+                16,
+                17,
+                18,
+                28,
+                5,
+            ] {
         println("map content equality");
     }
 }

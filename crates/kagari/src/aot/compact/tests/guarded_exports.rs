@@ -44,14 +44,14 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         (
             core,
             BackendCounts {
-                aot: 12,
+                aot: 20,
                 ..Default::default()
             },
         ),
         (
             other,
             BackendCounts {
-                interpreted: 12,
+                interpreted: 20,
                 ..Default::default()
             },
         ),
@@ -91,6 +91,20 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         let error = actor.call(read, (1u64 << 32,)).unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
         assert_eq!(actor.call(read, (0,)).unwrap(), 255);
+        let classify = program.bind::<(char,), u64>("classify").unwrap();
+        // Vertical tab is excluded. U+00C1 aliases 'A' after a masked shift.
+        for (ch, result) in [
+            ('\t', 5),
+            ('\u{b}', 1),
+            ('\u{c}', 5),
+            ('9', 9),
+            ('A', 9),
+            ('g', 1),
+            ('\u{c1}', 1),
+            ('\u{10000}', 2),
+        ] {
+            assert_eq!(actor.call(classify, (ch,)).unwrap(), result);
+        }
         assert_eq!(actor.take_backend_observation(), Some(expected));
         actor.start_backend_observation();
         assert_eq!(actor.call(ordinary, (41,)).unwrap(), 42);

@@ -1,0 +1,87 @@
+use std::math::FloatMath;
+
+pub fn zero(n: i32, seed: i32) -> f64 {
+    var acc = seed;
+    var i = 0;
+    while i < n {
+        acc += i32::default();
+        i += 1;
+    }
+    acc as f64
+}
+
+pub fn nul(n: i32, seed: i32) -> f64 {
+    var acc = seed;
+    var i = 0;
+    while i < n {
+        if char::default() == '\0' {
+            acc += 1;
+        }
+        i += 1;
+    }
+    acc as f64
+}
+
+pub fn blank(n: i32, seed: i32) -> f64 {
+    var acc = seed;
+    var i = 0;
+    while i < n {
+        if String::default().len() == 0u64 {
+            acc += 1;
+        }
+        i += 1;
+    }
+    acc as f64
+}
+
+pub fn space(n: i32, seed: i32) -> f64 {
+    var acc = 0;
+    var i = 0;
+    while i < n {
+        val c = if ((i + seed) & 1) == 0 {
+            '\t'
+        } else {
+            'x'
+        };
+        if c.is_ascii_whitespace() {
+            acc += 1;
+        }
+        i += 1;
+    }
+    acc as f64
+}
+
+pub fn width(n: i32, seed: i32) -> f64 {
+    var acc = 0u64;
+    var i = 0;
+    while i < n {
+        val c = if ((i + seed) & 1) == 0 {
+            '\u{10000}'
+        } else {
+            'x'
+        };
+        acc += c.len_utf16();
+        i += 1;
+    }
+    acc as f64
+}
+
+pub fn angle(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        acc += ((i + seed) as f64).to_degrees();
+        i += 1;
+    }
+    acc
+}
+
+pub fn blend(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        acc += ((i + seed) as f64).lerp(42.0, 0.25);
+        i += 1;
+    }
+    acc
+}

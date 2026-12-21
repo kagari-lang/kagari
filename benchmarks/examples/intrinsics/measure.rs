@@ -19,11 +19,11 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     assert!(n > 0);
     let suite = args.next().unwrap_or_default();
     let corpus = match suite.as_str() {
-        "" | "dynamic" => None,
+        "" | "dynamic" | "migration" => None,
         "large" | "ascii" => Some(0),
         "mixed" => Some(1),
         "emoji" => Some(2),
-        _ => return Err("expected ascii, mixed, emoji, large or dynamic".into()),
+        _ => return Err("expected ascii, mixed, emoji, large, dynamic or migration".into()),
     };
     let large = suite == "large";
     let expanded;
@@ -33,6 +33,8 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
         expanded.as_str()
     } else if suite == "dynamic" {
         include_str!("dynamic.kgr")
+    } else if suite == "migration" {
+        include_str!("migration.kgr")
     } else if corpus.is_some() {
         include_str!("memory.kgr")
     } else {

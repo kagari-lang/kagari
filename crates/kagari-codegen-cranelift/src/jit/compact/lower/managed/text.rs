@@ -7,19 +7,46 @@ use kagari_codegen::{
 };
 use kagari_exec::{
     heap,
-    jit::{CallArgs, JitTrap, JitVmCtx, text::TextQuery},
+    jit::{
+        CallArgs, JitTrap, JitVmCtx,
+        text::{CharQuery, TextQuery},
+    },
 };
 use std::mem::offset_of;
 
 impl BodyLowering<'_> {
-    pub(super) fn char_width(
+    pub(super) fn char_query(
         &mut self,
+        query: CharQuery,
         args: CallArgs,
         dst: u32,
     ) -> Result<(), BackendCompileError> {
-        let (_, ch) = self.argument(self.scalar_input(args.scalars, 0)?)?;
+        let ch = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
+        let thresholds: &[i64] = match query {
+            CharQuery::Code => return self.write_bits(dst, ch),
+            CharQuery::Utf8 => &[0x80, 0x800, 0x10000],
+            CharQuery::Utf16 => &[0x10000],
+            CharQuery::Ascii(&[lo, hi]) => {
+                let low = self.builder.ins().iconst(types::I64, lo as i64);
+                let high = self.builder.ins().iconst(types::I64, hi as i64);
+                let first = self
+                    .builder
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedLessThan, ch, 64);
+                let word = self.builder.ins().select(first, low, high);
+                // Cranelift masks shifts to six bits. Reject aliases above DEL.
+                let shifted = self.builder.ins().ushr(word, ch);
+                let ascii = self
+                    .builder
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedLessThan, ch, 128);
+                let mask = self.builder.ins().uextend(types::I64, ascii);
+                let hit = self.builder.ins().band(shifted, mask);
+                return self.write_bits(dst, hit);
+            }
+        };
         let mut width = self.builder.ins().iconst(types::I64, 1);
-        for threshold in [0x80, 0x800, 0x10000] {
+        for &threshold in thresholds {
             let at_least =
                 self.builder
                     .ins()
