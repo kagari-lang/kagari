@@ -25,7 +25,7 @@ impl AotBuild {
             }
         }
         let module = emit_ir(&bodies, Unsupported::Reject, cancel).unwrap();
-        Self::from_product(artifact, Product::Llvm(module), cancel)
+        Self::from_product(artifact, Product::Llvm(module), &[], cancel)
             .unwrap()
             .unwrap()
     }
@@ -49,6 +49,7 @@ fn build() -> AotBuild {
                 function,
                 module: 0,
                 entry_pc: 0,
+                requires_core: false,
             })
             .into(),
         has_normal_entry: true,

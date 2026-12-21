@@ -3,8 +3,8 @@
 //! and the boundary between enclosing and method arguments.
 
 use super::{
-    NativeBindings, NativeInvoker, NativeLinkFault, ResultEncoding, callbacks,
-    storage::ManagedStorage,
+    Adapter, NativeBindings, NativeInvoker, NativeLinkFault, ResultEncoding, ScalarPrimitive,
+    callbacks, storage::ManagedStorage,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -23,6 +23,28 @@ use kagari_types::{
 };
 
 impl NativeBindings {
+    // Offline preparation can use only exact adapters. Generic storage,
+    // result adaptation and callbacks need the installation's layout evidence.
+    pub(crate) fn offline_scalar(&self, import: &Native) -> Option<ScalarPrimitive> {
+        let provider = self.providers.get(&import.instance.declaration)?;
+        let Adapter::Exact {
+            signature,
+            receiver_access,
+            invoker: NativeInvoker::Scalar(operation),
+            encoding: ResultEncoding::Direct,
+            ..
+        } = &provider.adapter
+        else {
+            return None;
+        };
+        (import.signature == *signature
+            && import.receiver_access == *receiver_access
+            && import.instance.arguments.is_empty()
+            && import.callbacks.is_empty()
+            && import.result_adapter.is_none())
+        .then_some(*operation)
+    }
+
     pub(crate) fn permits_member(
         &self,
         binding: &DefinitionId,

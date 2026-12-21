@@ -15,7 +15,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{artifact::CompactArtifact, program::CompactModule};
-use kagari_core_image::{official, owns as is_core};
+use kagari_core_image::{PAIR, official, owns as is_core};
 use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, executable::bundled};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -88,7 +88,9 @@ pub fn install<'a>(
         check_cancel(cancel)?;
         providers.0.library_modules.insert(owner.clone());
     }
-    providers.0.official_core = official(core_image).map(CompactArtifact::program);
+    providers.0.official_core = official(core_image)
+        .filter(|_| text == PAIR.1)
+        .map(CompactArtifact::program);
     check_cancel(cancel)?;
     Ok(providers)
 }

@@ -23,6 +23,7 @@ use kagari_exec::{
         reference::ReferenceAccess,
     },
     heap::ArrayKind,
+    jit::{InstalledOp, Intrinsic},
     layout::storage::PackedEnums,
     numeric_exec::payload::operation::FloatType,
 };
@@ -333,7 +334,7 @@ impl Operation {
         };
         Self::exact(
             signature,
-            NativeInvoker::Sqrt(width),
+            NativeInvoker::Scalar(ScalarPrimitive::Sqrt(width)),
             ResultEncoding::Direct,
         )
     }
@@ -378,9 +379,22 @@ type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + 
 /// linked code can use the same physical length operation for both.
 #[derive(Clone, Copy)]
 pub(crate) enum ScalarPrimitive {
+    Sqrt(FloatType),
     StringLength,
     ArrayLength,
     Read(ArrayKind),
+}
+
+impl ScalarPrimitive {
+    pub(crate) fn lower(self, dst: u32) -> InstalledOp {
+        match self {
+            Self::Sqrt(width) => InstalledOp::Intrinsic(Intrinsic::Sqrt(width), dst),
+            Self::StringLength | Self::ArrayLength => {
+                InstalledOp::Intrinsic(Intrinsic::Length, dst)
+            }
+            Self::Read(element) => InstalledOp::ReadScalar(element, dst),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -396,7 +410,6 @@ pub(crate) enum NativeInvoker {
     Buffer(PreparedBuffer),
     Guard(GuardOperation),
     Scalar(ScalarPrimitive),
-    Sqrt(FloatType),
     Task(PreparedTaskOperation),
 }
 
@@ -414,7 +427,6 @@ impl fmt::Debug for NativeInvoker {
             Self::Buffer(_) => "Buffer",
             Self::Guard(_) => "Guard",
             Self::Scalar(_) => "Scalar",
-            Self::Sqrt(_) => "Sqrt",
             Self::Task(_) => "Task",
         })
     }

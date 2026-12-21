@@ -1,7 +1,7 @@
 //! Compiler-free loading and admission of an exact trusted Compact bundle.
 use super::{
-    AotError, AotPolicy, BUILD_CONTRACT, LibraryOwner, check_cancel, image_digest, load_library,
-    read_bounded,
+    AotError, AotPolicy, BUILD_CONTRACT, LibraryOwner, check_cancel, core_symbol, image_digest,
+    load_library, read_bounded,
 };
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
@@ -22,7 +22,9 @@ use std::{fs::File, path::Path, sync::Arc};
 #[derive(Debug)]
 pub struct AotBundle {
     artifact: CompactArtifact,
-    image: JitImage,
+    entries: Vec<Option<JitEntry>>,
+    dependent: Vec<usize>,
+    owner: Arc<LibraryOwner>,
     updates: UpdateMode,
 }
 
@@ -68,6 +70,7 @@ impl AotBundle {
         // that the same trusted image and dependencies remain at these paths.
         let library = unsafe { load_library(&directory.join(IMAGE_FILE)) }
             .map_err(|error| AotError(format!("open Compact DLL: {}", error.0)))?;
+        let mut dependent = Vec::new();
         for bundle::VerifiedBody {
             metadata: body,
             local_roots,
@@ -77,10 +80,29 @@ impl AotBundle {
             let name = symbol(body.function);
             // SAFETY: load's caller vouches for the exported function's ABI,
             // stack bound and exact correspondence to this verified body.
-            let function =
-                *unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map_err(|error| {
-                    AotError(format!("resolve Compact body {}: {error}", body.function))
-                })?;
+            let function = unsafe { library.get::<JitEntryFn>(name.as_bytes()) };
+            let function = match function {
+                Ok(entry) => *entry,
+                Err(_) if updates == UpdateMode::Reloadable => {
+                    let name = core_symbol(body.function);
+                    // SAFETY: the guarded export uses the same ABI and owner.
+                    let entry =
+                        unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map_err(|error| {
+                            AotError(format!("resolve Compact body {}: {error}", body.function))
+                        })?;
+                    dependent
+                        .try_reserve(1)
+                        .map_err(|e| AotError(e.to_string()))?;
+                    dependent.push(body.function as usize);
+                    *entry
+                }
+                Err(error) => {
+                    return Err(AotError(format!(
+                        "resolve Compact body {}: {error}",
+                        body.function
+                    )));
+                }
+            };
             // SAFETY: admission derived the map from this exact body at
             // original word PCs. The DLL exports no private leaf pointers.
             entries[body.function as usize] = Some(unsafe {
@@ -93,12 +115,12 @@ impl AotBundle {
             });
         }
         check_cancel(cancel)?;
-        // SAFETY: every entry passed exact-body verification and keeps the
-        // immutable DLL alive through this single owner.
-        let image = unsafe { JitImage::new(entries, Arc::new(LibraryOwner { _library: library })) };
+
         Ok(Self {
             artifact,
-            image,
+            entries,
+            dependent,
+            owner: Arc::new(LibraryOwner { _library: library }),
             updates,
         })
     }
@@ -115,11 +137,21 @@ impl AotBundle {
         cancel: &CancellationToken,
     ) -> Result<Program, AotAdmissionError> {
         let (program, _) = self.artifact.into_parts();
+        let mut entries = self.entries;
+        if !engine.has_bundled_core() {
+            for index in self.dependent {
+                entries[index] = None;
+            }
+        }
+        // SAFETY: the verified entries keep their DLL alive. Reloadable
+        // ordinary calls go through Runtime, so omitted bodies cannot be
+        // reached via a private edge from a surviving entry.
+        let image = unsafe { JitImage::new(entries, self.owner) };
         // SAFETY: load associated this image with this exact verifier seal.
         unsafe {
             engine.link_aot(
                 program,
-                self.image,
+                image,
                 self.updates,
                 policy == AotPolicy::RequireEntry,
                 cancel,

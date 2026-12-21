@@ -356,9 +356,8 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
         // SAFETY: both immutable directories were produced above with
         // the trusted pinned tools and this exact verified fixture.
         let bundle = unsafe { super::AotBundle::load(&output, &cancel) }.unwrap();
-        let entry = bundle
-            .image
-            .entry(managed.metadata.function as usize)
+        let entry = bundle.entries[managed.metadata.function as usize]
+            .as_ref()
             .unwrap();
         assert_eq!(entry.local_roots(), managed.local_roots.as_ref());
         // main -> adjust -> grow twice, then answer(40) -> answer(39).
@@ -444,3 +443,11 @@ fn check_handoff(program: &SharedProgram, allocation: usize, expected: BackendCo
     assert_eq!(actor.call(pressure, (1024,)).unwrap(), 42);
     assert_eq!(actor.take_backend_observation(), Some(expected));
 }
+
+#[cfg(all(
+    feature = "aot-build",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
+mod guarded_exports;

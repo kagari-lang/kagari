@@ -91,6 +91,16 @@ impl Engine {
         Ok(linked)
     }
 
+    /// Whether a trusted offline body may assume the exact bundled Core adapters.
+    /// Individual imports are still authorized by the ordinary linker.
+    pub fn has_bundled_core(&self) -> bool {
+        self.linker
+            .bindings
+            .native
+            .as_ref()
+            .is_some_and(|bindings| bindings.official_core.is_some())
+    }
+
     /// Link a verified product with its exact AOT image and installed providers.
     /// JIT preparation is not used for this lineage. If `require_entry` is set,
     /// the normal entry must be compiled and cannot be scheduled or replaced by

@@ -621,6 +621,14 @@ impl Execution<'_> {
         let output = match &linked.invoker {
             NativeInvoker::Scalar(operation) => {
                 let result = match operation {
+                    ScalarPrimitive::Sqrt(width) => {
+                        let bits = cx.scalar_at(bases[1]);
+                        match width {
+                            FloatType::F32 => f32::decode(bits).map(|value| value.sqrt().encode()),
+                            FloatType::F64 => f64::decode(bits).map(|value| value.sqrt().encode()),
+                        }
+                        .ok_or_else(|| NativeFault::InvalidScalar.into_fault())
+                    }
                     ScalarPrimitive::StringLength => cx
                         .string_at(bases[0])
                         .map(|s| s.len() as u64)
@@ -632,15 +640,6 @@ impl Execution<'_> {
                 };
                 self.finish_native(handoff)?;
                 return publish(self, Returned::Scalar(result?));
-            }
-            NativeInvoker::Sqrt(width) => {
-                let bits = cx.scalar_at(bases[1]);
-                match width {
-                    FloatType::F32 => f32::decode(bits).map(|value| value.sqrt().encode()),
-                    FloatType::F64 => f64::decode(bits).map(|value| value.sqrt().encode()),
-                }
-                .map(|value| NativeOutput::Value(NativeValue::Scalar(value)))
-                .ok_or(NativeFault::InvalidScalar)
             }
             NativeInvoker::Failure(message) => Err(NativeFault::Failed(message)),
             NativeInvoker::Plain(invoke) | NativeInvoker::StringSlice(invoke) => invoke(cx, bases),

@@ -282,7 +282,11 @@ fn host_module() -> CodeMemory {
 fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [JitEntryFn; N] {
     let module = owner.0.get_mut().unwrap().as_mut().unwrap();
     let cancel = CancellationToken::default();
-    let ids = bodies.map(|body| lower::define(module, None, &body, &cancel).unwrap().0);
+    let ids = bodies.map(|body| {
+        lower::define(module, None, false, &body, &cancel)
+            .unwrap()
+            .0
+    });
     module.finalize_definitions().unwrap();
     array::from_fn(|i| {
         let code = module.get_finalized_function(ids[i]);

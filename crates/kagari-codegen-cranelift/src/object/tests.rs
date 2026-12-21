@@ -107,7 +107,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         }),
     ];
     let cancel = CancellationToken::default();
-    let (object, metadata) = backend.compile_object(&bodies, &cancel).unwrap();
+    let (object, metadata) = backend.compile_object(&bodies, &[], &cancel).unwrap();
     let [Some(large), None, Some(small)] = metadata.as_slice() else {
         panic!("expected exact projected body order");
     };
@@ -149,14 +149,14 @@ fn compact_object_rejects_cancellation_and_host_tuned_configuration() {
     let cancel = CancellationToken::default();
     let host = CraneliftBackend::for_host().unwrap();
     assert!(
-        host.emit_compact_object(&[], &cancel)
+        host.emit_compact_object(&[], &[], &cancel)
             .unwrap_err()
             .is_unsupported()
     );
 
     let baseline = CraneliftBackend::for_aot().unwrap();
     cancel.cancel();
-    let error = baseline.emit_compact_object(&[], &cancel).unwrap_err();
+    let error = baseline.emit_compact_object(&[], &[], &cancel).unwrap_err();
     assert_eq!(
         error.diagnostics[0].message,
         "Compact native compilation cancelled"

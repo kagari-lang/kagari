@@ -55,6 +55,7 @@ fn fingerprint() {
     let mut paths = vec![
         root.join("Cargo.toml"),
         root.join("Cargo.lock"),
+        root.join("crates/kagari-core-image/core.map"),
         manifest.join("build.rs"),
     ];
     for name in [

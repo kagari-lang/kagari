@@ -68,10 +68,12 @@ struct Captures {
 pub(crate) fn define(
     module: &mut impl Module,
     symbol: Option<&str>,
+    installed: bool,
     body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
-    let plan = Plan::new(Plan::direct_heap(module), Polls::collect(body));
+    let mut plan = Plan::new(Plan::direct_heap(module), Polls::collect(body));
+    plan.installed = installed;
     let code = define_linked(
         module,
         Output::Standalone(symbol),

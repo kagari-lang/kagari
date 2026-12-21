@@ -675,7 +675,7 @@ matrix remain CI gates. Executable SSA remains open.
 
 ### Standard library intrinsics
 
-**NI01 measured. NI02 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
+**NI01–NI02 implemented locally. NI03 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
 owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
 and the matched probes are starting evidence. No migration quota follows
 from the counts. Optimize the operation that survives in the caller.
@@ -859,6 +859,36 @@ including reload. Compare the same local working tree snapshot of
 `3ddeffa84a67c4807610e6b82739474a4cedb4a7`), built separately by
 package with the local SDK patch. The external lock needed offline
 resolution in a private copy. CI owns exhaustive tests and platforms.
+
+#### NI02 deployment evidence
+
+The original Cranelift object path replayed even selected scalar operations
+because standalone emission did not assume an installation. VM now
+executes sqrt through the same prepared scalar path as length, restoring
+outgoing banks and checking cancellation before result publication.
+[Scalar lowering](../crates/kagari-runtime/src/native/binding.rs) maps the
+prepared identity to Exec once. The JIT uses the actual linked adapter.
+[Offline compilation](../crates/kagari/src/program/aot.rs) selects exact
+direct scalar adapters from the trusted Core registration. Generic storage
+and callback plans still require installation. LLVM retains general calls.
+
+As in the [.NET 9 version boundary](#implementation-precedents), a whole
+cohort establishes the lifetime. Here the Core image seal, exact selector
+map and native build fingerprint bind the Rust implementation independently
+of the supplied KBC. Only affected bodies get a [guarded export](spec/aot.md#bundle-and-trust-contract).
+This dependency is part of the hashed DLL. The linker omits the entry for
+a different installation before checking required coverage. It still
+authorizes every import. Ordinary inner calls remain rebindable and no
+new Compact instruction or runtime check per call is needed.
+
+Under NI01 conditions sqrt took 53.55 / 1.22 / 1.21 ns and ASCII length
+39.87 / 0.49 / 0.64 ns. AOT went from 65,536 and 4,096 Native calls to
+zero for these loops. The length control retains one corpus selection.
+Local checks covered stripped differential installation and required entry,
+fixed-library patch rejection, retained callers, independent Native
+admission, signed zero and failed deployment. Structure, formatting,
+workspace Clippy and diff checks passed. Cross-target and full tests stay
+in CI.
 
 #### Later intrinsic work
 

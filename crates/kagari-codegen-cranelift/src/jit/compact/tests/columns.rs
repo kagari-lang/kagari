@@ -73,7 +73,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
     {
         let object = CraneliftBackend::for_aot()
             .unwrap()
-            .emit_compact_object(&bodies().map(Some), &CancellationToken::default())
+            .emit_compact_object(&bodies().map(Some), &[], &CancellationToken::default())
             .unwrap();
         assert!(matches!(object.bodies.as_slice(), [Some(_), Some(_)]));
     }

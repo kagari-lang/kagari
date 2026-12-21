@@ -1,5 +1,5 @@
 //! Prepare and atomically publish a trusted Windows x64 deployment bundle.
-use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, image_digest, read_bounded};
+use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, core_symbol, image_digest, read_bounded};
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -23,6 +23,7 @@ use kagari_exec::{
         symbol,
     },
 };
+use kagari_runtime::native::bundled::CompactProviders;
 use std::{
     env,
     ffi::OsString,
@@ -53,6 +54,7 @@ struct Export {
     function: u32,
     module: u32,
     entry_pc: u32,
+    requires_core: bool,
 }
 
 /// An exact bytecode package and the selected native exports before linking.
@@ -82,16 +84,31 @@ impl AotBuild {
             return Err(AotError("AOT bundle requires a bytecode package".into()));
         }
         let program = artifact.program();
-        let projected =
+        let mut projected =
             project_image(program, cancel).map_err(|error| AotError(error.to_string()))?;
         if projected.iter().all(Option::is_none) {
             return Ok(None);
         }
+        let mut dependent = Vec::new();
         let product = match backend {
             AotBackend::Cranelift => {
+                let core = CompactProviders::core(cancel).map_err(|e| AotError(e.to_string()))?;
+                for (index, body) in projected.iter_mut().enumerate() {
+                    check_cancel(cancel)?;
+                    if let Some(body) = body
+                        && core
+                            .specialize_core_body(program, FunctionRef::new(index), body, cancel)
+                            .map_err(|e| AotError(e.to_string()))?
+                    {
+                        dependent
+                            .try_reserve(1)
+                            .map_err(|e| AotError(e.to_string()))?;
+                        dependent.push(index);
+                    }
+                }
                 let object = CraneliftBackend::for_aot()
                     .map_err(|error| AotError(error.to_string()))?
-                    .emit_compact_object(&projected, cancel)
+                    .emit_compact_object(&projected, &dependent, cancel)
                     .map_err(backend_error)?;
                 if object.bytes.is_empty()
                     || object
@@ -111,17 +128,19 @@ impl AotBuild {
             ),
         };
         drop(projected);
-        Self::from_product(&artifact, product, cancel)
+        Self::from_product(&artifact, product, &dependent, cancel)
     }
 
     fn from_product(
         artifact: &CompactArtifact,
         product: Product,
+        dependent: &[usize],
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, AotError> {
         let program = artifact.program();
         let draft = program.program();
         let mut exports = Vec::new();
+        let mut dependent = dependent.iter().copied().peekable();
         let mut has_normal_entry = false;
         for index in 0..draft.functions.len() {
             check_cancel(cancel)?;
@@ -136,6 +155,7 @@ impl AotBuild {
             let module = program.owner_module(function).expect("verified body owner");
             has_normal_entry |= draft.entry == Some(function);
             exports.push(Export {
+                requires_core: dependent.next_if_eq(&index).is_some(),
                 function: index as u32,
                 module: module.index() as u32,
                 entry_pc: program
@@ -204,7 +224,12 @@ impl AotBuild {
             writeln!(definitions, "EXPORTS")?;
             for export in &self.exports {
                 check_cancel(cancel)?;
-                writeln!(definitions, "  {}", symbol(export.function))?;
+                let name = symbol(export.function);
+                if export.requires_core {
+                    writeln!(definitions, "  {}={name}", core_symbol(export.function))?;
+                } else {
+                    writeln!(definitions, "  {name}")?;
+                }
             }
             definitions.flush()?;
             drop(definitions);

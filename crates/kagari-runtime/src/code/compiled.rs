@@ -35,10 +35,7 @@ use crate::{
     heap::{GcHeap, storage::NativeTail},
     native::{
         array::PreparedBuffer,
-        binding::{
-            NativeInvoker, PreparedNativeCall, PreparedNativeResult, PreparedRefResult,
-            ScalarPrimitive,
-        },
+        binding::{NativeInvoker, PreparedNativeCall, PreparedNativeResult, PreparedRefResult},
     },
     vm::native::guard::GuardOperation,
 };
@@ -510,15 +507,7 @@ impl PreparedNativeCall {
                     dst: Some(dst),
                 }
             }
-            (NativeInvoker::Sqrt(width), JitSlot::Scalar(dst)) => {
-                InstalledOp::Intrinsic(Intrinsic::Sqrt(*width), dst)
-            }
-            (NativeInvoker::Scalar(kind), JitSlot::Scalar(dst)) => match kind {
-                ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength => {
-                    InstalledOp::Intrinsic(Intrinsic::Length, dst)
-                }
-                ScalarPrimitive::Read(element) => InstalledOp::ReadScalar(*element, dst),
-            },
+            (NativeInvoker::Scalar(kind), JitSlot::Scalar(dst)) => kind.lower(dst),
             (NativeInvoker::Guard(operation), JitSlot::Empty)
                 if matches!(self.result, PreparedNativeResult::Unit) =>
             {

@@ -1,0 +1,14 @@
+use core::num as _;
+use alloc::string::String;
+
+pub fn root(x: f64) -> f64 {
+    x.sqrt()
+}
+
+fn main() -> i32 {
+    "界".len() as i32
+}
+
+pub fn ordinary(x: i32) -> i32 {
+    x + 1
+}

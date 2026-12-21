@@ -17,7 +17,11 @@ use kagari_base::{
 };
 use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_core_image::{self as core_image, PAIR as CORE_PAIR};
-use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, host::HostCallPolicy};
+use kagari_exec::{
+    declarations::{NativeDeclaration, TypeDeclaration, host::HostCallPolicy},
+    ids::FunctionRef,
+    jit::{CallTarget, JitBody, JitInstruction},
+};
 use kagari_types::{declaration::FnSignatureCore, language::operation::NativeCallableRequirement};
 
 use crate::{
@@ -272,6 +276,43 @@ impl CompactProviders {
             RuntimeError::module_validation(format!("bundled Compact image: {error}"))
         })?;
         compact::install((image, CORE_PAIR.1), None, cancel)
+    }
+
+    /// Lower eligible calls in a verified body for a bundled Core deployment.
+    /// A true result requires a Core-dependent export and link-time admission.
+    /// The projection must be from this exact program and function.
+    pub fn specialize_core_body(
+        &self,
+        program: &VerifiedCompactProgram,
+        function: FunctionRef,
+        body: &mut JitBody,
+        cancel: &CancellationToken,
+    ) -> Result<bool, RuntimeError> {
+        if self.0.official_core.is_none() {
+            return Ok(false);
+        }
+        let owner = program.owner_module(function).expect("verified body owner");
+        let imports = &program.program().modules[owner.index()].native_imports;
+        let mut changed = false;
+        for block in &mut body.blocks {
+            check_cancel(cancel)?;
+            for op in &mut block.instructions {
+                check_cancel(cancel)?;
+                if let JitInstruction::Call(site) = *op
+                    && let CallTarget::Native(index) = site.target
+                    && let Some(dst) = site.scalar_result()
+                    && let Some(kind) = self.0.offline_scalar(&imports[index as usize])
+                {
+                    *op = JitInstruction::Primitive {
+                        pc: site.pc as usize,
+                        kind: kind.lower(dst),
+                        args: site.args,
+                    };
+                    changed = true;
+                }
+            }
+        }
+        Ok(changed)
     }
 
     /// Install an exact task method or pair constructor from the trusted Compact Core provider

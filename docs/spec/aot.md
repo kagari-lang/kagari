@@ -120,7 +120,19 @@ and other metadata are valid. See the [manifest owner](../../crates/kagari-exec/
 and [pre-load policy check](../../crates/kagari/src/aot/compact.rs).
 Each record names a program-wide function slot, owning module, entry word PC,
 reported machine stack bound and emitted text size. Export names are derived
-from the function slots (`kagari_compact_<function>`). The loader bounds reads
+from the function slots. Each reloadable export is either the ordinary
+`kagari_compact_<function>` or the Core-dependent
+`kagari_core_<function>`. The producer exports only one name. The latter
+binds the assumption to the digest-covered DLL itself. For example, a
+body lowering Core sqrt requires the exact bundled Core/Alloc provider
+cohort, including its binding map. Probe the ordinary symbol first,
+then the dependent one for reloadable images. Neither found is a load
+error. At link, omit dependent entries without that installation before
+checking required coverage. All imports still undergo normal authorization.
+Retained code uses that installation for its lifetime. Static LLVM output
+uses ordinary exports only.
+
+The loader bounds reads
 and preflights the fixed-width body count against the remaining manifest
 bytes before allocating. Body and module indexes use their encoded widths and
 must exist in the same independently verified bytecode. The manifest may
@@ -147,7 +159,7 @@ at distinct immutable paths.
 ## Unpublished build compatibility
 
 The SDK loader and producer check the format, ABI and build fingerprint. The
-fingerprint hashes normalized sources, Cargo manifests and the workspace
+fingerprint hashes normalized sources, the Core binding map, Cargo manifests and the workspace
 lockfile that define the executable/compiler/runtime/SDK contract. Ordinary
 changes invalidate disposable development bundles rather than requiring an ABI
 identifier bump. Old Poll-bearing images and native products must be regenerated,
