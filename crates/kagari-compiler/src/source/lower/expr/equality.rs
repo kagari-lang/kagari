@@ -9,7 +9,7 @@ use kagari_exec::{
     builtin_bridges::RuntimePrimitive, canonical, declarations::wire::leaf::NominalTyRecord,
     operations::BinaryOp,
 };
-use kagari_sema::language::semantics::ordering_type;
+use kagari_sema::{language::semantics::ordering_type, types::TyExt};
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
@@ -72,9 +72,7 @@ impl FunctionLowerer<'_, '_> {
         // Structural equality is an operation in the current body, not a
         // call to a generated target. Any selected member method is still an
         // ordinary call that resolves to its current implementation.
-        if protocol == Protocol::Hash
-            && matches!(plan, ProtocolPlan::Tuple(_) | ProtocolPlan::Enum(_))
-        {
+        if protocol == Protocol::Hash && matches!(plan, ProtocolPlan::Members) {
             let function = self.planner.enqueue_protocol(
                 &self.instance,
                 protocol,
@@ -139,35 +137,56 @@ impl FunctionLowerer<'_, '_> {
                 .lower_applied_operator(interface, ty.clone(), &method, args)?
                 .required("equality or hash result"),
             ProtocolPlan::Primitive => unreachable!(),
-            ProtocolPlan::Tuple(members) => {
-                let mut inputs = Vec::new();
-                for (index, member) in members.iter().enumerate() {
-                    let index = self.lower_constant(Constant::I32(index as i32), BuiltinType::I32);
-                    let mut values = Vec::new();
-                    for base in args {
-                        let dst = self.alloc_temp(self.semantic_type(member)?);
-                        self.emit(Instruction::ReadAggregateIndex {
-                            dst,
-                            base: *base,
-                            index,
-                        });
-                        values.push(dst);
+            ProtocolPlan::Members => match ty.kind() {
+                TyKind::Tuple(members) => {
+                    let mut inputs = Vec::new();
+                    for (index, member) in members.iter().enumerate() {
+                        let index =
+                            self.lower_constant(Constant::I32(index as i32), BuiltinType::I32);
+                        let mut values = Vec::new();
+                        for base in args {
+                            let dst = self.alloc_temp(self.semantic_type(member)?);
+                            self.emit(Instruction::ReadAggregateIndex {
+                                dst,
+                                base: *base,
+                                index,
+                            });
+                            values.push(dst);
+                        }
+                        inputs.push((member.clone(), values));
                     }
-                    inputs.push((member.clone(), values));
+                    self.combine_protocol(protocol, &inputs, None, depth)
                 }
-                self.combine_protocol(protocol, &inputs, None, depth)
-            }
-            ProtocolPlan::Enum(variants) => {
-                self.enum_protocol(protocol, ty, args, &variants, depth)
-            }
-            ProtocolPlan::Runtime => {
-                let intrinsic = if protocol == Protocol::PartialEq {
-                    RuntimePrimitive::ValueEq
-                } else {
-                    RuntimePrimitive::ValueHash
-                };
-                Ok(self.emit_intrinsic(intrinsic, args))
-            }
+                TyKind::Enum(nominal) => {
+                    let contract = self
+                        .planner
+                        .catalog
+                        .enumeration(&nominal.declaration)
+                        .ok_or(MirLoweringError::MissingBinding("enum protocol contract"))?;
+                    let substitution = contract
+                        .generic_params
+                        .iter()
+                        .cloned()
+                        .zip(nominal.arguments.iter().cloned())
+                        .collect();
+                    let variants = contract
+                        .variants
+                        .iter()
+                        .map(|variant| {
+                            (
+                                variant.slot,
+                                variant
+                                    .payload
+                                    .iter()
+                                    .map(|ty| ty.substitute(&substitution))
+                                    .collect(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    self.enum_protocol(protocol, ty, args, &variants, depth)
+                }
+                _ => unreachable!(),
+            },
         }
     }
 

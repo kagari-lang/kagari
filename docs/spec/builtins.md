@@ -568,6 +568,29 @@ There is no fallback for alternate spellings or for [script reflection](reflecti
 A same-named user function is an ordinary call; a non-callable local is a
 call-target error.
 
+### Derived Debug
+
+**Target contract for [built-in derive](syntax.md#built-in-derive).**
+An applicable [derived implementation](traits.md#derived-implementations)
+takes the same precedence over automatic Debug as a handwritten one. If its
+bounds fail for an application, ordinary automatic Debug remains available
+where supported. A trap in a selected method never retries with another method.
+Display is unchanged.
+
+The result uses the declared type name, variant name where present and
+labels for named fields. Examples include `Empty {}`,
+`PlayerKey { server: 2, id: 7 }`, `Event::Idle`, `Event::Move(2, 7)` and
+`Event::Hit { id: 7 }`. This exposes private fields too. Use a handwritten
+method to redact them.
+
+Read and format each direct member of the struct or active variant once in
+declaration order, using its selected Debug text verbatim. A tuple formatted
+by automatic Debug still inspects nested values as data. A trap preserves
+earlier effects and skips later members. Each formatting operation retains
+its [own limits](bytecode/instructions.md). Joining the parts uses the usual
+checked `u32` string length and cancellation rules, so the total may exceed
+the 1 MiB limit on an individual automatic formatting operation.
+
 ### Explicit String traversal
 
 String traversal uses explicit lazy `Iterator`/`Iterable` cursors:

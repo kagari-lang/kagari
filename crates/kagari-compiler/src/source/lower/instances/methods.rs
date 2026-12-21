@@ -25,7 +25,7 @@ use kagari_sema::{
 use kagari_types::{
     conversion,
     integer::IntegerOp,
-    language::Protocol,
+    language::{Protocol, binding::member_comparison},
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -280,7 +280,8 @@ impl InstancePlanner<'_> {
         let implementation = self.implementation_method(method, &interface, &receiver, bounds)?;
         if let Some(protocol) = protocol
             && protocol.equality_protocol()
-            && !matches!((receiver).kind(), TyKind::Trait(_) | TyKind::Parameter(_))
+            && (matches!(receiver.kind(), TyKind::Builtin(_) | TyKind::Tuple(_))
+                || matches!(receiver.kind(), TyKind::Enum(nominal) if member_comparison(&nominal.declaration)))
             && implementation.is_none()
         {
             return Ok(MethodPlan {

@@ -120,8 +120,8 @@ explicitly implement PartialEq using `self === other` for an object type.
 | Function / closure | No automatic comparison. |
 
 User Structs and enums opt into comparison, following Rust's explicit-implementation
-model. Memberwise derivation may be designed separately; this decision does not
-add derive syntax. Standard-library Option/Result retain their conditional
+model. The [derive proposal](#derived-comparison-and-hashing) preserves this
+opt-in. Standard-library Option/Result retain their conditional
 implementations even though they use enum representation. There is no automatic
 identity PartialEq, Eq or Hash; having an identity does not make an object a hash
 key. Explicit implementations and conditional content protocols retain Eq/Hash
@@ -255,18 +255,22 @@ concrete instantiation under their declared bounds:
 | Explicit implementations | `==` / `.eq()` | Eq and Hash eligibility |
 | --- | --- | --- |
 | None | Not comparable | Not a key |
+| Hash only | Not comparable | Can call `.hash()`, not a key |
 | PartialEq only | Custom comparison | No implicit Eq or Hash; not a key |
+| PartialEq and Hash | Custom comparison | Can call `.hash()`, no Eq, not a key |
 | PartialEq and Eq | Custom comparison | Explicit Eq, no implicit Hash; not a key |
 | PartialEq, Eq and Hash | Custom comparison | Explicit Eq and custom Hash; key eligible |
 
-PartialEq, Eq and Hash are separate opt-ins. Eq requires PartialEq; Hash requires
-the complete PartialEq/Eq/Hash set for key use. Eq-only and Hash-only declarations
-without their required protocols are rejected. Comparison alone does not require Hash.
+Eq requires PartialEq under the same assumptions. Hash is independent of both.
+For example, a wrapper may implement Hash for `T: Hash` and Eq for `T: Eq` when
+it also implements PartialEq for `T: PartialEq`. Only instantiations satisfying
+both Eq and Hash qualify as HashMap keys or HashSet elements. Wherever comparison
+and hashing are both available, equal values must hash alike.
 
-An explicit enum comparison defines the entire comparison, including whether
+A handwritten enum comparison defines the entire comparison, including whether
 different variants are equal. Its custom hash must agree; the runtime does not
 prepend a variant tag or perform a variant inequality check before calling it.
-An explicit implementation is checked under its declared bounds, without an
+A handwritten implementation is checked under its declared bounds, without an
 automatic requirement that every payload implement the same protocol.
 
 Custom comparison does not change GC ownership, shallow copies or identity
@@ -288,8 +292,8 @@ hashing also includes enum and variant identity. A Tuple or eligible core enum
 implements PartialEq, Eq or Hash only when all member types support the
 corresponding protocol. This checks every enum variant, not only the currently
 constructed variant. Core Option, Result, Ordering, Bound and ControlFlow follow these rules.
-The all-members rule applies to default implementations, not explicit enum
-overrides. Floats retain PartialEq without Eq or Hash when nested in a composite.
+A handwritten enum override may ignore members. Floats retain PartialEq
+without Eq or Hash when nested in a composite.
 
 For example, Option composes explicit member comparison:
 
@@ -336,6 +340,32 @@ impl Hash for Identifier {
 Local(42) and Remote(42) now compare equal and hash equally, including inside a
 Tuple, Option or a Set. Without these implementations Identifier cannot compare
 or hash. The custom hash does not include the variant.
+
+### Derived comparison and hashing
+
+**Target contract for [built-in derive](syntax.md#built-in-derive).**
+These [explicit implementations](traits.md#derived-implementations) use
+member composition. Derived `PartialEq` compares fields in declaration order,
+reading the left and right values immediately before each comparison. A
+mismatch skips all later reads. For `PlayerKey`, the body acts like
+`self.server == other.server && self.id == other.id`. Even a comparison of
+an object with itself runs the member comparisons. An empty struct compares
+equal. Enum tags must match before comparing the active payload. Two values
+of the same unit variant compare equal.
+
+Derived `Hash` reads and hashes each field once in declaration order and
+combines the results, using the empty sequence for an empty struct. Enum
+hashes include symbolic enum and variant identity and only the active payload.
+For either method an earlier callback may mutate a later field through an
+alias. A trap stops evaluation and preserves completed effects. Recursive
+values follow ordinary call depth and cancellation rules without cycle detection.
+
+The [equal-key law](#hash-containers-and-user-obligations) still applies.
+For example, if a handwritten comparison ignores `server` but the generated
+hash includes it, equal keys may end up in different buckets. The linter
+warns by default when a derived `Hash` overlaps a handwritten `PartialEq`
+in the package. Derive both or implement both consistently. Standalone
+`Hash` receives no such warning.
 
 ### Execution paths
 

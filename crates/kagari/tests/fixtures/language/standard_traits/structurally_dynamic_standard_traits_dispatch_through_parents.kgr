@@ -9,7 +9,7 @@ trait Inspect: Debug + Display + Hash {
 }
 
 struct Item {
-    val value: i32
+    val value: i32,
 }
 
 impl Debug for Item {
@@ -30,14 +30,6 @@ impl Hash for Item {
         self.value.hash()
     }
 }
-
-impl PartialEq for Item {
-    fn eq(self, other: Self) -> bool {
-        self.value == other.value
-    }
-}
-
-impl Eq for Item {}
 
 impl Inspect for Item {}
 

@@ -1,8 +1,8 @@
 # Built-in derive for Script types
 
-**Implementation plan · DR00–DR09.** The next step is DR00. The independent
+**Implementation plan · DR00–DR09.** DR00 establishes the independent
 [Hash contract](spec/value-semantics.md#explicit-struct-and-enum-implementations)
-is a separate prerequisite. Today `#[derive(...)]` still produces
+and the handwritten controls. Today `#[derive(...)]` still produces
 `E0059`. Examples below describe the target. The
 [roadmap](implementation-roadmap.md#implementation-order) owns scheduling.
 
@@ -87,7 +87,7 @@ The compiler cannot prove that arbitrary code obeys the
 [equal-hash law](spec/value-semantics.md#hash-containers-and-user-obligations).
 For example, comparison by `id` alone treats two labels for one player as equal.
 A generated hash that also uses `label` can put the two keys in different buckets.
-**Recommended default for DR00.** Warn through the linter when generated `Hash`
+**Policy.** Warn through the linter when generated `Hash`
 overlaps handwritten `PartialEq` on the same receiver. Recommend implementing
 both manually or deriving both. Keep standalone `Hash` legal and warning-free.
 Handwritten hashes still carry the same law. A hash may ignore a field that
@@ -276,7 +276,7 @@ can misclassify that tuple. The enum failure needs its own MIR trace.
 Recheck both on a fresh build in DR00. This probe used a prebuilt binary
 and establishes neither a single cause nor a passing current build.
 
-**Sequence.** All ten steps are pending. Complete DR00 first. DR01–DR03
+**Sequence.** DR01–DR03
 supply one checked input to DR04–DR06. DR07 integrates those methods with
 independent consumers. DR08 completes tools. DR09 closes acceptance.
 Keep DR01–DR06 internal to the implementation branch. Exercise pending
@@ -287,6 +287,45 @@ paths. If a slice cannot build separately, land it with its direct
 consumer. No public feature flag, placeholder body or unchecked stub.
 
 ### DR00 · Freeze the contract and establish controls
+
+**Implementation.** Adopt the four names and the mixed implementation warning
+in the [target spec](spec/syntax.md#built-in-derive). The starting worktree
+already removed the second parent proof and changed Core's Hash docs and
+images. Keep the ordinary supertrait check and independent key constraints.
+
+Fresh Windows dev `kg run` reproduced the table above and the same failure
+for `through(Some(x))`. The old PartialEq probe selected primitive hashing
+for the whole tuple. MIR admits a concrete tuple but Compact rejects its
+object leaf. Option already selected enum composition. Its Some arm instead
+emitted ValueHash **on Leaf**, rejected by [MIR native validation](../crates/kagari-mir/src/program/native.rs).
+Use the existing Compact tuple operand shape for the primitive shortcut.
+Dispatch other leaves through the requested method and expand only tuples
+and intrinsic Core enums. This deletes both payload prewalks, their visited
+set and its node count. The bounded tuple scan, checked instance type limits,
+composition depth, cancellation and both independent validators remain.
+All six Hash-only runs now return 41. The stripped fixture also compares
+an explicit generic enum ignoring a float with an application having PartialEq.
+
+For the handwritten controls, `implementation_method` selects the named
+definition. Lifecycle seeding includes PlayerKey's non-generic methods,
+while Tagged applications enter through demand. Interface tables reference
+ordinary targets. Library projection retains generic template facts and
+separates ordinary body references. Update alignment matches written headers
+and `changes::retain` reuses installed applications. This is a code trace.
+Source deletion and live edits of generated methods are tested in DR07.
+
+**Local acceptance passed.** The standard_traits command below ran the
+19 executable fixtures, including PlayerKey's exact text, replacement
+and lookup. The same compact_composition binary passed
+`formatter_fault_precedes_later_operands` and
+`callbacks_preserve_effects_and_leave_the_actor_reusable` for trap sites,
+effects and recovery. `cargo test -p kagari-compiler --lib hash_interface`
+passed both boxed tuple controls. Three kagari-sema library tests covered
+container annotations, explicit trait names and impl header evidence.
+`kg check` reported E0225 for missing Eq on each container under T: Hash.
+The standard image generator with stdlib,std-log and `--check`, fixture
+format and language coverage checks, structure, workspace format, workspace
+Clippy and diff checks passed. Exhaustive matrices stay with CI.
 
 * Settle the four-name list, single-list syntax, exact target kinds, private
   fields, manual mixing warning and automatic Debug precedence described

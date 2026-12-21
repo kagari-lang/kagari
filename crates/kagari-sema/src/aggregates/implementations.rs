@@ -247,94 +247,49 @@ impl ImplementationMatch {
     }
 }
 
-impl<'a> CatalogView<'a> {
-    /// Additional protocol semantics, independent of the package orphan check.
-    pub fn standard_override_error(
-        &self,
-
-        implementation: &ImplementationSignature,
-        cancel: &CancellationToken,
-    ) -> Result<Option<&'static str>, Cancelled> {
-        cancel.check()?;
-        let protocol = Protocol::from_definition(&implementation.trait_type.declaration);
-        if is_library_forwarding_trait(&implementation.trait_type.declaration) {
-            return Ok((!forwarding::canonical_header(implementation))
-                .then_some("only the canonical core::convert blanket implementation is allowed"));
-        }
-        if matches!((implementation.for_type).kind(), TyKind::Parameter(_))
-            && protocol.is_some_and(|kind| kind != Protocol::From)
-        {
-            return Ok(Some(
-                "a standard protocol implementation cannot have a bare receiver parameter",
-            ));
-        }
-        if protocol == Some(Protocol::From)
-            && implementation
-                .trait_type
-                .arguments
-                .first()
-                .is_some_and(|input| {
-                    if input == &implementation.for_type {
-                        return true;
+/// Protocol-specific restrictions. The ordinary supertrait check handles parents.
+pub(crate) fn standard_override_error(
+    implementation: &ImplementationSignature,
+) -> Option<&'static str> {
+    let protocol = Protocol::from_definition(&implementation.trait_type.declaration);
+    if is_library_forwarding_trait(&implementation.trait_type.declaration) {
+        return (!forwarding::canonical_header(implementation))
+            .then_some("only the canonical core::convert blanket implementation is allowed");
+    }
+    if matches!((implementation.for_type).kind(), TyKind::Parameter(_))
+        && protocol.is_some_and(|kind| kind != Protocol::From)
+    {
+        return Some("a standard protocol implementation cannot have a bare receiver parameter");
+    }
+    if protocol == Some(Protocol::From)
+        && implementation
+            .trait_type
+            .arguments
+            .first()
+            .is_some_and(|input| {
+                if input == &implementation.for_type {
+                    return true;
+                }
+                match (input.kind(), implementation.for_type.kind()) {
+                    (TyKind::Parameter(_), _) => {
+                        !occurs_in_constructor(input, &implementation.for_type)
                     }
-                    match (input.kind(), implementation.for_type.kind()) {
-                        (TyKind::Parameter(_), _) => {
-                            !occurs_in_constructor(input, &implementation.for_type)
-                        }
-                        (_, TyKind::Parameter(_)) => {
-                            !occurs_in_constructor(&implementation.for_type, input)
-                        }
-                        _ => possibly_overlapping_impls(input, &implementation.for_type),
+                    (_, TyKind::Parameter(_)) => {
+                        !occurs_in_constructor(&implementation.for_type, input)
                     }
-                })
-        {
-            return Ok(Some("identity From<T> for T is supplied by the language"));
-        }
-
-        let Some(protocol) = protocol else {
-            return Ok(None);
-        };
-
-        if matches!(protocol, Protocol::Debug | Protocol::Display) {
-            return Ok(
-                matches!((implementation.for_type).kind(), TyKind::Builtin(_))
-                    .then_some("formatting for primitive types is supplied by the language"),
-            );
-        }
-
-        if !protocol.equality_protocol() {
-            return Ok(None);
-        }
-        for required in [Protocol::PartialEq, Protocol::Eq] {
-            if protocol == Protocol::PartialEq
-                || protocol == Protocol::Eq && required == Protocol::Eq
-            {
-                continue;
-            }
-            let selection = required.nominal(self).map(|interface| {
-                self.concrete_interface_implementation(
-                    &interface,
-                    &implementation.for_type,
-                    &implementation.bounds,
-                    ImplementationSearchLimits {
-                        max_checks: 4096,
-                        max_depth: 64,
-                    },
-                    cancel,
-                )
-            });
-            if matches!(selection, Some(Err(ImplementationSearchError::Cancelled))) {
-                return Err(Cancelled);
-            }
-            if !matches!(selection, Some(Ok(Some(_)))) {
-                return Ok(Some(
-                    "custom Eq requires explicit PartialEq; custom Hash requires explicit PartialEq and Eq under the same bounds",
-                ));
-            }
-        }
-        Ok(None)
+                    _ => possibly_overlapping_impls(input, &implementation.for_type),
+                }
+            })
+    {
+        return Some("identity From<T> for T is supplied by the language");
     }
 
+    (matches!(protocol, Some(Protocol::Debug | Protocol::Display))
+        && matches!(implementation.for_type.kind(), TyKind::Builtin(_)))
+    .then_some("formatting for primitive types is supplied by the language")
+}
+
+impl<'a> CatalogView<'a> {
     /// Checks a standard protocol with 4,096 candidate checks and depth 64; an exhausted search returns false.
     pub fn standard_protocol_holds(
         &self,

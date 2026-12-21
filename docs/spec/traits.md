@@ -438,8 +438,8 @@ fn negate_to_output<T: Neg>(value: T) -> T::Output { -value }
 ```
 
 These bounds admit user-defined implementations, not just primitive numbers.
-Comparison requires PartialOrd, or Ord when a total order is required; hashing
-requires Eq + Hash, and equality requires PartialEq. No broad numeric bound
+Comparison requires PartialOrd, or Ord when a total order is required. Computing
+a hash requires Hash alone. Equality requires PartialEq. No broad numeric bound
 implicitly grants unrelated arithmetic or comparison operations. SignedNumber and
 OrderedNumber have no special meaning: without a declaration they are unknown
 traits, and user declarations with those names are ordinary traits. Operators
@@ -956,6 +956,43 @@ including unused sibling dependencies. Portable named impl headers undergo the
 same orphan and conservative overlap checks. There is no declaration-order priority,
 specialization or negative impl.
 
+### Derived implementations
+
+**Target contract for [built-in derive](syntax.md#built-in-derive).** Each
+requested protocol contributes one implementation in the type's declaring
+module. The same coherence rules apply to handwritten and derived headers.
+An overlap for the same trait, including one in a sibling module, is an error
+at both declaration sites.
+
+| Request | Required for each declared member | Supplied method |
+| --- | --- | --- |
+| [Debug](builtins.md#derived-debug) | Debug | `fn debug(self) -> String` |
+| [PartialEq](value-semantics.md#derived-comparison-and-hashing) | PartialEq | `fn eq(self, other: Self) -> bool` |
+| Eq | Eq | None |
+| [Hash](value-semantics.md#derived-comparison-and-hashing) | Hash | `fn hash(self) -> i64` |
+
+Each implementation retains the type's own constraints and adds only its
+protocol's member requirements. Every field and every variant payload counts,
+including private, mutable and [uninhabited](syntax.md#never-type) members.
+Check closed requirements at the declaration, even on unused variants.
+For example, a payload of type `f64` rules out derived `Eq` and `Hash`.
+Apply open predicates when selecting the implementation. A field of type
+`Wrapper<T>` requires `Wrapper<T>: Hash` for a derived hash. An unconditional
+implementation on the wrapper suffices. An unused parameter gets no new bound,
+and the type itself remains usable without the derived bounds.
+
+For `#[derive(Hash)] enum Chain<T> { End, Next(T, Chain<T>) }`, the header
+is equivalent to `impl<T: Hash> Hash for Chain<T>`. Recursive calls within a
+group of derived implementations share the group's external obligations,
+translated to each receiver's parameters. A cycle cannot prove a missing
+external bound. Recursion that forces unbounded growth of these requirements
+is rejected.
+
+The enclosing type must separately satisfy `PartialEq` under the derived
+`Eq` bounds. A handwritten parent can suffice. Requesting `Eq` alone never
+generates that parent. Requesting `Hash` alone is valid and grants no equality.
+The usual [interface compatibility rules](#interface-compatibility-rules) apply.
+
 ## Host Interoperability
 
 Traits and host object integration are separate concerns.
@@ -1255,8 +1292,9 @@ and Iterator/Iterable, are listed alongside the six optional collection interfac
 static method resolution. Intrinsic implementations are compiler/runtime owned;
 user definitions named Eq or Debug do not gain intrinsic behavior. Script Structs
 and enums may explicitly implement PartialEq/Eq/Hash under the [package orphan rule](#coherence-guidance).
-Eq requires PartialEq, and custom Hash requires both. Generic impl bounds must
-establish those requirements. There are no identity defaults or implicit user-enum
+Eq inherits PartialEq, which must hold under the Eq implementation's bounds.
+Hash has no supertraits. HashMap keys and HashSet elements require both Eq and
+Hash for the concrete type. There are no identity defaults or implicit user-enum
 comparison. The [equality and hashing contract](value-semantics.md#equality-and-hashing)
 defines conditional library implementations, member composition, custom key
 callbacks and key stability.

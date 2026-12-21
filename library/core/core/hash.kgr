@@ -4,9 +4,9 @@
 /// narrow the search, then tests equality: unequal keys can have the same code.
 /// If `a == b`, however, `a.hash() == b.hash()` must hold.
 ///
-/// Implement `PartialEq`, `Eq` and `Hash` in the key type's defining module for
-/// the same receiver under the same bounds. Choose the hash inputs to agree with
-/// `eq`: if equality ignores a display label, hashing must ignore it too.
+/// Implement `Hash` alone to compute a code. Using a type as a `HashMap` key
+/// or a `HashSet` element also requires `Eq`, which extends `PartialEq`.
+/// If equality ignores a display label, hashing must ignore it too.
 /// The compiler checks the implementations, not the results they return.
 ///
 /// While a key is stored, keep its equality and hash stable, even through aliases

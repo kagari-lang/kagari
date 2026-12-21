@@ -3,7 +3,7 @@ use std::collections::{HashSet};
 use std::hash::{Hash};
 
 struct Key<T> {
-    val value: T
+    val value: T,
 }
 
 impl<T: PartialEq> PartialEq for Key<T> {
@@ -14,7 +14,7 @@ impl<T: PartialEq> PartialEq for Key<T> {
 
 impl<T: Eq> Eq for Key<T> {}
 
-impl<T: Eq + Hash> Hash for Key<T> {
+impl<T: Hash> Hash for Key<T> {
     fn hash(self) -> i64 {
         self.value.hash()
     }
@@ -22,7 +22,7 @@ impl<T: Eq + Hash> Hash for Key<T> {
 
 enum Chain {
     End,
-    Next(Key<i32>, Chain)
+    Next(Key<i32>, Chain),
 }
 
 impl PartialEq for Chain {
@@ -30,7 +30,7 @@ impl PartialEq for Chain {
         match (self, other) {
             (Chain::End, Chain::End) => true,
             (Chain::Next(a, tail), Chain::Next(b, rest)) => a == b && tail == rest,
-            _ => false
+            _ => false,
         }
     }
 }
@@ -41,7 +41,7 @@ impl Hash for Chain {
     fn hash(self) -> i64 {
         match self {
             Chain::End => 0i64,
-            Chain::Next(key, tail) => key.hash() + tail.hash()
+            Chain::Next(key, tail) => key.hash() + tail.hash(),
         }
     }
 }

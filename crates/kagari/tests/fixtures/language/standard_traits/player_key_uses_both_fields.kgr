@@ -1,0 +1,64 @@
+use std::collections::HashMap;
+
+use std::fmt::Debug;
+
+use std::hash::Hash;
+
+struct PlayerKey {
+    val server: i32,
+    val id: i64,
+}
+
+impl PartialEq for PlayerKey {
+    fn eq(self, other: Self) -> bool {
+        self.server == other.server && self.id == other.id
+    }
+}
+
+impl Eq for PlayerKey {}
+
+impl Hash for PlayerKey {
+    fn hash(self) -> i64 {
+        (self.server.hash(), self.id.hash()).hash()
+    }
+}
+
+impl Debug for PlayerKey {
+    fn debug(self) -> String {
+        val server = self.server;
+        val id = self.id;
+        "PlayerKey {{ server: {server:?}, id: {id:?} }}"
+    }
+}
+
+fn inspect<T: Eq + Hash + Debug>(left: T, right: T) -> bool {
+    val text: Debug = left;
+    val key: Hash = right;
+    left == right &&
+        left.hash() == key.hash() &&
+        text.debug() == r"PlayerKey { server: 2, id: 7 }" &&
+        left.debug() == right.debug()
+}
+
+fn main() -> i32 {
+    val a = PlayerKey { server: 2, id: 7i64 };
+    val b = PlayerKey { server: 2, id: 7i64 };
+    if a === b ||
+        !inspect(a, b) ||
+        a.hash() != b.hash() ||
+        a.debug() != r"PlayerKey { server: 2, id: 7 }" {
+        return 1;
+    }
+    if a == (PlayerKey { server: 1, id: 7i64 }) || a == (PlayerKey { server: 2, id: 8i64 }) {
+        return 2;
+    }
+    val map: HashMap<PlayerKey, i32> = HashMap::new();
+    map.insert(a, 7);
+    if map.insert(b, 42) != Some(7) || map.len() != 1u64 {
+        return 3;
+    }
+    match map.get(PlayerKey { server: 2, id: 7i64 }) {
+        Some(result) => result,
+        None => 0,
+    }
+}

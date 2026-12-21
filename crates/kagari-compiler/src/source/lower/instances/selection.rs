@@ -1,6 +1,7 @@
 //! Instantiate assumptions and select implementations within the compilation budget.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::identity::definition::DefinitionId;
+use kagari_bytecode::word::hashing::HashInput;
 use kagari_sema::{
     aggregates::implementations::{
         ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
@@ -18,7 +19,7 @@ use kagari_types::{
         substitution::TypeTransformError,
     },
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Select primitive, explicit or memberwise lowering for a checked equality/hash operation.
 pub(crate) enum ProtocolPlan {
@@ -27,9 +28,7 @@ pub(crate) enum ProtocolPlan {
         interface: NominalTy,
         method: DefinitionId,
     },
-    Tuple(Vec<Ty>),
-    Enum(Vec<(usize, Vec<Ty>)>),
-    Runtime,
+    Members,
 }
 
 impl InstancePlanner<'_> {
@@ -134,33 +133,20 @@ impl InstancePlanner<'_> {
         ty: &Ty,
         bounds: &GenericBounds,
     ) -> Result<ProtocolPlan, MirLoweringError> {
-        let dynamic = if let TyKind::Trait(child) = ty.kind() {
-            self.dynamic_ancestry(child, ty)?
-                .iter()
-                .any(|parent| Protocol::from_definition(&parent.declaration) == Some(protocol))
-        } else {
-            false
-        };
-        if !matches!((ty).kind(), TyKind::Parameter(_))
-            && !dynamic
-            && !self.has_custom_protocol(ty, bounds)?
-        {
-            let members = match protocol {
-                Protocol::PartialEq => match ty.kind() {
-                    TyKind::Tuple(_) => true,
-                    TyKind::Enum(nominal) => member_comparison(&nominal.declaration),
-                    _ => false,
-                },
-                // A Core enum's selected variant uses a symbolic tag. Lower it
-                // explicitly even inside an otherwise primitive tuple.
-                Protocol::Hash => contains_core_enum(ty),
-                _ => false,
-            };
-            return if members {
-                self.member_protocol_plan(ty)
-            } else {
-                Ok(ProtocolPlan::Primitive)
-            };
+        // Only closed primitive tuples can go straight to Compact hashing.
+        // Select each other leaf at its use, without searching its payload first.
+        match ty.kind() {
+            TyKind::Builtin(_) => return Ok(ProtocolPlan::Primitive),
+            TyKind::Tuple(_) => {
+                return Ok(
+                    if protocol == Protocol::Hash && HashInput::tuple_parts(ty).is_some() {
+                        ProtocolPlan::Primitive
+                    } else {
+                        ProtocolPlan::Members
+                    },
+                );
+            }
+            _ => {}
         }
         let interface = protocol
             .nominal(self.catalog)
@@ -173,50 +159,16 @@ impl InstancePlanner<'_> {
             .and_then(|contract| contract.methods.first())
             .map(|method| method.id.clone())
             .ok_or(MirLoweringError::MissingBinding("checked protocol method"))?;
-        if matches!((ty).kind(), TyKind::Parameter(_))
-            || dynamic
-            || self
+        // Only Core enums can supply an intrinsic fallback to a nominal method.
+        if let TyKind::Enum(nominal) = ty.kind()
+            && member_comparison(&nominal.declaration)
+            && self
                 .implementation_method(&method, &interface, ty, bounds)?
-                .is_some()
+                .is_none()
         {
-            return Ok(ProtocolPlan::Method { interface, method });
+            return Ok(ProtocolPlan::Members);
         }
-        self.member_protocol_plan(ty)
-    }
-
-    fn member_protocol_plan(&self, ty: &Ty) -> Result<ProtocolPlan, MirLoweringError> {
-        Ok(match ty.kind() {
-            TyKind::Tuple(members) => ProtocolPlan::Tuple(members.clone()),
-            TyKind::Enum(nominal) => {
-                let contract = self
-                    .catalog
-                    .enumeration(&nominal.declaration)
-                    .ok_or(MirLoweringError::MissingBinding("enum protocol contract"))?;
-                let substitution = contract
-                    .generic_params
-                    .iter()
-                    .cloned()
-                    .zip(nominal.arguments.iter().cloned())
-                    .collect();
-                ProtocolPlan::Enum(
-                    contract
-                        .variants
-                        .iter()
-                        .map(|variant| {
-                            (
-                                variant.slot,
-                                variant
-                                    .payload
-                                    .iter()
-                                    .map(|ty| ty.substitute(&substitution))
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                )
-            }
-            _ => ProtocolPlan::Runtime,
-        })
+        Ok(ProtocolPlan::Method { interface, method })
     }
 
     pub(crate) fn implementation_bounds(
@@ -258,79 +210,5 @@ impl InstancePlanner<'_> {
                 cancel: &self.options.cancel,
             },
         )?)
-    }
-
-    fn has_custom_protocol(
-        &self,
-        ty: &Ty,
-        bounds: &GenericBounds,
-    ) -> Result<bool, MirLoweringError> {
-        let mut pending = vec![ty.clone()];
-        let mut seen = HashSet::new();
-        while let Some(ty) = pending.pop() {
-            self.check()?;
-            if !seen.insert(ty.clone()) {
-                continue;
-            }
-            if seen.len() > self.options.max_type_nodes {
-                return Err(MirLoweringError::UnsupportedExpr(
-                    "protocol composition exceeds type node limit",
-                ));
-            }
-            match ty.kind() {
-                TyKind::Trait(_) | TyKind::Parameter(_) => return Ok(true),
-                TyKind::Array(_)
-                | TyKind::NativeObject(_)
-                | TyKind::Struct(_)
-                | TyKind::Enum(_) => {
-                    // Primitive member composition needs no method import.
-                    // A checked explicit implementation requires its callable.
-                    if self
-                        .catalog
-                        .concrete_interface_implementation(
-                            &Protocol::PartialEq
-                                .nominal(self.catalog)
-                                .expect("registered protocol identity"),
-                            &ty,
-                            bounds,
-                            ImplementationSearchLimits {
-                                max_checks: self.options.max_type_nodes,
-                                max_depth: self.options.max_type_depth,
-                            },
-                            &self.options.cancel,
-                        )?
-                        .is_some()
-                    {
-                        return Ok(true);
-                    }
-                    if let TyKind::Enum(n) = ty.kind()
-                        && let Some(contract) = self.catalog.enumeration(&n.declaration)
-                    {
-                        let substitution = contract
-                            .generic_params
-                            .iter()
-                            .cloned()
-                            .zip(n.arguments.iter().cloned())
-                            .collect();
-                        pending.extend(
-                            contract.variants.iter().flat_map(|v| {
-                                v.payload.iter().map(|t| t.substitute(&substitution))
-                            }),
-                        );
-                    }
-                }
-                TyKind::Tuple(members) => pending.extend(members.iter().cloned()),
-                _ => {}
-            }
-        }
-        Ok(false)
-    }
-}
-
-fn contains_core_enum(ty: &Ty) -> bool {
-    match ty.kind() {
-        TyKind::Enum(nominal) => member_comparison(&nominal.declaration),
-        TyKind::Tuple(fields) => fields.iter().any(contains_core_enum),
-        _ => false,
     }
 }

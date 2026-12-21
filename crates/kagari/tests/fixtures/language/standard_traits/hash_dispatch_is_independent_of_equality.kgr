@@ -1,0 +1,69 @@
+use std::hash::Hash;
+
+struct Leaf {
+    var calls: i32,
+}
+
+impl Hash for Leaf {
+    fn hash(self) -> i64 {
+        self.calls += 1;
+        7i64
+    }
+}
+
+enum Tagged<T> {
+    Item(Leaf, T),
+}
+
+impl<T> Hash for Tagged<T> {
+    fn hash(self) -> i64 {
+        match self {
+            Tagged::Item(leaf, _) => leaf.hash(),
+        }
+    }
+}
+
+impl PartialEq for Tagged<i32> {
+    fn eq(self, other: Self) -> bool {
+        match (self, other) {
+            (Tagged::Item(_, a), Tagged::Item(_, b)) => a == b,
+        }
+    }
+}
+
+fn through<T: Hash>(x: T) -> i64 {
+    x.hash()
+}
+
+fn check<T>(leaf: Leaf, value: Tagged<T>) -> bool {
+    leaf.calls = 0;
+    val tuple = (value, 1).hash();
+    if leaf.calls != 1 || through((value, 1)) != tuple || leaf.calls != 2 {
+        return false;
+    }
+    val present = Some(value).hash();
+    if leaf.calls != 3 || through(Some(value)) != present || leaf.calls != 4 {
+        return false;
+    }
+    val erased: Hash = Some(value);
+    erased.hash() == present && leaf.calls == 5
+}
+
+fn main() -> i32 {
+    val x = Leaf { calls: 0 };
+    if x.hash() != 7i64 || x.calls != 1 || through(x) != 7i64 || x.calls != 2 {
+        return 1;
+    }
+    val tuple = (x, 1).hash();
+    if x.calls != 3 || through((x, 1)) != tuple || x.calls != 4 {
+        return 2;
+    }
+    val present = Some(x).hash();
+    if x.calls != 5 || through(Some(x)) != present || x.calls != 6 {
+        return 3;
+    }
+    if !check(x, Tagged::Item(x, 2.5f64)) || !check(x, Tagged::Item(x, 2)) {
+        return 4;
+    }
+    42
+}

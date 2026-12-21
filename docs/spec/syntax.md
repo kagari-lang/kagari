@@ -423,6 +423,35 @@ Notes:
 - public top-level items form the module's public interface
 - `pub(super)` makes an item available to the parent module tree; `pub(crate)` makes it available throughout the current package. `pub(in path)` remains unsupported
 
+#### Built-in derive
+
+**Target syntax.** Ordinary checking currently rejects `derive` with `E0059`.
+The target permits one outer list on a Script struct or enum, including generic
+and empty declarations.
+
+```kagari
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct PlayerKey {
+    val server: i32,
+    val id: i64,
+}
+
+#[derive(Debug, Hash,)]
+enum Event<T> { Idle, Move(T, T), Hit { id: T } }
+```
+
+The list must contain at least one unqualified name from `Debug`, `PartialEq`,
+`Eq` and `Hash`. Order is immaterial and a trailing comma is allowed. Duplicate
+lists or names, unsupported names, qualified paths, literals, named arguments
+and nested lists are errors. An invalid request list supplies no implementations.
+No other target is eligible, including fields, variants, aliases, traits, impls,
+functions, Host handles and Native types.
+
+These names select the [Core protocols](traits.md#standard-protocol-identities)
+directly, even if a local trait or import alias has the same name. Method calls
+still follow ordinary scope and selection rules. See the
+[implementation requirements](traits.md#derived-implementations).
+
 ### Functions
 
 ```ebnf

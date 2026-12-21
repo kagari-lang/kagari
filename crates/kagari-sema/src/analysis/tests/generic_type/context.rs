@@ -340,53 +340,63 @@ fn earlier_constructor_members_supply_context_to_later_members() {
 
 #[test]
 fn local_container_annotations_enforce_the_same_key_bounds_as_signatures() {
-    for (source, valid) in [
+    for (source, key, missing) in [
         (
             "use std::collections::HashMap; fn main() { val value: HashMap<f32, i32> = HashMap::new(); }",
-            false,
+            "f32",
+            &["Eq", "Hash"][..],
         ),
         (
             "use std::collections::{HashSet};\nfn main() { val value: HashSet<f32> = HashSet::new(); }",
-            false,
+            "f32",
+            &["Eq", "Hash"],
         ),
         (
             "use std::collections::HashMap; fn main() { val value: Vec<HashMap<f32, i32>> = Vec::from([]); }",
-            false,
+            "f32",
+            &["Eq", "Hash"],
         ),
         (
             "use std::collections::{HashSet};\nfn make<T>() { val value: HashSet<T> = HashSet::new(); }",
-            false,
+            "T",
+            &["Eq", "Hash"],
+        ),
+        (
+            "use std::collections::HashMap; use std::hash::Hash; fn make<T: Hash>() { val value: HashMap<T, i32> = HashMap::new(); }",
+            "T",
+            &["Eq"],
         ),
         (
             "use std::collections::{HashSet};\nuse std::hash::{Hash};\nfn make<T: Eq + Hash>() { val value: HashSet<T> = HashSet::new(); }",
-            true,
+            "T",
+            &[],
         ),
         (
             "use std::collections::HashMap; fn main() { val value: HashMap<i32, bool> = HashMap::new(); }",
-            true,
+            "i32",
+            &[],
         ),
     ] {
         let analysis = analyze_with_standard(&SourceFile::new("key-context.kgr", source))
             .expect("installed declaration analysis");
+        let valid = missing.is_empty();
         assert_eq!(
             analysis.diagnostics().is_empty(),
             valid,
             "{source}: {:?}",
             analysis.diagnostics()
         );
-        if !valid {
-            let key = if source.contains("<f32") { "f32" } else { "T" };
-            for bound in ["Eq", "Hash"] {
-                assert!(
-                    analysis.diagnostics().iter().any(|d| matches!(
-                        &d.kind,
-                        DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name }
-                            if type_name == key && trait_name == bound
-                    )),
-                    "{source}: {:?}",
-                    analysis.diagnostics()
-                );
-            }
+        for bound in ["Eq", "Hash"] {
+            assert_eq!(
+                analysis.diagnostics().iter().any(|d| matches!(
+                    &d.kind,
+                    DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name }
+                        if type_name == key && trait_name == bound
+                )),
+                missing.contains(&bound),
+                "{source}: {bound}: {:?}",
+                analysis.diagnostics()
+            );
         }
         assert_eq!(analysis.into_codegen().is_ok(), valid);
     }

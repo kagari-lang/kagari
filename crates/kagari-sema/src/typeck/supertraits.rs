@@ -4,7 +4,9 @@ use crate::{
     DiagnosticBuffer,
     aggregates::{
         CatalogView,
-        implementations::{ImplementationSearchContext, ImplementationSearchLimits},
+        implementations::{
+            ImplementationSearchContext, ImplementationSearchLimits, standard_override_error,
+        },
     },
     declarations::Declarations,
     typeck::{
@@ -129,7 +131,8 @@ pub(crate) fn validate(
     }
     for implementation in catalog.implementations_in(identity) {
         let span = sites.get(&implementation.id).copied().unwrap_or_default();
-        if let Some(reason) = catalog.standard_override_error(implementation, cancel)? {
+        cancel.check()?;
+        if let Some(reason) = standard_override_error(implementation) {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
                     trait_name: implementation
