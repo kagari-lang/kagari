@@ -3,7 +3,7 @@
 use crate::{
     collections::{HashMap, HashSet},
     hir::path::PathNames,
-    imports::declared::SourceDeclarations,
+    imports::declared::{SourceDeclarationId, SourceDeclarations, SourceKey},
     imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName,
@@ -287,6 +287,24 @@ impl NamespaceCatalog {
     pub fn source_definition(&self, source: &SourceDeclRef) -> Option<&DefinitionId> {
         self.source_declarations(&source.unit)?
             .source_definition(source.item)
+    }
+
+    /// Whether a binding or qualified path in this importer already resolved
+    /// to the foreign definition. Other accessible paths need not be used.
+    pub fn references_definition(&self, importer: &SourceUnit, definition: &DefinitionId) -> bool {
+        let Some(facts) = self.source_facts.get(importer) else {
+            return false;
+        };
+        let Some(unit) = self.source_unit(definition.module()) else {
+            return false;
+        };
+        let key = SourceDeclarationId::Definition(definition.clone());
+        let Some(SourceKey::Item(item)) = self.declarations[&unit].key(&key) else {
+            return false;
+        };
+        facts
+            .foreign_sources
+            .contains(&SourceDeclRef { unit, item })
     }
 
     pub fn member(

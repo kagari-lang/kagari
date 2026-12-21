@@ -15,7 +15,7 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
-use kagari_hir::imports::{NamespaceId, ResolvedTarget};
+use kagari_hir::imports::NamespaceId;
 use kagari_sema::{
     aggregates::implementations::ImplementationSignature,
     analysis::error::AnalysisError,
@@ -29,10 +29,7 @@ use kagari_syntax::{
     ast::{module::ModuleSyntax, visit::NodeRef},
     token::TokenKind,
 };
-use kagari_types::{
-    names::NameNamespace,
-    ty::{Ty, TyKind},
-};
+use kagari_types::ty::{Ty, TyKind};
 use std::collections::HashSet;
 
 /// Markdown and exact physical token range for a hover response.
@@ -251,25 +248,8 @@ fn derived_headers(
             false
         });
     }
-    hidden.retain(|id| {
-        let binding = id
-            .name()
-            .and_then(|name| scope.lookup(name, NameNamespace::Type)?.target());
-        !matches!(binding, Some(ResolvedTarget::Source(source))
-            if names.catalog.source_definition(&source) == Some(id))
-    });
-    // Qualified paths and aliases in this module have already passed lookup.
-    // They need not introduce a binding with the definition's own spelling.
-    if !hidden.is_empty() {
-        for source in names.imports.foreign_sources() {
-            cancel.check()?;
-            if let Some(id) = names.catalog.source_definition(&source) {
-                hidden.remove(id);
-                if hidden.is_empty() {
-                    break;
-                }
-            }
-        }
+    if let Some(importer) = scope.source_unit() {
+        hidden.retain(|id| !names.catalog.references_definition(importer, id));
     }
     if !hidden.is_empty() {
         names.catalog.any_exposed_type_definition(

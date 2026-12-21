@@ -1070,6 +1070,14 @@ fallback still applies to inferred types with no local occurrence.
 Five targeted analyzer cases, fixture format, structure, workspace
 Clippy, formatting and diff checks passed.
 
+**Review of 35f1ebb63.** A qualified reference previously scanned the
+importer's entire foreign source set when the simple name lookup missed.
+Use the catalog's source unit and reverse declaration key to test exact
+set membership for each candidate, including aliases. Keep the existing
+reachable namespace search on a miss. A declaration's existence alone
+cannot grant access. Two analyzer visibility and navigation tests, the
+catalog unit identity test and all four local checks passed.
+
 ### DR09 · Verify execution, cost and remaining risks
 
 * Extend [standard trait scenarios](../crates/kagari/tests/compact_composition/language.rs)
