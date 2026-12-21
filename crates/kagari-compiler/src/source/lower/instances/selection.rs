@@ -31,6 +31,21 @@ pub(crate) enum ProtocolPlan {
     Members,
 }
 
+impl ProtocolPlan {
+    /// Classify an already selected intrinsic without repeating nominal lookup.
+    pub(in crate::source::lower) fn intrinsic(protocol: Protocol, ty: &Ty) -> Self {
+        match ty.kind() {
+            TyKind::Builtin(_) => Self::Primitive,
+            TyKind::Tuple(_)
+                if protocol == Protocol::Hash && HashInput::tuple_parts(ty).is_some() =>
+            {
+                Self::Primitive
+            }
+            _ => Self::Members,
+        }
+    }
+}
+
 impl InstancePlanner<'_> {
     pub(super) fn dynamic_ancestry(
         &self,
@@ -133,20 +148,8 @@ impl InstancePlanner<'_> {
         ty: &Ty,
         bounds: &GenericBounds,
     ) -> Result<ProtocolPlan, MirLoweringError> {
-        // Only closed primitive tuples can go straight to Compact hashing.
-        // Select each other leaf at its use, without searching its payload first.
-        match ty.kind() {
-            TyKind::Builtin(_) => return Ok(ProtocolPlan::Primitive),
-            TyKind::Tuple(_) => {
-                return Ok(
-                    if protocol == Protocol::Hash && HashInput::tuple_parts(ty).is_some() {
-                        ProtocolPlan::Primitive
-                    } else {
-                        ProtocolPlan::Members
-                    },
-                );
-            }
-            _ => {}
+        if matches!(ty.kind(), TyKind::Builtin(_) | TyKind::Tuple(_)) {
+            return Ok(ProtocolPlan::intrinsic(protocol, ty));
         }
         let interface = protocol
             .nominal(self.catalog)

@@ -3,7 +3,10 @@ use crate::source::{
     lower::{
         MirLoweringError,
         completion::{Completion, Completion::Normal, Demand, Lowered},
-        instances::methods::{MethodApplication, MethodOperation},
+        instances::{
+            methods::{MethodApplication, MethodOperation},
+            selection::ProtocolPlan,
+        },
         state::FunctionLowerer,
     },
 };
@@ -85,7 +88,8 @@ impl FunctionLowerer<'_, '_> {
         Ok(match plan.operation {
             MethodOperation::Identity => Normal(args[0]),
             MethodOperation::Protocol { protocol, receiver } => {
-                Normal(self.lower_protocol(protocol, &receiver, args, 0)?)
+                let plan = ProtocolPlan::intrinsic(protocol, &receiver);
+                Normal(self.lower_planned_protocol(protocol, &receiver, args, 0, plan)?)
             }
             MethodOperation::Call(CallTarget::RuntimePrimitive(
                 primitive @ (RuntimePrimitive::ValuePartialCmp | RuntimePrimitive::ValueCmp),

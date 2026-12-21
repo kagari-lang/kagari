@@ -381,7 +381,9 @@ impl<'a> CatalogView<'a> {
                         }
                     }
                 }
+                // Only Core enums have nominal defaults that explicit comparison can suppress.
                 if matches!(protocol, Protocol::Eq | Protocol::Hash)
+                    && matches!(ty.kind(), TyKind::Enum(n) if binding::member_comparison(&n.declaration))
                     && let Some(equality) = Protocol::PartialEq.nominal(self)
                 {
                     budget.observe_candidate_receiver(ty);

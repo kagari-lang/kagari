@@ -327,6 +327,16 @@ The standard image generator with stdlib,std-log and `--check`, fixture
 format and language coverage checks, structure, workspace format, workspace
 Clippy and diff checks passed. Exhaustive matrices stay with CI.
 
+**Review of ae470e36b.** Independent architecture/cost and correctness
+reviews found no blocking behavior. Confirmed and removed two repeated
+searches. A selected intrinsic Option call now uses its selection directly,
+while independently requested helpers still select at body entry. A failed
+nominal Eq or Hash lookup no longer proves PartialEq just to return false
+on a struct. Only a Core enum can lose a nominal default to an explicit
+comparison. The standard_traits fixture family, structure, format, workspace
+Clippy and diff checks passed again. DR05 must exercise the wire type-node
+bound before relying on the larger Compact tuple atom bound.
+
 * Settle the four-name list, single-list syntax, exact target kinds, private
   fields, manual mixing warning and automatic Debug precedence described
   above. Update [syntax](spec/syntax.md#module-structure),

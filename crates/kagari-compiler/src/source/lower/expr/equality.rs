@@ -69,6 +69,17 @@ impl FunctionLowerer<'_, '_> {
         let plan = self
             .planner
             .protocol_plan(protocol, ty, &self.implementation_bounds)?;
+        self.lower_planned_protocol(protocol, ty, args, depth, plan)
+    }
+
+    pub(super) fn lower_planned_protocol(
+        &mut self,
+        protocol: Protocol,
+        ty: &Ty,
+        args: &[MirValue],
+        depth: usize,
+        plan: ProtocolPlan,
+    ) -> Result<MirValue, MirLoweringError> {
         // Structural equality is an operation in the current body, not a
         // call to a generated target. Any selected member method is still an
         // ordinary call that resolves to its current implementation.
