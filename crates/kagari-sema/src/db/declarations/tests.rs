@@ -123,6 +123,7 @@ fn derive_lists_recover_atomically_and_rebind_argument_sites() {
             "trait Hash {{}} {trivia}#[derive(Debug, Hash, /* again */ Hash, Hash)] struct Duplicate {{}} \
              #[derive(Hash)] #[derive(Eq)] struct Twice {{}} \
              #[derive = [Eq]] #[derive(Debug)] struct Assigned {{}} \
+             #[derive = [Eq] #[derive(Hash, Eq)] struct Unclosed {{}} \
              #[derive(Hash, , Debug)] struct Broken {{}} \
              #[derive(Hash, /* here */ Debug,)] enum Good {{ Unit }}"
         );
@@ -140,7 +141,7 @@ fn derive_lists_recover_atomically_and_rebind_argument_sites() {
             .iter()
             .filter(|d| matches!(d.kind, DiagnosticKind::InvalidDerive { .. }))
             .collect();
-        assert_eq!(errors.len(), 5, "{errors:?}");
+        assert_eq!(errors.len(), 7, "{errors:?}");
         let first = span("Hash, /* again */").start;
         let duplicate = span("Hash, Hash)] struct Duplicate").start;
         assert_eq!(errors[0].span, Some(Span::new(duplicate, duplicate + 4)));
@@ -150,7 +151,13 @@ fn derive_lists_recover_atomically_and_rebind_argument_sites() {
         assert_eq!(errors[2].span, Some(span("#[derive = [Eq]]")));
         assert_eq!(errors[3].related(), errors[2].span);
         assert_eq!(errors[3].span, Some(span("#[derive(Debug)]")));
-        let missing = errors[4].span.unwrap();
+        assert_eq!(
+            errors[4].span.unwrap().start,
+            span("#[derive = [Eq] #").start
+        );
+        assert_eq!(errors[5].related(), errors[4].span);
+        assert_eq!(errors[5].span, Some(span("#[derive(Hash, Eq)]")));
+        let missing = errors[6].span.unwrap();
         assert_eq!(missing.start, missing.end);
         assert_eq!(missing.start, span(", Debug)] struct Broken").start);
         let requests = &file.entry.header.attributes.as_ref().unwrap().derives;

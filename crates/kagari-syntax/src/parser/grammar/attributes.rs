@@ -31,7 +31,7 @@ impl Parser<'_> {
     pub(super) fn attributed_item_head(&self) -> Option<AttributedItemKind> {
         let mut cursor = self.cursor();
         let mut kind = self.nth_nontrivia_kind_from(&mut cursor)?;
-        while kind == TokenKind::Hash {
+        'attributes: while kind == TokenKind::Hash {
             if self.nth_nontrivia_kind_from(&mut cursor)? != TokenKind::LBracket {
                 return None;
             }
@@ -59,6 +59,9 @@ impl Parser<'_> {
                 while depth > 0 {
                     kind = self.nth_nontrivia_kind_from(&mut cursor)?;
                     match kind {
+                        // An attribute value cannot contain another outer attribute.
+                        // Let parse_attributes recover its missing close before '#'.
+                        TokenKind::Hash => continue 'attributes,
                         TokenKind::LBracket => depth += 1,
                         TokenKind::RBracket => depth -= 1,
                         TokenKind::Eof => return None,

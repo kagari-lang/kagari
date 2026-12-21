@@ -391,6 +391,14 @@ cannot invalidate an otherwise usable alias expansion. Both syntax attribute
 tests and four Sema declaration and alias controls passed, along with all
 four local checkpoint checks. Remove the E0063 help transition note in DR07.
 
+Follow-up review of a81914771 exposed a missing outer bracket before the
+next attribute. Stop assigned-value lookahead at that next `#` and let
+the existing parser retain both attributes. The declaration recovery
+control and both syntax attribute tests passed. Structure, format and
+diff checks passed. Workspace Clippy initially caught a pending DR02
+overlap call passing a closure instead of the defining SourceFile. Updating
+that call restored a clean Clippy run. The DR02 integration remains separate.
+
 * Reuse the outer-attribute grammar and [name validation](../crates/kagari-sema/src/db/declarations.rs).
   Carry argument sites in the matching lowering's source map, including
   missing positions. Reuse parsed tokens for qualified names and recovery.
