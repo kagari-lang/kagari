@@ -3,7 +3,7 @@
 //! those ordinals before lowering instructions and never rewrite the words.
 
 use super::{Links, interfaces::Entry, invalid};
-use crate::bytecode::compact_emit::{EmitError, check_cancel, check_limit};
+use crate::bytecode::compact_emit::{EmitError, EmittedPatch, check_cancel, check_limit};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::{
     patch::{Directory, Function, Grant, Part, Patch},
@@ -296,9 +296,26 @@ impl<'a> Links<'a> {
 
     pub(in crate::bytecode::compact_emit) fn finish_patch(
         self,
-        program: CompactProgram,
+        mut program: CompactProgram,
         cancel: &CancellationToken,
-    ) -> Result<Patch, EmitError> {
+    ) -> Result<EmittedPatch, EmitError> {
+        // P3 numbers references after supplied bodies. Use that final order
+        // for both edge collection and the portable function directory.
+        let refs = self
+            .delta
+            .as_ref()
+            .expect("patch emission")
+            .references
+            .take();
+        let mut ordered = vec![None; refs.len()];
+        for (key, id) in refs {
+            check_cancel(cancel)?;
+            if !self.modules.contains_key(key.module()) {
+                return Err(invalid(cancel, "missing patch reference owner"));
+            }
+            ordered[id.index() - program.functions.len()] = Some(key);
+        }
+        self.dependencies(&mut program, &ordered, cancel)?;
         let delta = self.delta.expect("patch emission");
         let mut functions = Vec::new();
         for body in program.functions {
@@ -310,12 +327,6 @@ impl<'a> Links<'a> {
                     Function::Add(body)
                 },
             );
-        }
-        let refs = delta.references.into_inner();
-        let mut ordered = vec![None; refs.len()];
-        for (key, id) in refs {
-            check_cancel(cancel)?;
-            ordered[id.index() - functions.len()] = Some(key);
         }
         for key in ordered {
             check_cancel(cancel)?;
@@ -342,14 +353,16 @@ impl<'a> Links<'a> {
             }
         }
         let mut modules = delta.parts;
-        for (part, module) in modules.iter_mut().zip(program.modules) {
+        let mut dependencies = Vec::with_capacity(modules.len());
+        for (part, mut module) in modules.iter_mut().zip(program.modules) {
             check_cancel(cancel)?;
+            dependencies.push(mem::take(&mut module.dependencies));
             part.module = module;
         }
         let reload = program
             .reload
             .ok_or_else(|| invalid(cancel, "missing patch obligations"))?;
-        Ok(Patch {
+        let patch = Patch {
             modules,
             functions,
             grants,
@@ -358,6 +371,10 @@ impl<'a> Links<'a> {
             source_manifest: program.source_manifest,
             reflection: program.reflection,
             source_text: None,
+        };
+        Ok(EmittedPatch {
+            patch,
+            dependencies,
         })
     }
 }

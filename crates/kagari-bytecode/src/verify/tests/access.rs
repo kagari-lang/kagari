@@ -20,7 +20,7 @@ use kagari_exec::{
     ids::FunctionRef,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
-use std::{assert_matches, collections::HashSet, sync::Arc};
+use std::{assert_matches, collections::HashSet, slice, sync::Arc};
 
 #[test]
 fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
@@ -107,6 +107,24 @@ fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
             ..
         })
     );
+    // The selection is directional and belongs only to this draft.
+    let selected = [vec![ModuleRef::new(1)], vec![]];
+    facts.selected = &selected;
+    assert_eq!(
+        admit(&facts).unwrap().into_parts().decoded,
+        slice::from_ref(&code)
+    );
+    let reversed = [vec![], vec![ModuleRef::new(0)]];
+    facts.selected = &reversed;
+    assert_matches!(
+        admit(&facts),
+        Err(VerifyError::InvalidProduct {
+            rule: Rule::Link,
+            reason: "direct call target dependency",
+            ..
+        })
+    );
+    facts.selected = &[];
     facts.imports_by_owner[0] = Arc::new(HashSet::from([patch.modules[1].identity.clone()]));
     assert_eq!(admit(&facts).unwrap().into_parts().decoded, [code]);
 }

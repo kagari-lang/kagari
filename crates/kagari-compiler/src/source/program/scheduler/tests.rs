@@ -18,11 +18,11 @@ use kagari_types::{
 use crate::tests::common::source_free_compact;
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::patch::{Directory, Function};
 use kagari_core_image as core_image;
-use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
+use kagari_core_source::include_foundation;
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
@@ -53,22 +53,7 @@ fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
 }
 
 fn protocol_sources(sources: &SourceDatabase) -> SourceSnapshot {
-    // Compile the real protocol declarations without unrelated foundation providers.
-    let snapshot = sources.snapshot();
-    let mut assembly = snapshot.assembly();
-    let modules = ["cmp", "default", "hash", "iter", "ops", "option"];
-    assembly.add_files(
-        packaged_modules()
-            .iter()
-            .filter(|source| {
-                modules
-                    .iter()
-                    .any(|name| source.module_identity().path_eq(&[name]))
-            })
-            .cloned(),
-    );
-    assembly.add_common_aliases(&[("core".into(), PackageId::new(CORE_PACKAGE_ID))].into());
-    assembly.finish(&Default::default()).unwrap()
+    include_foundation(sources.snapshot(), &Default::default()).unwrap()
 }
 
 fn comparison_provider(file: ModuleView<'_>, cancel: &CancellationToken) -> ExecutableModule {
@@ -190,7 +175,9 @@ fn closed_calls_keep_each_importers_own_native_witnesses() {
         .unwrap();
     let next = CheckedCompilation::for_changes(&edited, &baseline, &changes, cancel).unwrap();
     let sparse = lower_changes(&next, &options, &directory, &changes).unwrap();
-    let patch = emit_patch(&sparse, &directory, options.optimization.level, cancel).unwrap();
+    let patch = emit_patch(&sparse, &directory, options.optimization.level, cancel)
+        .unwrap()
+        .patch;
     assert!(
         matches!(patch.functions.as_slice(), [Function::Replace(body)]
             if body.identity.module().path_eq(&["first"]) && body.identity.declaration.name() == Some("value"))

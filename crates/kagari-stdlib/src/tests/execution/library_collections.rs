@@ -77,7 +77,9 @@ fn edited_compact(
     let base = shared.patch_base();
     let directory = base.directory().unwrap();
     let mir = lower_changes(&compilation, &options, directory, &changes).unwrap();
-    let patch = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
+    let patch = emit_patch(&mir, directory, options.optimization.level, cancel)
+        .unwrap()
+        .patch;
     let bytes = patch.encode(directory.predecessor(), cancel).unwrap();
     let draft = base.prepare_bytes(&bytes, &owners, cancel).unwrap();
     (shared, draft)

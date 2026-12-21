@@ -84,7 +84,9 @@ fn removing_the_last_cross_module_call_keeps_the_installed_application_and_layou
     work_metrics::reset();
     let sparse = lower_changes(&next, &options, directory, &changes).unwrap();
     assert_eq!(work_metrics::snapshot().bodies, 1);
-    let patch = emit_patch(&sparse, directory, options.optimization.level, cancel).unwrap();
+    let patch = emit_patch(&sparse, directory, options.optimization.level, cancel)
+        .unwrap()
+        .patch;
     assert!(
         matches!(patch.functions.as_slice(), [Function::Replace(body)] if body.identity.declaration.name() == Some("main"))
     );

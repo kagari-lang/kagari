@@ -171,8 +171,9 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
         .unwrap();
     let input = CheckedCompilation::for_changes(&checked, &baseline, &changes, &cancel).unwrap();
     let mir = lower_changes(&input, &options, directory, &changes).unwrap();
-    let patch =
-        compact_emit::emit_patch(&mir, directory, options.optimization.level, &cancel).unwrap();
+    let patch = compact_emit::emit_patch(&mir, directory, options.optimization.level, &cancel)
+        .unwrap()
+        .patch;
     let next = patch::prepare(&base, &patch, &cancel).unwrap();
     shared.publish(Update(next)).unwrap();
     let text = actor

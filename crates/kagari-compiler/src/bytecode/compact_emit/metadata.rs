@@ -374,16 +374,15 @@ impl<'a> Links<'a> {
                 .and_then(|base| base.realization(&module.identity))
                 .cloned(),
             identity: module.identity.clone(),
-            dependencies: if self.delta.is_some() {
-                vec![]
-            } else {
-                module
-                    .dependencies
-                    .iter()
-                    .filter(|id| *id != &module.identity)
-                    .map(|id| self.module_ref(id))
-                    .collect()
-            },
+            // A sparse MIR retains source edges to unchanged modules with
+            // no local ordinal. Only participating endpoints can form a
+            // patch-local edge. Full MIR admission requires every endpoint.
+            dependencies: module
+                .dependencies
+                .iter()
+                .filter(|id| *id != &module.identity)
+                .filter_map(|id| self.modules.get(id).copied().map(ModuleRef::new))
+                .collect(),
             layouts: vec![],
             interfaces: vec![],
             exports: vec![],
@@ -538,7 +537,7 @@ impl Links<'_> {
         self.definitions(program, roots, cancel)?;
         self.exports(program, cancel)?;
         if self.delta.is_none() {
-            self.dependencies(program, cancel)?;
+            self.dependencies(program, &[], cancel)?;
         }
         Ok(())
     }

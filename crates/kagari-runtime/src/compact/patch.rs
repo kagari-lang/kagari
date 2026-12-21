@@ -24,7 +24,7 @@ impl PatchBase {
     }
 
     /// Admit a compiler-authored change. The Host provides independent
-    /// writable-module, relationship and lexical grant evidence.
+    /// writable-module, direct dependency, relationship and lexical grant evidence.
     pub fn prepare(
         self,
         patch: Patch,

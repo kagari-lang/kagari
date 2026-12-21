@@ -8,7 +8,7 @@ use kagari_bytecode::{
     artifact::CompactArtifact,
     edit::rewrite,
     patch::{Authority, Patch},
-    program::contract::Row,
+    program::{ModuleRef, contract::Row},
     verify::VerifiedCompactProgram,
     word::{DecodedInstruction, Operands},
 };
@@ -73,11 +73,15 @@ pub(super) fn change_instruction(
 
 // A new specialization of a fixed library or a new table for an existing
 // receiver needs the checked compiler selection, even on a stripped base.
-struct Approved<'a>(&'a CheckedCompilation<'a>);
+struct Approved<'a>(&'a CheckedCompilation<'a>, &'a [Vec<ModuleRef>]);
 
 impl Authority for Approved<'_> {
     fn writable(&self, owner: &ModuleIdentity) -> bool {
         self.0.module(owner).is_some()
+    }
+
+    fn dependencies(&self) -> &[Vec<ModuleRef>] {
+        self.1
     }
 
     fn relationship(&self, patch: &Patch, row: Row) -> bool {
@@ -121,10 +125,14 @@ pub(super) fn standard_editor<'a>(
         let compilation =
             CheckedCompilation::for_changes(&checked, &baseline, &changes, cancel).unwrap();
         let mir = lower_changes(&compilation, &options, directory, &changes).unwrap();
-        let patch = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
+        let emitted = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
         let next = compilation.baseline(cancel).unwrap();
         let update = base
-            .prepare(patch, &Approved(&compilation), cancel)
+            .prepare(
+                emitted.patch,
+                &Approved(&compilation, &emitted.dependencies),
+                cancel,
+            )
             .unwrap();
         program.publish(update).unwrap();
         previous = checked;

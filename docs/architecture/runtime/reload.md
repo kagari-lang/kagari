@@ -18,6 +18,19 @@ against the portable predecessor. The host supplies writable owners.
 Neither the patch nor attached diagnostic source can authorize a provider
 change or invent a relationship on an existing receiver.
 
+The installed graph records the edges needed by the original product.
+The patch directory also knows the fixed module identities in the host's
+selected provider images. It retains no extra executable bodies for them.
+For example, a new `rules` call to `n.min(10)` may need both a forward
+edge to the numeric provider and an export pointing back to the binding
+in `rules`. [Compact emission](../../../crates/kagari-compiler/src/bytecode/compact_emit/metadata/dependencies.rs)
+collects these edges after member projection, including targets that
+refer to installed bodies. The SDK pairs this list with the exact checked
+candidate during preparation. The verifier borrows it for the original
+patch ordinals and still checks access and service contracts. The list
+is absent from the byte stream and the committed directory. See
+[P4](../../spec/bytecode/patches.md#authority).
+
 Both paths resolve local operands against that directory and the private
 additions. [Linking](../../../crates/kagari-runtime/src/code/patch.rs)
 consumes the verified bodies, maps ordinary references to stable slots

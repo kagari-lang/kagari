@@ -1,0 +1,3 @@
+pub fn accel(n: i32) -> i32 {
+    0
+}

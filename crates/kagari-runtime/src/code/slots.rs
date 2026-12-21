@@ -2,7 +2,7 @@
 use rpds::VectorSync;
 use std::{collections::HashSet, sync::Arc};
 
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     patch::{Directory, Error},
     program::contract::BodyRole,
@@ -20,14 +20,17 @@ impl SlotPlan {
     pub(super) fn new(
         product: &VerifiedCompactProgram,
         patchable: bool,
+        libraries: Option<&HashSet<ModuleIdentity>>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let directory = if patchable {
-            Directory::new(product, cancel).map_err(|error| match error {
-                Error::Codec(CompactCodecError::Cancelled)
-                | Error::Verify(VerifyError::Cancelled) => LinkError::Cancelled,
-                error => LinkError::PatchDirectory(error.to_string()),
-            })?
+            Directory::for_installation(product, libraries, cancel).map_err(
+                |error| match error {
+                    Error::Codec(CompactCodecError::Cancelled)
+                    | Error::Verify(VerifyError::Cancelled) => LinkError::Cancelled,
+                    error => LinkError::PatchDirectory(error.to_string()),
+                },
+            )?
         } else {
             None
         };

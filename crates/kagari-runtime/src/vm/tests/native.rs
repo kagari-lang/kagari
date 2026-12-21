@@ -280,7 +280,9 @@ fn provider_edit(
     let options = MirLoweringOptions::default();
     let directory = base.directory().unwrap();
     let mir = lower_changes(&input, &options, directory, &changes).unwrap();
-    emit_patch(&mir, directory, options.optimization.level, cancel).unwrap()
+    emit_patch(&mir, directory, options.optimization.level, cancel)
+        .unwrap()
+        .patch
 }
 
 fn verify(draft: &CompactProgram, cancel: &CancellationToken) -> VerifiedCompactProgram {

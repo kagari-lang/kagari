@@ -1,6 +1,6 @@
 use std::{collections::HashSet, sync::Arc};
 
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_bytecode::{program::contract::BodyRole, word::Operands};
 use kagari_compiler::{
     bytecode::compact_emit,
@@ -10,7 +10,7 @@ use kagari_compiler::{
         program::{lower_changes, lower_program},
     },
 };
-use kagari_core_source::include_foundation;
+use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation};
 use kagari_exec::{ids::FunctionRef, native_import::foundation::FoundationNative};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{identity::FileId, source::SourceFile, source_database::SourceSnapshot};
@@ -34,7 +34,14 @@ fn retained_closure_keeps_range_bound_when_new_code_omits_the_import() {
         .unwrap()
         .check_program(root, &cancel)
         .unwrap();
-    let input = CheckedCompilation::from_program(&before, &cancel).unwrap();
+    // Keep the real imports available for checking without linking
+    // unrelated foundation services into this RangeBound fixture.
+    let platform = [CORE_PACKAGE_ID, ALLOC_PACKAGE_ID]
+        .map(PackageId::new)
+        .into();
+    let input = CheckedCompilation::from_program(&before, &cancel)
+        .unwrap()
+        .with_bundled_platform(&platform);
     let baseline = input.baseline(&cancel).unwrap();
     let mir = lower_program(&input, &options).unwrap();
     let verified = verify(compact_emit::emit(&mir, &cancel).unwrap());
@@ -100,8 +107,9 @@ fn retained_closure_keeps_range_bound_when_new_code_omits_the_import() {
     let base = shared.committed();
     let directory = base.directory().unwrap();
     let sparse = lower_changes(&input, &options, directory, &changes).unwrap();
-    let patch =
-        compact_emit::emit_patch(&sparse, directory, options.optimization.level, &cancel).unwrap();
+    let patch = compact_emit::emit_patch(&sparse, directory, options.optimization.level, &cancel)
+        .unwrap()
+        .patch;
     let part = patch
         .modules
         .iter()
@@ -172,12 +180,7 @@ fn source_program(source: &str, cancel: &CancellationToken) -> (FileId, SourceSn
         .project_modules(
             |file| {
                 let module = file.module_identity();
-                (module.package().as_str() == "kagari-core"
-                    && matches!(
-                        module.segment(0),
-                        Some("convert" | "result" | "iter" | "cmp" | "option" | "default")
-                    ))
-                .then(|| module.clone())
+                (module != original.module_identity()).then(|| module.clone())
             },
             sources.packages().clone(),
             cancel,

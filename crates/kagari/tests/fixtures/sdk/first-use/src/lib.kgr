@@ -1,0 +1,5 @@
+mod rules;
+
+pub fn value(n: i32) -> i32 {
+    n + rules::accel(n)
+}

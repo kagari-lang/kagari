@@ -249,7 +249,8 @@ impl PatchProducer {
         let mir = lower_changes(&compilation, &self.options, directory, &changes)
             .map_err(|e| format!("lower_changes: {e:?}"))?;
         let patch = emit_patch(&mir, directory, self.options.optimization.level, cancel)
-            .map_err(|e| format!("emit_patch: {e}"))?;
+            .map_err(|e| format!("emit_patch: {e}"))?
+            .patch;
         let bytes = patch
             .encode(directory.predecessor(), cancel)
             .map_err(|e| format!("encode: {e}"))?;

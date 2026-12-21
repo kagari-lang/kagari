@@ -66,7 +66,9 @@ fn stripped_change(
         .unwrap()
         .unwrap();
     let mir = lower_changes(&checked, &options, &base, &changes).unwrap();
-    let patch = emit_patch(&mir, &base, options.optimization.level, cancel).unwrap();
+    let patch = emit_patch(&mir, &base, options.optimization.level, cancel)
+        .unwrap()
+        .patch;
     let bytes = patch
         .encode(program.patch_predecessor().unwrap(), cancel)
         .unwrap();

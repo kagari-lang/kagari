@@ -19,7 +19,7 @@ use self::{
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
     patch::{Directory, Patch},
-    program::CompactProgram,
+    program::{CompactProgram, ModuleRef},
     word::EncodeError,
 };
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
@@ -104,6 +104,15 @@ pub fn emit_with_roots(
     Ok(program)
 }
 
+/// A portable change and its patch-local direct edges. Only a checked
+/// source transaction can vouch for the pair. Encoding the patch alone
+/// carries no evidence of new edges.
+pub struct EmittedPatch {
+    pub patch: Patch,
+    /// Sorted supplier ordinals for each module in the original emission.
+    pub dependencies: Vec<Vec<ModuleRef>>,
+}
+
 /// Emit only the changed MIR bodies and definitions. References are local
 /// operands resolved against this installation by independent patch verification.
 /// Returns the same errors as [`emit`] and rejects unresolved installed references.
@@ -112,7 +121,7 @@ pub fn emit_patch(
     base: &Directory,
     level: OptLevel,
     cancel: &CancellationToken,
-) -> Result<Patch, EmitError> {
+) -> Result<EmittedPatch, EmitError> {
     check_cancel(cancel)?;
     let mut links = Links::new(mir, Some(base), cancel)?;
     let mut fragment = lower(&links, level, cancel)?;

@@ -37,12 +37,14 @@ pub(super) const CAPACITY: VerifyError = VerifyError::Limit("installed Compact d
 #[derive(Debug)]
 pub(super) struct Owner {
     parent: bool,
+    pub(super) dormant: bool,
     pub(super) realization: Option<PackageId>,
     pub(super) imports: Arc<HashSet<ModuleIdentity>>,
 }
 
 pub(super) fn owners(
     program: &CompactProgram,
+    libraries: Option<&HashSet<ModuleIdentity>>,
     cancel: &CancellationToken,
 ) -> Result<HashMap<ModuleIdentity, Owner>, VerifyError> {
     let mut owners = HashMap::new();
@@ -63,14 +65,39 @@ pub(super) fn owners(
             module.identity.clone(),
             Owner {
                 parent: false,
+                dormant: false,
                 realization: module.realization_of.clone(),
                 imports: Arc::new(imports),
             },
         );
     }
-    for module in &program.modules {
+    if let Some(libraries) = libraries {
+        let client = program.modules[program.root.index()].identity.package();
+        let empty = Arc::new(HashSet::new());
+        for id in libraries {
+            check(cancel)?;
+            if !owners.contains_key(id) {
+                owners.try_reserve(1).map_err(|_| CAPACITY)?;
+                owners.insert(
+                    id.clone(),
+                    Owner {
+                        parent: false,
+                        dormant: true,
+                        realization: (id.package() != client).then(|| client.clone()),
+                        imports: Arc::clone(&empty),
+                    },
+                );
+            }
+        }
+    }
+    for id in program
+        .modules
+        .iter()
+        .map(|m| &m.identity)
+        .chain(libraries.into_iter().flatten())
+    {
         check(cancel)?;
-        let mut parent = module.identity.parent();
+        let mut parent = id.parent();
         while let Some(id) = parent {
             if let Some(owner) = owners.get_mut(&id) {
                 if owner.parent {

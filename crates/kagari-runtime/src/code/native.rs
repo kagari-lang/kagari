@@ -8,7 +8,7 @@ mod patch_tests;
 use self::storage::BufferElements;
 #[cfg(test)]
 use super::{CodeLease, machine::Addresses};
-use std::{iter, sync::Arc};
+use std::{collections::HashSet, iter, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -163,6 +163,10 @@ impl<'a> NativeProviders<'a> {
 
     pub(super) fn has_buffer(&self) -> bool {
         self.storage.has_buffer()
+    }
+
+    pub(super) fn library_modules(&self) -> Option<&HashSet<ModuleIdentity>> {
+        self.bindings.map(|bindings| &bindings.library_modules)
     }
 }
 

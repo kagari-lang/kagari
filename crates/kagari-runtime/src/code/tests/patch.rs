@@ -7,7 +7,7 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     patch::{Authority, Function, Part, Patch},
-    program::{CompactProgram, contract::Row},
+    program::{CompactProgram, ModuleRef, contract::Row},
 };
 use kagari_compiler::{
     bytecode::compact_emit::emit_patch,
@@ -20,11 +20,15 @@ use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use std::{collections::HashSet, sync::Arc};
 
-struct Compiler<'a>(&'a CheckedCompilation<'a>);
+struct Compiler<'a>(&'a CheckedCompilation<'a>, &'a [Vec<ModuleRef>]);
 
 impl Authority for Compiler<'_> {
     fn writable(&self, owner: &ModuleIdentity) -> bool {
         self.0.module(owner).is_some()
+    }
+
+    fn dependencies(&self) -> &[Vec<ModuleRef>] {
+        self.1
     }
 
     fn relationship(&self, patch: &Patch, row: Row) -> bool {
@@ -78,9 +82,13 @@ pub(crate) fn edit_with(
     let directory = base.directory().unwrap();
     let options = MirLoweringOptions::default();
     let mir = lower_changes(&compilation, &options, directory, &changes).unwrap();
-    let patch = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
-    base.prepare_change(patch, &Compiler(&compilation), cancel)
-        .unwrap()
+    let emitted = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
+    base.prepare_change(
+        emitted.patch,
+        &Compiler(&compilation, &emitted.dependencies),
+        cancel,
+    )
+    .unwrap()
 }
 
 /// Use the fixture's authored local numbering without importing any

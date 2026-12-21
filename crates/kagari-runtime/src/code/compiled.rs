@@ -195,7 +195,8 @@ impl CodePreparation<'_> {
             cancel,
             |product| {
                 let patchable = self.patchable();
-                let slots = || SlotPlan::new(product, patchable, cancel);
+                let slots =
+                    || SlotPlan::new(product, patchable, providers.library_modules(), cancel);
                 let project = || ProjectionFacts::prepare(product, jit, aot, cancel);
                 // The portable directory and native projection borrow the same seal.
                 // Join before consuming it. The compiler queue may be blocked by

@@ -127,7 +127,10 @@ pub(crate) struct Reference {
 }
 
 #[derive(Default)]
-pub(crate) struct Operands {
+pub(crate) struct Operands<'a> {
+    // P4 only covers explicitly supplied parts. ABI completion can append
+    // other owners, which retain just their installed dependencies.
+    pub(crate) selected: &'a [Vec<ModuleRef>],
     pub(crate) imports_by_owner: Vec<Arc<HashSet<ModuleIdentity>>>,
     pub(crate) layouts: HashSet<Ty>,
     pub(crate) views: HashSet<NominalTy>,
@@ -142,7 +145,7 @@ pub(crate) struct Operands {
     pub(crate) exposed: HashSet<ModuleRef>,
 }
 
-impl Operands {
+impl Operands<'_> {
     pub(crate) fn table_count(&self, owner: usize) -> usize {
         self.table_counts.get(owner).copied().unwrap_or_default()
     }
@@ -169,6 +172,14 @@ pub struct Directory {
 /// Installation permissions supplied independently of the change set.
 pub trait Authority {
     fn writable(&self, owner: &ModuleIdentity) -> bool;
+
+    /// Direct edges of this exact in-memory emission, in patch order.
+    /// Each list is sorted by supplier ordinal. Only a checked producer
+    /// paired with the candidate can supply it. Bare inputs have no edges
+    /// beyond the installed graph.
+    fn dependencies(&self) -> &[Vec<ModuleRef>] {
+        &[]
+    }
 
     /// Independent evidence for an existing relationship, including exact
     /// trait declaration, closed view, providers, parents and targets.
@@ -242,13 +253,24 @@ impl Directory {
         verified: &VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, Error> {
+        Self::for_installation(verified, None, cancel)
+    }
+
+    /// Include the fixed module identities selected by the host even if
+    /// the initial executable uses no bodies from some of them. The input
+    /// must come from the installed provider images, never the product.
+    pub fn for_installation(
+        verified: &VerifiedCompactProgram,
+        libraries: Option<&HashSet<ModuleIdentity>>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, Error> {
         let program = verified.program();
         if program.reload.is_none() {
             return Ok(None);
         }
         let digest = || codec::base(verified, cancel);
         let records = || {
-            let owners = Arc::new(directory::owners(program, cancel)?);
+            let owners = Arc::new(directory::owners(program, libraries, cancel)?);
             Ok::<_, Error>((owners, Records::initial(program, cancel)?))
         };
         // Both passes borrow the same immutable product. Amortize an

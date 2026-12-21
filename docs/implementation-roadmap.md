@@ -531,6 +531,33 @@ as small controls. When a representative application checkout is available,
 repeat clean and edited builds on its actual package graph and report it
 separately from generated projects. Keep input generation outside the timer.
 
+#### Source reload dependency correction before 04
+
+The first-use regression in Planck-2D was caused by treating the original
+executable's imports as the complete scope of every later edit. A Native
+exception still rejected direct calls and types. MIR dependencies alone
+also missed reverse edges from projected member exports to bindings.
+[Source preparation](architecture/runtime/reload.md#preparing-a-change)
+now pairs the final emission's direct edges with its candidate. Only
+identities from the selected provider images can supplement the installed
+directory. Sparse method tables retain the constructor declarations needed
+to check receiver ownership. [P4](spec/bytecode/patches.md#authority) keeps
+binary patches independent of these source selections.
+
+The [rustc development guide](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+(live edition, incremental compilation) separates previous dependencies
+from the current computation using stable identities. Kagari must also
+preserve the running host's provider selection and authorization.
+
+Keep the [SDK first-use case](../crates/kagari/tests/fixtures/sdk/first-use/Kagari.toml)
+as a correctness control alongside the 04 workload. Literal edits in
+the scale harness do not exercise a first use. Five local fresh-build
+comparisons matched resident edits for Native, ordinary and Option calls,
+including a previously pruned supplier. Planck-2D passed vortex and
+restore. Focused tests covered rejection without publication, reuse,
+independent patch authority and retained calls. The full matrix remains
+with CI. Leave the measurement sequence and scope of 04 unchanged.
+
 ### Compiler correctness and lifetimes
 
 **07 · Restore order-independent checking and shorten compiler lifetimes.**

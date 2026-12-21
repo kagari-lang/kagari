@@ -217,7 +217,9 @@ fn main() {
     let compilation =
         CheckedCompilation::for_changes(&checked, &baseline, &changes, &cancel).unwrap();
     let mir = lower_changes(&compilation, &options, directory, &changes).unwrap();
-    let patch = emit_patch(&mir, directory, options.optimization.level, &cancel).unwrap();
+    let patch = emit_patch(&mir, directory, options.optimization.level, &cancel)
+        .unwrap()
+        .patch;
     let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
     let owners = HashSet::from([ModuleIdentity::new(PACKAGE, ["players"]).unwrap()]);
     let update = base.prepare_bytes(&bytes, &owners, &cancel).unwrap();

@@ -7,7 +7,7 @@ use kagari_bytecode::program::{
     CompactFunction, CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef,
     contract::{ExportTarget, Shape},
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_types::visibility::Visibility;
 use std::collections::{BTreeSet, HashSet};
 
@@ -31,9 +31,7 @@ impl Links<'_> {
                 if supplier == &module.identity {
                     continue;
                 }
-                if self.delta.is_none() {
-                    module.dependencies.push(self.module_ref(supplier));
-                }
+                module.dependencies.push(self.module_ref(supplier));
                 if supplier.package() != module.identity.package() {
                     body.access = Visibility::Public;
                 } else if body.access == Visibility::Private {
@@ -47,15 +45,26 @@ impl Links<'_> {
     pub(super) fn dependencies(
         &self,
         program: &mut CompactProgram,
+        references: &[Option<ConcreteFunctionIdentity>],
         cancel: &CancellationToken,
     ) -> Result<(), EmitError> {
-        assign_realizations(program, cancel)?;
+        if self.delta.is_none() {
+            assign_realizations(program, cancel)?;
+        }
         let mut functions = vec![Vec::new(); program.modules.len()];
         for body in &program.functions {
             check_cancel(cancel)?;
             functions[self.modules[body.identity.module()]].push(body);
         }
-        let owner = |id: FunctionRef| self.modules[program.functions[id.index()].identity.module()];
+        let owner = |id: FunctionRef| match program.functions.get(id.index()) {
+            Some(body) => self.modules[body.identity.module()],
+            None => {
+                let key = references[id.index() - program.functions.len()]
+                    .as_ref()
+                    .expect("dense patch references");
+                self.modules[key.module()]
+            }
+        };
         let supplier = |target: CompactTarget| match target {
             CompactTarget::Function(id) => owner(id),
             CompactTarget::Native(row) => row.owner.index(),
@@ -77,7 +86,13 @@ impl Links<'_> {
                 check_cancel(cancel)?;
                 if seen.insert(ty.clone()) {
                     if let Some((id, _)) = declaration(&ty) {
-                        edges.insert(self.modules[id.module()]);
+                        // ABI completion can resolve an installed type whose
+                        // supplier has no ordinal in this sparse emission.
+                        if let Some(&owner) = self.modules.get(id.module()) {
+                            edges.insert(owner);
+                        } else if self.delta.is_none() {
+                            return Err(invalid(cancel, "missing type supplier"));
+                        }
                     }
                     ty.for_each_child(|child| pending.push(child.clone()));
                 }

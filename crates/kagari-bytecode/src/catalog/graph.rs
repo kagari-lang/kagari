@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Graph<'a> {
     pub(crate) program: &'a CompactProgram,
-    pub(crate) patch: Option<&'a Operands>,
+    pub(crate) patch: Option<&'a Operands<'a>>,
     /// Installed ordinary contracts follow the supplied body directory in P3.
     pub(super) references: &'a [Reference],
     owners: HashMap<&'a ModuleIdentity, usize>,
@@ -39,7 +39,7 @@ pub(crate) struct Graph<'a> {
 impl<'a> Graph<'a> {
     pub(super) fn new(
         program: &'a CompactProgram,
-        patch: Option<(&'a [Reference], &'a Operands)>,
+        patch: Option<(&'a [Reference], &'a Operands<'a>)>,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
         check(cancel)?;
@@ -165,6 +165,16 @@ impl<'a> Graph<'a> {
             return owner < self.program.modules.len();
         }
         if let Some(patch) = self.patch {
+            // Selection ordinals belong only to the supplied P3 prefix.
+            // Suppliers appended during ABI resolution have no ordinal there.
+            if owner < patch.selected.len()
+                && patch
+                    .selected
+                    .get(caller)
+                    .is_some_and(|deps| deps.binary_search_by_key(&owner, |id| id.index()).is_ok())
+            {
+                return true;
+            }
             return self.program.modules.get(owner).is_some_and(|module| {
                 patch
                     .imports_by_owner

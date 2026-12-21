@@ -115,6 +115,40 @@ fn structural_layout_vector_changes_eligibility_and_publication_identity_only() 
 }
 
 #[test]
+fn a_pruned_provider_needs_selection_even_for_a_writable_importer() {
+    let cancel = CancellationToken::default();
+    let mut program = wire::decode(&standalone(), &cancel).unwrap();
+    program.reload = Some(Reload::default());
+    let client = program.modules[0].identity.clone();
+    let library = ModuleIdentity::new("lib", ["math"]).unwrap();
+    let initial = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let bare = Directory::new(&initial, &cancel).unwrap().unwrap();
+    let installed =
+        Directory::for_installation(&initial, Some(&HashSet::from([library.clone()])), &cancel)
+            .unwrap()
+            .unwrap();
+    assert_eq!(bare.predecessor(), installed.predecessor());
+    let mut provider = Part::new(library);
+    provider.module.realization_of = Some(client.package().clone());
+    let patch = Patch {
+        modules: vec![Part::new(client), provider],
+        ..Patch::default()
+    };
+    let bytes = patch.encode(bare.predecessor(), &cancel).unwrap();
+    for (base, expected) in [
+        (&bare, "unknown patch owner"),
+        (&installed, "unselected fixed module"),
+    ] {
+        assert_matches!(
+            base.verify_bytes(&bytes, &Script(true), false, &cancel),
+            Err(Error::Verify(VerifyError::InvalidProduct {
+                rule: Rule::Link, reason, ..
+            })) if reason == expected
+        );
+    }
+}
+
+#[test]
 fn installed_imports_must_be_unique_and_cannot_extend_the_input_module_indices() {
     let cancel = CancellationToken::default();
     let mut program = wire::decode(&standalone(), &cancel).unwrap();

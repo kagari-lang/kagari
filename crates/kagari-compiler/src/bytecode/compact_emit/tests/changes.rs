@@ -66,7 +66,9 @@ fn patch_relocates_mixed_cells_and_shares_one_ordinary_reference() {
     let (after, changes) = second.check_update(root, &before, cancel).unwrap();
     let next = CheckedCompilation::for_changes(&after, &baseline, &changes, cancel).unwrap();
     let sparse = lower_changes(&next, &options, &directory, &changes).unwrap();
-    let patch = emit_patch(&sparse, &directory, level, cancel).unwrap();
+    let patch = emit_patch(&sparse, &directory, level, cancel)
+        .unwrap()
+        .patch;
     let part = patch
         .modules
         .iter()

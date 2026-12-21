@@ -136,7 +136,9 @@ cycles. Reject ambiguous destinations for the same name, namespace
 binding use the exact instance. No lookup can instantiate a missing body.
 An internal function need not be exported.
 
-For a cross-module reference require a declared dependency. A body
+For a cross-module reference require a direct dependency. In a patch,
+[P4](patches.md#authority) defines which installation and transaction
+facts can establish this edge for the requesting module. A body
 uses the access of the referenced FunctionEntry, Static, Layout, View,
 field, table definition or Native row as applicable. A native import
 also needs L3 authorization for its importing module. Constants and

@@ -38,6 +38,8 @@ pub(crate) fn foundation(module: &ModuleIdentity, extra_core: &[&str]) -> bool {
             matches!(
                 part,
                 "future"
+                    | "char"
+                    | "str"
                     | "array"
                     | "cmp"
                     | "fmt"

@@ -21,7 +21,10 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_types::ty::{GenericBound, GenericParam, Ty};
+use kagari_types::{
+    language::constructors::NativeTypeConstructor,
+    ty::{GenericBound, GenericParam, Ty},
+};
 
 /// Only publicly callable members are exported. Private and parent-visible
 /// methods remain absent, independently of their executable function records.
@@ -67,6 +70,11 @@ impl DefinitionReferences for InherentTable {
         }
         for bound in &self.bounds {
             bound.visit_definition_ids(visit, cancel)?;
+        }
+        // Inherent ownership requires the constructor declaration even
+        // when the receiver itself has a built-in representation.
+        if let Some(constructor) = NativeTypeConstructor::from_receiver(&self.for_type) {
+            visit(&constructor.declaration())?;
         }
         self.for_type.visit_definition_ids(visit, cancel)?;
         for method in &self.methods {

@@ -1,7 +1,7 @@
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     patch::{Authority, Patch},
-    program::contract::Row,
+    program::{ModuleRef, contract::Row},
 };
 use kagari_compiler::{
     bytecode::compact_emit::emit_patch,
@@ -18,11 +18,15 @@ use crate::compact_fixture::{compile_fixture, fixture_view, foundation, stripped
 
 // The checked producer can specialize installed Buffer operations. It does
 // not authorize new tables or lexical access for these fixtures.
-struct Producer<'a>(&'a CheckedCompilation<'a>);
+struct Producer<'a>(&'a CheckedCompilation<'a>, &'a [Vec<ModuleRef>]);
 
 impl Authority for Producer<'_> {
     fn writable(&self, owner: &ModuleIdentity) -> bool {
         self.0.module(owner).is_some()
+    }
+
+    fn dependencies(&self) -> &[Vec<ModuleRef>] {
+        self.1
     }
 
     fn relationship(&self, _: &Patch, _: Row) -> bool {
@@ -58,9 +62,14 @@ pub(super) fn change(
     let input = CheckedCompilation::for_changes(&checked, &baseline, &changes, cancel).unwrap();
     let options = Default::default();
     let mir = lower_changes(&input, &options, directory, &changes).unwrap();
-    let patch = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
-    inspect(&patch);
-    base.prepare(patch, &Producer(&input), cancel).unwrap()
+    let emitted = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
+    inspect(&emitted.patch);
+    base.prepare(
+        emitted.patch,
+        &Producer(&input, &emitted.dependencies),
+        cancel,
+    )
+    .unwrap()
 }
 
 const URI: &str = "compact-kernel-async-control.kgr";

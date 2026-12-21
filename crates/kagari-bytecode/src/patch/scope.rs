@@ -3,7 +3,7 @@
 
 use super::{
     Authority, Directory, Error, Function, Operands, Part, Patch,
-    directory::{CAPACITY, Records, cell_key},
+    directory::{CAPACITY, Owner, Records, cell_key},
     grants::Resolved,
 };
 use crate::{
@@ -31,13 +31,10 @@ pub(super) type Owners = HashMap<ModuleIdentity, ModuleRef>;
 fn register(
     base: &Directory,
     module: &CompactModule,
+    installed: &Owner,
     owners: &mut Owners,
     facts: &mut Operands,
 ) -> Result<ModuleRef, VerifyError> {
-    let installed = base
-        .owners
-        .get(&module.identity)
-        .ok_or(Rule::Link.invalid("unknown patch owner"))?;
     Rule::Link.require(
         module.realization_of == installed.realization && module.dependencies.is_empty(),
         "patch owner or dependency change",
@@ -61,19 +58,32 @@ fn register(
     Ok(id)
 }
 
-pub(super) fn owners(
+pub(super) fn owners<'a>(
     base: &Directory,
     patch: &Patch,
-    authority: &impl Authority,
-    facts: &mut Operands,
+    authority: &'a impl Authority,
+    facts: &mut Operands<'a>,
     cancel: &CancellationToken,
 ) -> Result<Owners, VerifyError> {
     let mut owners = Owners::new();
     u32::try_from(patch.modules.len()).map_err(|_| CAPACITY)?;
+    facts.selected = authority.dependencies();
+    Rule::Link.require(
+        facts.selected.is_empty() || facts.selected.len() == patch.modules.len(),
+        "patch selection module count",
+    )?;
     for part in &patch.modules {
         check(cancel)?;
         let module = &part.module;
-        register(base, module, &mut owners, facts)?;
+        let installed = base
+            .owners
+            .get(&module.identity)
+            .ok_or(Rule::Link.invalid("unknown patch owner"))?;
+        Rule::Link.require(
+            !installed.dormant || !facts.selected.is_empty(),
+            "unselected fixed module",
+        )?;
+        register(base, module, installed, &mut owners, facts)?;
         let writes = !module.statics.is_empty()
             || !module.vtables.is_empty()
             || !module.layouts.is_empty()
@@ -255,13 +265,12 @@ pub(super) fn supplying<'a>(
         *owner
     } else {
         let mut part = Part::new(id.clone());
-        part.module.realization_of = base
+        let installed = base
             .owners
             .get(id)
-            .ok_or(Rule::Link.invalid("unknown type supplier"))?
-            .realization
-            .clone();
-        let index = register(base, &part.module, owners, facts)?;
+            .ok_or(Rule::Link.invalid("unknown type supplier"))?;
+        part.module.realization_of = installed.realization.clone();
+        let index = register(base, &part.module, installed, owners, facts)?;
         patch.modules.try_reserve(1).map_err(|_| CAPACITY)?;
         patch.modules.push(part);
         index

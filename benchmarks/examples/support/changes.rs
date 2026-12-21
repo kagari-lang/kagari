@@ -3,7 +3,7 @@ use kagari::engine::source::{CheckedModule, analysis::SourceAnalysis};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     patch::{Authority, Patch},
-    program::contract::Row,
+    program::{ModuleRef, contract::Row},
 };
 use kagari_compiler::{
     bytecode::compact_emit::emit_patch,
@@ -57,9 +57,15 @@ impl Producer {
             CheckedCompilation::for_changes(&previous, &self.admission, &changes, cancel).unwrap();
         let options = Default::default();
         let mir = lower_changes(&checked, &options, directory, &changes).unwrap();
-        let patch = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
+        let emitted = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
         let admission = checked.baseline(cancel).unwrap();
-        let update = base.prepare(patch, &Selection(&checked), cancel).unwrap();
+        let update = base
+            .prepare(
+                emitted.patch,
+                &Selection(&checked, &emitted.dependencies),
+                cancel,
+            )
+            .unwrap();
         (
             update,
             Self {
@@ -71,11 +77,15 @@ impl Producer {
 }
 
 // These checked fixtures need no new dispatch relationships or local grants.
-struct Selection<'a>(&'a CheckedCompilation<'a>);
+struct Selection<'a>(&'a CheckedCompilation<'a>, &'a [Vec<ModuleRef>]);
 
 impl Authority for Selection<'_> {
     fn writable(&self, owner: &ModuleIdentity) -> bool {
         self.0.module(owner).is_some()
+    }
+
+    fn dependencies(&self) -> &[Vec<ModuleRef>] {
+        self.1
     }
 
     fn relationship(&self, _: &Patch, _: Row) -> bool {

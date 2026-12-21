@@ -167,6 +167,26 @@ Check every such concrete addition, including its children, range
 operations and required transitive dependencies. An approval that
 justified one lowering supplies no authority for a different lowering.
 
+**First use of an installed dependency.** M1 admits an operand edge
+from the original executable or from an independent selection for this
+importer and supplier in the current transaction. The host must pair
+this selection with the exact candidate, in its original module order.
+For a source edit the checked scope must be unchanged. Reject a nonempty
+selection with a different module count. ABI completion cannot extend
+the range of selected ordinals. The selection covers edges from bodies,
+types, bindings and metadata alike. It grants no persistent access and
+does not prove target access, a relationship, a concrete application or
+L3/B2 authorization. Patch bytes and attached source cannot supply it.
+
+For example, `rules` can first use `n.sqrt()` or `n.abs()` after
+installation. The original executable may omit the edge or even the
+numeric module. A fixed provider already selected by the installation
+can supply that module's identity under the same client package as a
+fresh build. Require independent selection before first use. Never
+infer membership from a package name, another caller or the patch.
+Reject absent providers and new source owners. Keep the P3 dependency
+list empty and check every new operand against the combined directory.
+
 **Native layouts.** A fresh closed application of an existing service
 does not register storage. Permit the sealed unary Future and Task
 intrinsics and a new element type of Buffer only with its installed

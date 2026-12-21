@@ -53,16 +53,13 @@ pub fn receiver_owner(
     let core = |segment| {
         Some(ModuleIdentity::new("kagari-core", [segment]).expect("fixed builtin module path"))
     };
-    let constructor = match ty.kind() {
-        TyKind::Builtin(BuiltinType::Char) => return core("char"),
+    match ty.kind() {
+        TyKind::Builtin(BuiltinType::Char) => core("char"),
         // Primitive scalar identity is part of language semantics, not a library recipe.
-        TyKind::Builtin(kind) if *kind != BuiltinType::String => return core("num"),
-        TyKind::Builtin(BuiltinType::String) => NativeTypeConstructor::String,
-        TyKind::Array(..) => return core("array"),
-        TyKind::Range(_, kind) => NativeTypeConstructor::Range(*kind),
-        _ => return None,
-    };
-    constructor_owner(constructor)
+        TyKind::Builtin(kind) if *kind != BuiltinType::String => core("num"),
+        TyKind::Array(..) => core("array"),
+        _ => NativeTypeConstructor::from_receiver(ty).and_then(constructor_owner),
+    }
 }
 
 #[cfg(test)]

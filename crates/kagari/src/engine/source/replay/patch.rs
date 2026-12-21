@@ -9,7 +9,7 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     patch::{Authority, Patch},
-    program::contract::Row,
+    program::{ModuleRef, contract::Row},
 };
 use kagari_compiler::{
     bytecode::compact_emit::emit_patch,
@@ -74,11 +74,12 @@ impl Replay {
             .map_err(CheckedModule::admission_error)?;
         // No caller can substitute a different row or grant between
         // the checked compiler's selection and its verification here.
-        let patch = emit_patch(&mir, directory, options.lowering.optimization.level, cancel)
+        let emitted = emit_patch(&mir, directory, options.lowering.optimization.level, cancel)
             .map_err(|error| compact_error("patch emission", error, cancel))?;
         let update = base.prepare(
-            patch,
+            emitted.patch,
             &Selections {
+                dependencies: &emitted.dependencies,
                 compilation: &compilation,
                 mir: &mir,
             },
@@ -88,12 +89,13 @@ impl Replay {
     }
 }
 
-/// Only Sema's frozen relationship set and the checked lexical placements
-/// of this source transaction can authorize projected definitions. Compact
+/// Only this transaction's checked selections authorize new bindings,
+/// relationships and lexical placements in its private emission. Compact
 /// still verifies every ABI, operand, body, root and permission independently.
 struct Selections<'a> {
     compilation: &'a CheckedCompilation<'a>,
     mir: &'a MirChanges,
+    dependencies: &'a [Vec<ModuleRef>],
 }
 
 impl Selections<'_> {
@@ -109,6 +111,10 @@ impl Selections<'_> {
 impl Authority for Selections<'_> {
     fn writable(&self, owner: &ModuleIdentity) -> bool {
         self.compilation.module(owner).is_some()
+    }
+
+    fn dependencies(&self) -> &[Vec<ModuleRef>] {
+        self.dependencies
     }
 
     fn relationship(&self, patch: &Patch, definition: Row) -> bool {

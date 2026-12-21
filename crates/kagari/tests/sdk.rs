@@ -362,6 +362,43 @@ fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<(
     Ok(())
 }
 
+#[cfg(feature = "stdlib")]
+#[test]
+fn reload_resolves_first_uses_against_the_installed_providers() -> kagari::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk/first-use");
+    let shared = Engine::builder()
+        .with_stdlib()
+        .build()?
+        .compile_package(root.join("Kagari.toml"))?
+        .into_shared();
+    let value = shared.bind::<(i32,), i32>("value")?;
+    let mut actor = shared.actor();
+    assert_eq!(actor.call(value, (-3,))?, -3);
+    // Neither module used the numeric provider. Its first public Native
+    // member also exports a reference back to the importer's binding.
+    let native = "pub fn accel(n: i32) -> i32 { n.min(10) }";
+    let ordinary = "pub fn accel(n: i32) -> i32 { n.abs() }";
+    let optional = "pub fn accel(n: i32) -> i32 { n.checked_abs().unwrap_or(7) }";
+    for (edit, arg, expected) in [
+        (native, 12, 22),
+        (ordinary, -3, 0),
+        (optional, i32::MIN, i32::MIN + 7),
+    ] {
+        shared.reload_files([("src/rules.kgr", edit)])?;
+        assert_eq!(actor.call(value, (arg,))?, expected);
+    }
+    let rejected = shared
+        .reload_files([("src/rules.kgr", "pub fn accel(n: i32) -> i32 { false }")])
+        .unwrap_err();
+    assert_eq!(rejected.diagnostics().unwrap().records()[0].code, "E0229");
+    assert_eq!(actor.call(value, (i32::MIN,))?, i32::MIN + 7);
+    shared.reload_package()?;
+    assert_eq!(actor.call(value, (12,))?, 12);
+    shared.reload_files([("src/rules.kgr", native)])?;
+    assert_eq!(actor.call(value, (12,))?, 22);
+    Ok(())
+}
+
 #[test]
 fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk");

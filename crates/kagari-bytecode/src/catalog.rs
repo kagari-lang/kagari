@@ -28,7 +28,7 @@ pub(super) struct AdmittedCatalog<'a> {
 
 pub(super) fn verify_product<'a>(
     program: &'a CompactProgram,
-    patch: Option<(&'a [Reference], &'a Operands)>,
+    patch: Option<(&'a [Reference], &'a Operands<'a>)>,
     cancel: &CancellationToken,
 ) -> Result<AdmittedCatalog<'a>, VerifyError> {
     let mut graph = Graph::new(program, patch, cancel)?;

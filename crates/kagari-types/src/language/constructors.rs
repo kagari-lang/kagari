@@ -1,6 +1,12 @@
 //! Reserved native type families and their semantic declaration shapes.
 
-use crate::{declaration::TypeKind, language::schema::NominalShape, range::RangeKind};
+use crate::{
+    declaration::TypeKind,
+    language::schema::NominalShape,
+    range::RangeKind,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +29,15 @@ pub fn language_type(id: &DefinitionId, package: &str, module: &str, name: &str)
 }
 
 impl NativeTypeConstructor {
+    /// A receiver whose portable type omits its defining declaration.
+    pub fn from_receiver(ty: &Ty) -> Option<Self> {
+        match ty.kind() {
+            TyKind::Builtin(BuiltinType::String) => Some(Self::String),
+            TyKind::Range(_, kind) => Some(Self::Range(*kind)),
+            _ => None,
+        }
+    }
+
     /// The source spelling behind a portable String or range in a registered signature.
     pub fn declaration(self) -> DefinitionId {
         let (package, module, name) = match self {

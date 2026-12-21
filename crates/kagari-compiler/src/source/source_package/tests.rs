@@ -331,7 +331,9 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
     let input = CheckedCompilation::for_changes(&next, &baseline, &changes, &cancel).unwrap();
     let options = MirLoweringOptions::default();
     let sparse = lower_changes(&input, &options, &directory, &changes).unwrap();
-    let patch = emit_patch(&sparse, &directory, options.optimization.level, &cancel).unwrap();
+    let patch = emit_patch(&sparse, &directory, options.optimization.level, &cancel)
+        .unwrap()
+        .patch;
     assert_eq!(patch.functions.len(), 2);
     let body = patch
         .functions
