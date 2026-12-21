@@ -3,13 +3,14 @@ use std::{array, sync::Arc};
 
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::numeric_exec::{
-    method::IntegerMethodContract, payload::operation::ScalarOperation,
+    method::{IntegerMethodContract, NumericMethod},
+    payload::operation::ScalarOperation,
 };
 use kagari_types::{
     arithmetic::OverflowPolicy,
     callable::Signature,
     conversion::checked_conversion_fallible,
-    integer::{IntegerMethod, arithmetic_method, bounds},
+    integer::bounds,
     language::binding::result,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -43,27 +44,25 @@ impl CompactBinding {
         )
     }
 
-    pub(crate) fn integer(contract: IntegerMethodContract, method: IntegerMethod) -> Self {
-        let [receiver, rhs] = contract.parameters();
-        let (width, signed) = receiver.integer_layout().expect("integer method receiver");
-        let (_, rhs_signed) = rhs.integer_layout().expect("integer method operand");
+    pub(crate) fn integer(contract: IntegerMethodContract) -> Self {
+        let method = contract.operation();
+        if !method.checked() && !method.overflowing() {
+            return Operation::numeric(NumericMethod::Integer(contract)).into_binding();
+        }
         Self::bound(
             contract.parameters().into_iter().map(Ty::builtin).collect(),
             contract.result().expect("integer method result"),
             Arc::new(move |mut cx, [_, scalar]| {
-                let left = integer_argument(cx.scalar_at(scalar), signed);
-                let right = integer_argument(cx.scalar_at(scalar + 1), rhs_signed);
-                let (value, overflow) = arithmetic_method(method, left, right, width, signed);
+                let (value, overflow) =
+                    contract.evaluate(cx.scalar_at(scalar), cx.scalar_at(scalar + 1));
                 let bits = value as u64;
                 if method.checked() {
                     Ok(NativeOutput::Option(
                         (!overflow).then_some(NativeValue::Scalar(bits)),
                     ))
-                } else if method.overflowing() {
+                } else {
                     let tuple = cx.scalar_pair([bits, u64::from(overflow)])?;
                     Ok(NativeOutput::Value(NativeValue::Ref(tuple)))
-                } else {
-                    Ok(NativeOutput::Value(NativeValue::Scalar(bits)))
                 }
             }),
             if method.checked() {

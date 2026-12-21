@@ -803,3 +803,23 @@ fn guarded_scalar_expansion_admits_only_the_reachable_child() {
     assert_eq!((seen.interpreted, seen.jit, seen.aot), (0, 1, 0));
     assert_eq!(actor.call(read, (&state,)).unwrap(), 2);
 }
+
+#[test]
+fn installed_numeric_fault_keeps_the_call_word() {
+    let cancel = CancellationToken::default();
+    let product = compile(
+        "memory:///jit-numeric.kgr",
+        include_str!("../fixtures/aot/core.kgr"),
+        &cancel,
+    );
+    let pc = opcode_pc(&product, "range", Opcode::CallNative);
+    let program = link_jit(product, &cancel);
+    let range = program.bind::<(f64, f64, f64), f64>("range").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let error = actor.call(range, (f64::NAN, 1., f64::NAN)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert!(error.to_string().contains("min <= max"));
+    assert_eq!(error.location().unwrap().word_pc(), pc);
+    assert_eq!(actor.call(range, (3., -1., 2.)).unwrap(), 2.);
+    assert_eq!(actor.jit_entries(), 2);
+}

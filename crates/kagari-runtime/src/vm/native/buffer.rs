@@ -2,22 +2,16 @@
 //! window and must publish the returned carrier before another safepoint.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::read::PreparedInstruction;
 use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
 use std::ops::Range;
 
 use crate::{
-    code::PreparedFunc,
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
-    native::{
-        array::PreparedBuffer,
-        binding::{NativeInvoker, PreparedNativeCall},
-    },
+    native::array::PreparedBuffer,
     vm::{
         Execution, Fault, Returned,
         arrays::{array_fault, tail_index},
         check_execution_cancel,
-        frame::clear_arguments,
         scratch::Registers,
     },
 };
@@ -70,50 +64,13 @@ impl Registers<'_> {
         self.refs[outgoing].fill(GcSlot::NULL);
         transfer
     }
-
-    /// The active image selected this sealed operation. A successful
-    /// transfer cannot grow the banks, collect, suspend or call script.
-    #[inline]
-    pub(in crate::vm) fn try_native(
-        &mut self,
-        heap: &mut GcHeap,
-        linked: &PreparedNativeCall,
-        instruction: &PreparedInstruction,
-        body: &PreparedFunc,
-        cancel: &CancellationToken,
-    ) -> Result<bool, Fault> {
-        let NativeInvoker::Buffer(buffer) = &linked.invoker else {
-            return Ok(false);
-        };
-        if !buffer.is_transfer() {
-            return Ok(false);
-        }
-        check_execution_cancel(cancel)?;
-        // SAFETY: the caller's verified outgoing windows and current adapter
-        // agree on types and positions. Retire even on a failed transfer.
-        let value = unsafe {
-            buffer.transfer(
-                heap,
-                &self.refs[instruction.a() as usize..],
-                &self.scalars[instruction.b() as usize..],
-            )
-        };
-        clear_arguments(self.refs, body);
-        let returned = value?;
-        if matches!(returned, Returned::Ref(_)) {
-            check_execution_cancel(cancel)?;
-        }
-        let result = instruction.direct_result().expect("verified Native result");
-        self.commit_result(heap, body.values.as_deref(), result, returned)?;
-        Ok(true)
-    }
 }
 
 impl PreparedBuffer {
     /// Only reads requiring a managed conversion and writes that need
     /// Host retention checks or a split need access to the full execution.
     #[inline]
-    fn is_transfer(self) -> bool {
+    pub(super) fn is_transfer(self) -> bool {
         match self.operation {
             BufferOperation::Capacity => true,
             BufferOperation::Read => self.storage.physical() != ArrayKind::Wide,
@@ -128,7 +85,7 @@ impl PreparedBuffer {
     /// The caller borrows this linked transfer's initialized windows and
     /// roots all operands until the checked operation completes.
     #[inline]
-    unsafe fn transfer(
+    pub(super) unsafe fn transfer(
         self,
         heap: &mut GcHeap,
         refs: &[GcSlot],

@@ -6,6 +6,7 @@ use crate::{Engine, aot::AotBundle};
 use kagari_core_image::PAIR;
 use kagari_runtime::{
     compact::AotAdmissionError,
+    error::RuntimeErrorKind,
     native::bundled::{CompactProviders, installation::compact},
 };
 
@@ -43,14 +44,14 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         (
             core,
             BackendCounts {
-                aot: 2,
+                aot: 10,
                 ..Default::default()
             },
         ),
         (
             other,
             BackendCounts {
-                interpreted: 2,
+                interpreted: 10,
                 ..Default::default()
             },
         ),
@@ -64,6 +65,28 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         actor.start_backend_observation();
         assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(3));
         assert_eq!(actor.call(root, (81.0,)).unwrap(), 9.0);
+        let range = program.bind::<(f64, f64, f64), f64>("range").unwrap();
+        for args in [(f64::NAN, 1., 0.), (0., f64::NAN, 1.)] {
+            let error = actor.call(range, args).unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+            assert!(error.to_string().contains("min <= max"));
+        }
+        assert_eq!(
+            actor.call(range, (-0., 0., -0.)).unwrap().to_bits(),
+            (-0.0f64).to_bits()
+        );
+        assert!(actor.call(range, (f64::NAN, 0., 1.)).unwrap().is_nan());
+        let narrow = program.bind::<(i8, i8, u32), i8>("narrow").unwrap();
+        for (x, y, shift) in [(i8::MIN, -1, 32), (127, -2, u32::MAX)] {
+            assert_eq!(
+                actor.call(narrow, (x, y, shift)).unwrap(),
+                x.saturating_mul(y).rotate_right(shift).wrapping_add(y)
+            );
+        }
+        let wide = program.bind::<(u64, u64), u64>("wide").unwrap();
+        assert_eq!(actor.call(wide, (u64::MAX, 2)).unwrap(), u64::MAX - 2);
+        let extrema = program.bind::<(f32, f32), f32>("extrema").unwrap();
+        assert_eq!(actor.call(extrema, (3., f32::NAN)).unwrap(), 3.);
         assert_eq!(actor.take_backend_observation(), Some(expected));
         actor.start_backend_observation();
         assert_eq!(actor.call(ordinary, (41,)).unwrap(), 42);

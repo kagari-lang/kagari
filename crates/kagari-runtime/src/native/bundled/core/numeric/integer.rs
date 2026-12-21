@@ -44,7 +44,7 @@ pub(super) fn register(bindings: &mut NativeModule) {
             bindings.bind(Binding::method(
                 header.clone(),
                 name,
-                CompactBinding::integer(contract, operation),
+                CompactBinding::integer(contract),
             ));
         }
     }

@@ -645,6 +645,7 @@ impl<'drive> Execution<'drive> {
             }
             JitTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
             JitTrap::Trap => Fault::Trap,
+            JitTrap::InvalidClampBounds => Fault::InvalidClampBounds,
             JitTrap::ArrayIndexOutOfBounds => Fault::ArrayIndexOutOfBounds,
             JitTrap::Cancelled | JitTrap::CancelledBackEdge => {
                 if trap == JitTrap::CancelledBackEdge {

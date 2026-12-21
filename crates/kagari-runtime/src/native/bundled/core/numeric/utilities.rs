@@ -1,8 +1,12 @@
-//! Width-matched integer utilities use exact scalar bindings.
+//! Width-matched utilities with scalar range selection.
 use crate::{
-    native::bundled::{Binding, NativeModule},
-    vm::Fault,
+    native::{
+        binding::Operation,
+        bundled::{Binding, NativeModule},
+    },
+    scalar::Scalar,
 };
+use kagari_exec::numeric_exec::method::NumericMethod;
 
 macro_rules! utilities {
     ($($integer:ident),+ $(,)?) => {
@@ -10,14 +14,9 @@ macro_rules! utilities {
             $(
                 let header = concat!("impl ", stringify!($integer));
                 bindings.extend([
-                    Binding::method(header, "min", $integer::min),
-                    Binding::method(header, "max", $integer::max),
-                    Binding::method(header, "clamp", |value: $integer, min: $integer, max: $integer| {
-                        if min > max {
-                            return Err(Fault::InvalidClampBounds.into());
-                        }
-                        Ok(value.clamp(min, max))
-                    }),
+                    Binding::method(header, "min", Operation::numeric(NumericMethod::Min($integer::TYPE))),
+                    Binding::method(header, "max", Operation::numeric(NumericMethod::Max($integer::TYPE))),
+                    Binding::method(header, "clamp", Operation::numeric(NumericMethod::Clamp($integer::TYPE))),
                     Binding::method(header, "checked_pow", $integer::checked_pow),
                     Binding::method(header, "wrapping_pow", $integer::wrapping_pow),
                     Binding::method(header, "saturating_pow", $integer::saturating_pow),

@@ -25,7 +25,7 @@ use kagari_exec::{
     heap::ArrayKind,
     jit::{InstalledOp, Intrinsic},
     layout::storage::PackedEnums,
-    numeric_exec::payload::operation::FloatType,
+    numeric_exec::method::NumericMethod,
 };
 use kagari_types::{
     callable::Signature,
@@ -327,14 +327,25 @@ impl Operation {
         )
     }
 
-    pub(super) fn sqrt(width: FloatType) -> Self {
-        let signature = match width {
-            FloatType::F32 => signature::<(f32,), f32>(),
-            FloatType::F64 => signature::<(f64,), f64>(),
+    pub(super) fn numeric(method: NumericMethod) -> Self {
+        let (params, result) = match method {
+            NumericMethod::Integer(contract) => {
+                let params = contract.parameters();
+                (params.map(Ty::builtin).to_vec(), params[0])
+            }
+            NumericMethod::Min(ty) | NumericMethod::Max(ty) => (vec![Ty::builtin(ty); 2], ty),
+            NumericMethod::Clamp(ty) => (vec![Ty::builtin(ty); 3], ty),
+            NumericMethod::Abs(width) | NumericMethod::Sqrt(width) => {
+                let ty = width.builtin_type();
+                (vec![Ty::builtin(ty)], ty)
+            }
         };
         Self::exact(
-            signature,
-            NativeInvoker::Scalar(ScalarPrimitive::Sqrt(width)),
+            Signature {
+                params,
+                result: Ty::builtin(result),
+            },
+            NativeInvoker::Scalar(ScalarPrimitive::Numeric(method)),
             ResultEncoding::Direct,
         )
     }
@@ -379,7 +390,7 @@ type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + 
 /// linked code can use the same physical length operation for both.
 #[derive(Clone, Copy)]
 pub(crate) enum ScalarPrimitive {
-    Sqrt(FloatType),
+    Numeric(NumericMethod),
     StringLength,
     ArrayLength,
     Read(ArrayKind),
@@ -388,7 +399,7 @@ pub(crate) enum ScalarPrimitive {
 impl ScalarPrimitive {
     pub(crate) fn lower(self, dst: u32) -> InstalledOp {
         match self {
-            Self::Sqrt(width) => InstalledOp::Intrinsic(Intrinsic::Sqrt(width), dst),
+            Self::Numeric(method) => InstalledOp::Intrinsic(Intrinsic::Numeric(method), dst),
             Self::StringLength | Self::ArrayLength => {
                 InstalledOp::Intrinsic(Intrinsic::Length, dst)
             }

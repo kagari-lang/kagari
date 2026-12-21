@@ -12,3 +12,19 @@ fn main() -> i32 {
 pub fn ordinary(x: i32) -> i32 {
     x + 1
 }
+
+pub fn range(x: f64, lo: f64, hi: f64) -> f64 {
+    x.clamp(lo, hi)
+}
+
+pub fn narrow(x: i8, y: i8, shift: u32) -> i8 {
+    x.saturating_mul(y).rotate_right(shift).wrapping_add(y)
+}
+
+pub fn wide(x: u64, y: u64) -> u64 {
+    x.saturating_mul(y).saturating_sub(y)
+}
+
+pub fn extrema(x: f32, y: f32) -> f32 {
+    x.min(y).max(y)
+}

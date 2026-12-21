@@ -5,9 +5,11 @@ mod buffer;
 pub(crate) mod enumeration;
 pub(crate) mod guard;
 pub(crate) mod host;
+mod numeric;
 #[cfg(test)]
 mod tests;
 pub(crate) mod traced;
+mod transfer;
 
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
@@ -16,7 +18,7 @@ use std::{slice, sync::Arc};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::layout::EnumStorage;
 use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
-use kagari_exec::{abi::representation::SlotBank, numeric_exec::payload::operation::FloatType};
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::ty::Ty;
 
 #[cfg(test)]
@@ -41,14 +43,13 @@ use crate::{
         binding::{
             Managed, ManagedOutput, NativeFault, NativeInvoker, NativeOutput, NativeRef,
             NativeValue, PendingNative, PreparedNativeCall, PreparedNativeResult,
-            PreparedRefResult, ScalarPrimitive,
+            PreparedRefResult,
         },
         managed::NativeIdentity,
         payload::NativeData,
         shared::collections::ViewPayload,
         task::PreparedTaskOperation,
     },
-    scalar::Scalar,
     task::{PendingFuture, ProducerOwner},
 };
 
@@ -620,23 +621,9 @@ impl Execution<'_> {
         jit_metrics::record(|c| c.native_calls += 1);
         let output = match &linked.invoker {
             NativeInvoker::Scalar(operation) => {
-                let result = match operation {
-                    ScalarPrimitive::Sqrt(width) => {
-                        let bits = cx.scalar_at(bases[1]);
-                        match width {
-                            FloatType::F32 => f32::decode(bits).map(|value| value.sqrt().encode()),
-                            FloatType::F64 => f64::decode(bits).map(|value| value.sqrt().encode()),
-                        }
-                        .ok_or_else(|| NativeFault::InvalidScalar.into_fault())
-                    }
-                    ScalarPrimitive::StringLength => cx
-                        .string_at(bases[0])
-                        .map(|s| s.len() as u64)
-                        .map_err(NativeFault::into_fault),
-                    ScalarPrimitive::ArrayLength => cx
-                        .array_length_at(bases[0])
-                        .map_err(NativeFault::into_fault),
-                    ScalarPrimitive::Read(_) => cx.scalar_array_index(bases),
+                // SAFETY: the selected adapter owns both live argument windows.
+                let result = unsafe {
+                    operation.transfer(self.heap, &self.scratch.refs, &self.scratch.scalars, bases)
                 };
                 self.finish_native(handoff)?;
                 return publish(self, Returned::Scalar(result?));

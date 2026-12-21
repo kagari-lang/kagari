@@ -675,7 +675,7 @@ matrix remain CI gates. Executable SSA remains open.
 
 ### Standard library intrinsics
 
-**NI01–NI03 implemented locally. NI04 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
+**NI01–NI04 implemented locally. NI05 is next.** The [roadmap](implementation-roadmap.md#implementation-order)
 owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
 and the matched probes are starting evidence. No migration quota follows
 from the counts. Optimize the operation that survives in the caller.
@@ -919,6 +919,38 @@ recursive, reload and Host reentry controls. Release `verify cliff 16`
 passed 672 pairs and 192 taken checks. The embedding reload check and
 local structure, format, Clippy and diff gates passed. LLVM execution
 and exhaustive coverage remain outside this sample.
+
+#### NI04 numeric paths
+
+[Numeric methods](../crates/kagari-exec/src/numeric_exec/method.rs)
+carry the domain and policy from registration through installation.
+The interpreter borrows its current registers for non-collecting operations
+and clears outgoing roots even on failure. The general entry shares the
+same evaluator. The first VM clamp trial still published and restored the
+frame each iteration (64.3 ns). Register transfer took 43.4 ns versus
+69.7 ns in NI01. This still includes argument moves and opcode dispatch.
+
+Use the existing physical emitter and Cranelift 0.137.5
+[x64 lowering](https://docs.rs/crate/cranelift-codegen/0.137.5/source/src/isa/x64/lower.isle)
+for scalar overflow flags and width-masked rotations. Normalize back to
+the ABI carrier after narrowing. Saturating multiply must use both signs.
+Floating extrema prefer a numeric operand. Clamp rejects unordered bounds
+at the original word and compares strictly to preserve in-range signed zero.
+Under NI01 conditions the sampled min, clamp, abs, rotate, wrapping multiply,
+saturating add and float clamp loops took 0.76–1.08 ns JIT and 0.98–1.39 ns
+AOT. All seven eliminated 65,536 general transfers on compiled paths.
+
+Ordinary shifts, casts and signed abs keep their existing policy-sensitive
+lowering. Fallible conversions, checked arithmetic and overflowing pairs
+still construct Result, Option or a tuple (NI08). Powers and transcendental
+functions retain library algorithms, as do rounding modes without an exact
+portable instruction. Classification and bit reinterpretation were outside
+the measured hot controls. No portable encoding changed. Rebuild disposable
+native bundles. The local sample covers independent provider fallback,
+stripped AOT, narrow signed saturation, large rotation counts, u64 overflow,
+NaNs, opposite signed zeros, JIT fault PC and retry, policy replay and
+mixed effects. Local structure, formatting, Clippy and diff checks passed.
+The LLVM path retains general calls. Cross-target execution remains for CI.
 
 #### Later intrinsic work
 

@@ -1,19 +1,19 @@
 //! Short, non-collecting accesses to admitted Runtime banks.
 //! Never retain a bank base or interior pointer across a stateful callback.
 
+mod numeric;
+
 use std::mem::offset_of;
 
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::{compact::physical::access, diagnostic::BackendCompileError};
 use kagari_exec::{
-    abi::representation::ValueType,
     heap,
     jit::{
         CallArgs, ClosureInputs, InstalledOp, Intrinsic, JitBanks, JitSlot, JitVmCtx, NativeEffect,
         ScalarOperand, ScalarSnapshot, origins::Transition,
     },
     layout::transport::ScalarGroup,
-    numeric_exec::payload::operation::FloatType,
 };
 
 use super::{BodyLowering, Captures, Root, abi};
@@ -359,7 +359,7 @@ impl BodyLowering<'_> {
         }
         self.poll_call(pc)?;
         if let InstalledOp::Intrinsic(op, dst) = kind {
-            self.intrinsic(op, args, dst)?;
+            self.intrinsic(pc, op, args, dst)?;
             return self.retire_staged();
         }
         let receiver = u32::from(args.ref_base);
@@ -397,24 +397,13 @@ impl BodyLowering<'_> {
 
     fn intrinsic(
         &mut self,
+        pc: usize,
         op: Intrinsic,
         args: CallArgs,
         dst: u32,
     ) -> Result<(), BackendCompileError> {
         match op {
-            Intrinsic::Sqrt(width) => {
-                let ty = match width {
-                    FloatType::F32 => ValueType::F32,
-                    FloatType::F64 => ValueType::F64,
-                };
-                let operand = self.scalar_input(args.scalars, 0)?;
-                let (actual, value) = self.argument(operand)?;
-                if actual != ty {
-                    return Err(internal_error("mismatched sqrt operand"));
-                }
-                let result = self.builder.ins().sqrt(value);
-                self.write(dst, ty, result)?;
-            }
+            Intrinsic::Numeric(method) => self.numeric(pc, method, args.scalars, dst)?,
             Intrinsic::Length => {
                 let home = self.root_input_home(args, 0)?;
                 let value = if let Some(&count) = self.array_lengths.get(&home) {

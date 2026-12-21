@@ -1,6 +1,12 @@
 //! Closed integer-method contracts shared by verification and native execution.
 
-use kagari_types::{integer::IntegerMethod, language::binding, scalar::BuiltinType, ty::Ty};
+use super::payload::operation::FloatType;
+use kagari_types::{
+    integer::{IntegerMethod, arithmetic_method},
+    language::binding,
+    scalar::BuiltinType,
+    ty::Ty,
+};
 
 #[cfg(test)]
 mod tests;
@@ -46,6 +52,30 @@ impl IntegerMethodContract {
         })
     }
 
+    pub fn operation(self) -> IntegerMethod {
+        self.method
+    }
+
+    /// Inputs already carry the canonical extension of their declared type.
+    pub fn evaluate(self, left: u64, right: u64) -> (i128, bool) {
+        let (width, signed) = self.receiver.integer_layout().expect("integer receiver");
+        let (_, rhs_signed) = self.rhs.integer_layout().expect("integer operand");
+        let extend = |bits: u64, signed| {
+            if signed {
+                i128::from(bits as i64)
+            } else {
+                i128::from(bits)
+            }
+        };
+        arithmetic_method(
+            self.method,
+            extend(left, signed),
+            extend(right, rhs_signed),
+            width,
+            signed,
+        )
+    }
+
     pub fn parameters(self) -> [BuiltinType; 2] {
         [self.receiver, self.rhs]
     }
@@ -66,4 +96,16 @@ impl IntegerMethodContract {
             Some(value)
         }
     }
+}
+
+/// Installed methods with one direct scalar result. The adapter admits
+/// only non-aggregate integer policies and numeric range domains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericMethod {
+    Integer(IntegerMethodContract),
+    Min(BuiltinType),
+    Max(BuiltinType),
+    Clamp(BuiltinType),
+    Abs(FloatType),
+    Sqrt(FloatType),
 }

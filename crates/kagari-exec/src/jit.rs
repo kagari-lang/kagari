@@ -26,7 +26,7 @@ use crate::{
         storage::{ArrayStorage, PackedEnum},
         transport::{GroupLayout, ScalarGroup},
     },
-    numeric_exec::payload::operation::{FloatType, ScalarOperation},
+    numeric_exec::{method::NumericMethod, payload::operation::ScalarOperation},
     operations::LoopPredicate,
     protocol_exec::hashing::ScalarHash,
     roots,
@@ -736,11 +736,11 @@ impl InstalledOp {
     }
 }
 
-/// A total scalar operation under the selected installation. The
+/// A non-collecting scalar operation with at most a terminal fault under the selected installation. The
 /// general entry must still issue the original Native call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intrinsic {
-    Sqrt(FloatType),
+    Numeric(NumericMethod),
     /// UTF-8 byte length, array length or Buffer capacity in the header.
     Length,
 }
@@ -1255,6 +1255,7 @@ pub enum JitTrap {
     /// frame. The parent attaches the adopted body and caller word.
     Cancelled,
     CancelledBackEdge,
+    InvalidClampBounds,
 }
 
 impl JitTrap {
@@ -1286,6 +1287,7 @@ impl JitTrap {
             6 => Self::NativeFailure,
             7 => Self::Cancelled,
             8 => Self::CancelledBackEdge,
+            9 => Self::InvalidClampBounds,
             _ => return None,
         };
         let pc = (raw & Self::PC_MASK) as usize;

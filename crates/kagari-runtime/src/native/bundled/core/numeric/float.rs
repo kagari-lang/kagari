@@ -3,15 +3,22 @@ use crate::native::{
     binding::Operation,
     bundled::{Binding, NativeModule},
 };
-use crate::vm::Fault;
-use kagari_exec::numeric_exec::payload::operation::FloatType;
+use kagari_exec::numeric_exec::{method::NumericMethod, payload::operation::FloatType};
 
 macro_rules! float_operations {
     ($bindings:ident, $float:ident,$width:ident) => {{
         let header = concat!("impl ", stringify!($float));
         $bindings.extend([
-            Binding::method(header, "abs", $float::abs),
-            Binding::method(header, "sqrt", Operation::sqrt(FloatType::$width)),
+            Binding::method(
+                header,
+                "abs",
+                Operation::numeric(NumericMethod::Abs(FloatType::$width)),
+            ),
+            Binding::method(
+                header,
+                "sqrt",
+                Operation::numeric(NumericMethod::Sqrt(FloatType::$width)),
+            ),
             Binding::method(header, "floor", $float::floor),
             Binding::method(header, "ceil", $float::ceil),
             Binding::method(header, "round", $float::round),
@@ -20,17 +27,20 @@ macro_rules! float_operations {
             Binding::method(header, "is_nan", $float::is_nan),
             Binding::method(header, "is_infinite", $float::is_infinite),
             Binding::method(header, "is_finite", $float::is_finite),
-            Binding::method(header, "min", $float::min),
-            Binding::method(header, "max", $float::max),
+            Binding::method(
+                header,
+                "min",
+                Operation::numeric(NumericMethod::Min(FloatType::$width.builtin_type())),
+            ),
+            Binding::method(
+                header,
+                "max",
+                Operation::numeric(NumericMethod::Max(FloatType::$width.builtin_type())),
+            ),
             Binding::method(
                 header,
                 "clamp",
-                |value: $float, min: $float, max: $float| {
-                    if min.is_nan() || max.is_nan() || min > max {
-                        return Err(Fault::InvalidClampBounds.into());
-                    }
-                    Ok(value.clamp(min, max))
-                },
+                Operation::numeric(NumericMethod::Clamp(FloatType::$width.builtin_type())),
             ),
             Binding::method(header, "to_bits", $float::to_bits),
             Binding::method(header, "from_bits", $float::from_bits),
