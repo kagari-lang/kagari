@@ -480,10 +480,13 @@ The observer can cancel through the request token. Independent drivers may
 call a shared observer concurrently. Checked modules and artifacts retain no
 observer or workspace progress state.
 
-`Driver::with_jobs` bounds simultaneous package checks in one selected
-program. The default SDK driver checks serially. Workers share the frozen
-view and prepared signatures. The caller retains the session. Diagnostics
-follow the checked program's logical order regardless of worker completion.
+`Driver::with_jobs` bounds concurrent compiler workers in one selected
+program, including the caller. The default SDK driver runs serially.
+Checking shares the frozen view and prepared signatures. Independent
+MIR optimizations use the same limit after concrete instances settle.
+The caller retains the session. Diagnostics and artifact records follow
+logical order regardless of worker completion. Offline Cranelift builds
+take their own [job limit](aot.md).
 
 For an artifact and optional local compiler records, use
 [Driver::build_package](../../crates/kagari/src/engine/source/driver/incremental.rs).

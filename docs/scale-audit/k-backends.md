@@ -86,6 +86,69 @@ Releasing the original input earlier also requires changing the borrowed object 
 for current-only assumptions. Compare bytes at graph completion, midpoint and object serialization. Check
 [sparse exports and stack bounds](../../crates/kagari-codegen-cranelift/src/object/tests.rs#L109-L145) and [cancelled publication](../../crates/kagari/src/program/aot/tests.rs#L59-L92).
 
+### Step 15 · Offline handoff
+
+[Graph::object_bodies](../../crates/kagari-codegen/src/compact/graph.rs)
+keeps original bodies while inlining and rederiving facts. It transfers
+the working vector only after required coverage, dropping the projections,
+analyses and budgets. The [SDK](../../crates/kagari/src/program/aot.rs)
+retains presence bits and guarded export indices. It still checks exact
+sparse coverage. The CLI releases the checked source session after export.
+Current-only JIT proofs retain their original fallback bodies.
+
+[Object emission](../../crates/kagari-codegen-cranelift/src/object.rs)
+consumes each slot once. A worker reuses a private module for target
+configuration. Every external call uses the invocation context, so no
+worker needs another function's symbol. External relocations still fail.
+The publisher alone declares exports and resolves local labels with their
+final IDs. It follows [cranelift-object 0.137.5](https://docs.rs/cranelift-object/0.137.5/src/cranelift_object/backend.rs.html#442-492)
+through `define_function_bytes`, with the compiled alignment and the same
+stack evidence. Baseline Win64 needs no optional DWARF emission. The
+[ordered queue](e-parallel.md#step-15--ordered-work-after-instance-admission)
+bounds pending code by the worker count, excluding accumulated output.
+
+**Quick control.** Same isolated Windows host, build and observation
+method as [MIR](e-parallel.md#step-15--ordered-work-after-instance-admission).
+Use `kg build --aot <input>.kgr -o <fresh> -j N` with LLD 16.0.4. Generate
+512 public functions `stepI(x: i32) -> i32` for I from 0 through 511. Start
+`var value = x`, assign `value = (value + K) % 997` for literal K from I+1
+through I+16 and return value. The normal entry returns `step1(1) % 91`.
+Both job counts optimized 513 MIR functions, verified 1,026 and compiled
+513 native bodies. Serial and four-worker KBC, DLL and manifest matched
+byte for byte after fixing the linker's wall-clock timestamp. The original
+and new DLL sections were identical. `kg run --aot` entered native code and
+returned 62. The sparse COFF test independently compares bytes and bounds.
+
+| Jobs | MIR optimization | First through last body compile | Process wall | Peak working set |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 39.3 ms | 277.3 ms | 3.49 s | 85.31 MiB |
+| 4 | 7.7 ms | 31.7 ms | 7.01 s | 85.46 MiB |
+
+Four workers occupied 117 of 127 worker-ms with body compilation. Process
+wall includes startup, linking and shutdown. The observed in-process
+`cli.total` intervals were 3.47 and 3.93 s. The host was shared, and neither
+the phase timings nor the process comparison establish stable throughput.
+
+**Rust heap lifetime.** Use the [step 05 allocator](d-pipeline.md#step-05--windows-build-only-sample)
+in a separate serial run. Read total requested live bytes after
+`require_all`, after returning the working vector, after publishing slot
+255 and immediately after object serialization. The candidate here
+predates releasing temporary Core bindings and folding the presence scan
+into specialization.
+
+| Live MiB | Graph complete | Working vector only | Halfway | Serialized | Process allocation peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original CLI and borrowed graph | 50.80 | — | 51.25 | 47.95 | 62.30 |
+| Early source release and consuming graph | 15.69 | 11.75 | 11.11 | 9.59 | 62.30 |
+
+The graph handoff alone freed 3.94 MiB immediately. The larger difference
+already present at graph completion includes the CLI source lifetime.
+Earlier preparation still determined the peak. These figures exclude
+native allocations outside the Rust allocator and linker processes.
+The release CV04 `verify cliff 1 1 13` control passed 54 pairs and 734 JIT
+runs including first and warm calls. The JIT shares lowering and stack
+bounds. Its dispatch and fallback policies are unchanged.
+
 ## K3 · High · Installed AOT still needs shared execution records
 
 [Admission](../../crates/kagari-bytecode/src/native/bundle.rs#L243-L292) independently projects listed bodies one at a time,

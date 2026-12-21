@@ -7,7 +7,7 @@ use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::StringRoot;
 #[cfg(feature = "jit-dump")]
 use kagari_runtime::compact::jit::measure_invocation;
-use std::{collections::HashMap, env, error::Error, fs, time::Instant};
+use std::{collections::HashMap, env, error::Error, fs, num::NonZeroUsize, time::Instant};
 use tempfile::tempdir;
 
 pub(super) fn run() -> Result<(), Box<dyn Error>> {
@@ -55,7 +55,14 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     println!("jit_load {:?}", t.elapsed());
     let t = Instant::now();
     let art = CompactArtifact::from_bytes(&b, &c)?;
-    let build = AotBuild::prepare(art, AotBackend::Cranelift, &c)?.unwrap();
+    let build = AotBuild::prepare(
+        art,
+        AotBackend::Cranelift {
+            jobs: NonZeroUsize::MIN,
+        },
+        &c,
+    )?
+    .unwrap();
     println!("aot_prepare {:?}", t.elapsed());
     let tmp = tempdir()?;
     let dir = tmp.path().join("bundle");

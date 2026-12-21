@@ -140,6 +140,54 @@ Sema instead returns diagnostics as data, [truncates per module](../../crates/ka
 
 [Go 1.23.0 compiler](https://github.com/golang/go/blob/go1.23.0/src/cmd/compile/internal/gc/compile.go#L86-L190) initializes symbols before parallel codegen, normally schedules longer bodies first and disables unsafe concurrent size calculation. It permits an unbounded pending queue. Kagari needs measured buffering and explicit module ownership before borrowing that scheduling heuristic.
 
+### Step 15 · Ordered work after instance admission
+
+The [instance planner](../../crates/kagari-compiler/src/source/lower/instances.rs)
+remains the sole owner of recursive growth checks, concrete calls and origins.
+[Linking](../../crates/kagari-mir/src/program.rs) verifies input modules and
+original update evidence before scheduling optimization and fresh verification.
+Each worker consumes a different module. For one module,
+[passes](../../crates/kagari-mir/src/passes.rs) build the layout indexes once,
+share them across disjoint function borrows and merge statistics in ID order.
+The final verifier sees only complete modules. A selected developer trace
+keeps that module's pass order serial. Editable MIR and direct SDK defaults
+remain serial.
+
+The [ordered queue](../../crates/kagari-base/src/parallel.rs) borrows the
+existing scoped workers. If slot 3 fails before slot 1, its worker waits
+while 1 can still fail. Each worker holds at most one unpublished result.
+The earliest failing slot stops publication and wakes all waiters. Panics
+also wake peers. Callers discard partial state, retain cancellation polls
+and join before returning. There is no second pool or all-results buffer.
+The [offline owner](k-backends.md#step-15--offline-handoff) uses the same
+queue. The Go design above motivates isolating code generation. Kagari
+takes jobs in stable order because longest-first could fill the entire
+bounded result window before the next required slot was even assigned.
+
+**Quick control.** Isolated step 07 MIR plus the shared worker primitive,
+before integrating concurrent Sema and later package changes. Use the
+[step 05 host and generator](d-pipeline.md#step-05--windows-build-only-sample),
+release `kg` with `--features aot`, default Cargo parallelism, separate fresh
+`KAGARI_OBSERVE` paths, and `kg build --manifest-path <game>/Kagari.toml
+--no-incremental --target-dir <fresh> -o <new>.kbc -j N`. Each build of
+98,660 lines optimized 7,431 functions in 279 modules and verified 14,862
+function inputs across the two boundaries. Both KBCs matched the step 05
+serial control byte for byte. No worker repeated instance planning.
+
+| Jobs | Process wall | First optimize through last recheck | Process peak working set / private commit |
+| --- | ---: | ---: | ---: |
+| 1 | 10.90 s | 1,059 ms | 507.12 / 505.54 MiB |
+| 4 | 8.89 s | 153 ms | 518.69 / 516.33 MiB |
+
+At four jobs, summed optimization and recheck spans occupied 489 of
+612 worker-ms in that interval. The remainder includes ordered waiting,
+dispatch and tail slack. It is an upper bound on idle time. The serial
+input check itself varied from 529 to 260 ms under other local builds.
+These are single observations with 5 ms Windows process polling and no
+OS cache flush. They demonstrate concurrent work, without establishing a
+speedup or the best job limit. Original verification, layout agreement,
+global edges and final encoding remain serial.
+
 ## Falsifiable checks for the roadmap
 
 - Extend the [diamond and ordering controls](../../crates/kagari-sema/src/db/views/schedule/tests.rs#L61-L189) with one wide package, a single huge file, skewed suppliers and a cyclic pair feeding a consumer. Precheck one supplier. Log task start, completion and joins. Require each missing file once and no early consumer under the current spec.

@@ -21,8 +21,12 @@ target can load the DLL. Each installation includes the interpreter.
 Scheduler-driven work remains interpreted. An entered native body neither
 suspends nor replays in another backend.
 
-- `AotBackend::Cranelift` builds on Windows x64 MSVC and emits a Reloadable
-  object with inline stack probing. Coverage includes synchronous functions,
+- `AotBackend::Cranelift { jobs }` builds on Windows x64 MSVC and emits a
+  Reloadable object with inline stack probing. The nonzero job limit
+  includes the caller. After graph optimization and coverage checks,
+  workers consume independent functions. One publisher preserves sparse
+  export order and the earliest failing slot. Only a complete object may
+  proceed to linking. Coverage includes synchronous functions,
   closures and managed operations supported by [JIT](jit.md).
 - `AotBackend::Llvm` builds a Static image using the pinned
   [LLVM 22.1.8 tools](../llvm-aot-design.md#toolchain-and-target). Set
@@ -44,7 +48,8 @@ suspends nor replays in another backend.
   against the linked DLL. Incomplete or inconsistent output fails the build.
 
 The SDK invokes `lld-link` (or `KAGARI_AOT_LINKER`) with `/DLL`, `/NOENTRY`,
-`/NODEFAULTLIB` and a definition file. LLVM builds also require the pinned
+`/NODEFAULTLIB`, `/TIMESTAMP:0` and a definition file. The PE timestamp is
+fixed so build time cannot change the image digest. LLVM builds require the pinned
 linker version. Both producers use the invocation's helper context for
 floating-point remainder. The DLL contains no copy of Kagari Runtime.
 

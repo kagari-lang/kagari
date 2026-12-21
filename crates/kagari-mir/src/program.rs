@@ -38,6 +38,7 @@ use kagari_base::{
         references::DefinitionReferenceError,
     },
     observe,
+    parallel::try_for_each_ordered,
 };
 use kagari_exec::{
     abi::representation::semantic_representation,
@@ -60,6 +61,7 @@ use kagari_types::{
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    num::NonZeroUsize,
     ops::Deref,
 };
 
@@ -196,6 +198,7 @@ pub fn optimize_program(
 pub fn compile_program(
     input: MirProgram<updates::EvidenceInputs>,
     options: &PassOptions,
+    jobs: NonZeroUsize,
     associations: &[(DefinitionId, ConcreteFunctionIdentity)],
     complete: impl FnOnce(&mut updates::Completion<'_>) -> Result<(), UpdateError>,
     cancel: &CancellationToken,
@@ -234,6 +237,7 @@ pub fn compile_program(
         },
         (options.level != OptLevel::None).then_some(options),
         None,
+        jobs,
         cancel,
     )
 }
@@ -274,6 +278,7 @@ fn link_editable(
         },
         optimization,
         Some(listings),
+        NonZeroUsize::MIN,
         cancel,
     )
 }
@@ -282,6 +287,7 @@ fn link_program(
     input: MirProgram<UpdateEvidence>,
     optimization: Option<&PassOptions>,
     mut listings: Option<Vec<Vec<CanonicalInstruction>>>,
+    jobs: NonZeroUsize,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
@@ -357,12 +363,30 @@ fn link_program(
         updates::verify(&input_refs, &update_evidence, &listings, cancel)
             .map_err(|cause| error(&root, update_error(cause)))?;
     }
-    for input in pending {
+    // Concrete identities and update evidence are fixed. Workers own
+    // disjoint modules and the linker receives seals in original order.
+    // A single module passes the entire allowance to its function pass.
+    let optimize = |input: OptimizationInput, allowance| {
         let identity = input.module().identity.clone();
-        let result = input
-            .run(overflow, cancel, verify_mir)
-            .map_err(|cause| error(&identity, ProgramErrorKind::Verification(cause)))?;
-        modules.push(result.module);
+        input
+            .run(overflow, allowance, cancel, verify_mir)
+            .map(|result| result.module)
+            .map_err(|cause| error(&identity, ProgramErrorKind::Verification(cause)))
+    };
+    if pending.len() == 1 {
+        let input = pending.pop().expect("one module");
+        modules.push(optimize(input, jobs)?);
+    } else {
+        let workers = try_for_each_ordered(
+            jobs,
+            pending.into_iter(),
+            |_: &mut (), input| optimize(input, NonZeroUsize::MIN),
+            |module| {
+                modules.push(module);
+                Ok(())
+            },
+        )?;
+        observe::peak("mir.workers", workers);
     }
     let mut layouts = HashMap::new();
     let mut enum_layouts = HashMap::new();

@@ -3,7 +3,7 @@
 use super::{banks, check_cancel, origins::Output};
 use crate::internal_error;
 use cranelift_codegen::{
-    Context, RelocTarget,
+    CompiledCode, Context, RelocTarget,
     ir::{
         self, AbiParam, InstBuilder, MemFlagsData, Signature,
         immediates::{Ieee32, Ieee64},
@@ -372,17 +372,24 @@ pub(super) fn emit(
         .compiled_code()
         .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;
     output.record(id, code, part)?;
-    let exported = output.symbol().is_some();
+    bounds(code, module.isa().flags(), None)
+}
+
+pub(super) fn bounds(
+    code: &CompiledCode,
+    flags: &Flags,
+    exported: Option<&ir::Function>,
+) -> Result<ObjectBody, BackendCompileError> {
     // All AOT helper calls go through the context. Do not publish code needing
     // external symbols, including libcalls introduced by machine lowering.
-    if exported
+    if let Some(function) = exported
         && let Some(reloc) = code
             .buffer
             .relocs()
             .iter()
             .find(|reloc| matches!(reloc.target, RelocTarget::ExternalName(_)))
     {
-        let target = reloc.target.display(Some(&context.func.params));
+        let target = reloc.target.display(Some(&function.params));
         return Err(internal_error(format!(
             "unexpected Compact AOT relocation: {target}"
         )));
@@ -391,12 +398,12 @@ pub(super) fn emit(
         .buffer
         .frame_layout()
         .ok_or_else(|| internal_error("compiled Compact native frame layout unavailable"))?;
-    let stack_bytes = stack_bound(layout.frame_to_fp_offset, module.isa().flags())
+    let stack_bytes = stack_bound(layout.frame_to_fp_offset, flags)
         .ok_or_else(|| internal_error("Compact native stack bound overflow"))?;
     let code_bytes = code.code_info().total_size;
     // Cranelift JIT can redirect a distant call to a 16-byte veneer
     // following this body. Bound its reach before finalizing relocations.
-    if !exported {
+    if exported.is_none() {
         let reach = if cfg!(target_arch = "aarch64") {
             1u64 << 27
         } else {

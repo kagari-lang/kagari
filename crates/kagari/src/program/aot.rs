@@ -29,6 +29,7 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{BufWriter, Write},
+    num::NonZeroUsize,
     path::Path,
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
@@ -37,8 +38,8 @@ use std::{
 /// Producer and binding model for a Windows x64 bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AotBackend {
-    /// Reloadable, built on Windows x64 MSVC.
-    Cranelift,
+    /// Reloadable, built on Windows x64 MSVC. The job limit includes the caller.
+    Cranelift { jobs: NonZeroUsize },
     /// Static, built with the pinned external LLVM tools.
     Llvm,
 }
@@ -91,10 +92,15 @@ impl AotBuild {
         }
         let mut dependent = Vec::new();
         let product = match backend {
-            AotBackend::Cranelift => {
+            AotBackend::Cranelift { jobs } => {
                 let core = CompactProviders::core(cancel).map_err(|e| AotError(e.to_string()))?;
+                let mut present = Vec::new();
+                present
+                    .try_reserve(projected.len())
+                    .map_err(|e| AotError(e.to_string()))?;
                 for (index, body) in projected.iter_mut().enumerate() {
                     check_cancel(cancel)?;
+                    present.push(body.is_some());
                     if let Some(body) = body
                         && core
                             .specialize_core_body(program, FunctionRef::new(index), body, cancel)
@@ -106,16 +112,12 @@ impl AotBuild {
                         dependent.push(index);
                     }
                 }
+                drop(core);
                 let object = CraneliftBackend::for_aot()
                     .map_err(|error| AotError(error.to_string()))?
-                    .emit_compact_object(&projected, &dependent, cancel)
+                    .emit_compact_object(projected, jobs, &dependent, cancel)
                     .map_err(backend_error)?;
-                if object.bytes.is_empty()
-                    || object
-                        .bodies
-                        .iter()
-                        .map(Option::is_some)
-                        .ne(projected.iter().map(Option::is_some))
+                if object.bytes.is_empty() || object.bodies.iter().map(Option::is_some).ne(present)
                 {
                     return Err(AotError(
                         "object does not match the projected body table".into(),
@@ -123,11 +125,14 @@ impl AotBuild {
                 }
                 Product::Cranelift(object)
             }
-            AotBackend::Llvm => Product::Llvm(
-                emit_ir(&projected, Unsupported::Interpret, cancel).map_err(backend_error)?,
-            ),
+            AotBackend::Llvm => {
+                let module =
+                    emit_ir(&projected, Unsupported::Interpret, cancel).map_err(backend_error)?;
+                drop(projected);
+                Product::Llvm(module)
+            }
         };
-        drop(projected);
+
         Self::from_product(&artifact, product, &dependent, cancel)
     }
 
@@ -334,6 +339,8 @@ fn link_dll(linker: &Path, work: &Path, probe: bool, image: &Path) -> Result<(),
             "/NODEFAULTLIB",
             "/MACHINE:X64",
             "/NOLOGO",
+            // A wall-clock PE timestamp would also change the image digest.
+            "/TIMESTAMP:0",
             "/NOIMPLIB",
             "/OPT:NOICF",
         ])

@@ -16,11 +16,11 @@ use crate::{
     function::{MirFunction, MirModule},
     verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir},
 };
-use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_base::{cancellation::CancellationToken, observe, parallel::try_for_each_ordered};
 use kagari_types::arithmetic::OverflowPolicy;
-use std::slice;
 #[cfg(debug_assertions)]
 use std::time::Instant;
+use std::{num::NonZeroUsize, slice};
 
 mod cfg;
 #[cfg(test)]
@@ -96,7 +96,7 @@ pub(crate) fn optimize_with(
             statistics: PassStatistics::default(),
         });
     }
-    OptimizationInput::new(module, options).run(overflow, cancel, verify)
+    OptimizationInput::new(module, options).run(overflow, NonZeroUsize::MIN, cancel, verify)
 }
 
 /// Already checked, but no longer a backend input. The optimizer consumes
@@ -125,6 +125,7 @@ impl OptimizationInput {
     pub(crate) fn run(
         self,
         overflow: OverflowPolicy,
+        jobs: NonZeroUsize,
         cancel: &CancellationToken,
         verify: impl FnOnce(
             MirModule,
@@ -148,8 +149,41 @@ impl OptimizationInput {
         } else {
             Layouts::default()
         };
-        for function in &mut raw.functions {
-            optimize_function(function, &layouts, &mut statistics, &mut work)?;
+        let parallel = jobs != NonZeroUsize::MIN && raw.functions.len() > 1;
+        // A selected developer trace owns mutable, ordered pass diagnostics.
+        #[cfg(debug_assertions)]
+        let parallel = parallel && work.trace.is_none();
+        if parallel {
+            let workers = try_for_each_ordered(
+                jobs,
+                raw.functions.iter_mut(),
+                |_: &mut (), function| {
+                    let mut local = PassStatistics::default();
+                    let mut worker = Work {
+                        overflow,
+                        release: self.release,
+                        cancel,
+                        #[cfg(debug_assertions)]
+                        trace: None,
+                    };
+                    optimize_function(function, &layouts, &mut local, &mut worker)?;
+                    Ok::<_, MirVerificationError>(local)
+                },
+                |local| {
+                    statistics.constants_folded += local.constants_folded;
+                    statistics.branches_simplified += local.branches_simplified;
+                    statistics.dead_operations_removed += local.dead_operations_removed;
+                    statistics.copies_removed += local.copies_removed;
+                    statistics.constants_reused += local.constants_reused;
+                    Ok(())
+                },
+            )?;
+            observe::peak("mir.workers", workers);
+        } else {
+            observe::peak("mir.workers", 1);
+            for function in &mut raw.functions {
+                optimize_function(function, &layouts, &mut statistics, &mut work)?;
+            }
         }
         #[cfg(debug_assertions)]
         let timer = work.trace.take().map(|trace| (trace, Instant::now()));

@@ -17,7 +17,7 @@ use kagari::{
 };
 #[cfg(feature = "aot")]
 use kagari_base::cancellation::CancellationToken;
-use std::path::Path;
+use std::{num::NonZeroUsize, path::Path};
 
 #[cfg(feature = "aot")]
 pub(super) fn build(
@@ -25,6 +25,7 @@ pub(super) fn build(
     output: &Path,
     backend: AotProducer,
     script: ScriptBuild,
+    jobs: NonZeroUsize,
     options: OutputOptions,
 ) -> Result<(), CliError> {
     let request = Request::new("Building", options);
@@ -37,7 +38,8 @@ pub(super) fn build(
         output,
         backend,
         script,
-        unit.driver(),
+        unit.driver().with_jobs(jobs),
+        jobs,
         &request.cancel,
     );
     unit.finish(result.is_ok());
@@ -57,15 +59,18 @@ fn publish(
     backend: AotProducer,
     script: ScriptBuild,
     driver: Driver<'_>,
+    jobs: NonZeroUsize,
     cancel: &CancellationToken,
 ) -> Result<(), CliError> {
     let session = source_session(cancel)?;
     let checked = check_file(driver, &session, source, cancel)?;
     entry::require_source(&checked)?;
     let artifact = export_artifact(driver, &checked, script, cancel)?;
+    drop(checked);
+    drop(session);
     let missing_entry = || CliError::message(1, "no AOT body for the normal artifact entry");
     let backend = match backend {
-        AotProducer::Cranelift => AotBackend::Cranelift,
+        AotProducer::Cranelift => AotBackend::Cranelift { jobs },
         AotProducer::Llvm => AotBackend::Llvm,
     };
     let build = AotBuild::prepare(artifact, backend, cancel)
@@ -103,6 +108,7 @@ pub(super) fn build(
     _: &Path,
     _: AotProducer,
     _: ScriptBuild,
+    _: NonZeroUsize,
     _: OutputOptions,
 ) -> Result<(), CliError> {
     Err(CliError::message(

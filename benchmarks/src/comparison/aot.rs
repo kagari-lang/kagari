@@ -33,6 +33,7 @@ mod windows {
     use std::{
         fs,
         io::{self, ErrorKind},
+        num::NonZeroUsize,
         path::{Path, PathBuf},
         process,
         sync::atomic::{AtomicU64, Ordering},
@@ -59,7 +60,14 @@ mod windows {
         let artifact =
             CompactArtifact::from_bytes(bytes, cancel).expect("AOT artifact verification");
         let build = report.setup("aot_emit", Backend::Aot, || {
-            AotBuild::prepare(artifact, AotBackend::Cranelift, cancel).expect("emit AOT object")
+            AotBuild::prepare(
+                artifact,
+                AotBackend::Cranelift {
+                    jobs: NonZeroUsize::MIN,
+                },
+                cancel,
+            )
+            .expect("emit AOT object")
         })?;
         let directory = TempDirectory::create().expect("create benchmark deployment directory");
         let bundle_path = directory.0.join("bundle");

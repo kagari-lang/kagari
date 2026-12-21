@@ -16,6 +16,7 @@ use kagari_exec::{
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
 };
+use std::num::NonZeroUsize;
 
 #[test]
 fn compact_object_defines_sparse_exports_and_measures_native_text() {
@@ -107,7 +108,9 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         }),
     ];
     let cancel = CancellationToken::default();
-    let (object, metadata) = backend.compile_object(&bodies, &[], &cancel).unwrap();
+    let (object, metadata) = backend
+        .compile_object(bodies.to_vec(), NonZeroUsize::new(3).unwrap(), &[], &cancel)
+        .unwrap();
     let [Some(large), None, Some(small)] = metadata.as_slice() else {
         panic!("expected exact projected body order");
     };
@@ -122,7 +125,13 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         assert_eq!(symbol.size, u64::from(body.code_bytes));
     }
     assert!(object.object.symbol_id(b"kagari_compact_1").is_none());
-    assert!(object.emit().unwrap().starts_with(&[0x64, 0x86])); // IMAGE_FILE_MACHINE_AMD64
+    let parallel = object.emit().unwrap();
+    assert!(parallel.starts_with(&[0x64, 0x86])); // IMAGE_FILE_MACHINE_AMD64
+    let serial = backend
+        .emit_compact_object(bodies.to_vec(), NonZeroUsize::MIN, &[], &cancel)
+        .unwrap();
+    assert_eq!(parallel, serial.bytes);
+    assert_eq!(metadata, serial.bodies);
 
     // Compile with the same baseline ISA but anonymous JIT entries. The whole
     // image sums body text, not page allocation or COFF headers and section padding.
@@ -149,14 +158,16 @@ fn compact_object_rejects_cancellation_and_host_tuned_configuration() {
     let cancel = CancellationToken::default();
     let host = CraneliftBackend::for_host().unwrap();
     assert!(
-        host.emit_compact_object(&[], &[], &cancel)
+        host.emit_compact_object(Vec::new(), NonZeroUsize::MIN, &[], &cancel)
             .unwrap_err()
             .is_unsupported()
     );
 
     let baseline = CraneliftBackend::for_aot().unwrap();
     cancel.cancel();
-    let error = baseline.emit_compact_object(&[], &[], &cancel).unwrap_err();
+    let error = baseline
+        .emit_compact_object(Vec::new(), NonZeroUsize::MIN, &[], &cancel)
+        .unwrap_err();
     assert_eq!(
         error.diagnostics[0].message,
         "Compact native compilation cancelled"

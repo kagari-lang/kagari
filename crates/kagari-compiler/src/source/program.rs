@@ -11,6 +11,7 @@ use kagari_exec::updates::UpdateError;
 use kagari_mir::program::{MirChanges, ProgramError, VerifiedMirProgram};
 use kagari_sema::program::update::SourceChanges;
 
+use std::num::NonZeroUsize;
 #[cfg(test)]
 use std::time::Instant;
 
@@ -64,13 +65,14 @@ pub fn lower_program(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
-    lower_program_observed(program, options, None)
+    lower_program_observed(program, options, NonZeroUsize::MIN, None)
 }
 
-/// As [lower_program], with an optional progress notification before MIR optimization.
+/// As [lower_program], with a MIR worker limit and optional notification before optimization.
 pub fn lower_program_observed(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
+    jobs: NonZeroUsize,
     before_optimization: Option<&dyn Fn()>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     let _stage = observe::span("instances.plan");
@@ -107,7 +109,7 @@ pub fn lower_program_observed(
     let frozen = scheduler.finish()?;
     drop(_stage);
     let _candidate = observe::span("mir.candidate");
-    let candidate = candidate::build(frozen, inputs, before_optimization)?;
+    let candidate = candidate::build(frozen, inputs, jobs, before_optimization)?;
     #[cfg(test)]
     crate::source::work_metrics::candidate_work(candidate_start.elapsed());
     Ok(candidate)

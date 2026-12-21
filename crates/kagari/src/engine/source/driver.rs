@@ -68,7 +68,7 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// Bound parallel checking of independent packages in a single root.
+    /// Bound parallel checking and independent MIR work in a single root.
     /// Defaults to one worker. This does not change the capture, semantic
     /// environment, diagnostics or delivery identity.
     #[must_use]
@@ -257,7 +257,13 @@ impl<'a> Lowered<'a> {
             Some(session) => compilation.with_mir_session(session.derived()),
             None => compilation,
         };
-        let mir = lower_mir(checked, &compilation, options, driver.observer)?;
+        let mir = lower_mir(
+            checked,
+            &compilation,
+            options,
+            driver.jobs.unwrap_or(NonZeroUsize::MIN),
+            driver.observer,
+        )?;
         Ok(Self {
             compilation,
             mir,

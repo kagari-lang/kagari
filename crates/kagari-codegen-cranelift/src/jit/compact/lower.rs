@@ -22,14 +22,14 @@ use super::{
 };
 use crate::internal_error;
 use cranelift_codegen::{
-    CodegenResult, Context,
+    CodegenResult, CompiledCode, Context,
     control::ControlPlane,
     ir::{self, InstBuilder, MemFlagsData, SourceLoc, condcodes::IntCC, types},
     isa::TargetIsa,
     settings::OptLevel,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
-use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_module::{FuncId, Module};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_codegen::{
     compact::{
@@ -65,25 +65,34 @@ struct Captures {
     scalars: Vec<ir::Value>,
 }
 
-pub(crate) fn define(
+/// Standalone object entries use the context ABI for every external call.
+/// No declaration or relocation depends on a worker-local function ID.
+pub(crate) fn compile_object_body(
     module: &mut impl Module,
-    symbol: Option<&str>,
     installed: bool,
     body: &JitBody,
     cancel: &CancellationToken,
-) -> Result<(FuncId, ObjectBody), BackendCompileError> {
+) -> Result<(ir::Function, CompiledCode, ObjectBody), BackendCompileError> {
+    let _stage = observe::span("aot.compile");
     let mut plan = Plan::new(Plan::direct_heap(module), Polls::collect(body));
     plan.installed = installed;
-    let code = define_linked(
+    let mut context = lower_context(
         module,
-        Output::Standalone(symbol),
+        &mut Output::Standalone,
         body,
         cancel,
         &plan,
         &[],
         &Compilation::default(),
     )?;
-    Ok((code.id, code.bounds))
+    context
+        .compile(module.isa(), &mut ControlPlane::default())
+        .map_err(|error| internal_error(format!("define Compact native body: {error:?}")))?;
+    let code = context
+        .take_compiled_code()
+        .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;
+    let metadata = abi::bounds(&code, module.isa().flags(), Some(&context.func))?;
+    Ok((context.func, code, metadata))
 }
 
 #[derive(Clone, Copy)]
@@ -103,10 +112,48 @@ pub(super) fn define_linked(
     compilation: &Compilation,
 ) -> Result<Definition, BackendCompileError> {
     let _stage = observe::span("jit.define");
+    let declared = plan.core;
+    let context = lower_context(module, &mut output, body, cancel, plan, bodies, compilation)?;
+    let signature = &context.func.signature;
+    let id = if let Some(core) = declared {
+        core.id
+    } else {
+        module
+            .declare_anonymous_function(signature)
+            .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?
+    };
+    let part = if declared.is_some() {
+        Part::Core
+    } else {
+        Part::Entry
+    };
+    let bounds = abi::emit(module, context, id, &mut output, part)?;
+    let core_stack = declared.map(|_| bounds.stack_bytes);
+    let (id, bounds) = if let Some(core) = declared {
+        check_cancel(cancel)?;
+        abi::adapter(module, body, core, bounds, &mut output, cancel)?
+    } else {
+        (id, bounds)
+    };
+    Ok(Definition {
+        id,
+        bounds,
+        core_stack,
+    })
+}
+
+fn lower_context(
+    module: &mut impl Module,
+    output: &mut Output<'_>,
+    body: &JitBody,
+    cancel: &CancellationToken,
+    plan: &Plan,
+    bodies: &[Option<JitBody>],
+    compilation: &Compilation,
+) -> Result<Context, BackendCompileError> {
     if body.param_count > body.slots.len() || body.ref_count > body.refs.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
-    let symbol = output.symbol();
     let declared = plan.core;
     let target = module.target_config();
     let pointer = target.pointer_type();
@@ -214,7 +261,6 @@ pub(super) fn define_linked(
     lower.builder.finalize(target);
     check_cancel(cancel)?;
     if !plan.skip_egraph
-        && symbol.is_none()
         && module.isa().flags().opt_level() == OptLevel::None
         && (plan.installed || body.has_loop() || !body.ssa.working.scopes.is_empty())
     {
@@ -222,39 +268,11 @@ pub(super) fn define_linked(
             .map_err(|e| internal_error(format!("Cranelift e-graph: {e}")))?;
         check_cancel(cancel)?;
     }
-    let signature = &context.func.signature;
-    let id = if let Some(core) = declared {
-        core.id
-    } else {
-        match symbol {
-            Some(name) => module.declare_function(name, Linkage::Export, signature),
-            None => module.declare_anonymous_function(signature),
-        }
-        .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?
-    };
-    let part = if declared.is_some() {
-        Part::Core
-    } else {
-        Part::Entry
-    };
-    let bounds = abi::emit(module, context, id, &mut output, part)?;
-    let core_stack = declared.map(|_| bounds.stack_bytes);
-    let (id, bounds) = if let Some(core) = declared {
-        check_cancel(cancel)?;
-        abi::adapter(module, body, core, bounds, &mut output, cancel)?
-    } else {
-        (id, bounds)
-    };
-    Ok(Definition {
-        id,
-        bounds,
-        core_stack,
-    })
+    Ok(context)
 }
 
 fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
-    // Follow Cranelift 0.137's e-graph preconditions. JITModule still
-    // owns code emission and all relocations.
+    // Follow Cranelift 0.137's e-graph preconditions before machine lowering.
     context.flowgraph();
     context.eliminate_unreachable_code(isa)?;
     context.remove_constant_phis(isa)?;

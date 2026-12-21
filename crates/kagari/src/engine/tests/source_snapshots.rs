@@ -1,7 +1,7 @@
 use crate::{
     engine::{
         core_engine,
-        source::{SourceSession, export, prepare},
+        source::{SourceSession, driver::Driver, export, prepare},
     },
     error::EmbeddingError,
 };
@@ -31,6 +31,7 @@ use kagari_std_source::{LIBRARY, add_standard};
 use kagari_stdlib::{documents, selection::Selection};
 use kagari_syntax::parser::ParseLimits;
 use kagari_types::ty::Ty;
+use std::num::NonZeroUsize;
 #[cfg(feature = "stdlib")]
 use std::sync::Arc;
 
@@ -241,11 +242,14 @@ fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
         .compile_source(SourceFile::new("memory://reuse.kgr", edited))
         .unwrap();
     let updated = export(&updated, Default::default()).unwrap();
+    let parallel = Driver::default()
+        .with_jobs(NonZeroUsize::new(4).unwrap())
+        .export(&fresh, Default::default())
+        .unwrap();
     let fresh = export(&fresh, Default::default()).unwrap();
-    assert_eq!(
-        updated.to_bytes(&token).unwrap(),
-        fresh.to_bytes(&token).unwrap()
-    );
+    let expected = fresh.to_bytes(&token).unwrap();
+    assert_eq!(updated.to_bytes(&token).unwrap(), expected);
+    assert_eq!(parallel.to_bytes(&token).unwrap(), expected);
 }
 
 #[test]

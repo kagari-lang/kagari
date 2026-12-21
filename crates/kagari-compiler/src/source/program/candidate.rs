@@ -12,7 +12,7 @@ use crate::source::{
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::exports::ProgramExports;
 use kagari_mir::program::{VerifiedMirProgram, compile_program, records::MirProgram, updates};
-use std::collections::HashSet;
+use std::{collections::HashSet, num::NonZeroUsize};
 
 pub(super) struct CandidateInputs<'a> {
     pub root: &'a ModuleIdentity,
@@ -25,6 +25,7 @@ pub(super) struct CandidateInputs<'a> {
 pub(super) fn build(
     mut frozen: FrozenProgram,
     inputs: CandidateInputs<'_>,
+    jobs: NonZeroUsize,
     before_optimization: Option<&dyn Fn()>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     #[cfg(test)]
@@ -80,6 +81,7 @@ pub(super) fn build(
             },
         },
         &options.optimization,
+        jobs,
         &source_bodies,
         |evidence| {
             boxing_evidence::attach(evidence, &boxing_proofs, cancel)?;

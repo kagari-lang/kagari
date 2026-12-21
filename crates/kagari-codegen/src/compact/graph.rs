@@ -399,6 +399,23 @@ impl<'a> Graph<'a> {
         Ok(())
     }
 
+    /// Consume an offline image after all graph-wide transformations.
+    /// Rebindable calls need no current-installation fallback. The caller can
+    /// release the projections, analyses and budgets before emitting bodies.
+    pub fn object_bodies(
+        projected: Vec<Option<JitBody>>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Option<JitBody>>, BackendCompileError> {
+        let graph = Graph::optimized(
+            &projected,
+            OptConfig::default(),
+            Binding::Rebindable,
+            cancel,
+        )?;
+        graph.require_all()?;
+        Ok(graph.bodies)
+    }
+
     pub fn bodies(&self) -> &[Option<JitBody>] {
         &self.bodies
     }

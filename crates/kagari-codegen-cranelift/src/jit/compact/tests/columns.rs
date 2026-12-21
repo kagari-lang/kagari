@@ -1,5 +1,7 @@
 use super::*;
 use kagari_exec::jit::{ScalarTerminator::Select, Selection};
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+use std::num::NonZeroUsize;
 
 #[test]
 fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
@@ -73,7 +75,12 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
     {
         let object = CraneliftBackend::for_aot()
             .unwrap()
-            .emit_compact_object(&bodies().map(Some), &[], &CancellationToken::default())
+            .emit_compact_object(
+                bodies().map(Some).into(),
+                NonZeroUsize::new(2).unwrap(),
+                &[],
+                &CancellationToken::default(),
+            )
             .unwrap();
         assert!(matches!(object.bodies.as_slice(), [Some(_), Some(_)]));
     }

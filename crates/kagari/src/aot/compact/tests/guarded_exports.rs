@@ -9,6 +9,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
     native::bundled::{CompactProviders, installation::compact},
 };
+use std::num::NonZeroUsize;
 
 #[test]
 fn independent_image_requires_ordinary_calls_before_entry() {
@@ -21,11 +22,17 @@ fn independent_image_requires_ordinary_calls_before_entry() {
     assert!(stripped.source_package().is_none());
     let dir = TestDirectory::new();
     let output = dir.0.join("bundle");
-    AotBuild::prepare(stripped, AotBackend::Cranelift, &cancel)
-        .unwrap()
-        .unwrap()
-        .publish(&output, &cancel)
-        .unwrap();
+    AotBuild::prepare(
+        stripped,
+        AotBackend::Cranelift {
+            jobs: NonZeroUsize::new(4).unwrap(),
+        },
+        &cancel,
+    )
+    .unwrap()
+    .unwrap()
+    .publish(&output, &cancel)
+    .unwrap();
     // SAFETY: the freshly published fixture stays immutable across all installations.
     let load = || unsafe { AotBundle::load(&output, &cancel) }.unwrap();
 

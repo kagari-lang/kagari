@@ -76,11 +76,12 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
         Command::FormatProject { project, options } => format_project::run(&project, &options),
         Command::Format { source, options } => formatting::run(&source, &options),
         Command::BuildAot {
+            jobs,
             backend,
             source,
             output,
             script,
-        } => aot::build(&source, &output, backend, script, cli.output),
+        } => aot::build(&source, &output, backend, script, jobs, cli.output),
         Command::RunAot { bundle } => {
             require_run_target(&bundle, true)?;
             return aot::run(&bundle);
@@ -226,15 +227,15 @@ mod tests {
     use clap::error::ErrorKind;
     use kagari_bytecode::artifact::ArtifactKind;
     use rstest::rstest;
-    use std::iter;
+    use std::{iter, num::NonZeroUsize};
 
     fn parse(args: &[&str]) -> Cli {
         Cli::parse(iter::once("kg").chain(args.iter().copied())).expect("args should parse")
     }
 
     #[rstest]
-    #[case::build_aot_output(&["build", "--aot", "main.kgr", "-o", "release.aot"], Command::BuildAot {backend: AotProducer::Cranelift, script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
-    #[case::build_llvm_output(&["build", "--aot=llvm", "main.kgr", "-o", "release.aot"], Command::BuildAot {backend: AotProducer::Llvm, script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
+    #[case::build_aot_output(&["build", "--aot", "-j", "4", "main.kgr", "-o", "release.aot"], Command::BuildAot {jobs: NonZeroUsize::new(4).unwrap(), backend: AotProducer::Cranelift, script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
+    #[case::build_llvm_output(&["build", "--aot=llvm", "main.kgr", "-o", "release.aot"], Command::BuildAot {jobs: NonZeroUsize::MIN, backend: AotProducer::Llvm, script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
     #[case::run_aot_bundle(&["run", "--aot", "release.aot"], Command::RunAot {bundle: "release.aot".into()})]
     #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::BuildSource {script: Default::default(), source: "main.kgr".into(), output: "main.kbc".into(), kind: ArtifactKind::Package})]
     #[case::application(&["build", "--app", "main.kgr"], Command::BuildSource {script: Default::default(), source: "main.kgr".into(), output: "main.kapp".into(), kind: ArtifactKind::Application})]

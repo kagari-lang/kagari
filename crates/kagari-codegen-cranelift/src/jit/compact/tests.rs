@@ -3,13 +3,17 @@ mod calls;
 mod columns;
 mod origins;
 
-use super::{compact_isa, lower};
+use super::{
+    compact_isa, lower,
+    origins::Output,
+    plan::{Compilation, Plan},
+};
 use crate::{CraneliftBackend, jit::CodeMemory};
 use cranelift_codegen::settings::ProbestackStrategy;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::compact::CompactJitCompiler;
+use kagari_codegen::compact::{CompactJitCompiler, graph::Polls};
 use kagari_exec::{
     abi::{
         native_call::{
@@ -283,9 +287,18 @@ fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [Jit
     let module = owner.0.get_mut().unwrap().as_mut().unwrap();
     let cancel = CancellationToken::default();
     let ids = bodies.map(|body| {
-        lower::define(module, None, false, &body, &cancel)
-            .unwrap()
-            .0
+        let plan = Plan::new(Plan::direct_heap(module), Polls::collect(&body));
+        lower::define_linked(
+            module,
+            Output::Standalone,
+            &body,
+            &cancel,
+            &plan,
+            &[],
+            &Compilation::default(),
+        )
+        .unwrap()
+        .id
     });
     module.finalize_definitions().unwrap();
     array::from_fn(|i| {

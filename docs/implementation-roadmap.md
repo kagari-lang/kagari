@@ -837,6 +837,12 @@ defaults to one job. Measure both entry points before changing defaults.
    Follow the [scheduling controls](scale-audit/e-parallel.md) and
    [offline ownership review](scale-audit/k-backends.md).
 
+[Step 15](scale-audit/e-parallel.md#step-15--ordered-work-after-instance-admission)
+shares the allowance across MIR and offline code generation.
+Each worker holds at most one unpublished result. Windows serial and
+four-job outputs matched including the DLL. The earlier preparation
+peak remains. See [the object handoff](scale-audit/k-backends.md#step-15--offline-handoff).
+
 [Rust's parallel compiler experiment](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)
 coordinates nested jobs and reports higher peak memory under concurrency.
 [Go's compiler](https://go.dev/src/cmd/compile/internal/gc/compile.go)

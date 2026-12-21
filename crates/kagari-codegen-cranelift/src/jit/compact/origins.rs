@@ -131,21 +131,14 @@ impl Maps {
 
 /// Only an in-process image knows all final addresses at JIT finalization.
 pub(super) enum Output<'a> {
-    Standalone(Option<&'a str>),
+    Standalone,
     Image(&'a mut Maps),
 }
 
 impl<'a> Output<'a> {
-    pub(super) fn symbol(&self) -> Option<&'a str> {
-        match self {
-            Self::Standalone(symbol) => *symbol,
-            Self::Image(_) => None,
-        }
-    }
-
     pub(super) fn maps(&mut self) -> Option<&mut Maps> {
         match self {
-            Self::Standalone(_) => None,
+            Self::Standalone => None,
             Self::Image(maps) => Some(maps),
         }
     }

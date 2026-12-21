@@ -14,11 +14,13 @@ use kagari_compiler::source::{
 };
 use kagari_exec::updates::UpdateError;
 use kagari_mir::program::{ProgramErrorKind, VerifiedMirProgram};
+use std::num::NonZeroUsize;
 
 pub(super) fn lower_mir(
     checked: &CheckedModule,
     compilation: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
+    jobs: NonZeroUsize,
     observer: Option<&dyn CompileObserver>,
 ) -> CompileResult<VerifiedMirProgram> {
     if let Some(libraries) = &checked.inputs().libraries {
@@ -26,7 +28,7 @@ pub(super) fn lower_mir(
     }
     let notify = observer.map(|sink| move || sink.observe(CompileStage::MirOptimization));
     let hook = notify.as_ref().map(|f| f as &dyn Fn());
-    lower_program_observed(compilation, options, hook)
+    lower_program_observed(compilation, options, jobs, hook)
         .map_err(|error| lowering_error(checked, error))
 }
 

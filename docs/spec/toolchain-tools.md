@@ -183,7 +183,9 @@ its supplier groups finish. An already checked file still contributes
 dependencies. Each selected module is checked at most once in the batch.
 Cancellation before publication discards staged results. Packaging,
 publication and reporting retain selection order.
-The limit does not affect the cache key.
+The same allowance applies to independent MIR optimizations after checking.
+A single module can split work by function. A multi-module program splits
+by module. The limit does not affect the cache key.
 
 If checking fails only in [participating dependencies](packages.md#graph-resolution-and-locking),
 `KG_BLOCKED` names the blockers. The build omits the affected product even
@@ -236,7 +238,10 @@ compiles hot bodies. All modes verify the executable and check providers
 before execution. An explicit JIT option conflicts with `--aot`.
 
 On supported Windows hosts, `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a
-trusted native bundle from checked source. Use `kg run --aot <BUNDLE_DIR>` to
+trusted native bundle from checked source. Here `-j N` or `--jobs N` defaults
+to one. The limit includes source checks, MIR and independent Cranelift
+functions. External LLVM tools control their own threads. Other standalone
+file builds reject `--jobs`. Use `kg run --aot <BUNDLE_DIR>` to
 load it explicitly. Both commands require native code for the normal entry;
 other bodies may interpret. The `Some(Native): VALUE` label describes the entry
 route, not the backend of every callee. The [JIT](jit.md) and [AOT](aot.md)

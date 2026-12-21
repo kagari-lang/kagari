@@ -110,6 +110,7 @@ pub(crate) enum Command {
         options: FormatArgs,
     },
     BuildAot {
+        jobs: NonZeroUsize,
         backend: AotProducer,
         source: PathBuf,
         script: ScriptBuild,
@@ -444,8 +445,8 @@ struct BuildArgs {
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
 
-    /// Maximum concurrent package checks per project root (default: available CPUs).
-    #[arg(short = 'j', long, value_name = "N", conflicts_with = "target")]
+    /// Maximum concurrent compiler workers (projects default to available CPUs, --aot to one).
+    #[arg(short = 'j', long, value_name = "N")]
     jobs: Option<NonZeroUsize>,
 
     /// Reuse verified project generations (default in dev).
@@ -716,12 +717,19 @@ impl BuildArgs {
         require_source(&source, "build")?;
         if let Some(backend) = self.aot {
             Ok(Command::BuildAot {
+                jobs: self.jobs.unwrap_or(NonZeroUsize::MIN),
                 backend,
                 script: self.script,
                 source,
                 output: self.output.expect("--aot requires an output directory"),
             })
         } else {
+            if self.jobs.is_some() {
+                return Err(Error::raw(
+                    ErrorKind::ArgumentConflict,
+                    "--jobs requires a project or --aot",
+                ));
+            }
             Ok(Command::BuildSource {
                 script: self.script,
                 output: self
