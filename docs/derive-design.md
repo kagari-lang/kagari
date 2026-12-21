@@ -1,7 +1,7 @@
 # Built-in derive for Script types
 
-**Implementation plan · DR00–DR09.** DR00 through DR02 passed local checks.
-DR03 owns conditional member predicates. Valid requests still produce
+**Implementation plan · DR00–DR09.** DR00 through DR03 passed local checks.
+DR04–DR07 own lowering and activation. Valid requests still produce
 `E0059` until activation. Invalid requests report `E0063`. The
 [roadmap](implementation-roadmap.md#implementation-order) owns scheduling.
 
@@ -560,6 +560,36 @@ and malformed Core roles, absence of partial candidates and a successful
 retry after restoring Core.
 
 ### DR03 · Solve conditional and recursive bounds
+
+**Implemented.** Seal bounds on the unpublished catalog before overlap,
+supertrait and body checks. Header patterns and candidate buckets do not
+change. Reuse one-step header matching, ordinary substitutions, Core
+payload traversal and the existing component partitioner. A temporary
+graph tracks only open member obligations. Keep a composite as written
+outside a recursive path. Within a component translate external obligations
+into each caller's binder, recording the first contributing field or
+variant for failed application diagnostics. A second partition of parameter
+flow is needed only for constructed arguments. It detects growing cycles
+even without any leaf predicates. Stop permutation expansion once the
+ordinary assumption budget is already exceeded. The final bound scope
+reports that failure. Automatic nominal Debug can satisfy a member even
+if the explicit method is unavailable, so check its recursive instance
+growth but do not propagate its optional method's prerequisites.
+
+Eleven selected Sema tests passed, covering aliases, projections, manual
+parents and conditional wrappers, unused parameters, member evidence,
+mutual recursion with renamed binders, closed failures, Hash and Debug
+growth, cancellation and retry, and ordinary proof caching and cycles.
+The generic control initially assumed an unused parameter had no map
+entry. Its existing empty list is now checked separately from the sole
+active predicate. All three new fixtures passed individual format checks.
+Structure, workspace formatting, workspace Clippy and diff checks passed.
+Full suites and platform matrices remain in CI.
+
+**Follow-up from 2e4b9420a.** The role mismatch message in
+`language/items.rs` can blame valid shapes when a different provider
+header is malformed. The rejection itself is correct. DR08 owns the
+diagnostic wording and must preserve the original header error.
 
 * Build requirements per receiver and protocol from resolved member types.
   Normalize aliases and projections using the existing [solver](../crates/kagari-sema/src/typeck/trait_solver.rs).

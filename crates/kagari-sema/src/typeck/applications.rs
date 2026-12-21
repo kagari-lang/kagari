@@ -6,6 +6,7 @@ use crate::{
         CatalogView,
         implementations::{
             ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+            search::{ProofOutcome, RootSearch},
         },
     },
     declarations::Declarations,
@@ -293,30 +294,34 @@ fn check_requirement(
 ) -> Result<(), ImplementationSearchError> {
     // For a partially known annotation only diagnose an impossible outer
     // shape. A possible match cannot prove a bound or admit code generation.
-    let rejected = if actual.is_unresolved() {
-        context
+    let outcome = if actual.is_unresolved() {
+        if context
             .catalog
             .implementation_count_bounded(required, actual, search)?
-            == 0
+            != 0
+        {
+            return Ok(());
+        }
+        ProofOutcome::Unsatisfied
     } else {
-        !context
-            .catalog
-            .proves_requirement(required, actual, search)?
+        RootSearch::new(context.catalog, search)?.proof(required, actual)?
     };
-    if rejected {
-        diagnostics.push(
-            Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
-                type_name: display_type(context.declarations, actual),
-                trait_name: context
-                    .catalog
-                    .trait_(&required.declaration)
-                    .expect("checked trait contract")
-                    .declaration
-                    .name
-                    .clone(),
-            })
-            .with_span(span),
-        );
+    if outcome != ProofOutcome::Proven {
+        let mut diagnostic = Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
+            type_name: display_type(context.declarations, actual),
+            trait_name: context
+                .catalog
+                .trait_(&required.declaration)
+                .expect("checked trait contract")
+                .declaration
+                .name
+                .clone(),
+        })
+        .with_span(span);
+        if let ProofOutcome::MissingMember(member) = outcome {
+            diagnostic = diagnostic.with_member(member);
+        }
+        diagnostics.push(diagnostic);
     }
     Ok(())
 }

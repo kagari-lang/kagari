@@ -5,11 +5,11 @@ use crate::{
     aggregates::{
         CatalogView,
         implementations::{
-            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+            ImplementationSearchContext, ImplementationSearchError,
             search::{BoundCheck, RootSearch},
         },
     },
-    typeck::GenericBounds,
+    typeck::{GenericBounds, trait_solver::BODY_SEARCH_LIMITS},
     types::NamedGenericParam,
 };
 use kagari_base::{cancellation::CancellationToken, observe};
@@ -45,10 +45,7 @@ impl CatalogView<'_> {
             return Ok(GenericBounds::default());
         }
         let _stage = observe::span("sema.expand");
-        let mut remaining = ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        };
+        let mut remaining = BODY_SEARCH_LIMITS;
         let mut current = GenericBounds::default();
         for (receiver, constraints) in bounds {
             let available = current.entry(receiver.clone()).or_default();

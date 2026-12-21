@@ -314,11 +314,11 @@ pub enum TypePosition {
 }
 
 /// Additional producer facts. Local ranges are relative to the same logical
-/// module as the diagnostic. Selected fields have their own defining module.
+/// module as the diagnostic. Selected members have their own defining module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Evidence<S = Span> {
     Related(S),
-    Field(DefinitionId),
+    Member(DefinitionId),
     Spelling(String),
     /// This collection stopped retaining diagnostics at its producer's budget.
     Truncated,
@@ -341,7 +341,7 @@ impl<S: Copy> Evidence<S> {
                 insertion: map(*insertion)?,
                 needs_comma: *needs_comma,
             },
-            Self::Field(field) => Evidence::Field(field.clone()),
+            Self::Member(field) => Evidence::Member(field.clone()),
             Self::Spelling(replacement) => Evidence::Spelling(replacement.clone()),
             Self::Truncated => Evidence::Truncated,
         })
@@ -353,7 +353,7 @@ impl<S: Copy> Evidence<S> {
             | Self::MatchFallback {
                 insertion: site, ..
             } => Some(*site),
-            Self::Field(_) | Self::Spelling(_) | Self::Truncated => None,
+            Self::Member(_) | Self::Spelling(_) | Self::Truncated => None,
         }
     }
 }
@@ -407,9 +407,9 @@ impl Diagnostic {
         }
     }
 
-    /// Record the checked field independently of the declaration's current revision.
-    pub fn with_field(mut self, field: DefinitionId) -> Self {
-        self.evidence = Some(Box::new(Evidence::Field(field)));
+    /// Record the checked field or variant independently of the declaration's current revision.
+    pub fn with_member(mut self, field: DefinitionId) -> Self {
+        self.evidence = Some(Box::new(Evidence::Member(field)));
         self
     }
 

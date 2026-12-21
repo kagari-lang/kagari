@@ -351,7 +351,7 @@ pub(super) fn prepare_signatures(
             derived.push((&declared[id].header.declarations, file));
         }
     }
-    for (source, signed) in derived {
+    for (source, signed) in &mut derived {
         builder.add_derived(
             source,
             &mut signed.declarations,
@@ -359,7 +359,15 @@ pub(super) fn prepare_signatures(
             cancel,
         )?;
     }
-    let aggregates = builder.finish(graph, cancel)?;
+    let mut aggregates = builder.finish(graph, cancel)?;
+    if !derived.is_empty() {
+        aggregates.seal_derived(
+            derived
+                .into_iter()
+                .map(|(source, signed)| (&signed.lowered.module, source, &mut signed.diagnostics)),
+            cancel,
+        )?;
+    }
     let mut overlaps = ImplementationOverlapIndex::default();
     if !needs_validation.is_empty() {
         let workspace = aggregates.scope(cancel)?;

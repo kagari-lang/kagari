@@ -602,7 +602,7 @@ impl<'a> BodyChecker<'a> {
                         found: self.declarations.display_type(value_ty),
                     })
                     .with_span(self.value_span(*value_expr))
-                    .with_field(field.clone()),
+                    .with_member(field.clone()),
                 );
             }
         }

@@ -1,0 +1,27 @@
+use core::hash::Hash;
+
+#[derive(Hash)]
+enum Score<T> {
+    Used(T),
+    Unused(f64),
+}
+
+#[derive(Debug, Hash)]
+struct Grow<T> {
+    val next: Grow<(T, T)>,
+}
+
+#[derive(Hash)]
+struct Closed {
+    val next: Chain<f64>,
+}
+
+#[derive(Hash)]
+enum Chain<T> {
+    End,
+    Next(T, Chain<T>),
+}
+
+struct Required<T: Hash> {}
+
+fn invalid(value: Required<Chain<f64>>) {}

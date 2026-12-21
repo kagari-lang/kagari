@@ -69,6 +69,7 @@ struct SearchBudget<'a> {
     min_remaining_depth: usize,
     replay_safe: bool,
     projection_failure: Option<ProjectionFailure>,
+    missing_member: Option<DefinitionId>,
     cancel: &'a CancellationToken,
     assumptions: &'a GenericBounds,
     defaults: HashSet<(Protocol, Ty)>,
@@ -89,6 +90,7 @@ impl<'a> SearchBudget<'a> {
             min_remaining_depth: 0,
             replay_safe: true,
             projection_failure: None,
+            missing_member: None,
             cancel: context.cancel,
             assumptions: context.assumptions,
             defaults: HashSet::default(),
@@ -236,6 +238,14 @@ pub struct ImplementationSignature {
     pub(crate) default_placements: BTreeMap<DefinitionId, DefinitionId>,
 }
 
+/// Outgoing obligations for a potential derive cycle. A matched header is
+/// provisional until ordinary search has proved the original requirement.
+#[derive(Default)]
+pub(crate) struct DeriveDependencies {
+    pub(crate) implementation: Option<DefinitionId>,
+    pub(crate) requirements: Vec<(Ty, NominalTy)>,
+}
+
 enum ImplementationMatch {
     NotApplicable,
     Exact(TypeSubstitution),
@@ -367,23 +377,61 @@ impl<'a> CatalogView<'a> {
                     | TyKind::NativeObject(_)
                     | TyKind::Struct(_)
                     | TyKind::Enum(_)
-            ) {
-                if let Some(interface) = &interface {
-                    budget.observe_candidate_receiver(ty);
-                    for candidate in self.implementation_candidates(interface, ty, budget.cancel) {
-                        let implementation =
-                            candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
-                        if self
-                            .check_implementation(implementation, interface, ty, visiting, budget)?
-                            .is_exact()
-                        {
-                            return Ok(true);
-                        }
+            ) && let Some(interface) = &interface
+            {
+                budget.observe_candidate_receiver(ty);
+                for candidate in self.implementation_candidates(interface, ty, budget.cancel) {
+                    let implementation =
+                        candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
+                    if self
+                        .check_implementation(implementation, interface, ty, visiting, budget)?
+                        .is_exact()
+                    {
+                        return Ok(true);
                     }
                 }
-                // Only Core enums have nominal defaults that explicit comparison can suppress.
+            }
+            if protocol.equality_protocol() {
+                return self.comparison_default(
+                    protocol,
+                    ty,
+                    visiting,
+                    budget,
+                    |member, visiting, budget| {
+                        self.standard_holds(protocol, member, visiting, budget)
+                    },
+                );
+            }
+            Ok(traits::intrinsic_holds(
+                protocol,
+                ty,
+                None,
+                budget.assumptions,
+                budget.cancel,
+            ))
+        })();
+        budget.depth -= 1;
+        result
+    }
+
+    // Visit actual payload requirements in declaration order. A Core enum with
+    // an explicit comparison can lose its default even for a different protocol.
+    fn comparison_default(
+        &self,
+        protocol: Protocol,
+        ty: &Ty,
+        visiting: &mut HashSet<(NominalTy, Ty)>,
+        budget: &mut SearchBudget<'_>,
+        mut visit: impl FnMut(
+            &Ty,
+            &mut HashSet<(NominalTy, Ty)>,
+            &mut SearchBudget<'_>,
+        ) -> Result<bool, ImplementationSearchError>,
+    ) -> Result<bool, ImplementationSearchError> {
+        let payload = match ty.kind() {
+            TyKind::Tuple(_) => None,
+            TyKind::Enum(n) if binding::member_comparison(&n.declaration) => {
                 if matches!(protocol, Protocol::Eq | Protocol::Hash)
-                    && matches!(ty.kind(), TyKind::Enum(n) if binding::member_comparison(&n.declaration))
                     && let Some(equality) = Protocol::PartialEq.nominal(self)
                 {
                     budget.observe_candidate_receiver(ty);
@@ -398,9 +446,18 @@ impl<'a> CatalogView<'a> {
                         }
                     }
                 }
+                let Some(declaration) = self.enumeration(&n.declaration) else {
+                    return Ok(false);
+                };
+                let substitution: TypeSubstitution = declaration
+                    .generic_params
+                    .iter()
+                    .cloned()
+                    .zip(n.arguments.iter().cloned())
+                    .collect();
+                Some((declaration, substitution))
             }
-
-            if !protocol.equality_protocol() {
+            _ => {
                 return Ok(traits::intrinsic_holds(
                     protocol,
                     ty,
@@ -409,54 +466,35 @@ impl<'a> CatalogView<'a> {
                     budget.cancel,
                 ));
             }
-            let members = match ty.kind() {
-                TyKind::Tuple(members) => Some(members.clone()),
-                TyKind::Enum(n) if binding::member_comparison(&n.declaration) => {
-                    if let Some(declaration) = self.enumeration(&n.declaration) {
-                        let substitution = declaration
-                            .generic_params
-                            .iter()
-                            .cloned()
-                            .zip(n.arguments.iter().cloned())
-                            .collect();
-                        Some(
-                            declaration
-                                .variants
-                                .iter()
-                                .flat_map(|v| {
-                                    v.payload.iter().map(|ty| ty.substitute(&substitution))
-                                })
-                                .collect(),
-                        )
-                    } else {
+        };
+        let key = (protocol, ty.clone());
+        budget.defaults.insert(key.clone());
+        let result = (|| {
+            if let Some((declaration, substitution)) = payload {
+                for member in declaration
+                    .variants
+                    .iter()
+                    .flat_map(|variant| &variant.payload)
+                {
+                    // A direct payload parameter only borrows an existing argument.
+                    if member.contains_parameter() && !matches!(member.kind(), TyKind::Parameter(_))
+                    {
+                        budget.check_expansion(member, &substitution)?;
+                    }
+                    if !visit(&member.substitute(&substitution), visiting, budget)? {
                         return Ok(false);
                     }
                 }
-                _ => None,
-            };
-            if let Some(members) = members {
-                budget.defaults.insert((protocol, ty.clone()));
-                let result = (|| {
-                    for member in members {
-                        if !self.standard_holds(protocol, &member, visiting, budget)? {
-                            return Ok(false);
-                        }
+            } else if let TyKind::Tuple(members) = ty.kind() {
+                for member in members {
+                    if !visit(member, visiting, budget)? {
+                        return Ok(false);
                     }
-                    Ok(true)
-                })();
-                budget.defaults.remove(&(protocol, ty.clone()));
-                result
-            } else {
-                Ok(traits::intrinsic_holds(
-                    protocol,
-                    ty,
-                    None,
-                    budget.assumptions,
-                    budget.cancel,
-                ))
+                }
             }
+            Ok(true)
         })();
-        budget.depth -= 1;
+        budget.defaults.remove(&key);
         result
     }
 
@@ -898,7 +936,6 @@ impl<'a> CatalogView<'a> {
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<bool, ImplementationSearchError> {
-        let required = self.normalize_requirement(required, visiting, budget)?;
         if budget.assumes(&required, actual)
             || RootSearch::receiver_bound_holds(self, actual, &required, budget)?
         {
@@ -943,6 +980,34 @@ impl<'a> CatalogView<'a> {
         receiver: &Ty,
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
+    ) -> Result<ImplementationMatch, ImplementationSearchError> {
+        self.match_candidate(
+            implementation,
+            trait_type,
+            receiver,
+            visiting,
+            budget,
+            |required, actual, visiting, budget| {
+                self.impl_bound_holds(required, actual, visiting, budget)
+            },
+        )
+    }
+
+    // Ordinary search proves each normalized prerequisite before selecting an
+    // implementation. Header inference instead inspects one layer at a time.
+    fn match_candidate(
+        &self,
+        implementation: &ImplementationSignature,
+        trait_type: &NominalTy,
+        receiver: &Ty,
+        visiting: &mut HashSet<(NominalTy, Ty)>,
+        budget: &mut SearchBudget<'_>,
+        mut apply: impl FnMut(
+            NominalTy,
+            &Ty,
+            &mut HashSet<(NominalTy, Ty)>,
+            &mut SearchBudget<'_>,
+        ) -> Result<bool, ImplementationSearchError>,
     ) -> Result<ImplementationMatch, ImplementationSearchError> {
         observe::count("sema.candidate_checks", 1);
         budget.charge_check()?;
@@ -1000,8 +1065,20 @@ impl<'a> CatalogView<'a> {
                     budget.check_expansion(&Ty::interface(constraint.clone()), &matched)?;
                     let required = constraint.substitute(&matched);
                     if !budget.nested(|budget| {
-                        self.impl_bound_holds(required, &actual, visiting, budget)
+                        let required = self.normalize_requirement(required, visiting, budget)?;
+                        apply(required, &actual, visiting, budget)
                     })? {
+                        if visiting.len() == 1 && !self.indexes.member_witnesses.is_empty() {
+                            budget.missing_member = self
+                                .indexes
+                                .member_witnesses
+                                .get(&(
+                                    implementation.id.clone(),
+                                    parameter.clone(),
+                                    constraint.clone(),
+                                ))
+                                .cloned();
+                        }
                         return Ok(ImplementationMatch::NotApplicable);
                     }
                 }
@@ -1049,6 +1126,8 @@ fn occurs_in_constructor(parameter: &Ty, ty: &Ty) -> bool {
     }
     false
 }
+
+mod dependencies;
 
 /// Selection only consumes identities reserved during signature preparation.
 mod forwarding;

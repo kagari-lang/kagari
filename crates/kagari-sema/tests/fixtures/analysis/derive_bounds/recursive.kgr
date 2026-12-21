@@ -1,0 +1,55 @@
+use core::hash::Hash;
+use core::option::Option;
+
+#[derive(Hash)]
+enum Chain<T> {
+    End,
+    Next(T, Chain<T>),
+}
+
+#[derive(Hash)]
+struct Node<T> {
+    val next: Option<Node<T>>,
+    val data: T,
+}
+
+#[derive(Hash)]
+struct Left<A, B> {
+    val right: Right<B, A>,
+}
+
+#[derive(Hash)]
+struct Right<X, Y> {
+    val left: (i32, Left<Y, X>),
+    val data: X,
+}
+
+trait Allowed {}
+
+impl Allowed for f64 {}
+
+struct Link<N, Tag> {
+    val next: N,
+}
+
+impl<N: Hash, Tag: Allowed> Hash for Link<N, Tag> {
+    fn hash(self) -> i64 {
+        self.next.hash()
+    }
+}
+
+#[derive(Hash)]
+struct Ring<T> {
+    val link: Link<Ring<T>, T>,
+}
+
+struct Samples {
+    val chain_int: Chain<i32>,
+    val chain_float: Chain<f64>,
+    val node_int: Node<i32>,
+    val node_float: Node<f64>,
+    val valid_left: Left<f64, i32>,
+    val invalid_left: Left<i32, f64>,
+    val allowed: Ring<f64>,
+    val forbidden: Ring<i32>,
+}

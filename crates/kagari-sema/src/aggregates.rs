@@ -39,7 +39,7 @@ use kagari_hir::{
 use kagari_source::diagnostic::Severity;
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     num::NonZeroU32,
     sync::{Arc, LazyLock},
@@ -47,7 +47,7 @@ use std::{
 
 pub(crate) mod candidates;
 mod convenience;
-mod derived;
+pub(crate) mod derived;
 pub mod implementations;
 mod interfaces;
 mod native;
@@ -252,6 +252,9 @@ struct CatalogIndexes {
     module_slots: Box<[Option<NonZeroU32>]>,
     modules: Box<[(ModuleIdentity, ModuleIndexes)]>,
     candidates: CandidateIndexes,
+    // Only inferred open obligations have a member witness. Its definition
+    // survives reanchoring and is consulted only on an unsuccessful proof.
+    member_witnesses: HashMap<(DefinitionId, Ty, NominalTy), DefinitionId>,
 }
 
 impl CatalogIndexes {
@@ -566,6 +569,7 @@ impl CatalogBuilder {
             module_slots: module_slots.into_boxed_slice(),
             modules: modules.into_boxed_slice(),
             candidates,
+            member_witnesses: HashMap::default(),
         };
         Ok(AggregateCatalog {
             indexes: Arc::new(indexes),

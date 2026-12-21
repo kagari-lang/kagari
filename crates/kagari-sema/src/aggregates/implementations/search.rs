@@ -20,10 +20,11 @@ pub(crate) enum BoundCheck {
     HeaderOnly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProofOutcome {
     Proven,
     Unsatisfied,
+    MissingMember(DefinitionId),
     Deferred,
     Conflict,
     Ambiguous,
@@ -173,8 +174,12 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
             {
                 return Ok(ProofOutcome::Proven);
             }
+            budget.missing_member = None;
             Ok(match catalog.count_with(&required, &actual, budget)? {
-                0 => ProofOutcome::Unsatisfied,
+                0 => budget
+                    .missing_member
+                    .take()
+                    .map_or(ProofOutcome::Unsatisfied, ProofOutcome::MissingMember),
                 1 => ProofOutcome::Proven,
                 _ => ProofOutcome::Ambiguous,
             })

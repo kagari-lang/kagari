@@ -165,7 +165,14 @@ impl<'a> TraitSolver<'a> {
             key,
             &mut root,
             |root| root.proof(required, receiver),
-            |outcome| matches!(outcome, ProofOutcome::Proven | ProofOutcome::Unsatisfied),
+            |outcome| {
+                matches!(
+                    outcome,
+                    ProofOutcome::Proven
+                        | ProofOutcome::Unsatisfied
+                        | ProofOutcome::MissingMember(_)
+                )
+            },
         )
     }
 

@@ -1,25 +1,31 @@
 //! Bind requests only after all Core contracts and nominal headers are available.
 
-use super::{CatalogBuilder, ModuleBuilder, implementations::ImplementationSignature};
+use super::{CatalogBuilder, CatalogView, ModuleBuilder, implementations::ImplementationSignature};
 use crate::{
     DiagnosticBuffer,
     declarations::Declarations,
     resolver::resolved::ResolvedName,
-    types::{NamedGenericParam, TypeSubstitution},
+    types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, check_cancel},
     },
+    span::Span,
 };
-use kagari_hir::imports::SourceItem;
+use kagari_hir::{
+    hir::item::Module,
+    imports::{SourceItem, declared::DeriveRequest},
+};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::role::LangRole,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
+
+mod predicates;
 
 impl CatalogBuilder {
     pub(crate) fn add_derived(
@@ -139,4 +145,61 @@ impl ModuleBuilder {
             },
         );
     }
+}
+
+/// Walk the checked member order and its matching HIR type sites. The
+/// nominal and implementation binders have identical positions.
+pub(crate) fn visit_members(
+    catalog: &CatalogView<'_>,
+    module: &Module,
+    request: &DeriveRequest,
+    implementation: &ImplementationSignature,
+    mut visit: impl FnMut(Ty, Span, &DefinitionId) -> Result<(), Cancelled>,
+) -> Result<(), Cancelled> {
+    let rename = |params: &[NamedGenericParam]| -> TypeSubstitution {
+        params
+            .iter()
+            .map(NamedGenericParam::identity)
+            .zip(
+                implementation
+                    .generic_params
+                    .iter()
+                    .map(NamedGenericParam::as_type),
+            )
+            .collect()
+    };
+    match (request.owner, implementation.for_type.kind()) {
+        (SourceItem::Struct(id), TyKind::Struct(receiver)) => {
+            let item = catalog
+                .structure(&receiver.declaration)
+                .expect("derived struct");
+            let subst = rename(&item.generic_params);
+            let fields = &module.headers.structs[id.index()].fields;
+            for (field, source) in item.fields.iter().zip(fields) {
+                visit(
+                    field.ty.substitute(&subst),
+                    module.type_ref_span(source.ty),
+                    &field.id,
+                )?;
+            }
+        }
+        (SourceItem::Enum(id), TyKind::Enum(receiver)) => {
+            let item = catalog
+                .enumeration(&receiver.declaration)
+                .expect("derived enum");
+            let subst = rename(&item.generic_params);
+            let variants = &module.headers.enums[id.index()].variants;
+            for (variant, source) in item.variants.iter().zip(variants) {
+                for (ty, &reference) in variant.payload.iter().zip(&source.payload) {
+                    visit(
+                        ty.substitute(&subst),
+                        module.type_ref_span(reference),
+                        &variant.id,
+                    )?;
+                }
+            }
+        }
+        _ => unreachable!("receiver from derive target"),
+    }
+    Ok(())
 }

@@ -5,7 +5,7 @@ use super::{
     implementations::ImplementationSignature,
     reachability::{ActiveModuleFilter, ModuleIdx},
 };
-use crate::declarations::Declaration;
+use crate::{declarations::Declaration, typeck::GenericBounds};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, definition::DefinitionId},
@@ -290,6 +290,12 @@ pub(super) struct CandidateIndexes {
 }
 
 impl CandidateIndexes {
+    /// Only during catalog construction. Constraints never enter the header buckets.
+    pub(super) fn implementation_bounds_mut(&mut self, id: &DefinitionId) -> &mut GenericBounds {
+        let slot = self.implementations.by_id[id];
+        &mut self.implementations.records[slot.index as usize].bounds
+    }
+
     fn trait_candidates<'a, 'probe, F>(
         &'a self,
         id: &DefinitionId,

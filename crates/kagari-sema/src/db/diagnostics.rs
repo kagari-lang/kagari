@@ -128,7 +128,7 @@ impl Projection<'_> {
         }
         let span = match diagnostic.evidence.as_deref() {
             Some(Evidence::Related(range)) => source.and_then(|file| file.span(*range)),
-            Some(Evidence::Field(field)) => self
+            Some(Evidence::Member(field)) => self
                 .project
                 .module_by_identity(field.module())
                 .and_then(|m| {
@@ -148,6 +148,9 @@ impl Projection<'_> {
             DiagnosticKind::IfBranchTypeMismatch { expected, .. }
             | DiagnosticKind::MatchArmTypeMismatch { expected, .. } => {
                 format!("this branch has type `{expected}`")
+            }
+            DiagnosticKind::GenericBoundNotSatisfied { .. } => {
+                "the derived implementation requires this member".to_owned()
             }
             DiagnosticKind::DuplicateImport { .. } => "first bound here".to_owned(),
             _ => "first declared here".to_owned(),

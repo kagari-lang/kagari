@@ -4,6 +4,7 @@ use crate::{
     DiagnosticBuffer,
     aggregates::{
         CatalogView,
+        derived::visit_members,
         implementations::{
             ImplementationSearchContext, ImplementationSearchLimits, standard_override_error,
         },
@@ -165,6 +166,34 @@ pub(crate) fn validate(
             },
             cancel,
         };
+        if let Some(request) = request {
+            visit_members(
+                catalog,
+                &lowered.module,
+                request,
+                implementation,
+                |ty, site, _| {
+                    cancel.check()?;
+                    if ty.is_unresolved() {
+                        return Ok(());
+                    }
+                    if !matches!(
+                        catalog.proves_requirement(&implementation.trait_type, &ty, search),
+                        Ok(true)
+                    ) {
+                        cancel.check()?;
+                        diagnostics.push(
+                            Diagnostic::error(DiagnosticKind::InvalidDerive {
+                                reason: "member does not satisfy the requested protocol",
+                            })
+                            .with_span(site)
+                            .with_related(request.site),
+                        );
+                    }
+                    Ok(())
+                },
+            )?;
+        }
         for parent in parents.into_iter().skip(1) {
             // A blanket impl can prove the parent from its bounds without selecting a body.
             let available = matches!(

@@ -424,14 +424,14 @@ impl<'a> BodyChecker<'a> {
             for constraint in constraints {
                 let trait_type = constraint.substitute(substitution);
                 self.constrain_declared_bound(actual, &trait_type);
-                let satisfied = match self.trait_solver.prove(
+                let outcome = match self.trait_solver.prove(
                     &trait_type,
                     &receiver,
                     Some(&self.scope),
                     BODY_SEARCH_LIMITS,
                 ) {
                     Ok(ProofOutcome::Deferred) if self.mode.is_solving() => continue,
-                    Ok(result) => result == ProofOutcome::Proven,
+                    Ok(result) => result,
                     Err(ImplementationSearchError::Cancelled) => return,
                     Err(ImplementationSearchError::LimitExceeded) => {
                         self.diagnostics.push(
@@ -444,7 +444,7 @@ impl<'a> BodyChecker<'a> {
                         return;
                     }
                 };
-                if !satisfied
+                if outcome != ProofOutcome::Proven
                     && !matches!((actual).kind(), TyKind::Unknown | TyKind::Error)
                     && (!actual.is_unresolved()
                         || Protocol::from_definition(&trait_type.declaration).is_some())
@@ -455,13 +455,16 @@ impl<'a> BodyChecker<'a> {
                         .map(|contract| contract.declaration.name.clone())
                         .or_else(|| trait_type.declaration.name().map(str::to_owned))
                         .unwrap_or_default();
-                    self.diagnostics.push(
+                    let mut diagnostic =
                         Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
                             type_name: self.declarations.display_type(actual),
                             trait_name,
                         })
-                        .with_span(self.lowered.module.expr_span(callee)),
-                    );
+                        .with_span(self.lowered.module.expr_span(callee));
+                    if let ProofOutcome::MissingMember(member) = outcome {
+                        diagnostic = diagnostic.with_member(member);
+                    }
+                    self.diagnostics.push(diagnostic);
                 }
             }
         }

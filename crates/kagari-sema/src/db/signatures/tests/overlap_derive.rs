@@ -1,17 +1,5 @@
 use super::*;
 
-// DR07 removes one source gate per valid list. Keep every other diagnostic.
-fn after_gates(diagnostics: &[Diagnostic], count: usize) -> &[Diagnostic] {
-    let (gates, rest) = diagnostics.split_at(count);
-    for gate in gates {
-        assert!(
-            matches!(&gate.kind, DiagnosticKind::UnknownAttribute { name } if name == "derive"),
-            "{diagnostics:?}"
-        );
-    }
-    rest
-}
-
 #[test]
 fn derived_hash_conflicts_with_renamed_blankets_only_on_the_same_owner() {
     let local = include_str!("../../../../tests/fixtures/analysis/derive_overlap/local.kgr");

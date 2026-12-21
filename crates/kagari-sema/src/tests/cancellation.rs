@@ -27,6 +27,7 @@ pub(crate) enum Checkpoint {
     BodyNodes,
     Constraints,
     TraitCandidates,
+    DerivePredicates,
     Constants,
     Publish,
     PublishSignatures,

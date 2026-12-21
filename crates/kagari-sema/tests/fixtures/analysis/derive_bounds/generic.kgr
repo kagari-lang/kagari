@@ -1,0 +1,59 @@
+use core::cmp::PartialEq;
+use core::hash::Hash;
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key<T, Phantom> {
+    val key: T,
+}
+
+#[derive(Eq)]
+struct Manual<T> {
+    val key: T,
+}
+
+impl<T: PartialEq> PartialEq for Manual<T> {
+    fn eq(self, other: Self) -> bool {
+        self.key == other.key
+    }
+}
+
+struct Wrapper<T> {
+    val data: T,
+}
+
+impl<T> Hash for Wrapper<T> {
+    fn hash(self) -> i64 {
+        0
+    }
+}
+
+type Wrapped<T> = Wrapper<T>;
+
+#[derive(Hash)]
+struct Envelope<T> {
+    val data: Wrapped<T>,
+}
+
+trait Source {
+    type Output;
+}
+
+struct Supply<T> {}
+
+impl<T> Source for Supply<T> {
+    type Output = T;
+}
+
+#[derive(Hash)]
+struct Projected<S: Source> {
+    val data: S::Output,
+}
+
+struct Samples {
+    val phantom: Key<i32, f64>,
+    val float_key: Key<f64, i32>,
+    val manual: Manual<i32>,
+    val wrapped: Envelope<f64>,
+    val projected_int: Projected<Supply<i32>>,
+    val projected_float: Projected<Supply<f64>>,
+}

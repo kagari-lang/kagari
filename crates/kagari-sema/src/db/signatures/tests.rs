@@ -20,6 +20,19 @@ use std::time::Instant;
 
 mod derive;
 mod overlap_derive;
+mod predicates;
+
+// DR07 removes one source gate per valid list. Keep every other diagnostic.
+fn after_gates(diagnostics: &[Diagnostic], count: usize) -> &[Diagnostic] {
+    let (gates, rest) = diagnostics.split_at(count);
+    for gate in gates {
+        assert!(
+            matches!(&gate.kind, DiagnosticKind::UnknownAttribute { name } if name == "derive"),
+            "{diagnostics:?}"
+        );
+    }
+    rest
+}
 
 fn query(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(
