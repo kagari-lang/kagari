@@ -235,17 +235,7 @@ fn finish_graph(
             .unit_for_lowering(module)
             .expect("indexed source module");
         let mut facts = resolved.remove(&unit).expect("solved module");
-        // All derive protocols are supplied by Core. One edge to its package
-        // hub makes the supplied roles reachable without importing any names.
-        if let Some((_, request)) = catalog
-            .source_declarations(&unit)
-            .and_then(|declarations| declarations.derived_impls().next())
-            && let Some(core) = members.get(request.protocol.module().package())
-        {
-            facts.dependencies.push(core[0].clone());
-        }
         participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
-        participation::add_scope_bindings(&mut facts, &catalog, cancel)?;
         // A package hub avoids a quadratic clique. Rootless packages use their
         // first logical module rather than requiring a physical root source.
         let identity = module.source.module_identity();
@@ -258,6 +248,12 @@ fn finish_graph(
         }
         facts.dependencies.sort();
         facts.dependencies.dedup();
+        let derive_hub = catalog
+            .source_declarations(&unit)
+            .and_then(|declarations| declarations.derived_impls().next())
+            .and_then(|(_, request)| members.get(request.protocol.module().package()))
+            .map(|core| &core[0]);
+        participation::add_scope_bindings(&mut facts, &catalog, derive_hub, cancel)?;
         let units = &catalog.modules[identity];
         if units.len() > 1 {
             facts

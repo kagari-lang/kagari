@@ -118,10 +118,11 @@ fn fingerprint<'a>(
     Ok(*hash.finalize().as_bytes())
 }
 
-/// Retain direct declaration bindings and lexical method traits from the same lookup.
+/// Finish the sorted dependencies and retain declarations and lexical method traits.
 pub(super) fn add_scope_bindings(
     facts: &mut ModuleImportFacts,
     catalog: &NamespaceCatalog,
+    mut derive_hub: Option<&ModuleIdentity>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let unit = facts.scope.source_unit();
@@ -143,12 +144,28 @@ pub(super) fn add_scope_bindings(
             {
                 if Some(&source.unit) != unit {
                     facts.foreign_sources.insert(source);
+                    // A binding through a prelude or re-export already reaches
+                    // its package. A first derive must preserve that topology.
+                    if let Some(hub) = derive_hub
+                        && let Some(owner) = catalog.module_for_unit(&source.unit)
+                        && owner.package() == hub.package()
+                    {
+                        derive_hub = None;
+                    }
                 }
                 if namespace == NameNamespace::Type {
                     add_trait(hit.target);
                 }
             }
         }
+    }
+    // Any module in Core reaches the whole package, including anonymous imports.
+    if let Some(hub) = derive_hub
+        && let Err(index) = facts
+            .dependencies
+            .binary_search_by(|dependency| dependency.package().cmp(hub.package()))
+    {
+        facts.dependencies.insert(index, hub.clone());
     }
     for directive in &facts.directives {
         cancel.check()?;

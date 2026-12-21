@@ -919,9 +919,23 @@ DR08 cancellation conversion prevented an SDK build. Fixed the conversion
 and reran the affected target. Structure, workspace Clippy, formatting
 (after formatting the parallel admission fixture) and diff checks passed.
 
-Follow up the first request on a fresh receiver when the standard prelude
-already reaches Core. DR09 compares long names across unit variants to
-check repeated symbolic hash identity and Debug string cost.
+**First addition and review of f4e5cde5a.** Reproduced an update
+rejection on the first Hash request on a fresh receiver. A standard
+prelude binding already reached Core, but adding a direct hub dependency
+changed the installed topology. During existing binding traversal use a
+Core origin or an existing direct Core dependency as participation
+evidence. Keep the hub edge otherwise. The standard-prelude case passes
+and incremental dependencies equal a fresh graph. Adding an explicit
+Core array import at the same time still requires reinstallation. Other
+indirect paths lacking local evidence remain conservative.
+
+The review also found that testing implicit method placement before
+classifying the owner could scan all defaults for every ordinary slot.
+Check the indexed request first. A default-filled impl now performs zero
+placement comparisons in derive lookup. ABI, argument validation and
+nested Never paths were confirmed in review. DR09 compares long names
+across unit variants for identity and formatting cost. Six focused
+compiler, HIR and Sema regressions and all four local checks passed.
 
 ### DR08 · Integrate tools and the mixed implementation lint
 

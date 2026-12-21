@@ -454,9 +454,10 @@ impl<'a> CheckedSourceModule<'a> {
     /// A marker, an authored method or a definition from another module has no such input.
     pub fn derived_method(&self, target: &DefinitionId) -> Option<DerivedMethod<'a>> {
         let declarations = self.environment.declarations();
+        let request = declarations.derived_impl(target.parent()?)?;
         let (implementation, slot) = declarations.implicit_slot(target)?;
         Some(DerivedMethod {
-            request: declarations.derived_impl(implementation)?,
+            request,
             implementation,
             slot,
             module: &self.analysis.lowered.module,

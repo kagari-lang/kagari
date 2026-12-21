@@ -919,8 +919,11 @@ import stores the source unit and function slot. In an unchanged lowering
 these still identify the same method when its impl occurrence changes.
 Each catalog resolves that address through its own inventory. The only
 definition IDs retained by import facts identify traits, whose owners are
-independent of impl numbering. Adding or removing the last derive request
-still changes Core participation.
+independent of impl numbering. Changing whether a module has any
+derive requests requires reconsidering Core participation. A resolved Core
+binding (including through the standard prelude) or direct Core dependency
+already reaches the package. Only add a hub dependency when those existing
+facts do not establish participation.
 
 ### Which addresses changed?
 

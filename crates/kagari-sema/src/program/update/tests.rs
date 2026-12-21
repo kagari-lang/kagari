@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     db::SemanticDb,
-    tests::{insert_import_test_source, with_foundation_sources},
+    tests::{insert_import_test_source, with_foundation_sources, with_standard_sources},
     typeck::table::CallTarget,
 };
 use kagari_hir::imports::ModuleOrderError;
@@ -337,6 +337,44 @@ fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
     );
     assert_eq!(changes.changed.len(), 1);
     assert!(changes.changed.iter().any(|id| id.name() == Some("value")));
+}
+
+#[test]
+fn first_derive_reuses_standard_participation_without_admitting_new_imports() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let initial = "fn existing() {}";
+    let root = insert_import_test_source(&mut sources, "app", initial);
+    let view = db
+        .snapshot(with_standard_sources(sources.snapshot()), &cancel)
+        .unwrap();
+    let baseline = view.check_program(root, &cancel).unwrap();
+    let mut update = |text: String| {
+        sources
+            .set("mem://app", text, SourceLayer::Overlay)
+            .unwrap();
+        let inputs = with_standard_sources(sources.snapshot());
+        let edited = view
+            .source_reuse()
+            .snapshot(&mut db, inputs.clone(), &cancel)
+            .unwrap();
+        let clean = SemanticDb::default().snapshot(inputs, &cancel).unwrap();
+        let owner = baseline.root().lowered.source.module_identity();
+        assert_eq!(
+            edited.module_graph().node(owner).unwrap().dependencies(),
+            clean.module_graph().node(owner).unwrap().dependencies()
+        );
+        edited.check_update(root, &baseline, &cancel)
+    };
+    let added = format!("{initial}\n#[derive(Hash)] struct Fresh {{}}");
+    let (_, delta) = update(added.clone()).unwrap();
+    assert!(delta.changed.iter().any(|id| id.name() == Some("hash")));
+    let error = update(format!("use core::array as _;\n{added}")).unwrap_err();
+    assert!(
+        matches!(error, ProgramCheckError::Update(ref why) if why.contains("changes dependencies")),
+        "{error:?}"
+    );
 }
 
 #[test]
