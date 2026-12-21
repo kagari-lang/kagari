@@ -75,6 +75,128 @@ artifact, patch, window, switch, native projection and VM controls passed,
 as did structure, formatting, workspace Clippy and diff checks. CI owns
 the full matrix.
 
+## 08 · Forward state, suspension and Watch replay
+
+Use independent `await_fixture(Unit)` bodies as in
+[async_cases](../../crates/kagari-bytecode/src/verify/tests/async_cases.rs).
+Set the reference bank to 32,768 Future slots, with slot 0 a parameter.
+Install the matching service and measure `VerifiedCompactProgram::new`
+after constructing each draft. The [06 allocator](j-residency.md#06--source-free-control)
+counts peak requested heap bytes above that starting point and live change
+after admission. These include persistent results, exclude the input and
+do not measure process RSS. Windows x64 i9-12900K, Rust 1.100.1 MSVC,
+workspace test profile, default features and build parallelism, one test
+thread, no cache flush. Compare the verifier at `be6d400a6` with this
+isolated change before merging the other 08 work and extracting the
+shared root solver. The old replay used the 09 metadata tree with the
+same verifier. One sample each on a shared machine. Times indicate scale.
+
+| Body | Old peak B / ms | New peak B / ms | Result |
+| --- | ---: | ---: | --- |
+| 16,200 Await 0 | 70,585,844 / 37.4 | 4,051,748 / 7.8 | Both pass |
+| 16,384 Await 0 | 71,046,044 / 35.9 | 4,994,276 / 5.8 | Park limit → pass |
+| 8,191 straight blocks | 35,988,099 / 19.8 | 2,753,140 / 3.9 | Both pass |
+| 8,192 straight blocks | 35,791,652 / 18.8 | 2,753,308 / 4.3 | Forward limit → pass |
+| 8,192 blocks, final Await | 36,254,797 / 28.5 | 3,355,748 / 6.1 | Forward limit → pass |
+| 1,024 staged references through 4,097 blocks | 35,372,585 / 25.1 | 2,206,272 / 3.4 | Forward limit → pass |
+| 2,048 diamonds, final Await | 18,597,142 / 20.9 | 2,606,684 / 4.5 | Both pass |
+| 512 sites, one changing word per site | 2,344,240 / 4.0 | 524,948 / 2.6 | Both pass |
+| 512 sites, dense demand | 20,323,120 / 23.5 | 22,668,380 / 20.4 | Both pass |
+| Watch stride 64 | 2,279,636 / 6.0 | 1,254,612 / 3.5 | Both kept 576 |
+| Watch stride 2 | 34,028,348 / 30.4 | 1,458,388 / 3.2 | 0 → 2,560 kept |
+
+Use jumps of +1 through the straight path. In the staged case copy slot
+0 to every outgoing reference before jumping. Each diamond skips a move
+from 0 to one of 254 slots on the taken path. The prior backward solver
+in isolation on the linear CFG took 14.7 ms for 8,191 blocks and hit its
+own 32 MiB check at 8,192 in 14.9 ms. The new final-Await chain visits
+8,191 predecessor edges for one live word after constructing 8,191 edges.
+Forward ownership moves through that chain without copying entry bitmaps.
+The repeated Await case stores one run up to the last site. At 16,200
+sites live growth fell from 68,375,081 to 1,760,913 bytes.
+
+For changing demand initialize and await slot 64i for i = 0 through 511.
+For dense demand initialize all locals, await slot 0 repeatedly, then
+copy every slot in reverse order to slot 0. Check each of 262,144 word
+queries against remaining uses. Live growth was 2,204,909 → 148,693 and
+11,340,525 → 9,284,373 bytes. The dense peak **grew** because indexing
+the many transfers overlapped the single large body. The respective
+query loops with assertions took 1.47 → 4.07 and 1.62 → 7.52 ms.
+Parking reuses a lookup for adjacent non-null slots in a word. These
+microchecks do not time actual suspension or collection.
+
+Use [the Watch example](../native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload)
+after initializing the watched slots, over 4,096 self moves and a return.
+Stride 2 built 5,120 endpoints, 512 words and 4,608 changes, spending
+131,609 optional work units. Stride 64 used 640 changes and 20,241 units.
+Alias counts combine adjacent or overlapping intervals. Forward flow
+checks entry and changed words before writes. Reverse flow seeds block
+ends, ending intervals and watched writes. The dense no-exit test in
+async_cases compares both demand sets with direct interval membership.
+A later failed Watch proof drops the earlier optional maps immediately.
+Origins and mandatory roots retain independent admission.
+
+**Ownership and bounds.** As in the linked Rust chunked-bitset reference,
+split independent facts into groups. Here only branch forks and merges
+retain shared pages of 16 initialization words or 16 staged types.
+An ordinary edge transfers the state. Each changed group copies at most
+one page per write, and directory copies, intersections and repeated
+transfers draw on body work. A lost definite type cannot erase the
+possible staged reference prefix or scalar dirtiness. Backward analysis
+keeps one word per block plus predecessors, touched blocks, and an index
+of reads, kills and visibility endpoints. Range expansion, repeated
+edges, ordering and distinct output runs spend work. The linked LLVM
+interval and .NET GC transition references motivate per-word seeks.
+An arbitrary suspension needs two binary searches per present map and
+word, with no replay from entry. Equal consecutive words share runs
+even as other words change. Query-time subtraction yields disjoint
+debugger demand. Maps belong to the exact leased body. No wire field
+or host authority changed.
+
+The isolated test selection covered 14 verifier/evidence cases, compiler
+async lowering, Runtime preparation, nested and cancelled suspension,
+retained frames after replacement, and three Host retention tests. The
+first Runtime attempt exposed incomplete Core import lists and then a
+missing native String provider. The fixtures now include the required
+Core closure and install Core natives beside host bindings. Required
+allocation, cancellation and work failures remain enforced. Integration
+with ordinary VM root preparation is a separate downstream check.
+
+### Combined solver and linking
+
+[Backward demand](../../crates/kagari-bytecode/src/verify/demand.rs)
+now owns the predecessor list, event grouping, touched rows and one
+reusable lane per block. Suspension and [ordinary local roots](../../crates/kagari-bytecode/src/verify/roots.rs)
+supply different events and record different positions. Each transfer
+uses two bounded u32 ordinals and two u64 masks. Sort sparse results,
+or scan in block order when cheaper. Record zero at a gap so a run
+cannot leak across an unrelated branch. Retain usage for native code,
+poll during propagation, and charge each placement separately under
+[F7](../spec/bytecode/encoding.md#limits-and-invalidation). The interpreter
+requires a complete map. Optional Native projection may decline before
+entry. Scalar-only Watch still checks initialization and reachability
+without constructing backward debugger demand.
+
+Replaying the release Switch and root control above after integration
+gave 774,784 bytes at 2,047 uses. Loading an ordinary function with
+32,768 unused references, 8,191 blocks of +1 jumps and a return used
+2,752,892 bytes of verification scratch and output above input. Root
+preparation used 20,528 peak and 8,240 retained bytes, previously
+67,624,872 and 8,240. At 8,192 blocks both direct and independent KBC
+passed (2,753,116 bytes, 4.04 ms for wire verification after decoding,
+49.7 µs for roots). No lane solver is needed when all words have zero
+reads. The 06 VM control kept the same 68.09 MiB load and 72.24 MiB
+link peaks, both checksums and the adopted value.
+
+The integration samples cover the dense no-exit oracle, disjoint
+return runs, loop-carried inputs, pre-write watches, old and new
+frames, scoped and durable Host values, cancellation and collection.
+Both VM and native maps preserve before, suspended and after locations.
+The five historical byte debits are retired. Sparse forward windows
+still pay for each genuinely different merge and can exhaust the body
+work allowance. The dense-event peak and query cost above remain
+tradeoffs. No exhaustive platform, workspace or large-scale run was made.
+
 ## Current path and lifetimes
 
 ```mermaid

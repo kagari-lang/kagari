@@ -145,6 +145,7 @@ impl From<ProjectionError> for LinkError {
     fn from(error: ProjectionError) -> Self {
         match error {
             ProjectionError::Cancelled => Self::Cancelled,
+            ProjectionError::Roots(error) => Self::RootPreparation(error),
             ProjectionError::Allocation(what) => Self::Allocation(what),
             ProjectionError::Unsupported { function, reason } => {
                 Self::Jit(JitPreparationError::UnsupportedEntry(

@@ -747,8 +747,9 @@ same artifacts on VM and reloadable AOT before changing backend defaults.
 
 - **08.** [Shared dispatch and stream measurements](scale-audit/i-verifier.md#08--shared-operands-dispatch-and-canonical-streams)
   cover both fingerprint domains and remove the expanded-operand debit.
-  The remaining work is suspension, forward scratch and Watch storage.
-  Keep ordered Switch arms for dispatch. Carry distinct targets
+  [Suspension, forward state and Watch](scale-audit/i-verifier.md#08--forward-state-suspension-and-watch-replay)
+  now use bounded work and the ordinary root solver shares the backward
+  pass machinery. All four threshold pairs passed. Keep ordered Switch arms for dispatch. Carry distinct targets
   through [VM predecessor and root recording](scale-audit/i-verifier.md)
   before relaxing expansion admission. Compare repeated and distinct
   targets, including a second use at a different PC. Measure retained

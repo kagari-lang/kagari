@@ -1,11 +1,66 @@
 use super::{check, check_body, emit, fixture, with_origin};
 use crate::{
     program::{Origin, PcOrigin},
-    verify::VerifyError,
+    verify::{VerifyError, roots},
     word::{Opcode, Operands, encode},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{abi::representation::SlotType, roots::Point};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::assert_matches;
+
+#[test]
+fn sparse_root_runs_do_not_extend_across_a_disjoint_return() {
+    let mut program = fixture(&[BuiltinType::Bool], &[], BuiltinType::String);
+    let body = &mut program.functions[0];
+    let text = Ty::builtin(BuiltinType::String);
+    body.signature.params.push(text.clone());
+    body.refs.resize(65, SlotType::Value(text));
+    emit(body, Opcode::MoveRef, Operands::Ab { a: 64, b: 0 });
+    emit(
+        body,
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 2,
+        },
+    );
+    with_origin(body, Opcode::ReturnRef, Operands::A { a: 0 });
+    with_origin(body, Opcode::ReturnRef, Operands::A { a: 64 });
+    let body = check_body(&program, 0).unwrap();
+    let roots = roots::derive(
+        &body.flow,
+        &body.decoded,
+        &program.functions[0],
+        true,
+        &CancellationToken::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((roots.usage[0].reads, roots.usage[64].writes), (2, 1));
+    // The branch needs both words. Each return needs only its own.
+    for (pc, (before, after)) in [
+        ([1, 0], [1, 1]),
+        ([1, 1], [1, 1]),
+        ([1, 0], [0, 0]),
+        ([0, 1], [0, 0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            roots
+                .map
+                .masks(Point::before(pc as u32))
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert_eq!(
+            roots.map.masks(Point::after(pc as u32)).collect::<Vec<_>>(),
+            after
+        );
+    }
+}
 
 #[test]
 fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {

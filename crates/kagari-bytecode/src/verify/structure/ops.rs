@@ -178,7 +178,7 @@ impl Checker<'_, '_> {
                     effect.window = Window::Move {
                         reference: opcode == MoveToOutRef,
                         slot: layout.window(bank, a, 1)?,
-                        ty: self.type_id(super::carrier(ty)),
+                        ty: self.type_id(super::carrier(ty))?,
                     };
                 } else {
                     let (dest, expected) = layout.local(bank, a)?;
@@ -608,7 +608,6 @@ impl Checker<'_, '_> {
             pc: pc as u32,
             effect,
             control,
-            watch: 0,
         })
     }
 

@@ -16,8 +16,9 @@ use kagari_base::{
 use kagari_bytecode::{
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, contract::BodyRole},
     verify::{
-        ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, frame::Frame,
-        groups::Groups, iteration::Iteration, layout::ModuleLayout, positions::InstructionStarts,
+        ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, VerifyError,
+        frame::Frame, groups::Groups, iteration::Iteration, layout::ModuleLayout,
+        positions::InstructionStarts,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -136,6 +137,9 @@ pub enum LinkError {
 
     #[error("unable to allocate compact {0}")]
     Allocation(&'static str),
+
+    #[error("could not prepare Compact local roots: {0}")]
+    RootPreparation(VerifyError),
 
     #[error("compact static slot limit exceeded")]
     StaticSlotLimit,

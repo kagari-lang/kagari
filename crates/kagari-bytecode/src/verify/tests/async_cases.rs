@@ -146,7 +146,7 @@ fn await_requires_resume_role_and_result_bank() {
     let parks = check_body(&program, 0).unwrap().park_liveness;
     assert_eq!(parks.len(), 1);
     assert_eq!(parks[0].pc, pc);
-    assert_eq!(parks[0].ref_mask(), &[0]);
+    assert_eq!(parks[0].words(0)[0], 0);
 
     let mut named = program.clone();
     named.functions[0].role = BodyRole::Ordinary;
@@ -319,7 +319,7 @@ fn async_back_edge_requires_a_clean_outgoing_window() {
         let parks = check_body(&program, 0).unwrap().park_liveness;
         assert_eq!(parks.len(), 1);
         assert_eq!(parks[0].pc, await_pc);
-        assert_eq!(parks[0].ref_mask(), &[1]);
+        assert_eq!(parks[0].words(0)[0], 1);
     }
 }
 
@@ -522,16 +522,28 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
     assert_eq!(parks.len(), expected.len());
     for (park, (pc, refs, watches)) in parks.iter().zip(expected) {
         assert_eq!(park.pc, pc);
-        assert_eq!(park.ref_mask(), &refs, "program liveness at {pc}");
-        assert_eq!(park.watch_mask(), &watches, "Watch liveness at {pc}");
+        assert_eq!(
+            [park.words(0)[0], park.words(1)[0]],
+            refs,
+            "program liveness at {pc}"
+        );
+        assert_eq!(
+            [park.words(0)[1], park.words(1)[1]],
+            watches,
+            "Watch liveness at {pc}"
+        );
     }
     for declined in [invalid_watch, dead_watch, late_watch] {
         let parks = declined.park_liveness(FunctionRef::new(0)).unwrap();
         assert_eq!(parks.len(), expected.len());
         for (park, (pc, refs, _)) in parks.iter().zip(expected) {
             assert_eq!(park.pc, pc);
-            assert_eq!(park.ref_mask(), &refs, "program liveness at {pc}");
-            assert!(park.watch_mask().is_empty());
+            assert_eq!(
+                [park.words(0)[0], park.words(1)[0]],
+                refs,
+                "program liveness at {pc}"
+            );
+            assert!(park.watched.is_none());
         }
     }
 }
@@ -576,7 +588,7 @@ fn local_array_inputs_are_exact_initialized_roots_across_await() {
 
     finish(&mut program.functions[0]);
     let parks = check_body(&program, 0).unwrap().park_liveness;
-    assert_eq!(parks[0].ref_mask(), &[(1 << 1) | (1 << 2)]);
+    assert_eq!(parks[0].words(0)[0], (1 << 1) | (1 << 2));
     program.functions[0].signature.params.pop();
     assert_matches!(
         check(&program),
@@ -647,10 +659,10 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
     assert_eq!(op.reads, [Some(Slot::Root(0)), None, None]);
     assert_eq!(op.write, Some(Slot::Root(1)));
     assert_eq!(op.outgoing, Outgoing::Clean);
-    assert_eq!(before.ref_mask(), &[1]);
-    assert_eq!(at_result.ref_mask(), &[0]);
+    assert_eq!(before.words(0)[0], 1);
+    assert_eq!(at_result.words(0)[0], 0);
     for site in &masks {
-        assert_eq!(site.watch_mask(), &[1 << 2]);
+        assert_eq!(site.words(0)[1], 1 << 2);
     }
 
     program.functions[0].debug.locals.push(DebugLocal {
@@ -660,9 +672,9 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
         pcs: park..resume,
     });
     let masks = check_body(&program, 0).unwrap().park_liveness;
-    assert_eq!(masks[1].ref_mask(), &[0]);
+    assert_eq!(masks[1].words(0)[0], 0);
     for site in &masks {
-        assert_eq!(site.watch_mask(), &[(1 << 1) | (1 << 2)]);
+        assert_eq!(site.words(0)[1], (1 << 1) | (1 << 2));
     }
 }
 
@@ -860,4 +872,93 @@ fn make_future_checks_resume_target_and_consumes_both_capture_windows() {
             ..
         })
     );
+}
+
+#[test]
+fn cyclic_suspension_words_match_dense_demand_and_interval_membership() {
+    let mut program = await_fixture(Ty::builtin(Unit));
+    let body = &mut program.functions[0];
+    body.signature.params.push(Ty::builtin(Bool));
+    body.scalars.push(SlotType::Value(Ty::builtin(Bool)));
+    body.refs.resize(67, body.refs[0].clone());
+    for a in [1, 2, 63, 64, 65, 66] {
+        emit(body, Opcode::MoveRef, Operands::Ab { a, b: 0 });
+    }
+
+    // A loop without an exit. Each round awaits a local then overwrites
+    // another local. All PCs in the loop are one-word instruction starts.
+    let rounds = [
+        (1, 64, 2),
+        (64, 2, 63),
+        (65, 64, 0),
+        (0, 1, 63),
+        (66, 65, 1),
+        (2, 66, 0),
+    ];
+    let start = body.words.len() as u32;
+    for (pending, a, b) in rounds {
+        await_(body, pending, ResultSlot::Unit);
+        emit(body, Opcode::MoveRef, Operands::Ab { a, b });
+    }
+    let end = body.words.len() as u32;
+    with_origin(
+        body,
+        Opcode::JumpBack,
+        Operands::Jump {
+            offset: -i64::from(end - start),
+        },
+    );
+    for (slot, range) in [
+        (64, 0..4),
+        (64, 2..6),
+        (64, 6..8),
+        (65, 9..10),
+        (63, 11..12),
+    ] {
+        body.debug.locals.push(DebugLocal {
+            name: format!("r{slot}"),
+            bank: SlotBank::Ref,
+            slot,
+            pcs: start + range.start..start + range.end,
+        });
+    }
+    body.debug.locals.push(DebugLocal {
+        name: "condition".into(),
+        bank: SlotBank::Scalar,
+        slot: 0,
+        pcs: start..end,
+    });
+    let visible = |pc| {
+        body.debug
+            .locals
+            .iter()
+            .filter(|local| local.bank == SlotBank::Ref && local.pcs.contains(&pc))
+            .fold(0u128, |bits, local| bits | (1u128 << local.slot))
+    };
+
+    // Independent dense fixed point over both complete banks. Test every
+    // site, including pre-write visibility and the scalar in the last word.
+    let mut expected = vec![[0u128; 2]; rounds.len()];
+    let mut live = 0u128;
+    let mut debug = 0u128;
+    loop {
+        let seed = (live, debug);
+        for (i, (pending, dst, src)) in rounds.into_iter().enumerate().rev() {
+            let pc = start + 2 * i as u32;
+            let keep = !(1u128 << dst);
+            live = (live & keep) | (1u128 << src);
+            debug = (debug & keep) | visible(pc + 1) | visible(pc);
+            expected[i] = [live, debug & !live];
+            live |= 1u128 << pending;
+        }
+        if seed == (live, debug) {
+            break;
+        }
+    }
+    let parks = check_body(&program, 0).unwrap().park_liveness;
+    assert_eq!(parks.len(), expected.len());
+    for (park, expected) in parks.iter().zip(expected) {
+        assert_eq!(park.words(0), expected.map(|bits| bits as u64));
+        assert_eq!(park.words(1), expected.map(|bits| (bits >> 64) as u64));
+    }
 }

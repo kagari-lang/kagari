@@ -350,6 +350,21 @@ ordered relative slots and exact Value or Cell types. Every use still
 checks its own bases and reaching writes. Neither shared form incurs a
 per-use byte debit for the expanded list.
 
+For verification, count amplified state copies, revisits, predecessor
+traversals and distinct suspension transitions against the body's work
+bound. Do not reject a body merely because a hypothetical dense matrix of
+blocks or suspension sites by local slots would exceed a byte threshold.
+Failure to allocate required facts or exhaustion of the work bound fails
+admission. Apply F6 separately to optional Watch work including interval
+sorting, seeks and debugger demand. Cancellation aborts verification.
+
+At link time, derive local GC roots for each required placement under
+a fresh body work allowance. Count predecessor propagation, ordering
+and emitted transitions. A zero-demand word needs no propagation.
+Exhaustion for a required map fails preparation before publication.
+A declined optional native placement still requires the complete
+interpreter map. This does not change the portable root locations.
+
 Independent records can grow to the represented bounds. Vector storage
 uses checked counts and suspends on cancellation. Validation must finish
 or report failure before exposing the graph. For example, a root containing

@@ -64,7 +64,7 @@ impl Checker<'_, '_> {
         let ty = if count == 0 {
             0
         } else {
-            self.type_id((element, false))
+            self.type_id((element, false))?
         };
         Ok(Effect {
             write: Some(local),

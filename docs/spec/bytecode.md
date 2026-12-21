@@ -515,7 +515,11 @@ write kills the old destination. The pending operand is independently rooted
 and appears in this mask only if used again. A second, disjoint mask covers
 debugger-only demand, including pre-instruction watches of the old destination.
 Synchronous calls have no suspension record. Their inputs, writes and watches
-still affect earlier awaits.
+still affect earlier awaits. Equal words may share a range of suspension
+sites within that verified body. An absent word means no demand. A Watch
+of a scalar never creates a reference root, even at a partial word
+boundary. If a later body loses its watches under F6, drop the earlier
+debugger-only demand across the same product.
 
 MakeFuture records a local private resume target, all captured arguments and the
 nominal Future type. Verification requires exact physical/semantic capture types,

@@ -349,8 +349,8 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     // The closure and its cell cross Await. Invoking the closure is synchronous.
     assert_eq!(parks.len(), 1);
     assert_eq!(parks[0].pc, await_pc);
-    assert_eq!(parks[0].ref_mask(), &[0b110]);
-    assert_eq!(parks[0].watch_mask(), &[0b001]);
+    assert_eq!(parks[0].words(0)[0], 0b110);
+    assert_eq!(parks[0].words(0)[1], 0b001);
     let closure_id = FunctionRef::new(2);
     let entry = verified.closure_entry(closure_id).unwrap();
     assert_eq!(entry.captures(), &[SlotType::Cell(output)]);

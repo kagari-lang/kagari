@@ -1,5 +1,6 @@
 use crate::{
     program::TypedConstant,
+    verify::VerifyError,
     word::{DecodedInstruction, Opcode, Operands},
 };
 use kagari_base::cancellation::Cancelled;
@@ -33,6 +34,8 @@ pub enum ProjectionError {
     Function(FunctionRef),
     #[error("cannot allocate {0} for Compact projection")]
     Allocation(&'static str),
+    #[error("could not prepare Compact local roots: {0}")]
+    Roots(VerifyError),
     #[error("Compact native projection cancelled")]
     Cancelled,
 }

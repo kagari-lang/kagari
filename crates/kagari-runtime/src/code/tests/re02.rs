@@ -132,10 +132,10 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         assert_eq!(local.bank, SlotBank::Ref);
         usize::from(local.slot)
     };
-    let has = |mask: &[u64], slot: usize| (mask[slot / 64] >> (slot % 64)) & 1 == 1;
-    assert!(has(park.watch_mask(), watched("watched")));
-    assert!(!has(park.ref_mask(), watched("watched")));
-    assert!(has(park.ref_mask(), watched("count")));
+    let has = |kind: usize, slot: usize| (park.words(slot / 64)[kind] >> (slot % 64)) & 1 == 1;
+    assert!(has(1, watched("watched")));
+    assert!(!has(0, watched("watched")));
+    assert!(has(0, watched("count")));
 }
 
 #[test]

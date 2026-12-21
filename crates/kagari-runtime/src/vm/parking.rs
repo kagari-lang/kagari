@@ -174,9 +174,8 @@ impl ParkedChain {
         };
         let value = if let Some(home) = body.values.as_ref().and_then(|map| map.home(slot)) {
             let mask = body.park(frame.pc).expect("verified Await site");
-            if !bit(mask.ref_mask(), slot)
-                && (mask.watch_mask().is_empty() || !bit(mask.watch_mask(), slot))
-            {
+            let [program, watched] = mask.words(slot / 64);
+            if (program | watched) & (1 << (slot % 64)) == 0 {
                 return Ok(unavailable);
             }
             let mut snapshot = Snapshot::EMPTY;
@@ -219,14 +218,22 @@ fn save_refs(
     mask: &ParkLiveness,
     layout: Option<&Frame>,
 ) -> Result<(), Fault> {
-    let watch_mask = mask.watch_mask();
+    // Locals and aggregate root homes each visit the bank in order.
+    // Resolve a shared run once for adjacent slots in the same word.
+    let mut current = usize::MAX;
+    let mut bits = [0; 2];
     let mut keep = |local: usize, offset: usize| -> Result<(), Fault> {
         let slot = slots[offset];
         if slot.is_null() {
             return Ok(());
         }
-        let program_live = bit(mask.ref_mask(), local);
-        if program_live || (!watch_mask.is_empty() && bit(watch_mask, local)) {
+        if current != local / 64 {
+            current = local / 64;
+            bits = mask.words(current);
+        }
+        let bit = 1 << (local % 64);
+        let program_live = bits[0] & bit != 0;
+        if program_live || bits[1] & bit != 0 {
             reserve(saved, 1)?;
             saved.push(ParkedRef {
                 index: base + offset,
@@ -289,10 +296,6 @@ fn root_refs(
     // allocation nor root registration collects. The aggregate owns the edges.
     let aggregate = unsafe { execution.heap.alloc_parked_refs(&edges) }?;
     Ok(Some(unsafe { execution.heap.root(aggregate) }?))
-}
-
-fn bit(mask: &[u64], index: usize) -> bool {
-    mask[index / u64::BITS as usize] & (1 << (index % u64::BITS as usize)) != 0
 }
 
 fn reserve<T>(items: &mut Vec<T>, additional: usize) -> Result<(), Fault> {

@@ -40,7 +40,7 @@ use crate::{
     },
 };
 
-use super::{assert_idle, function};
+use super::{assert_idle, core_native, function};
 
 const URI: &str = "compact-kernel-host.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-host.kgr");
@@ -143,8 +143,7 @@ impl AuthoredHost {
         let verified = self.verify(cancel);
         let identities = names.map(|name| function(&verified, name).1);
         let (bindings, schema) = self.install(|_| {}, |_, _| {});
-        let linked =
-            StagedProgram::link_with_bindings(verified, Bindings::host(bindings), cancel).unwrap();
+        let linked = link_fixture(verified, bindings, cancel);
         let entries = identities.map(|identity| linked.bind_named(&identity).unwrap());
         (
             Vm::dedicated(linked.image, RuntimeLimits::default()),
@@ -152,6 +151,22 @@ impl AuthoredHost {
             schema,
         )
     }
+}
+
+fn link_fixture(
+    verified: VerifiedCompactProgram,
+    bindings: Arc<HostBindings>,
+    cancel: &CancellationToken,
+) -> StagedProgram {
+    StagedProgram::link_with_bindings(
+        verified,
+        Bindings {
+            host: Some(bindings),
+            native: Some(Arc::new(core_native(cancel))),
+        },
+        cancel,
+    )
+    .unwrap()
 }
 
 fn compile_with_host_provider(
@@ -433,8 +448,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
         )
     });
     let (bindings, schema) = authored.install(|_| {}, |_, _| {});
-    let linked =
-        StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
+    let linked = link_fixture(verified, bindings, &cancel);
     let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     let durable = vm.insert_host(&schema, 12_i32).unwrap();
     let durable = vm.host_root(durable, schema.ty()).unwrap();
@@ -522,10 +536,10 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                     execution.scratch.refs[frame.ref_base as usize + index],
                     slot
                 );
-                let set = |mask: &[u64]| mask[index / 64] & (1 << (index % 64)) != 0;
+                let set = |word: u64| word & (1 << (index % 64)) != 0;
                 let park = body.park(frame.pc).unwrap();
-                assert_eq!(set(park.watch_mask()), !program_live);
-                assert_eq!(set(park.ref_mask()), program_live);
+                assert_eq!(set(park.words(index / 64)[1]), !program_live);
+                assert_eq!(set(park.words(index / 64)[0]), program_live);
 
                 let captured = ParkedChain::capture(&mut execution, pending.slot);
                 if program_live {
@@ -792,8 +806,22 @@ fn retention_fixture(cancel: &CancellationToken) -> AuthoredHost {
             module.package().as_str() == "kagari-core"
                 && matches!(
                     module.segment(0),
-                    Some("future" | "cmp" | "option" | "default" | "ops" | "iter")
+                    Some(
+                        "future"
+                            | "array"
+                            | "cmp"
+                            | "option"
+                            | "default"
+                            | "ops"
+                            | "iter"
+                            | "result"
+                            | "convert"
+                            | "char"
+                            | "str"
+                            | "fmt"
+                    )
                 )
+                || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"])
         }),
         cancel,
     )

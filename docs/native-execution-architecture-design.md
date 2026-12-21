@@ -11126,7 +11126,21 @@ prove all Compact bodies and honor explicit JIT entry requirements.
 
 #### Compact verifier storage after hot reload
 
-**Queued after [HR7](performance-baseline.md#hr7-paired-acceptance), before P2c.**
+**08 implementation after [HR7](performance-baseline.md#hr7-paired-acceptance).**
+The [verifier results](scale-audit/i-verifier.md#combined-solver-and-linking)
+supersede the original cost model below. All five fixed byte tests were
+removed. Forward state transfers ownership across single-predecessor
+paths. Its shared groups and staged pages are bounded by local bank
+widths and charged forks, intersections and revisits. This avoids
+replaying the CFG once per group. Suspension and local roots use a
+single-word solver, with event storage charged to actual reads, writes
+and changes. Canonical fingerprints stream F5 words from the seal.
+CV04 `verify cliff 1 1 13` passed 54 pairs and 734 JIT runs. Focused
+verifier, lowering, Runtime and reload tests, structure, formatting,
+workspace Clippy and diff checks passed. The dense suspension peak and
+arbitrary-site query penalty remain documented. Full matrices stay in CI.
+
+**Original storage review.**
 Use current reload ownership and the [replayed threshold pairs](architecture-audit/README.md#priorities-on-main)
 as the baseline. Keep the [P2b-S protections](#p2b-s-verification) until
 each replacement is verified. The goal is to

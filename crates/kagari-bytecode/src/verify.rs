@@ -1,6 +1,7 @@
 //! Independent admission for compact executable products.
 
 pub(super) mod closures;
+mod demand;
 pub(crate) mod flow;
 pub mod frame;
 pub mod groups;
@@ -54,31 +55,32 @@ use std::{
 use thiserror::Error;
 
 /// Reference-local liveness while a verified `Await` is pending.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct ParkLiveness {
     /// Function-relative word PC of the instruction start (including a `Wide` prefix).
     pub pc: u32,
     /// Original decoded operation in this function. Its input identifies
     /// the awaitable. Its write, if any, defines the successful resume value.
     pub ordinal: u32,
-    program: Box<[u64]>,
-    watched: Box<[u64]>,
+    program: Option<Arc<liveness::Maps>>,
+    watched: Option<Arc<liveness::Maps>>,
 }
 
 impl ParkLiveness {
-    /// Bit `slot % 64` of word `slot / 64` identifies a program-live reference local.
-    /// Excludes the overwritten result and the independently rooted awaitable
-    /// unless the continuation itself needs that operand.
-    pub fn ref_mask(&self) -> &[u64] {
-        &self.program
-    }
-
-    /// Reference locals needed only by the debugger, with the same bit layout as
-    /// `ref_mask`. Includes pre-operation watches and watches reachable on resume.
-    /// These bits are disjoint from `ref_mask` and are not required for execution.
-    /// An empty mask means there are no watched reference locals in the body.
-    pub fn watch_mask(&self) -> &[u64] {
-        &self.watched
+    /// Program and disjoint debugger-only demand for one reference word.
+    /// Bit `slot % 64` in word `slot / 64` identifies the local. Missing words
+    /// are zero. Killing the result excludes its old value from program
+    /// demand, but a pre-operation watch can still observe that value.
+    pub fn words(&self, word: usize) -> [u64; 2] {
+        let program = self
+            .program
+            .as_ref()
+            .map_or(0, |maps| maps.word(word, self.ordinal));
+        let watched = self
+            .watched
+            .as_ref()
+            .map_or(0, |maps| maps.word(word, self.ordinal));
+        [program, watched & !program]
     }
 }
 
@@ -379,10 +381,20 @@ impl Admission {
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             let mut budget = Budget::for_body(body, cancel);
             let instructions = decoded.as_mut().and_then(Iterator::next);
+            let watched = diagnostics == Diagnostics::Complete;
             bodies.push(
                 verify_function(&product, index, instructions, &mut diagnostics, &mut budget)
                     .map_err(|error| error.at(Record::Function(index)))?,
             );
+            if watched && diagnostics != Diagnostics::Complete {
+                for verified in &mut bodies {
+                    budget.check()?;
+                    for park in &mut verified.park_liveness {
+                        budget.check()?;
+                        park.watched = None;
+                    }
+                }
+            }
         }
         Ok(Self {
             sections: program.check_sections(product.graph(), cancel)?,
@@ -487,7 +499,7 @@ impl VerifiedCompactProgram {
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
         let mut self_tail_calls = Vec::with_capacity(program.functions.len());
-        for (index, mut verified) in bodies.into_iter().enumerate() {
+        for (index, verified) in bodies.into_iter().enumerate() {
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             known_receivers.extend(verified.calls);
             length_bindings.extend(
@@ -501,11 +513,6 @@ impl VerifiedCompactProgram {
             starts.push(verified.starts);
             decoded.push(verified.decoded);
             owners.push(ModuleRef::new(verified.owner));
-            if diagnostics != Diagnostics::Complete {
-                for park in &mut verified.park_liveness {
-                    park.watched = Box::default();
-                }
-            }
             park_liveness.push(verified.park_liveness);
             self_tail_calls.push(verified.self_tail_calls);
         }
@@ -855,7 +862,6 @@ impl VerifiedCompactProgram {
 struct Budget<'a> {
     cancel: &'a CancellationToken,
     work: usize,
-    park_bytes: usize,
 }
 
 impl<'a> Budget<'a> {
@@ -876,7 +882,6 @@ impl<'a> Budget<'a> {
         Self {
             cancel,
             work: 64_usize.saturating_mul(owned).saturating_add(32_768),
-            park_bytes: 64 * 1024 * 1024,
         }
     }
 
@@ -884,7 +889,6 @@ impl<'a> Budget<'a> {
         Self {
             cancel,
             work: 32 * 1024 * 1024,
-            park_bytes: 64 * 1024 * 1024,
         }
     }
 
@@ -895,14 +899,6 @@ impl<'a> Budget<'a> {
     fn work(&mut self, count: usize) -> Result<(), VerifyError> {
         self.check()?;
         charge(&mut self.work, count, "instruction verification work")
-    }
-
-    fn park_bytes(&mut self, count: usize) -> Result<(), VerifyError> {
-        charge(
-            &mut self.park_bytes,
-            count,
-            "park liveness bytes per function",
-        )
     }
 }
 

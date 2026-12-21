@@ -1,5 +1,5 @@
 use super::{
-    Budget, Rule, VerifyError, charge,
+    Budget, Rule, VerifyError, allocate,
     flow::{Cfg, Step},
     structure::control::Starts,
 };
@@ -9,10 +9,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::representation::SlotBank;
-use std::{collections::BTreeMap, mem::size_of};
-
-const MAX_WATCH_BYTES: usize = 32 * 1024 * 1024;
-const WATCH_MEMORY: &str = "watch state memory per function";
+use std::{iter, ops::Range};
 
 /// Invalid framing is rejected by the reader. Invalid static diagnostic
 /// contents discard the diagnostic payload, and failure to prove a
@@ -162,19 +159,22 @@ fn valid_positions(
     Ok(true)
 }
 
-type Event = (u32, u32, bool);
-
-pub(super) type WatchWord = (usize, u64);
-
-struct Mask {
+#[derive(Clone, Copy)]
+struct Change {
+    word: usize,
     pc: u32,
-    words: Box<[WatchWord]>,
+    bits: u64,
 }
 
-// Intern the active mask only at interval boundaries, in increasing PC order.
-// Locals use the same combined ref-then-scalar numbering as the flow effects.
+/// One sequence per bitmap word. The secondary index visits only transitions
+/// within a straight-line block. Both indexes die with verification.
 #[derive(Default)]
-pub(super) struct Watches(Vec<Mask>);
+pub(super) struct Watches {
+    words: Vec<Range<usize>>,
+    changes: Vec<Change>,
+    by_pc: Vec<usize>,
+    pub(super) references: bool,
+}
 
 impl Watches {
     fn new(function: &CompactFunction, budget: &mut Budget<'_>) -> Result<Self, VerifyError> {
@@ -182,110 +182,84 @@ impl Watches {
         if locals.is_empty() {
             return Ok(Self::default());
         }
-        let mut bytes_left = MAX_WATCH_BYTES;
-        let event_count = locals.len().saturating_mul(2);
-        charge(
-            &mut bytes_left,
-            event_count.saturating_mul(size_of::<Event>()),
-            WATCH_MEMORY,
-        )?;
-        budget.work(event_count)?;
-        let mut events = Vec::with_capacity(event_count);
-        let ref_count = function.refs.len();
+        let count = locals
+            .len()
+            .checked_mul(2)
+            .ok_or(VerifyError::Limit("watch endpoints"))?;
+        budget.work(count.saturating_mul(count.ilog2() as usize + 1))?;
+        let mut events = allocate(count, "watch endpoints")?;
+        let mut references = false;
         for local in locals {
             budget.check()?;
+            references |= local.bank == SlotBank::Ref;
             let base = match local.bank {
                 SlotBank::Ref => 0,
-                SlotBank::Scalar => ref_count,
+                SlotBank::Scalar => function.refs.len(),
             };
-            let slot = usize::from(local.slot);
-            let slot = (base + slot) as u32;
-            events.push((local.pcs.start, slot, true));
-            events.push((local.pcs.end, slot, false));
+            let slot = base + usize::from(local.slot);
+            events.push((slot / 64, local.pcs.start, slot % 64, true));
+            events.push((slot / 64, local.pcs.end, slot % 64, false));
         }
-        // Sorting also groups overlapping aliases of a slot within each PC.
-        let sort_factor = events.len().ilog2() as usize + 1;
-        budget.work(events.len().saturating_mul(sort_factor))?;
         events.sort_unstable();
-        Self::sweep(
-            &events,
-            ref_count + function.scalars.len(),
-            function.words.len() as u32,
-            bytes_left,
-            budget,
-        )
-    }
-
-    fn sweep(
-        events: &[Event],
-        local_count: usize,
-        end_pc: u32,
-        mut bytes_left: usize,
-        budget: &mut Budget<'_>,
-    ) -> Result<Self, VerifyError> {
-        charge(
-            &mut bytes_left,
-            local_count * size_of::<u32>(),
-            WATCH_MEMORY,
+        let mut words = allocate(
+            count.min((function.refs.len() + function.scalars.len()).div_ceil(64)),
+            "watch words",
         )?;
-        budget.work(local_count)?;
-        let mut counts = vec![0u32; local_count];
-        let mut active = BTreeMap::<usize, u64>::new();
-        let word_factor = local_count.div_ceil(64).ilog2() as usize + 1;
-        let mut masks = Vec::new();
-        for events in events.chunk_by(|a, b| a.0 == b.0) {
-            budget.work(events.len())?;
-            let pc = events[0].0;
-            if pc == end_pc {
-                break;
-            }
-            let mut changed = false;
-            for events in events.chunk_by(|a, b| a.1 == b.1) {
-                let slot = events[0].1;
-                let count = &mut counts[slot as usize];
-                let was_active = *count != 0;
-                for &(_, _, starts) in events {
-                    if starts {
-                        *count += 1;
-                    } else {
-                        *count -= 1;
-                    }
+        let mut changes = Vec::new();
+        for group in events.chunk_by(|a, b| a.0 == b.0) {
+            let start = changes.len();
+            let mut counts = [0u32; 64];
+            let mut bits = 0;
+            for same_pc in group.chunk_by(|a, b| a.1 == b.1) {
+                let (word, pc, _, _) = same_pc[0];
+                if pc as usize == function.words.len() {
+                    break;
                 }
-                let is_active = *count != 0;
-                if is_active != was_active {
-                    budget.work(word_factor)?;
-                    changed = true;
-                    let word = slot as usize / 64;
-                    let bit = 1 << (slot % 64);
-                    if is_active {
-                        *active.entry(word).or_default() |= bit;
+                let old = bits;
+                for &(_, _, bit, starts) in same_pc {
+                    budget.check()?;
+                    let aliases = &mut counts[bit];
+                    if starts {
+                        *aliases = aliases
+                            .checked_add(1)
+                            .ok_or(VerifyError::Limit("watch aliases"))?;
+                        bits |= 1 << bit;
                     } else {
-                        let bits = active.get_mut(&word).unwrap();
-                        *bits &= !bit;
-                        if *bits == 0 {
-                            active.remove(&word);
+                        // Each end follows its own checked, nonempty start.
+                        *aliases -= 1;
+                        if *aliases == 0 {
+                            bits &= !(1 << bit);
                         }
                     }
                 }
+                if old != bits {
+                    changes
+                        .try_reserve(1)
+                        .map_err(|_| VerifyError::Limit("watch changes"))?;
+                    changes.push(Change { word, pc, bits });
+                }
             }
-            if changed {
-                charge(
-                    &mut bytes_left,
-                    size_of::<Mask>() + active.len() * size_of::<WatchWord>(),
-                    WATCH_MEMORY,
-                )?;
-                budget.work(active.len())?;
-                masks.push(Mask {
-                    pc,
-                    words: active.iter().map(|(&word, &bits)| (word, bits)).collect(),
-                });
-            }
+            words.push(start..changes.len());
         }
-        Ok(Self(masks))
+        drop(events);
+        let mut by_pc = allocate(changes.len(), "watch order")?;
+        by_pc.extend(0..changes.len());
+        budget.work(
+            changes
+                .len()
+                .saturating_mul(changes.len().ilog2() as usize + 1),
+        )?;
+        by_pc.sort_unstable_by_key(|&i| changes[i].pc);
+        Ok(Self {
+            words,
+            changes,
+            by_pc,
+            references,
+        })
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.words.is_empty()
     }
 
     pub(super) fn verify_reachability(
@@ -297,30 +271,95 @@ impl Watches {
         for (_, range, reachable) in flow.blocks() {
             budget.check()?;
             if !reachable {
-                for step in &steps[range] {
-                    budget.work(1)?;
-                    Rule::Metadata.require(
-                        self.words(step.watch).is_empty(),
-                        "watch on unreachable instruction",
-                    )?;
-                }
+                let first = steps[range.start].pc;
+                let last = steps[range.end - 1].pc;
+                let mut changes = self.after(first, budget)?;
+                Rule::Metadata.require(
+                    self.active(first, budget)?.next().is_none()
+                        && changes.through(last).next().is_none(),
+                    "watch on unreachable instruction",
+                )?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn advance(&self, mut index: u32, pc: u32) -> u32 {
-        while self.0.get(index as usize).is_some_and(|mask| mask.pc <= pc) {
-            index += 1;
-        }
-        index
+    fn seek(&self, range: Range<usize>, pc: u32) -> u64 {
+        let changes = &self.changes[range];
+        let end = changes.partition_point(|value| value.pc <= pc);
+        changes[..end].last().map_or(0, |v| v.bits)
     }
 
-    pub(super) fn words(&self, index: u32) -> &[WatchWord] {
-        if index == 0 {
-            &[]
-        } else {
-            &self.0[index as usize - 1].words
+    /// Pre-step bits at an arbitrary block boundary, including revisits.
+    pub(super) fn active(
+        &self,
+        pc: u32,
+        budget: &mut Budget<'_>,
+    ) -> Result<impl Iterator<Item = (usize, u64)> + '_, VerifyError> {
+        for range in &self.words {
+            budget.work(range.len().ilog2() as usize + 1)?;
         }
+        Ok(self.words.iter().filter_map(move |range| {
+            let bits = self.seek(range.clone(), pc);
+            (bits != 0).then(|| (self.changes[range.start].word, bits))
+        }))
+    }
+
+    /// A definition kills demand from later instructions. A pre-step watch
+    /// may still need the old value in this word.
+    pub(super) fn at(
+        &self,
+        pc: u32,
+        word: usize,
+        budget: &mut Budget<'_>,
+    ) -> Result<u64, VerifyError> {
+        budget.work(self.words.len().ilog2() as usize + 1)?;
+        let Ok(i) = self
+            .words
+            .binary_search_by_key(&word, |range| self.changes[range.start].word)
+        else {
+            return Ok(0);
+        };
+        let range = self.words[i].clone();
+        budget.work(range.len().ilog2() as usize + 1)?;
+        Ok(self.seek(range, pc))
+    }
+
+    pub(super) fn after(
+        &self,
+        pc: u32,
+        budget: &mut Budget<'_>,
+    ) -> Result<Changes<'_>, VerifyError> {
+        budget.work(self.by_pc.len().ilog2() as usize + 1)?;
+        let start = self.by_pc.partition_point(|&i| self.changes[i].pc <= pc);
+        Ok(Changes {
+            order: &self.by_pc[start..],
+            values: &self.changes,
+        })
+    }
+}
+
+pub(super) struct Changes<'a> {
+    order: &'a [usize],
+    values: &'a [Change],
+}
+
+impl Changes<'_> {
+    /// Visit (word, old bits, new bits) at every boundary through this PC.
+    pub(super) fn through(&mut self, pc: u32) -> impl Iterator<Item = (usize, u64, u64)> + '_ {
+        iter::from_fn(move || {
+            let (&i, rest) = self.order.split_first()?;
+            let change = self.values[i];
+            if change.pc > pc {
+                return None;
+            }
+            self.order = rest;
+            let before = if i > 0 && self.values[i - 1].word == change.word {
+                self.values[i - 1].bits
+            } else {
+                0
+            };
+            Some((change.word, before, change.bits))
+        })
     }
 }

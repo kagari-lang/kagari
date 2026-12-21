@@ -11,7 +11,7 @@ use super::{
     Budget, ClosureEntry, KnownReceiver, ParkLiveness, Rule, SelfTailCall, VerifyError, allocate,
     decode_body,
     flow::{self, Inputs},
-    liveness::{Analysis as ParkAnalysis, Demand, await_site},
+    liveness::{Analysis as ParkAnalysis, Demand},
     operands::Slot,
     origins::Diagnostics,
     positions::InstructionStarts,
@@ -108,11 +108,10 @@ pub(super) fn verify_function<'a>(
     let mut parks = Vec::new();
     let mut inspect_receivers = false;
     let mut relocates = false;
-    let mut watch = 0;
     for (index, instruction) in decoded.iter().enumerate() {
         budget.check()?;
         let next = decoded.get(index + 1).map(|op| op.opcode);
-        let mut step = checker
+        let step = checker
             .instruction(instruction, next, budget)
             .map_err(|error| error.at_pc(instruction.start_pc))?;
         relocates |= instruction.operands.script_target().is_some();
@@ -126,12 +125,12 @@ pub(super) fn verify_function<'a>(
                 parks
                     .try_reserve(1)
                     .map_err(|_| VerifyError::Limit("suspension sites"))?;
-                parks.push(await_site(
-                    instruction.start_pc as u32,
-                    index as u32,
-                    function.refs.len(),
-                    budget,
-                )?);
+                parks.push(ParkLiveness {
+                    pc: instruction.start_pc as u32,
+                    ordinal: index as u32,
+                    program: None,
+                    watched: None,
+                });
             }
             _ => {}
         }
@@ -143,8 +142,6 @@ pub(super) fn verify_function<'a>(
                 )
                 .map_err(|error| error.at_pc(instruction.start_pc))?;
         }
-        watch = watches.advance(watch, instruction.start_pc as u32);
-        step.watch = watch;
         steps.push(step);
     }
     drop(checker);
@@ -154,7 +151,6 @@ pub(super) fn verify_function<'a>(
         &steps,
         (!watches.is_empty()).then_some((&watches, &mut watch_budget)),
         ref_count + function.scalars.len(),
-        usize::from(function.max_out_refs) + usize::from(function.max_out_scalars),
         (0..params[0])
             .chain(ref_count..ref_count + params[1])
             .map(|slot| slot as u32),
@@ -163,21 +159,21 @@ pub(super) fn verify_function<'a>(
     if !watch_valid {
         diagnostics.reject_watches();
     }
-    let mut liveness = if parks.is_empty() {
+    let liveness = if parks.is_empty() {
         None
     } else {
-        let mut analysis = ParkAnalysis::new(&steps, &flow, ref_count, budget)?;
+        let analysis = ParkAnalysis::new(&steps, &flow, ref_count, &parks, budget)?;
         analysis.solve(&mut parks, Demand::Program, budget)?;
         Some(analysis)
     };
     if *diagnostics == Diagnostics::Complete && !watches.is_empty() {
         let watched = watches
             .verify_reachability(&steps, &flow, &mut watch_budget)
-            .and_then(|()| match &mut liveness {
-                Some(analysis) => {
+            .and_then(|()| match &liveness {
+                Some(analysis) if watches.references => {
                     analysis.solve(&mut parks, Demand::Debug(&watches), &mut watch_budget)
                 }
-                None => Ok(()),
+                _ => Ok(()),
             });
         diagnostics.optional(watched)?;
     }
@@ -369,7 +365,10 @@ impl<'a: 'b, 'b> Checker<'a, 'b> {
             self.layout.window(SlotBank::Scalar, bases[1], counts[1])?,
         ];
         let slots = if homogeneous {
-            let (first, ty) = first.map_or((0, 0), |c| (offsets[bank(c)], self.type_id(c)));
+            let (first, ty) = match first {
+                Some(c) => (offsets[bank(c)], self.type_id(c)?),
+                None => (0, 0),
+            };
             Inputs::Run {
                 first,
                 count: len as u32,
@@ -391,7 +390,7 @@ impl<'a: 'b, 'b> Checker<'a, 'b> {
                     Slot::Scalar(next[1])
                 };
                 next[index] += 1;
-                let ty = self.type_id(carrier);
+                let ty = self.type_id(carrier)?;
                 self.scratch.push((slot, ty));
             }
             let rows = if let Some(rows) = self.mixed.get(self.scratch.as_slice()) {
@@ -414,9 +413,19 @@ impl<'a: 'b, 'b> Checker<'a, 'b> {
         })
     }
 
-    fn type_id(&mut self, slot: (&'b Ty, bool)) -> u32 {
-        let next = self.types.len() as u32 + 1;
-        *self.types.entry(slot).or_insert(next)
+    fn type_id(&mut self, slot: (&'b Ty, bool)) -> Result<u32, VerifyError> {
+        if let Some(&id) = self.types.get(&slot) {
+            return Ok(id);
+        }
+        let next = u32::try_from(self.types.len())
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or(VerifyError::Limit("window type numbers"))?;
+        self.types
+            .try_reserve(1)
+            .map_err(|_| VerifyError::Limit("window type numbers"))?;
+        self.types.insert(slot, next);
+        Ok(next)
     }
 }
 

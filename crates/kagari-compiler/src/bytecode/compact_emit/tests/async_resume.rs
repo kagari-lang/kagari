@@ -185,12 +185,15 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
             .iter()
             .find(|entry| entry.pc == await_op.start_pc as u32)
             .unwrap();
-        assert!(marked(mask.ref_mask(), count.slot));
-        assert!(!marked(mask.watch_mask(), count.slot));
-        assert_eq!(marked(mask.watch_mask(), 0), inspectable);
-        assert!(!marked(mask.ref_mask(), 0));
+        let marked = |kind: usize, slot: u16| {
+            mask.words(usize::from(slot / 64))[kind] & (1 << (slot % 64)) != 0
+        };
+        assert!(marked(0, count.slot));
+        assert!(!marked(1, count.slot));
+        assert_eq!(marked(1, 0), inspectable);
+        assert!(!marked(0, 0));
         if !inspectable {
-            assert!(mask.watch_mask().iter().all(|word| *word == 0));
+            assert!((0..resume.refs.len().div_ceil(64)).all(|word| mask.words(word)[1] == 0));
         }
 
         let Operands::MakeFuture { target, .. } =
@@ -296,9 +299,4 @@ fn named(program: &CompactProgram, name: &str) -> FunctionRef {
 
 fn instruction(code: &[DecodedInstruction], opcode: Opcode) -> &DecodedInstruction {
     code.iter().find(|op| op.opcode == opcode).unwrap()
-}
-
-fn marked(mask: &[u64], slot: u16) -> bool {
-    mask.get(usize::from(slot / 64))
-        .is_some_and(|word| word & (1 << (slot % 64)) != 0)
 }

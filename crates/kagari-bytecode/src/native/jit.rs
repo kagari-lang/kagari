@@ -18,7 +18,7 @@ use super::{
 use crate::{
     program::{CompactFunction, SwitchTable, TypedConstant, contract::BodyRole},
     verify::{
-        SelfTailCall, VerifiedCompactProgram,
+        SelfTailCall, VerifiedCompactProgram, VerifyError,
         flow::VerifiedFlow,
         groups::{Action, Groups},
         iteration::Iteration,
@@ -112,7 +112,12 @@ impl ProjectionFacts {
             };
             local_roots.push(match prepared {
                 Some(map) => Some(Arc::clone(map)),
-                None => product.local_roots(wire, cancel)?,
+                None => product
+                    .local_roots(wire, cancel)
+                    .map_err(|error| match error {
+                        VerifyError::Cancelled => ProjectionError::Cancelled,
+                        error => ProjectionError::Roots(error),
+                    })?,
             });
         }
         Ok(Self {
@@ -265,7 +270,7 @@ pub fn project(
         id,
         cancel,
     };
-    let (blocks, mut ssa) = projection.blocks(function.refs.len())?;
+    let (blocks, mut ssa) = projection.blocks()?;
     check(cancel)?;
     if program
         .applications
@@ -366,7 +371,7 @@ impl Projection<'_> {
             .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
-    fn blocks(mut self, locals: usize) -> Result<(Vec<JitBlock>, NativeSsa), ProjectionError> {
+    fn blocks(mut self) -> Result<(Vec<JitBlock>, NativeSsa), ProjectionError> {
         let mut starts = BlockStarts {
             starts: vec![None; self.flow.len()],
             pending: VecDeque::new(),
@@ -537,8 +542,15 @@ impl Projection<'_> {
             });
         }
         let mut ssa = self.definitions.finish(&mut blocks, self.cancel)?;
-        ssa.local_roots = roots::derive(self.flow, self.code, locals, true, self.cancel)
-            .map_err(|_| ProjectionError::Cancelled)?;
+        ssa.local_roots = roots::derive(self.flow, self.code, self.function, true, self.cancel)
+            .map_err(|error| match error {
+                VerifyError::Cancelled => ProjectionError::Cancelled,
+                VerifyError::Limit(_) => ProjectionError::Unsupported {
+                    function: self.id,
+                    reason: Rejection::Budget("local roots"),
+                },
+                error => ProjectionError::Roots(error),
+            })?;
         Ok((blocks, ssa))
     }
 

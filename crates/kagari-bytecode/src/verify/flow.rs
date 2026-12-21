@@ -1,13 +1,15 @@
 use super::{
-    Budget, Rule, VerifyError, allocate, charge,
+    Budget, Rule, VerifyError, allocate,
     operands::{Operands, Slot},
-    origins::{WatchWord, Watches},
+    origins::Watches,
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use std::{collections::VecDeque, mem::size_of, ops::Range, sync::Arc};
-
-// Cap snapshots per function; the shared work budget also bounds repeated joins.
-const MAX_STATE_BYTES: usize = 32 * 1024 * 1024;
+use std::{
+    collections::{HashMap, VecDeque},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
 #[derive(Default)]
 pub(super) struct Effect {
@@ -147,101 +149,137 @@ pub(super) struct Step {
     pub pc: u32,
     pub effect: Effect,
     pub control: Control,
-    pub watch: u32,
 }
 
+// A branch shares untouched initialization groups and exact outgoing types.
+// Unwritten window capacity needs no storage, even at a merge. The bank
+// bounds limit both directories. Copies and joins spend the work budget.
+const GROUP: usize = 16;
+
 struct State {
-    initialized: Vec<u64>,
-    window: Vec<u32>,
-    written: Vec<u32>,
+    initialized: Vec<Rc<[u64; GROUP]>>,
+    window: HashMap<u32, Rc<[u32; GROUP]>>,
     // Some(0) still carries scalar writes. A lost type proof does not clean a root.
     staged_refs: Option<u32>,
 }
 
-struct Snapshot {
-    initialized: Vec<u64>,
-    definite: Vec<(u32, u32)>,
-    staged_refs: Option<u32>,
-}
-
-fn storage<T>(len: usize, left: &mut usize) -> Result<Vec<T>, VerifyError> {
-    const LIMIT: &str = "flow state memory per function";
-    let bytes = len
-        .checked_mul(size_of::<T>())
-        .ok_or(VerifyError::Limit(LIMIT))?;
-    charge(left, bytes, LIMIT)?;
-    let values = allocate::<T>(len, LIMIT)?;
-    charge(left, (values.capacity() - len) * size_of::<T>(), LIMIT)?;
-    Ok(values)
-}
-
-impl Snapshot {
-    fn capture(state: &State, left: &mut usize) -> Result<Self, VerifyError> {
-        let mut initialized = storage(state.initialized.len(), left)?;
-        initialized.extend_from_slice(&state.initialized);
-        let mut definite = storage(state.written.len(), left)?;
-        definite.extend(
-            state
-                .written
-                .iter()
-                .map(|&slot| (slot, state.window[slot as usize])),
-        );
+impl State {
+    fn new(locals: usize) -> Result<Self, VerifyError> {
+        let groups = locals.div_ceil(64 * GROUP);
+        let mut initialized = allocate(groups, "flow initialization")?;
+        if groups != 0 {
+            initialized.resize(groups, Rc::new([0; GROUP]));
+        }
         Ok(Self {
             initialized,
-            definite,
-            staged_refs: state.staged_refs,
+            window: HashMap::new(),
+            staged_refs: None,
         })
     }
 
-    fn join(&mut self, incoming: &State) -> bool {
+    fn fork(&self, budget: &mut Budget<'_>) -> Result<Self, VerifyError> {
+        budget.work(self.initialized.len() + self.window.len())?;
+        let mut initialized = allocate(self.initialized.len(), "flow initialization")?;
+        initialized.extend_from_slice(&self.initialized);
+        let mut window = HashMap::new();
+        window
+            .try_reserve(self.window.len())
+            .map_err(|_| VerifyError::Limit("flow window"))?;
+        window.extend(
+            self.window
+                .iter()
+                .map(|(&key, value)| (key, Rc::clone(value))),
+        );
+        Ok(Self {
+            initialized,
+            window,
+            staged_refs: self.staged_refs,
+        })
+    }
+
+    fn join(&mut self, incoming: &State, budget: &mut Budget<'_>) -> Result<bool, VerifyError> {
+        budget.work(1 + self.initialized.len() + self.window.len())?;
         let mut changed = incoming.staged_refs > self.staged_refs;
         self.staged_refs = self.staged_refs.max(incoming.staged_refs);
-        for (stored, incoming) in self.initialized.iter_mut().zip(&incoming.initialized) {
-            let joined = *stored & incoming;
-            changed |= joined != *stored;
-            *stored = joined;
+        for (page, other) in self.initialized.iter_mut().zip(&incoming.initialized) {
+            if Rc::ptr_eq(page, other) {
+                continue;
+            }
+            budget.work(GROUP)?;
+            for (i, &value) in other.iter().enumerate() {
+                let joined = page[i] & value;
+                if joined != page[i] {
+                    Rc::make_mut(page)[i] = joined;
+                    changed = true;
+                }
+            }
         }
-        let before = self.definite.len();
-        self.definite
-            .retain(|&(slot, ty)| incoming.window[slot as usize] == ty);
-        changed || before != self.definite.len()
+        let mut work = 0;
+        self.window.retain(|slot, page| {
+            let Some(other) = incoming.window.get(slot) else {
+                changed = true;
+                return false;
+            };
+            if Rc::ptr_eq(page, other) {
+                return true;
+            }
+            work += GROUP;
+            for (i, &value) in other.iter().enumerate() {
+                if page[i] != 0 && page[i] != value {
+                    Rc::make_mut(page)[i] = 0;
+                    changed = true;
+                }
+            }
+            page.iter().any(|&ty| ty != 0)
+        });
+        budget.work(work)?;
+        // Bound scans of buckets left empty by a partial intersection.
+        // Never charge hash layout details to executable admission.
+        if self.window.capacity() > self.window.len() * 4 {
+            self.window.shrink_to_fit();
+        }
+        Ok(changed)
     }
-}
 
-impl State {
-    fn stage(&mut self, slot: u32, ty: u32) {
-        let value = &mut self.window[slot as usize];
-        if *value == 0 {
-            self.written.push(slot);
+    fn stage(&mut self, slot: u32, ty: u32) -> Result<(), VerifyError> {
+        let group = slot / GROUP as u32;
+        if !self.window.contains_key(&group) {
+            self.window
+                .try_reserve(1)
+                .map_err(|_| VerifyError::Limit("flow window"))?;
         }
-        *value = ty;
+        let page = self
+            .window
+            .entry(group)
+            .or_insert_with(|| Rc::new([0; GROUP]));
+        Rc::make_mut(page)[slot as usize % GROUP] = ty;
+        Ok(())
     }
 
-    fn reset(&mut self) {
-        for slot in self.written.drain(..) {
-            self.window[slot as usize] = 0;
-        }
-        self.staged_refs = None;
+    fn staged(&self, slot: u32) -> u32 {
+        self.window
+            .get(&(slot / GROUP as u32))
+            .map_or(0, |page| page[slot as usize % GROUP])
     }
 
-    fn restore(&mut self, snapshot: &Snapshot) {
-        self.reset();
-        self.initialized.copy_from_slice(&snapshot.initialized);
-        for &(slot, ty) in &snapshot.definite {
-            self.stage(slot, ty);
-        }
-        self.staged_refs = snapshot.staged_refs;
+    fn initialized(&self, word: usize) -> u64 {
+        self.initialized[word / GROUP][word % GROUP]
     }
 
     fn initialize(&mut self, local: u32) {
-        self.initialized[local as usize / 64] |= 1 << (local % 64);
+        let word = local as usize / 64;
+        let bit = 1 << (local % 64);
+        let page = &mut self.initialized[word / GROUP];
+        if page[word % GROUP] & bit == 0 {
+            Rc::make_mut(page)[word % GROUP] |= bit;
+        }
     }
 
     fn apply(&mut self, effect: &Effect, budget: &mut Budget<'_>) -> Result<(), VerifyError> {
         budget.check()?;
         for local in effect.local_reads(budget)? {
             Rule::Flow.require(
-                self.initialized[local as usize / 64] & (1 << (local % 64)) != 0,
+                self.initialized(local as usize / 64) & (1 << (local % 64)) != 0,
                 "read of uninitialized local",
             )?;
         }
@@ -252,7 +290,7 @@ impl State {
                 slot,
                 ty,
             } => {
-                self.stage(*slot, *ty);
+                self.stage(*slot, *ty)?;
                 // Reference slots precede scalar slots in the verifier window.
                 let end = if *reference { *slot + 1 } else { 0 };
                 self.staged_refs = self.staged_refs.max(Some(end));
@@ -260,9 +298,15 @@ impl State {
             Window::Consume { inputs, mismatch } => {
                 budget.work(inputs.slots.iter().len())?;
                 for (slot, ty) in inputs.slots.iter() {
-                    Rule::Flow.require(self.window[slot as usize] == ty, mismatch)?;
+                    Rule::Flow.require(self.staged(slot) == ty, mismatch)?;
                 }
-                self.reset();
+                // Large staging phases must not tax every later unary call.
+                if self.window.capacity() > 4 {
+                    self.window = HashMap::new();
+                } else {
+                    self.window.clear();
+                }
+                self.staged_refs = None;
             }
             Window::LocalRefs(_) => Rule::Flow.require(
                 self.staged_refs.is_none(),
@@ -275,84 +319,113 @@ impl State {
         }
         Ok(())
     }
+}
 
-    fn can_watch(&self, watched: &[WatchWord]) -> bool {
-        watched
-            .iter()
-            .all(|&(word, bits)| bits & !self.initialized[word] == 0)
-    }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Leader {
+    #[default]
+    Interior,
+    Split,
+    Single,
+    Merge,
 }
 
 pub(super) fn verify(
     steps: &[Step],
     mut watches: Option<(&Watches, &mut Budget<'_>)>,
     local_count: usize,
-    window_count: usize,
     parameters: impl Iterator<Item = u32>,
     budget: &mut Budget<'_>,
 ) -> Result<(Cfg, bool), VerifyError> {
-    // Keep snapshots only at block entrances, not for every sequential instruction.
     let mut leader = allocate(steps.len(), "flow leaders")?;
-    leader.resize(steps.len(), false);
-    leader[0] = true;
+    leader.resize(steps.len(), Leader::Interior);
+    // Function entry also contributes a predecessor to a loop header.
+    leader[0] = Leader::Single;
     for (index, step) in steps.iter().enumerate() {
         budget.check()?;
         if !matches!(step.control, Control::Next) {
             let next = index + 1;
-            if next < steps.len() {
-                leader[next] = true;
+            if next < steps.len() && leader[next] == Leader::Interior {
+                leader[next] = Leader::Split;
             }
             for successor in step.control.successors(next) {
-                leader[successor] = true;
+                leader[successor] = match leader[successor] {
+                    Leader::Interior | Leader::Split => Leader::Single,
+                    Leader::Single | Leader::Merge => Leader::Merge,
+                };
             }
         }
     }
-    let mut left = MAX_STATE_BYTES;
-    let words = local_count.div_ceil(64);
-    let mut state = State {
-        initialized: storage(words, &mut left)?,
-        window: storage(window_count, &mut left)?,
-        written: storage(window_count, &mut left)?,
-        staged_refs: None,
-    };
-    state.initialized.resize(words, 0);
-    state.window.resize(window_count, 0);
+    let mut state = State::new(local_count)?;
     for parameter in parameters {
         state.initialize(parameter);
     }
-    let initial = Snapshot::capture(&state, &mut left)?;
-    let mut cfg = Flow::new(&leader, initial, left)?;
+    let mut cfg = Flow::new(&leader, steps, state)?;
+    drop(leader);
     let mut watch_valid = true;
     while let Some(block) = cfg.pending.pop_front() {
         budget.check()?;
         let entry = &mut cfg.entries[block];
         entry.queued = false;
-        let incoming = entry.state.as_ref().unwrap();
-        if entry.visited {
-            budget
-                .work(entry.range.len() + incoming.initialized.len() + incoming.definite.len())?;
+        if entry.staged.is_some() {
+            budget.work(entry.range.len())?;
             if let Control::Switch(site) = &steps[entry.range.end - 1].control {
                 budget.work(site.targets.len())?;
             }
         }
-        entry.visited = true;
-        state.restore(incoming);
+        // A sole predecessor forwards fresh state on every visit. A merge
+        // (including a loop header) keeps its monotone intersection.
+        let mut state = if entry.merge {
+            entry.state.as_ref().unwrap().fork(budget)?
+        } else {
+            entry.state.take().unwrap()
+        };
+        entry.staged = Some(EntryWindow {
+            staged_refs: state.staged_refs,
+        });
         let range = entry.range.clone();
+        let mut changes = None;
+        if watch_valid && let Some((watches, watch_budget)) = &mut watches {
+            let first = steps[range.start].pc;
+            let check = watches.active(first, watch_budget).and_then(|mut active| {
+                if active.any(|(word, bits)| bits & !state.initialized(word) != 0) {
+                    return Ok(None);
+                }
+                watches.after(first, watch_budget).map(Some)
+            });
+            match check {
+                Ok(Some(cursor)) => changes = Some((cursor, &mut **watch_budget)),
+                Ok(None) | Err(VerifyError::Limit(_)) => watch_valid = false,
+                Err(error) => return Err(error),
+            }
+        }
         for step in &steps[range.clone()] {
-            if watch_valid && let Some((watches, budget)) = &mut watches {
-                let watched = watches.words(step.watch);
-                watch_valid = match budget.work(watched.len()) {
-                    Ok(()) => state.can_watch(watched),
-                    Err(VerifyError::Limit(_)) => false,
-                    Err(error) => return Err(error),
-                };
+            if watch_valid && let Some((cursor, watch_budget)) = &mut changes {
+                for (word, _, bits) in cursor.through(step.pc) {
+                    match watch_budget.work(1) {
+                        Ok(()) if bits & !state.initialized(word) == 0 => (),
+                        Ok(()) | Err(VerifyError::Limit(_)) => {
+                            watch_valid = false;
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
             }
             state
                 .apply(&step.effect, budget)
                 .map_err(|error| error.at_pc(step.pc as usize))?;
         }
-        for successor in steps[range.end - 1].control.successors(range.end) {
-            cfg.propagate(cfg.indices[successor], &state, budget)?;
+        let mut successors = steps[range.end - 1]
+            .control
+            .successors(range.end)
+            .peekable();
+        while let Some(successor) = successors.next() {
+            if successors.peek().is_none() {
+                cfg.propagate(cfg.indices[successor], state, budget)?;
+                break;
+            }
+            cfg.propagate(cfg.indices[successor], state.fork(budget)?, budget)?;
         }
     }
     Ok((cfg.into_cfg(budget)?, watch_valid))
@@ -361,8 +434,9 @@ pub(super) fn verify(
 #[derive(Default)]
 struct Entry {
     range: Range<usize>,
-    state: Option<Snapshot>,
-    visited: bool,
+    state: Option<State>,
+    merge: bool,
+    staged: Option<EntryWindow>,
     queued: bool,
 }
 
@@ -370,15 +444,18 @@ struct Flow {
     indices: Vec<usize>,
     entries: Vec<Entry>,
     pending: VecDeque<usize>,
-    bytes_left: usize,
 }
 
 impl Flow {
-    fn new(leaders: &[bool], initial: Snapshot, bytes_left: usize) -> Result<Self, VerifyError> {
+    fn new(leaders: &[Leader], steps: &[Step], initial: State) -> Result<Self, VerifyError> {
         let mut entries: Vec<Entry> = Vec::new();
         let mut indices = allocate(leaders.len(), "flow block indices")?;
         indices.resize(leaders.len(), usize::MAX);
-        for (start, _) in leaders.iter().enumerate().filter(|&(_, leader)| *leader) {
+        for (start, _) in leaders
+            .iter()
+            .enumerate()
+            .filter(|&(_, leader)| *leader != Leader::Interior)
+        {
             indices[start] = entries.len();
             if let Some(previous) = entries.last_mut() {
                 previous.range.end = start;
@@ -388,16 +465,24 @@ impl Flow {
                 .map_err(|_| VerifyError::Limit("flow blocks"))?;
             entries.push(Entry {
                 range: start..leaders.len(),
+                merge: leaders[start] == Leader::Merge
+                    || (leaders[start] == Leader::Single
+                        && start > 0
+                        && matches!(steps[start - 1].control, Control::Next)),
                 ..Entry::default()
             });
         }
         entries[0].state = Some(initial);
         entries[0].queued = true;
+        let mut pending = VecDeque::new();
+        pending
+            .try_reserve_exact(entries.len())
+            .map_err(|_| VerifyError::Limit("flow queue"))?;
+        pending.push_back(0);
         Ok(Self {
             indices,
             entries,
-            pending: VecDeque::from([0]),
-            bytes_left,
+            pending,
         })
     }
 
@@ -406,10 +491,7 @@ impl Flow {
         for entry in self.entries {
             budget.check()?;
             // Even a stage without a definite type can carry a root.
-            let staged = entry.state.map(|state| EntryWindow {
-                staged_refs: state.staged_refs,
-            });
-            blocks.push((entry.range, staged));
+            blocks.push((entry.range, entry.staged));
         }
         Ok(Cfg {
             indices: self.indices,
@@ -420,16 +502,15 @@ impl Flow {
     fn propagate(
         &mut self,
         target: usize,
-        incoming: &State,
+        incoming: State,
         budget: &mut Budget<'_>,
     ) -> Result<(), VerifyError> {
         let entry = &mut self.entries[target];
         let changed = if let Some(stored) = &mut entry.state {
-            budget.work(1 + stored.initialized.len() + stored.definite.len())?;
-            stored.join(incoming)
+            stored.join(&incoming, budget)?
         } else {
             budget.check()?;
-            entry.state = Some(Snapshot::capture(incoming, &mut self.bytes_left)?);
+            entry.state = Some(incoming);
             true
         };
         if changed && !entry.queued {
@@ -452,10 +533,6 @@ impl Cfg {
 
     pub(super) fn block_index(&self, start: usize) -> usize {
         self.indices[start]
-    }
-
-    pub(super) fn range(&self, block: usize) -> Range<usize> {
-        self.blocks[block].0.clone()
     }
 
     pub(super) fn blocks(&self) -> impl Iterator<Item = (usize, Range<usize>, bool)> {

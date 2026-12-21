@@ -831,11 +831,10 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
                     .slot,
             )
         };
-        let live =
-            |words: &[u64], i: usize| words.get(i / 64).is_some_and(|w| (w >> (i % 64)) & 1 != 0);
-        assert!(live(mask.ref_mask(), slot("stamp")));
-        assert!(!live(mask.watch_mask(), slot("stamp")));
-        assert!(live(mask.ref_mask(), slot("ticket")));
+        let live = |kind: usize, i: usize| (mask.words(i / 64)[kind] >> (i % 64)) & 1 != 0;
+        assert!(live(0, slot("stamp")));
+        assert!(!live(1, slot("stamp")));
+        assert!(live(0, slot("ticket")));
     }
 
     // Reads of the v1 homes after v4 adoption materialize watch
@@ -1004,6 +1003,8 @@ fn sources(file: Arc<SourceFile>, cancel: &CancellationToken) -> SourceSnapshot 
                                     | "fmt"
                                     | "result"
                                     | "convert"
+                                    | "char"
+                                    | "str"
                             )
                         )
                     || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
