@@ -96,7 +96,7 @@ impl AggregateCatalog {
         let mut headers = Vec::new();
         let mut ordinals = HashMap::default();
         let catalog = self.scope(cancel)?;
-        for (file, (_, declarations, _)) in files.iter().enumerate() {
+        for (file, (module, declarations, diagnostics)) in files.iter_mut().enumerate() {
             for (id, request) in declarations.derived_impls() {
                 cancel.check()?;
                 let Some(implementation) = catalog.implementation_signature(id) else {
@@ -105,25 +105,13 @@ impl AggregateCatalog {
                 if implementation.generic_params.is_empty() {
                     continue;
                 }
-                let mut members = Vec::new();
-                let mut seen = HashSet::default();
-                visit_members(
+                let members = seeds(
                     &catalog,
-                    files[file].0,
+                    module,
                     request,
                     implementation,
-                    |ty, site, origin| {
-                        cancel.check()?;
-                        if ty.contains_parameter() && !ty.is_unresolved() && seen.insert(ty.clone())
-                        {
-                            members.push(Seed {
-                                ty,
-                                site,
-                                origin: origin.clone(),
-                            });
-                        }
-                        Ok(())
-                    },
+                    diagnostics,
+                    cancel,
                 )?;
                 if !members.is_empty() {
                     ordinals.insert(id, headers.len());
@@ -236,17 +224,89 @@ impl AggregateCatalog {
     }
 }
 
-impl Header<'_> {
-    // A header with only direct recursive fields contributes no external
-    // predicates under any permutation. Its own graph still checks growth.
-    fn only_self_calls(&self, receiver: &Ty) -> bool {
-        let (TyKind::Struct(owner) | TyKind::Enum(owner)) = receiver.kind() else {
-            unreachable!("derived receiver");
-        };
-        self.members.iter().all(|seed| matches!(seed.ty.kind(),
-            TyKind::Struct(member) | TyKind::Enum(member) if member.declaration == owner.declaration))
+// Close direct parameter renamings on member types before a caller
+// specializes them. Rotating and swapping seven parameters can produce
+// 5040 receivers while a field of type A produces just seven obligations.
+fn seeds(
+    catalog: &CatalogView<'_>,
+    module: &Module,
+    request: &DeriveRequest,
+    implementation: &ImplementationSignature,
+    diagnostics: &mut DiagnosticBuffer,
+    cancel: &CancellationToken,
+) -> Result<Vec<Seed>, Cancelled> {
+    let mut members = Vec::new();
+    let mut seen = HashSet::default();
+    let mut renamings = Vec::new();
+    let (TyKind::Struct(owner) | TyKind::Enum(owner)) = implementation.for_type.kind() else {
+        unreachable!("derived receiver");
+    };
+    visit_members(
+        catalog,
+        module,
+        request,
+        implementation,
+        |ty, site, origin| {
+            cancel.check()?;
+            if !ty.contains_parameter() || ty.is_unresolved() || !seen.insert(ty.clone()) {
+                return Ok(());
+            }
+            if let TyKind::Struct(item) | TyKind::Enum(item) = ty.kind()
+                && item.declaration == owner.declaration
+                && item
+                    .arguments
+                    .iter()
+                    .all(|arg| matches!(arg.kind(), TyKind::Parameter(_)))
+            {
+                if ty != implementation.for_type && request.protocol != Protocol::Debug {
+                    let rename = implementation
+                        .generic_params
+                        .iter()
+                        .map(|param| param.identity())
+                        .zip(item.arguments.iter().cloned())
+                        .collect::<TypeSubstitution>();
+                    renamings.push((rename, site, origin.clone()));
+                }
+            } else {
+                members.push(Seed {
+                    ty,
+                    site,
+                    origin: origin.clone(),
+                });
+            }
+            Ok(())
+        },
+    )?;
+    let mut next = 0;
+    while !renamings.is_empty() && next < members.len() {
+        for (rename, site, origin) in &renamings {
+            cancel.check()?;
+            let ty = members[next].ty.substitute(rename);
+            if seen.insert(ty.clone()) {
+                if members.len() >= BODY_SEARCH_LIMITS.max_checks || members.try_reserve(1).is_err()
+                {
+                    diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::InvalidDerive {
+                            reason: "recursive member exceeds trait search limits",
+                        })
+                        .with_span(*site)
+                        .with_related(request.site),
+                    );
+                    return Ok(Vec::new());
+                }
+                members.push(Seed {
+                    ty,
+                    site: *site,
+                    origin: origin.clone(),
+                });
+            }
+        }
+        next += 1;
     }
+    Ok(members)
+}
 
+impl Header<'_> {
     fn discover(
         &self,
         catalog: &CatalogView<'_>,
@@ -355,7 +415,7 @@ impl Seed {
                     && matched
                         .values()
                         .any(|arg| !matches!(arg.kind(), TyKind::Parameter(_)));
-                if (specialize || fixed) && !callee.only_self_calls(&goal.ty) {
+                if specialize || fixed {
                     for seed in &callee.members {
                         if !within_expansion_limit(&seed.ty, &matched, context.cancel) {
                             context

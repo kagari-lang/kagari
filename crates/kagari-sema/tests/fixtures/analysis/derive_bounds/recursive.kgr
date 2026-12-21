@@ -107,7 +107,21 @@ enum Cross<T> {
     More(T, Across<Cross<T>>),
 }
 
+#[derive(Hash)]
+enum Perm<A, B, C, D, E, F, G> {
+    End,
+    Data(A),
+    Rotate(Perm<B, C, D, E, F, G, A>),
+    Swap(Perm<B, A, C, D, E, F, G>),
+}
+
+#[derive(Hash)]
+struct Applied<B, C, D, E, F, G> {
+    val inner: Perm<i32, B, C, D, E, F, G>,
+}
+
 struct Samples {
+    val rotated: Applied<i32, i32, i32, i32, i32, f64>,
     val both: Cross<i32>,
     val partial_only: Cross<f64>,
     val stable: Stable<i32>,

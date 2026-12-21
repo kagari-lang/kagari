@@ -627,6 +627,15 @@ its permutations through a wrapper. Poll cancellation while collecting
 member graphs. The strengthened control passed along with ten other Sema
 cases and all four local checks on the integrated tree.
 
+**Review of e34baeee5.** A rotation and a swap on seven formal
+parameters can visit 5040 applications for just seven field requirements.
+The wrapper with one fixed argument reproduced search exhaustion. Close
+direct parameter renamings over member seeds before specializing wrappers.
+Keep the same budget for actual applied goals. The recursive fixture now
+checks the final substituted parameter fails Hash for f64. All seven
+selected owner tests, fixture formatting and the four checkpoint checks
+passed on the integration tree.
+
 * Build requirements per receiver and protocol from resolved member types.
   Normalize aliases and projections using the existing [solver](../crates/kagari-sema/src/typeck/trait_solver.rs).
   Preserve open composite predicates. Check independent closed
