@@ -52,7 +52,11 @@ Neither can be installed. An executable companion cannot substitute for them.
   lengths delimit the metadata header, module owners and individual syntax
   trees. Each length must fit the remaining bytes before use. The reader
   checks compiler identity, canonical order, ownership and the entire
-  dependency inventory. Recorded origins never authorize file reads.
+  dependency inventory. Each external module declaration requires a
+  physical child and each inline declaration requires its inline child.
+  Every physical member must descend from the root through those edges.
+  Package-wide participation alone cannot establish discovery.
+  Recorded origins never authorize file reads.
 
 The caller can supply any number of complete pairs and independent documents
 that fit their actual representations and available storage. Within a syntax
@@ -78,6 +82,12 @@ root's concrete demands, including private templates and Host conversions.
 For example, a new root can specialize a public generic for `f64` even if
 the first root needed only `i32`. Access to its private helper remains
 restricted. Runtime verification and loading are unchanged.
+
+An exact local product replay does not create a compiler context. It
+requires current matching files, closure keys, aliases, options, provider
+and toolchain identities and verified cached output. Only compilation
+needs to materialize the implementation syntax. A different pair changes
+the key even when it exposes the same declarations.
 
 ## Current executable contract
 

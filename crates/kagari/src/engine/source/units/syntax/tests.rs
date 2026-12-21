@@ -14,7 +14,8 @@ fn replay_preserves_grammatical_operators_and_significant_gaps() {
     );
     let cancel = CancellationToken::default();
     let mut bytes = Vec::new();
-    encode(&source, &mut bytes, &cancel).unwrap();
+    let parsed = parse(&source, ParseOptions::default(), &cancel).unwrap();
+    encode(&parsed, &mut bytes, &cancel).unwrap();
     assert!(!bytes.windows(4).any(|part| part == b"omit"));
     let rendered = decode_source(&bytes, &cancel).unwrap();
     assert_eq!(
@@ -31,7 +32,13 @@ fn replay_preserves_grammatical_operators_and_significant_gaps() {
 fn import_rejects_forged_structure_even_when_the_virtual_text_parses() {
     let cancel = CancellationToken::default();
     let mut bytes = Vec::new();
-    encode(&SourceFile::new("empty.kgr", ""), &mut bytes, &cancel).unwrap();
+    let parsed = parse(
+        &SourceFile::new("empty.kgr", ""),
+        ParseOptions::default(),
+        &cancel,
+    )
+    .unwrap();
+    encode(&parsed, &mut bytes, &cancel).unwrap();
     let reject = |input: &[u8], reason: &str| {
         let Err(EmbeddingError::Source { message }) = decode_source(input, &cancel) else {
             panic!("expected a syntax record error");
@@ -54,7 +61,13 @@ fn import_rejects_forged_structure_even_when_the_virtual_text_parses() {
     ));
 }
 
-fn decode_source(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<SourceFile> {
+fn decode_source(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<Arc<SourceFile>> {
     let uri = "unit://case/0.kgr";
-    decode(bytes, uri.into(), ModuleIdentity::single_file(uri), cancel)
+    decode(
+        bytes,
+        uri.into(),
+        ModuleIdentity::single_file(uri),
+        &mut SemanticDb::default(),
+        cancel,
+    )
 }

@@ -30,6 +30,7 @@ use kagari_hir::imports::solver::SolverLimits;
 use kagari_hir::{collections::HashMap, imports::catalog::NamespaceCatalog};
 use kagari_source::{
     identity::FileId,
+    source::SourceFile,
     source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
 use kagari_syntax::parser::{Parse, ParseLimits};
@@ -113,6 +114,11 @@ impl SourceReuse {
             .map(|modules| modules[0].parsed.physical())
     }
 
+    /// Borrow the retained parse by its physical file ID in this capture.
+    pub fn physical_parse(&self, file: FileId) -> Option<&Parse> {
+        Some(self.documents.get(&file)?[0].parsed.physical())
+    }
+
     /// Analyze replacements, sharing exact unedited inputs only.
     pub fn snapshot(
         &self,
@@ -186,6 +192,21 @@ impl SemanticDb {
             self.environment_fingerprint.take();
             self.parse_limits = limits;
         }
+    }
+
+    /// Parse one physical document for a caller that also needs the syntax
+    /// before project preparation. The session reuses it only for the same
+    /// allocation and limits. Standalone reads obey the normal idle budget.
+    pub fn parse_document(
+        &mut self,
+        source: &Arc<SourceFile>,
+        limits: ParseLimits,
+        cancel: &CancellationToken,
+    ) -> Result<Parse, AnalysisError> {
+        let (document, _) = self.source_cache.document(source, limits, cancel)?;
+        let parsed = document.physical.parse.clone();
+        self.source_cache.finish_prepare(0);
+        Ok(parsed)
     }
 
     /// Returns cumulative parse and lowering cache activity for supplied documents.

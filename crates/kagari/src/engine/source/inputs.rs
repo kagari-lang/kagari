@@ -99,6 +99,16 @@ impl CheckedInputs {
         }))
     }
 
+    /// Check another root in this exact standalone projection. Keep the
+    /// physical source index and parse handles shared with the consumer.
+    pub(super) fn supplier(&self, root: &ModuleIdentity) -> Arc<Self> {
+        Arc::new(Self {
+            root: root.clone(),
+            libraries: None,
+            ..self.clone()
+        })
+    }
+
     /// The new capture owns membership and package scopes. Only whole
     /// documents with identical logical and physical inputs can keep their
     /// parse, lowering and source locations across reacquisition.

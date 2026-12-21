@@ -12,18 +12,22 @@ mod tests;
 
 use crate::{
     CompileResult,
-    engine::source::inputs::{append_source_text, source_error},
+    engine::source::{
+        analysis_error,
+        inputs::{append_source_text, source_error},
+    },
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
+use kagari_sema::db::SemanticDb;
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},
     kind::SyntaxKind,
-    parser::{ParseLimits, ParseOptions, parse},
+    parser::{Parse, ParseLimits, ParseOptions, parse},
 };
 
-use std::str;
+use std::{str, sync::Arc};
 
 const TOKEN: u16 = 1 << 15;
 const OPERATOR: u16 = 1 << 14;
@@ -39,12 +43,21 @@ fn check(cancel: &CancellationToken) -> CompileResult<()> {
 }
 
 pub(super) fn encode(
-    source: &SourceFile,
+    parsed: &Parse,
     output: &mut Vec<u8>,
     cancel: &CancellationToken,
 ) -> CompileResult<()> {
     let start = output.len();
-    emit(source, cancel, &mut |part| {
+    check(cancel)?;
+    let canonical;
+    let parsed = if parsed.options().limits == ParseLimits::default() {
+        parsed
+    } else {
+        canonical = parse(parsed.source(), ParseOptions::default(), cancel)
+            .map_err(|_| EmbeddingError::Cancelled)?;
+        &canonical
+    };
+    emit(parsed, cancel, &mut |part| {
         if part.len() > u32::MAX as usize - (output.len() - start) {
             return Err(invalid("syntax tree exceeds frame length"));
         }
@@ -57,17 +70,11 @@ pub(super) fn encode(
 }
 
 fn emit(
-    source: &SourceFile,
+    parsed: &Parse,
     cancel: &CancellationToken,
     write: &mut impl FnMut(&[u8]) -> CompileResult<()>,
 ) -> CompileResult<()> {
-    check(cancel)?;
-    if source.text().len() > MAX_SOURCE_DOCUMENT_BYTES {
-        return Err(invalid("document too large"));
-    }
     let _stage = observe::span("pairs.syntax");
-    let parsed =
-        parse(source, ParseOptions::default(), cancel).map_err(|_| EmbeddingError::Cancelled)?;
     if !parsed.diagnostics().is_empty() {
         return Err(invalid("document did not parse"));
     }
@@ -153,8 +160,9 @@ pub(super) fn decode(
     bytes: &[u8],
     uri: String,
     owner: ModuleIdentity,
+    db: &mut SemanticDb,
     cancel: &CancellationToken,
-) -> CompileResult<SourceFile> {
+) -> CompileResult<Arc<SourceFile>> {
     check(cancel)?;
     let mut input = bytes;
     let mut text = String::new();
@@ -216,8 +224,12 @@ pub(super) fn decode(
     let source = SourceFile::new_in_module(uri, text, owner)
         .map_err(|error| source_error(error.to_string()))?;
     let _stage = observe::span("pairs.canonical");
+    let source = Arc::new(source);
+    let parsed = db
+        .parse_document(&source, ParseLimits::default(), cancel)
+        .map_err(analysis_error)?;
     let mut expected = bytes;
-    emit(&source, cancel, &mut |part| {
+    emit(&parsed, cancel, &mut |part| {
         expected = expected
             .strip_prefix(part)
             .ok_or_else(|| invalid("noncanonical syntax tree"))?;

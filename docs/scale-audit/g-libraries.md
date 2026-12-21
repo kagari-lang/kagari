@@ -7,7 +7,57 @@ Static review at `896408c6d`. [Library contract](../spec/artifacts.md#compiler-i
 Its implementation supplies reproducible syntax. Concrete code still belongs to the consuming build.
 The [diamond experiment](evidence.md) covers stale selection. The costs below are static deductions, with no timing claims.
 
-## Current control flow
+## 12 · Physical ownership and exact replay
+
+For the standalone CLI all member reads, pair checks, closure validation,
+provider and alias checks still precede the exact product lookup. Each
+direct key binds its complete transitive selection. An exact hit restores
+only validated products and rebuilds current dep-info. A miss reconstructs
+the virtual files. [Sema's physical parse key](../../crates/kagari-sema/src/db/source_cache.rs)
+uses allocation identity and parse limits. The canonical grammar comparison
+and normal preparation share that parse while resident. Eviction or changed
+limits can still require parsing again. Production reads the retained
+physical parse of the checked input, with a fresh canonical parse for
+nondefault limits. No new cache or wire fields were added.
+
+The [reader](../../crates/kagari/src/engine/source/units/wire.rs)
+already provides ordered, disjoint, nonempty owner groups with the root
+first. Retain those handles through admission and share the consumer's
+source index when checking a different root. Previously each supplier
+copied the index and searched the entire snapshot. The [package hub](../../crates/kagari-hir/src/imports/builder.rs)
+connects even an undeclared extra physical member. A resealed input first
+reached the later declaration mismatch, proving the old reachability
+test ineffective. Walk the checked `mod` declarations once per owner,
+including inline parents, then check physical coverage in order. That
+input now fails specifically at the orphan. Repaired metadata alone
+still fails independently. Cancellation and supplier order are preserved.
+
+**One diagnostic per route.** Windows x64 i9-12900K, Rust 1.100.1 MSVC,
+release CLI, default jobs, features, providers and dev script policy.
+Compare `58013acc6` and the 11 + 12 reader with fresh standalone stores
+and one immediate replay. OS cache uncontrolled. Use four single-file
+`kgc --kind lib` suppliers and a fifth `--kind app` root. Each function
+returns 3 or sums direct calls. Pass other reachable pairs by
+`--dep-unit`. Count the app process with `KAGARI_OBSERVE`. In the star
+the app calls all four. In the diamond two middle suppliers use one leaf,
+the fourth calls both, and the app calls the fourth.
+
+| Shape | Supplier metadata bytes including headers | Reached modules across five checks | Ownership probes before → after |
+| --- | ---: | ---: | ---: |
+| Star | 3,756 | 264 | 224 → 4 |
+| Diamond | 5,918 | 269 | 224 → 4 |
+| Chain | 5,032 | 270 | 224 → 4 |
+
+Each cold build checked 473 bodies including providers and projected four
+supplier interfaces. Four canonical parses plus 56 preparation parses
+became 56 total with four exact parse hits. Each replay previously
+reconstructed four trees and now reconstructs none. All KAPP bytes
+matched. Counts exclude the new declaration walk and illustrate why
+closure work remains distinct from body checking. The [source removal
+test](../../crates/kagari-cli/tests/libraries.rs) also checks missing
+transitive members, alias selection and private generic calls.
+
+## Original control flow
 
 ```mermaid
 flowchart TD

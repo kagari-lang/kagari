@@ -787,7 +787,10 @@ manifest changes, ambiguous children, closing overlays and failed edits.
 Require authoritative complete changes to skip unrelated reads. Return
 to full acquisition when event coverage is uncertain.
 
-**12 · Remove repeated supplier work.** Keep the current pair format.
+**12 · Remove repeated supplier work.** [Owner groups and exact replay](scale-audit/g-libraries.md#12--physical-ownership-and-exact-replay)
+keep the pair format, verify declared physical coverage and share
+canonical parses. The four-supplier control removed 220 unrelated owner
+probes and four duplicate parses.
 [Library checking](scale-audit/g-libraries.md) can visit every physical
 file once per unit. Group documents by owner once per immutable capture,
 preserving original order and root lookup. Compare stars, diamonds and

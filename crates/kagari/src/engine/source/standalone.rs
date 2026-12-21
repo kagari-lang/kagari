@@ -293,9 +293,13 @@ impl StandaloneCapture<'_> {
     fn analyze(self, cancel: &CancellationToken) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
         let _stage = observe::span("kgc.analyze");
         self.validate(cancel)?;
-        let snapshot = self.driver.snapshot(self.session, self.prepared, cancel)?;
-        self.libraries
-            .verify(&snapshot, &self.session.source_providers, cancel)?;
+        let documents = self
+            .libraries
+            .documents(&mut self.session.analysis.borrow_mut(), cancel)?;
+        let prepared = self
+            .prepared
+            .include_files(documents.iter().cloned(), cancel)?;
+        let snapshot = self.driver.snapshot(self.session, prepared, cancel)?;
         let analysis = SourceAnalysis::capture(
             snapshot,
             self.root,
@@ -303,6 +307,7 @@ impl StandaloneCapture<'_> {
             self.session.source_providers.clone(),
             self.libraries.context(),
         )?;
+        self.libraries.verify(&analysis, &documents, cancel)?;
         Ok((analysis, self.inputs))
     }
 

@@ -7,6 +7,7 @@ use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
 use kagari_compiler::source::{COMPILER_FINGERPRINT, unit::Projection};
 use kagari_exec::{canonical, record_io::Comparison};
+use kagari_sema::db::{SemanticDb, SourceReuse};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use postcard::{take_from_bytes, to_allocvec, to_io};
 use serde::{Serialize, de::DeserializeOwned};
@@ -47,6 +48,7 @@ impl LibraryUnit {
     pub(super) fn encode(
         header: Header,
         source: &SourceSnapshot,
+        reuse: &SourceReuse,
         projection: Projection,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
@@ -62,7 +64,10 @@ impl LibraryUnit {
             let length_field = implementation.len();
             implementation.try_reserve(4).map_err(invalid)?;
             implementation.extend_from_slice(&[0; 4]);
-            syntax::encode(file, &mut implementation, cancel)?;
+            let parsed = reuse
+                .physical_parse(file.id())
+                .ok_or_else(|| invalid("missing producer parse"))?;
+            syntax::encode(parsed, &mut implementation, cancel)?;
             observe::count("pairs.encoded_files", 1);
             let length = (implementation.len() - length_field - 4) as u32;
             implementation[length_field..length_field + 4].copy_from_slice(&length.to_le_bytes());
@@ -149,6 +154,7 @@ impl LibraryUnit {
     pub(super) fn documents(
         &self,
         documents: &mut Vec<Arc<SourceFile>>,
+        db: &mut SemanticDb,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
         let _stage = observe::span("pairs.reconstruct");
@@ -168,10 +174,10 @@ impl LibraryUnit {
             }
             let tree = read_frame(&mut input)?;
             let uri = format!("unit://{}/{ordinal}.kgr", self.package());
-            let file = syntax::decode(tree, uri, owner.clone(), cancel)?;
+            let file = syntax::decode(tree, uri, owner.clone(), db, cancel)?;
             documents.try_reserve(1).map_err(invalid)?;
             observe::count("pairs.files", 1);
-            documents.push(Arc::new(file));
+            documents.push(file);
             previous = Some(owner);
             ordinal += 1;
         }
@@ -255,6 +261,7 @@ mod tests {
         ArtifactOptions, SourceSession, driver::Driver, standalone::SourceMode,
         units::LibraryInputs,
     };
+    use kagari_syntax::parser::{ParseOptions, parse};
     use kagari_types::arithmetic::OverflowPolicy;
     use std::path::Path;
 
@@ -274,6 +281,7 @@ mod tests {
         };
         let policy = OverflowPolicy::from_checks(true);
         let unit = capture("rules")?.compile_library(policy, &cancel)?;
+        let owner = unit.package().clone();
         let (mut metadata, mut implementation) = unit.into_parts();
         let mut forged = metadata.clone();
         forged[META.len()..META.len() + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -294,6 +302,35 @@ mod tests {
         let incompatible = ArtifactOptions::default().with_overflow_checks(false);
         assert!(
             matches!(verified.checked.lower(&incompatible.lowering), Err(EmbeddingError::Source {message}) if message.contains("overflow policy"))
+        );
+
+        // An extra well-formed file can leave the root projection untouched.
+        // Reseal both members so only physical reachability rejects it.
+        let mut orphan = implementation.clone();
+        let child = ModuleIdentity::root(owner).child("unused").unwrap();
+        frame(&mut orphan, &to_allocvec(&child).unwrap())?;
+        let mut tree = Vec::new();
+        let empty = parse(
+            &SourceFile::new("empty.kgr", ""),
+            ParseOptions::default(),
+            &cancel,
+        )
+        .unwrap();
+        syntax::encode(&empty, &mut tree, &cancel)?;
+        frame(&mut orphan, &tree)?;
+        let mut revised = metadata.clone();
+        let mut input = &metadata[META.len()..];
+        read_frame(&mut input)?;
+        let start = metadata.len() - input.len();
+        revised[start..start + 32].copy_from_slice(&digest(&orphan[PREFIX..], &cancel)?);
+        orphan[IMPL.len()..PREFIX].copy_from_slice(&digest(&revised, &cancel)?);
+        let failure = consume(&revised, &orphan).unwrap_err();
+        assert!(
+            matches!(
+                &failure,
+                EmbeddingError::Source { message } if message == &format!("unreachable implementation module {child}")
+            ),
+            "{failure:?}"
         );
 
         // Mutate the checked projection and repair the public pair digest.

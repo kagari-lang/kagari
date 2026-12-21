@@ -21,9 +21,10 @@ use kagari_compiler::source::{
     unit::{self, Projection, UnitError},
 };
 use kagari_core_source::LIBRARY as FOUNDATION;
-use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
     source_database::SourceSnapshot,
 };
 use kagari_types::arithmetic::OverflowPolicy;
@@ -132,7 +133,13 @@ impl LibraryUnit {
             ));
         }
         let projection = project(checked, cancel)?;
-        Self::encode(header, source, projection, cancel)
+        Self::encode(
+            header,
+            source,
+            &checked.inputs.source_reuse,
+            projection,
+            cancel,
+        )
     }
 }
 
@@ -277,7 +284,6 @@ impl LibraryInputs {
             .get_mut(root)
             .ok_or_else(|| source_error("missing script scope"))?;
         bind(caller, &self.direct)?;
-        let mut documents = Vec::new();
         let foundation = FOUNDATION.aliases();
         for (owner, unit) in &self.units {
             check(cancel)?;
@@ -310,52 +316,47 @@ impl LibraryInputs {
                     unit.name()
                 )));
             }
-            unit.documents(&mut documents, cancel)?;
         }
         let packages =
             PackageEnvironment::from_projection(scopes).map_err(|e| source_error(e.to_string()))?;
-        Ok(source
-            .include_files(documents, cancel)?
-            .with_packages(packages))
+        Ok(source.with_packages(packages))
+    }
+
+    pub(super) fn documents(
+        &self,
+        db: &mut SemanticDb,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Vec<Arc<SourceFile>>> {
+        let mut documents = Vec::new();
+        for unit in self.units.values() {
+            unit.documents(&mut documents, db, cancel)?;
+        }
+        Ok(documents)
     }
 
     pub(super) fn verify(
         &self,
-        snapshot: &ProjectView,
-        providers: &Arc<SourceProviders>,
+        consumer: &SourceAnalysis,
+        documents: &[Arc<SourceFile>],
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
         let _stage = observe::span("pairs.verify");
-        for unit in self.units.values() {
+        // The wire reader emits each owner once in selection order, root first.
+        // Inclusion preserves those exact physical files and rejects collisions.
+        for group in documents
+            .chunk_by(|a, b| a.module_identity().package() == b.module_identity().package())
+        {
             observe::count("pairs.checks", 1);
             check(cancel)?;
-            let root = ModuleIdentity::root(unit.owner.clone());
-            let file = snapshot
-                .physical_sources()
-                .module(&root)
-                .ok_or_else(|| source_error(format!("missing library root {}", unit.name())))?;
-            let analysis = SourceAnalysis::capture(
-                snapshot.clone(),
-                file.id(),
-                None,
-                providers.clone(),
-                None,
-            )?;
+            let file = &group[0];
+            let unit = &self.units[file.module_identity().package()];
+            let analysis = SourceAnalysis {
+                snapshot: consumer.snapshot.clone(),
+                root: file.id(),
+                inputs: consumer.inputs.supplier(file.module_identity()),
+            };
             let checked = analysis.check(cancel)?;
-            // A hostile pair can add an orphan physical file without
-            // changing the declarations independently checked from its root.
-            for file in snapshot.physical_sources().files() {
-                observe::count("pairs.owner_probes", 1);
-                check(cancel)?;
-                let owner = file.module_identity();
-                if owner.package() == unit.package()
-                    && checked.program().dependencies(owner).is_none()
-                {
-                    return Err(source_error(format!(
-                        "unreachable implementation module {owner}"
-                    )));
-                }
-            }
+            verify_documents(&analysis, group, cancel)?;
             let record = project(&checked, cancel)?;
             if unit.header.interface(record.interface)? != unit.interface
                 || record.metadata != unit.metadata[unit.declarations..]
@@ -376,6 +377,50 @@ impl LibraryInputs {
             checked_overflow: first.header.checked_overflow,
         })
     }
+}
+
+// The HIR participation graph connects all siblings to their package hub.
+// Only declared module edges prove that the producer could discover a file.
+fn verify_documents(
+    analysis: &SourceAnalysis,
+    group: &[Arc<SourceFile>],
+    cancel: &CancellationToken,
+) -> CompileResult<()> {
+    let snapshot = analysis.snapshot();
+    let mut pending = vec![snapshot.module(analysis.root()).expect("checked root")];
+    let mut declared = BTreeSet::new();
+    while let Some(module) = pending.pop() {
+        check(cancel)?;
+        if !declared.insert(module.identity()) {
+            return Err(source_error(format!(
+                "duplicate implementation module {}",
+                module.identity()
+            )));
+        }
+        for declaration in &module.items().modules {
+            check(cancel)?;
+            let owner = module
+                .identity()
+                .child(&declaration.name)
+                .map_err(|error| source_error(error.to_string()))?;
+            let child = snapshot
+                .module_by_identity(&owner)
+                .filter(|child| child.source().inline_range().is_some() == declaration.inline)
+                .ok_or_else(|| source_error(format!("missing implementation module {owner}")))?;
+            pending.push(child);
+        }
+    }
+    for file in group {
+        check(cancel)?;
+        observe::count("pairs.owner_probes", 1);
+        let owner = file.module_identity();
+        if !declared.contains(owner) {
+            return Err(source_error(format!(
+                "unreachable implementation module {owner}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn bind(scope: &mut PackageScope, edges: &BTreeMap<String, Dependency>) -> CompileResult<()> {
