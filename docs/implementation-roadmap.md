@@ -796,6 +796,15 @@ budgets and graph checks remain. Retest independent units in 19.
 
 ### 13–15 Bound parallel work
 
+[The shared worker and module controls](scale-audit/e-parallel.md#steps-1314--module-workers)
+cover 13–14. Previously the Core/Alloc cycle left 315 modules serial.
+Six components now release their consumers on completion, including
+fully prechecked groups. The caller counts against the job limit and
+nested batches drain on that worker. Four jobs reduced the observed
+dispatch interval from 1.467 s to 0.474 s with identical KAPP bytes.
+Use four as a representative setting on this host. SDK callers keep
+the serial default. The full job sweep is outside quick measurements.
+
 [Project workers](spec/toolchain-tools.md#project-check-workers) already
 schedule ready packages. The [scheduler](../crates/kagari-sema/src/db/views/schedule.rs)
 does not divide a single package between workers. The [SDK check path](../crates/kagari/src/engine/source/analysis.rs)

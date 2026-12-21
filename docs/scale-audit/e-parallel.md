@@ -6,7 +6,69 @@ Reviewed `896408c6d` against [roadmap 13–15](../implementation-roadmap.md#1315
 Start with module tasks inside the existing ready group. Keep a single owner for instance admission and object publication.
 Measure serial preparation and overlapping lifetimes before increasing concurrency.
 
-## Current execution and ownership
+## Steps 13–14 · Module workers
+
+The 07 Sema control with four jobs still placed all 315 files in the
+serial residual. Core and Alloc import each other. No package had zero
+pending suppliers. A single slow independent supplier could also delay
+an already unblocked consumer until the entire wave joined.
+
+The [project scheduling contract](../spec/toolchain-tools.md#project-check-workers)
+now groups mutually dependent packages using the same iterative SCC
+algorithm as Sema visibility, applied to the package graph. All reached
+modules contribute edges. Only missing modules enter the work queue.
+The last result of a group releases its consumers. A fully prechecked
+group releases them once its own suppliers finish. Every active check
+owns one prepared environment and borrows immutable signatures, imports
+and constant prerequisites. No worker asks for another worker's body.
+Staged results move into snapshot cells after a cancellation check.
+Diagnostics follow reachable module order. A failed worker wakes its
+peers so a missing result cannot leave waiters blocked.
+
+[Rust's 2023 parallel compiler](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)
+shares a jobserver limit between processes and compiler threads.
+Kagari's build driver selects roots in sequence within one process.
+[Scoped workers](../../crates/kagari-base/src/parallel.rs) use the existing
+project stack bound, include the caller and execute nested work on the
+current worker. No global pool persists between requests. A missing
+helper leaves the same queue for the remaining workers. The SDK default
+remains serial. Independent external invocations have separate limits.
+
+**Single observed builds.** Windows x64 i9-12900K, Rust 1.100.1 MSVC,
+default Cargo parallelism, dev CLI and scripts, default providers.
+Isolated `be6d400a6` with the 07 Sema edits as control, then the module
+scheduler alone. Generate `split` at 100000 using
+[scale04_inputs.generate](../../scripts/scale04_inputs.py), seed 42.
+Select game and run `kg build --offline --no-incremental -p game --app -j N`
+with a fresh target directory and a new `KAGARI_OBSERVE` path. The OS
+file cache and other builds were uncontrolled. CPU is GetProcessTimes.
+Sample PeakWorkingSetSize every 25 ms, so final peaks can be missed.
+
+| Scheduler | Jobs | Dispatch s | Wall s | CPU s | Peak working set MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Package waves | 4 | 1.453 | 6.08 | 5.98 | 542.7 |
+| Serial | 1 | 1.467 | 7.88 | 5.83 | 536.1 |
+| Ready modules | 4 | 0.474 | 4.93 | 6.19 | 551.5 |
+
+All three produced byte-identical KAPP files and checked 5,296 functions
+with 48,529 candidate checks. The final KAPP ran in the VM with exit 0.
+The new runs prepared and staged 315 results once each. Seven packages
+with 17 edges formed six components and one initial ready group. All
+315 modules ran through the queue. Four workers recorded 12 waits
+totaling 140.7 ms and 0.18 ms of queue claim time outside those waits.
+The 3.1× dispatch comparison supports trying four jobs here. Total build
+time varied even between serial executions. No stable end-to-end gain
+or optimal worker count follows. A large single file remains indivisible
+in Sema. The full job matrix and sustained resource tests remain open.
+
+Local controls covered two simultaneous files in one package, a cycle
+with a prechecked supplier releasing a consumer before an unrelated
+slow job, diamond reuse, serial diagnostic order, cancellation, nested
+work and unchanged visibility rows. Timing from cancellation in the
+diamond's loot callback until the two-worker join returned was 70.5 µs
+in one test-profile observation. This excludes long-running body work.
+
+## Original execution and ownership
 
 [CLI job selection](../../crates/kagari-cli/src/project.rs#L156-L167) reaches [the driver](../../crates/kagari/src/engine/source/driver.rs#L184-L191) for [successive roots](../../crates/kagari-cli/src/project.rs#L201-L212).
 [SDK defaults](../../crates/kagari/src/engine/source/analysis.rs#L63-L80) and [incremental checks](../../crates/kagari-sema/src/program.rs#L241-L268) give different serial controls.

@@ -53,6 +53,7 @@ pub mod analysis;
 pub mod builtin;
 pub mod callable;
 pub mod compile_input;
+mod components;
 pub mod db;
 pub mod declarations;
 pub mod language;

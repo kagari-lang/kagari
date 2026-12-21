@@ -1,6 +1,7 @@
 //! Canonical ordinals and a frozen condensation of the module graph.
 
 use super::{ModuleIdx, SccId};
+use crate::components;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
@@ -60,8 +61,15 @@ impl Topology {
             direct.push(dependencies);
         }
         let edges = Edges::build(&modules, direct, cancel)?;
-        let finish = edges.finish_order(cancel)?;
-        let mut component_of = edges.components(finish, cancel)?;
+        let mut component_of = vec![SccId::UNASSIGNED; edges.reverse.len()];
+        components::partition(
+            &edges.reverse,
+            |index| edges.forward.get(index),
+            ModuleIdx::offset,
+            |index, group| component_of[index] = SccId::at(group),
+            cancel,
+        )?;
+        drop(edges.reverse);
         let members = canonical_members(&mut component_of, cancel)?;
         let dependencies = condensed_edges(&edges.forward, &component_of, &members, cancel)?;
         cancel.check()?;
@@ -115,68 +123,6 @@ impl Edges {
             forward.finish_row();
         }
         Ok(Self { forward, reverse })
-    }
-
-    // Iterative Kosaraju: finish on forward edges, then walk reverse edges in
-    // decreasing finish order. A frame advances one edge at a time so even a
-    // large package hub does not defer a cancellation check.
-    fn finish_order(&self, cancel: &CancellationToken) -> Result<Vec<ModuleIdx>, Cancelled> {
-        let mut finish = Vec::with_capacity(self.reverse.len());
-        let mut visited = vec![false; self.reverse.len()];
-        let mut frames = Vec::new();
-        for index in 0..visited.len() {
-            cancel.check()?;
-            if visited[index] {
-                continue;
-            }
-            visited[index] = true;
-            frames.push((ModuleIdx::at(index), 0));
-            while let Some((module, next)) = frames.last_mut() {
-                cancel.check()?;
-                if let Some(&target) = self.forward.get(module.offset()).get(*next) {
-                    *next += 1;
-                    if !visited[target.offset()] {
-                        visited[target.offset()] = true;
-                        frames.push((target, 0));
-                    }
-                } else {
-                    finish.push(*module);
-                    frames.pop();
-                }
-            }
-        }
-        Ok(finish)
-    }
-
-    fn components(
-        &self,
-        finish: Vec<ModuleIdx>,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<SccId>, Cancelled> {
-        let mut component_of = vec![SccId::UNASSIGNED; finish.len()];
-        let mut count = 0;
-        let mut pending = Vec::new();
-        for root in finish.into_iter().rev() {
-            cancel.check()?;
-            if component_of[root.offset()] != SccId::UNASSIGNED {
-                continue;
-            }
-            let component = SccId::at(count);
-            count += 1;
-            component_of[root.offset()] = component;
-            pending.push(root);
-            while let Some(module) = pending.pop() {
-                cancel.check()?;
-                for &target in &self.reverse[module.offset()] {
-                    cancel.check()?;
-                    if component_of[target.offset()] == SccId::UNASSIGNED {
-                        component_of[target.offset()] = component;
-                        pending.push(target);
-                    }
-                }
-            }
-        }
-        Ok(component_of)
     }
 }
 

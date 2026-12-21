@@ -1,13 +1,17 @@
 use super::*;
+#[cfg(not(target_family = "wasm"))]
+use crate::tests::authored_sources;
 use crate::{
     db::{ProjectView, SemanticDb},
     program::ProgramCheckError,
 };
+use kagari_base::identity::PackageId;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
+use std::collections::BTreeMap;
 #[cfg(not(target_family = "wasm"))]
 use std::{
     sync::{
@@ -120,6 +124,117 @@ fn shared_provider_finishes_once_before_both_workers_and_cancellation_stops_the_
         &cancel,
     );
     assert!(matches!(stopped, Err(Cancelled)));
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn one_package_can_run_two_module_checks_together() {
+    let snapshot = authored_sources(
+        &mut SourceDatabase::default(),
+        [
+            ("game", "entry", "use crate::rules as _;"),
+            ("game", "rules", ""),
+        ],
+        &[],
+    );
+    let cancel = CancellationToken::default();
+    let view = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
+    let graph = view.module_graph();
+    let order = graph
+        .reachable_order(&ModuleIdentity::new("game", ["entry"]).unwrap(), &cancel)
+        .unwrap();
+    let inputs = order
+        .iter()
+        .map(|id| (graph.node(id).unwrap().file, ()))
+        .collect();
+    let (release, wait) = sync_channel(1);
+    let wait = Mutex::new(wait);
+    let first = AtomicBool::new(true);
+    let results = Schedule::new(graph, &order, NonZeroUsize::new(2).unwrap())
+        .unwrap()
+        .run(
+            inputs,
+            |id, ()| {
+                if first.swap(false, Ordering::SeqCst) {
+                    wait.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap();
+                } else {
+                    release.send(()).unwrap();
+                }
+                Ok(id)
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(results.len(), 2);
+    assert_ne!(results[0].0, results[1].0);
+    assert!(results.iter().all(|(file, result)| file == result));
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_cycle_releases_its_consumer_without_waiting_for_an_unrelated_supplier() {
+    let snapshot = authored_sources(
+        &mut SourceDatabase::default(),
+        [
+            ("app", "", "use slow as _; use fast as _;"),
+            ("slow", "", ""),
+            ("fast", "", "use middle as _;"),
+            ("middle", "", "use common as _;"),
+            ("common", "", "use middle as _;"),
+        ],
+        &[
+            ("app", "slow", "slow"),
+            ("app", "fast", "fast"),
+            ("fast", "middle", "middle"),
+            ("middle", "common", "common"),
+            ("common", "middle", "middle"),
+        ],
+    );
+    let cancel = CancellationToken::default();
+    let view = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
+    let graph = view.module_graph();
+    let order = graph
+        .reachable_order(&ModuleIdentity::root("app"), &cancel)
+        .unwrap();
+    let inputs = order
+        .iter()
+        .filter(|id| id.package().as_str() != "middle")
+        .map(|id| (graph.node(id).unwrap().file, id.package().as_str()))
+        .collect();
+    let (release, wait) = sync_channel(1);
+    let wait = Mutex::new(wait);
+    let common = AtomicBool::new(false);
+    let slow = AtomicBool::new(false);
+    let results = Schedule::new(graph, &order, NonZeroUsize::new(2).unwrap())
+        .unwrap()
+        .run(
+            inputs,
+            |_, name| {
+                match name {
+                    "slow" => {
+                        wait.lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(10))
+                            .unwrap();
+                        slow.store(true, Ordering::SeqCst);
+                    }
+                    "common" => common.store(true, Ordering::SeqCst),
+                    "fast" => {
+                        assert!(common.load(Ordering::SeqCst));
+                        release.send(()).unwrap();
+                    }
+                    "app" => assert!(slow.load(Ordering::SeqCst)),
+                    _ => panic!("a prechecked module entered the queue"),
+                }
+                Ok(())
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(results.len(), 4);
 }
 
 #[test]

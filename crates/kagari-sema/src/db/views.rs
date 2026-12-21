@@ -189,8 +189,9 @@ impl ProjectData {
                 cancel,
             )
         };
+        observe::peak("sema.prepared", environments.len());
         let _stage = observe::span("sema.dispatch");
-        let completed = if let Some(schedule) = schedule {
+        let completed = if let Some(schedule) = schedule.filter(|_| selected.len() > 1) {
             schedule.run(environments, check, cancel)?
         } else {
             let mut completed = Vec::with_capacity(selected.len());
@@ -202,6 +203,7 @@ impl ProjectData {
             }
             completed
         };
+        observe::peak("sema.staged", completed.len());
         #[cfg(test)]
         checkpoint(Checkpoint::Publish);
         cancel.check()?;

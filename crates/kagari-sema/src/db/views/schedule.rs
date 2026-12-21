@@ -1,38 +1,38 @@
-//! Schedule only packages reached by the resolved import graph. Signatures
-//! and shared constant prerequisites have already been prepared for the batch.
+//! Module checks share frozen signature and constant inputs. Package groups
+//! become ready on completion, independently of unrelated running checks.
 
-use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
-    identity::{ModuleIdentity, PackageId},
-    observe,
-};
-use kagari_hir::{collections::HashMap, imports::ModuleGraph};
-use kagari_source::identity::FileId;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem,
-    num::NonZeroUsize,
-    sync::Mutex,
-    thread::{Builder, scope},
-};
+mod groups;
 
 #[cfg(test)]
 mod tests;
 
-// Limit simultaneous compiler stacks even for an unconstrained caller.
-const MAX_WORKERS: usize = 32;
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::ModuleIdentity,
+    observe,
+    parallel::run_workers,
+};
+use kagari_hir::{collections::HashMap, imports::ModuleGraph};
+use kagari_source::identity::FileId;
+use std::{
+    collections::BTreeSet,
+    mem,
+    num::NonZeroUsize,
+    sync::{Condvar, Mutex},
+};
 
 pub(super) struct Schedule<'a> {
     graph: &'a ModuleGraph,
     order: &'a [ModuleIdentity],
-    jobs: usize,
+    jobs: NonZeroUsize,
 }
 
 #[derive(Default)]
-struct Package<'a> {
+struct Group {
     files: Vec<FileId>,
     pending: usize,
-    consumers: BTreeSet<&'a PackageId>,
+    consumers: BTreeSet<usize>,
+    unfinished: usize,
 }
 
 impl<'a> Schedule<'a> {
@@ -41,182 +41,159 @@ impl<'a> Schedule<'a> {
         order: &'a [ModuleIdentity],
         jobs: NonZeroUsize,
     ) -> Option<Self> {
-        if cfg!(target_family = "wasm")
-            || jobs.get() == 1
-            || order.first()?.package() == order.last()?.package()
-        {
+        if cfg!(target_family = "wasm") || jobs.get() == 1 {
             return None;
         }
-        Some(Self {
-            graph,
-            order,
-            jobs: jobs.get().min(MAX_WORKERS),
-        })
-    }
-
-    // Collapse same-package hub cycles, duplicate edges and re-exports before
-    // computing readiness. Include already checked files in the topology so
-    // prechecking one module cannot make its siblings lose a prerequisite.
-    fn packages(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<BTreeMap<&PackageId, Package<'_>>, Cancelled> {
-        let mut packages = BTreeMap::<_, Package>::new();
-        for identity in self.order {
-            cancel.check()?;
-            let package = identity.package();
-            let node = self.graph.node(identity).expect("reachable module");
-            packages.entry(package).or_default().files.push(node.file);
-            for dependency in node.dependencies() {
-                cancel.check()?;
-                let supplier = dependency.package();
-                if supplier != package
-                    && packages
-                        .entry(supplier)
-                        .or_default()
-                        .consumers
-                        .insert(package)
-                {
-                    packages.get_mut(package).unwrap().pending += 1;
-                }
-            }
-        }
-        Ok(packages)
+        Some(Self { graph, order, jobs })
     }
 
     pub(super) fn run<E: Send, T: Send>(
         self,
-        mut inputs: HashMap<FileId, E>,
+        inputs: HashMap<FileId, E>,
         check: impl Fn(FileId, E) -> Result<T, Cancelled> + Sync,
         cancel: &CancellationToken,
     ) -> Result<Vec<(FileId, T)>, Cancelled> {
         let _stage = observe::span("sema.schedule");
-        let mut packages = self.packages(cancel)?;
-        observe::count("sema.packages", packages.len());
-        let mut ready = packages
+        let tasks = inputs.len();
+        let groups = self.groups(&inputs, cancel)?;
+        let ready = groups
             .iter()
-            .filter_map(|(&id, package)| (package.pending == 0).then_some(id))
-            .collect::<BTreeSet<_>>();
-        if observe::enabled() {
-            observe::count("sema.initial_ready", ready.len());
-            for (id, package) in &packages {
-                observe::count("sema.edges", package.pending);
-                observe::peak("sema.largest_package", package.files.len());
-                // Each reciprocal dependency contributes two directed edges.
-                for consumer in &package.consumers {
-                    if packages[consumer].consumers.contains(id) {
-                        observe::count("sema.reciprocal_edges", 1);
-                    }
-                }
-            }
+            .enumerate()
+            .filter_map(|(index, group)| (group.pending == 0).then_some(index))
+            .collect::<Vec<_>>();
+        observe::count("sema.initial_ready", ready.len());
+        let mut state = State {
+            groups,
+            ready: Vec::new(),
+            inputs,
+            results: Vec::with_capacity(tasks),
+            stopped: false,
+        };
+        state.admit(ready, cancel)?;
+        let queue = Queue {
+            state: Mutex::new(state),
+            wake: Condvar::new(),
+        };
+        let workers = run_workers(self.jobs, tasks, || queue.drain(&check, cancel));
+        observe::peak("sema.workers", workers.len());
+        for worker in workers {
+            worker?;
         }
-        let mut results = Vec::with_capacity(inputs.len());
-        while !inputs.is_empty() {
-            cancel.check()?;
-            // Cyclic inter-package visibility is legal in explicit source
-            // snapshots. All signatures are known, so preserve serial checking
-            // for a residual cycle and any packages waiting on it.
-            if ready.is_empty() {
-                observe::count("sema.serial_residual", inputs.len());
-                observe::count("sema.blocked_packages", packages.len());
-                let _residual = observe::span("sema.residual");
-                for identity in self.order {
-                    cancel.check()?;
-                    let file = self.graph.node(identity).expect("reachable module").file;
-                    if let Some(input) = inputs.remove(&file) {
-                        results.push((file, check(file, input)?));
-                    }
-                }
-                break;
-            }
-            let mut wave = Vec::new();
-            for id in mem::take(&mut ready) {
-                cancel.check()?;
-                let package = packages.remove(id).expect("ready package");
-                let mut batch = Vec::new();
-                for file in package.files {
-                    cancel.check()?;
-                    if let Some(input) = inputs.remove(&file) {
-                        batch.push((file, input));
-                    }
-                }
-                if !batch.is_empty() {
-                    wave.push(batch);
-                }
-                for consumer in package.consumers {
-                    cancel.check()?;
-                    let remaining = &mut packages
-                        .get_mut(consumer)
-                        .expect("waiting consumer")
-                        .pending;
-                    *remaining -= 1;
-                    if *remaining == 0 {
-                        ready.insert(consumer);
-                    }
-                }
-            }
-            run_wave(wave, self.jobs, &check, cancel, &mut results)?;
-        }
-        debug_assert!(inputs.is_empty());
-        Ok(results)
+        cancel.check()?;
+        let state = queue.state.into_inner().unwrap();
+        debug_assert_eq!(state.results.len(), tasks);
+        Ok(state.results)
     }
 }
 
-fn run_wave<E: Send, T: Send>(
-    wave: Vec<Vec<(FileId, E)>>,
-    jobs: usize,
-    check: &(impl Fn(FileId, E) -> Result<T, Cancelled> + Sync),
-    cancel: &CancellationToken,
-    results: &mut Vec<(FileId, T)>,
-) -> Result<(), Cancelled> {
-    let _wave = observe::span(if wave.len() > 1 {
-        "sema.parallel_wave"
-    } else {
-        "sema.serial_wave"
-    });
-    observe::count("sema.ready", wave.len());
-    observe::peak("sema.max_ready", wave.len());
-    let workers = wave.len().min(jobs);
-    if workers <= 1 {
-        observe::peak("sema.workers", workers);
-        let _task = (workers == 1).then(|| observe::span("sema.serial_task"));
-        for (file, input) in wave.into_iter().flatten() {
+struct State<E, T> {
+    groups: Vec<Group>,
+    ready: Vec<usize>,
+    inputs: HashMap<FileId, E>,
+    results: Vec<(FileId, T)>,
+    stopped: bool,
+}
+
+impl<E, T> State<E, T> {
+    // Empty (prechecked) groups release dependents immediately. A group
+    // with work keeps every consumer blocked until its last result arrives.
+    fn admit(
+        &mut self,
+        mut pending: Vec<usize>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        while let Some(index) = pending.pop() {
             cancel.check()?;
-            results.push((file, check(file, input)?));
-        }
-        return Ok(());
-    }
-    let queue = Mutex::new(wave.into_iter());
-    let work = || {
-        let _worker = observe::span("sema.worker");
-        let mut completed = Vec::new();
-        loop {
-            cancel.check()?;
-            let next = {
-                let _queue = observe::span("sema.queue");
-                queue.lock().unwrap().next()
-            };
-            let Some(batch) = next else {
-                return Ok::<_, Cancelled>(completed);
-            };
-            let _task = observe::span("sema.parallel_task");
-            for (file, input) in batch {
+            let group = &mut self.groups[index];
+            if !group.files.is_empty() {
+                group.unfinished = group.files.len();
+                observe::count("sema.ready", group.unfinished);
+                self.ready.push(index);
+                continue;
+            }
+            for consumer in mem::take(&mut group.consumers) {
                 cancel.check()?;
-                completed.push((file, check(file, input)?));
+                let remaining = &mut self.groups[consumer].pending;
+                *remaining -= 1;
+                if *remaining == 0 {
+                    pending.push(consumer);
+                }
             }
         }
-    };
-    scope(|scope| {
-        // If thread creation is unavailable, the caller drains the same queue.
-        let helpers = (1..workers)
-            .map_while(|_| Builder::new().spawn_scoped(scope, work).ok())
-            .collect::<Vec<_>>();
-        observe::peak("sema.workers", helpers.len() + 1);
-        results.extend(work()?);
-        let _stage = observe::span("sema.join");
-        for helper in helpers {
-            results.extend(helper.join().expect("package worker panicked")?);
-        }
         Ok(())
-    })
+    }
+
+    fn claim(&mut self) -> Option<(usize, FileId, E)> {
+        let index = *self.ready.last()?;
+        let files = &mut self.groups[index].files;
+        let file = files.pop().expect("ready group");
+        if files.is_empty() {
+            self.ready.pop();
+        }
+        let input = self.inputs.remove(&file).expect("prepared module");
+        Some((index, file, input))
+    }
+}
+
+struct Queue<E, T> {
+    state: Mutex<State<E, T>>,
+    wake: Condvar,
+}
+
+// A check may fail or unwind outside the queue lock. No waiter may rely
+// on a missing result or on a worker that has already left.
+struct StopOnFailure<'a, E, T>(Option<&'a Queue<E, T>>);
+
+impl<E, T> Drop for StopOnFailure<'_, E, T> {
+    fn drop(&mut self) {
+        if let Some(queue) = self.0 {
+            queue
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stopped = true;
+            queue.wake.notify_all();
+        }
+    }
+}
+
+impl<E, T> Queue<E, T> {
+    fn drain(
+        &self,
+        check: &impl Fn(FileId, E) -> Result<T, Cancelled>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let _worker = observe::span("sema.worker");
+        let mut failure = StopOnFailure(Some(self));
+        loop {
+            let (index, file, input) = {
+                let _queue = observe::span("sema.queue");
+                let mut state = self.state.lock().unwrap();
+                loop {
+                    cancel.check()?;
+                    if state.stopped {
+                        return Err(Cancelled);
+                    }
+                    if let Some(task) = state.claim() {
+                        break task;
+                    }
+                    if state.inputs.is_empty() {
+                        failure.0 = None;
+                        return Ok(());
+                    }
+                    let _idle = observe::span("sema.wait");
+                    state = self.wake.wait(state).unwrap();
+                }
+            };
+            let result = check(file, input)?;
+            let mut state = self.state.lock().unwrap();
+            state.results.push((file, result));
+            let group = &mut state.groups[index];
+            group.unfinished -= 1;
+            if group.unfinished == 0 {
+                state.admit(vec![index], cancel)?;
+                self.wake.notify_all();
+            }
+        }
+    }
 }

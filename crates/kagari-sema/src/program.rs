@@ -242,8 +242,8 @@ impl ProjectView {
     }
 
     /// Check the same participating closure with up to `jobs` body workers,
-    /// including the caller. Independent packages may run concurrently after
-    /// signature and constant preparation. Diagnostics retain logical module
+    /// including the caller. Modules of ready packages may run concurrently
+    /// after signature and constant preparation. Diagnostics retain logical module
     /// order, including errors from uncalled bodies and failed dependencies.
     /// Returns the same graph, preparation, diagnostic or cancellation errors
     /// as [Self::check_program].

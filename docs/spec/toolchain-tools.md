@@ -173,13 +173,16 @@ replacing directories while commands run.
 ### Project check workers
 
 For a project build, `kg build -j N` or `--jobs N` sets a positive limit on
-simultaneous package checks, including the caller. The default uses available
-parallelism. Each root checks up to 32 packages concurrently. Lower the limit
-to reduce the number of worker stacks. A limit of one checks serially.
-The scheduler joins each ready group before starting the next. Package
-cycles fall back to serial checking. Workers share resolved declarations
-and constant prerequisites. Each ready package runs once in a selected
-closure. Packaging, publication and reporting retain selection order.
+simultaneous compiler workers, including the caller. The default uses available
+parallelism. Each root uses up to 32 workers. Lower the limit to reduce
+the number of worker stacks. A limit of one checks serially.
+After declarations and constant prerequisites settle, workers can check
+independent modules of the same package. Mutually dependent packages in
+an explicit snapshot form one scheduling group. A group can start once
+its supplier groups finish. An already checked file still contributes
+dependencies. Each selected module is checked at most once in the batch.
+Cancellation before publication discards staged results. Packaging,
+publication and reporting retain selection order.
 The limit does not affect the cache key.
 
 If checking fails only in [participating dependencies](packages.md#graph-resolution-and-locking),
