@@ -12,6 +12,7 @@ use super::{
     decode_body,
     flow::{self, Inputs},
     liveness::{Analysis as ParkAnalysis, Demand, await_site},
+    operands::Slot,
     origins::Diagnostics,
     positions::InstructionStarts,
     product::Product,
@@ -29,7 +30,10 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Debug)]
 pub(super) struct VerifiedBody {
@@ -94,6 +98,9 @@ pub(super) fn verify_function<'a>(
         id: index,
         owner,
         types: HashMap::new(),
+        switches: HashMap::new(),
+        mixed: HashSet::new(),
+        scratch: Vec::new(),
         starts: &starts,
         interface_calls: &interface_calls,
     };
@@ -140,6 +147,8 @@ pub(super) fn verify_function<'a>(
         step.watch = watch;
         steps.push(step);
     }
+    drop(checker);
+    drop(interface_calls);
     let ref_count = function.refs.len();
     let (flow, watch_valid) = flow::verify(
         &steps,
@@ -173,6 +182,7 @@ pub(super) fn verify_function<'a>(
         diagnostics.optional(watched)?;
     }
     drop(liveness);
+    drop(watches);
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     let Receivers {
         calls,
@@ -313,6 +323,9 @@ struct Checker<'a, 'b> {
     layout: Layout<'a>,
     id: usize,
     owner: usize,
+    switches: HashMap<u32, control::Offsets>,
+    mixed: HashSet<Arc<[(Slot, u32)]>>,
+    scratch: Vec<(Slot, u32)>,
     types: HashMap<(&'b Ty, bool), u32>,
     starts: &'b Starts,
     interface_calls: &'b [(&'a NominalTy, &'a Signature)],
@@ -351,7 +364,7 @@ impl<'a: 'b, 'b> Checker<'a, 'b> {
             counts[bank(carrier)] += 1;
             homogeneous &= Some(carrier) == first;
         }
-        let mut offsets = [
+        let offsets = [
             self.layout.window(SlotBank::Ref, bases[0], counts[0])?,
             self.layout.window(SlotBank::Scalar, bases[1], counts[1])?,
         ];
@@ -363,14 +376,35 @@ impl<'a: 'b, 'b> Checker<'a, 'b> {
                 ty,
             }
         } else {
-            budget.expanded::<(u32, u32)>(len)?;
-            let mut inputs = allocate(len, "window arguments")?;
+            // Intern the ordered bank positions and exact carrier numbers
+            // once per body. A use's checked bases remain independent.
+            self.scratch.clear();
+            self.scratch
+                .try_reserve(len)
+                .map_err(|_| VerifyError::Limit("window arguments"))?;
+            let mut next = [0u16; 2];
             for carrier in carriers {
-                let offset = &mut offsets[bank(carrier)];
-                inputs.push((*offset, self.type_id(carrier)));
-                *offset += 1;
+                let index = bank(carrier);
+                let slot = if index == 0 {
+                    Slot::Root(next[0])
+                } else {
+                    Slot::Scalar(next[1])
+                };
+                next[index] += 1;
+                let ty = self.type_id(carrier);
+                self.scratch.push((slot, ty));
             }
-            Inputs::Ordered(inputs.into_boxed_slice())
+            let rows = if let Some(rows) = self.mixed.get(self.scratch.as_slice()) {
+                Arc::clone(rows)
+            } else {
+                self.mixed
+                    .try_reserve(1)
+                    .map_err(|_| VerifyError::Limit("window layouts"))?;
+                let rows = Arc::from(self.scratch.as_slice());
+                self.mixed.insert(Arc::clone(&rows));
+                rows
+            };
+            Inputs::Ordered { offsets, rows }
         };
         Ok(flow::WindowInputs {
             ancestor: 0,

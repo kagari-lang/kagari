@@ -1,14 +1,10 @@
 use super::{
     Budget, Rule, VerifyError, allocate, charge,
-    operands::Operands,
+    operands::{Operands, Slot},
     origins::{WatchWord, Watches},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use std::{
-    collections::{HashSet, VecDeque},
-    mem::size_of,
-    ops::Range,
-};
+use std::{collections::VecDeque, mem::size_of, ops::Range, sync::Arc};
 
 // Cap snapshots per function; the shared work budget also bounds repeated joins.
 const MAX_STATE_BYTES: usize = 32 * 1024 * 1024;
@@ -31,19 +27,33 @@ pub(super) struct WindowInputs {
 }
 
 pub(super) enum Inputs {
-    Run { first: u32, count: u32, ty: u32 },
-    Ordered(Box<[(u32, u32)]>),
+    Run {
+        first: u32,
+        count: u32,
+        ty: u32,
+    },
+    Ordered {
+        offsets: [u32; 2],
+        rows: Arc<[(Slot, u32)]>,
+    },
 }
 
 impl Inputs {
     fn iter(&self) -> impl ExactSizeIterator<Item = (u32, u32)> {
         let len = match self {
             Self::Run { count, .. } => *count as usize,
-            Self::Ordered(rows) => rows.len(),
+            Self::Ordered { rows, .. } => rows.len(),
         };
         (0..len).map(|i| match self {
             Self::Run { first, ty, .. } => (first + i as u32, *ty),
-            Self::Ordered(rows) => rows[i],
+            Self::Ordered { rows, offsets } => {
+                let (slot, ty) = rows[i];
+                let pos = match slot {
+                    Slot::Root(n) => offsets[0] + u32::from(n),
+                    Slot::Scalar(n) => offsets[1] + u32::from(n),
+                };
+                (pos, ty)
+            }
         })
     }
 }
@@ -82,13 +92,26 @@ impl Effect {
     }
 }
 
+/// Present only for a table with parallel arms. Each use has its
+/// own resolved targets in first-occurrence order, default first.
+#[derive(Debug)]
+pub(super) struct ArmOrder {
+    pub order: Vec<u32>,
+    pub counts: Vec<usize>,
+}
+
+pub(super) struct Switch {
+    pub targets: Vec<usize>,
+    pub repeats: Option<Arc<ArmOrder>>,
+}
+
 pub(super) enum Control {
     Next,
     Stop,
     Jump(usize),
     Branch(usize),
     BackEdge { target: usize, fallthrough: bool },
-    Switch(Box<[usize]>),
+    Switch(Box<Switch>),
 }
 
 impl Control {
@@ -102,25 +125,9 @@ impl Control {
                 target,
                 fallthrough,
             } => (fallthrough.then_some(next), Some(*target), &[]),
-            Self::Switch(targets) => (None, None, targets),
+            Self::Switch(site) => (None, None, &site.targets),
         };
         first.into_iter().chain(second).chain(rest.iter().copied())
-    }
-
-    /// Forward and backward transfer need a set. Sealing still retains
-    /// every ordered dispatch arm, including repeated destinations.
-    pub(super) fn destinations(
-        &self,
-        next: usize,
-    ) -> Result<impl Iterator<Item = usize> + '_, VerifyError> {
-        let mut seen = HashSet::new();
-        if let Self::Switch(targets) = self {
-            seen.try_reserve(targets.len())
-                .map_err(|_| VerifyError::Limit("switch destinations"))?;
-        }
-        Ok(self
-            .successors(next)
-            .filter(move |&target| !matches!(self, Self::Switch(_)) || seen.insert(target)))
     }
 
     pub(super) fn falls_through(&self) -> bool {
@@ -324,8 +331,8 @@ pub(super) fn verify(
         if entry.visited {
             budget
                 .work(entry.range.len() + incoming.initialized.len() + incoming.definite.len())?;
-            if let Control::Switch(targets) = &steps[entry.range.end - 1].control {
-                budget.work(targets.len())?;
+            if let Control::Switch(site) = &steps[entry.range.end - 1].control {
+                budget.work(site.targets.len())?;
             }
         }
         entry.visited = true;
@@ -344,7 +351,7 @@ pub(super) fn verify(
                 .apply(&step.effect, budget)
                 .map_err(|error| error.at_pc(step.pc as usize))?;
         }
-        for successor in steps[range.end - 1].control.destinations(range.end)? {
+        for successor in steps[range.end - 1].control.successors(range.end) {
             cfg.propagate(cfg.indices[successor], &state, budget)?;
         }
     }
@@ -465,8 +472,8 @@ impl Cfg {
 }
 
 /// Sealed, reachable control flow in decoded order. All targets are local
-/// block indices. The edge order is the verifier's `Control::successors`
-/// order, including repeated switch targets. Discarded on Runtime handoff.
+/// block indices. Switches retain one edge per distinct destination.
+/// Only ordered dispatch and incoming multiplicity need parallel arms.
 #[derive(Debug, Clone)]
 pub(crate) struct VerifiedFlow {
     /// Incoming reference and scalar prefixes, including captures.
@@ -474,6 +481,7 @@ pub(crate) struct VerifiedFlow {
     pub(crate) operands: Operands,
     blocks: Box<[Block]>,
     targets: Box<[u32]>,
+    repeats: Box<[(u32, Arc<ArmOrder>)]>,
 }
 
 #[derive(Debug, Clone)]
@@ -516,15 +524,23 @@ impl Cfg {
                 edges: 0,
             });
         }
-        // Local word width bounds ordinals. Expanded edges have their own
-        // physical offset, even when several lead to the same block.
         let mut targets = Vec::new();
+        let mut repeats = Vec::new();
         for block in &mut blocks {
             budget.check()?;
             block.edges = u32::try_from(targets.len())
                 .map_err(|_| VerifyError::Limit("verified edge offsets"))?;
             let next = block.ops.end as usize;
-            for ordinal in steps[next - 1].control.successors(next) {
+            let control = &steps[next - 1].control;
+            if let Control::Switch(site) = control
+                && let Some(order) = &site.repeats
+            {
+                repeats
+                    .try_reserve(1)
+                    .map_err(|_| VerifyError::Limit("parallel switch arms"))?;
+                repeats.push(((next - 1) as u32, Arc::clone(order)));
+            }
+            for ordinal in control.successors(next) {
                 budget.check()?;
                 targets
                     .try_reserve(1)
@@ -537,6 +553,7 @@ impl Cfg {
             operands: Operands::seal(steps, roots[0], roots[1], budget)?,
             blocks: blocks.into_boxed_slice(),
             targets: targets.into_boxed_slice(),
+            repeats: repeats.into_boxed_slice(),
         })
     }
 }
@@ -548,7 +565,14 @@ impl VerifiedFlow {
     pub(crate) fn exceeded_native_budget(&self) -> Option<&'static str> {
         if self.blocks.len() > 32_768 {
             Some("blocks")
-        } else if self.targets.len() > 262_144 {
+        } else if self
+            .repeats
+            .iter()
+            .fold(self.targets.len(), |n, (_, shape)| {
+                n.saturating_add(shape.order.len() - shape.counts.len())
+            })
+            > 262_144
+        {
             Some("edges")
         } else if self.operands.operations.len() > 131_072 {
             Some("operations")
@@ -563,14 +587,35 @@ impl VerifiedFlow {
         self.blocks.len()
     }
 
+    fn repeats(&self, ordinal: usize) -> Option<&ArmOrder> {
+        self.repeats
+            .binary_search_by_key(&(ordinal as u32), |&(key, _)| key)
+            .ok()
+            .map(|i| self.repeats[i].1.as_ref())
+    }
+
+    pub(crate) fn switch_cases<'a>(
+        &'a self,
+        ordinal: usize,
+        edges: &'a [u32],
+    ) -> impl Iterator<Item = u32> + 'a {
+        let order = self.repeats(ordinal);
+        let len = order.map_or(edges.len(), |arms| arms.order.len());
+        (1..len).map(move |i| edges[order.map_or(i, |arms| arms.order[i] as usize)])
+    }
+
     /// Count each edge, including function entry and parallel edges.
     pub(super) fn incoming(&self, cancel: &CancellationToken) -> Result<Vec<usize>, Cancelled> {
         let mut incoming = vec![0; self.len()];
         incoming[0] = 1;
         for block in 0..self.len() {
-            for &succ in self.successors(block) {
+            let order = self.repeats(self.operations(block).end - 1);
+            for (i, &succ) in self.successors(block).iter().enumerate() {
                 cancel.check()?;
-                incoming[succ as usize] += 1;
+                let count = order.map_or(1, |arms| arms.counts[i]);
+                let n = &mut incoming[succ as usize];
+                // Consumers distinguish unique predecessors from shared ones.
+                *n = usize::saturating_add(*n, count);
             }
         }
         Ok(incoming)

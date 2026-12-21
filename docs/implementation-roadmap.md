@@ -745,7 +745,10 @@ same artifacts on VM and reloadable AOT before changing backend defaults.
 | **09 · Installed metadata** | Runtime first measures exact PC range or delta maps and sparse frame-site indexes. Then inspect duplicate function indexes and repeated root sets. | Compare installed bytes, lookup latency, trap locations, debug stepping, GC roots and async resume at sparse and dense sites. |
 | **10 · Backend preparation** | Separate shared execution facts from interpreter preparation and optional debug products. Trace native returns, faults, fallback, GC and suspended calls before deferring any data. | Compare first use and steady execution at low and high coverage. Exercise old and new generations together. Preserve fallback capabilities. |
 
-- **08.** Keep ordered Switch arms for dispatch. Carry distinct targets
+- **08.** [Shared dispatch and stream measurements](scale-audit/i-verifier.md#08--shared-operands-dispatch-and-canonical-streams)
+  cover both fingerprint domains and remove the expanded-operand debit.
+  The remaining work is suspension, forward scratch and Watch storage.
+  Keep ordered Switch arms for dispatch. Carry distinct targets
   through [VM predecessor and root recording](scale-audit/i-verifier.md)
   before relaxing expansion admission. Compare repeated and distinct
   targets, including a second use at a different PC. Measure retained

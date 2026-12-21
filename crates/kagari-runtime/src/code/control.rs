@@ -283,6 +283,11 @@ impl Projection {
         let starts = facts.starts;
         let mut records = Vec::with_capacity(facts.decoded.len());
         let mut switches = Vec::new();
+        let mut linked_tables = Vec::new();
+        linked_tables
+            .try_reserve_exact(body.switches.len())
+            .map_err(|_| LinkError::Allocation("switch index"))?;
+        linked_tables.resize(body.switches.len(), None);
         let mut numeric_sites = Vec::new();
         let mut constants = Selection::default();
         for (ordinal, op) in facts.decoded.iter().enumerate() {
@@ -337,9 +342,20 @@ impl Projection {
             ) {
                 link.linked.constants.select(&mut constants, &mut record)?;
             } else if op.opcode == Opcode::Switch {
-                let table = &body.switches[view.index() as usize];
-                record.relocate_switch(switches.len() as u32);
-                switches.push(PreparedSwitch::link(op.start_pc, table, &starts, cancel)?);
+                let index = view.index() as usize;
+                let linked = match linked_tables[index] {
+                    Some(linked) => linked,
+                    None => {
+                        let linked = switches.len() as u32;
+                        switches
+                            .try_reserve(1)
+                            .map_err(|_| LinkError::Allocation("switch tables"))?;
+                        switches.push(PreparedSwitch::link(&body.switches[index], cancel)?);
+                        linked_tables[index] = Some(linked);
+                        linked
+                    }
+                };
+                record.relocate_switch(linked, op.start_pc as u32);
             } else if op.branch_offset_base().is_some() {
                 record.relocate_branch(start(&starts, record.branch_target()).0);
             }
@@ -467,7 +483,9 @@ impl PreparedFunc {
 
     #[inline]
     pub(crate) fn switch_target(&self, instruction: &PreparedInstruction, selector: u64) -> ExecPc {
-        self.projection.switches[instruction.index() as usize].target(selector)
+        let offset = self.projection.switches[instruction.index() as usize].offset(selector);
+        // V-EDGE established a forward instruction start for this exact use.
+        self.exec_pc(instruction.switch_base() + offset as usize)
     }
 
     pub(crate) fn park(&self, pc: ExecPc) -> Option<&ParkLiveness> {
@@ -483,44 +501,37 @@ impl PreparedFunc {
     }
 }
 
-/// Offsets are relative to the use, not the table. Even a shared wire table
-/// has distinct destinations at each site; verification budgets each use.
+/// One sorted table per used definition in this body. Offsets remain
+/// relative until dispatch selects an arm at a particular instruction.
 #[derive(Debug)]
 struct PreparedSwitch {
-    cases: Box<[(u64, ExecPc)]>,
-    default: ExecPc,
+    cases: Box<[(u64, i32)]>,
+    default: i32,
 }
 
 impl PreparedSwitch {
-    fn link(
-        base: usize,
-        table: &SwitchTable,
-        starts: &InstructionStarts,
-        cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        let target = |offset: i32| {
-            let word =
-                usize::try_from(base as i64 + i64::from(offset)).expect("verified relative target");
-            start(starts, word)
-        };
-        let mut cases = Vec::with_capacity(table.cases.len());
+    fn link(table: &SwitchTable, cancel: &CancellationToken) -> Result<Self, LinkError> {
+        let mut cases = Vec::new();
+        cases
+            .try_reserve_exact(table.cases.len())
+            .map_err(|_| LinkError::Allocation("switch cases"))?;
         for case in &table.cases {
             poll(cancel)?;
             let bits = case
                 .choice
                 .scalar_bits()
                 .expect("verified scalar switch choice");
-            cases.push((bits, target(case.offset)));
+            cases.push((bits, case.offset));
         }
         cases.sort_unstable_by_key(|&(bits, _)| bits);
         poll(cancel)?;
         Ok(Self {
             cases: cases.into_boxed_slice(),
-            default: target(table.default),
+            default: table.default,
         })
     }
 
-    fn target(&self, selector: u64) -> ExecPc {
+    fn offset(&self, selector: u64) -> i32 {
         // Try a consecutive run from the first key. Full equality also
         // rejects any offset truncated on a narrower host.
         if let Some(&(first, _)) = self.cases.first()

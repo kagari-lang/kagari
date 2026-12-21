@@ -780,6 +780,41 @@ fn make_future_checks_resume_target_and_consumes_both_capture_windows() {
         [Slot::Scalar(0), Slot::Root(0)]
     );
 
+    // The same signature may consume a different slice of both windows.
+    let mut shifted = program.clone();
+    let factory = &mut shifted.functions[0];
+    factory.max_out_refs = 2;
+    factory.max_out_scalars = 3;
+    factory.words.pop();
+    factory.debug.origins.pop();
+    emit(factory, Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 0 });
+    emit(
+        factory,
+        Opcode::MoveToOutScalar,
+        Operands::Ab { a: 4, b: 0 },
+    );
+    with_origin(
+        factory,
+        Opcode::MakeFuture,
+        Operands::MakeFuture {
+            ref_base: 3,
+            scalar_base: 4,
+            dst: 1,
+            target: 1,
+        },
+    );
+    with_origin(factory, Opcode::ReturnRef, Operands::A { a: 1 });
+    let sealed = check_body(&shifted, 0).unwrap();
+    let operands = &sealed.flow.operands;
+    let Outgoing::Consume { id, .. } = operands.operations[5].outgoing else {
+        panic!("expected shifted capture inputs");
+    };
+    assert_eq!(
+        operands.window(id).1.collect::<Vec<_>>(),
+        [Slot::Scalar(2), Slot::Root(1)]
+    );
+    assert_eq!(operands.staging_sources(id).collect::<Vec<_>>(), [(1, 0)]);
+
     let mut wrong_role = program.clone();
     wrong_role.functions[1].role = BodyRole::Ordinary;
     assert_matches!(

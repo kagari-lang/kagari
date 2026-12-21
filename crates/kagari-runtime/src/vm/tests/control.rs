@@ -11,7 +11,8 @@ use super::{
     FunctionRef, GcHeap, MirLoweringOptions, Opcode, Operands, ProgramImage, ResultSlot,
     RuntimeLimits, Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, StagedProgram,
     StaticCells, Ty, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compact_emit, emit,
-    empty_product, function, i32_constant, lower_program, parameter, verify, wire,
+    empty_product, function, i32_constant, link_core_fixture, lower_program, parameter, verify,
+    wire,
 };
 
 // Use the compiler's existing authored witnesses; the oracle here executes
@@ -32,8 +33,21 @@ pub(super) fn compile(level: OptLevel) -> VerifiedCompactProgram {
                     || module.package().as_str() == "kagari-core"
                         && matches!(
                             module.segment(0),
-                            Some("cmp" | "option" | "default" | "ops" | "iter")
-                        ))
+                            Some(
+                                "cmp"
+                                    | "array"
+                                    | "option"
+                                    | "default"
+                                    | "ops"
+                                    | "iter"
+                                    | "result"
+                                    | "convert"
+                                    | "char"
+                                    | "str"
+                                    | "fmt"
+                            )
+                        )
+                    || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
                 .then(|| module.clone())
             },
             sources.packages().clone(),
@@ -68,7 +82,7 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
         return; // The shape is checked above; never execute an uncancellable infinite loop.
     }
     let cancel = CancellationToken::default();
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = link_core_fixture(product, &cancel);
     let entry = image.function_ref(&identity).unwrap();
     let mut injected = false;
     let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, opcode| {
@@ -116,7 +130,7 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
             "rotated_literal",
         ];
         let identities = names.map(|name| function(&product, name).1);
-        let image = StagedProgram::link(product, &CancellationToken::default()).unwrap();
+        let image = link_core_fixture(product, &CancellationToken::default());
         let edge = if level == OptLevel::Release {
             Opcode::ForLoopI32
         } else {
@@ -223,7 +237,7 @@ fn declaring_body_calls_its_non_capturing_local_function() {
     assert!(product.instructions(outer).unwrap().iter().any(|op|
         matches!(op.operands, Operands::CallDirect { target, .. } if target as usize == inner.index())));
     let cancel = CancellationToken::default();
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = link_core_fixture(product, &cancel);
     let entry = image.function_ref(&identity).unwrap();
     let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     assert!(matches!(
@@ -240,7 +254,7 @@ fn induction_result_used_after_the_tail_is_preserved() {
     assert!(!code.iter().any(|op| op.opcode == Opcode::ForLoopI32));
     assert!(code.iter().any(|op| op.opcode == Opcode::JumpBack));
     let cancel = CancellationToken::default();
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = link_core_fixture(product, &cancel);
     let entry = image.function_ref(&identity).unwrap();
     let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     assert!(matches!(
@@ -348,10 +362,12 @@ fn shared_switch_offsets_are_relative_to_each_site_across_wide_words() {
     let body = &mut program.functions[entry];
     body.scalars.resize(257, SlotType::Value(int));
     body.switches.push(SwitchTable {
-        cases: vec![SwitchCase {
-            choice: i32_constant(7),
-            offset: 1,
-        }],
+        cases: [(7, 1), (3, 5), (6, 1)]
+            .map(|(key, offset)| SwitchCase {
+                choice: i32_constant(key),
+                offset,
+            })
+            .into(),
         default: 5,
     });
     // Cross one block with a Wide move and another with the final Wide
@@ -406,7 +422,14 @@ fn shared_switch_offsets_are_relative_to_each_site_across_wide_words() {
         pc = pc.next();
     }
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
-    for (second, key, expected) in [(0, 7, 10), (0, 8, 11), (1, 7, 20), (1, 8, 21)] {
+    for (second, key, expected) in [
+        (0, 7, 10),
+        (0, 3, 11),
+        (0, 8, 11),
+        (1, 7, 20),
+        (1, 6, 20),
+        (1, 8, 21),
+    ] {
         let args = [second, key].map(Argument::Scalar);
         assert!(matches!(vm.run(entry, &args, &cancel), Ok(Value::Scalar(n)) if n == expected));
     }
@@ -458,7 +481,7 @@ fn switch_compare_and_induction_match_the_unfused_program() {
                 identity
             })
             .collect();
-        let image = StagedProgram::link(product, &cancel).unwrap();
+        let image = link_core_fixture(product, &cancel);
         let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         for ((name, _, input, expected), identity) in cases.iter().zip(entries) {
             let slot = image.function_ref(&identity).unwrap();
@@ -554,7 +577,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
         .map(|(name, add, less, fused, step, max)| {
             (function(&product, name).1, add, less, fused, step, max)
         });
-        let image = StagedProgram::link(product, &cancel).unwrap();
+        let image = link_core_fixture(product, &cancel);
         for (width, (identity, add, less, fused, step, max)) in loops.into_iter().enumerate() {
             let function = image.function_ref(&identity).unwrap();
             let body = image.image.function(function).unwrap();

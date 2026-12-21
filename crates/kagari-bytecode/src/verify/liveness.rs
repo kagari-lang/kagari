@@ -68,7 +68,7 @@ impl<'a> Analysis<'a> {
                 "park liveness state per function",
             )?;
             blocks[id].live_out = zero_mask(words)?;
-            for successor in steps[range.end - 1].control.destinations(range.end)? {
+            for successor in steps[range.end - 1].control.successors(range.end) {
                 budget.check()?;
                 blocks[flow.block_index(successor)].predecessors.push(id);
             }

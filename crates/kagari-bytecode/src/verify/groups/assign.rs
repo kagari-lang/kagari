@@ -147,8 +147,7 @@ impl Frame {
                     site.window_start as u16..site.offset as u16,
                     site.retained_roots,
                     locals,
-                    cancel,
-                )?)
+                ))
             } else {
                 None
             };

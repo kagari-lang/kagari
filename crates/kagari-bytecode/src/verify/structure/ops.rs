@@ -255,7 +255,7 @@ impl Checker<'_, '_> {
                 Operands::Branch { condition, offset },
             ) => {
                 effect.reads[0] = Some(layout.scalar(condition, BuiltinType::Bool)?);
-                control = Control::Branch(self.forward_target(pc, offset)?);
+                control = Control::Branch(self.starts.forward_target(pc, offset)?);
             }
             (
                 Opcode::JumpIfLtI32 | Opcode::JumpIfEqI32,
@@ -265,11 +265,11 @@ impl Checker<'_, '_> {
             ) => {
                 effect.reads[0] = Some(layout.scalar(lhs, BuiltinType::I32)?);
                 effect.reads[1] = Some(layout.scalar(rhs, BuiltinType::I32)?);
-                control = Control::Branch(self.forward_target(pc, offset)?);
+                control = Control::Branch(self.starts.forward_target(pc, offset)?);
             }
             (Opcode::JumpIfLtI32Imm, Operands::CompareBranchImm { lhs, offset, .. }) => {
                 effect.reads[0] = Some(layout.scalar(lhs, BuiltinType::I32)?);
-                control = Control::Branch(self.forward_target(pc, offset)?);
+                control = Control::Branch(self.starts.forward_target(pc, offset)?);
             }
             (
                 _,

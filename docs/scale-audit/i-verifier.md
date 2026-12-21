@@ -5,6 +5,76 @@
 Static audit of `896408c6d` for [08](../implementation-roadmap.md#deployment-and-runtime-memory) and the [five-limit sequence](../native-execution-architecture-design.md#L10103-L10136). The numerical examples are derived loop counts and payload estimates. No runtime measurements are claimed.
 Move the **distinct-edge check for downstream root preparation into step 1**. Its exposure grows when the 16 MiB expansion ceiling changes, even at today's accepted block and slot widths.
 
+## 08 · Shared operands, dispatch and canonical streams
+
+The [storage sequence](../native-execution-architecture-design.md#compact-verifier-storage-after-hot-reload)
+uses the wasmparser 0.225 model of borrowing immutable signatures and
+walking table entries. Compact adds banked offsets, Cell versus Value
+and per-use forward checks. Intern the exact sequence of relative slots
+and carrier numbers during a body check. Keep homogeneous runs. Seal
+each mixed sequence once, sharing exemplar local IDs by root position.
+A second Future constructor using the same signature at outgoing offsets
+1 and 2 must still read root 1 and scalar 2. Native grouping now selects
+a prefix and scalar range without copying either. Native SSA keeps its
+own expansion limit.
+
+Check M2 even for unused tables. For a used table, number distinct offsets
+in first encounter order and check them against every use's own word PC.
+Only repeated arms need a shared order and multiplicities. Flow, suspension
+and local roots use distinct successors. Native dispatch expands in key order
+only after checking the ordered edge count. VM sorts once per used table
+and resolves the selected offset using the verified starts and the word PC
+held in the spare record lanes. The old 16 MiB debit is gone. Work still
+charges enumeration, real edges, revisits and merges. Physical edge offsets,
+per-bank bounds, fallible growth and cancellation remain.
+
+Using the [06 setup](j-residency.md#06--source-free-control), release, one
+process per revision, wrap System allocations around independent admission
+and then around VM-only ProjectionFacts preparation. Repeat through the
+standalone codec. The [threshold pair](../architecture-audit/evidence.md)
+with 1,024 choices, 40,000 spare scalars and 2,046 uses took 27,642,275
+bytes above the live input at peak and retained 8,602,117 bytes. After
+sharing, the same case took 10,951,047 and 258,569 bytes. Use 2,047 now
+passed both routes (10,956,312 peak) where both previously failed F7.
+For the I1 case above, verification peaked at 16,787,716 then 592,292
+bytes. Root preparation peaked at 17,048,616 then 294,920 bytes, with
+32 distinct edges replacing 1,048,608 arm visits. The independent input
+and decoded copy agreed. These are before changing the lane solver.
+
+A release microprobe used the two dispatch implementations, 32 sites,
+1,024 descending keys, offsets +1 and +2, default +1, and a wide jump
+after the last switch. Installing the table took 235 versus 17 µs.
+1,048,576 black-box lookups cycling sites and keys 0 through 1,024
+summed to ordinal 17,825,280 both ways. Resolving through starts cost
+3.21 versus 4.44 ms total. Accept that lookup cost for bounded table
+storage. A changed offset landing inside a wide instruction at only the
+second site is rejected at that site's PC.
+
+Both fingerprints now borrow the admitted instructions. Emit the final
+manifest in sections, then stream F5 records from immutable words in
+4,096-word chunks with just changed extensions. Keep non-word fragments,
+module records and directory rows only until their ordered emission.
+The publication and executable domains, order and KBC bytes are unchanged.
+The independent fully materialized controls include a relocation crossing
+the chunk boundary. Editable emission still reads raw input.
+
+Release decoder growth capacity before verifying the next body, and
+release checker scratch before dataflow. On the 06 KBC with the same
+allocator but no per-owner counters, providers were 4.96 versus 5.23 MiB.
+Verification peaked at 68.09 MiB (64.87 live), VM link at 72.24 and
+reloadable AOT load/link at 68.46/74.71 versus 83.19, 76.66, 87.36 and
+83.33/89.83 respectively. VM verify/link took 322/159 ms, AOT link 64 ms.
+The stale native companion correctly failed the build contract. Rebuild
+and load with a matched workspace and byte-identical KBC. Cold and warm
+checksums matched 06 with 2,566 VM and 2,610 AOT entries. Broad trace
+returned 59873961903 then 59873961907 after adoption, including two
+fallback transfers on AOT. These are single observations, including
+the provider difference. Runtime control tests now supply the actual
+Core dependencies and bindings required by the fixture. Focused wire,
+artifact, patch, window, switch, native projection and VM controls passed,
+as did structure, formatting, workspace Clippy and diff checks. CI owns
+the full matrix.
+
 ## Current path and lifetimes
 
 ```mermaid

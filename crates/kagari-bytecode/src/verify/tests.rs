@@ -5,7 +5,7 @@ mod park_cases;
 mod tail_cases;
 
 use super::{
-    Budget, VerifiedCompactProgram, VerifyError,
+    Budget, Site, VerifiedCompactProgram, VerifyError,
     operands::Slot,
     origins::Diagnostics as DiagnosticAdmission,
     product::Product,
@@ -676,6 +676,22 @@ fn switch_cases_use_exact_types_and_targets() {
             offset: 3,
         }],
     });
+    // +2 lands on the wide jump at the first use and inside it at the
+    // second. A table-level proof alone cannot establish V-EDGE.
+    let mut shifted = program.clone();
+    let other = &mut shifted.functions[0];
+    other.words.insert(0, other.words[0]);
+    other.debug.origins[0].pc += 1;
+    other.switches[0].cases[0].offset = 2;
+    assert_matches!(
+        check(&shifted),
+        Err(VerifyError::InvalidProduct {
+            site: Site { pc: Some(1), .. },
+            reason: "branch target is not an instruction start",
+            ..
+        })
+    );
+    let body = &mut program.functions[0];
     // M2 applies to the stored choices even if no Switch selects the table.
     let mut unused = body.switches[0].clone();
     unused.cases.push(unused.cases[0].clone());

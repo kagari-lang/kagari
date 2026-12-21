@@ -504,10 +504,19 @@ impl PreparedInstruction {
         self.c as u8
     }
 
-    /// Replace the wire table index with this use's linked switch index.
-    pub fn relocate_switch(&mut self, site: u32) {
+    /// Select the shared dispatch table and preserve the use's word PC
+    /// in the two spare lanes of this ABx instruction.
+    pub fn relocate_switch(&mut self, table: u32, pc: u32) {
         assert_eq!(self.opcode(), Opcode::Switch);
-        self.payload = site;
+        self.payload = table;
+        self.b = pc as u16;
+        self.c = (pc >> 16) as u16;
+    }
+
+    /// Base word of a linked Switch, relative to the leased body.
+    #[inline]
+    pub fn switch_base(self) -> usize {
+        usize::from(self.b) | (usize::from(self.c) << 16)
     }
 
     /// Bind an `Await` to its verified suspension site in the owning body.
@@ -518,7 +527,7 @@ impl PreparedInstruction {
     }
 
     /// The `ABx` or `Index24` table index. A linked switch or await indexes
-    /// its own body's switch or suspension sites respectively.
+    /// its body's shared dispatch tables or suspension sites respectively.
     #[inline]
     pub fn index(self) -> u32 {
         self.payload

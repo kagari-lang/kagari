@@ -339,6 +339,17 @@ later call. Limit repeated transfers and merges separately from ordinary
 instruction visits. A compressed descriptor still requires checked range
 ends and bounded expansion where a consumer enumerates its inputs.
 
+Under V-EDGE, check distinct relative Switch offsets in first occurrence
+order (default first) at **each** use, including unreachable instructions.
+Equal offsets share one dataflow edge at that use. Keep key order and
+parallel arm identity available for dispatch. For example, two cases at
++1 need one target check at PC 4 and another at PC 9. The latter may be
+inside a wide instruction. Charge actual distinct edge expansion and
+repeated visits against the body work bound. Shared mixed inputs retain
+ordered relative slots and exact Value or Cell types. Every use still
+checks its own bases and reaching writes. Neither shared form incurs a
+per-use byte debit for the expanded list.
+
 Independent records can grow to the represented bounds. Vector storage
 uses checked counts and suspends on cancellation. Validation must finish
 or report failure before exposing the graph. For example, a root containing

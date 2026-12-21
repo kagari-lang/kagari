@@ -57,12 +57,18 @@ pub(crate) struct Operation {
 /// The ordered operands use positions relative to the outgoing windows.
 #[derive(Debug, Clone)]
 pub(crate) struct WindowRange {
-    start: usize,
-    first_root: usize,
-    run: Option<Slot>,
-    root_run: Option<(u16, u16)>,
+    offsets: [u16; 2],
+    // None denotes consecutive roots followed by consecutive scalars.
+    order: Option<usize>,
+    sources: Sources,
     pub(crate) bases: [u16; 2],
     pub(crate) counts: [u16; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Sources {
+    Run(u16),
+    Mixed(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -72,7 +78,7 @@ pub(crate) struct Operands {
     arguments: Vec<Slot>,
     // Per original reference argument, an exemplar local with exactly
     // its verified applied type. Writers can differ across predecessors.
-    original_roots: Vec<(u16, u16)>,
+    original_roots: Vec<u16>,
 }
 
 impl Operands {
@@ -138,6 +144,7 @@ impl Operands {
             }
         }
         let mut original_roots = Vec::new();
+        let mut layouts = HashMap::new();
         for step in steps {
             budget.check()?;
             let effect = &step.effect;
@@ -149,36 +156,51 @@ impl Operands {
                     Outgoing::LocalRefs(range.start as u16..range.end as u16)
                 }
                 Window::Consume { inputs, .. } => {
-                    let start = arguments.len();
-                    let first_root = original_roots.len();
                     let source = |ty| types.get(&ty).copied().unwrap_or(u16::MAX);
-                    let (run, root_run) = match &inputs.slots {
+                    let (offsets, order, sources) = match &inputs.slots {
                         Inputs::Run { first, ty, .. } => {
-                            let slot = Slot::split(*first, outgoing_roots);
-                            (
-                                Some(slot),
-                                if let Slot::Root(first) = slot {
-                                    Some((first, source(*ty)))
-                                } else {
-                                    None
-                                },
-                            )
+                            let offsets = match Slot::split(*first, outgoing_roots) {
+                                Slot::Root(first) => [first, 0],
+                                Slot::Scalar(first) => [0, first],
+                            };
+                            (offsets, None, Sources::Run(source(*ty)))
                         }
-                        Inputs::Ordered(rows) => {
-                            arguments
-                                .try_reserve(rows.len())
-                                .map_err(|_| VerifyError::Limit("verified arguments"))?;
-                            original_roots
-                                .try_reserve(usize::from(inputs.counts[0]))
-                                .map_err(|_| VerifyError::Limit("verified root inputs"))?;
-                            for &(slot, ty) in rows {
-                                let arg = Slot::split(slot, outgoing_roots);
-                                if let Slot::Root(index) = arg {
-                                    original_roots.push((index, source(ty)));
+                        Inputs::Ordered { offsets, rows } => {
+                            // The shared rows are immutable and borrowed by steps
+                            // throughout sealing. Translate each layout only once.
+                            let key = rows.as_ptr();
+                            let (order, sources) = if let Some(&indices) = layouts.get(&key) {
+                                indices
+                            } else {
+                                let indices = (arguments.len(), original_roots.len());
+                                arguments
+                                    .try_reserve(rows.len())
+                                    .map_err(|_| VerifyError::Limit("verified arguments"))?;
+                                original_roots
+                                    .try_reserve(usize::from(inputs.counts[0]))
+                                    .map_err(|_| VerifyError::Limit("verified root inputs"))?;
+                                for &(slot, ty) in rows.iter() {
+                                    if matches!(slot, Slot::Root(_)) {
+                                        original_roots.push(source(ty));
+                                    }
+                                    arguments.push(slot);
                                 }
-                                arguments.push(arg);
-                            }
-                            (None, None)
+                                layouts
+                                    .try_reserve(1)
+                                    .map_err(|_| VerifyError::Limit("verified layouts"))?;
+                                layouts.insert(key, indices);
+                                indices
+                            };
+                            let scalar = if inputs.counts[1] == 0 {
+                                0
+                            } else {
+                                offsets[1] - outgoing_roots
+                            };
+                            (
+                                [offsets[0] as u16, scalar as u16],
+                                Some(order),
+                                Sources::Mixed(sources),
+                            )
                         }
                     };
                     let id = u32::try_from(windows.len())
@@ -187,10 +209,9 @@ impl Operands {
                         .try_reserve(1)
                         .map_err(|_| VerifyError::Limit("verified windows"))?;
                     windows.push(WindowRange {
-                        start,
-                        first_root,
-                        run,
-                        root_run,
+                        offsets,
+                        order,
+                        sources,
                         bases: inputs.bases,
                         counts: inputs.counts,
                     });
@@ -218,9 +239,12 @@ impl Operands {
     /// Physical VM assignment uses the original window, prior to native binding.
     pub(super) fn staging_sources(&self, id: u32) -> impl Iterator<Item = (u16, u16)> {
         let window = &self.windows[id as usize];
-        (0..window.counts[0]).map(|i| match window.root_run {
-            Some((start, source)) => (start + i, source),
-            _ => self.original_roots[window.first_root + usize::from(i)],
+        (0..window.counts[0]).map(|i| {
+            let source = match window.sources {
+                Sources::Run(source) => source,
+                Sources::Mixed(start) => self.original_roots[start + usize::from(i)],
+            };
+            (window.offsets[0] + i, source)
         })
     }
 
@@ -237,10 +261,15 @@ impl Operands {
 
 impl WindowRange {
     fn argument(&self, arguments: &[Slot], i: usize) -> Slot {
-        match self.run {
-            Some(Slot::Root(first)) => Slot::Root(first + i as u16),
-            Some(Slot::Scalar(first)) => Slot::Scalar(first + i as u16),
-            None => arguments[self.start + i],
+        let roots = usize::from(self.counts[0]);
+        let slot = match self.order {
+            Some(start) => arguments[start + i],
+            None if i < roots => Slot::Root(i as u16),
+            None => Slot::Scalar((i - roots) as u16),
+        };
+        match slot {
+            Slot::Root(n) => Slot::Root(self.offsets[0] + n),
+            Slot::Scalar(n) => Slot::Scalar(self.offsets[1] + n),
         }
     }
 }
@@ -280,40 +309,20 @@ impl Operands {
         range: Range<u16>,
         retained_roots: u16,
         locals: u16,
-        cancel: &CancellationToken,
-    ) -> Result<u16, Cancelled> {
+    ) -> u16 {
         let window = &mut self.windows[id as usize];
-        let count = range.end - range.start;
         let base = locals + range.start;
-        let start = self.arguments.len();
-        let size = usize::from(window.counts[0]) + usize::from(window.counts[1]);
-
-        if retained_roots > 0 {
-            let mut remaining = retained_roots;
-            for i in 0..size {
-                cancel.check()?;
-                if let slot @ Slot::Root(_) = window.argument(&self.arguments, i) {
-                    self.arguments.push(slot);
-                    remaining -= 1;
-                    if remaining == 0 {
-                        break;
-                    }
-                }
-            }
-            debug_assert_eq!(remaining, 0);
-        } else {
+        // Groups preserve the original root prefix and its type exemplars.
+        // The new scalar tail is a consecutive range, regardless of the
+        // original interleaving. Other users keep the shared layout.
+        debug_assert!(retained_roots <= window.counts[0]);
+        if retained_roots == 0 {
             window.bases[0] = 0;
         }
-        // The retained prefix still uses the same original root exemplars.
-        window.start = start;
-        window.run = None;
-        window.counts[0] = retained_roots;
+        window.order = None;
+        window.offsets[1] = range.start;
         window.bases[1] = base;
-        window.counts[1] = count;
-        for slot in range {
-            cancel.check()?;
-            self.arguments.push(Slot::Scalar(slot));
-        }
-        Ok(base)
+        window.counts = [retained_roots, range.end - range.start];
+        base
     }
 }

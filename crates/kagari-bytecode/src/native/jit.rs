@@ -629,12 +629,16 @@ impl Projection<'_> {
                 back: starts.include(edges[1] as usize),
                 exit: starts.include(edges[0] as usize),
             },
-            (Opcode::Switch, Operands::Index { reg, index }) => {
-                let switch = self.switch(index)?;
+            (Opcode::Switch, Operands::Index { reg, index: table }) => {
+                let switch = self.switch(table)?;
                 let default = edges[0] as usize;
                 let mut cases = Vec::with_capacity(switch.cases.len());
                 let mut low = (i32::MAX, usize::MAX);
-                for (case, &target) in switch.cases.iter().zip(&edges[1..]) {
+                for (case, target) in switch
+                    .cases
+                    .iter()
+                    .zip(self.flow.switch_cases(index, edges))
+                {
                     check(self.cancel)?;
                     let key = case
                         .choice
