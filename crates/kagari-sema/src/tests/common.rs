@@ -74,7 +74,7 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
             lowered,
             &declarations,
             &signatures,
-            &[],
+            false,
             &Default::default(),
         )
         .unwrap();

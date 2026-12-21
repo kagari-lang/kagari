@@ -36,7 +36,7 @@ use kagari_hir::{
     imports::{ModuleGraph, SourceDeclRef, SourceItem, SourceUnit},
     lower::LoweredModule,
 };
-use kagari_source::diagnostic::{Diagnostic, Severity};
+use kagari_source::diagnostic::Severity;
 use std::{
     borrow::Borrow,
     collections::{BTreeMap, BTreeSet},
@@ -482,7 +482,7 @@ impl CatalogBuilder {
         lowered: &LoweredModule,
         declarations: &Declarations,
         signatures: &AnalysisResult<ModuleSignatures>,
-        header_diagnostics: &[Diagnostic],
+        has_header_errors: bool,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         cancel.check()?;
@@ -494,14 +494,16 @@ impl CatalogBuilder {
         module.add_signatures(lowered, unit, declarations, signatures.facts(), cancel)?;
         // A canonical path alone is insufficient evidence for a generated method.
         for (&role, id) in declarations.language_items() {
-            // Both parser recovery and unresolved constraints can leave a
-            // plausible but incomplete trait. Consume the original errors.
+            // Recovery can report a missing delimiter outside its item.
+            // Reuse the same header boundary as signature reuse.
+            if has_header_errors {
+                break;
+            }
             let Some(ResolvedName::Trait(item)) = declarations.definition_target(id) else {
                 continue;
             };
             let span = lowered.module.item_site(Item::Trait(item)).full;
-            let mut errors = header_diagnostics.iter().chain(signatures.diagnostics());
-            if !errors.any(|d| {
+            if !signatures.diagnostics().iter().any(|d| {
                 d.severity == Severity::Error
                     && d.span
                         .is_some_and(|range| span.start <= range.start && range.end <= span.end)

@@ -74,7 +74,7 @@ pub(crate) fn recover_invalid_identity(
             &prepared.lowered,
             &prepared.declarations,
             &prepared.signatures,
-            parsed.diagnostics(),
+            true,
             &cancel,
         )
         .expect("uncancelled recovery signatures");

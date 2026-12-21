@@ -69,6 +69,7 @@ fn derive_rejects_an_incomplete_core_without_publishing_siblings_and_retries() {
         ("fn hash(self) -> i64;", "fn hash(self) -> i32;"),
         ("pub trait Hash {", "pub trait Hash: Missing {"),
         ("fn hash(self) -> i64;", "fn hash(self -> i64;"),
+        ("}", ""),
         (
             "fn hash(self) -> i64;",
             "fn hash(self) -> i64 where Self: Missing;",

@@ -344,7 +344,7 @@ pub(super) fn prepare_signatures(
             &file.lowered,
             &file.declarations,
             &file.signatures,
-            &declared[id].diagnostics,
+            declared[id].has_header_errors,
             cancel,
         )?;
         if file.declarations.derived_impls().next().is_some() {

@@ -521,6 +521,16 @@ this input. Clean packages now query the four supported protocol slots
 once per requesting module and allocate no set per list. Ten role and
 coherence tests plus all four local checkpoint checks passed.
 
+**Review of e24ef16f4.** Deleting the final brace from the Hash
+provider reproduced an EOF error beyond its recovered trait span. Reuse
+the physical header validity already computed for signature reuse. A
+provider with a broken header cannot supply roles, including when the
+parser anchors a previous error on the next item. Body-only errors keep
+their existing boundary. Resolution errors still use the trait's own
+signature diagnostics. The expanded retry and seven related tests passed
+with structure, formatting, workspace Clippy and diff checks on the
+integrated tree with pending DR03 work.
+
 * Before signature publication, allocate requests in the defining module.
   Use the existing anonymous impl occurrence space. On a fresh build,
   allocate authored impls first and derived impls in canonical owner and
