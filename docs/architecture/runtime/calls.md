@@ -376,6 +376,16 @@ belong to the generated frame. It needs permission to substitute even
 when it consumes no spare Scratch space. A miss uses ordinary admission
 at the original site with the evaluated arguments.
 
+Partial expansion keeps a direct call for the slow path. The
+[Cranelift plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+uses that edge's final admission for the prefix's `FrameFits` test. A
+reserved child already fits, even when its parent has a frame. A checked
+edge uses its scheduled demand. Without a private route the original
+demand still applies. The SSA graph can retain the test even after
+branch folding makes its result unnecessary.
+Only a proven reservation lets the test succeed without reading credit.
+The successful prefix still polls and the slow path still owns its call.
+
 [`JitCapacity`](../../../crates/kagari-exec/src/jit.rs) packs these four
 amounts in unsigned 16-bit lanes. Clamp available space to 32767 per
 lane and decline demands above that limit. Subtract once. If every

@@ -50,6 +50,13 @@ cliff matrix and required-entry rejection controls. Reuse the
 [trait-order and two-root cases](scale-audit/evidence.md) when changing
 their owners.
 
+Keep the [partial inlining regression](../crates/kagari/tests/fixtures/embedding/jit/reserved-prefix.kgr)
+when changing [call admission](architecture/runtime/calls.md#same-image-machine-calls).
+The scalar case reproduced the unframed credit error from `retro-gb`. Reusing
+the scheduled edge passed both exits with only entry Scratch, four related
+admission controls and the 24-module release smoke locally. Other targets
+remain in CI.
+
 The [scale audit](scale-audit/README.md) informs steps 04–23. Correct
 order-dependent acceptance and reduce serial work before adding workers.
 Reuse measurements start in 04. Broader persistence waits for evidence

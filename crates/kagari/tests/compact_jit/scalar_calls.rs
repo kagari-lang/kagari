@@ -11,10 +11,12 @@ use kagari::engine::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
+    native::jit,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, encode},
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_codegen::compact::graph::{Binding, Graph};
+use kagari_exec::{ids::FunctionRef, jit::JitInstruction};
 use kagari_runtime::{
     compact::{ArrayRoot, DriveStatus, RuntimeLimits, StringRoot},
     error::RuntimeErrorKind,
@@ -25,6 +27,36 @@ const MIXED: &str = include_str!("../fixtures/embedding/jit/mixed-calls.kgr");
 const RELOAD_V1: &str = include_str!("../fixtures/embedding/jit/call-reload-v1.kgr");
 const RELOAD_V2: &str = include_str!("../fixtures/embedding/jit/call-reload-v2.kgr");
 const TAIL: &str = include_str!("../../../kagari-compiler/tests/fixtures/compact-tail.kgr");
+
+#[test]
+fn reserved_prefix_runs_both_exits_in_an_unframed_caller() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/reserved-prefix.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reserved-prefix.kgr", SOURCE, &cancel);
+    // Keep the call tree deep enough to leave both a prefix and its direct
+    // residual. Full inlining would no longer exercise frame admission.
+    let image = jit::project_image(&product, &cancel).unwrap();
+    let graph = Graph::optimized(&image, Default::default(), Binding::Current, &cancel).unwrap();
+    let middle = graph.bodies()[function_ref(&product, "middle").index()]
+        .as_ref()
+        .unwrap();
+    assert!(
+        middle
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|op| matches!(op, JitInstruction::FrameFits { .. }))
+    );
+    let entry_only = scratch_for(&product, &["run"]);
+    let program = link_jit(product, &cancel);
+    let run = program.bind::<(i32,), i32>("run").unwrap();
+    let mut actor = program.runtime(entry_only);
+    actor.start_backend_observation();
+    assert_eq!(actor.call(run, (0,)).unwrap(), 43);
+    assert_eq!(actor.call(run, (5,)).unwrap(), 15);
+    let counts = actor.take_backend_observation().unwrap();
+    assert!(counts.jit > 0 && counts.interpreted == 0, "{counts:?}");
+}
 
 #[test]
 fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {

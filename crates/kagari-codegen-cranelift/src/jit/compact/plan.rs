@@ -60,6 +60,20 @@ impl Plan {
         Some(&self.calls[index].1)
     }
 
+    /// A partial expansion retains one direct call at this PC, never a
+    /// multi-target dispatch. Its prefix uses the same admission as that
+    /// call. Without a private route the original frame demand still applies.
+    pub(super) fn prefix_demand(&self, pc: usize, original: u64) -> Option<u64> {
+        let Ok(index) = self.calls.binary_search_by_key(&pc, |((word, _), _)| *word) else {
+            return Some(original);
+        };
+        let Call(_, admission) = &self.calls[index].1;
+        match admission {
+            Admission::Reserved => None,
+            Admission::Check { need, .. } => Some(*need),
+        }
+    }
+
     pub(super) fn reserved_children(&self) -> impl Iterator<Item = usize> + '_ {
         self.calls.iter().filter_map(|&((_, child), ref route)| {
             matches!(route, Call(_, Admission::Reserved)).then_some(child)

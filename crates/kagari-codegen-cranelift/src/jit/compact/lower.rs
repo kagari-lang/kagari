@@ -508,8 +508,11 @@ impl<'a> BodyLowering<'a> {
 
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
-            JitInstruction::FrameFits { dst, need, .. } => {
-                let ready = call::capacity(&mut self.builder, self.calls.credit()?, need);
+            JitInstruction::FrameFits { pc, dst, need } => {
+                let ready = match self.plan.prefix_demand(pc, need) {
+                    Some(demand) => call::capacity(&mut self.builder, self.calls.credit()?, demand),
+                    None => self.builder.ins().iconst(types::I8, 1),
+                };
                 self.write(dst, ValueType::Bool, ready)?;
             }
             JitInstruction::ReleaseWindow => self.retire_staged()?,

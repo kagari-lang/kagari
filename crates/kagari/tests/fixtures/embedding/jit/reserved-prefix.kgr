@@ -1,0 +1,30 @@
+fn step(x: i32) -> i32 {
+    x + 1
+}
+
+fn pair(x: i32) -> i32 {
+    step(step(x))
+}
+
+fn four(x: i32) -> i32 {
+    pair(pair(x))
+}
+
+fn eight(x: i32) -> i32 {
+    four(four(x))
+}
+
+fn guarded(x: i32) -> i32 {
+    if x == 0 {
+        return 41;
+    }
+    eight(x)
+}
+
+fn middle(x: i32) -> i32 {
+    guarded(x) + 1
+}
+
+pub fn run(x: i32) -> i32 {
+    middle(x) + 1
+}
