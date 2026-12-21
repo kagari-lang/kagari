@@ -1,10 +1,13 @@
 //! One complete source package build. Incremental inputs are optional local
 //! compiler products. They never stand in for source acquisition or admission.
 
-use super::Driver;
+use super::{Driver, emit};
 use crate::{
     CompileResult,
-    engine::source::{ArtifactOptions, SourceSession, analysis_error, inputs::source_error},
+    engine::source::{
+        ArtifactOptions, CheckedModule, SourceSession, analysis_error, exports::artifact,
+        inputs::source_error,
+    },
     error::EmbeddingError,
 };
 use blake3::Hasher;
@@ -98,9 +101,7 @@ impl Driver<'_> {
             .package_fingerprint()
             .ok_or_else(|| source_error("missing package fingerprint"))?
             .to_owned();
-        let artifact = driver
-            .lower(&checked, &options.lowering)?
-            .into_artifact(options.retain_source)?;
+        let artifact = driver.export_package(checked, &options)?;
         let generation = if let Some(bodies) = bodies {
             Some(Generation {
                 bytes: bodies
@@ -117,6 +118,23 @@ impl Driver<'_> {
             fingerprint,
             generation,
         })
+    }
+
+    fn export_package(
+        self,
+        checked: CheckedModule,
+        options: &ArtifactOptions,
+    ) -> CompileResult<CompactArtifact> {
+        let lowered = self.lower(&checked, &options.lowering)?;
+        if options.retain_source {
+            // Exact document attachment still borrows the admitted inputs.
+            return lowered.into_artifact(true);
+        }
+        let mir = lowered.mir;
+        drop(lowered.compilation);
+        drop(checked);
+        let verified = emit(mir, &options.lowering, self)?;
+        artifact(verified, None, &options.lowering.cancel)
     }
 }
 

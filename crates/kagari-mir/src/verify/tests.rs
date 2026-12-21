@@ -540,7 +540,9 @@ fn liveness_of_entry_reachable_cycle_does_not_require_an_exit() {
 #[test]
 fn sparse_points_do_not_allocate_dense_snapshots_for_a_wide_frame() {
     const SPARSE_END: usize = 3000;
-    const DENSE_END: usize = 5000;
+    // Sparse ramps consume less memory. Keep a wide enough dense middle
+    // to exceed the unchanged 64 MiB limit even after that reduction.
+    const DENSE_END: usize = 6000;
     let mut module = module();
     let function = &mut module.functions[0];
     function.temps.resize(
@@ -607,7 +609,7 @@ fn sparse_points_do_not_allocate_dense_snapshots_for_a_wide_frame() {
     assert_eq!(
         verify_mir(module, &Default::default()).unwrap_err().kind,
         Error::Limit {
-            resource: "MIR retained analysis word bytes",
+            resource: "MIR retained analysis bytes",
             limit: 64 * 1024 * 1024,
         }
     );

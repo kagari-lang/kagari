@@ -12,7 +12,7 @@ use std::{
     collections::HashMap,
     env, fmt,
     io::{self, Write},
-    mem::size_of_val,
+    ptr,
     time::Duration,
 };
 
@@ -182,15 +182,18 @@ fn write_analysis(out: &mut impl Write, analysis: &FunctionAnalysis) -> io::Resu
     let mut points = 0;
     let mut peak_live = 0;
     let mut peak_roots = 0;
-    let mut point_bitset_bytes = 0;
+    let mut point_payload_bytes = 0;
+    let mut previous_scope = None;
     for block in &analysis.blocks {
         reachable += usize::from(block.reachable());
         points += block.points.len();
         for point in &block.points {
-            // Retained word payload only, including unreachable points. This is
-            // not verifier peak memory (headers, allocation and scratch excluded).
-            for set in [point.live(), point.roots(), point.debug_available()] {
-                point_bitset_bytes += size_of_val(set.retained_words());
+            point_payload_bytes += point.live().retained_bytes() + point.roots().retained_bytes();
+            // A lexical scope snapshot is shared across its consecutive points.
+            let scope = point.debug_available();
+            if previous_scope.is_none_or(|prior| !ptr::eq(prior, scope)) {
+                point_payload_bytes += scope.retained_bytes();
+                previous_scope = Some(scope);
             }
             if block.reachable() {
                 peak_live = peak_live.max(population(point.live()));
@@ -201,6 +204,6 @@ fn write_analysis(out: &mut impl Write, analysis: &FunctionAnalysis) -> io::Resu
     writeln!(
         out,
         "  reachable_blocks={reachable} points={points} peak_live={peak_live} \
-         peak_roots={peak_roots} point_bitset_bytes={point_bitset_bytes}"
+         peak_roots={peak_roots} point_payload_bytes={point_payload_bytes}"
     )
 }

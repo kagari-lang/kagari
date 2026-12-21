@@ -20,7 +20,7 @@ use crate::{
     instruction::{
         CallTarget, ConstructionTarget as MirConstruction, Instruction, OperationResult,
     },
-    passes::{OptLevel, PassOptions, optimize},
+    passes::{OptLevel, OptimizationInput, PassOptions},
     program::{
         records::{InterfaceView, MirProgram},
         visibility::Visibility,
@@ -281,7 +281,7 @@ fn link_editable(
 fn link_program(
     input: MirProgram<UpdateEvidence>,
     optimization: Option<&PassOptions>,
-    listings: Option<Vec<Vec<CanonicalInstruction>>>,
+    mut listings: Option<Vec<Vec<CanonicalInstruction>>>,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
@@ -323,7 +323,7 @@ fn link_program(
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }
     let _stage = observe::span("mir.inputs");
-    let mut verified_inputs = Vec::with_capacity(inputs.len());
+    let mut pending = Vec::new();
     for module in inputs {
         cancel
             .check()
@@ -337,32 +337,32 @@ fn link_program(
         }
         let identity = module.identity.clone();
         let invalid = |cause| error(&identity, ProgramErrorKind::Verification(cause));
-        let module = if optimization.is_some() {
-            verify_mir(module, cancel).map_err(invalid)?
+        if let Some(options) = optimization {
+            let checked = verify_mir(module, cancel).map_err(invalid)?;
+            pending.push(OptimizationInput::new(checked, options));
         } else {
-            verify_module(module, cancel).map_err(invalid)?.seal()
-        };
-        verified_inputs.push(module);
+            modules.push(verify_module(module, cancel).map_err(invalid)?.seal());
+        }
     }
     drop(_stage);
+    // Validate every original module and any editable evidence before
+    // transforming the first body. Only the original records are needed here.
     if optimization.is_some()
-        && let Some(listings) = &listings
+        && let Some(listings) = listings.take()
     {
-        let input_refs = verified_inputs
+        let input_refs = pending
             .iter()
-            .map(|module| &**module)
+            .map(OptimizationInput::module)
             .collect::<Vec<_>>();
-        updates::verify(&input_refs, &update_evidence, listings, cancel)
+        updates::verify(&input_refs, &update_evidence, &listings, cancel)
             .map_err(|cause| error(&root, update_error(cause)))?;
     }
-    for mut module in verified_inputs {
-        let identity = module.identity.clone();
-        if let Some(options) = optimization {
-            module = optimize(module, overflow, options, cancel)
-                .map_err(|cause| error(&identity, ProgramErrorKind::Verification(cause)))?
-                .module;
-        }
-        modules.push(module);
+    for input in pending {
+        let identity = input.module().identity.clone();
+        let result = input
+            .run(overflow, cancel, verify_mir)
+            .map_err(|cause| error(&identity, ProgramErrorKind::Verification(cause)))?;
+        modules.push(result.module);
     }
     let mut layouts = HashMap::new();
     let mut enum_layouts = HashMap::new();
@@ -908,9 +908,7 @@ fn link_program(
             },
         )
     })?;
-    if optimization.is_none()
-        && let Some(listings) = listings
-    {
+    if let Some(listings) = listings {
         updates::verify(&module_refs, &update_evidence, &listings, cancel)
             .map_err(|cause| error(&root, update_error(cause)))?;
     }

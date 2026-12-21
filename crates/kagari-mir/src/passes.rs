@@ -89,43 +89,79 @@ pub(crate) fn optimize_with(
         &CancellationToken,
     ) -> Result<VerifiedMirModule, MirVerificationError>,
 ) -> Result<PassResult, MirVerificationError> {
-    let mut work = Work {
-        overflow,
-        release: options.level == OptLevel::Release,
-        cancel,
-        #[cfg(debug_assertions)]
-        trace: None,
-    };
-    work.check()?;
-    let mut statistics = PassStatistics::default();
     if options.level == OptLevel::None {
-        return Ok(PassResult { module, statistics });
+        check_cancel(cancel)?;
+        return Ok(PassResult {
+            module,
+            statistics: PassStatistics::default(),
+        });
     }
+    OptimizationInput::new(module, options).run(overflow, cancel, verify)
+}
+
+/// Already checked, but no longer a backend input. The optimizer consumes
+/// only the instructions. Final verification computes fresh point facts.
+pub(crate) struct OptimizationInput {
+    raw: MirModule,
+    release: bool,
     #[cfg(debug_assertions)]
-    {
-        work.trace = Trace::begin(&module, options);
+    trace: Option<Trace>,
+}
+
+impl OptimizationInput {
+    pub(crate) fn new(module: VerifiedMirModule, options: &PassOptions) -> Self {
+        Self {
+            #[cfg(debug_assertions)]
+            trace: Trace::begin(&module, options),
+            raw: module.into_unverified(),
+            release: options.level == OptLevel::Release,
+        }
     }
-    let _stage = observe::span("mir.optimize");
-    observe::count("mir.optimized_functions", module.functions.len());
-    let mut raw = module.into_unverified();
-    let layouts = if work.release {
-        Layouts::new(&raw.structures, &raw.enumerations, &mut work)?
-    } else {
-        Layouts::default()
-    };
-    for function in &mut raw.functions {
-        optimize_function(function, &layouts, &mut statistics, &mut work)?;
+
+    pub(crate) fn module(&self) -> &MirModule {
+        &self.raw
     }
-    #[cfg(debug_assertions)]
-    let timer = work.trace.take().map(|trace| (trace, Instant::now()));
-    drop(_stage);
-    let _recheck = observe::span("mir.recheck");
-    let module = verify(raw, cancel)?;
-    #[cfg(debug_assertions)]
-    if let Some((trace, start)) = timer {
-        trace.finish(&module, start.elapsed(), &statistics);
+
+    pub(crate) fn run(
+        self,
+        overflow: OverflowPolicy,
+        cancel: &CancellationToken,
+        verify: impl FnOnce(
+            MirModule,
+            &CancellationToken,
+        ) -> Result<VerifiedMirModule, MirVerificationError>,
+    ) -> Result<PassResult, MirVerificationError> {
+        let mut work = Work {
+            overflow,
+            release: self.release,
+            cancel,
+            #[cfg(debug_assertions)]
+            trace: self.trace,
+        };
+        work.check()?;
+        let mut statistics = PassStatistics::default();
+        let _stage = observe::span("mir.optimize");
+        let mut raw = self.raw;
+        observe::count("mir.optimized_functions", raw.functions.len());
+        let layouts = if work.release {
+            Layouts::new(&raw.structures, &raw.enumerations, &mut work)?
+        } else {
+            Layouts::default()
+        };
+        for function in &mut raw.functions {
+            optimize_function(function, &layouts, &mut statistics, &mut work)?;
+        }
+        #[cfg(debug_assertions)]
+        let timer = work.trace.take().map(|trace| (trace, Instant::now()));
+        drop(_stage);
+        let _recheck = observe::span("mir.recheck");
+        let module = verify(raw, cancel)?;
+        #[cfg(debug_assertions)]
+        if let Some((trace, start)) = timer {
+            trace.finish(&module, start.elapsed(), &statistics);
+        }
+        Ok(PassResult { module, statistics })
     }
-    Ok(PassResult { module, statistics })
 }
 
 fn optimize_function(
@@ -199,15 +235,16 @@ impl<'a> Work<'a> {
     }
 
     fn check(&self) -> Result<(), MirVerificationError> {
-        let error = |kind| MirVerificationError {
-            function: None,
-            block: None,
-            instruction: None,
-            span: None,
-            kind,
-        };
-        self.cancel
-            .check()
-            .map_err(|_| error(MirVerificationErrorKind::Cancelled))
+        check_cancel(self.cancel)
     }
+}
+
+fn check_cancel(cancel: &CancellationToken) -> Result<(), MirVerificationError> {
+    cancel.check().map_err(|_| MirVerificationError {
+        function: None,
+        block: None,
+        instruction: None,
+        span: None,
+        kind: MirVerificationErrorKind::Cancelled,
+    })
 }

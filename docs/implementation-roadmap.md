@@ -687,6 +687,22 @@ with CI. Leave the measurement sequence and scope of 04 unchanged.
 
 ### Compiler correctness and lifetimes
 
+**07 · Local results.** [Both parent orders](scale-audit/b-sema.md#step-07--semantic-checking)
+now agree through the 2,049-trait rejection control. Known protocols use
+indexed candidates. [Grouped imports](scale-audit/a-frontend.md#step-07-measurement)
+share their spelling, including the directive. The [MIR queue](scale-audit/c-mir.md#step-07--input-verification-and-retained-slots)
+releases input analysis at verification and uses sparse rows when smaller.
+The [one-shot handoff](scale-audit/d-pipeline.md#step-07--one-shot-handoff)
+reduced peak requests from 467.72 to 421.59 MiB on the 05 input.
+Keep ordinary SDK borrowers, recursive limits, ordered verification and
+the small intrinsic bridge vector. Separate probes used independent
+changes on the baseline. No integrated throughput estimate follows.
+Inherited-call tests moved into their own module. A combined SDK test
+initially saw a stale ImportDirective in cached test artifacts (E0609).
+Rebuilding the HIR and Sema test artifacts resolved it. Focused HIR,
+Sema, analyzer, MIR and SDK controls passed along with structure,
+formatting, workspace Clippy and diff checks. Full tests remain in CI.
+
 **07 · Restore order-independent checking and shorten compiler lifetimes.**
 Use the 04–05 baseline. Resolve the first item before parallel checking.
 The remaining changes depend on observed work and live ownership.

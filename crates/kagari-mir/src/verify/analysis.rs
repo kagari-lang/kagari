@@ -14,33 +14,34 @@ use crate::{
     },
 };
 
-const MAX_RETAINED_WORD_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ANALYSIS_WORK: usize = 100_000_000;
 
-/// Per-function bounds on iterative analysis work and dense snapshot payloads.
+/// Per-function bounds on iterative analysis work and slot snapshot payloads.
 /// Block matrices are bounded by their own dimensions and never retained.
 #[derive(Default)]
 pub(super) struct Budget {
-    dense_bytes: usize,
+    retained_bytes: usize,
     work: usize,
 }
 
 impl Budget {
-    fn retain(
+    fn save(
         &mut self,
+        slots: &mut SlotSet,
         words: &[u64],
         context: Context<'_>,
-    ) -> Result<Box<[u64]>, MirVerificationError> {
-        let bytes = self.dense_bytes.saturating_add(size_of_val(words));
-        context.limit(
-            bytes,
-            MAX_RETAINED_WORD_BYTES,
-            "MIR retained analysis word bytes",
-        )?;
-        let mut retained = try_capacity(words.len(), context)?;
-        retained.extend_from_slice(words);
-        self.dense_bytes = bytes;
-        Ok(retained.into_boxed_slice())
+    ) -> Result<(), MirVerificationError> {
+        slots.save(
+            words,
+            |payload| {
+                let bytes = self.retained_bytes.saturating_add(payload);
+                context.limit(bytes, MAX_RETAINED_BYTES, "MIR retained analysis bytes")?;
+                self.retained_bytes = bytes;
+                Ok(())
+            },
+            || context.error(MirVerificationErrorKind::Allocation),
+        )
     }
 
     pub(super) fn work(
@@ -79,7 +80,7 @@ pub(super) fn build(
     entries.clear();
     live_entries(function, control, &mut entries, context, budget)?;
     record_liveness(function, &mut blocks, entries, context, budget)?;
-    observe::count("mir.dense_bytes", budget.dense_bytes);
+    observe::count("mir.retained_bytes", budget.retained_bytes);
     observe::count("mir.analysis_work", budget.work);
     Ok(FunctionAnalysis { blocks })
 }
@@ -147,7 +148,7 @@ fn build_points(
                     cursor = scope.parent;
                 }
                 let mut available = empty.clone();
-                available.save(&visible, |words| budget.retain(words, context))?;
+                budget.save(&mut available, &visible, context)?;
                 debug_available = Arc::new(available);
                 cached_scope = Some(scope);
             }
@@ -390,17 +391,13 @@ fn save(
     budget: &mut Budget,
 ) -> Result<(), MirVerificationError> {
     budget.work(state.len(), context)?;
-    point
-        .live
-        .save(state, |words| budget.retain(words, context))?;
+    budget.save(&mut point.live, state, context)?;
     if let Some(heap) = heap {
         budget.work(state.len() * 2, context)?;
         for ((root, &live), &heap) in roots.iter_mut().zip(state).zip(heap) {
             *root = live & heap;
         }
-        point
-            .roots
-            .save(roots, |words| budget.retain(words, context))?;
+        budget.save(&mut point.roots, roots, context)?;
     }
     Ok(())
 }
@@ -431,9 +428,7 @@ mod tests {
             ([3, 7, 1], &[0, 1, 64][..], &[0, 1, 63][..]),
             ([0, 0, 0], &[][..], &[][..]),
         ] {
-            slots
-                .save(&words, |words| budget.retain(words, context))
-                .unwrap();
+            budget.save(&mut slots, &words, context).unwrap();
             assert_eq!(
                 slots.temps().map(TempId::index).collect::<Vec<_>>(),
                 expected_temps
@@ -456,12 +451,31 @@ mod tests {
         let mut wide = SlotSet::empty(65535, 2);
         let mut words = vec![0; 1025];
         words[1024] = 1;
-        wide.save(&words, |words| budget.retain(words, context))
-            .unwrap();
+        budget.save(&mut wide, &words, context).unwrap();
         assert_eq!(wide.temps().next(), None);
         assert_eq!(wide.locals().collect::<Vec<_>>(), [LocalId::new(1)]);
-        // Only the second three-word snapshot requires storage beyond the inline set.
-        assert_eq!(budget.dense_bytes, 3 * size_of::<u64>());
+        // The second three-word snapshot costs as much in IDs as in words.
+        assert_eq!(budget.retained_bytes, 3 * size_of::<u64>());
+
+        // The fifth entry shares a word with the inline prefix. Keep its
+        // lower neighbours exactly once, including the local beyond u16.
+        words[0] = 0b111_0101;
+        words[1023] = 1 << 63;
+        budget.save(&mut wide, &words, context).unwrap();
+        assert_eq!(
+            wide.temps().map(TempId::index).collect::<Vec<_>>(),
+            [0, 2, 4, 5, 6]
+        );
+        assert_eq!(
+            wide.locals().map(LocalId::index).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert!(wide.contains_local(LocalId::new(1)));
+        assert!(!wide.contains_temp(TempId::new(1)));
+        assert_eq!(
+            budget.retained_bytes,
+            3 * size_of::<u64>() + 7 * size_of::<u32>()
+        );
     }
 
     #[test]

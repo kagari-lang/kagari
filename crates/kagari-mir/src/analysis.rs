@@ -9,7 +9,51 @@ const INLINE: usize = size_of::<[usize; 2]>() / size_of::<u32>();
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Slots {
     Inline { ids: [u32; INLINE], len: u8 },
+    Sparse(Box<[u32]>),
     Dense(Box<[u64]>),
+}
+
+impl Slots {
+    /// The two checked u16 domains bound the slot count and both byte products.
+    /// Stop counting as soon as an ID list would cost as much as the bitmap.
+    fn spill<E>(
+        words: &[u64],
+        mut count: usize,
+        next_word: usize,
+        charge: impl FnOnce(usize) -> Result<(), E>,
+        allocation_error: impl FnOnce() -> E,
+    ) -> Result<Self, E> {
+        let dense_bytes = size_of_val(words);
+        for word in &words[next_word..] {
+            if count * size_of::<u32>() >= dense_bytes {
+                break;
+            }
+            count += word.count_ones() as usize;
+        }
+        if count * size_of::<u32>() >= dense_bytes {
+            charge(dense_bytes)?;
+            let mut dense = Vec::new();
+            dense
+                .try_reserve_exact(words.len())
+                .map_err(|_| allocation_error())?;
+            dense.extend_from_slice(words);
+            return Ok(Self::Dense(dense.into_boxed_slice()));
+        }
+
+        charge(count * size_of::<u32>())?;
+        let mut sparse = Vec::new();
+        sparse
+            .try_reserve_exact(count)
+            .map_err(|_| allocation_error())?;
+        for (index, &word) in words.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                sparse.push((index * 64) as u32 + bits.trailing_zeros());
+                bits &= bits - 1;
+            }
+        }
+        Ok(Self::Sparse(sparse.into_boxed_slice()))
+    }
 }
 
 /// An immutable set of logical slots. Temporaries and locals have distinct namespaces.
@@ -32,11 +76,13 @@ impl SlotSet {
         }
     }
 
-    /// Seal a dense scratch row. Only low-population rows fit inline.
+    /// Keep small sets inline. Beyond that point a full frame bitmap
+    /// wins ties when each word represents two live slots on average.
     pub(crate) fn save<E>(
         &mut self,
         words: &[u64],
-        retain: impl FnOnce(&[u64]) -> Result<Box<[u64]>, E>,
+        charge: impl FnOnce(usize) -> Result<(), E>,
+        allocation_error: impl FnOnce() -> E,
     ) -> Result<(), E> {
         let mut ids = [0; INLINE];
         let mut len = 0;
@@ -44,7 +90,8 @@ impl SlotSet {
             let mut remaining = bits;
             while remaining != 0 {
                 if len == INLINE {
-                    self.slots = Slots::Dense(retain(words)?);
+                    let count = len + remaining.count_ones() as usize;
+                    self.slots = Slots::spill(words, count, index + 1, charge, allocation_error)?;
                     return Ok(());
                 }
                 ids[len] = (index * 64) as u32 + remaining.trailing_zeros();
@@ -79,6 +126,7 @@ impl SlotSet {
     fn contains(&self, index: usize) -> bool {
         match &self.slots {
             Slots::Inline { ids, len } => ids[..usize::from(*len)].contains(&(index as u32)),
+            Slots::Sparse(ids) => ids.binary_search(&(index as u32)).is_ok(),
             Slots::Dense(words) => words[index / 64] & (1 << (index % 64)) != 0,
         }
     }
@@ -86,6 +134,7 @@ impl SlotSet {
     fn indices(&self, start: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
         let (ids, range) = match &self.slots {
             Slots::Inline { ids, len } => (&ids[..usize::from(*len)], 0..0),
+            Slots::Sparse(ids) => (&ids[..], 0..0),
             Slots::Dense(_) => (&[][..], start..end),
         };
         ids.iter()
@@ -95,10 +144,11 @@ impl SlotSet {
     }
 
     #[cfg(debug_assertions)]
-    pub(crate) fn retained_words(&self) -> &[u64] {
+    pub(crate) fn retained_bytes(&self) -> usize {
         match &self.slots {
-            Slots::Inline { .. } => &[],
-            Slots::Dense(words) => words,
+            Slots::Inline { .. } => 0,
+            Slots::Sparse(ids) => size_of_val(&**ids),
+            Slots::Dense(words) => size_of_val(&**words),
         }
     }
 }

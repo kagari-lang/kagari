@@ -168,3 +168,40 @@ release discarded input analyses first. End one-shot ownership before
 session encoding. Keep shared views, exact origins and prior checked
 programs for edits, diagnostics and update validation. In 11 distinguish
 the two parser routes before attempting to share a physical view.
+
+## Step 07 · One-shot handoff
+
+The [one-shot package driver](../../crates/kagari/src/engine/source/driver/incremental.rs)
+captures the fingerprint before lowering. Stripped exports release the
+admitted compilation and checked graph once verified MIR owns the program.
+With source attachment the driver keeps the exact borrowed documents
+through artifact construction. Both routes release the checked owner
+before encoding session records. The caller still owns its SourceSession.
+SDK inspection, library projection and resident update paths retain their
+existing borrowers.
+
+One before/after comparison used the 05 cold incremental KBC configuration,
+allocator and host. The candidate isolates [MIR lifetime and storage](c-mir.md#step-07--input-verification-and-retained-slots)
+and this handoff on `be6d400a6`. Counts exclude subsequent Sema changes.
+
+| Requested memory (MiB) | Baseline | Candidate |
+| --- | ---: | ---: |
+| Input verification exit | 467.27 | 401.45 |
+| Final MIR | 414.21 | 414.08 |
+| Compact emission exit | 431.81 | 334.33 |
+| After MIR release | 238.65 | 140.85 |
+| Session encode exit | 287.92 | 191.36 |
+| Simultaneous maximum | 467.72 | 421.59 |
+
+Peak working set with instrumentation was 540.96 and 507.88 MiB. The
+maximum requested bytes shifted to final MIR linking. Payload charges
+across both verification traversals fell from 6,392,960 to 6,035,736
+bytes. Both runs verified 14,862 functions, processed 790,140 reachable
+points, intersected 1,561,207 words, retained 267 bodies and 199 MIR
+records and produced byte-identical KBC. This is a lifetime reduction.
+Gross requests remained about 8.62 GiB. No throughput claim follows.
+
+Focused controls covered retained text, rebinding against fresh builds,
+session cancellation, traps, logical roots, Watch visibility, Await,
+update evidence and wide-frame rejection. Parallel workers and native
+object emission need separate evidence in 15.

@@ -2,8 +2,8 @@
 
 [Audit index](README.md)
 
-Static review of `896408c6d`. The full build is the main path below. Counts are source-derived bounds or worked examples.
-No workload was run. [Roadmap 04–06](../implementation-roadmap.md#0406-measure-before-changing-ownership) owns stage measurements.
+The diagrams and C1–C3 findings describe the static review of `896408c6d`.
+[Step 07](#step-07--input-verification-and-retained-slots) records the implementation and measured controls.
 [07](../implementation-roadmap.md#compiler-correctness-and-lifetimes) owns lifetime changes before [15](../implementation-roadmap.md#1315-bound-parallel-work) schedules workers.
 
 ## Control flow
@@ -99,3 +99,47 @@ types versus repeated identical requests. Count comparisons separately from wrap
 If material at 04, replace the [owner vector](../../crates/kagari-compiler/src/source/lower/instances/state.rs#L21-L35)
 with insertion-ordered keyed storage before 15. Preserve the first origin and [processed index](../../crates/kagari-compiler/src/source/lower/interface_bridges.rs#L55-L88)
 through demand rounds, discard with the owner, and compare wrapper IDs and output with the baseline for each request order.
+
+## Step 07 · Input verification and retained slots
+
+On optimized programs [the linker](../../crates/kagari-mir/src/program.rs)
+still verifies inputs in source order. Each seal supplies any requested
+developer trace before [OptimizationInput](../../crates/kagari-mir/src/passes.rs)
+consumes it. The queue keeps checked records without their point analyses.
+The editable listing check borrows those original records and releases
+listings before transformations. Each transformed module requires a new
+seal and full point facts. Without passes the first seal goes straight
+to the final module vector. Sparse patches retain their existing local
+initializer and binding rules.
+
+The [rustc MIR pass guide](https://rustc-dev-guide.rust-lang.org/mir/passes.html)
+(live edition) orders readers before the query that takes a body. Kagari
+owns the input directly and can move it after validation. An invalid
+later module must still win over any earlier optimization failure.
+
+[Slots](../../crates/kagari-mir/src/analysis.rs) keep up to four IDs inline
+on x64. At overflow the checked two-u16 frame bounds the remaining
+population count. Stop counting once a bitmap wins or ties, then reserve
+exactly one payload. Otherwise store sorted u32 IDs. The existing 64 MiB
+per-function retained budget charges the chosen bytes. The iterative work
+limit, cancellation, root intersection and definite initialization still
+apply. Dense scratch remains proportional to the full frame width.
+
+One direct [save](../../crates/kagari-mir/src/verify/analysis.rs) control
+on the [05 machine](d-pipeline.md#step-05--windows-build-only-sample)
+used 32,768 temporary slots and 8,193 points in the default Cargo test
+profile. For each point set N equally spaced bits in both liveness and
+heap masks and accumulate the same function budget. Verify both populations.
+Four live references kept zero external bytes before and after. Five
+previously exhausted the budget on point 8,193. They now cost 327,720 bytes
+for all points. All 32,768 references still hit the limit on point 8,193.
+Each complete row pair still intersects 512 words. The wide-frame verifier
+test extends the dense interval because the growing and shrinking edges
+now cost less. The independent membership test crosses both a word and a
+u16 boundary in a sparse set.
+
+The [100k replay](d-pipeline.md#step-07--one-shot-handoff) recorded only
+20 intrinsic bridge requests and 100 key comparisons, counted at
+[the planner](../../crates/kagari-compiler/src/source/lower/instances.rs).
+Keep the ordered vector. An index would need evidence of greater signature
+diversity in a relevant workload.
