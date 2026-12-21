@@ -51,8 +51,9 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
         .facts();
     let mut imported = BTreeMap::new();
     for import in &root.names.imports.directives {
-        let [_, module, name] = import.segments.as_slice() else {
-            panic!("unexpected import: {:?}", import.segments);
+        let path = import.path.segments();
+        let &[_, module, name] = path.as_slice() else {
+            panic!("unexpected import: {path:?}");
         };
         let Some(ResolvedTarget::Source(target)) = import.resolution.target() else {
             panic!("{name} must resolve to source");
@@ -77,7 +78,7 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
             .declarations
             .definition(ResolvedName::Trait(id))
             .unwrap();
-        assert!(imported.insert(name.as_str(), definition.clone()).is_none());
+        assert!(imported.insert(name, definition.clone()).is_none());
     }
     assert_eq!(imported.len(), 35);
     let catalog = root.aggregates.scope(&Default::default()).unwrap();

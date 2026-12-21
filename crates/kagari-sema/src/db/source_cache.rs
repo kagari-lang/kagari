@@ -162,8 +162,8 @@ impl CachedDocument {
             let bytes = headers
                 .imports
                 .iter()
-                .flat_map(|import| &import.segments)
-                .map(String::len)
+                .flat_map(|import| import.path.segments())
+                .map(str::len)
                 .sum();
             observe::count("hir.import_bytes", bytes);
         }

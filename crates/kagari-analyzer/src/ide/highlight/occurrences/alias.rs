@@ -84,16 +84,15 @@ pub(super) fn classifies_alias(
                     }
                     continue;
                 }
-                if directive
-                    .segments
-                    .last()
-                    .is_none_or(|last| last != spelling)
-                {
+                if directive.path.terminal() != Some(spelling) {
                     continue;
                 }
-                names
-                    .catalog
-                    .absolute(&context, &directive.segments, hit.namespace, cancel)?
+                names.catalog.absolute(
+                    &context,
+                    &directive.path.segments(),
+                    hit.namespace,
+                    cancel,
+                )?
             }
             ImportKind::Glob => {
                 let Some(target) = directive.resolution.target() else {

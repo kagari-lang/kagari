@@ -660,11 +660,11 @@ impl NamespaceCatalog {
     pub fn absolute(
         &self,
         ctx: &LookupContext<'_>,
-        path: &[String],
+        path: &[&str],
         namespace: NameNamespace,
         cancel: &CancellationToken,
     ) -> Result<LookupResult, Cancelled> {
-        self.absolute_components(ctx, path.iter().map(String::as_str), namespace, cancel)
+        self.absolute_components(ctx, path.iter().copied(), namespace, cancel)
     }
 
     fn absolute_components<'a>(
@@ -1188,12 +1188,12 @@ impl NamespaceCatalog {
     pub(crate) fn path_dependencies(
         &self,
         importer: &SourceUnit,
-        path: &[String],
+        path: &[&str],
         dependencies: &mut BTreeSet<ModuleIdentity>,
     ) {
         let Some((package, components)) = self
             .module_for_unit(importer)
-            .and_then(|owner| self.package_path(owner, path.iter().map(String::as_str)))
+            .and_then(|owner| self.package_path(owner, path.iter().copied()))
         else {
             return;
         };

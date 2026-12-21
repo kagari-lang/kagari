@@ -146,16 +146,14 @@ pub(super) fn resolve_imports(
             unit,
             slot: u32::try_from(slot).expect("import capacity"),
         };
+        let path = &import.path.segments();
         if observe::enabled() {
-            observe::count(
-                "hir.directive_bytes",
-                import.segments.iter().map(String::len).sum(),
-            );
+            observe::count("hir.directive_bytes", path.iter().map(|s| s.len()).sum());
             observe::count("hir.directives", 1);
         }
         let mut directive = ImportDirective {
             id,
-            segments: import.segments.clone(),
+            path: Arc::clone(&import.path),
             kind: import_kind(&import.kind),
             span: source_location(module, Some(site.leaf)),
             root_span: source_location(module, Some(site.root)),
@@ -169,7 +167,6 @@ pub(super) fn resolve_imports(
             },
             direct_dependencies: BTreeSet::new(),
         };
-        let path = &directive.segments;
         catalog.path_dependencies(&unit, path, &mut directive.direct_dependencies);
         let categories: &[NameNamespace] = if matches!(import.kind, ImportLeaf::Glob) {
             &[NameNamespace::Type]
@@ -304,24 +301,11 @@ pub(super) fn resolve_imports(
         );
         // Prefix lookup observes namespaces even when the terminal fails (including
         // relative-root underflow). Keep those watcher inputs, not navigation hits.
-        for end in 1..=path.len() {
-            let prefix = &path[..end];
-            let terminal = end == path.len();
-            for &namespace in if terminal {
-                categories
-            } else {
-                &[NameNamespace::Type]
-            } {
-                let ctx = context.lookup.excluding(
-                    id,
-                    if matches!(directive.kind, ImportKind::Glob) {
-                        NameNamespace::Type
-                    } else {
-                        namespace
-                    },
-                );
-                catalog.absolute(&ctx, prefix, namespace, cancel)?;
-            }
+        // The terminal lookup above already recorded each selected category
+        // with this directive excluded from the same immutable catalog.
+        let ctx = context.lookup.excluding(id, NameNamespace::Type);
+        for end in 1..path.len() {
+            catalog.absolute(&ctx, &path[..end], NameNamespace::Type, cancel)?;
         }
         dependencies.extend(directive.direct_dependencies.iter().cloned());
         result.directives.push(directive);
@@ -372,7 +356,7 @@ fn expand_glob(
     let Some((ns, table)) = target else {
         diagnostics.push(import_error(
             DiagnosticKind::InvalidGlobTarget {
-                path: directive.segments.join("::"),
+                path: directive.path.segments().join("::"),
             },
             directive.span,
         ));

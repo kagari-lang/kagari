@@ -268,7 +268,7 @@ fn same_imports(
     }
     for (import, directive) in imports.iter().zip(&old.directives) {
         cancel.check()?;
-        if import.segments != directive.segments
+        if import.path != directive.path
             || import.visibility != directive.visibility
             || import_kind(&import.kind) != directive.kind
         {

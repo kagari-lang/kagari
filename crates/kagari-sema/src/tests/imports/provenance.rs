@@ -33,7 +33,9 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
         .imports
         .directives
         .iter()
-        .find(|directive| directive.segments == ["core", "option", "Option", "Some"])
+        .find(|directive| {
+            directive.path.segments().as_slice() == ["core", "option", "Option", "Some"]
+        })
         .expect("authored re-export of Option::Some");
     let site = reexport.span.unwrap();
     assert_eq!(site.file, analysis.source().id());

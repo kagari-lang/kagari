@@ -42,7 +42,7 @@ fn catalog_checks_exact_source_units_and_actual_prefix_membership() {
     let ctx = LookupContext::new(&unit);
     let root = graph
         .catalog
-        .absolute(&ctx, &["crate".into()], NameNamespace::Type, &cancel)
+        .absolute(&ctx, &["crate"], NameNamespace::Type, &cancel)
         .unwrap()
         .hit()
         .unwrap();
@@ -138,7 +138,7 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
             panic!("one recovered leaf expected for {text}");
         };
         assert_eq!(
-            import.segments,
+            import.path.segments().as_slice(),
             if path.is_empty() { vec![] } else { vec![path] }
         );
         assert_eq!(import.local_name(), (!path.is_empty()).then_some(path));
@@ -205,10 +205,7 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
     ));
     let importer = graph.catalog.unit_for_lowering(&left).unwrap();
     let ctx = LookupContext::new(&importer);
-    let path = [
-        left.source.module_identity().package().as_str().to_owned(),
-        "left".into(),
-    ];
+    let path = [left.source.module_identity().package().as_str(), "left"];
     assert!(matches!(
         graph
             .catalog

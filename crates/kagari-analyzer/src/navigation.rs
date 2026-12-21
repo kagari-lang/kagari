@@ -179,8 +179,9 @@ fn import_hits(
             if !at_offset(*span, offset) {
                 continue;
             }
-            let prefix = &directive.segments[..*end];
-            let terminal = *end == directive.segments.len();
+            let path = directive.path.segments();
+            let prefix = &path[..*end];
+            let terminal = *end == path.len();
             for namespace in NameNamespace::ALL {
                 if namespace == NameNamespace::Value
                     && (!terminal || matches!(directive.kind, ImportKind::Glob))

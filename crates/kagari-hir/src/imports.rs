@@ -1,9 +1,12 @@
 //! Immutable import syntax, scope bindings and qualified namespace identities.
 use crate::{
     collections::HashSet,
-    hir::ids::{
-        ConstId, EnumId, FunctionId, LoweringId, ModuleId, NativeTypeId, StaticId, StructId,
-        TraitId, TypeAliasId, VariantId,
+    hir::{
+        ids::{
+            ConstId, EnumId, FunctionId, LoweringId, ModuleId, NativeTypeId, StaticId, StructId,
+            TraitId, TypeAliasId, VariantId,
+        },
+        item::module::ImportPath,
     },
     imports::bindings::{LookupOutcome, PerNamespace},
     imports::scope::NameTable,
@@ -268,9 +271,9 @@ impl DirectiveResolution {
 pub struct ImportDirective {
     /// Source-unit/leaf identity used by binding provenance.
     pub id: DirectiveId,
-    /// Flattened written segments before normalization, excluding aliases/glob stars.
+    /// Shared written segments before normalization, excluding aliases/glob stars.
     /// Relative roots and package aliases retain their original spelling.
-    pub segments: Vec<String>,
+    pub path: Arc<ImportPath>,
     /// Named leaf with optional explicit alias, or glob.
     pub kind: ImportKind,
     /// Physical source site of this leaf, absent for a source-less re-export.

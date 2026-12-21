@@ -403,7 +403,7 @@ impl HeaderEncoder<'_> {
             Some(NameNamespace::Value) => 2,
         });
         self.visibility(import.visibility);
-        self.sequence(import.segments.iter().map(String::as_str), Self::text);
+        self.sequence(import.path.segments().into_iter(), Self::text);
         match &import.kind {
             ImportLeaf::Named { alias } => {
                 self.tag(0);

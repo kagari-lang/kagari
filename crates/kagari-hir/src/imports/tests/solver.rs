@@ -415,13 +415,7 @@ fn failed_relative_imports_observe_access_to_successful_prefixes() {
     let mut dependencies = Default::default();
     graph.catalog.path_dependencies(
         &graph.catalog.unit_for_lowering(module).unwrap(),
-        &[
-            "super".into(),
-            "super".into(),
-            "virtual_parent".into(),
-            "child".into(),
-            "missing".into(),
-        ],
+        &["super", "super", "virtual_parent", "child", "missing"],
         &mut dependencies,
     );
     assert_eq!(

@@ -482,7 +482,10 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
     );
     assert_eq!(module.headers.uses.len(), 1);
     assert_eq!(module.headers.uses[0].imports, 0..2);
-    assert_eq!(module.headers.imports[0].segments, ["sample", "first"]);
+    assert_eq!(
+        module.headers.imports[0].path.segments().as_slice(),
+        ["sample", "first"]
+    );
     assert_eq!(module.headers.imports[1].local_name(), Some("other"));
     for (fact, expected) in [
         (&rest[0], "#[meta]\nuse sample::{ first, second as other };"),

@@ -66,6 +66,27 @@ owned bytes separately from hashing and lookup visits. Preserve namespace
 exclusion, [recovery sites](../../crates/kagari-hir/src/imports/tests/provenance.rs#L100-L151)
 and [failed-prefix dependencies](../../crates/kagari-hir/src/imports/tests/solver.rs#L363-L385).
 
+### Step 07 measurement
+
+The [Rust 1.90 AST](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_ast/src/ast.rs)
+keeps a prefix and nested use trees. Kagari also publishes a flat set
+of resolved leaves across snapshots. [ImportPath](../architecture/hir.md#structured-import-paths-and-source-sites)
+therefore shares parents and leaves independently of their source view.
+Lowering polls between children and iterates without a child list.
+Each solve borrows names and records the terminal lookup once per category.
+Only proper prefixes require the additional watcher pass. Keep failed
+prefixes, glob fallback and independent provenance for each alias.
+
+On Windows x64 i9-12900K, Rust 1.100.1 MSVC, default test profile and
+Cargo parallelism, one fresh HIR lowering per side against `1fa519541`.
+Generate `use p…p::{x0,…,x4095};` with 4,096 ASCII prefix bytes.
+Assert every local name and prefix, keeping all leaves alive. Count
+distinct addresses of the first segment. This gave 4,096 → 1 allocations
+and 16,777,216 → 4,096 prefix payload bytes. No claim about total heap
+or timing. Long full paths still cost hashing and lookup visits.
+The [05 view experiment](d-pipeline.md#resident-ownership-control)
+distinguishes external snapshots from the session cache.
+
 ## A2 · High priority · Old edits compete with active source products
 
 **Confirmed retention mechanism.** The [editor context](../../crates/kagari-analyzer/src/coordinator.rs#L227-L266)

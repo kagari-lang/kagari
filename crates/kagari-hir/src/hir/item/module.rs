@@ -2,7 +2,49 @@
 
 use crate::hir::ids::{ModuleId, UseId};
 use kagari_types::{names::NameNamespace, visibility::Visibility};
-use std::ops::Range;
+use smallvec::SmallVec;
+use std::{ops::Range, sync::Arc};
+
+/// One authored use-tree node. Children share their group's written prefix.
+/// This owns no source view or resolution result.
+#[derive(Debug)]
+pub struct ImportPath {
+    pub(crate) parent: Option<Arc<ImportPath>>,
+    pub(crate) names: SmallVec<[String; 1]>,
+}
+
+impl ImportPath {
+    /// Flatten borrowed names in source order, including relative roots.
+    pub fn segments(&self) -> SmallVec<[&str; 4]> {
+        let mut path = SmallVec::new();
+        let mut node = Some(self);
+        while let Some(part) = node {
+            path.extend(part.names.iter().rev().map(String::as_str));
+            node = part.parent.as_deref();
+        }
+        path.reverse();
+        path
+    }
+
+    pub fn terminal(&self) -> Option<&str> {
+        let mut node = Some(self);
+        while let Some(part) = node {
+            if let Some(last) = part.names.last() {
+                return Some(last);
+            }
+            node = part.parent.as_deref();
+        }
+        None
+    }
+}
+
+impl PartialEq for ImportPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.segments() == other.segments()
+    }
+}
+
+impl Eq for ImportPath {}
 
 /// A child module header stored in its parent's ModuleItems.modules, not the child HIR.
 ///
@@ -46,17 +88,17 @@ pub struct UseDecl {
 /// ```text
 /// pub use pkg::math::{sum as add, value, ops::*};
 /// imports = [
-///     Import { visibility: Public, segments: ["pkg", "math", "sum"],
+///     Import { visibility: Public, path: ["pkg", "math", "sum"],
 ///              kind: Named { alias: Some("add") } },
-///     Import { visibility: Public, segments: ["pkg", "math", "value"],
+///     Import { visibility: Public, path: ["pkg", "math", "value"],
 ///              kind: Named { alias: None } },
-///     Import { visibility: Public, segments: ["pkg", "math", "ops"],
+///     Import { visibility: Public, path: ["pkg", "math", "ops"],
 ///              kind: Glob },
 /// ]
 /// local_name() -> Some("add"), Some("value"), None respectively
 /// ```
 ///
-/// `segments` retain the flattened written path, not a normalized or resolved target.
+/// `path.segments()` returns the flattened written path, not a normalized or resolved target.
 /// `ImportSite::leaf` is the terminal use-tree leaf token range (including its alias when
 /// present); `ImportSite::root` is the outer use-tree token range, here
 /// `pkg::math::{sum as add, value, ops::*}`, excluding `pub use` and the semicolon.
@@ -74,7 +116,7 @@ pub struct Import {
     pub visibility: Visibility,
     /// Accumulated written segments, including relative roots; a glob excludes `*`.
     /// Recovery may leave this empty. Aliases are stored in `kind`, not this path.
-    pub segments: Vec<String>,
+    pub path: Arc<ImportPath>,
 }
 
 /// The terminal form of a flattened Import, independent of path and visibility.
@@ -104,7 +146,7 @@ impl Import {
     pub fn local_name(&self) -> Option<&str> {
         match &self.kind {
             ImportLeaf::Named { alias: Some(alias) } => (alias != "_").then_some(alias.as_str()),
-            ImportLeaf::Named { alias: None } => self.segments.last().map(String::as_str),
+            ImportLeaf::Named { alias: None } => self.path.terminal(),
             ImportLeaf::Glob => None,
         }
     }

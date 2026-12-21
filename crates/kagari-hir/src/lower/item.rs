@@ -22,7 +22,7 @@ use crate::{
                 TraitDef, TraitMethod, TraitRef,
             },
             function::{Function, FunctionImplementation, FunctionKind, Param},
-            module::{Import, ImportLeaf, ModuleDecl, UseDecl as HirUseDecl},
+            module::{Import, ImportLeaf, ImportPath, ModuleDecl, UseDecl as HirUseDecl},
             source_map::{DeclarationSite, UseSite},
             storage::{ConstItem, ConstOwner, StaticItem},
         },
@@ -49,6 +49,8 @@ use kagari_syntax::ast::{
 use kagari_types::{variant::VariantShape, visibility::Visibility};
 
 use kagari_base::span::Span;
+use smallvec::SmallVec;
+use std::sync::Arc;
 
 fn lower_visibility(visibility: AstVisibility) -> Visibility {
     match visibility {
@@ -224,38 +226,47 @@ impl Lowerer {
         });
     }
 
-    /// Flattens a recursive use tree by extending a copied prefix for each child.
+    /// Shares each written prefix while retaining separate leaf sites.
     ///
     /// For `use a::{b, c::d as e}`, leaves become `a::b`/`b` and `a::c::d`/`e`.
-    /// `base` contains written segments. Only leaves
+    /// `parent` contains written segments. Only leaves
     /// allocate imports; this traversal does not resolve names or generate namespace
     /// member imports. Recovery without a root tree yields no leaf.
     fn lower_use_tree(
         &mut self,
         visibility: Visibility,
-        base: Option<Vec<String>>,
+        parent: Option<Arc<ImportPath>>,
         tree: &Ast<'_, UseTree>,
     ) {
-        let mut path = base.unwrap_or_default();
+        let mut names = SmallVec::new();
         if let Some(local) = tree.path() {
             for segment in local.segments() {
                 if let Some(name) = segment.text() {
-                    path.push(name);
+                    names.push(name);
                 }
             }
         }
-        let nested = tree.nested_trees().collect::<Vec<_>>();
-        if nested.is_empty() {
+        let path = Arc::new(ImportPath { parent, names });
+        let mut nested = tree.nested_trees().peekable();
+        if nested.peek().is_none() {
             self.lower_import(visibility, path, tree);
-        } else {
-            for child in nested {
-                self.lower_use_tree(visibility, Some(path.clone()), &child);
+            return;
+        }
+        for child in nested {
+            if self.cancel.check().is_err() {
+                break;
             }
+            self.lower_use_tree(visibility, Some(Arc::clone(&path)), &child);
         }
     }
 
     /// Stores one leaf; public members derive from resolved bindings.
-    fn lower_import(&mut self, visibility: Visibility, path: Vec<String>, tree: &Ast<'_, UseTree>) {
+    fn lower_import(
+        &mut self,
+        visibility: Visibility,
+        path: Arc<ImportPath>,
+        tree: &Ast<'_, UseTree>,
+    ) {
         let explicit = tree.alias().and_then(|alias| alias.text());
         let glob = tree.is_glob();
 
@@ -271,7 +282,7 @@ impl Lowerer {
             } else {
                 ImportLeaf::Named { alias: explicit }
             },
-            segments: path,
+            path,
         });
     }
 

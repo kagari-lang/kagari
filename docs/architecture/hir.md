@@ -806,8 +806,9 @@ No backend resolves source fields or introduces a special update/default operati
 ## Structured import paths and source sites
 
 [Import](../../crates/kagari-hir/src/hir/item/module.rs) and
-[ImportDirective](../../crates/kagari-hir/src/imports.rs) retain flattened
-written paths as `segments: Vec<String>`. For example, inside module `pkg::app`:
+[ImportDirective](../../crates/kagari-hir/src/imports.rs) share one immutable
+`ImportPath` per written leaf. Inside module `pkg::app`, `path.segments()`
+returns the following borrowed names.
 
 ```text
 use super::api::{sum as add, ops::*};
@@ -816,8 +817,11 @@ module.headers.imports[0]: segments = ["super", "api", "sum"], Named { alias: So
 module.headers.imports[1]: segments = ["super", "api", "ops"], Glob
 ```
 
-[Item lowering](../../crates/kagari-hir/src/lower/item.rs) copies accumulated
-segments at group branches, preserving leaf order. Each leaf becomes
+[Item lowering](../../crates/kagari-hir/src/lower/item.rs) allocates the written
+`super::api` node once. Both leaves refer back to that node. A path
+retains only its own names and ancestors, so a surviving directive cannot
+keep a syntax tree or its siblings alive. Equality and fingerprinting use
+the flattened spellings across edits. Each leaf becomes
 one directive identified by its `SourceUnit` and import slot. The alias is not a
 path segment: `local_name()` selects it, otherwise the named terminal; a glob has
 no local name and excludes `*` from its path. Glob expansion contributes bindings,
