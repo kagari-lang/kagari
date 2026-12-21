@@ -44,14 +44,14 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         (
             core,
             BackendCounts {
-                aot: 20,
+                aot: 25,
                 ..Default::default()
             },
         ),
         (
             other,
             BackendCounts {
-                interpreted: 20,
+                interpreted: 25,
                 ..Default::default()
             },
         ),
@@ -105,6 +105,13 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         ] {
             assert_eq!(actor.call(classify, (ch,)).unwrap(), result);
         }
+        let transfer = program.bind::<(u64, u64, u64), i32>("transfer").unwrap();
+        assert_eq!(actor.call(transfer, (2, 3, 0)).unwrap(), 0);
+        for bad in [(1 << 32, 0, 1), (0, 3, 1), (1, 1, u64::MAX)] {
+            let error = actor.call(transfer, bad).unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+        }
+        assert_eq!(actor.call(transfer, (1, 2, 1)).unwrap(), -7);
         assert_eq!(actor.take_backend_observation(), Some(expected));
         actor.start_backend_observation();
         assert_eq!(actor.call(ordinary, (41,)).unwrap(), 42);

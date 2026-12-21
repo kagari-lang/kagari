@@ -3,9 +3,10 @@
 //! and the boundary between enclosing and method arguments.
 
 use super::{
-    Adapter, NativeBindings, NativeInvoker, NativeLinkFault, ResultEncoding, callbacks,
-    storage::ManagedStorage,
+    Adapter, NativeBindings, NativeInvoker, NativeLinkFault, ResultEncoding, ScalarPrimitive,
+    callbacks, storage::ManagedStorage,
 };
+use crate::native::array::ArrayOperation;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
@@ -15,7 +16,11 @@ use kagari_bytecode::{
     program::{CompactProgram, CompactTarget, contract::Native},
 };
 use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, jit::InstalledOp,
+    declarations::native::BufferMethod,
+    exec_types::ConcreteFunctionIdentity,
+    heap::ArrayKind,
+    ids::FunctionRef,
+    jit::{InstalledOp, Intrinsic, JitSlot},
     layout::storage::PackedEnums,
 };
 use kagari_types::{
@@ -23,14 +28,68 @@ use kagari_types::{
     ty::{Ty, substitution::TypeSubstitution},
 };
 
+impl ScalarPrimitive {
+    fn lower(self, dst: u32) -> InstalledOp {
+        match self {
+            Self::Text(query) => InstalledOp::Intrinsic(Intrinsic::Text(query), dst),
+            Self::Character(query) => InstalledOp::Intrinsic(Intrinsic::Character(query), dst),
+            Self::Numeric(method) => InstalledOp::Intrinsic(Intrinsic::Numeric(method), dst),
+            Self::StringLength | Self::ArrayLength => {
+                InstalledOp::Intrinsic(Intrinsic::Length, dst)
+            }
+            Self::Read(element) => InstalledOp::ReadScalar(element, dst),
+        }
+    }
+}
+
+impl NativeInvoker {
+    /// Both adapters prove equal layouts. Keep managed slots on the heap
+    /// path, and leave zero-width representations to Runtime.
+    pub(crate) fn range_move(&self) -> Option<InstalledOp> {
+        let (storage, within) = match self {
+            Self::Array(array) if matches!(array.operation, ArrayOperation::CopyWithin) => {
+                (array.storage, true)
+            }
+            Self::Buffer(buffer) if buffer.operation == BufferMethod::Copy => {
+                (buffer.storage, false)
+            }
+            _ => return None,
+        };
+        let element = storage.physical();
+        (element != ArrayKind::Ref && element.width() != 0)
+            .then_some(InstalledOp::CopyRange { element, within })
+    }
+
+    /// Project only direct scalar replies. Buffer holes and packed enum
+    /// carriers need their installed reference or group result instead.
+    pub(crate) fn scalar_op(&self, dst: u32) -> Option<InstalledOp> {
+        match self {
+            Self::Scalar(kind) => Some(kind.lower(dst)),
+            Self::Buffer(buffer) => match (buffer.operation, buffer.storage.logical()) {
+                (BufferMethod::Capacity, _) => Some(InstalledOp::Intrinsic(Intrinsic::Length, dst)),
+                (BufferMethod::Read, kind)
+                    if !matches!(
+                        kind,
+                        ArrayKind::Unit | ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide
+                    ) =>
+                {
+                    Some(InstalledOp::ReadScalar(kind, dst))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 impl NativeBindings {
     // Link still authorizes each import. The same verified product owns
     // physical array layouts in both the offline and installed projection.
-    pub(crate) fn offline_scalar(
+    pub(crate) fn offline_op(
         &self,
         import: &Native,
         layouts: &PackedEnums,
-        dst: u32,
+        result: JitSlot,
     ) -> Option<InstalledOp> {
         if !import.callbacks.is_empty() || import.result_adapter.is_some() {
             return None;
@@ -57,7 +116,11 @@ impl NativeBindings {
         if !matches!(encoding, ResultEncoding::Direct) {
             return None;
         }
-        invoker.scalar_op(dst)
+        match result {
+            JitSlot::Scalar(dst) => invoker.scalar_op(dst),
+            JitSlot::Empty => invoker.range_move(),
+            _ => None,
+        }
     }
 
     pub(crate) fn permits_member(

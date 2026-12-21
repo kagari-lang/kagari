@@ -1,6 +1,7 @@
 //! Short, non-collecting accesses to admitted Runtime banks.
 //! Never retain a bank base or interior pointer across a stateful callback.
 
+mod bulk;
 mod numeric;
 mod text;
 
@@ -361,6 +362,10 @@ impl BodyLowering<'_> {
         self.poll_call(pc)?;
         if let InstalledOp::Intrinsic(op, dst) = kind {
             self.intrinsic(pc, op, args, dst)?;
+            return self.retire_staged();
+        }
+        if let InstalledOp::CopyRange { element, within } = kind {
+            self.copy_range(pc, args, element, within)?;
             return self.retire_staged();
         }
         let receiver = u32::from(args.ref_base);

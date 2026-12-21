@@ -55,7 +55,8 @@ paths, including loop-carried arguments, agree. An equivalent sign
 test must trap at the checked operation's original word and width.
 
 Once imports are linked, exact installed adapters may authorize length, capacity,
-packed reads, Buffer reads and writes, and width-specific square roots.
+packed reads, Buffer reads and writes, numeric and character operations,
+immutable text queries and checked range moves.
 This route requires the exact active installation without exclusions
 or sticky failure. Both cancellation modes use the same route. When
 enabled, the call poll precedes the operation. It requires no spare
@@ -681,6 +682,15 @@ arguments. Two destinations retaining it see one identity. The bypass
 preserves each call poll and clears the unused home. The physical path
 can repeat only total reads and calculations without observable effects.
 No proof survives a change of the selected implementation.
+
+An installed Array copy_within or Buffer copy with nonzero root-free
+storage can use a [single range move](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/bulk.rs).
+The verified input and output have identical element layouts. Check each
+full-width start against its own length and count against the remaining
+extent before writing anything. Trap at the original call word on failure.
+Preserve overlap and holes, including aliases through distinct roots.
+The move cannot collect or call Script. Keep managed edges under Runtime
+ownership. A [Core-dependent AOT export](aot.md) uses the same proof.
 
 A linked Buffer operation must preserve vacant-slot faults, full-width
 bounds, storage and parking checks. Publish a loaded reference before

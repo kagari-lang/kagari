@@ -9,9 +9,9 @@ The [execution contract](spec/execution.md), [backend contract](spec/codegen-bac
 and [JIT ABI](spec/jit.md) describe the running system until the corresponding
 migrations land. The [product decisions](#product-decisions) govern the target.
 
-**Next implementation work** starts with [NI01–NI06](#standard-library-intrinsics)
-before the next 04 series. NI checkpoints use this plan's existing owners
-and feed the later NA acceptance work.
+[NI01–NI06](#standard-library-intrinsics) precede the new 04 series.
+Use the [same-machine comparison](#same-machine-replay) for later NA
+acceptance. Start a fresh 04 measurement on the integrated revision.
 
 The [runtime workload plan](native-runtime-workloads-plan.md) tracks the
 workload experiments and platform evidence. Follow the [single-machine
@@ -675,7 +675,7 @@ matrix remain CI gates. Executable SSA remains open.
 
 ### Standard library intrinsics
 
-**NI01–NI06 implemented locally. Final comparison in progress.** The [roadmap](implementation-roadmap.md#implementation-order)
+**NI01–NI06 passed local acceptance.** The [roadmap](implementation-roadmap.md#implementation-order)
 owns scheduling. The [audit of 493 declarations](#standard-library-native-calls)
 and the matched probes are starting evidence. No migration quota follows
 from the counts. Optimize the operation that survives in the caller.
@@ -705,7 +705,7 @@ The two operations have different effects and tests.
    Script inlining under the same lifetime rules. A fixed library can still
    call a replaceable user function.
 4. **Exec** owns the shared operation and its effects. Preserve the
-   [total scalar contract](../crates/kagari-exec/src/jit.rs#L742) of
+   [total scalar contract](../crates/kagari-exec/src/jit.rs#L751) of
    `Intrinsic`. Represent fallible operations with checked operands,
    explicit fault edges or existing checked accesses. Keep stores, GC
    barriers, allocating helpers and reentry visible. A Native leaf may
@@ -724,9 +724,9 @@ The two operations have different effects and tests.
 
 #### Priority work before 04
 
-Run NI01, then NI02. Use the resulting controls and facts for NI03–NI05.
-Complete those checks before migrating the corresponding library bodies
-in NI06. Each phase compares the same inputs before and after the change.
+NI01 and NI02 supplied the controls and binding evidence for NI03–NI05.
+NI06 used those measurements to select the library migrations.
+The following contracts describe the scope of the local comparison.
 
 | Phase | Change and exit evidence |
 | --- | --- |
@@ -866,7 +866,8 @@ outgoing banks and checking cancellation before result publication.
 [Scalar lowering](../crates/kagari-runtime/src/native/binding.rs) maps the
 prepared identity to Exec once. The JIT uses the actual linked adapter.
 [Offline compilation](../crates/kagari/src/program/aot.rs) selects exact
-direct scalar adapters from the trusted Core registration. NI05 also projects scalar reads and lengths with the verified product’s
+direct scalar adapters from the trusted Core registration. NI05 also
+projects scalar reads and lengths with the verified product’s
 Array and Buffer layouts. Callback plans still require installation. LLVM retains general calls.
 
 As in the [.NET 9 version boundary](#implementation-precedents), a whole
@@ -982,8 +983,9 @@ a safepoint. These finite operations retain call cancellation under
 retention checks, managed writes or GC. AOT uses the same adapter selection
 for direct scalar reads as JIT, with the verified product’s storage facts.
 The actual installation still authorizes the import. JIT and VM reuse
-checked overlap-safe moves. AOT moves still need the installed slot and
-replay through Runtime.
+checked overlap-safe moves. Initially AOT replayed them through Runtime.
+The [range comparison](#ni06-range-moves-and-final-comparison) below
+removes that dependency for root-free copies.
 
 Two reserved 1 MiB appends now perform three general calls on each
 engine including setup, down from over two million. The destination
@@ -1071,12 +1073,274 @@ Both passed after recompilation against the completed images. Export,
 independent bytecode, swapped or stale provider rejection, actual JIT,
 stripped AOT and reload tests sampled the affected boundaries.
 
+#### NI06 range moves and final comparison
+
 The first final comparison exposed an extra cost on the JIT Buffer
 copy path (13.04 to 15.04 ns for a 64-byte overlap). Both routes use one
 leaf, but staging and resolving two kinds of move in that leaf remains
-unnecessary. Offline array copy still made 4096 general calls. Revisit
-the shared move before final acceptance, retaining full-width checks
-and Runtime for unsupported storage.
+unnecessary. Offline array copy still made 4096 general calls. The
+[linked invoker](../crates/kagari-runtime/src/native/binding/link.rs)
+now supplies a store for CopyWithin and Buffer copy with a nonzero
+root-free physical width. Moving projection to this owner also kept the
+binding module below the structure limit. As in Rust 1.100.1's
+[overlapping copy](https://doc.rust-lang.org/std/ptr/fn.copy.html),
+the [lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/bulk.rs)
+moves the physical bytes, including vacant slots. The verified storage
+layout proves width. Check both dynamic lengths before computing addresses.
+Use the context's memmove entry so that an offline DLL carries no host
+address. No writes precede either check. There is no replay after commit.
+Managed slots stay with Runtime. Tests cover a distinct destination,
+zero count at both ends, overflow, aliasing, original fault propagation
+and unchanged state after rejection. See the [JIT contract](spec/jit.md).
+
+##### Same-machine replay
+
+Use the [corrected baseline](#ni05-text-and-storage) and [NI01 protocol](#ni01-local-control).
+The single change after final timing was moving the same projection
+methods to the link module. All nine timing sets and six diagnostic sets
+ran on both revisions. Each timing set checks results and observed routes
+on the same exported bytes. No interpreted entries appeared in either
+compiled route. These are warm medians in ns per iteration (before → after).
+Other sizes and corpora are sampled below. Small differences need repeated
+processes to interpret. Names follow the [scalar](../benchmarks/examples/intrinsics/scalar.kgr)
+and [memory](../benchmarks/examples/intrinsics/memory.kgr) inputs. The
+helper and expression controls can have narrower input domains than
+the library functions. A lower time does not establish fault equivalence.
+
+| 65536 · ns per iteration | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| imin_lib | 67.84 → 38.68 | 67.97 → 0.83 | 68.53 → 1.04 |
+| imin_fn | 60.75 → 59.78 | 0.74 → 0.73 | 175.76 → 176.27 |
+| imin_expr | 31.91 → 34.52 | 0.74 → 0.74 | 1.06 → 1.05 |
+| clip_lib | 68.26 → 40.03 | 68.22 → 0.94 | 69.33 → 1.22 |
+| clip_fn | 64.50 → 65.79 | 0.83 → 0.81 | 181.53 → 174.44 |
+| clip_expr | 35.89 → 40.05 | 0.84 → 0.84 | 1.16 → 1.13 |
+| absval_lib | 66.01 → 39.06 | 67.21 → 0.83 | 69.01 → 0.99 |
+| absval_fn | 69.24 → 70.18 | 1.06 → 1.03 | 175.24 → 172.70 |
+| absval_expr | 44.20 → 48.41 | 1.06 → 1.06 | 1.45 → 1.44 |
+| rotate_lib | 84.66 → 54.53 | 81.48 → 0.78 | 81.22 → 1.15 |
+| rotate_fn | 74.00 → 74.78 | 0.81 → 0.78 | 170.12 → 167.88 |
+| rotate_expr | 50.83 → 52.11 | 0.79 → 0.77 | 1.35 → 1.34 |
+| saturate_lib | 70.68 → 47.88 | 70.49 → 0.88 | 69.97 → 1.06 |
+| saturate_fn | 72.30 → 75.71 | 0.97 → 0.94 | 173.17 → 172.42 |
+| saturate_expr | 49.74 → 52.51 | 1.89 → 1.80 | 1.08 → 1.07 |
+| ascii_lib | 73.84 → 45.57 | 69.97 → 1.51 | 71.56 → 1.37 |
+| ascii_fn | 77.98 → 77.18 | 1.80 → 1.72 | 179.37 → 180.56 |
+| ascii_expr | 49.71 → 55.01 | 1.55 → 1.73 | 1.51 → 1.59 |
+| empty_lib | 82.55 → 52.12 | 68.49 → 0.96 | 69.84 → 1.08 |
+| empty_fn | 115.32 → 90.30 | 1.11 → 1.35 | 247.03 → 178.25 |
+| empty_expr | 77.35 → 57.80 | 0.96 → 0.93 | 56.95 → 1.18 |
+| sqrtval_lib | 62.95 → 37.10 | 1.23 → 1.23 | 64.24 → 1.23 |
+| sqrtval_fn | 88.70 → 65.18 | 1.23 → 1.21 | 238.42 → 169.03 |
+| sinval_lib | 78.26 → 78.42 | 83.56 → 81.05 | 82.14 → 82.21 |
+| sinval_fn | 106.42 → 107.33 | 176.28 → 177.41 | 261.02 → 259.55 |
+| imin_gen | 61.70 → 62.18 | 0.80 → 0.82 | 176.59 → 173.90 |
+| rotate_gen | 94.98 → 92.94 | 0.79 → 0.77 | 171.38 → 169.15 |
+| saturate_gen | 74.22 → 79.18 | 0.97 → 0.98 | 175.15 → 180.61 |
+| clip_gen | 70.48 → 74.48 | 207.04 → 0.84 | 179.65 → 178.85 |
+| wrap_lib | 75.66 → 49.95 | 72.91 → 0.75 | 72.89 → 1.01 |
+| wrap_fn | 74.37 → 77.83 | 0.77 → 0.75 | 170.58 → 170.03 |
+| wrap_expr | 49.63 → 53.80 | 0.76 → 0.76 | 1.24 → 1.26 |
+| checked_lib | 132.83 → 134.67 | 79.99 → 77.82 | 246.75 → 250.09 |
+| checked_fn | 63.27 → 64.34 | 0.84 → 0.83 | 173.65 → 173.60 |
+| checked_expr | 37.76 → 42.46 | 0.82 → 0.81 | 1.21 → 1.22 |
+| fclip_lib | 73.20 → 48.45 | 68.72 → 1.07 | 69.50 → 1.39 |
+| fclip_fn | 75.23 → 77.15 | 1.01 → 1.02 | 174.53 → 179.49 |
+| fclip_expr | 48.81 → 54.62 | 1.05 → 1.00 | 1.36 → 1.38 |
+| clip_valid | 66.68 → 67.75 | 0.82 → 0.80 | 174.53 → 185.07 |
+
+| dynamic · ns per iteration | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| dynamic_guard | 68.72 → 72.35 | 190.82 → 0.95 | 173.63 → 171.04 |
+| dynamic_lib | 69.32 → 45.28 | 64.68 → 1.03 | 65.63 → 1.44 |
+
+| mixed · ns per iteration | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| bytescan | 2,155 → 1,494 | 1,827 → 9.64 | 4,017 → 2,460 |
+| charscan | 2,352 → 1,363 | 2,388 → 23.17 | 4,244 → 2,019 |
+| tokens | 2,273 → 1,588 | 1,826 → 9.91 | 4,001 → 2,506 |
+| boundary | 103.52 → 43.77 | 70.68 → 2.29 | 123.07 → 2.56 |
+| length | 44.04 → 16.50 | 0.49 → 0.46 | 54.83 → 0.64 |
+| count | 51.90 → 21.53 | 70.12 → 6.03 | 69.39 → 6.05 |
+| prefix | 64.09 → 31.66 | 66.06 → 2.59 | 65.50 → 2.34 |
+| suffix | 65.60 → 32.03 | 66.38 → 3.30 | 66.26 → 3.08 |
+| compare | 69.34 → 72.90 | 198.41 → 199.66 | 180.13 → 178.56 |
+| search | 186.40 → 189.70 | 303.30 → 303.54 | 249.34 → 252.29 |
+| split | 2,047 → 1,623 | 1,257 → 976.02 | 2,924 → 2,088 |
+| lines | 1,370 → 1,170 | 1,345 → 1,228 | 1,994 → 1,720 |
+| slice | 176.15 → 121.83 | 123.71 → 127.86 | 229.18 → 121.07 |
+| concat | 2,512 → 154.59 | 2,474 → 271.90 | 4,553 → 394.53 |
+| interpolate | 158.86 → 122.95 | 181.49 → 173.36 | 234.86 → 175.05 |
+| append | 975.49 → 243.99 | 911.01 → 250.17 | 1,564 → 611.48 |
+| growth | 1,210 → 246.66 | 911.77 → 251.27 | 1,572 → 599.68 |
+| arraycopy | 58.94 → 35.55 | 62.09 → 4.91 | 61.69 → 4.76 |
+| buffered | 67.85 → 52.71 | 13.04 → 4.88 | 117.94 → 4.93 |
+
+| large · ns per iteration | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| append | 67,618,450 → 227,200 | 70,639,600 → 238,600 | 69,364,700 → 250,850 |
+| growth | 78,855,600 → 339,800 | 70,939,200 → 335,350 | 69,882,000 → 356,650 |
+
+| Other JIT sizes, ns | 1,031 | 32,768 | 131,072 |
+| --- | ---: | ---: | ---: |
+| imin_lib | 70.03 → 1.46 | 68.76 → 0.84 | 67.54 → 0.84 |
+| clip_gen | 209.80 → 1.55 | 206.25 → 0.85 | 202.87 → 0.84 |
+| clip_lib | 70.22 → 1.55 | 68.37 → 0.94 | 67.77 → 0.94 |
+| sqrtval_lib | 1.46 → 1.55 | 1.25 → 1.22 | 1.21 → 1.23 |
+| ascii_lib | 71.97 → 2.04 | 69.90 → 1.50 | 70.20 → 1.54 |
+| empty_lib | 69.93 → 1.84 | 68.68 → 0.95 | 69.88 → 0.95 |
+
+| Other corpora, ns | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| ascii bytescan | 1657.32 → 1086.04 | 1301.86 → 6.25 | 3115.41 → 1959.86 |
+| ascii charscan | 2381.30 → 1324.73 | 2324.95 → 21.14 | 4214.75 → 1992.33 |
+| ascii search | 187.04 → 185.55 | 307.13 → 298.61 | 249.78 → 242.33 |
+| ascii split | 2066.58 → 1636.08 | 1256.52 → 970.70 | 2932.64 → 2067.70 |
+| ascii append | 778.44 → 247.19 | 723.27 → 244.38 | 1360.86 → 666.31 |
+| ascii concat | 2117.51 → 160.69 | 2052.73 → 267.73 | 4039.87 → 402.81 |
+| emoji bytescan | 2696.75 → 1774.27 | 2260.40 → 11.77 | 4993.02 → 3002.76 |
+| emoji charscan | 2346.95 → 1337.60 | 2421.19 → 22.53 | 4343.63 → 2077.03 |
+| emoji search | 186.94 → 186.69 | 317.77 → 290.50 | 252.10 → 247.93 |
+| emoji split | 2046.48 → 1638.09 | 1272.58 → 999.54 | 2863.01 → 2062.48 |
+| emoji append | 1187.23 → 250.05 | 1113.74 → 241.77 | 1794.65 → 684.94 |
+| emoji concat | 2914.23 → 152.32 | 2882.72 → 265.55 | 4875.51 → 390.85 |
+
+The [supplemental trial](../benchmarks/examples/intrinsics/migration.kgr)
+compares 013d336b2 with the final implementation, both at 65,536.
+
+| Migration control, ns | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| zero | 41.20 → 34.07 | 65.21 → 0.22 | 64.57 → 161.59 |
+| nul | 53.19 → 43.42 | 63.28 → 0.31 | 64.10 → 160.04 |
+| blank | 116.97 → 109.15 | 107.80 → 111.82 | 107.72 → 110.72 |
+| space | 63.01 → 31.80 | 68.57 → 0.88 | 69.29 → 1.24 |
+| width | 62.49 → 31.74 | 67.17 → 0.61 | 68.73 → 0.82 |
+| angle | 53.74 → 54.59 | 67.39 → 68.64 | 67.77 → 68.28 |
+| blend | 60.31 → 60.74 | 69.55 → 69.13 | 71.28 → 72.38 |
+
+For guarded clamp the original JIT ran 65,537 compiled entries. The
+final hot path runs one, including with runtime bounds in the dynamic
+control. Ordinary reloadable AOT helpers still take 65,537. Scalar
+min, clamp, rotate and ASCII digit drop from 65,536 general Native calls
+to zero across all engines. The sin control still invokes its provider.
+The checked control still constructs results and unwraps them. Mixed
+search and comparison show no consistent speedup across engines.
+The selector, ordinary calls and escaping result costs described above
+remain. The final copy lowering removes the intermediate JIT regression
+and leaves two AOT general calls for Buffer construction and initialization
+in the entire run, with none in the copy loop.
+
+##### Throughput and storage
+
+Effective decimal GB/s counts input bytes once, even on growth. The
+64-byte tests repeatedly move a small overlapping range and read one
+slot. They measure the whole loop on hot storage, not DRAM bandwidth.
+
+| Payload GB/s | VM | JIT | AOT |
+| --- | ---: | ---: | ---: |
+| mixed bytescan | 0.005 → 0.007 | 0.006 → 1.141 | 0.003 → 0.004 |
+| mixed charscan | 0.005 → 0.008 | 0.005 → 0.475 | 0.003 → 0.005 |
+| mixed append | 0.011 → 0.045 | 0.012 → 0.044 | 0.007 → 0.018 |
+| large append | 0.016 → 4.615 | 0.015 → 4.395 | 0.015 → 4.180 |
+| large growth | 0.013 → 3.086 | 0.015 → 3.127 | 0.015 → 2.940 |
+| mixed arraycopy | 1.086 → 1.800 | 1.031 → 13.043 | 1.037 → 13.443 |
+| mixed buffered | 0.943 → 1.214 | 4.909 → 13.107 | 0.543 → 12.976 |
+
+| JIT diagnostic | Native | Helpers | Objects | Allocated B | Copied B | GCs | Last live B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mixed bytescan | 45056 → 0 | 45090 → 1 | 4096 → 0 | 131072 → 0 | 0 | 0 | – |
+| mixed charscan | 98304 → 0 | 98339 → 1 | 4096 → 0 | 131072 → 0 | 0 | 1 → 0 | 0 → – |
+| mixed search | 4096 | 8193 | 4096 | 65536 | 0 | 1 → 0 | 0 → – |
+| mixed split | 36864 → 20480 | 36965 → 20581 | 32768 | 638976 | 32768 | 2 → 3 | 48 |
+| mixed lines | 20480 → 16384 | 32835 → 28740 | 24576 | 458752 | 40960 | 2 → 1 | 32 |
+| mixed slice | 4096 | 4097 | 4096 | 81920 | 36864 | 0 → 1 | – → 0 |
+| mixed concat | 98304 → 0 | 110642 → 12289 | 12288 → 8192 | 393216 → 262144 | 180224* → 90112 | 2 → 1 | 32 |
+| mixed interpolate | 0 | 12289 | 8192 | 262144 | 94208 | 1 | 32 |
+| mixed append | 45057 → 4097 | 45059 → 4099 | 2 | 45096 | 45056* → 45056 | 0 | – |
+| mixed growth | 45070 → 4123 | 49186 → 8238 | 15 | 90536 | 90101* → 90101 | 0 | – |
+| mixed arraycopy | 4096 → 0 | 4097 → 1 | 1 | 128 | 262144 | 0 | – |
+| mixed buffered | 0 | 0 | 1 | 128 | 262144 | 0 | – |
+| large append | 2097153 → 3 | 2097161 → 10 | 2 | 2097192 | 2097152* → 2097152 | 2 | 2097160 |
+| large growth | 2097155 → 7 | 2097159 → 11 | 4 | 3145792 | 3145728* → 3145728 | 1 | 1048616 |
+
+Single values were unchanged. A dash means no collection. Counts include
+setup inside each measured invocation. Asterisks include scalar byte
+writes inferred from the same input and initialized prefixes. They are
+invisible to the bulk counter. Concatenation used to stage both inputs
+and then snapshot the result. The final flat join writes each output
+byte once. Prefix doubling, capacity and payload are unchanged in append.
+The three engines still allocate two objects (2,097,192 B) for reserved
+large append or four (3,145,792 B) on growth. The last collection samples
+the live heap at collection time. VM and AOT each retain 4096 cursor
+allocations in bytescan and charscan. Both also save 4096 objects in
+concat. Split and lines retain 20,480 and 16,384 allocations in VM and
+32,768 and 24,576 in AOT. Each engine moves the same 262,144 bytes with
+one managed allocation per 4096-iteration array or Buffer run.
+GC phase can change when preceding cases allocate less. These samples do not estimate lifetime peaks.
+
+##### Setup and size
+
+| One run, ms | Export | VM load | JIT load | AOT prepare | Publish | Open | Link |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 65536 | 226.85 → 232.21 | 2.74 → 2.97 | 81.48 → 80.85 | 25.34 → 28.20 | 61.76 → 59.99 | 3.87 → 5.73 | 1.13 → 1.24 |
+| mixed | 146.82 → 152.15 | 1.98 → 1.99 | 90.06 → 85.05 | 22.48 → 23.63 | 60.17 → 64.76 | 3.25 → 3.10 | 0.70 → 0.85 |
+| large | 177.00 → 167.21 | 6.13 → 5.78 | 91.11 → 88.57 | 26.14 → 26.56 | 60.75 → 62.71 | 6.01 → 5.95 | 2.89 → 2.70 |
+
+| Bytes | KBC | DLL | Manifest | Peak working set |
+| --- | ---: | ---: | ---: | ---: |
+| 65536 | 30312 → 34090 | 47616 → 49152 | 3092 → 3912 | 48529408 → 48701440 |
+| mixed | 23090 → 22919 | 42496 → 40448 | 2872 → 2892 | 46280704 → 46522368 |
+| large | 28282 → 28086 | 42496 → 40448 | 2872 → 2892 | 52862976 → 52957184 |
+
+Setup is one observation per run. Export includes source compilation.
+JIT load includes eager compilation. Publish includes linking the DLL.
+Peak working set includes the driver and all engines, sampled every 50 ms.
+The scalar KBC was 32,759 B after NI05. Adding Script defaults grew it
+another 1,331 B. The wider trial with 45 Script replacements produced
+37,291 B. The eight standard KBC images together grew from 225,959 B
+to 233,677 B (Core 29,321 to 30,381 B). The mixed package and DLL shrank. No uniform code size or
+startup improvement is claimed.
+
+##### External demos and acceptance
+
+Same [local snapshot and offline resolution](#ni01-local-control) in both
+runs. Matched all 15 Rust and 59 KGR files byte for byte with the external
+working tree. Built each package separately in release with its own
+features, local SDK and default parallelism. Timed three sequential
+`--smoke` processes per package on each build, taking the median of each
+reported field. The reported compile times cover scripts. Physics and
+server numbers are medians of per-run medians in microseconds. The
+render and SQL rows report elapsed milliseconds. Reload is the first
+shader, rules or UDF adoption. These demos use VM and JIT.
+
+| Workload | VM | JIT | Reload ms | VM compile ms | JIT compile ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ray-craft BVH 68 ms | 921.2 → 839.4 | 220.5 → 43.3 | 4.5 → 4.1 | 493.4 → 467.3 | 955.0 → 917.6 |
+| planck-2d Tumbler us | 29516.3 → 27957.8 | 2038.8 → 960.1 | 16.8 → 17.3 | 959.1 → 924.1 | 1734.6 → 1660.6 |
+| neon-pinball 120 us | 8584.7 → 8452.1 | 172.7 → 119.1 | 5.3 → 5.1 | 357.6 → 347.9 | 726.7 → 711.6 |
+| arena-sim Swarm us | 23475.8 → 23294.5 | 2099.8 → 1031.1 | 7.1 → 6.0 | 473.3 → 454.2 | 1085.7 → 1052.5 |
+| mini-sql 500 parses ms | 324.8 → 312.9 | 81.5 → 49.5 | 10.1 → 10.1 | 446.5 → 442.7 | 1895.5 → 1875.6 |
+
+The BVH replay processed 83,794 rays each time. JIT times ranged from
+217.6–224.4 ms before and 42.4–43.4 ms after. The separate Cornell scene
+fell from 252.6 to 17.5 ms. Eight Arena actors went from 8,776 to 19,439
+room ticks/s. Mini SQL's three-table join changed from 175.2 to 166.4 ms
+and its mixed-lifetime queries from 184.1 to 175.8 ms. These are
+end-to-end observations, not isolated estimates of any one optimization.
+All 30 smoke runs passed, including live replacement, restoration and
+the demos' state checks. Reload time did not uniformly improve.
+
+Final local checks passed on Windows x64. The focused tests sampled
+source-free admission, provider mismatch, reload, GC, overlapping moves,
+failed stores, cancellation, fault sites and machine execution. Repeated
+the copy tests with cancellation enabled. The cliff probe checked 672
+pairs and 192 taken cases across 8,320 JIT runs. The embedding reload
+check passed. Structure checked 1,981 Rust files with zero violations.
+Formatting, workspace Clippy with warnings denied and diff checks passed.
+CI owns workspace tests and exhaustive feature and platform combinations.
+There are no execution measurements here for static LLVM, other operating
+systems or other architectures. Rebuild disposable bundles and caches
+before using the new context or provider images.
 
 #### Later intrinsic work
 

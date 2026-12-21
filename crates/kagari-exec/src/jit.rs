@@ -693,6 +693,12 @@ pub enum InstalledOp {
     ReadWide([u32; 2]),
     /// The index precedes both the ordinal and its full-width payload.
     WriteWide,
+    /// Overlap-safe movement of root-free array slots. The destination
+    /// is the receiver for copy_within or the second root for Buffer copy.
+    CopyRange {
+        element: ArrayKind,
+        within: bool,
+    },
     /// The destination is an immediate in the root bank. Zero in storage
     /// denotes vacancy and must fault before publishing the destination.
     ReadPacked(PackedEnum, u32),
@@ -718,7 +724,7 @@ impl InstalledOp {
             | Self::WriteWide
             | Self::Write(_)
             | Self::WritePacked(_) => true,
-            Self::Intrinsic(..) | Self::NativeLeaf { .. } => false,
+            Self::Intrinsic(..) | Self::CopyRange { .. } | Self::NativeLeaf { .. } => false,
         }
     }
 
@@ -732,7 +738,9 @@ impl InstalledOp {
             | Self::ReadWide(_)
             | Self::ReadPacked(..) => NativeEffect::Local,
             Self::Write(ArrayKind::Ref) | Self::NativeLeaf { .. } => NativeEffect::Runtime,
-            Self::Write(_) | Self::WriteWide | Self::WritePacked(_) => NativeEffect::Store,
+            Self::CopyRange { .. } | Self::Write(_) | Self::WriteWide | Self::WritePacked(_) => {
+                NativeEffect::Store
+            }
         }
     }
 }
@@ -1591,6 +1599,8 @@ pub struct JitVmCtx {
     /// Decoding reports an invalid byte offset as u64::MAX.
     pub decode_char: unsafe extern "C" fn(*const u8, usize, u64) -> u64,
     pub count_chars: unsafe extern "C" fn(*const u8, usize) -> u64,
+    /// Overlapping initialized ranges of root-free elements, in bytes.
+    pub move_bytes: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void,
 }
 
 /// Arguments and result pointers carry scalar bits only. Reference

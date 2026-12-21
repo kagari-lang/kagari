@@ -47,3 +47,11 @@ pub fn classify(c: char) -> u64 {
     }
     result
 }
+
+pub fn transfer(from: u64, to: u64, count: u64) -> i32 {
+    val src: Buffer<i32> = Buffer::new(2u64);
+    val dst: Buffer<i32> = Buffer::new(3u64);
+    src.write(1u64, -7);
+    src.copy(from, dst, to, count);
+    dst.read(2u64)
+}

@@ -7,14 +7,13 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Next up is [NI01–NI06 · standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics).**
-The [NI01 controls](native-execution-architecture-design.md#ni01-local-control)
-reproduced the entry and transfer costs. The [NI02 binding evidence](native-execution-architecture-design.md#ni02-deployment-evidence)
-now covers guarded AOT exports. The [NI03 guarded calls](native-execution-architecture-design.md#ni03-guarded-calls)
-now retain the cold path. The [NI04 numeric paths](native-execution-architecture-design.md#ni04-numeric-paths) now use installed operations.
-[NI05](native-execution-architecture-design.md#ni05-text-and-storage) now copies text by range. [NI06](native-execution-architecture-design.md#ni06-library-decisions) moved constant defaults to Core.
-Finish the range move comparison on all three engines.
-Complete NI06 before resuming [04](#04-overnight-execution-on-macos).
+**Next up is [04 · overnight execution on macOS](#04-overnight-execution-on-macos).**
+[NI01–NI06](native-execution-architecture-design.md#standard-library-intrinsics)
+passed local acceptance. Use the [same-machine comparison](native-execution-architecture-design.md#same-machine-replay)
+and [demo evidence](native-execution-architecture-design.md#external-demos-and-acceptance)
+when assessing the next series. Keep [NI07–NI10](native-execution-architecture-design.md#later-intrinsic-work)
+in their scheduled phases. Follow up ordinary AOT dispatch for Script
+defaults in NI09.
 The [Mac sample](performance-baseline.md#step-04-on-macos) remains historical.
 Start a fresh 04–06 series on the post-NI06 revision and keep that revision
 fixed for all three measurements. Full 04 acceptance remains open.
@@ -62,7 +61,7 @@ key retains its identity.
 | **Before 04** | [Library distribution](stdlib-expansion-plan.md#cargo-features-and-distribution) and [application foundations](stdlib/essentials.md) | Implemented feature isolation, aligned mutation results, explicit failures, [static format specifiers](stdlib/essentials.md#interpolation-format-specifiers) and an installed log sink. |
 | **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Implemented locally. The editor embeds library sources, follows optional Host profiles and opens read-only definitions. |
 | **D01–D05 · before 04** | [Dependency and codec refresh](#dependency-and-codec-refresh-before-04) | Implemented locally. Semantic keys and executable formats stay stable. Rebuild auxiliary records and caches before measuring 04. |
-| **NI01–NI06 · next** | [Standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics) | Establish controls, share binding evidence, improve inlining, lower numeric and memory operations, then migrate proven library bodies. |
+| **NI01–NI06 · before 04** | [Standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics) | Implemented shared installed operations, guarded expansion, checked range moves and Core defaults. Rebuild images before measurement. |
 | 04 | [Build speed and cache reuse](#0406-measure-before-changing-ownership) | Separate fixed costs, growth and reusable work on the integrated revision. |
 | NI07 · after 04 | [Scalar library calls](native-execution-architecture-design.md#later-intrinsic-work) | Measure a reduced calling convention for eligible leaves. Keep the 04–06 measurement checkout frozen. |
 | 05–06 | [Compiler and deployment memory](#0406-measure-before-changing-ownership) | Separate peak overlap and retained memory on the same revision as 04. |
@@ -289,7 +288,7 @@ and report medians and ranges. Label one-off sizing samples explicitly.
 
 #### 04 overnight execution on macOS
 
-**After NI06**, rebuild the tools and start a new series from preflight.
+Rebuild the tools and start a new series from preflight.
 Only resume an existing journal when the full fingerprint matches.
 
 **Local checkpoint.** The [Mac baseline](performance-baseline.md#step-04-on-macos)

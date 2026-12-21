@@ -481,6 +481,12 @@ impl PreparedNativeCall {
         if let JitSlot::Scalar(dst) = result {
             return self.invoker.scalar_op(dst);
         }
+        if result == JitSlot::Empty
+            && matches!(self.result, PreparedNativeResult::Unit)
+            && let Some(kind) = self.invoker.range_move()
+        {
+            return Some(kind);
+        }
         Some(match (&self.invoker, result) {
             (
                 NativeInvoker::StringSlice(_)

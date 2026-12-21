@@ -300,10 +300,11 @@ impl CompactProviders {
                 check_cancel(cancel)?;
                 if let JitInstruction::Call(site) = *op
                     && let CallTarget::Native(index) = site.target
-                    && let Some(dst) = site.scalar_result()
-                    && let Some(kind) =
-                        self.0
-                            .offline_scalar(&imports[index as usize], program.packed_enums(), dst)
+                    && let Some(kind) = self.0.offline_op(
+                        &imports[index as usize],
+                        program.packed_enums(),
+                        site.result,
+                    )
                 {
                     *op = JitInstruction::Primitive {
                         pc: site.pc as usize,

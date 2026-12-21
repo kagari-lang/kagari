@@ -370,6 +370,10 @@ impl<'drive> Execution<'drive> {
             native_call,
             effect::native_effect,
         );
+        #[cfg(feature = "jit-dump")]
+        {
+            context.move_bytes = measured_move;
+        }
         if EXECUTION_CANCELLATION {
             // The synchronous execution borrows this token across nested calls.
             context.cancel_flag = state.execution.cancel.flag();
@@ -923,6 +927,21 @@ unsafe extern "C" fn native_leaf(
             _ => None,
         }
     })
+}
+
+#[cfg(feature = "jit-dump")]
+unsafe extern "C" fn measured_move(
+    dst: *mut c_void,
+    src: *const c_void,
+    len: usize,
+) -> *mut c_void {
+    jit_metrics::record(|c| {
+        c.leaves += 1;
+        c.copied_bytes += len;
+    });
+    // SAFETY: generated code proved both byte extents before entry.
+    unsafe { ptr::copy(src.cast::<u8>(), dst.cast::<u8>(), len) };
+    dst
 }
 
 fn leaf(

@@ -23,10 +23,7 @@ use kagari_exec::{
         reference::ReferenceAccess,
     },
     heap::ArrayKind,
-    jit::{
-        InstalledOp, Intrinsic,
-        text::{CharQuery, TextQuery},
-    },
+    jit::text::{CharQuery, TextQuery},
     layout::storage::PackedEnums,
     numeric_exec::method::NumericMethod,
 };
@@ -432,20 +429,6 @@ pub(crate) enum ScalarPrimitive {
     Read(ArrayKind),
 }
 
-impl ScalarPrimitive {
-    pub(crate) fn lower(self, dst: u32) -> InstalledOp {
-        match self {
-            Self::Text(query) => InstalledOp::Intrinsic(Intrinsic::Text(query), dst),
-            Self::Character(query) => InstalledOp::Intrinsic(Intrinsic::Character(query), dst),
-            Self::Numeric(method) => InstalledOp::Intrinsic(Intrinsic::Numeric(method), dst),
-            Self::StringLength | Self::ArrayLength => {
-                InstalledOp::Intrinsic(Intrinsic::Length, dst)
-            }
-            Self::Read(element) => InstalledOp::ReadScalar(element, dst),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(crate) enum NativeInvoker {
     Plain(NativeThunk),
@@ -460,29 +443,6 @@ pub(crate) enum NativeInvoker {
     Guard(GuardOperation),
     Scalar(ScalarPrimitive),
     Task(PreparedTaskOperation),
-}
-
-impl NativeInvoker {
-    /// Project only direct scalar replies. Buffer holes and packed enum
-    /// carriers need their installed reference or group result instead.
-    pub(crate) fn scalar_op(&self, dst: u32) -> Option<InstalledOp> {
-        match self {
-            Self::Scalar(kind) => Some(kind.lower(dst)),
-            Self::Buffer(buffer) => match (buffer.operation, buffer.storage.logical()) {
-                (BufferMethod::Capacity, _) => Some(InstalledOp::Intrinsic(Intrinsic::Length, dst)),
-                (BufferMethod::Read, kind)
-                    if !matches!(
-                        kind,
-                        ArrayKind::Unit | ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide
-                    ) =>
-                {
-                    Some(InstalledOp::ReadScalar(kind, dst))
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Debug for NativeInvoker {

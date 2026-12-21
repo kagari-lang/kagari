@@ -198,7 +198,8 @@ pub fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             InstalledOp::ReadRoot(dst)
             | InstalledOp::ReadPacked(_, dst)
             | InstalledOp::NativeLeaf { dst: Some(dst), .. } => names.write_root(dst),
-            InstalledOp::WriteWide
+            InstalledOp::CopyRange { .. }
+            | InstalledOp::WriteWide
             | InstalledOp::Write(_)
             | InstalledOp::WritePacked(_)
             | InstalledOp::NativeLeaf { dst: None, .. } => {}

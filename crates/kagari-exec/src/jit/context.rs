@@ -45,6 +45,7 @@ impl JitVmCtx {
             finish: None,
             constants: ptr::null(),
             compare_bytes: memcmp,
+            move_bytes: memmove,
             decode_char: text::decode_char,
             count_chars: text::count_chars,
         }
@@ -54,6 +55,8 @@ impl JitVmCtx {
 // Keep the system leaf in the host context. Offline objects cannot
 // carry an external relocation for a generated libc call.
 unsafe extern "C" {
+    fn memmove(dst: *mut c_void, src: *const c_void, len: usize) -> *mut c_void;
+
     fn memcmp(left: *const c_void, right: *const c_void, len: usize) -> c_int;
 }
 
