@@ -1,5 +1,8 @@
 use super::*;
-use crate::db::{ModuleView, ProjectView, SemanticDb, source_cache::MIN_DOCUMENT_CAPACITY};
+use crate::db::{
+    ModuleView, ProjectView, SemanticDb, source_cache::MIN_DOCUMENT_CAPACITY,
+    supplier::CheckedSupplier,
+};
 use kagari_base::{
     identity::{ModuleIdentity, PackageId},
     span::Span,
@@ -498,6 +501,19 @@ fn changing_only_a_supplied_inline_extent_selects_new_syntax_and_lowering() {
             panic!("expected exactly one function in the selected body");
         };
         assert_eq!(lowered.name, function);
+        // A supplied inline extent has no standalone physical document to ship.
+        let cancel = CancellationToken::default();
+        let program = snapshot.check_program(id, &cancel).unwrap();
+        assert!(
+            CheckedSupplier::capture(
+                &program,
+                [owner.package()],
+                &snapshot.source_reuse(),
+                &cancel,
+            )
+            .unwrap()
+            .is_empty()
+        );
         retained.push(snapshot);
     }
     assert_eq!(

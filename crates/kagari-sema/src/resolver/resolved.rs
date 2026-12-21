@@ -175,6 +175,13 @@ pub struct ResolvedNames {
     pub catalog: Arc<NamespaceCatalog>,
     /// The module's shared name table; separate from body lexical scopes.
     pub items: Arc<NameTable>,
+    pub(crate) lexical: LexicalNames,
+}
+
+/// Portable lexical facts for one retained lowering. Keep the namespace catalog,
+/// imports and source-unit table on the consuming view only.
+#[derive(Debug, Clone)]
+pub(crate) struct LexicalNames {
     /// Qualified lexical identity -> authoritative binding metadata; no cursor history.
     bindings: Arc<HashMap<ResolvedName, Binding>>,
     arena: LoweringId,
@@ -198,13 +205,13 @@ impl ResolvedNames {
     pub fn pattern_is_irrefutable(&self, body: &HirNodes, id: PatternId) -> bool {
         match body.pattern(id).kind {
             PatternKind::Wildcard => true,
-            PatternKind::Name { .. } => !self.pattern_variants.contains_key(&id),
+            PatternKind::Name { .. } => !self.lexical.pattern_variants.contains_key(&id),
             PatternKind::Tuple(elements) => elements
                 .elements
                 .iter()
                 .all(|element| self.pattern_is_irrefutable(body, element)),
             PatternKind::Struct { fields, .. } => {
-                self.struct_patterns.contains(&id)
+                self.lexical.struct_patterns.contains(&id)
                     && fields
                         .iter()
                         .all(|field| self.pattern_is_irrefutable(body, field.pattern))
@@ -228,24 +235,26 @@ impl ResolvedNames {
             imports,
             catalog,
             items,
-            bindings: Arc::default(),
-            arena,
-            bodies: Arc::default(),
-            lookups: Arc::default(),
-            members: Arc::default(),
-            methods: Arc::default(),
-            constants: Arc::default(),
-            qualified_members: HashMap::default(),
-            spellings: HashMap::default(),
-            struct_patterns: HashSet::default(),
-            pattern_variants: HashMap::default(),
+            lexical: LexicalNames {
+                bindings: Arc::default(),
+                arena,
+                bodies: Arc::default(),
+                lookups: Arc::default(),
+                members: Arc::default(),
+                methods: Arc::default(),
+                constants: Arc::default(),
+                qualified_members: HashMap::default(),
+                spellings: HashMap::default(),
+                struct_patterns: HashSet::default(),
+                pattern_variants: HashMap::default(),
+            },
         }
     }
 
     pub(crate) fn record_lookup(&mut self, owner: BodyOwner, name: &str, kind: Lookup) {
         let index = Arc::make_mut(match kind {
-            Lookup::Root => &mut self.lookups,
-            Lookup::Member => &mut self.members,
+            Lookup::Root => &mut self.lexical.lookups,
+            Lookup::Member => &mut self.lexical.members,
         });
         let users = match index.get_mut(name) {
             Some(users) => users,
@@ -257,15 +266,18 @@ impl ResolvedNames {
     }
 
     pub(crate) fn root_users(&self, name: &str) -> &[BodyOwner] {
-        self.lookups.get(name).map_or(&[], |users| users.as_slice())
+        self.lexical
+            .lookups
+            .get(name)
+            .map_or(&[], |users| users.as_slice())
     }
 
     pub(crate) fn member_users(&self) -> &LookupUses<String> {
-        &self.members
+        &self.lexical.members
     }
 
     pub(crate) fn has_method_calls(&self) -> bool {
-        !self.methods.is_empty()
+        !self.lexical.methods.is_empty()
     }
 
     pub(crate) fn may_use_method_scope(&self, callee: ExprId) -> bool {
@@ -280,7 +292,7 @@ impl ResolvedNames {
     }
 
     pub(crate) fn record_method_call(&mut self, call: ExprId, name: &str) {
-        let methods = Arc::make_mut(&mut self.methods);
+        let methods = Arc::make_mut(&mut self.lexical.methods);
         match methods.get_mut(name) {
             Some(calls) => calls.push(call),
             None => methods.entry(name.into()).or_default().push(call),
@@ -288,11 +300,14 @@ impl ResolvedNames {
     }
 
     pub(crate) fn method_calls(&self, name: &str) -> &[ExprId] {
-        self.methods.get(name).map_or(&[], |calls| calls.as_slice())
+        self.lexical
+            .methods
+            .get(name)
+            .map_or(&[], |calls| calls.as_slice())
     }
 
     pub(crate) fn constant_users(&self) -> &LookupUses<DefinitionId> {
-        &self.constants
+        &self.lexical.constants
     }
 
     pub(crate) fn insert_expr(&mut self, id: ExprId, resolved: ResolvedName) {
@@ -307,7 +322,7 @@ impl ResolvedNames {
             _ => None,
         };
         if let Some(key) = constant {
-            let users = Arc::make_mut(&mut self.constants)
+            let users = Arc::make_mut(&mut self.lexical.constants)
                 .entry(key.clone())
                 .or_default();
             let owner = id.body().expect("expression body");
@@ -320,12 +335,12 @@ impl ResolvedNames {
     }
 
     pub(crate) fn insert_qualified_member(&mut self, id: ExprId, member: QualifiedMember) {
-        self.qualified_members.insert(id, member);
+        self.lexical.qualified_members.insert(id, member);
     }
 
     /// Borrows a deferred qualified-member selection, or `None` for other expressions.
     pub fn qualified_member(&self, id: ExprId) -> Option<&QualifiedMember> {
-        self.qualified_members.get(&id)
+        self.lexical.qualified_members.get(&id)
     }
 
     pub(crate) fn insert_place(&mut self, id: PlaceId, resolved: ResolvedName) {
@@ -361,37 +376,38 @@ impl ResolvedNames {
 
     /// Lexical slots remain in the same lowering. Resolve again if a deferred
     /// member still names a namespace of the old catalog.
-    pub(crate) fn rebind(&self, names: &DeclarationNames) -> Option<Self> {
-        if self
+    pub(crate) fn detached(&self) -> Option<&LexicalNames> {
+        (!self
+            .lexical
             .qualified_members
             .values()
-            .any(|item| matches!(item.owner, ResolvedName::Namespace(_)))
-        {
-            return None;
-        }
-        Some(Self {
-            items: names.items.clone(),
-            imports: names.imports.clone(),
-            catalog: names.catalog.clone(),
-            ..self.clone()
-        })
+            .any(|item| matches!(item.owner, ResolvedName::Namespace(_))))
+        .then_some(&self.lexical)
+    }
+
+    pub(crate) fn rebind(&self, names: &DeclarationNames) -> Option<Self> {
+        Some(self.detached()?.bind(names))
     }
 
     pub(crate) fn same_bindings(&self, owner: BodyOwner, other: &Self, prior: BodyOwner) -> bool {
-        self.bodies.get(&owner) == other.bodies.get(&prior)
+        self.lexical.bodies.get(&owner) == other.lexical.bodies.get(&prior)
     }
 
     fn read_body(&self, id: impl BodyNode) -> Option<&BodyNameFacts> {
-        (self.arena == id.arena()).then_some(())?;
-        self.bodies.get(&id.body()?).map(Arc::as_ref)
+        (self.lexical.arena == id.arena()).then_some(())?;
+        self.lexical.bodies.get(&id.body()?).map(Arc::as_ref)
     }
 
     fn write_body(&mut self, id: impl BodyNode) -> (&mut BodyNameFacts, NameProjection<'_>) {
-        assert_eq!(self.arena, id.arena());
+        assert_eq!(self.lexical.arena, id.arena());
         let owner = id
             .body()
             .expect("lexical facts belong to an executable body");
-        let facts = Arc::make_mut(Arc::make_mut(&mut self.bodies).entry(owner).or_default());
+        let facts = Arc::make_mut(
+            Arc::make_mut(&mut self.lexical.bodies)
+                .entry(owner)
+                .or_default(),
+        );
         (
             facts,
             NameProjection::new(&self.catalog, self.items.source_unit()),
@@ -402,18 +418,29 @@ impl ResolvedNames {
     /// Qualified local/parameter handles reject foreign/stale lowerings. Like other
     /// declaration reads, plain named-function slots require the matching module.
     pub fn binding(&self, resolved: &ResolvedName) -> Option<&Binding> {
-        self.bindings.get(resolved)
+        self.lexical.bindings.get(resolved)
     }
 
     /// Enumerates all lexical declarations, including unused and shadowed bindings.
     /// Order is unspecified; named local functions retain their declaring body owner.
     pub fn bindings(&self) -> impl Iterator<Item = &Binding> {
-        self.bindings.values()
+        self.lexical.bindings.values()
     }
 
     pub(crate) fn insert_binding(&mut self, binding: Binding) {
-        Arc::make_mut(&mut self.bindings)
+        Arc::make_mut(&mut self.lexical.bindings)
             .entry(binding.resolved.clone())
             .or_insert(binding);
+    }
+}
+
+impl LexicalNames {
+    pub(crate) fn bind(&self, names: &DeclarationNames) -> ResolvedNames {
+        ResolvedNames {
+            items: names.items.clone(),
+            imports: names.imports.clone(),
+            catalog: names.catalog.clone(),
+            lexical: self.clone(),
+        }
     }
 }

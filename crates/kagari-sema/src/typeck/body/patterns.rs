@@ -155,7 +155,9 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            PatternKind::Name { local } if self.names.pattern_variants.contains_key(&pattern) => {
+            PatternKind::Name { local }
+                if self.names.lexical.pattern_variants.contains_key(&pattern) =>
+            {
                 let name = self.lowered.module.nodes.local(local).name;
                 self.check_enum_pattern(
                     pattern,
@@ -327,7 +329,9 @@ impl<'a> BodyChecker<'a> {
         let kind = self.lowered.module.pattern(pattern).kind;
         let variant_path = match kind {
             PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => Some(path),
-            PatternKind::Name { local } if self.names.pattern_variants.contains_key(&pattern) => {
+            PatternKind::Name { local }
+                if self.names.lexical.pattern_variants.contains_key(&pattern) =>
+            {
                 Some(PathNames::single(
                     self.lowered.module.nodes.local(local).name,
                 ))
@@ -388,7 +392,7 @@ impl<'a> BodyChecker<'a> {
         let mut duplicate = false;
         let nodes = &self.lowered.module.nodes;
         let _: Result<(), ()> = nodes.visit_pattern_names(pattern, &mut |pattern, local| {
-            if !self.names.pattern_variants.contains_key(&pattern) {
+            if !self.names.lexical.pattern_variants.contains_key(&pattern) {
                 let name = nodes.local(local).name;
                 if names.contains_key(name) {
                     duplicate = true;

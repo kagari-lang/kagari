@@ -4,6 +4,7 @@ use crate::{
     DiagnosticBuffer,
     db::signatures::SignedModule,
     resolver::resolved::ResolvedName,
+    semantic::body::ModuleFacts,
     typeck::{
         scalar::ScalarValue,
         table::{BodyCheckResult, TypeTable},
@@ -138,14 +139,16 @@ impl PureConstants {
 
 /// One request's constant providers. Exact source membership is checked by the importer
 /// before selecting either route; only the detached route is shared across snapshots.
-pub(crate) enum OwnerConstants {
+pub(crate) enum OwnerConstants<'a> {
+    Supplied(&'a ModuleFacts),
     Pure(Arc<PureConstants>),
     Current(Arc<CheckedConstants>),
 }
 
-impl OwnerConstants {
+impl OwnerConstants<'_> {
     pub(crate) fn value(&self, id: ConstId, definition: &DefinitionId) -> Option<&ScalarValue> {
         let (ty, value) = match self {
+            Self::Supplied(owner) => (owner.consts.get(&id)?, owner.const_values.get(&id)?),
             Self::Pure(owner) if owner.valid => {
                 let entry = owner.entries.get(definition)?;
                 (entry.ty.as_ref()?, entry.value.as_ref()?)

@@ -6,7 +6,10 @@ mod syntax;
 mod wire;
 
 use super::{
-    CheckedModule, analysis::SourceAnalysis, inputs::source_error, standalone::named_root,
+    CheckedModule,
+    analysis::SourceAnalysis,
+    inputs::source_error,
+    standalone::{fingerprint_document, named_root},
 };
 use crate::{CompileResult, engine::source_providers::SourceProviders, error::EmbeddingError};
 use blake3::Hasher;
@@ -21,7 +24,7 @@ use kagari_compiler::source::{
     unit::{self, Projection, UnitError},
 };
 use kagari_core_source::LIBRARY as FOUNDATION;
-use kagari_sema::db::SemanticDb;
+use kagari_sema::db::{SemanticDb, supplier::CheckedSupplier};
 use kagari_source::{
     package::{DependencyAliases, PackageEnvironment, PackageScope},
     source::SourceFile,
@@ -86,6 +89,9 @@ pub struct LibraryUnit {
     metadata: Vec<u8>,
     declarations: usize,
     implementation: Vec<u8>,
+    syntax: usize,
+    // Only an in-process producer can install these facts.
+    checked: Option<CheckedSupplier>,
 }
 
 impl LibraryUnit {
@@ -133,13 +139,22 @@ impl LibraryUnit {
             ));
         }
         let projection = project(checked, cancel)?;
-        Self::encode(
+        let mut unit = Self::encode(
             header,
             source,
             &checked.inputs.source_reuse,
             projection,
             cancel,
+        )?;
+        unit.checked = CheckedSupplier::capture(
+            checked.program(),
+            [&unit.owner],
+            &checked.inputs.source_reuse,
+            cancel,
         )
+        .map_err(|_| EmbeddingError::Cancelled)?
+        .remove(&unit.owner);
+        Ok(unit)
     }
 }
 
@@ -156,9 +171,9 @@ fn project(checked: &CheckedModule, cancel: &CancellationToken) -> CompileResult
 
 /// Direct bindings and unaliased transitive inputs for one explicit root.
 /// The host acquires both files of each unit. No dependency searches the disk.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LibraryInputs {
-    units: BTreeMap<PackageId, LibraryUnit>,
+    units: BTreeMap<PackageId, Arc<LibraryUnit>>,
     direct: BTreeMap<String, Dependency>,
 }
 
@@ -166,7 +181,12 @@ impl LibraryInputs {
     /// Add a direct alias or supply a transitive unit with no root visibility.
     /// Duplicate packages and duplicate or invalid names fail without changing
     /// the previous inventory.
-    pub fn insert(&mut self, alias: Option<&str>, unit: LibraryUnit) -> CompileResult<()> {
+    pub fn insert(
+        &mut self,
+        alias: Option<&str>,
+        unit: impl Into<Arc<LibraryUnit>>,
+    ) -> CompileResult<()> {
+        let unit = unit.into();
         if self.units.contains_key(unit.package()) {
             return Err(source_error(format!(
                 "duplicate or conflicting library unit {}",
@@ -211,6 +231,21 @@ impl LibraryInputs {
             hash.update(alias.as_bytes());
             // Each dependency key commits to its entire transitive inventory.
             hash.update(&edge.key);
+        }
+        // Local producers retain authored locations. A serialized pair
+        // instead reconstructs virtual documents without ordinary trivia.
+        hash.update(&(self.units.len() as u64).to_le_bytes());
+        for unit in self.units.values() {
+            check(cancel)?;
+            hash.update(&[u8::from(unit.checked.is_some())]);
+            if let Some(supplier) = &unit.checked {
+                hash.update(&unit.key);
+                for file in supplier.documents() {
+                    hash.update(&[1]);
+                    fingerprint_document(hash, file, cancel)?;
+                }
+                hash.update(&[0]);
+            }
         }
         Ok(())
     }
@@ -329,6 +364,13 @@ impl LibraryInputs {
         Ok(source.with_packages(packages))
     }
 
+    pub(super) fn suppliers(&self) -> Vec<&CheckedSupplier> {
+        self.units
+            .values()
+            .filter_map(|unit| unit.checked.as_ref())
+            .collect()
+    }
+
     pub(super) fn documents(
         &self,
         db: &mut SemanticDb,
@@ -336,7 +378,14 @@ impl LibraryInputs {
     ) -> CompileResult<Vec<Arc<SourceFile>>> {
         let mut documents = Vec::new();
         for unit in self.units.values() {
-            unit.documents(&mut documents, db, cancel)?;
+            if let Some(supplier) = &unit.checked {
+                for file in supplier.documents() {
+                    check(cancel)?;
+                    documents.push(file.clone());
+                }
+            } else {
+                unit.documents(&mut documents, db, cancel)?;
+            }
         }
         Ok(documents)
     }
@@ -353,10 +402,14 @@ impl LibraryInputs {
         for group in documents
             .chunk_by(|a, b| a.module_identity().package() == b.module_identity().package())
         {
-            observe::count("pairs.checks", 1);
             check(cancel)?;
             let file = &group[0];
             let unit = &self.units[file.module_identity().package()];
+            if consumer.snapshot.supplier_reused(unit.package()) {
+                observe::count("pairs.admitted", 1);
+                continue;
+            }
+            observe::count("pairs.checks", 1);
             let analysis = SourceAnalysis {
                 snapshot: consumer.snapshot.clone(),
                 root: file.id(),
@@ -367,6 +420,7 @@ impl LibraryInputs {
             let record = project(&checked, cancel)?;
             if unit.header.interface(record.interface)? != unit.interface
                 || record.metadata != unit.metadata[unit.declarations..]
+                || record.implementation != unit.symbols()
             {
                 return Err(source_error(format!(
                     "checked declarations differ for library unit {}",

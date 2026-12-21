@@ -3,9 +3,10 @@ use super::{
     SignatureReuse,
     declarations::{DeclaredModule, ModuleEntry},
     semantic_cache::{Fingerprint, WorkspaceCache},
+    supplier::SupplierModule,
 };
 use crate::{
-    AnalysisResult, CheckedAnalysis, DiagnosticBuffer,
+    AnalysisResult, DiagnosticBuffer,
     aggregates::{
         AggregateCatalog, CatalogBuilder, CatalogView,
         implementations::overlap::ImplementationOverlapIndex,
@@ -14,7 +15,7 @@ use crate::{
     declarations::Declarations,
     language::items as language_items,
     program::CheckedProgram,
-    semantic::signatures::BodySignatures,
+    semantic::{body::ModuleFacts, signatures::BodySignatures},
     typeck::{
         ModuleSignatures,
         applications::validate_signatures,
@@ -179,18 +180,25 @@ impl SignedModule {
     }
 }
 
+/// Exact lowering and visible contracts were established by the update or supplier owner.
+#[derive(Clone, Copy)]
+pub(crate) struct RetainedSignatures<'a> {
+    signatures: &'a Arc<AnalysisResult<ModuleSignatures>>,
+    typed: &'a ModuleFacts,
+}
+
 impl DeclaredModule {
     /// Checks signatures against this request's declarations and imported types.
     pub(crate) fn check_signatures(
         &self,
         imported_types: ImportedTypes,
         contracts: Option<&CallableContracts>,
-        prior: Option<&CheckedAnalysis>,
+        prior: Option<RetainedSignatures<'_>>,
         cancel: &CancellationToken,
     ) -> Result<SignedModule, DefinitionReferenceError> {
         let mut declarations = self.declarations.with_imported_types(imported_types);
         let signatures = match prior {
-            Some(old) => Arc::clone(&old.signatures),
+            Some(old) => Arc::clone(old.signatures),
             None => Arc::new(
                 check_signatures(&self.lowered, &declarations, contracts, cancel)
                     .map_err(|_| DefinitionReferenceError::Cancelled)?,
@@ -218,6 +226,7 @@ pub(super) fn prepare_signatures(
     declared: &BTreeMap<FileId, ModuleEntry>,
     cache: Option<WorkspaceCache>,
     baseline: Option<&CheckedProgram>,
+    suppliers: Option<&BTreeMap<FileId, &SupplierModule>>,
     cancel: &CancellationToken,
 ) -> Result<(SignatureFacts, Option<PureSignatures>), AnalysisError> {
     let _stage = observe::span("sema.signatures");
@@ -265,11 +274,21 @@ pub(super) fn prepare_signatures(
         let replay = cached.as_ref().and_then(|pure| pure.modules.get(identity));
         let prior = baseline
             .zip(cache.as_ref())
-            .and_then(|(old, _)| old.signature_owner(&declaration.header.lowered));
+            .and_then(|(old, _)| old.signature_owner(&declaration.header.lowered))
+            .map(|old| RetainedSignatures {
+                signatures: &old.signatures,
+                typed: &old.typed,
+            });
+        let supplied = suppliers
+            .and_then(|files| files.get(id))
+            .map(|old| RetainedSignatures {
+                signatures: &old.signatures,
+                typed: &old.typed,
+            });
         let signed = declaration.header.check_signatures(
             imported_types.clone(),
             replay.map(|replayed| &replayed.callables),
-            prior,
+            prior.or(supplied),
             cancel,
         )?;
         // The workspace key excludes local function and static declarations.
@@ -280,7 +299,7 @@ pub(super) fn prepare_signatures(
         {
             needs_validation.insert(*id);
         }
-        reuse.callable_contracts += if prior.is_some() {
+        reuse.callable_contracts += if prior.is_some() || supplied.is_some() {
             signed.signatures.facts().functions().len()
         } else {
             signed.signatures.facts().reused_callable_contracts

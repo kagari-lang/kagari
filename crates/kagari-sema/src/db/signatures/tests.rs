@@ -852,7 +852,12 @@ fn selected_environment_prepares_local_and_referenced_constant_owners() {
     let [client, values, members, hidden] = ["client", "values", "members", "hidden"].map(file_id);
     let signatures = signatures.signature_facts(&cancel).unwrap();
     let selected = signatures
-        .body_environments(&[client].into_iter().collect(), Default::default(), &cancel)
+        .body_environments(
+            &[client].into_iter().collect(),
+            Default::default(),
+            |_| None,
+            &cancel,
+        )
         .unwrap();
     assert_eq!(selected.len(), 1);
     let environment = &selected[&client];
@@ -887,6 +892,7 @@ fn selected_environment_prepares_local_and_referenced_constant_owners() {
         .body_environments(
             &signatures.files.keys().copied().collect(),
             Default::default(),
+            |_| None,
             &cancel,
         )
         .unwrap();

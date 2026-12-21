@@ -8,7 +8,7 @@ use crate::{
         signatures::{SignatureFacts, SignedModule},
     },
     resolver::{resolve::BodyResolver, resolved::ResolvedName},
-    semantic::{selection::BodySelection, signatures::BodySignatures},
+    semantic::{body::ModuleFacts, selection::BodySelection, signatures::BodySignatures},
     typeck::{
         BodyInputs,
         check::{check_bodies_controlled, prepare_body_signatures},
@@ -92,11 +92,11 @@ impl SignedModule {
 impl SignatureFacts {
     /// Prepares the union of local and visible owners once per request. Provider-only
     /// hits need neither their resolver nor a materialized constant body table.
-    pub(in crate::db) fn body_environments(
+    pub(in crate::db) fn body_environments<'a>(
         &self,
         selected: &HashSet<FileId>,
-
         const_limits: ConstLimits,
+        supplied: impl Fn(FileId) -> Option<&'a ModuleFacts>,
         cancel: &CancellationToken,
     ) -> Result<HashMap<FileId, BodyEnvironment<'_>>, AnalysisError> {
         cancel.check()?;
@@ -152,6 +152,15 @@ impl SignatureFacts {
                 Some(cache) => record.constant_key(cache, const_limits, cancel)?,
                 None => None,
             };
+            if !selected.contains(id)
+                && let Some(typed) = supplied(*id)
+            {
+                checked.insert(*id, OwnerConstants::Supplied(typed));
+                if let Some(key) = key {
+                    owner_keys.insert(*id, key);
+                }
+                continue;
+            }
             let cached = self
                 .cache
                 .as_ref()

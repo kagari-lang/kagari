@@ -10,7 +10,7 @@ use kagari_compiler::{
 };
 use kagari_mir::program::VerifiedMirProgram;
 use kagari_package::snapshot::ProgramInputs;
-use kagari_sema::db::{ProjectView, persistence::BodySession};
+use kagari_sema::db::{ProjectView, persistence::BodySession, supplier::CheckedSupplier};
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceLayer, SourceSnapshot},
@@ -48,6 +48,7 @@ pub struct Driver<'a> {
     jobs: Option<NonZeroUsize>,
     bodies: Option<&'a BodySession>,
     prior: Option<&'a CheckedInputs>,
+    suppliers: &'a [&'a CheckedSupplier],
 }
 
 impl<'a> Driver<'a> {
@@ -58,6 +59,7 @@ impl<'a> Driver<'a> {
             jobs: None,
             bodies: None,
             prior: None,
+            suppliers: &[],
         }
     }
 
@@ -75,6 +77,10 @@ impl<'a> Driver<'a> {
     pub fn with_jobs(mut self, jobs: NonZeroUsize) -> Self {
         self.jobs = Some(jobs);
         self
+    }
+
+    pub(super) fn with_suppliers(self, suppliers: &'a [&'a CheckedSupplier]) -> Self {
+        Self { suppliers, ..self }
     }
 
     /// Notify the observer at a stage boundary, including caller-owned linking.
@@ -104,6 +110,9 @@ impl<'a> Driver<'a> {
         let before = self.observer.map(|_| db.source_cache_stats());
         let snapshot = match self.prior {
             Some(prior) => prior.source_reuse.snapshot(&mut db, source, cancel),
+            None if !self.suppliers.is_empty() => {
+                db.snapshot_with_suppliers(source, self.suppliers, self.bodies, cancel)
+            }
             None => db.snapshot_with_session(source, self.bodies, cancel),
         };
         // Per-document parsing and HIR lowering interleave during preparation.

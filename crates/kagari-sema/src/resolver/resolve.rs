@@ -353,7 +353,7 @@ impl<'a> BodyResolver<'a> {
                 } else if let Some(name) = path.single_name()
                     && let Some(replacement) = self.value_spelling(name)
                 {
-                    self.resolved.spellings.insert(expr_id, replacement);
+                    self.resolved.lexical.spellings.insert(expr_id, replacement);
                 }
             }
             ExprKind::Literal(_) => {}
@@ -545,9 +545,12 @@ impl<'a> BodyResolver<'a> {
             PatternKind::Struct { path, fields, .. } => {
                 if let Some(resolved) = self.resolve_named_fields(path) {
                     if resolved.is_variant() {
-                        self.resolved.pattern_variants.insert(pattern, resolved);
+                        self.resolved
+                            .lexical
+                            .pattern_variants
+                            .insert(pattern, resolved);
                     } else {
-                        self.resolved.struct_patterns.insert(pattern);
+                        self.resolved.lexical.struct_patterns.insert(pattern);
                     }
                 }
                 for field in fields.iter() {
@@ -570,7 +573,10 @@ impl<'a> BodyResolver<'a> {
             return;
         };
         if resolved.is_variant() {
-            self.resolved.pattern_variants.insert(pattern, resolved);
+            self.resolved
+                .lexical
+                .pattern_variants
+                .insert(pattern, resolved);
         }
     }
 
@@ -580,7 +586,11 @@ impl<'a> BodyResolver<'a> {
             let name = nodes.local(local).name;
             if !name.is_empty()
                 && name != "<missing>"
-                && !self.resolved.pattern_variants.contains_key(&pattern)
+                && !self
+                    .resolved
+                    .lexical
+                    .pattern_variants
+                    .contains_key(&pattern)
             {
                 self.bind_name(name, ResolvedName::Local(local), writeability);
             }

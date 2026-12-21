@@ -195,3 +195,62 @@ Focused controls cover dangling targets, reversed merge conflicts,
 cancellation, explicit Host budgets, local std precedence, semantic keys,
 provider acquisition and malformed resealed pairs. The controls do not
 establish end-to-end capacity. Revisit separately built suppliers in 19.
+
+## Step 17 · Checked suppliers
+
+[Rust compiler metadata](https://rustc-dev-guide.rust-lang.org/backend/libs-and-metadata.html)
+separates downstream queries from object emission. Kagari's in-process reuse
+uses a narrower lifetime. Only Sema can detach a checked package. Its producer
+supplies one exact catalog, all of the owner's logical modules, retained
+lowerings, lexical facts portable to another catalog, typed bodies, constant
+values and callable contracts. No admission, namespace catalog, dependency
+body, provider grant or previous project view crosses this boundary.
+A batch shares weak physical provenance, direct participation edges,
+implementation identities and effective package scopes. Publication may assign
+the producer root a selection key. Its aliases and prelude must still match,
+as must dependency selections, source allocations and analysis budgets.
+The consumer solves imports and builds the current catalog. Changed package
+membership, provider, scope, participation or impl identity invalidates reverse
+users, including cycles. Clean unrelated suppliers still qualify. Current
+declarations, overlap validation, callable and static source references,
+binding handles, aggregate visibility and executable admission remain consumer
+work. Rebound exact constants also serve importer-only reads without evaluating
+the supplier initializer. Warning-bearing or partially checked packages fall
+back to ordinary analysis. External files carry no such authority.
+
+The Sema projection test checks four documents with two exact supplier
+documents, a fresh unrelated document and an importer. Only two lowerings
+run. The old catalog drops, old source handles fail, canonical calls bind and
+the consumer reads the supplied scalar without entering constant evaluation.
+Changed aliases and dependency selections reject stale suppliers. Replacing
+a provider with an additional visible implementation reports the same
+ambiguous method as independent checking. Cancellation during signature
+publication discards the candidate. Scoped supplier, package rebinding,
+constant and checked update tests passed in the isolated Sema tree.
+A separately supplied inline extent has no physical document to publish.
+The inline provenance regression first reproduced a missing-document panic,
+then proved ordinary checking remains available and capture declines the
+fragment. Nested modules of complete documents keep the shared parse.
+
+[Rust 1.92's per-definition tables](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_metadata/src/rmeta/mod.rs#L360-L405)
+and [monomorphization collection](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
+illustrate independent interface and code demands. Kagari's [planner](../../crates/kagari-compiler/src/source/lower/instances/requests.rs)
+needs checked type arguments, bounds, origin and ancestry before choosing
+a concrete body. A lowered i32 instance cannot supply f64 or the private
+calls it creates. Keep the existing definition index and typed body
+tables in [detached suppliers](../../crates/kagari-sema/src/db/supplier.rs).
+Bind module headers once per projection and consume concrete implementations
+through the normal request queue. This retains typed module data while
+the producer is live. It does not implement sparse disk decoding.
+
+In the [SDK control](../../crates/kagari/src/engine/source/standalone.rs)
+one process emits rules then combat. The server reuses both packages.
+The second root reuses rules alone. The verified programs each contain
+one calculate and one private adjust, respectively i32 and f64. Each
+reused owner skips virtual grammar reconstruction, signature checking,
+body checking and re-projection.
+The [external control](../../crates/kagari/src/engine/source/units/wire.rs)
+changes ordinary symbolic records or adds an orphan document, repairing
+both digests. Independent comparison or reachability still rejects it.
+[Wire and origin rules](../spec/artifacts.md#checked-library-admission)
+also apply when the two routes share one graph.

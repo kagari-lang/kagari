@@ -485,7 +485,7 @@ impl<'a> BodyChecker<'a> {
                             DiagnosticKind::UnknownName { name }
                         })
                         .with_span(self.lowered.module.expr_span(expr_id));
-                    if let Some(replacement) = self.names.spellings.get(&expr_id) {
+                    if let Some(replacement) = self.names.lexical.spellings.get(&expr_id) {
                         diagnostic = diagnostic.with_spelling(replacement.clone());
                     }
                     self.diagnostics.push(diagnostic);

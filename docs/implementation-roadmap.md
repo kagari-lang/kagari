@@ -860,7 +860,7 @@ to choose the implementation and judge its net cost.
 #### Library units and reuse
 
 **Current boundary.** A [library unit](spec/artifacts.md#compiler-inputs)
-pairs `unit.kmeta` with `unit.kimpl`. The [reader](../crates/kagari/src/engine/source/units/syntax.rs)
+pairs `unit.kmeta` with `unit.kimpl`. The external [reader](../crates/kagari/src/engine/source/units/syntax.rs)
 reconstructs syntax and [checks the supplied libraries](../crates/kagari/src/engine/source/units.rs)
 against the consumer environment. Metadata alone cannot satisfy
 `--extern`. The [interface digest](../crates/kagari/src/engine/source/units/wire.rs)
@@ -868,8 +868,7 @@ can stay stable across an ordinary helper edit while the complete pair
 and transitive input keys change. Do not use a hash of the whole
 `.kmeta` file as the interface identity.
 
-**Planned ownership.** Evolve the existing pair. Give each product an explicit
-owner and validation rule.
+**Ownership.** [Checked admission](spec/artifacts.md#checked-library-admission) distinguishes retained producers from external pairs.
 
 | Product | Owner and intended use |
 | --- | --- |
@@ -908,12 +907,12 @@ must regenerate that code. Inventory can retain unrelated results.
 Changing a signature or trait candidate reopens affected lookups even
 if the consumer source is byte-identical.
 
-**17 · Checked interfaces and on-demand implementations.** Prove that
-a downstream compilation can use an admitted interface without rebuilding
-the supplier's syntax or checking all its bodies. Compare a typed body
-with a lowered representation for new generic demands. Resolve stable
-references to current owners and rebind source locations. Document the
-pair contract and reader changes before migrating producers and consumers.
+**17 · Checked interfaces and on-demand implementations.** [Producer reuse](scale-audit/g-libraries.md#step-17--checked-suppliers)
+binds checked declarations and typed bodies into a fresh catalog.
+The SDK shared a supplier through a middle library and a second root,
+closing distinct private generic demands. External pairs still require
+full admission on compilation. The wire split moves ordinary symbolic
+dependencies to implementation records. Rebuild disposable pairs.
 
 Use the [two-root experiment](scale-audit/evidence.md#two-applications-sharing-a-diamond)
 to distinguish a reusable caller from a linkable product. Keep stale

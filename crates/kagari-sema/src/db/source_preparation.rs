@@ -130,7 +130,7 @@ fn prepare_active_sources(
     let mut files = BTreeMap::new();
     for source in sources.files() {
         if let Some(prior) = preparer.prior
-            && prior.limits == preparer.limits
+            && prior.inputs.parse_limits() == preparer.limits
             && let Some(logical) = prior.documents.get(&source.id())
             && logical
                 .iter()

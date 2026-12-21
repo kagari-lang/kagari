@@ -19,7 +19,7 @@ use kagari_package::{
 };
 use kagari_source::{
     identity::FileId,
-    source::MAX_SOURCE_DOCUMENT_BYTES,
+    source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile},
     source_database::{CapturedSource, SourceSnapshot, normalize_source_name},
 };
 use kagari_types::arithmetic::OverflowPolicy;
@@ -206,19 +206,7 @@ impl StandaloneCapture<'_> {
         documents.sort_unstable_by(|a, b| a.module_identity().cmp(b.module_identity()));
         hash.update(&(documents.len() as u64).to_le_bytes());
         for document in documents {
-            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            let module = document.module_identity();
-            field(&mut hash, module.package().as_str());
-            hash.update(&(module.path_len() as u64).to_le_bytes());
-            for segment in module.segments() {
-                field(&mut hash, segment);
-            }
-            field(&mut hash, document.name());
-            hash.update(&(document.text().len() as u64).to_le_bytes());
-            for chunk in document.text().as_bytes().chunks(64 * 1024) {
-                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-                hash.update(chunk);
-            }
+            fingerprint_document(&mut hash, document, cancel)?;
         }
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         Ok(hash.finalize().to_hex().to_string())
@@ -226,7 +214,8 @@ impl StandaloneCapture<'_> {
 
     /// Attach an explicit library closure. Verifies the inventory, rejects
     /// conflicting selections and adds aliases only to the declaring importers.
-    /// The receiving compiler rechecks imported implementations during analysis.
+    /// External pairs require independent checking. A local producer can
+    /// share checked facts and original documents under the same selection.
     pub fn with_libraries(
         mut self,
         inputs: LibraryInputs,
@@ -256,7 +245,10 @@ impl StandaloneCapture<'_> {
     }
 
     /// Produce a checked library pair for a named input. A loose single file
-    /// needs an explicit name. Returns ordinary source or unit validation errors.
+    /// needs an explicit name. The returned unit can share this producer's
+    /// checked implementations and authored documents with later compilations.
+    /// Serializing the pair discards this process-local evidence.
+    /// Returns ordinary source or unit validation errors.
     pub fn compile_library(
         self,
         overflow: OverflowPolicy,
@@ -299,7 +291,11 @@ impl StandaloneCapture<'_> {
         let prepared = self
             .prepared
             .include_files(documents.iter().cloned(), cancel)?;
-        let snapshot = self.driver.snapshot(self.session, prepared, cancel)?;
+        let suppliers = self.libraries.suppliers();
+        let snapshot =
+            self.driver
+                .with_suppliers(&suppliers)
+                .snapshot(self.session, prepared, cancel)?;
         let analysis = SourceAnalysis::capture(
             snapshot,
             self.root,
@@ -327,6 +323,27 @@ fn environment(session: &SourceSession, cancel: &CancellationToken) -> CompileRe
         .borrow()
         .environment_fingerprint(cancel)
         .map_err(analysis_error)
+}
+
+pub(super) fn fingerprint_document(
+    hash: &mut Hasher,
+    document: &SourceFile,
+    cancel: &CancellationToken,
+) -> CompileResult<()> {
+    cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+    let module = document.module_identity();
+    field(hash, module.package().as_str());
+    hash.update(&(module.path_len() as u64).to_le_bytes());
+    for segment in module.segments() {
+        field(hash, segment);
+    }
+    field(hash, document.name());
+    hash.update(&(document.text().len() as u64).to_le_bytes());
+    for chunk in document.text().as_bytes().chunks(64 * 1024) {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        hash.update(chunk);
+    }
+    Ok(())
 }
 
 fn field(hash: &mut Hasher, text: &str) {
@@ -457,6 +474,78 @@ mod tests {
     use crate::{Engine, Result, engine::source::ArtifactOptions};
     use kagari_source::source_database::SourceLayer;
     use std::{fs, process};
+
+    #[cfg(feature = "stdlib")]
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
+    #[cfg(feature = "stdlib")]
+    use std::sync::Arc;
+
+    #[cfg(feature = "stdlib")]
+    #[test]
+    fn checked_units_supply_two_roots_with_distinct_private_demands() -> CompileResult<()> {
+        let cancel = CancellationToken::default();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let session = SourceSession::standard(Some(utf8(root)?), &cancel)?;
+        let capture = |path: &str, name| {
+            Driver::default().capture_standalone(
+                &session,
+                Path::new(path),
+                SourceMode::SingleFile,
+                Some(name),
+                &cancel,
+            )
+        };
+        let options = ArtifactOptions::default();
+        let policy = options.lowering.overflow;
+        let rules = Arc::new(
+            capture("kagari-compiler/tests/fixtures/library-unit.kgr", "rules")?
+                .compile_library(policy, &cancel)?,
+        );
+        let mut inputs = LibraryInputs::default();
+        inputs.insert(Some("formula"), rules.clone())?;
+        let combat = Arc::new(
+            capture("kagari-cli/tests/fixtures/units/combat.kgr", "combat")?
+                .with_libraries(inputs, policy, &cancel)?
+                .compile_library(policy, &cancel)?,
+        );
+        for (name, kind) in [("server", BuiltinType::I32), ("second", BuiltinType::F64)] {
+            let mut inputs = LibraryInputs::default();
+            if name == "server" {
+                inputs.insert(Some("combat"), combat.clone())?;
+                inputs.insert(None, rules.clone())?;
+            } else {
+                inputs.insert(Some("rules"), rules.clone())?;
+            }
+            let (analysis, _) =
+                capture(&format!("kagari-cli/tests/fixtures/units/{name}.kgr"), name)?
+                    .with_libraries(inputs, policy, &cancel)?
+                    .analyze(&cancel)?;
+            assert!(analysis.snapshot.supplier_reused(rules.package()), "{name}");
+            if name == "server" {
+                assert!(analysis.snapshot.supplier_reused(combat.package()));
+            }
+            let checked = analysis.check(&cancel)?;
+            let lowered = checked.lower(&options.lowering)?;
+            let program = lowered.into_program()?;
+            for function in ["calculate", "adjust"] {
+                let mut instances = program
+                    .program()
+                    .functions
+                    .iter()
+                    .map(|body| &body.identity)
+                    .filter(|id| {
+                        id.module().package() == rules.package()
+                            && id.declaration.name() == Some(function)
+                    });
+                assert_eq!(instances.next().unwrap().arguments, [Ty::builtin(kind)]);
+                assert!(
+                    instances.next().is_none(),
+                    "unrequested instance of {function}"
+                );
+            }
+        }
+        Ok(())
+    }
 
     struct Fixture(PathBuf);
 

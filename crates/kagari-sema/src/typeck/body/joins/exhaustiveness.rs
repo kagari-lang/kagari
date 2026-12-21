@@ -281,7 +281,12 @@ impl Coverage<'_, '_> {
     fn wildcard(&self, cell: Cell) -> bool {
         cell.is_none_or(|id| match self.kind(id) {
             PatternKind::Wildcard => true,
-            PatternKind::Name { .. } => !self.checker.names.pattern_variants.contains_key(&id),
+            PatternKind::Name { .. } => !self
+                .checker
+                .names
+                .lexical
+                .pattern_variants
+                .contains_key(&id),
             _ => false,
         })
     }

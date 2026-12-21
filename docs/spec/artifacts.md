@@ -39,11 +39,11 @@ Neither can be installed. An executable companion cannot substitute for them.
 
 - [Metadata](../../crates/kagari-compiler/src/source/unit.rs) records the
   producer selection, compiler contract, analysis and provider environment,
-  policy, exact import edges, portable declarations, public names, template
-  evidence and symbolic implementation dependencies. Ordinary helper bodies
+  policy, exact import edges, portable declarations, public names and
+  template evidence. Ordinary helper bodies
   can change without changing the interface digest.
 - [Implementation records](../../crates/kagari/src/engine/source/units/syntax.rs)
-  encode physical module identities and ordered grammar trees, including
+  encode symbolic implementation dependencies, physical module identities and ordered grammar trees, including
   private helpers, literal spellings and significant attribute text.
   Recipients can reconstruct program logic. Treat both files as sensitive.
 - The [pair format](../../crates/kagari/src/engine/source/units/wire.rs)
@@ -74,7 +74,7 @@ definition children share that immutable spelling across different parents
 and occurrences, so more references to a long symbol add definition records
 without duplicating the symbol bytes.
 
-Digests establish consistency only. For compilation the consumer rebuilds
+Digests establish consistency only. For external inputs the consumer rebuilds
 read-only syntax under each original owner, checks canonical grammar and
 recomputes the semantic projection against current declarations. Any
 mismatch rejects the input. The normal program planner closes the current
@@ -88,6 +88,45 @@ requires current matching files, closure keys, aliases, options, provider
 and toolchain identities and verified cached output. Only compilation
 needs to materialize the implementation syntax. A different pair changes
 the key even when it exposes the same declarations.
+
+### Checked library admission
+
+For an external pair read both members every time.
+Local product replay is separate. On a compilation miss, require canonical
+grammar, complete declared membership, successful checking and equality
+with the reprojected records under the consumer's environment. The
+metadata member owns checked declarations, templates and their stable
+interface digest. The implementation member owns ordinary symbolic
+dependencies and physical grammar. The implementation digest covers
+both sections. A compiler can also retain
+its own checked result alongside the immutable pair it produced. Only
+this process-local form retains the original source locations and text,
+including trivia. Source-retaining builds can include those documents.
+Their complete origins and text participate in product identity. A wire
+import instead uses the reconstructed virtual locations.
+
+After the existing implementation magic and metadata key, the reader
+takes an unsigned little-endian 64-bit byte length and that many bytes of
+ordinary symbolic dependencies in canonical declaration-module order.
+Check conversion and remaining bytes before slicing. The remaining bytes
+are owner and grammar frames. Compare both reprojected sections in full.
+The length frames an aggregate stream independently of per-document
+limits. Rebuild disposable pairs and caches after the split.
+
+A later compilation sharing the same admitted unit can reuse its physical
+documents, immutable declarations and typed implementations. Rebuild
+the consumer's catalog and bind current definition references before
+reading a checked body. Check the full dependency selection, effective
+import scopes, analysis settings, target and provider contracts. Any
+changed inputs without a proof require independent checking. An imported
+digest never selects native bindings. Retained facts carry no publication
+authority and are released with the compiler-owned graph.
+
+The consumer closes its own concrete requests. A new type argument reads
+the defining implementation and can require further private definitions.
+No general visibility or upstream concrete instance follows from a prior
+consumer. The producer's original source tree need not exist. The
+implementation records contain sensitive program logic.
 
 ## Current executable contract
 

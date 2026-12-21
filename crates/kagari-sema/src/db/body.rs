@@ -90,7 +90,12 @@ impl<'a> ModuleView<'a> {
         let const_limits = self.project.inputs.const_limits();
         let id = self.source().id();
         let environment = signatures
-            .body_environments(&[id].into_iter().collect(), const_limits, cancel)?
+            .body_environments(
+                &[id].into_iter().collect(),
+                const_limits,
+                |id| self.project.supplied(id),
+                cancel,
+            )?
             .remove(&id)
             .expect("selected module environment");
         let names = if matches!(selection, BodySelection::Constants) {

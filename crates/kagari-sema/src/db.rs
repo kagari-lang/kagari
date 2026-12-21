@@ -13,6 +13,7 @@ pub(crate) mod semantic_cache;
 pub(crate) mod signatures;
 mod source_cache;
 mod source_preparation;
+pub mod supplier;
 mod views;
 
 pub use body::BodyView;
@@ -100,7 +101,8 @@ impl fmt::Debug for SemanticReuse {
 /// and other facts that depend on the project.
 #[derive(Debug, Clone)]
 pub struct SourceReuse {
-    limits: ParseLimits,
+    inputs: Arc<AnalysisInputs>,
+    sources: SourceSnapshot,
     documents: Arc<HashMap<FileId, Vec<PreparedSource>>>,
     // A detached source capture must not pin a discarded import graph.
     catalog: Weak<NamespaceCatalog>,

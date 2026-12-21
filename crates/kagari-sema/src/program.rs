@@ -96,6 +96,9 @@ pub struct CheckedProgram {
     exports: Arc<ProgramExports>,
     const_limits: ConstLimits,
     workspace: Option<Fingerprint>,
+    // CheckedAnalysis omits the presentation buffer. Preserve eligibility for
+    // detaching only those members that will not lose a warning on adoption.
+    pub(crate) diagnostics: HashSet<FileId>,
     // Set only by compiler admission after all reachable checks succeed.
     pub(crate) admitted: OnceLock<()>,
     // Current-lowering owners whose admission did not carry over from the
@@ -298,6 +301,7 @@ impl ProjectView {
         let mut by_file = HashMap::default();
         let mut dependencies = HashMap::default();
         let mut diagnostics = Vec::new();
+        let mut diagnostic_files = HashSet::default();
         let mut physical_parses = HashSet::default();
         for identity in order {
             cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
@@ -320,6 +324,9 @@ impl ProjectView {
                 return Err(ProgramCheckError::InvalidSourceUnit(node.file));
             }
             let source_diagnostics = &facts.source_diagnostics;
+            if !source_diagnostics.is_empty() || !result.diagnostics().is_empty() {
+                diagnostic_files.insert(node.file);
+            }
             if physical_parses.insert((file.source().origin_id(), file.source().revision())) {
                 for diagnostic in source_diagnostics
                     .iter()
@@ -371,6 +378,7 @@ impl ProjectView {
             by_file,
             dependencies,
             exports: Arc::default(),
+            diagnostics: diagnostic_files,
             const_limits: self.inputs().const_limits(),
             workspace: self
                 .signature_facts(cancel)

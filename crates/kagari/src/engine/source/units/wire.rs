@@ -16,6 +16,7 @@ use std::{borrow::Cow, sync::Arc};
 const META: &[u8] = b"KMET\x01";
 const IMPL: &[u8] = b"KIMP\x01";
 const PREFIX: usize = 5 + 32;
+const SYMBOLS: usize = PREFIX + 8;
 
 impl Header {
     pub(super) fn interface(&self, own: Digest) -> CompileResult<Digest> {
@@ -55,6 +56,13 @@ impl LibraryUnit {
         let _stage = observe::span("pairs.encode");
         let mut implementation = IMPL.to_vec();
         implementation.extend_from_slice(&[0; 32]);
+        implementation.try_reserve(8).map_err(invalid)?;
+        implementation.extend_from_slice(&(projection.implementation.len() as u64).to_le_bytes());
+        implementation
+            .try_reserve(projection.implementation.len())
+            .map_err(invalid)?;
+        implementation.extend_from_slice(&projection.implementation);
+        let syntax = implementation.len();
         let mut files = source.files().collect::<Vec<_>>();
         files.sort_unstable_by(|a, b| a.module_identity().cmp(b.module_identity()));
         for file in files {
@@ -93,6 +101,8 @@ impl LibraryUnit {
             metadata,
             implementation,
             declarations,
+            syntax,
+            checked: None,
             interface,
         })
     }
@@ -138,6 +148,14 @@ impl LibraryUnit {
                 header.selection.name
             )));
         }
+        let (size, payload) = body
+            .split_first_chunk::<8>()
+            .ok_or_else(|| invalid("missing implementation length"))?;
+        let length = usize::try_from(u64::from_le_bytes(*size)).map_err(invalid)?;
+        if length == 0 || length >= payload.len() {
+            return Err(invalid("invalid implementation length"));
+        }
+        let syntax = SYMBOLS + length;
         let declarations = metadata.len() - bytes.len();
         let interface = *interface;
         Ok(Self {
@@ -147,8 +165,14 @@ impl LibraryUnit {
             metadata: keep_bytes(metadata, cancel)?,
             implementation: keep_bytes(implementation, cancel)?,
             declarations,
+            syntax,
+            checked: None,
             interface,
         })
+    }
+
+    pub(super) fn symbols(&self) -> &[u8] {
+        &self.implementation[SYMBOLS..self.syntax]
     }
 
     pub(super) fn documents(
@@ -158,7 +182,7 @@ impl LibraryUnit {
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
         let _stage = observe::span("pairs.reconstruct");
-        let mut input = &self.implementation[PREFIX..];
+        let mut input = &self.implementation[self.syntax..];
         let mut previous = None;
         let mut ordinal = 0;
         let root = ModuleIdentity::root(self.package().clone());
@@ -304,6 +328,22 @@ mod tests {
             matches!(verified.checked.lower(&incompatible.lowering), Err(EmbeddingError::Source {message}) if message.contains("overflow policy"))
         );
 
+        let mut input = &metadata[META.len()..];
+        read_frame(&mut input)?;
+        let start = metadata.len() - input.len();
+        let reseal = |body: &mut [u8]| -> CompileResult<_> {
+            let mut revised = metadata.clone();
+            revised[start..start + 32].copy_from_slice(&digest(&body[PREFIX..], &cancel)?);
+            body[IMPL.len()..PREFIX].copy_from_slice(&digest(&revised, &cancel)?);
+            consume(&revised, body)
+        };
+        let mut altered = implementation.clone();
+        assert!(u64::from_le_bytes(altered[PREFIX..SYMBOLS].try_into().unwrap()) > 0);
+        altered[SYMBOLS] ^= 1;
+        assert!(
+            matches!(reseal(&mut altered),Err(EmbeddingError::Source {message}) if message.contains("checked declarations differ"))
+        );
+
         // An extra well-formed file can leave the root projection untouched.
         // Reseal both members so only physical reachability rejects it.
         let mut orphan = implementation.clone();
@@ -318,13 +358,7 @@ mod tests {
         .unwrap();
         syntax::encode(&empty, &mut tree, &cancel)?;
         frame(&mut orphan, &tree)?;
-        let mut revised = metadata.clone();
-        let mut input = &metadata[META.len()..];
-        read_frame(&mut input)?;
-        let start = metadata.len() - input.len();
-        revised[start..start + 32].copy_from_slice(&digest(&orphan[PREFIX..], &cancel)?);
-        orphan[IMPL.len()..PREFIX].copy_from_slice(&digest(&revised, &cancel)?);
-        let failure = consume(&revised, &orphan).unwrap_err();
+        let failure = reseal(&mut orphan).unwrap_err();
         assert!(
             matches!(
                 &failure,

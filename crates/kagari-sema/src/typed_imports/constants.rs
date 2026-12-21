@@ -40,7 +40,7 @@ impl ImportedConstants {
 
     pub(crate) fn bindings(
         modules: &BTreeMap<FileId, SignedModule>,
-        checked: &HashMap<FileId, OwnerConstants>,
+        checked: &HashMap<FileId, OwnerConstants<'_>>,
         sources: &HashSet<SourceDeclRef>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {

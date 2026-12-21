@@ -11,6 +11,7 @@ use super::{
     signatures::{SignatureFacts, SignedModule, prepare_signatures},
     source_cache::CachedLowering,
     source_preparation::PreparedSource,
+    supplier::SupplierModule,
 };
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
@@ -20,6 +21,7 @@ use crate::{
     analysis::{eligibility::BodyEligibility, error::AnalysisError, inputs::AnalysisInputs},
     declarations::{Declaration, DeclarationId, Declarations},
     program::{CheckedProgram, update::UpdatePlan},
+    semantic::body::ModuleFacts,
     typeck::ModuleSignatures,
 };
 use kagari_base::{
@@ -62,6 +64,7 @@ pub(super) struct ProjectData {
     pub(super) graph: ModuleGraph,
     modules: BTreeMap<FileId, ModuleEntry>,
     signatures: OnceLock<SignatureFacts>,
+    suppliers: HashSet<PackageId>,
     signature_preparation: Arc<SignaturePreparation>,
     cache: SemanticCache,
     session: Option<BodySession>,
@@ -82,6 +85,7 @@ impl ProjectData {
             graph,
             modules,
             signatures: OnceLock::new(),
+            suppliers: HashSet::default(),
             signature_preparation: Arc::default(),
             cache,
             session,
@@ -92,12 +96,13 @@ impl ProjectData {
         &self,
         cancel: &CancellationToken,
     ) -> Result<&SignatureFacts, AnalysisError> {
-        self.prepare_signatures(None, cancel)
+        self.prepare_signatures(None, None, cancel)
     }
 
     fn prepare_signatures(
         &self,
         baseline: Option<&CheckedProgram>,
+        suppliers: Option<&BTreeMap<FileId, &SupplierModule>>,
         cancel: &CancellationToken,
     ) -> Result<&SignatureFacts, AnalysisError> {
         cancel.check()?;
@@ -135,8 +140,14 @@ impl ProjectData {
             session: self.session.clone(),
             key,
         });
-        let (facts, pending) =
-            prepare_signatures(&self.graph, &self.modules, cache, baseline, cancel)?;
+        let (facts, pending) = prepare_signatures(
+            &self.graph,
+            &self.modules,
+            cache,
+            baseline,
+            suppliers,
+            cancel,
+        )?;
         #[cfg(test)]
         checkpoint(Checkpoint::PublishSignatures);
         cancel.check()?;
@@ -147,6 +158,13 @@ impl ProjectData {
         }
         cancel.check()?;
         Ok(self.signatures.get_or_init(|| facts))
+    }
+
+    pub(super) fn supplied(&self, id: FileId) -> Option<&ModuleFacts> {
+        let module = self.modules.get(&id)?;
+        self.suppliers
+            .contains(module.source().module_identity().package())
+            .then(|| &module.checked.get().expect("supplied module").facts.typed)
     }
 
     fn analyze_modules(
@@ -172,8 +190,12 @@ impl ProjectData {
             return Ok(());
         }
         let signatures = self.signature_facts(cancel)?;
-        let mut environments =
-            signatures.body_environments(&selected, self.inputs.const_limits(), cancel)?;
+        let mut environments = signatures.body_environments(
+            &selected,
+            self.inputs.const_limits(),
+            |id| self.supplied(id),
+            cancel,
+        )?;
         let check = |id: FileId, environment| {
             let _stage = observe::span("sema.file");
             cancel.check()?;
@@ -241,6 +263,46 @@ impl ProjectView {
         )))
     }
 
+    /// Whether all logical modules of this package were bound to an exact checked supplier.
+    pub fn supplier_reused(&self, owner: &PackageId) -> bool {
+        self.0.suppliers.contains(owner)
+    }
+
+    pub(super) fn bind_suppliers(
+        &mut self,
+        suppliers: &BTreeMap<FileId, &SupplierModule>,
+        cancel: &CancellationToken,
+    ) -> Result<(), AnalysisError> {
+        if suppliers.is_empty() {
+            return Ok(());
+        }
+        // This view has not escaped. A failed bind drops the entire candidate.
+        let data = Arc::get_mut(&mut self.0).expect("unpublished supplier snapshot");
+        let signatures = data.prepare_signatures(None, Some(suppliers), cancel)?;
+        let mut rejected = HashSet::default();
+        for id in suppliers.keys() {
+            cancel.check()?;
+            let signed = &signatures.files[id];
+            if !signed.diagnostics().is_empty() {
+                rejected.insert(signed.source().module_identity().package());
+            }
+        }
+        let mut owners = HashSet::default();
+        for (&id, supplier) in suppliers {
+            cancel.check()?;
+            let owner = signatures.files[&id].source().module_identity().package();
+            if !rejected.contains(owner) {
+                let result = supplier.bind(id, signatures, cancel)?;
+                assert!(data.modules[&id].checked.set(result).is_ok());
+                owners.insert(owner.clone());
+                observe::count("sema.supplier_modules", 1);
+            }
+        }
+        cancel.check()?;
+        data.suppliers = owners;
+        Ok(())
+    }
+
     /// Only a moved anonymous implementation needs different declaration IDs.
     /// Keep exact source arenas, and create one coherent catalog before any
     /// signature, method-selection or body facts are projected into the edit.
@@ -296,7 +358,8 @@ impl ProjectView {
                 .push(module.prepared_source());
         }
         SourceReuse {
-            limits: self.inputs().parse_limits(),
+            inputs: self.inputs().clone(),
+            sources: self.0.sources.clone(),
             documents: Arc::new(documents),
             catalog: Arc::downgrade(&self.0.graph.catalog),
         }
@@ -430,7 +493,7 @@ impl ProjectView {
         baseline: &CheckedProgram,
         cancel: &CancellationToken,
     ) -> Result<&SignatureFacts, AnalysisError> {
-        self.0.prepare_signatures(Some(baseline), cancel)
+        self.0.prepare_signatures(Some(baseline), None, cancel)
     }
 
     /// Checks these exact logical modules as a batch, preparing shared prerequisites once.

@@ -35,8 +35,10 @@ use std::collections::BTreeSet;
 /// Canonical compiler records and the subset digest used for semantic reuse.
 #[derive(Debug)]
 pub struct Projection {
-    /// Declaration and template sections interleaved with implementation edges.
+    /// Ordered declaration and template sections.
     pub metadata: Vec<u8>,
+    /// Ordinary implementation edges in the same module order.
+    pub implementation: Vec<u8>,
     /// Digest of declaration and template sections only. Dependency selections,
     /// configuration and implementation identity remain separate inputs.
     pub interface: [u8; 32],
@@ -105,6 +107,7 @@ pub fn project(
     }
     modules.sort_unstable_by_key(|module| module.source().module_identity());
     let mut metadata = Output(Vec::new());
+    let mut implementation = Output(Vec::new());
     let mut interface = Hasher::new_derive_key("kagari library checked interface");
     metadata.record(&modules.len())?;
     for module in modules {
@@ -124,11 +127,12 @@ pub fn project(
             }
         }
         let dependencies = checked.dependencies(owner).ok_or(UnitError::Invalid)?;
-        metadata.implementation(dependencies, &ordinary, cancel)?;
+        implementation.implementation(dependencies, &ordinary, cancel)?;
     }
     check_cancel(cancel)?;
     Ok(Projection {
         metadata: metadata.0,
+        implementation: implementation.0,
         interface: *interface.finalize().as_bytes(),
     })
 }
@@ -425,6 +429,7 @@ mod tests {
                 .replace("hidden::POINTS", "hidden:: /* constant */ POINTS"),
         );
         assert_eq!(initial.metadata, trivia.metadata);
+        assert_eq!(initial.implementation, trivia.implementation);
         assert_eq!(initial.interface, trivia.interface);
 
         let ordinary = compile(&source.replace(
@@ -432,7 +437,8 @@ mod tests {
             "    fn fallback() -> i32 { 2 } fallback()",
         ));
         assert_eq!(initial.interface, ordinary.interface);
-        assert_ne!(initial.metadata, ordinary.metadata);
+        assert_eq!(initial.metadata, ordinary.metadata);
+        assert_ne!(initial.implementation, ordinary.implementation);
         for (before, after) in [
             ("score();", "score() + 2;"),
             ("score() + 1", "score() + 2"),

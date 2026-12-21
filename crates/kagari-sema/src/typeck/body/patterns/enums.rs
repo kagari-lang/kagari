@@ -23,6 +23,7 @@ impl BodyChecker<'_> {
     ) -> Option<&VariantSignature> {
         let imported = self
             .names
+            .lexical
             .pattern_variants
             .get(&pattern)
             .and_then(|name| self.declarations.resolved_variant(name))
