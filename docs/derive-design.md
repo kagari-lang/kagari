@@ -897,6 +897,32 @@ Selected local checks on the integration tree:
   formatting, workspace Clippy and both diff checks passed. Full matrices
   and whole-workspace tests remain in CI.
 
+**Review of cbf475537.** Reproduced InvalidParameterLayout in MIR
+verification for `E<!>::Live` with a second arm `Dead((T, i32))`.
+Classify a product as impossible when any tuple element is impossible,
+including nested tuples. Stop before member reads in derived and Core
+enum cases and before tuple decomposition in direct and adapter paths.
+A generic argument such as `Option<!>` alone cannot establish this fact.
+The strengthened dispatch case passes with the same verifier.
+
+Reuse the module's implicit method placements for request and Core slot
+identity. Planning reads the implementation from a borrowed catalog.
+Only emission resolves the Core method signature. This removes both
+uncancellable scope preparations from every generated name lookup.
+Build the ABI header once for named and table contracts, preserving the
+separate stored roles and method scopes. Checked demand for a named
+application no longer returns through interface slot selection after
+excluding Native. Keep ordinary entry checks, defaults, installed lookup
+and Native slot validation. Four compiler ABI and evidence cases, three
+SDK cases and four composition and JIT cases passed. An intermediate
+DR08 cancellation conversion prevented an SDK build. Fixed the conversion
+and reran the affected target. Structure, workspace Clippy, formatting
+(after formatting the parallel admission fixture) and diff checks passed.
+
+Follow up the first request on a fresh receiver when the standard prelude
+already reaches Core. DR09 compares long names across unit variants to
+check repeated symbolic hash identity and Debug string cost.
+
 ### DR08 · Integrate tools and the mixed implementation lint
 
 * Feed completion, hover, definition lookup and public API documentation

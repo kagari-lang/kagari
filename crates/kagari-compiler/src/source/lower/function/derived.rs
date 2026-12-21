@@ -7,6 +7,7 @@ use crate::source::lower::{
         Demand, Join, Lowered,
     },
     state::FunctionLowerer,
+    support::impossible_product,
 };
 use kagari_base::{identity::references::DefinitionReferenceError, span::Span};
 use kagari_mir::{
@@ -60,7 +61,7 @@ impl DerivedCase<'_> {
         let variant = self.variant.map(|v| v.slot);
         for (slot, member) in self.members.iter().enumerate() {
             lowerer.planner.check()?;
-            if member.ty.is_never() {
+            if variant.is_none() && impossible_product(&member.ty) {
                 return Ok(lowerer.with_debug_span(member.span, |this| this.diverge()));
             }
             lowerer.with_debug_span(member.span, |this| {
@@ -162,7 +163,7 @@ impl FunctionLowerer<'_, '_> {
                                 (ty, labels.map(|labels| labels[index].as_str()))
                             }),
                         )?;
-                    if members.iter().any(|member| member.ty.is_never()) {
+                    if members.iter().any(|member| impossible_product(&member.ty)) {
                         continue;
                     }
                     let case = DerivedCase {

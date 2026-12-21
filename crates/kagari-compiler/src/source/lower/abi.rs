@@ -25,7 +25,7 @@ use kagari_exec::{
     exec_types::{
         InterfaceTable, ModuleContract, PublicItem,
         inherent::InherentTable,
-        named::{FunctionOrigin, NamedContract, NamedDeclaration},
+        named::{FunctionOrigin, ImplementationContract, NamedContract, NamedDeclaration},
     },
 };
 use kagari_hir::hir::item::{
@@ -209,7 +209,7 @@ pub(super) fn project(
         let input = module
             .implementation(header.id)
             .map_err(|_| MirLoweringError::MissingBinding("checked implementation"))?;
-        named_declarations.push(named::implementation(&input, catalog));
+        let contract = register_implementation(&input, catalog, &mut named_declarations);
         let Some(_) = input.interface else {
             let methods = header
                 .methods
@@ -233,15 +233,15 @@ pub(super) fn project(
                 public_items.push(PublicItem::InherentTable(Box::new(InherentTable {
                     declaration: input.declaration.clone(),
                     name: environment.declarations().display_type(input.receiver),
-                    generic_params: abi_parameters(&input.generic_params),
-                    bounds: checked_bounds(catalog, &input.bounds),
-                    for_type: abi_type(catalog, input.receiver),
+                    generic_params: contract.generic_params.clone(),
+                    bounds: contract.bounds.clone(),
+                    for_type: contract.receiver.clone(),
                     methods,
                 })));
             }
             continue;
         };
-        let mut table = implementation_table(module, catalog, &input);
+        let mut table = implementation_table(module, contract, &input);
         authored_members(module, catalog, header, &input, &mut table);
         public_items.push(PublicItem::InterfaceTable(Box::new(table)));
     }
@@ -257,8 +257,8 @@ pub(super) fn project(
             .implementation_signature(owner)
             .ok_or(MirLoweringError::MissingBinding("derived implementation"))?;
         let input = ImplementationInput::trait_implementation(signature);
-        named_declarations.push(named::implementation(&input, catalog));
-        let mut table = implementation_table(module, catalog, &input);
+        let contract = register_implementation(&input, catalog, &mut named_declarations);
+        let mut table = implementation_table(module, contract, &input);
         derived_members(catalog, signature, &mut table, &mut named_declarations);
         public_items.push(PublicItem::InterfaceTable(Box::new(table)));
     }
@@ -284,9 +284,22 @@ pub(super) fn project(
     })
 }
 
+fn register_implementation<'a>(
+    input: &ImplementationInput<'_>,
+    catalog: &CatalogView<'_>,
+    named: &'a mut Vec<NamedDeclaration>,
+) -> &'a ImplementationContract {
+    named.push(named::implementation(input, catalog));
+    let NamedContract::Implementation(contract) = &named.last().expect("registered impl").contract
+    else {
+        unreachable!("implementation contract")
+    };
+    contract
+}
+
 fn implementation_table(
     module: &CheckedModule<'_>,
-    catalog: &CatalogView<'_>,
+    contract: &ImplementationContract,
     input: &ImplementationInput<'_>,
 ) -> InterfaceTable {
     let environment = module.environment();
@@ -301,10 +314,13 @@ fn implementation_table(
             environment.declarations().display_type(input.receiver),
             environment.declarations().display_type(&trait_type)
         ),
-        generic_params: abi_parameters(&input.generic_params),
-        bounds: checked_bounds(catalog, &input.bounds),
-        trait_type: trait_type.map_children(|ty| catalog.canonical_value_type(ty)),
-        for_type: abi_type(catalog, input.receiver),
+        generic_params: contract.generic_params.clone(),
+        bounds: contract.bounds.clone(),
+        trait_type: contract
+            .trait_type
+            .clone()
+            .expect("checked trait implementation"),
+        for_type: contract.receiver.clone(),
         methods: Vec::new(),
     }
 }

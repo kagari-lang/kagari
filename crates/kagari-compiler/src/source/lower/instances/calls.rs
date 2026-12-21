@@ -55,7 +55,7 @@ impl InstancePlanner<'_> {
         let module = self
             .declaration_module(&declaration)
             .ok_or(MirLoweringError::MissingBinding("direct function module"))?;
-        let named = NamedFunction::lookup(module, &declaration)?;
+        let named = NamedFunction::lookup(module, self.catalog, &declaration)?;
         let local = self.owns(&declaration);
         if local && !self.installed(&declaration, &arguments)? {
             Ok(CallTarget::Function(self.enqueue_resolved(

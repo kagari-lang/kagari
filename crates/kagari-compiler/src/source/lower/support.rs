@@ -26,6 +26,15 @@ use kagari_types::{
 };
 use std::slice;
 
+// A tuple requires a value for every element. A type argument alone
+// says nothing about inhabitation, e.g. Option<!> still has None.
+pub(super) fn impossible_product(ty: &Ty) -> bool {
+    match ty.kind() {
+        TyKind::Tuple(elements) => elements.iter().any(impossible_product),
+        _ => ty.is_never(),
+    }
+}
+
 pub(crate) fn lower_scalar(value: ScalarValue) -> Constant {
     match value {
         ScalarValue::Unit => Constant::Unit,

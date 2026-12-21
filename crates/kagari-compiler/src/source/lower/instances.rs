@@ -238,6 +238,7 @@ struct NamedFunction<'a> {
 impl<'a> NamedFunction<'a> {
     fn lookup(
         module: &CheckedModule<'a>,
+        catalog: &CatalogView<'a>,
         declaration: &DefinitionId,
     ) -> Result<Option<Self>, MirLoweringError> {
         if let Some(ResolvedName::Function(id)) = module
@@ -247,9 +248,15 @@ impl<'a> NamedFunction<'a> {
         {
             return Self::authored(module, id).map(Some);
         }
-        Ok(module.derived_method(declaration).map(|derived| Self {
-            generic_params: &derived.implementation.generic_params,
-            bounds: &derived.implementation.bounds,
+        let Some(derived) = module.derived_method(declaration) else {
+            return Ok(None);
+        };
+        let implementation = catalog
+            .implementation_signature(derived.implementation)
+            .ok_or(MirLoweringError::MissingBinding("derived implementation"))?;
+        Ok(Some(Self {
+            generic_params: &implementation.generic_params,
+            bounds: &implementation.bounds,
             script: Some(InstanceBody::Derived(derived.request.site)),
         }))
     }
@@ -610,7 +617,7 @@ impl<'a> InstancePlanner<'a> {
         arguments: Vec<Ty>,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
-        let named = NamedFunction::lookup(self.module, declaration)?;
+        let named = NamedFunction::lookup(self.module, self.module_catalog, declaration)?;
         self.enqueue_resolved(declaration, named, arguments, span)
     }
 
@@ -819,7 +826,7 @@ impl<'a> InstancePlanner<'a> {
                     .collect();
                 self.require_parent_interfaces(&receiver, &interface, &assumptions, span)?;
                 for method in self.catalog.implementation_methods(contract) {
-                    let named = NamedFunction::lookup(self.module, &method)?;
+                    let named = NamedFunction::lookup(self.module, self.module_catalog, &method)?;
                     self.enqueue_interface_method(&method, named, arguments, span)?;
                 }
             }

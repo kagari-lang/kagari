@@ -54,6 +54,7 @@ struct Impossible {
 enum Maybe<T> {
     Live,
     Dead(T),
+    Nested((T, i32)),
 }
 
 fn main() -> i32 {

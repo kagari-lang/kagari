@@ -7,6 +7,7 @@ use crate::source::{
         completion::Completion::Normal,
         instances::{Instance, InstancePlanner},
         state::{FunctionLowerer, LoweringSignature},
+        support::impossible_product,
     },
 };
 use kagari_exec::{
@@ -106,18 +107,19 @@ pub(crate) fn lower_derived<'a>(
     let derived = module
         .derived_method(&instance.key.declaration)
         .ok_or(MirLoweringError::MissingBinding("checked derived method"))?;
+    let implementation = catalog
+        .implementation_signature(derived.implementation)
+        .ok_or(MirLoweringError::MissingBinding("derived implementation"))?;
     let span = derived.request.site;
-    let receiver = planner.argument(
-        &derived.implementation.for_type,
-        &instance.substitution,
-        span,
-    )?;
-    let method = derived.method;
+    let receiver = planner.argument(&implementation.for_type, &instance.substitution, span)?;
+    let method = catalog
+        .trait_method(derived.slot)
+        .ok_or(MirLoweringError::MissingBinding("derived method slot"))?;
     let typed = LoweringSignature {
         name: method.name.clone(),
         params: Default::default(),
         return_type: method.return_type.with_self(&method.owner, &receiver),
-        bounds: derived.implementation.bounds.clone(),
+        bounds: implementation.bounds.clone(),
     };
     let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     for parameter in &method.params {
@@ -221,6 +223,10 @@ pub(crate) fn lower_protocol<'a>(
         );
     }
     if lowerer.close_impossible_entry() {
+        return lowerer.finish();
+    }
+    if impossible_product(&receiver) {
+        lowerer.set_terminator(Terminator::Unreachable);
         return lowerer.finish();
     }
     let args = lowerer.load_parameters()?;

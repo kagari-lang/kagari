@@ -414,6 +414,20 @@ impl Declarations {
             })
     }
 
+    /// Recover the canonical impl and trait method for an implicit placement.
+    pub(crate) fn implicit_slot(
+        &self,
+        target: &DefinitionId,
+    ) -> Option<(&DefinitionId, &DefinitionId)> {
+        let (owner, methods) = self
+            .module
+            .implicit_methods
+            .get_key_value(target.parent()?)?;
+        methods
+            .iter()
+            .find_map(|(slot, placement)| (placement == target).then_some((owner, slot)))
+    }
+
     pub(crate) fn owns_definition(&self, id: &DefinitionId) -> bool {
         let Some(source) = &self.module.source else {
             return false;
@@ -433,11 +447,7 @@ impl Declarations {
             .inventory
             .member(owner, kind, name, occurrence)
             .is_some()
-            || self
-                .module
-                .implicit_methods
-                .get(owner)
-                .is_some_and(|methods| methods.values().any(|placement| placement == id))
+            || self.implicit_slot(id).is_some()
     }
 
     pub(crate) fn native_type(&self, id: NativeTypeId) -> Option<TypeConstructor> {

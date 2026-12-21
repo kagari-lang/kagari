@@ -2,7 +2,6 @@
 
 use crate::{
     CheckedAnalysis,
-    aggregates::{implementations::ImplementationSignature, traits::MethodSignature},
     analysis::error::AnalysisError,
     compile_input::{
         body::{BodyKey, CheckedBodyInput},
@@ -133,8 +132,8 @@ pub struct CheckedSourceModule<'a> {
 /// original type sites from one defining module. It has no authored body ID.
 pub struct DerivedMethod<'a> {
     pub request: &'a DeriveRequest,
-    pub implementation: &'a ImplementationSignature,
-    pub method: &'a MethodSignature,
+    pub implementation: &'a DefinitionId,
+    pub slot: &'a DefinitionId,
     module: &'a Module,
 }
 
@@ -454,18 +453,12 @@ impl<'a> CheckedSourceModule<'a> {
     /// Resolves an impl-owned method definition to its generated body input.
     /// A marker, an authored method or a definition from another module has no such input.
     pub fn derived_method(&self, target: &DefinitionId) -> Option<DerivedMethod<'a>> {
-        let parent = target.parent()?;
-        let request = self.environment.declarations().derived_impl(parent)?;
-        let catalog = self.environment.aggregates();
-        let implementation = catalog.implementation_signature(parent)?;
-        let slot = implementation
-            .methods
-            .iter()
-            .find_map(|(slot, id)| (id == target).then_some(slot))?;
+        let declarations = self.environment.declarations();
+        let (implementation, slot) = declarations.implicit_slot(target)?;
         Some(DerivedMethod {
-            request,
+            request: declarations.derived_impl(implementation)?,
             implementation,
-            method: catalog.trait_method(slot)?,
+            slot,
             module: &self.analysis.lowered.module,
         })
     }

@@ -8,6 +8,7 @@ use crate::source::{
             selection::ProtocolPlan,
         },
         state::FunctionLowerer,
+        support::impossible_product,
     },
 };
 use kagari_base::identity::definition::DefinitionId;
@@ -88,6 +89,9 @@ impl FunctionLowerer<'_, '_> {
         Ok(match plan.operation {
             MethodOperation::Identity => Normal(args[0]),
             MethodOperation::Protocol { protocol, receiver } => {
+                if impossible_product(&receiver) {
+                    return Ok(self.diverge());
+                }
                 let plan = ProtocolPlan::intrinsic(protocol, &receiver);
                 Normal(self.lower_planned_protocol(protocol, &receiver, args, 0, plan)?)
             }

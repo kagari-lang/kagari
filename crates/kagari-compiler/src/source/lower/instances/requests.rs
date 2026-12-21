@@ -79,7 +79,7 @@ impl InstancePlanner<'_> {
         if !self.owns(&request.declaration) {
             return Err(MirLoweringError::MissingBinding("requested instance owner"));
         }
-        let named = NamedFunction::lookup(self.module, &request.declaration)?;
+        let named = NamedFunction::lookup(self.module, self.module_catalog, &request.declaration)?;
         if let Some(function) = &named {
             self.options.check_application(
                 self.catalog,
@@ -88,8 +88,20 @@ impl InstancePlanner<'_> {
                 &request.arguments,
             )?;
         }
-        if !self.prepare_native_target(&request.declaration, &request.arguments, span)? {
-            self.enqueue_interface_method(&request.declaration, named, &request.arguments, span)?;
+        if self.prepare_native_target(&request.declaration, &request.arguments, span)? {
+            return Ok(());
+        }
+        if let Some(function) = named {
+            if !self.installed(&request.declaration, &request.arguments)? {
+                self.enqueue_named(
+                    &request.declaration,
+                    function,
+                    request.arguments.clone(),
+                    span,
+                )?;
+            }
+        } else {
+            self.enqueue_interface_method(&request.declaration, None, &request.arguments, span)?;
         }
         Ok(())
     }

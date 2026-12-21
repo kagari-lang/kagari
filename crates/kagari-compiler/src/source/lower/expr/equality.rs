@@ -1,5 +1,6 @@
 use crate::source::lower::{
     MirLoweringError, instances::selection::ProtocolPlan, state::FunctionLowerer,
+    support::impossible_product,
 };
 use kagari_base::identity::{
     references::{DefinitionReferenceError, DefinitionReferences},
@@ -250,7 +251,7 @@ impl FunctionLowerer<'_, '_> {
         let fail = self.new_block();
         for (variant, members) in variants {
             // A variant with a Never payload cannot be constructed or projected.
-            if members.iter().any(Ty::is_never) {
+            if members.iter().any(impossible_product) {
                 continue;
             }
             let matched = self.new_block();

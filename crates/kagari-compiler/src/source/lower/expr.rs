@@ -9,7 +9,7 @@ use crate::source::lower::{
     },
     instances::CallableInstance,
     state::FunctionLowerer,
-    support::lower_scalar,
+    support::{impossible_product, lower_scalar},
 };
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive, exec_types::ClosureKind, operations::UnaryOp,
@@ -339,14 +339,14 @@ impl FunctionLowerer<'_, '_> {
                 let Normal(values) = self.lower_values(&[lhs, rhs])? else {
                     return Ok(Diverged);
                 };
-                let ty = self
-                    .planner
-                    .arguments(
-                        &[receiver],
-                        &self.instance.substitution,
-                        self.expression_span(expr_id),
-                    )?
-                    .remove(0);
+                let ty = self.planner.argument(
+                    &receiver,
+                    &self.instance.substitution,
+                    self.expression_span(expr_id),
+                )?;
+                if impossible_product(&ty) {
+                    return Ok(self.diverge());
+                }
                 let equal = self.lower_protocol(Protocol::PartialEq, &ty, &values, 0)?;
                 if !negate {
                     return Ok(Normal(Some(equal)));
