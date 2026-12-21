@@ -525,6 +525,10 @@ fn dense_signed_columns_share_a_join_across_real_and_expanded_calls() {
         source.push_str("_ => 123456789, }; v + k }\n");
     }
     source.push_str("pub fn decode_both(k: i32) -> i32 { small_code(k) ^ wide_code(k) }\n");
+    // A second caller reuses the same first inline scope, then expands
+    // the same lookup again with a different selector.
+    source
+        .push_str("pub fn decode_pair(a: i32, b: i32) -> i32 { small_code(a) - small_code(b) }\n");
     let cancel = CancellationToken::default();
     let product = compile("memory:///columns.kgr", &source, &cancel);
     let bytes = CompactArtifact::from_verified(product, &cancel)
@@ -539,6 +543,11 @@ fn dense_signed_columns_share_a_join_across_real_and_expanded_calls() {
         opcode_pc(&product, name, Opcode::Switch);
     }
     let mut backends = Backends::link(product, cancel);
+    backends.returns(
+        "decode_pair",
+        (-130i32, 131i32),
+        (7 - 130) - (123456789 + 131),
+    );
     for (name, values) in columns {
         for k in -130..=130 {
             backends.returns(name, (k,), values[((k + 130) % 3) as usize] + k);

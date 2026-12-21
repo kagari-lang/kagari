@@ -131,7 +131,11 @@ pub(super) fn prepare(
     for body in bodies.iter().flatten() {
         for block in &body.blocks {
             check_cancel(cancel)?;
-            if let ScalarTerminator::Select(select) = &block.terminator {
+            // Only the defining switch owns data. Inline scopes are local
+            // to each caller and can repeat across the image.
+            if let ScalarTerminator::Select(select) = &block.terminator
+                && body.ssa.working.scope(select.site.1).is_none()
+            {
                 tables.define(module, select, cancel)?;
             }
         }

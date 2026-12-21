@@ -57,6 +57,14 @@ the scheduled edge passed both exits with only entry Scratch, four related
 admission controls and the 24-module release smoke locally. Other targets
 remain in CI.
 
+Keep the [source-free dense switch case](../crates/kagari/tests/compact_jit/scalar_cfg.rs)
+when changing inline scopes. Two callers expanding the same lookup first
+reproduced the duplicate column error from `retro-nes`. With one definition
+per original switch, all four inlined reads in the x64 JIT dump resolved
+to the correct two table addresses. Six focused tests and the 29-module
+release smoke passed locally, including VM/JIT diagnostic parity and reload.
+The full backend and platform matrix remains in CI.
+
 The [scale audit](scale-audit/README.md) informs steps 04–23. Correct
 order-dependent acceptance and reduce serial work before adding workers.
 Reuse measurements start in 04. Broader persistence waits for evidence

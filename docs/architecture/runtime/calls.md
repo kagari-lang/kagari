@@ -223,6 +223,14 @@ its original body and word and the full chain of caller coordinates.
 A loop carries its original back-edge poll. An expanded store executes
 in program order. A later trap cannot replay any completed work.
 
+For a dense integer match, the defining switch owns one
+[column encoding](../../../crates/kagari-codegen-cranelift/src/jit/compact/column.rs)
+per JIT image. Two callers can both use inline scope one for the same
+lookup. The [graph check](../../../crates/kagari-codegen/src/compact/graph/check/origins.rs)
+preserves the defining function, original switch word, lower bound and
+values. Each expansion uses that function and word to find the column,
+keeping its own selector, range check, destinations and default edge.
+
 A [partial expansion](../../../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
 can defer an identity to the residual call, bypass recursion or select
 a scalar path around a nested call. Only total, read-only operations may select the

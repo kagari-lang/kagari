@@ -11,7 +11,7 @@ use kagari_codegen::{
     compact::column::{Encoding, Packed},
     diagnostic::BackendCompileError,
 };
-use kagari_exec::jit::Selection;
+use kagari_exec::jit::{Selection, working::WorkingSet};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -78,11 +78,12 @@ impl Tables {
                 .iadd_imm_s(key, i64::from(select.low.wrapping_neg()))
         };
         let values = &select.values;
-        // A linked body always has a preassigned form. Only standalone
-        // lowering needs to choose between immediates and control flow.
+        // The graph checks each expansion against the original switch.
+        // Strip the caller's scope only for the immutable column lookup.
+        let (owner, pc) = select.site;
         let Some(form) = self
             .0
-            .get(&select.site)
+            .get(&(owner, WorkingSet::word(pc)))
             .copied()
             .or_else(|| Packed::encode(values).map(Form::Packed))
         else {
