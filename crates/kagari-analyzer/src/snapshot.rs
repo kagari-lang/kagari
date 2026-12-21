@@ -9,8 +9,12 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_hir::{
-    hir::ids::{BodyOwner, HirOwner},
-    imports::{NamespaceId, ResolvedTarget, SourceItem},
+    hir::{
+        attribute::AttributeTarget,
+        ids::{BodyOwner, HirOwner},
+        item::Item,
+    },
+    imports::{NamespaceId, ResolvedTarget, SourceItem, declared::DeriveRequest},
 };
 use kagari_sema::{
     aggregates::implementations::ImplementationSignature,
@@ -181,20 +185,16 @@ impl<'a> SnapshotQueries<'a> {
             return Ok(Some(CursorTarget::Declaration(declaration.clone())));
         }
         // A request names the compiler-selected supplier, independent of lexical imports.
-        for (id, request) in module.declarations().derived_impls() {
-            cancel.check()?;
-            if request.site.start <= offset && offset < request.site.end {
-                let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
-                if let Some(header) = catalog.implementation_signature(id)
-                    && let Some(contract) = catalog.trait_(&header.trait_type.declaration)
-                {
-                    return Ok(Some(CursorTarget::Derived(
-                        contract.declaration.clone(),
-                        header,
-                        &contract.declaration,
-                    )));
-                }
-                break;
+        if let Some((id, _)) = Self::request_at(module, offset) {
+            let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
+            if let Some(header) = catalog.implementation_signature(id)
+                && let Some(contract) = catalog.trait_(&header.trait_type.declaration)
+            {
+                return Ok(Some(CursorTarget::Derived(
+                    contract.declaration.clone(),
+                    header,
+                    &contract.declaration,
+                )));
             }
         }
         let signatures = module.signatures(cancel)?;
@@ -213,6 +213,23 @@ impl<'a> SnapshotQueries<'a> {
             return Ok(Some(CursorTarget::Declaration(declaration.clone())));
         }
         self.cursor_fallback(module, None, table, &sites, offset, cancel)
+    }
+
+    /// Attribute sites follow source order. Only the selected receiver's
+    /// canonical requests can contain this offset.
+    pub(crate) fn request_at(
+        module: ModuleView<'a>,
+        offset: usize,
+    ) -> Option<(&'a DefinitionId, &'a DeriveRequest)> {
+        let name = match module.lowered().module.attribute_at(offset)?.target {
+            AttributeTarget::Item(Item::Struct(id)) => ResolvedName::Struct(id),
+            AttributeTarget::Item(Item::Enum(id)) => ResolvedName::Enum(id),
+            _ => return None,
+        };
+        let declarations = module.declarations();
+        declarations
+            .derived_impls_for(declarations.definition(name)?)
+            .find(|(_, request)| request.site.start <= offset && offset < request.site.end)
     }
 
     fn derived_method(
@@ -276,22 +293,13 @@ impl<'a> SnapshotQueries<'a> {
         let Some(owner) = self.analysis.module_by_identity(receiver.module()) else {
             return Ok(Vec::new());
         };
-        let names = owner.names();
-        let Some(inventory) = names
-            .imports
-            .scope
-            .source_unit()
-            .and_then(|unit| names.catalog.source_declarations(unit))
-        else {
-            return Ok(Vec::new());
-        };
-        let mut requests = inventory.derived_impls_for(receiver).peekable();
+        let mut requests = owner.declarations().derived_impls_for(receiver).peekable();
         if requests.peek().is_none() {
             return Ok(Vec::new());
         }
         let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
         let mut headers = Vec::new();
-        for id in requests {
+        for (id, _) in requests {
             cancel.check()?;
             if let Some(header) = catalog.implementation_signature(id) {
                 headers.push(header);

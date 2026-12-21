@@ -61,6 +61,10 @@ fn derive_participation_can_change_on_the_same_lowering() {
         )
         .unwrap(),
     );
+    let requests = Arc::from([DeriveRequest {
+        owner: SourceItem::Struct(imported.module.headers.structs[0].id),
+        ..requests[0]
+    }]);
     let scope = PackageScope {
         dependency_aliases: [("core".into(), core.package().clone())].into(),
         ..Default::default()

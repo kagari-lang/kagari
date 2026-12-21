@@ -478,6 +478,17 @@ impl Declarations {
             .flat_map(|s| s.inventory.derived_impls())
     }
 
+    /// Restrict the canonical request sequence to one local receiver.
+    pub fn derived_impls_for<'a>(
+        &'a self,
+        receiver: &'a DefinitionId,
+    ) -> impl Iterator<Item = (&'a DefinitionId, &'a DeriveRequest)> {
+        self.module
+            .source
+            .iter()
+            .flat_map(move |s| s.inventory.derived_impls_for(receiver))
+    }
+
     /// Finds the request for a local generated implementation identity.
     pub fn derived_impl(&self, owner: &DefinitionId) -> Option<&DeriveRequest> {
         self.module.source.as_ref()?.inventory.derived_impl(owner)

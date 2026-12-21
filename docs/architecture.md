@@ -2052,8 +2052,11 @@ Core trait. A method use links back to the requested name when the
 generated implementation applies. Conditional Debug can instead use
 automatic formatting, so the analyzer resolves that distinction in the
 caller's scope. Hover and [public API documentation](../crates/kagari-analyzer/src/documentation/implementations.rs)
-render the checked bounds and hide inaccessible predicates. The authored
-syntax query stays separate. There is no editable generated body.
+render the checked bounds and hide inaccessible predicates. For a method
+on an inferred, inaccessible receiver, show just the supplier signature
+and documentation. Completion resolve keeps the authenticated request
+range and reads the checked method's Core documentation on demand.
+The authored syntax query stays separate. There is no editable generated body.
 
 The initial completion response includes checked type or signature detail
 where available. Fixed sorting tiers give priority to the known destination

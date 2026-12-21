@@ -1039,6 +1039,25 @@ the fixture and header lookup. Both portable visibility regressions,
 fixture checks, structure, formatting, workspace Clippy and diff checks
 passed.
 
+**Review of c9dc490ee and 93bc517a1.** The completion resolve response
+for `value.hash()` had the right replacement and request range but no
+Markdown. Resolve the exact issued range to the sole checked method's
+authored Core site on demand. Keep the revision checks and preserve the
+navigation destination. Both cursor and documentation queries use the
+source-ordered attribute ranges followed by the canonical receiver range.
+An ordinary signature reference no longer scans generated impls.
+
+A second reproduction returned a private type from a public function.
+Hovering `make().hash()` revealed its name even with the predicates hidden.
+Check the inferred receiver in the same visibility traversal. Show only
+the method when necessary. A legal re-export restores the full header.
+The HIR reuse test also uses its second lowering's own struct ID.
+
+Four LSP resolve and navigation tests and the HIR participation control
+passed. Both receiver and supplier hover cases passed after correcting
+the private return case. Fixture, structure, formatting, workspace Clippy
+and diff checks passed.
+
 ### DR09 · Verify execution, cost and remaining risks
 
 * Extend [standard trait scenarios](../crates/kagari/tests/compact_composition/language.rs)

@@ -63,6 +63,12 @@ fn public_derive_headers_link_to_the_request_and_hide_private_types() {
     assert!(external.markdown.contains("where …"), "{external:?}");
     assert!(!external.markdown.contains("Internal"));
 
+    let method = hover_at(&snapshot, root, text.find("hash()").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(method.markdown.contains("fn hash"), "{method:?}");
+    assert!(!method.markdown.contains("Internal"), "{method:?}");
+
     // The defining module stays private, but a re-export makes the condition usable.
     let exposed = text.replace("hidden::Public;", "hidden::{Internal, Public};");
     sources
@@ -75,6 +81,13 @@ fn public_derive_headers_link_to_the_request_and_hide_private_types() {
     let hover = hover_at(&edited, root, exposed.rfind("Public").unwrap(), &cancel)
         .unwrap()
         .unwrap();
+    let method = hover_at(&edited, root, exposed.find("hash()").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(
+        method.markdown.contains("Hash for Internal<T>"),
+        "{method:?}"
+    );
     assert!(
         hover.markdown.contains("where Internal<T>: Hash"),
         "{hover:?}"

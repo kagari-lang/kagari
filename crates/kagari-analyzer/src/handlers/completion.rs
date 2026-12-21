@@ -540,7 +540,7 @@ fn agreed_documentation(
             .view
             .queries()
             .declaration_markdown(owner, origin, cancel)
-            .map_err(|_| "completion cancelled")?
+            .map_err(|error| error.to_string())?
             .filter(|docs| !docs.trim().is_empty());
         let Some(documentation) = documentation else {
             return Ok(None);
@@ -793,6 +793,52 @@ mod tests {
                     .contains("cancelled")
             );
         }
+    }
+
+    #[test]
+    fn derived_method_resolves_core_docs_from_the_issued_request_site() {
+        const MODEL: &str = include_str!("../../tests/fixtures/lsp/derive-model.kgr");
+        const CLIENT: &str = include_str!("../../tests/fixtures/lsp/derive-client.kgr");
+        let mut sources = SourceDatabase::default();
+        sources
+            .bind_module("/model.kgr", ModuleIdentity::new("pkg", ["model"]).unwrap())
+            .unwrap();
+        sources
+            .bind_module("/lib.kgr", ModuleIdentity::root("pkg"))
+            .unwrap();
+        let model = sources
+            .set("/model.kgr", MODEL.into(), SourceLayer::Base)
+            .unwrap();
+        let file = sources
+            .set("/lib.kgr", CLIENT.into(), SourceLayer::Overlay)
+            .unwrap();
+        let snapshot = sources.snapshot();
+        let input = snapshot.file(file).unwrap();
+        let views = [analyze(snapshot.clone())];
+        let line = CLIENT
+            .lines()
+            .position(|line| line.contains("value.hash()"))
+            .unwrap();
+        let item = complete(input, &views, Position::new(line as u32, 11))
+            .items
+            .into_iter()
+            .find(|item| item.label == "hash")
+            .unwrap();
+        assert!(item.documentation.is_none());
+        let issued = ResolveRequest::parse(item.clone())
+            .unwrap()
+            .data
+            .origin
+            .unwrap();
+        assert_eq!(issued.file, model);
+        assert_eq!(&MODEL[issued.range.start..issued.range.end], "Hash");
+        let hydrated = resolve(input, &views, item, &Default::default()).unwrap();
+        assert!(
+            hydrated["documentation"]["value"]
+                .as_str()
+                .is_some_and(|text| text.contains("Returns this value's hash code")),
+            "{hydrated}"
+        );
     }
 
     #[test]

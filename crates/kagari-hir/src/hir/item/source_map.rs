@@ -254,6 +254,15 @@ impl Module {
             .zip(&self.item_sources.attributes)
     }
 
+    /// Find the owning attribute for a byte in its half-open written range.
+    pub fn attribute_at(&self, offset: usize) -> Option<&AttributeFact> {
+        let sites = &self.item_sources.attributes;
+        let index = sites
+            .partition_point(|site| site.full.start <= offset)
+            .checked_sub(1)?;
+        (offset < sites[index].full.end).then(|| &self.headers.attributes[index])
+    }
+
     /// Visits only the outer attributes attached to this item. They precede
     /// all children and are contiguous in the authored source order.
     pub fn item_attributes(&self, item: Item) -> impl Iterator<Item = &AttributeFact> {

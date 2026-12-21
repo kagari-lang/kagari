@@ -153,24 +153,45 @@ impl SnapshotQueries<'_> {
         declaration_documentation(module, module.declarations().get(id)?)
     }
 
-    /// Reads only Markdown for a known declaration's authored site.
+    /// Read Markdown for an authored declaration or a generated method's request.
     ///
     /// The caller supplies the logical owner to retain copied-source mappings and
     /// to distinguish the same physical file mounted under different module names.
-    /// Returns no text when the site does not identify an authored declaration in
-    /// that module. Returns an error if the request was cancelled.
+    /// Follow a generated method to its Core declaration. Return no text for
+    /// unrelated sites and propagate analysis and cancellation errors.
     pub fn declaration_markdown(
         &self,
         owner: &ModuleIdentity,
         origin: FileSpan,
         cancel: &CancellationToken,
-    ) -> Result<Option<String>, Cancelled> {
+    ) -> Result<Option<String>, AnalysisError> {
         cancel.check()?;
         let Some(module) = self.analysis.module_by_identity(owner) else {
             return Ok(None);
         };
         let Some(range) = module.source().local_range(origin) else {
             return Ok(None);
+        };
+        let (module, range) = if let Some((id, request)) = Self::request_at(module, range.start)
+            && request.site == range
+        {
+            let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
+            let Some(method) = catalog
+                .implementation_signature(id)
+                .and_then(|header| header.methods.keys().next())
+                .and_then(|slot| catalog.trait_method(slot))
+            else {
+                return Ok(None);
+            };
+            let Some(supplier) = self.analysis.module_by_identity(method.id.module()) else {
+                return Ok(None);
+            };
+            let Some(range) = supplier.source().local_range(method.declaration.origin) else {
+                return Ok(None);
+            };
+            (supplier, range)
+        } else {
+            (module, range)
         };
         let syntax = module.syntax();
         Ok(declaration_node(&syntax, range, cancel)?.map(|node| node.documentation()))

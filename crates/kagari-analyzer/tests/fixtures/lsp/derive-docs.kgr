@@ -1,8 +1,14 @@
+use core::hash::Hash;
+
 pub mod api {
     mod hidden {
         #[derive(Hash)]
         pub struct Internal<T> {
             val state: T,
+        }
+
+        pub fn make() -> Internal<i32> {
+            Internal { state: 1 }
         }
 
         #[derive(Hash)]
@@ -11,10 +17,13 @@ pub mod api {
         }
     }
 
+    pub use self::hidden::make;
     pub use self::hidden::Public;
 }
 
-fn inspect(key: crate::api::Public<i32>) {}
+fn inspect(key: crate::api::Public<i32>) {
+    crate::api::make().hash();
+}
 
 #[derive(Hash)]
 pub enum Message<T> {

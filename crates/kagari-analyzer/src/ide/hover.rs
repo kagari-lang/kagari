@@ -12,7 +12,7 @@ use crate::{
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::DefinitionKind,
+    identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
 use kagari_hir::imports::{NamespaceId, ResolvedTarget};
@@ -29,7 +29,10 @@ use kagari_syntax::{
     ast::{module::ModuleSyntax, visit::NodeRef},
     token::TokenKind,
 };
-use kagari_types::{names::NameNamespace, ty::Ty};
+use kagari_types::{
+    names::NameNamespace,
+    ty::{Ty, TyKind},
+};
 use std::collections::HashSet;
 
 /// Markdown and exact physical token range for a hover response.
@@ -66,12 +69,19 @@ pub fn hover_at(
     let query = selected.as_ref().map(|body| body.queries(cancel));
     let target = queries.cursor_target(module, query.as_ref(), offset, cancel)?;
     if let Some(CursorTarget::Derived(declaration, implementation, supplier)) = &target {
-        let mut header = derived_headers(module, &[*implementation], cancel)?;
+        // An inferred receiver can be private even though its method is callable.
+        let (TyKind::Struct(owner) | TyKind::Enum(owner)) = implementation.for_type.kind() else {
+            unreachable!("checked derive receiver")
+        };
+        let mut header =
+            derived_headers(module, &[*implementation], Some(&owner.declaration), cancel)?;
         let mut docs = String::new();
         if matches!(&supplier.id, DeclarationId::Definition(id) if id.kind() == Some(DefinitionKind::Method))
             && let Some(source) = authored::at(&queries, supplier, cancel)?
         {
-            header.push('\n');
+            if !header.is_empty() {
+                header.push('\n');
+            }
             header.push_str(&source.header);
             docs = source.docs;
         }
@@ -146,7 +156,7 @@ pub fn hover_at(
         if !headers.is_empty() {
             text.header.push('\n');
             text.header
-                .push_str(&derived_headers(module, &headers, cancel)?);
+                .push_str(&derived_headers(module, &headers, None, cancel)?);
         }
     }
     if authored.is_none()
@@ -221,11 +231,17 @@ pub fn hover_at(
 fn derived_headers(
     module: ModuleView<'_>,
     headers: &[&ImplementationSignature],
+    inferred: Option<&DefinitionId>,
     cancel: &CancellationToken,
 ) -> Result<String, Cancelled> {
     let names = module.names();
     let scope = &names.imports.scope;
     let mut hidden = HashSet::new();
+    if let Some(receiver) = inferred
+        && receiver.module() != module.identity()
+    {
+        hidden.insert(receiver.clone());
+    }
     for header in headers {
         predicate_mentions(header, |id| {
             // The request itself already identifies the checked Core supplier.
@@ -251,6 +267,9 @@ fn derived_headers(
             },
             cancel,
         )?;
+    }
+    if inferred.is_some_and(|receiver| hidden.contains(receiver)) {
+        return Ok(String::new());
     }
     let mut text = String::new();
     for header in headers {
