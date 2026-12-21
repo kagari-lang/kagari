@@ -753,7 +753,9 @@ same artifacts on VM and reloadable AOT before changing backend defaults.
 - **09.** [Exact span runs, sparse access sites and shared root maps](scale-audit/j-residency.md#09--installed-metadata)
   reduced the VM's installed heap by 7.02 MiB in the 06 control. Every
   key and frame access matched the original. Actor storage stays local.
-- **10.** [Tiering can retain SSA before a call](scale-audit/k-backends.md).
+- **10.** [Right-sized SSA retention](scale-audit/k-backends.md#10--native-preparation-and-fallback)
+  removed 15.36 MiB of spare capacity on the 06 input. Delaying projection
+  would retain at least 36.76 MiB of inputs versus 36.38 MiB projected.
   Compare delayed projection with the bytes of verified inputs it would
   keep alive. Count first-call latency, grouped roots and actual fallback
   transfers. Native returns and traps still consume prepared records.

@@ -105,3 +105,66 @@ AOT frame synchronously, then two interpreted frames via the scheduler. Use the 
 and [opt-in Windows LLVM handoff](../../crates/kagari/src/aot/compact/tests.rs#L354-L404) as independent GC checks.
 Compare VM, tiered, full eager and reloadable Cranelift AOT on identical KBC at low and high coverage. Record offline peak,
 mount time, first-call latency, distinct entered bodies, real backend transfers, GC and suspension separately.
+
+## 10 · Native preparation and fallback
+
+Replay the [06 control](j-residency.md#06--source-free-control), including
+the same machine, allocator, release features and shared build load. Use
+the 09 tree based on that control before the verifier layout changes in 08.
+One separate run of `project_image` on the verified KBC produced 7,431
+bodies. Subtracting the live heap after releasing all projections from
+the live heap before cloning gave 51.74 MiB. Summing
+`(capacity - len) * size_of::<T>()` found 1,702,224 bytes in spare
+block slots and 14,395,888 in their instruction vectors. Reserving each
+decoded span still left 11,646,752 instruction bytes unused. Staging
+moves can disappear and grouped operations can add instructions.
+
+Reserve for the reachable block count and trim instruction vectors once
+at the end of each source block. Extra switch blocks can still grow the
+vector. [Rust Vec](https://doc.rust-lang.org/1.92.0/std/vec/struct.Vec.html#method.shrink_to_fit)
+allows the allocator to retain space. Here both spare counts fell to zero
+and total projection heap to 36.38 MiB. The image still owns closure-set
+specialization, SSA, grouped placement, cancellation sites and exact roots.
+
+| Single replay, requested heap MiB | Link peak | Installed | Hot worker peak | Link ms | Cold / second µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tiered 09 | 146.88 | 84.71 | 194.57 | 1,074 | 2,000 / 4,148 |
+| Tiered 09 + 10 | 131.59 | 69.48 | 179.34 | 164 | 824 / 492 |
+| Eager 06 | 384.15 | 107.65 | — | 34,119 | 527 / 245 |
+| Eager 09 + 10 | 361.51 | 85.32 | — | 34,154 | 1,248 / 512 |
+
+The eager comparison combines both steps. Shared machine load and worker
+scheduling preclude timing conclusions. In each tiered run the first two
+calls each interpreted 2,566 frames. After the 64-call warmup and worker
+publication the narrow call took 535 JIT and 1,090 VM entries. The broad
+call took 7,197 JIT and 16,303 VM entries. The worker produced 51 entries
+and 590,834 code bytes. Eager produced 42,640,812 code bytes in each run,
+183 and 157 JIT transfers on the first two calls (1,503 each including
+private entries), 595 on the broad call and 697 after publication, with
+no interpreted frames. All narrow checksums were 976577927, broad results
+59873961903 and patched results 59873961907. CV04 release
+`verify cliff 1 1 13` passed 54 pairs, 734 JIT runs, 12 taken checks and
+two inline witnesses.
+
+One integrated 08–10 replay of the same input measured VM / tiered link
+peaks of 71.13 / 119.96 MiB and installed heap of 29.74 / 69.22 MiB.
+This includes the provider baseline difference in [08](i-verifier.md).
+The checksums and tiered transfer counts above matched again.
+
+**Deferral decision on this baseline.** Retaining the existing checked inputs for later projection
+would pin 48.73 MiB in decoded storage and flow alone. Even removing all
+spare decoded slots gives (391,410 × 56 + 16,632,880) bytes, 36.76 MiB,
+before the rest of the program and closure facts. Keep the compacted
+projection with the exact body lease. This comparison rules out retaining
+the old verifier product. It does not price a redesigned product or a
+fresh projection from different inputs. The number of projection attempts
+is unchanged.
+
+K3 still needs shared records for returns, faults, calls, polls and root
+locations. Debug bindings and parked frames can outlive a publication.
+The [09 reload control](j-residency.md#09--installed-metadata) needs
+interpreted entry even after installing the AOT image. Keep fallback
+available before effects and leave execution, suspension, GC and owner
+selection unchanged. No new laziness, worker invalidation protocol or
+persistent cache was introduced. The remaining costs include all cold
+projections and worker copies. Offline working tables belong to K2.

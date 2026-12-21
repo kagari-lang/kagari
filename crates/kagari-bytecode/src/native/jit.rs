@@ -388,6 +388,9 @@ impl Projection<'_> {
         };
         starts.include(0);
         let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(self.flow.len())
+            .map_err(|_| ProjectionError::Allocation("JIT blocks"))?;
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
             self.definitions.enter(blocks.len());
@@ -543,6 +546,9 @@ impl Projection<'_> {
                 kind: JumpKind::Fallthrough,
             });
             self.definitions.terminator(&mut terminator);
+            // Staging moves disappear and grouped operations can expand.
+            // Only the finished block gives the size kept by cold JIT inputs.
+            instructions.shrink_to_fit();
             blocks.push(JitBlock {
                 parameters: Default::default(),
                 staged_entry,
