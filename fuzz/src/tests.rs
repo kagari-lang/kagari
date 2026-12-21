@@ -107,8 +107,11 @@ fn async_cancellation_and_host_reentry_stress_sample() {
 fn jit_cliff_matrix_sample() {
     use crate::jit_cliff;
 
-    let report = jit_cliff::run_seed(0);
-    assert_eq!(report.pairs_checked, 42);
-    assert_eq!(report.taken_checks, 12);
-    assert!(report.inline_witnesses >= 2);
+    // Seed 13 reverses the nested conditions under higher SSA pressure.
+    for seed in [0, 13] {
+        let report = jit_cliff::run_seed(seed);
+        assert_eq!(report.pairs_checked, 54);
+        assert_eq!(report.taken_checks, 12);
+        assert!(report.inline_witnesses >= 2);
+    }
 }

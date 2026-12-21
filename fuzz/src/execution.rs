@@ -1,5 +1,7 @@
 //! Closed execution of verified products using bounded actors.
 
+#[cfg(feature = "metamorphic_jit")]
+use std::array;
 use std::{num::NonZeroU64, sync::mpsc, thread, time::Duration};
 
 use kagari::engine::{core_engine, with_jit, with_unoptimized_jit};
@@ -399,20 +401,25 @@ pub fn run(
     })
 }
 
-pub fn run_i32_call(
+/// Reuse one actor and binding for the whole sequence. Observe each
+/// invocation separately so initial bank growth cannot hide behind warm-up.
+#[cfg(feature = "metamorphic_jit")]
+pub(crate) fn kernel_calls<const N: usize>(
     program: &Program,
-    name: &str,
     args: (i32, i32, bool),
     cancel: &CancellationToken,
-) -> Run {
+) -> [Run; N] {
     let function = program
-        .bind::<(i32, i32, bool), i32>(name)
+        .bind::<(i32, i32, bool), i32>("kernel")
         .expect("bind exported verification kernel");
-    run_with(program, None, false, |actor| {
-        match actor.call_with_cancel(function, args, cancel) {
-            Ok(returned) => Outcome::Return(json!({"i32": returned})),
-            Err(error) => fault(&error),
-        }
+    let mut actor = program.runtime(LIMITS);
+    array::from_fn(|_| {
+        observe(program, &mut actor, None, false, |actor| {
+            match actor.call_with_cancel(function, args, cancel) {
+                Ok(returned) => Outcome::Return(json!({"i32": returned})),
+                Err(error) => fault(&error),
+            }
+        })
     })
 }
 
@@ -426,9 +433,19 @@ fn run_with(
     if let Some(schedule) = stress {
         actor.set_gc_stress(schedule);
     }
+    observe(program, &mut actor, stress, read_trace, invoke)
+}
+
+fn observe(
+    program: &Program,
+    actor: &mut Runtime,
+    stress: Option<Schedule>,
+    read_trace: bool,
+    invoke: impl FnOnce(&mut Runtime) -> Outcome,
+) -> Run {
     actor.start_backend_observation();
     let ((outcome, counts), work) = measure_invocation(|| {
-        let outcome = invoke(&mut actor);
+        let outcome = invoke(actor);
         (
             outcome,
             actor
@@ -465,6 +482,7 @@ fn run_with(
             "jit": counts.jit, "vm": counts.interpreted, "aot": counts.aot,
             "first_entry": format!("{:?}", work.first_entry),
             "runtime_entries": work.runtime_entries, "private_entries": work.private_entries,
+            "native_calls": work.native_calls, "leaves": work.leaves, "copied_bytes": work.copied_bytes,
             "helpers": work.helpers, "allocations": work.allocations, "allocated_bytes": work.allocated_bytes,
             "collections": work.collections, "stress": stress,
         }),

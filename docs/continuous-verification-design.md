@@ -61,6 +61,11 @@ Tier 1 replays selected regression witnesses independently of the random seed.
 - [OpenJDK 21u GC diagnostics](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/gc/shared/gc_globals.hpp)
   separate verification before and after collection. Kagari's non-moving paged
   heap owns its own root and occupancy invariants. No relocation is assumed.
+- [OpenJDK 25 IR Test Framework](https://github.com/openjdk/jdk/blob/jdk-25%2B36/test/hotspot/jtreg/compiler/lib/ir_framework/README.md)
+  separates result checks from structural assertions on optimized code.
+  Kagari uses actual Runtime transfers and allocations for the latter
+  where possible. A residual call in a cold block is legitimate. Static
+  call counts alone cannot tell whether that call executed.
 - [Miri](https://github.com/rust-lang/miri) on the CI-pinned
   `nightly-2026-10-22` checks selected Rust paths with isolation and strict
   provenance. Generated machine code needs separate native execution evidence.
@@ -251,7 +256,7 @@ transfers including faulted entries. With `jit-entry-counts` it also counts
 private machine calls. It excludes expanded calls and AOT. Never compare
 different counter modes or infer a boundary count from the combined value.
 
-| Proposed observation | Owner and scope |
+| Observation | Owner and scope |
 | --- | --- |
 | Runtime-to-JIT entries, private machine calls, Runtime helper calls and VM fallback | Runtime and codegen identify the transfer kind and relevant body. Separate planned eligibility from observed execution. |
 | Allocated objects, charged bytes and collections | Heap reports deltas for the measured invocation. Keep retained bytes distinct from cumulative allocation. |
@@ -269,6 +274,92 @@ at 100, 1,000 and 10,000 iterations, allocation counts of 1, 1, 1 versus
 100, 1,000, 10,000 suggest a new allocation per iteration (illustrative).
 Retain the paired traces and first divergent metric. A noisy timing sample
 alone cannot fail a semantic gate.
+
+#### Before 04 · deterministic work and structural boundaries
+
+**CV04-A · measurement.** The [curated matrix](../fuzz/src/jit_cliff.rs)
+and [coverage-guided expressions](../fuzz/src/metamorphic.rs) share
+[one sampler](../fuzz/src/metamorphic/work.rs). Bind once and call twice
+on one fresh actor. Repeat the sequence on another actor. Compare first
+against first and warm against warm. Each call must agree with its VM
+reference, enter JIT and avoid interpreted execution. Preparation stays
+outside the observation. Count Runtime and private entries, helper sites,
+general Native calls, Native leaf transfers, allocations, allocated bytes,
+collections and copied bytes. Do not infer instruction counts or latency
+from these counters.
+
+For the six fixed-setup workloads the base and each variant must have
+constant work across loop lengths, separately by phase. This catches a
+shared regression and a jump at the last size. The expression fuzzer keeps
+its own per-rewrite allowance, including a single call outside the loop.
+Use the [comparison commands](../fuzz/README.md#comparing-deterministic-jit-work-across-commits)
+to check constant overhead and regressions shared by both versions of a
+kernel. Compare the fixed grid including all seed-zero controls. Never
+silently update a reference after a failure.
+
+**CV04-B · generated rewrites.** A seed varies the arithmetic tree and
+operands on both sides. The nine changes include a helper with one to
+four diagnostic parameters, a mixture of String and scalar arguments,
+and two orders of nested tests. For the latter, a checked addition of
+the zero lower bound forces the optimizer to preserve fault order.
+A deliberately changed result must fail VM comparison. An unoptimized
+native helper gives a real negative control for private call growth.
+The [CI sample](../fuzz/src/tests.rs) keeps the original shapes and
+seed 13. Replay any failing seed with `verify cliff 1 1 SEED`.
+
+On the original optimizer, seeds 13–15 in the mixed array/Buffer loop
+needed 17, 65 and 257 Runtime entries on first use. With enough arithmetic
+between the definition and the comparison, the bounded edge state lost
+the constant bounds. The [range solver](../crates/kagari-codegen/src/compact/guards.rs)
+now keeps literal producers alongside comparison definitions in the
+same graph revision. [Scalar inputs](../crates/kagari-codegen/src/compact/guards/transfer.rs)
+read the defining literal even when a path constraint has been dropped.
+Join arguments still use the edge state. The oldest dynamic constraint
+in the [eviction control](../crates/kagari-codegen/src/compact/guards/tests.rs)
+must still require a check. No analysis capacity was increased.
+
+**CV04-C · boundary scan.** [Scan](../fuzz/src/jit_cliff/scan.rs) one
+source dimension at a time. The independent result for each workload is
+the sum of the integers from zero through N minus one. Check VM results
+before interpreting JIT work. Use powers of two through 32 scalar or
+reference parameters, 16 helper levels, 64 checked additions, 32 conditional
+exits, 64 unused siblings and zero through 32 deferred additions. These
+are sampling choices. Refine every changed interval to adjacent widths,
+including nonmonotonic changes inside it. Equal endpoints may hide an
+interior change. Report the first differing metric and both series.
+Only the fixed endpoints enter cross-revision comparisons.
+
+Two boundaries remain visible. At helper depth four the private-entry
+counts are zero. At five they are 16, 64 and 256, consistent with the
+[current inline depth](../crates/kagari-codegen/src/compact/graph.rs).
+A diagnostic-only reference with a total return needs one Runtime entry.
+Adding a checked operation after the dynamic guard gives 17, 65 and 257
+entries on the **first** call and one on the second. The latter requires
+[admission before deferred work](spec/jit.md#runtime-abi-and-safepoints).
+Keep both cases visible. Review their costs in 28 before modifying depth
+or physical storage policy. Neither finding establishes a latency ratio.
+
+**Local evidence.** Windows x64 MSVC, i9-12900K, rustc 1.100.1, release
+`verification`, warmed dependencies, default Cargo parallelism, 16 matrix
+workers and a serial scan. The 16-seed run passed 864 pairs, 11,744 JIT
+invocations, 32 inline witnesses and 192 taken checks. A scan sampled 54
+widths including refinement. Two local profiles matched on 104 programs
+and 1,872 three-size series. A disposable reference with two lowered
+series correctly reported both increases and returned failure. This
+exercises the comparator locally without claiming historical data on
+another revision. Seven focused verification tests, four generated replay
+controls, 11 solver tests and nine Compact JIT controls passed. Structure,
+format, workspace and verification-feature Clippy passed. Full workspace
+tests and platform matrices remain in CI.
+
+#### Later CV04 work
+
+| Step | Owner and acceptance |
+| --- | --- |
+| CV04-D | Attribute the first changed metric to the responsible call site and optimization decision in diagnostic builds. Distinguish missing proofs, exhausted analysis and dynamic admission. |
+| CV04-E | Use the existing [reduction path](#finding-bundle-and-reduction) to minimize a real equivalent pair. Independently replay each source and preserve the failing phase, metric, route and three sizes. |
+| CV04-F | On a fixed machine compare paired revisions on real demos and matched standard library workloads. Separate build, first call and steady-state timings. Record machine, flags, variance and retained memory. |
+| CV04-G | Extend to reload, AOT and compiler costs with separate route contracts. Compare retained and current calls before and after adoption. Keep compilation, runtime and deployment memory separate. |
 
 ### Frontend, formatter and owner properties (CV05)
 
@@ -441,7 +532,7 @@ The checks below distinguish regression coverage, smoke runs and exploration.
 | **CV01** | Warm fixture discovery retained for syntax, sema and format. Windows workspace Clippy passed. Linux Miri passed 73 tests across 13 filters with `nightly-2026-10-22` and strict provenance. | Record the Linux and Windows comparisons in section 2 for the narrower `default-members`. Compare root builds, focused Runtime tests and workspace Clippy with matched edits and caches. Retain dev `opt-level = 1`. |
 | **CV02** | Compact controls exercised the entryless library, invalid return, VM and JIT callable, and loop. GC stress checks passed for missing root occupancy, reentry and park/resume. The 60 s Linux ASan smoke ran 150,548 units plus 9 worker samples. | Assert cancellation independently on both backends for the known loop. Report stage counts and verify replay of an injected root failure through the finding pipeline. |
 | **CV03** | Phase A controls observed both JIT modes, fallback rejection, stripped consumption and GC stress. A controlled wrong result shrank from 12 to 5 bytes and replayed independently. The 300 s differential run executed 216 units without a reported divergence. | Record valid generation, comparable runs per route, fallback reasons and stress collections. Keep inconclusive cases separate. Phase B remains deferred. |
-| **CV04** | Clean kernels ran at 16, 64 and 256 iterations with repeatable counters. Synthetic counter tests distinguish growing allocations from constant overhead. | Reject a deliberately invalid rewrite before measurement. Inject a performance cliff in an equivalent pair, reduce it and independently replay both programs. Preserve the rewrite, first divergent metric, native execution and scaling trend at all three sizes. |
+| **CV04** | [A–C](#metamorphic-jit-checks-cv04) cover independent phase replay, fixed and generated kernels, an invalid rewrite, native inlining loss and boundary discovery. | [D–G](#later-cv04-work) retain attribution, reduction and independent replay, application timings and cross-engine work. |
 | **CV05** | Formatter and frontend ran under Linux ASan. Five properties across four crates passed with the nightly setting of 2,000 cases per property. | Record effective case counts, rejects and replay seeds. Minimize a failing CV05 example and independently reproduce the same contract failure. |
 | **CV06** | Local Docker and Gitea exercised a six-target rotation, concurrent pushes, pause and storage limits, interrupt recovery, revision changes, missing-marker rejection, offline reporting, lost responses and issue deduplication. | Distinguish seed replay from exploration, preserve the first observation time across recovery and add the missing Linux CI regressions below. |
 

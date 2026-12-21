@@ -779,7 +779,11 @@ fn a_deep_guard_chain_retains_the_nearest_proof_and_checks_the_rest() {
         .collect();
     let pc = 2 * count;
     blocks.push(block(
-        vec![increment(0, pc), increment(count - 1, pc + 1)],
+        vec![
+            increment(0, pc),
+            increment(count - 1, pc + 1),
+            increment(pc + 5, pc + 6),
+        ],
         ScalarTerminator::Return {
             pc: pc as usize + 2,
             value: JitSlot::Empty,
@@ -792,10 +796,23 @@ fn a_deep_guard_chain_retains_the_nearest_proof_and_checks_the_rest() {
             value: JitSlot::Empty,
         },
     ));
+    // Both the oldest comparison and the literal leave the bounded
+    // edge state. Only the literal can be recovered from its definition.
+    blocks[0].instructions.extend([
+        JitInstruction::Constant {
+            dst: pc + 4,
+            bits: u64::MAX - 1,
+        },
+        JitInstruction::Copy {
+            dst: pc + 5,
+            src: pc + 4,
+        },
+    ]);
     let body = fragment(vec![], blocks);
     let guards = Guards::derive(&body, &CancellationToken::default()).unwrap();
     assert!(!guards.fits(pc as usize));
     assert!(guards.fits(pc as usize + 1));
+    assert!(guards.fits(pc as usize + 6));
 }
 
 #[test]

@@ -1,5 +1,8 @@
 //! Compare work on semantically equivalent hot kernels.
 
+pub(crate) mod work;
+
+use self::work::{PHASES, SIZES, counters, sample};
 use std::fmt::Write;
 
 use kagari_base::cancellation::CancellationToken;
@@ -8,10 +11,9 @@ use serde_json::{Value, json};
 
 use crate::{
     differential::compile,
-    execution::{Outcome, Route, link, observation, reseal, run_i32_call},
+    execution::{Outcome, Route, kernel_calls, link, observation, reseal},
 };
 
-const SIZES: [i32; 3] = [16, 64, 256];
 pub const MAX_INPUT_BYTES: usize = 32;
 
 pub fn check_input(data: &[u8], emit: impl FnMut(Value)) -> Option<()> {
@@ -80,8 +82,8 @@ pub fn replay_input(
             json!({"size": size}),
         ));
         let args = (size, operand, false);
-        let expected = run_i32_call(&vm, "kernel", args, &cancel);
-        let transformed = run_i32_call(&v_vm, "kernel", args, &cancel);
+        let [expected] = kernel_calls(&vm, args, &cancel);
+        let [transformed] = kernel_calls(&v_vm, args, &cancel);
         assert_eq!(
             expected.outcome,
             Outcome::Return(json!({"i32": size * bias + slope * size * (size - 1) / 2})),
@@ -98,35 +100,26 @@ pub fn replay_input(
             contract,
             json!({"size": size}),
         ));
-        let measure = |program| {
-            let warm = run_i32_call(program, "kernel", args, &cancel);
-            let actual = run_i32_call(program, "kernel", args, &cancel);
-            assert!(
-                actual.actual_native && actual.events["vm"] == 0,
-                "VERIFY execute metamorphic-fallback {contract}"
-            );
-            assert!(
-                expected.equivalent(&actual),
-                "VERIFY execute metamorphic-divergence {contract}"
-            );
-            assert_eq!(
-                warm.work, actual.work,
-                "VERIFY measure metamorphic-counter-drift {contract}"
-            );
-            actual
-        };
-        let base = measure(&native);
-        let changed = measure(&v_native);
-        emit(observation(
-            "measure",
-            "jit",
-            "pass",
-            contract,
-            json!({"size": size, "base": base.events, "transformed": changed.events}),
-        ));
-        (base.work, changed.work)
+        let base = sample(&native, args, &expected, contract, &cancel);
+        let changed = sample(&v_native, args, &expected, contract, &cancel);
+        for (phase, (a, b)) in PHASES.into_iter().zip(base.iter().zip(&changed)) {
+            emit(observation(
+                "measure",
+                "jit",
+                "pass",
+                contract,
+                json!({"size": size, "phase": phase, "base": a.events, "transformed": b.events}),
+            ));
+        }
+        (base.map(|run| run.work), changed.map(|run| run.work))
     });
-    check_work(contract, family, &metrics);
+    for (i, phase) in PHASES.into_iter().enumerate() {
+        check_work(
+            &format!("{contract} {phase}"),
+            family,
+            &metrics.map(|(a, b)| (a[i], b[i])),
+        );
+    }
     emit(observation(
         "performance",
         "jit",
@@ -138,28 +131,14 @@ pub fn replay_input(
 }
 
 fn check_work(contract: &str, family: usize, work: &[(InvocationWork, InvocationWork); 3]) {
-    let helper = u64::from(family == 3);
-    let counters = |run: InvocationWork| {
-        [
-            run.runtime_entries,
-            run.private_entries,
-            run.helpers as u64,
-            run.allocations as u64,
-            run.allocated_bytes as u64,
-            run.collections as u64,
-        ]
-    };
-    let limits = [
-        ("runtime-entry", helper),
-        ("private-entry", helper),
-        ("helper", helper),
-        ("allocation", 0),
-        ("allocated-byte", 0),
-        ("collection", 0),
-    ];
-    for (index, (name, allowance)) in limits.into_iter().enumerate() {
-        let excess = work
-            .map(|(base, changed)| counters(changed)[index].saturating_sub(counters(base)[index]));
+    for (index, (name, _)) in counters(work[0].0).into_iter().enumerate() {
+        let allowance =
+            u64::from(family == 3 && matches!(name, "runtime-entry" | "private-entry" | "helper"));
+        let excess = work.map(|(base, changed)| {
+            counters(changed)[index]
+                .1
+                .saturating_sub(counters(base)[index].1)
+        });
         if excess.iter().any(|&delta| delta > allowance) {
             // A one-off budget violation is not evidence of size-dependent work.
             let reason = if excess[0] < excess[1] && excess[1] < excess[2] {

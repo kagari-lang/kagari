@@ -31,10 +31,27 @@ impl Solver<'_> {
         }
     }
 
+    fn constant(&self, dst: u32, bits: u64) -> Interval {
+        let n = if matches!(self.slot(dst), Some(ValueType::I32 | ValueType::I64)) {
+            i128::from(bits as i64)
+        } else {
+            i128::from(bits)
+        };
+        Interval::exact(n)
+    }
+
     fn input(&self, state: &State, src: Operand) -> Interval {
         match src {
             Operand::Immediate(n) => Interval::exact(n.into()),
-            Operand::Slot(id) => state.span(self.id(id)),
+            Operand::Slot(id) => {
+                let id = self.id(id);
+                // A literal belongs to its SSA definition. Edge facts can
+                // be evicted or widened without changing that definition.
+                match self.producers.get(&id).copied() {
+                    Some(&Op::Constant { bits, .. }) => self.constant(id, bits),
+                    _ => state.span(id),
+                }
+            }
         }
     }
 
@@ -128,12 +145,8 @@ impl Solver<'_> {
         }
         match *op {
             Op::Constant { dst, bits } => {
-                let n = if matches!(self.slot(dst), Some(ValueType::I32 | ValueType::I64)) {
-                    i128::from(bits as i64)
-                } else {
-                    i128::from(bits)
-                };
-                state.restrict(dst, Interval::exact(n));
+                // Seed relational facts and arguments forwarded through joins.
+                state.restrict(dst, self.constant(dst, bits));
             }
             Op::Numeric {
                 pc,
@@ -279,7 +292,7 @@ impl Solver<'_> {
         let y = self.id(owner);
         if record {
             let size = state.span(y).restrict(Interval::LENGTH);
-            let index = state.span(x);
+            let index = self.input(state, Operand::Slot(index));
             let bounds = if index.lo >= 0 && (index.hi < size.lo || state.difference(x, y) < 0) {
                 ArrayBounds::InRange
             } else if let Some(n) = size.single().and_then(|n| u16::try_from(n).ok()) {
@@ -326,7 +339,7 @@ impl Solver<'_> {
                     lhs,
                     rhs: Some(rhs),
                     ..
-                } = *self.tests.get(&self.id(id))?
+                } = *self.producers.get(&self.id(id))?
                 else {
                     return None;
                 };
@@ -354,7 +367,7 @@ impl Solver<'_> {
                         ..
                     },
                 ..
-            }) = self.tests.get(&self.id(id)).copied()
+            }) = self.producers.get(&self.id(id)).copied()
         {
             return Some(self.ordinal(state, receiver)? == tag);
         }
@@ -440,7 +453,7 @@ impl Solver<'_> {
                 let ScalarCondition::Truthy(id) = condition else {
                     return;
                 };
-                match self.tests.get(&self.id(id)).copied() {
+                match self.producers.get(&self.id(id)).copied() {
                     Some(&Op::Enum {
                         operation:
                             EnumOp::Tag {

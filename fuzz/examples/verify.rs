@@ -3,7 +3,9 @@
 use std::{
     any::Any,
     collections::BTreeMap,
-    env, fs, io,
+    env,
+    fs::{self, File},
+    io::{self, Error as IoError},
     num::NonZeroUsize,
     panic,
     path::Path,
@@ -32,12 +34,12 @@ use kagari_syntax_fuzz::{
     check_input, compact_smith, differential,
     execution::{Outcome, Route, link, observation, replay_compact, reseal, run},
     formatter, frontend,
-    jit_cliff::{self, CliffReport},
+    jit_cliff::{self, CliffReport, scan},
     metamorphic,
     reload_stress::{self, ReloadReport},
     smith::{self, Expected},
 };
-use serde_json::{Value, json};
+use serde_json::{Value, from_slice, json, to_writer_pretty};
 
 fn emit(event: Value) {
     println!("{event}");
@@ -590,7 +592,7 @@ fn async_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()
     Ok(())
 }
 
-fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()> {
+fn cliff_campaign(count: u64, requested_threads: Option<usize>, start: u64) -> io::Result<()> {
     let default_threads = thread::available_parallelism()
         .map(NonZeroUsize::get)
         .unwrap_or(1);
@@ -602,6 +604,9 @@ fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()
     let next_seed = AtomicU64::new(0);
     let failed = AtomicBool::new(false);
     let first_failure: Mutex<Option<(u64, String)>> = Mutex::new(None);
+    if count == 0 || start.checked_add(count - 1).is_none() {
+        return Err(IoError::other("invalid cliff seed range"));
+    }
     let totals = Mutex::new(CliffReport::default());
 
     thread::scope(|scope| {
@@ -616,6 +621,7 @@ fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()
                     if seed >= count {
                         break;
                     }
+                    let seed = start + seed;
                     let outcome =
                         panic::catch_unwind(panic::AssertUnwindSafe(|| jit_cliff::run_seed(seed)));
                     match outcome {
@@ -656,6 +662,7 @@ fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()
         "pass",
         "jit-cliff-matrix",
         json!({
+            "start_seed": start,
             "seeds": count,
             "threads": threads,
             "elapsed_ms": elapsed_ms,
@@ -668,10 +675,59 @@ fn cliff_campaign(count: u64, requested_threads: Option<usize>) -> io::Result<()
     Ok(())
 }
 
+fn cliff_scan(mut options: impl Iterator<Item = String>) -> io::Result<()> {
+    let mut save = None;
+    let mut baseline = None;
+    while let Some(flag) = options.next() {
+        let slot = match flag.as_str() {
+            "--save" => &mut save,
+            "--baseline" => &mut baseline,
+            _ => {
+                return Err(IoError::other(format!("unknown cliff-scan option {flag}")));
+            }
+        };
+        if slot.is_some() {
+            return Err(IoError::other(format!("duplicate {flag}")));
+        }
+        *slot = Some(
+            options
+                .next()
+                .ok_or_else(|| IoError::other("missing profile path"))?,
+        );
+    }
+    let prior = baseline
+        .map(|path| -> io::Result<Value> { Ok(from_slice(&fs::read(path)?)?) })
+        .transpose()?;
+    let (profile, mut report) = scan::scan();
+    if let Some(path) = save {
+        let file = File::create_new(path)?;
+        to_writer_pretty(file, &profile)?;
+    }
+    let mut status = "pass";
+    if let Some(prior) = prior {
+        let changes = scan::compare(&prior, &profile).map_err(IoError::other)?;
+        if !changes.is_empty() {
+            status = "regression";
+        }
+        report["increases"] = json!(changes);
+    }
+    emit(observation(
+        "cliff-scan",
+        "verification",
+        status,
+        "jit-cliff-scan",
+        report,
+    ));
+    if status != "pass" {
+        return Err(IoError::other("work increased relative to baseline"));
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args();
     let target = args.nth(1).expect(
-        "verify controls [SEED_DIR] | smith [COUNT] [START_SEED] [THREADS] | reload [SEEDS] [ROUNDS] [THREADS] | reload-soak [REVISIONS] | async [SEEDS] [THREADS] | cliff [SEEDS] [THREADS] | TARGET INPUT [MATERIALIZED_DIR]",
+        "verify controls [SEED_DIR] | smith [COUNT] [START_SEED] [THREADS] | reload [SEEDS] [ROUNDS] [THREADS] | reload-soak [REVISIONS] | async [SEEDS] [THREADS] | cliff [SEEDS] [THREADS] [START_SEED] | cliff-scan [--save FILE] [--baseline FILE] | TARGET INPUT [MATERIALIZED_DIR]",
     );
     let path = args.next();
     if target == "controls" {
@@ -727,6 +783,9 @@ fn main() -> io::Result<()> {
             .map(|s| s.parse::<usize>().expect("invalid thread count"));
         return async_campaign(count, threads);
     }
+    if target == "cliff-scan" {
+        return cliff_scan(path.into_iter().chain(args));
+    }
     if target == "cliff" {
         let count = path
             .as_deref()
@@ -736,7 +795,11 @@ fn main() -> io::Result<()> {
             .next()
             .as_deref()
             .map(|s| s.parse::<usize>().expect("invalid thread count"));
-        return cliff_campaign(count, threads);
+        let start = args
+            .next()
+            .map(|s| s.parse::<u64>().expect("invalid first seed"))
+            .unwrap_or(0);
+        return cliff_campaign(count, threads, start);
     }
     let data = fs::read(path.expect("input path"))?;
     let output = args.next();

@@ -102,18 +102,24 @@ recorded separately from semantic divergence.
 - **`metamorphic_jit`**: compares baseline and rewritten hot kernels
   (`unused-declaration`, `cold-branch`, `temporaries`, `helper`) across input
   sizes `[16, 64, 256]`, checking VM equivalence, pure JIT execution without VM
-  fallback, counter repeatability (`warm.work == actual.work`) and growth vs
-  constant-overhead work bounds.
+  fallback and the work allowed by the rewrite. Measure first and second
+  calls on one actor and check each phase against an independent replay.
 
 ### JIT coverage and fallback diagnostics
 
 Build with `cargo build --locked -p kagari-syntax-fuzz --release --no-default-features --features verification --example verify`.
 Use the resulting `target/release/examples/verify` executable.
 
-* `cliff 16` compares six kernels under seven changes at 16, 64 and 256
-  iterations. Untaken formatting and Future branches must preserve helper,
-  allocation and collection counts. Taken checks require native execution,
-  actual construction and agreement with the VM.
+* `cliff 16` compares six kernels under nine rewrites at 16, 64 and 256
+  iterations. The arguments are seed count, worker count and starting seed.
+  Use `cliff 1 1 13` for the mixed array/Buffer and nested guard regression.
+  Untaken formatting and Future branches preserve helper, allocation and
+  collection counts. Taken checks require construction and VM agreement.
+* `cliff-scan` scans seven structural dimensions. A boundary reports the
+  adjacent widths, phase and first differing metric at all three sizes.
+  A completed discovery run can have findings. A comparison exits nonzero
+  on increased work, mismatched inputs or an invalid profile. Use fresh
+  output paths. The writer refuses to replace an existing file.
 * `smith 300 0` counts rejected routes in `jit_fallback_reasons`.
   `fallback_seeds` counts each affected seed once. Source features show
   co-occurrence only. The optimized and unoptimized routes may differ.
@@ -123,6 +129,25 @@ Use the resulting `target/release/examples/verify` executable.
   path stays exercised even when all generated programs compile.
 
 See [the audit and measurement method](../docs/native-execution-architecture-design.md#compact-jit-coverage-before-04).
+
+### Comparing deterministic JIT work across commits
+
+Build the driver above on the reference revision and save the fixed grid.
+Rebuild on the candidate with the same toolchain, target, features and
+profile. Keep the reference JSON outside any disposable build directory
+if changing worktrees. For example, in the same checkout across builds
+
+```text
+target/release/examples/verify cliff-scan --save target/reference.json
+target/release/examples/verify cliff-scan --baseline target/reference.json --save target/candidate.json
+```
+
+The comparison checks generated sources, scales, architecture, OS, debug
+assertions and counter keys. Record commits, toolchain and exact build
+flags separately. Only fixed samples are comparable. The adaptive grid
+can differ between runs. A higher count is a review signal even when the
+difference is constant. See [CV04](../docs/continuous-verification-design.md#metamorphic-jit-checks-cv04)
+for the contracts, negative controls and limitations.
 
 ## Stable replay without nightly
 

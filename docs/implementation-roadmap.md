@@ -15,7 +15,7 @@ when assessing the next series. Keep [NI07–NI10](native-execution-architecture
 in their scheduled phases. Follow up ordinary AOT dispatch for Script
 defaults in NI09.
 The [Mac sample](performance-baseline.md#step-04-on-macos) remains historical.
-Start a fresh 04–06 series on the post-NI06 revision and keep that revision
+Start a fresh 04–06 series after CV04-A through C and keep that revision
 fixed for all three measurements. Full 04 acceptance remains open.
 
 The [everyday library APIs](stdlib-expansion-plan.md#everyday-apis-before-roadmap-step-04)
@@ -62,6 +62,7 @@ key retains its identity.
 | **LSP09 · before 04** | [Built-in library sources and Host exports](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export) | Implemented locally. The editor embeds library sources, follows optional Host profiles and opens read-only definitions. |
 | **D01–D05 · before 04** | [Dependency and codec refresh](#dependency-and-codec-refresh-before-04) | Implemented locally. Semantic keys and executable formats stay stable. Rebuild auxiliary records and caches before measuring 04. |
 | **NI01–NI06 · before 04** | [Standard library intrinsics](native-execution-architecture-design.md#standard-library-intrinsics) | Implemented shared installed operations, guarded expansion, checked range moves and Core defaults. Rebuild images before measurement. |
+| **CV04-A–C · before 04** | [JIT work and boundary checks](continuous-verification-design.md#metamorphic-jit-checks-cv04) | Run first and warm controls, generated rewrites and structural scans. Keep the fixed-grid profile for the frozen measurement revision. |
 | 04 | [Build speed and cache reuse](#0406-measure-before-changing-ownership) | Separate fixed costs, growth and reusable work on the integrated revision. |
 | NI07 · after 04 | [Scalar library calls](native-execution-architecture-design.md#later-intrinsic-work) | Measure a reduced calling convention for eligible leaves. Keep the 04–06 measurement checkout frozen. |
 | 05–06 | [Compiler and deployment memory](#0406-measure-before-changing-ownership) | Separate peak overlap and retained memory on the same revision as 04. |
@@ -4889,6 +4890,15 @@ remains open after local, Linux Docker and local Gitea checks. The plan owns
 the evidence and outstanding work on build measurements, backend coverage,
 loop cancellation, reduced performance and frontend witnesses, delayed issue
 reporting and Linux CI regression coverage.
+
+[CV04-A through C](continuous-verification-design.md#metamorphic-jit-checks-cv04)
+are implemented locally. Preserve the seed 13 guard regression in CI.
+Follow up the four-to-five helper transition and first-use cost of a
+deferred checked operation with the synchronous JIT work in 28. Preserve
+the existing physical admission and fault rules while evaluating changes.
+CV04-D and E own decision attribution and reduced replay. CV04-F and G
+own fixed-host workloads and cross-engine integration alongside 27–30.
+Keep these separate from the compiler measurement revision.
 
 Full workspace and platform runs remain CI-only. Phase B generation is
 deferred. See [fuzz/README.md](../fuzz/README.md) for stable replay, Miri,

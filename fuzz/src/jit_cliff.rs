@@ -5,20 +5,25 @@
 //! perturbations across `SIZES = [16, 64, 256]`, catching VM fallbacks, helper slow-paths,
 //! inlining cliffs, and allocation cliffs using deterministic zero-noise counters.
 
-use std::fmt::Write as _;
+pub mod scan;
+
+#[cfg(test)]
+mod tests;
+
+use std::{array, fmt::Write as _};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::jit::InvocationWork;
+use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_runtime::compact::{Program, jit::InvocationWork};
 
 use crate::{
     differential::compile,
-    execution::{Route, link, reseal, run_i32_call},
+    execution::{Outcome, Route, Run, kernel_calls, link, reseal},
+    metamorphic::work::{PHASES, SIZES, counters, sample},
 };
 
-const SIZES: [i32; 3] = [16, 64, 256];
-
 #[derive(Clone, Copy, Debug)]
-pub enum Kernel {
+enum Kernel {
     ScalarArith,
     StructFields,
     ArrayBufferScan,
@@ -28,7 +33,7 @@ pub enum Kernel {
 }
 
 impl Kernel {
-    pub const ALL: [Self; 6] = [
+    const ALL: [Self; 6] = [
         Self::ScalarArith,
         Self::StructFields,
         Self::ArrayBufferScan,
@@ -37,7 +42,7 @@ impl Kernel {
         Self::EnumMatch,
     ];
 
-    pub fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::ScalarArith => "scalar-arith",
             Self::StructFields => "struct-fields",
@@ -50,7 +55,7 @@ impl Kernel {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum Perturbation {
+enum Perturbation {
     UnusedDecls,
     ColdScalarBranch,
     ColdAllocBranch,
@@ -58,10 +63,12 @@ pub enum Perturbation {
     ColdFuture,
     ExtraTemps,
     ExtractedHelper,
+    DiagnosticArgument,
+    NestedGuard,
 }
 
 impl Perturbation {
-    pub const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::UnusedDecls,
         Self::ColdScalarBranch,
         Self::ColdAllocBranch,
@@ -69,9 +76,11 @@ impl Perturbation {
         Self::ColdFuture,
         Self::ExtraTemps,
         Self::ExtractedHelper,
+        Self::DiagnosticArgument,
+        Self::NestedGuard,
     ];
 
-    pub fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::UnusedDecls => "unused-decls",
             Self::ColdScalarBranch => "cold-scalar-branch",
@@ -80,6 +89,8 @@ impl Perturbation {
             Self::ColdAllocBranch => "cold-alloc-branch",
             Self::ExtraTemps => "extra-temps",
             Self::ExtractedHelper => "extracted-helper",
+            Self::DiagnosticArgument => "diagnostic-argument",
+            Self::NestedGuard => "nested-guard",
         }
     }
 }
@@ -92,7 +103,17 @@ pub struct CliffReport {
     pub taken_checks: u64,
 }
 
-fn kernel_source(kernel: Kernel, operand: i32, perturbation: Option<Perturbation>) -> String {
+fn kernel_source(
+    kernel: Kernel,
+    seed: u64,
+    operand: i32,
+    perturbation: Option<Perturbation>,
+) -> String {
+    // The seed determines a reproducible expression tree and call shape.
+    // Seed zero preserves the original six workloads.
+    let bits = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut declarations = String::new();
+    let mut args = String::new();
     let extra_decls = match perturbation {
         Some(Perturbation::UnusedDecls) => {
             "struct UnusedBox { val u0: i32, val u1: i64 }\n\
@@ -103,6 +124,34 @@ fn kernel_source(kernel: Kernel, operand: i32, perturbation: Option<Perturbation
         Some(Perturbation::ColdAllocBranch) => "struct ColdBox { var x: i32, var y: i32 }\n",
         Some(Perturbation::ExtractedHelper) => {
             "fn extracted_step(acc: i32, step: i32) -> i32 { acc + step }\n"
+        }
+        Some(Perturbation::DiagnosticArgument) => {
+            let mut params = String::new();
+            let mut message = String::from("invalid");
+            for i in 0..=bits >> 62 {
+                let ty = if i == 0 || bits & (1 << i) == 0 {
+                    args.push_str(", \"bounds\"");
+                    "String"
+                } else {
+                    args.push_str(", operand");
+                    "i32"
+                };
+                write!(params, ", msg{i}: {ty}").unwrap();
+                write!(message, " {{msg{i}}}").unwrap();
+            }
+            writeln!(declarations, "fn keep(x: i32, lo: i32, hi: i32{params}) -> i32 {{ if lo > hi {{ panic(\"{message}\"); }}; x }}").unwrap();
+            &declarations
+        }
+        Some(Perturbation::NestedGuard) => {
+            let (a, b) = if seed & 1 == 0 {
+                ("lo > hi", "x > 0")
+            } else {
+                ("x > 0", "lo > hi")
+            };
+            // The deferred increment requires proof that the inner miss
+            // cannot execute. Avoid relying on the poll-only shortcut.
+            writeln!(declarations, "fn keep(x: i32, lo: i32, hi: i32) -> i32 {{ if {a} {{ if {b} {{ panic(\"bounds\"); }}; }}; x + lo }}").unwrap();
+            &declarations
         }
         _ => "",
     };
@@ -122,20 +171,47 @@ fn kernel_source(kernel: Kernel, operand: i32, perturbation: Option<Perturbation
         _ => "",
     };
 
-    let accumulate = |step_expr: &str| match perturbation {
-        Some(Perturbation::ExtraTemps) => format!(
-            "        val t0 = {step_expr};\n\
+    let accumulate = |step: &str| {
+        let mut step_expr = step.to_owned();
+        // Terms are bounded by 31, with at most three extra terms. Use
+        // the same arithmetic tree on both sides of every rewrite.
+        for i in 0..((bits >> 8) & 3) {
+            let op = ["+", "-", "^", "+"][(bits >> (12 + 2 * i) & 3) as usize];
+            let name = if bits & (1 << (20 + i)) == 0 {
+                "i"
+            } else {
+                "operand"
+            };
+            let mask = 1 + (bits >> (24 + 5 * i)) % 31;
+            step_expr = format!("({step_expr}) {op} ({name} & {mask})");
+        }
+        match perturbation {
+            Some(Perturbation::DiagnosticArgument) => {
+                format!("        acc += keep({step_expr}, operand, operand + 127{args});\n")
+            }
+            Some(Perturbation::NestedGuard) => {
+                format!("        acc += keep({step_expr}, 0, 150);\n")
+            }
+            Some(Perturbation::ExtraTemps) => format!(
+                "        val t0 = {step_expr};\n\
              \x20       val t1 = {{ val inner = t0 + 0; inner ^ 0 }};\n\
              \x20       acc = acc + t1;\n"
-        ),
-        Some(Perturbation::ExtractedHelper) => {
-            format!("        acc = extracted_step(acc, {step_expr});\n")
+            ),
+            Some(Perturbation::ExtractedHelper) => {
+                format!("        acc = extracted_step(acc, {step_expr});\n")
+            }
+            _ => format!("        acc = acc + ({step_expr});\n"),
         }
-        _ => format!("        acc = acc + ({step_expr});\n"),
     };
 
     let mut out = String::with_capacity(1024);
     out.push_str("use core::cmp::{PartialEq, PartialOrd};\n");
+    if matches!(
+        perturbation,
+        Some(Perturbation::DiagnosticArgument | Perturbation::NestedGuard)
+    ) {
+        out.push_str("use core::panic::panic;\nuse alloc::string::String;\n");
+    }
     match kernel {
         Kernel::ScalarArith => {
             let _ = write!(
@@ -281,204 +357,166 @@ fn kernel_source(kernel: Kernel, operand: i32, perturbation: Option<Perturbation
     out
 }
 
-fn assert_no_cliff(
-    label: &str,
-    kernel: Kernel,
-    perturbation: Perturbation,
-    metrics: &[(InvocationWork, InvocationWork); 3],
-) {
-    let counters = |w: InvocationWork| {
-        [
-            ("runtime-entry", w.runtime_entries),
-            ("private-entry", w.private_entries),
-            ("helper", w.helpers as u64),
-            ("native-call", w.native_calls as u64),
-            ("native-leaf", w.leaves as u64),
-            ("allocation", w.allocations as u64),
-            ("allocated-byte", w.allocated_bytes as u64),
-            ("collection", w.collections as u64),
-        ]
-    };
+type Work = [[InvocationWork; SIZES.len()]; PHASES.len()];
 
-    for (idx, (name, _)) in counters(metrics[0].0).into_iter().enumerate() {
-        let base_vals = metrics.map(|(b, _)| counters(b)[idx].1);
-        let changed_vals = metrics.map(|(_, c)| counters(c)[idx].1);
-        let excess = [0, 1, 2].map(|s| changed_vals[s].saturating_sub(base_vals[s]));
+struct KernelProgram {
+    vm: Program,
+    jit: Program,
+}
 
-        // 1. Hot-loop invariants on BOTH baseline and perturbed:
-        //    no counter (except `helpers` on ArrayBufferScan if buffer read/write uses a runtime helper)
-        //    should grow linearly with N unless baseline already does, and perturbed MUST NEVER
-        //    add N-dependent growth over baseline!
-        let excess_growing = excess[0] < excess[1] && excess[1] < excess[2];
-        assert!(
-            !excess_growing,
-            "JIT-CLIFF {label} ({} + {}): `{name}` grew linearly with N={SIZES:?} after perturbation! base={base_vals:?} changed={changed_vals:?} excess={excess:?}",
-            kernel.name(),
-            perturbation.name()
-        );
+impl KernelProgram {
+    fn new(source: &str, cancel: &CancellationToken) -> Self {
+        Self::from_product(compile(source, cancel), cancel)
+    }
 
-        // 2. Zero-allocation guarantee inside all 6 hot loops:
-        //    allocations/bytes/collections must be constant (independent of loop size N)!
-        if matches!(name, "allocation" | "allocated-byte" | "collection") {
-            let base_grows = base_vals[0] < base_vals[1] && base_vals[1] < base_vals[2];
-            let changed_grows =
-                changed_vals[0] < changed_vals[1] && changed_vals[1] < changed_vals[2];
-            assert!(
-                !base_grows && !changed_grows,
-                "JIT-CLIFF {label} ({} + {}): `{name}` grew with loop size N={SIZES:?}! base={base_vals:?} changed={changed_vals:?}",
-                kernel.name(),
-                perturbation.name()
-            );
+    fn from_product(product: VerifiedCompactProgram, cancel: &CancellationToken) -> Self {
+        Self {
+            vm: link(reseal(&product, cancel), Route::Vm, cancel).expect("link kernel VM"),
+            jit: link(product, Route::Jit, cancel).expect("link kernel JIT"),
         }
+    }
 
-        // 3. Inlining cliff check: `private_entries` must not grow linearly with N on Optimized JIT
-        //    for InlineHelper / GenericSpec / ExtractedHelper!
-        if name == "private-entry" {
-            let changed_grows =
-                changed_vals[0] < changed_vals[1] && changed_vals[1] < changed_vals[2];
+    fn reference(&self, operand: i32, cancel: &CancellationToken) -> [Run; 3] {
+        SIZES.map(|n| {
+            let [run] = kernel_calls(&self.vm, (n, operand, false), cancel);
             assert!(
-                !changed_grows,
-                "JIT-CLIFF {label} ({} + {}): inlining cliff — `private_entries` grew with N={SIZES:?}! base={base_vals:?} changed={changed_vals:?}",
-                kernel.name(),
-                perturbation.name()
+                matches!(run.outcome, Outcome::Return(_)),
+                "kernel VM {n}: {:?}",
+                run.outcome
+            );
+            run
+        })
+    }
+
+    fn measure(
+        &self,
+        case: &str,
+        operand: i32,
+        expected: &[Run; 3],
+        cancel: &CancellationToken,
+    ) -> Work {
+        let by_size = array::from_fn::<_, 3, _>(|i| {
+            sample(
+                &self.jit,
+                (SIZES[i], operand, false),
+                &expected[i],
+                case,
+                cancel,
+            )
+            .map(|r| r.work)
+        });
+        array::from_fn(|phase| by_size.map(|runs| runs[phase]))
+    }
+}
+
+fn verify_rewrite(case: &str, base: &[Run; 3], variant: &[Run; 3]) {
+    for (size, (a, b)) in SIZES.into_iter().zip(base.iter().zip(variant)) {
+        assert!(
+            a.equivalent(b),
+            "JIT-CLIFF invalid rewrite {case} n={size} {:?} vs {:?}",
+            a.outcome,
+            b.outcome
+        );
+    }
+}
+
+/// These kernels have fixed setup and no transfers or allocations in the
+/// hot loop. Check the base independently so a shared regression cannot
+/// disappear in the difference. A late step is as relevant as steady growth.
+fn assert_flat(case: &str, work: &Work) {
+    for (phase, row) in PHASES.into_iter().zip(work) {
+        for (index, (name, first)) in counters(row[0]).into_iter().enumerate() {
+            let values = row.map(|run| counters(run)[index].1);
+            assert_eq!(
+                values, [first; 3],
+                "JIT-CLIFF {case} {phase} {name} sizes={SIZES:?} work={values:?}"
             );
         }
     }
 }
 
-/// Compare every kernel against each perturbation with the same operand.
+fn check_taken(program: &KernelProgram, operand: i32, case: &str, cancel: &CancellationToken) {
+    let args = (SIZES[0], operand, true);
+    let [expected] = kernel_calls(&program.vm, args, cancel);
+    let [actual] = kernel_calls(&program.jit, args, cancel);
+    assert!(
+        matches!(expected.outcome, Outcome::Return(_))
+            && actual.actual_native
+            && actual.events["vm"] == 0
+            && expected.equivalent(&actual),
+        "JIT-CLIFF taken {case} {}",
+        actual.events
+    );
+    assert!(
+        actual.work.allocations >= args.0 as usize,
+        "missing cold construction {case}"
+    );
+}
+
+/// Compare each kernel against the same workload with one rewrite.
 pub fn run_seed(seed: u64) -> CliffReport {
+    matrix(seed, |_, _, _| {})
+}
+
+fn matrix(seed: u64, mut record: impl FnMut(&str, &str, &Work)) -> CliffReport {
     let cancel = CancellationToken::default();
     let operand = ((seed % 19) as i32) + 1;
     let mut report = CliffReport::default();
 
     for kernel in Kernel::ALL {
-        let base_src = kernel_source(kernel, operand, None);
-        let base_prod = compile(&base_src, &cancel);
-        let base_vm = link(reseal(&base_prod, &cancel), Route::Vm, &cancel).expect("link base VM");
-        let base_jit =
-            link(reseal(&base_prod, &cancel), Route::Jit, &cancel).unwrap_or_else(|err| {
-                panic!("JIT-CLIFF baseline {} rejected JIT: {err}", kernel.name())
-            });
-
-        // Verify Opt JIT strictly reduces or matches Unopt JIT private_entries on InlineHelper / GenericSpec.
-        if matches!(kernel, Kernel::InlineHelper | Kernel::GenericSpec) {
-            let unopt = link(reseal(&base_prod, &cancel), Route::Unoptimized, &cancel)
-                .expect("link unopt JIT");
-            let opt_run = run_i32_call(&base_jit, "kernel", (64, operand, false), &cancel);
-            let unopt_run = run_i32_call(&unopt, "kernel", (64, operand, false), &cancel);
+        let source = kernel_source(kernel, seed, operand, None);
+        let product = compile(&source, &cancel);
+        let unoptimized = matches!(kernel, Kernel::InlineHelper | Kernel::GenericSpec).then(|| {
+            link(reseal(&product, &cancel), Route::Unoptimized, &cancel).expect("link unoptimized")
+        });
+        let program = KernelProgram::from_product(product, &cancel);
+        let case = format!("seed={seed}/{}", kernel.name());
+        let expected = program.reference(operand, &cancel);
+        let base = program.measure(&case, operand, &expected, &cancel);
+        assert_flat(&case, &base);
+        record(&case, &source, &base);
+        report.jit_runs += 4 * SIZES.len() as u64;
+        if let Some(unopt) = unoptimized {
+            let [control] = kernel_calls(&unopt, (SIZES[1], operand, false), &cancel);
             assert!(
-                opt_run.actual_native && unopt_run.actual_native,
-                "JIT-CLIFF {} opt/unopt native check",
-                kernel.name()
+                control.actual_native
+                    && control.events["vm"] == 0
+                    && expected[1].equivalent(&control)
             );
             assert!(
-                opt_run.work.private_entries < unopt_run.work.private_entries,
-                "JIT-CLIFF {}: Opt JIT did not inline relative to Unopt JIT (opt={} unopt={})",
-                kernel.name(),
-                opt_run.work.private_entries,
-                unopt_run.work.private_entries
+                base[0][1].private_entries < control.work.private_entries,
+                "JIT-CLIFF inline witness {case}"
             );
             report.inline_witnesses += 1;
-            report.jit_runs += 2;
+            report.jit_runs += 1;
         }
-
         for perturbation in Perturbation::ALL {
-            let changed_src = kernel_source(kernel, operand, Some(perturbation));
-            let changed_prod = compile(&changed_src, &cancel);
-            let changed_vm =
-                link(reseal(&changed_prod, &cancel), Route::Vm, &cancel).expect("link changed VM");
-            let changed_jit = link(changed_prod, Route::Jit, &cancel).unwrap_or_else(|err| {
-                panic!(
-                    "JIT-CLIFF {} + {} rejected JIT: {err}",
-                    kernel.name(),
-                    perturbation.name()
-                )
-            });
-
+            let case = format!("{case}/{}", perturbation.name());
+            let changed = kernel_source(kernel, seed, operand, Some(perturbation));
+            let program = KernelProgram::new(&changed, &cancel);
+            let vm = program.reference(operand, &cancel);
+            verify_rewrite(&case, &expected, &vm);
+            let work = program.measure(&case, operand, &vm, &cancel);
+            assert_flat(&case, &work);
+            report.jit_runs += 4 * SIZES.len() as u64;
             if matches!(
                 perturbation,
                 Perturbation::ColdFormat | Perturbation::ColdFuture
             ) {
-                let args = (16, operand, true);
-                let expected = run_i32_call(&changed_vm, "kernel", args, &cancel);
-                let actual = run_i32_call(&changed_jit, "kernel", args, &cancel);
-                assert!(
-                    actual.actual_native
-                        && actual.events["vm"] == 0
-                        && expected.equivalent(&actual),
-                    "JIT-CLIFF taken {kernel:?} + {perturbation:?} {:?}",
-                    actual.events
-                );
-                assert!(
-                    actual.work.allocations >= args.0 as usize,
-                    "missing cold construction {kernel:?} + {perturbation:?}"
-                );
+                check_taken(&program, operand, &case, &cancel);
+                for (a, b) in base.iter().flatten().zip(work.iter().flatten()) {
+                    assert_eq!(
+                        (a.helpers, a.allocations, a.collections),
+                        (b.helpers, b.allocations, b.collections),
+                        "JIT-CLIFF untaken {case}"
+                    );
+                }
                 report.taken_checks += 1;
                 report.jit_runs += 1;
             }
-
-            let metrics = SIZES.map(|size| {
-                let args = (size, operand, false);
-                let expected = run_i32_call(&base_vm, "kernel", args, &cancel);
-                let vm_changed = run_i32_call(&changed_vm, "kernel", args, &cancel);
-                assert!(
-                    expected.equivalent(&vm_changed),
-                    "JIT-CLIFF invalid perturbation {} + {} at size={size}",
-                    kernel.name(),
-                    perturbation.name()
-                );
-
-                let measure = |prog, tag: &str| {
-                    let warm = run_i32_call(prog, "kernel", args, &cancel);
-                    let actual = run_i32_call(prog, "kernel", args, &cancel);
-                    assert!(
-                        actual.actual_native && actual.events["vm"] == 0,
-                        "JIT-CLIFF VM fallback on {} + {} ({tag}) size={size}: events={}",
-                        kernel.name(),
-                        perturbation.name(),
-                        actual.events
-                    );
-                    assert!(
-                        expected.equivalent(&actual),
-                        "JIT-CLIFF VM/JIT divergence on {} + {} ({tag}) size={size}",
-                        kernel.name(),
-                        perturbation.name()
-                    );
-                    assert_eq!(
-                        warm.work,
-                        actual.work,
-                        "JIT-CLIFF counter drift on {} + {} ({tag}) size={size}",
-                        kernel.name(),
-                        perturbation.name()
-                    );
-                    actual.work
-                };
-
-                let base_w = measure(&base_jit, "base");
-                let changed_w = measure(&changed_jit, "perturbed");
-                if matches!(
-                    perturbation,
-                    Perturbation::ColdFormat | Perturbation::ColdFuture
-                ) {
-                    assert_eq!(
-                        (
-                            changed_w.helpers,
-                            changed_w.allocations,
-                            changed_w.collections
-                        ),
-                        (base_w.helpers, base_w.allocations, base_w.collections),
-                        "JIT-CLIFF untaken {kernel:?} + {perturbation:?} size={size}"
-                    );
-                }
-                report.jit_runs += 4;
-                (base_w, changed_w)
-            });
-
-            assert_no_cliff("seed", kernel, perturbation, &metrics);
+            record(&case, &changed, &work);
             report.pairs_checked += 1;
         }
     }
-
     report
 }

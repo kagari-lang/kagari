@@ -315,7 +315,7 @@ struct Solver<'a> {
     body: &'a JitBody,
     nodes: &'a [Vec<Values>],
     aliases: BTreeMap<u32, u32>,
-    tests: BTreeMap<u32, &'a JitInstruction>,
+    producers: BTreeMap<u32, &'a JitInstruction>,
     proofs: Guards,
 }
 
@@ -345,7 +345,8 @@ impl<'a> Solver<'a> {
                     JitInstruction::CopyRoot { dst, src } if self.same_type(dst, src) => {
                         self.aliases.insert(dst, src);
                     }
-                    JitInstruction::Numeric {
+                    JitInstruction::Constant { dst, .. }
+                    | JitInstruction::Numeric {
                         dst,
                         op: ScalarOperation::Compare { .. },
                         ..
@@ -355,7 +356,7 @@ impl<'a> Solver<'a> {
                         operation: EnumOp::Tag { .. } | EnumOp::PairTag { .. },
                         ..
                     } => {
-                        self.tests.insert(dst, op);
+                        self.producers.insert(dst, op);
                     }
                     _ => {}
                 }
@@ -395,7 +396,7 @@ impl<'a> Solver<'a> {
             body,
             nodes,
             aliases: BTreeMap::new(),
-            tests: BTreeMap::new(),
+            producers: BTreeMap::new(),
             proofs: Guards::default(),
         };
         solver.definitions(budget, cancel)?;
