@@ -93,6 +93,31 @@ fn invalid_attribute_forms_are_rejected_and_following_functions_survive() {
             "{prefix}"
         );
     }
+    for text in [
+        "#[meta = [Eq]\nhost struct H;",
+        "#[meta = Eq,\nnative struct N;",
+    ] {
+        let source = SourceFile::new("modifier.kgr", text);
+        let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
+        assert!(!parsed.diagnostics().is_empty());
+        assert!(
+            matches!(
+                parsed.module().items().last(),
+                Some(ItemView::NativeTypeDef(_))
+            ),
+            "{text}"
+        );
+    }
+    let source = SourceFile::new(
+        "separator.kgr",
+        format!("{}#[meta = [1 @]] fn healthy() {{}}", "#[meta]".repeat(64)),
+    );
+    let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
+    assert_eq!(parsed.diagnostics().len(), 1);
+    assert!(matches!(
+        parsed.module().items().next(),
+        Some(ItemView::FnDef(_))
+    ));
     for prefix in ["@intrinsic(ArrayLen)", "#![intrinsic(ArrayLen)]"] {
         let source = SourceFile::new(
             "invalid-sdk.kgr",

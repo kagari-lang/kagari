@@ -406,6 +406,14 @@ recovery test failed on the intervening function before this change and
 now retains both declarations. Both syntax attribute tests, structure,
 format, workspace Clippy and diff checks passed.
 
+The d538f51d6 review reproduced loss of a following Host modifier if
+lookahead guessed a declaration start after an unclosed assignment. On
+an uncertain boundary, give control back to normal item recovery. Inside
+a list, keep consuming unknown separator tokens as the list parser does.
+The focused Host/Native cases and a long valid prefix before a damaged
+list now retain their declarations. Four syntax recovery and dispatch
+tests and the four local checks passed.
+
 * Reuse the outer-attribute grammar and [name validation](../crates/kagari-sema/src/db/declarations.rs).
   Carry argument sites in the matching lowering's source map, including
   missing positions. Reuse parsed tokens for qualified names and recovery.

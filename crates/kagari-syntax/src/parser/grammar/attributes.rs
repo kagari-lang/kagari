@@ -64,10 +64,12 @@ impl Parser<'_> {
                         TokenKind::Hash => continue 'attributes,
                         TokenKind::LBracket => depth += 1,
                         TokenKind::RBracket => depth -= 1,
-                        TokenKind::ColonColon | TokenKind::Comma | TokenKind::Eq => {}
+                        TokenKind::ColonColon => {}
+                        // List separator recovery consumes unknown tokens.
+                        TokenKind::Comma | TokenKind::Eq | TokenKind::Unknown if depth > 1 => {}
                         _ if attribute_value_start(&kind) => {}
                         // Do not take a later declaration's modifier as our own.
-                        _ => break 'attributes,
+                        _ => return None,
                     }
                 }
             } else if kind == TokenKind::LParen {
