@@ -255,8 +255,10 @@ Accept a batch only against the source revision it edits. Coalesce superseded
 edits only when the final inputs are complete. Give the requested files
 priority once their declaration inputs are final. A result carries its root,
 configuration, revision and checked scope. Only the current request may
-report completion. Drop late worker results, cancel obsolete work and never
-mark a partial check clean. A build consumes an explicitly selected successful
+report completion. Match these fields on completion as well as publication.
+The semantic verdict covers the selected root before any client filtering.
+Drop late worker results, cancel obsolete work and never mark a partial
+check clean. A build consumes an explicitly selected successful
 revision. Refuse to publish a superseded result as the requested revision.
 No reader may observe half of a batch.
 
@@ -347,7 +349,10 @@ final image layout unless those inputs also match.
 3. Start from current roots and required exports. A reusable code unit owns
    its concrete reads and outgoing references. Follow those references on
    a hit so new and removed demands are reflected in the output. Deduplicate
-   recursion by concrete identity. On a miss, lower from checked facts,
+   recursion by concrete identity. Preserve first-demand order, source origin
+   and recursive expansion checks against the current ancestry. If a hit
+   cannot reproduce those decisions, reject it before applying any effects.
+   On a miss, lower from checked facts,
    verify the generated result and retain only useful reusable output.
    If numeric positions are embedded, rebind against the final assignment
    and recheck affected properties or regenerate. Do not copy old indices
@@ -367,6 +372,52 @@ the cache. Bound retained data by current products and active readers,
 reclaim superseded data, and measure restoration against recomputation.
 No build may rely on access to the previous process or change portable
 bytecode to carry compiler history.
+
+## Parallel execution
+
+Minimize elapsed time for a correct revision within the memory budget.
+Parallelism applies to the work that survives invalidation. Scheduling
+must never turn a leaf edit back into a root traversal. Within a compiler
+process, the CLI, Analyzer or embedding Host divides its worker allowance
+among the requests it controls, including active callers.
+For identical semantic inputs in the same view, assign each ready module
+once and reuse its result across requests. Cancelling one reader must
+allow the others to finish or retry. Preserve explicit Host limits and
+the serial path for one task, nested batches and single-worker
+requests. One writer owns publication. It need not perform all computation.
+
+Every parallel operation follows the same sequence.
+
+1. The owner prepares immutable prerequisites and exclusive destinations
+   for ready work in the existing semantic order. Context identity, ID
+   assignment and which error wins never depend on thread arrival.
+2. Workers claim independent inputs or borrow disjoint mutable owners.
+   Local work can discover new demands. Workers never wait for a child
+   they submit to the same limited group. Return demands to their owner.
+3. The owner accepts results in canonical order, folds new demands into
+   the existing queue and releases scratch. Keep the first failing result
+   in that order. Cancellation or panic wakes waiters, joins workers and
+   prevents partial publication. Superseded results cannot update caches
+   as the current revision.
+
+| Independent work | Ordered responsibility |
+| --- | --- |
+| Parse selected source files and lower syntax using assigned identities | Resolve membership, inline identity and import conflicts |
+| Resolve independent declaration regions and check ready files | Complete cycles, lookup coverage, coherence and final diagnostics |
+| Lower active modules with independent planners and recursion scopes | Preserve shared admission order, route each new concrete demand once and close the batch |
+| Verify original full-image modules, run independent function passes and verify results | Check pre-pass commitments before transformation and final cross-module contracts after it. Keep patch-specific inputs and per-module failure order |
+| Emit independent module bodies using fixed global references and local tables | Select unique wrappers, bind final offsets, compose and verify complete output |
+| Check independent executable facts with per-body budgets | Apply global metadata decisions, reject malformed input and publish atomically |
+
+In a large build, reserve parallel work for independent owners with measurable
+cost. In a resident edit, prioritize the requested result and cancel obsolete
+work. A single body may occupy one core. A cold check, a primed build and
+an edit during background checks are distinct latency and memory cases.
+Require identical semantics at all worker counts. Apply the
+[operating targets](implementation-roadmap.md#proposed-operating-targets)
+to the declared default configuration. Serial output provides the correctness control.
+See the [owner-specific parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline)
+for feasibility checks, worker policy and the order of experiments.
 
 ### Work and space bounds
 

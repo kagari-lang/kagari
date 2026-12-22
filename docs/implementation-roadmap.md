@@ -189,7 +189,10 @@ No route should require splits to bypass a compiler or loader quota.
 defines one target across CLI, editor and live updates. The implementation
 can be scheduled independently. A slower full operation preserves correctness
 but cannot close the corresponding incremental performance requirement.
-Keep outstanding evidence here so deferring implementation loses no contract.
+Use the [compiler pipeline audit and remediation](#compiler-pipeline-audit-and-remediation)
+for the owner changes and exit conditions. Apply the
+[parallel execution plan](#parallel-execution-across-the-pipeline)
+within those changes, including cold checks and complete output.
 
 | Obligation still requiring acceptance evidence | Evidence to retain |
 | --- | --- |
@@ -298,9 +301,13 @@ functions. Time offline AOT compilation separately from host startup.
 An incremental build starts in a new process. A resident edit keeps its
 checked predecessor. Never substitute one for the other.
 
-Use the same release configuration and worker count for the time and
-memory goals of each route. Clean builds start with empty product and
-compiler caches. Record the filesystem cache state separately. Measure
+Select and freeze each route's worker policy before acceptance runs.
+Use the same release configuration and worker policy for time and memory.
+Score the ordinary client defaults. Report tuned settings and the serial
+correctness control separately. Start the default dev build with empty
+product and compiler caches, then measure real edits with its products.
+Forced `--no-incremental` runs isolate costs and cannot prime that route.
+Record the filesystem cache state separately. Measure
 wall time to completion, including validation, write and publication.
 For edits, also report the first call after publication. A change that
 only moves work to that call does not establish an end-to-end gain.
@@ -863,8 +870,9 @@ peak remains. See [the object handoff](scale-audit/k-backends.md#step-15--offlin
 coordinates nested jobs and reports higher peak memory under concurrency.
 [Go's compiler](https://go.dev/src/cmd/compile/internal/gc/compile.go)
 prioritizes long functions to reduce the tail. Kagari should test that
-ordering against scratch overlap. Recommend the fastest measured setting
-within the memory goal, retaining explicit host control.
+ordering against scratch overlap. Use exploratory runs to choose a default
+within the memory goal, then [score it independently](#proposed-operating-targets).
+Retain explicit Host control.
 
 ### 16–19 Reuse work across processes
 
@@ -1462,68 +1470,441 @@ or general pass manager is proposed.
   and test a rejected change followed by a valid edit. A fresh CLI process
   cannot assume the prior runtime or scheduler still exists.
 
-##### Proposed design for Sema and MIR reuse
+##### Compiler pipeline audit and remediation
 
-**Decision for review.** Keep one [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs)
-and its existing work queue. Start it with the demands of a complete
-application or the changes against an exact installed base. Each stage
-owns the facts it can prove. When an optional result cannot be reused,
-run that stage normally. An invalid input still fails at its boundary.
+**Scope.** Compare `94f2d5bcd` with the [target architecture](incremental-compilation-model.md)
+and [operating targets](#proposed-operating-targets). This is the Step 20
+implementation plan. It replaces the open choice about whether a fresh
+process needs reusable output. The 2 s / 5 s requirement makes reuse a
+design obligation. The storage representation still needs measurement.
+No production change, new format, new service or benchmark pass is claimed.
 
-| Existing owner | Responsibility | Lifetime |
+**Decision.** Keep the existing semantic engine, scheduler, verifier and
+publication owners. Move the decision about *which owners need work*
+ahead of snapshot reconstruction and lowering. A hit discovered inside a
+loop over all owners still pays for the loop. Do not reduce the checking
+scope to the files open in an editor.
+
+[Measured controls and reproduction](performance-baseline.md#edit-feedback-and-full-output-at-1m)
+distinguish three delays on the same split workload.
+
+| User action | Where reuse stops | Consequence |
 | --- | --- | --- |
-| [Sema](architecture.md#local-compiler-sessions) | Rebind a checked body only while its declaration, environment and observed reads still match. Keep the wider guard where lookup tracking is incomplete. | Current analysis or validated session record |
-| [Scheduler](architecture.md#program-owned-instance-scheduling) | Lower each demanded concrete instance once per application. Discover further calls, tables and layouts from new outputs. | One build or patch |
-| [MIR verifier](../crates/kagari-mir/src/verify.rs) | Check original inputs before passes. Validate transformed output and produce final execution facts. | The corresponding immutable MIR |
-| [Linker](../crates/kagari-mir/src/program.rs) and [Runtime](architecture.md#incremental-hot-reload) | Resolve final targets separately per application. Runtime publishes a patch only against the accepted base. | One delivered product or installed revision |
+| Edit a private helper in the resident editor | Source entries hit, but affected contexts prepare semantic snapshots before open diagnostics | Five preparations for a shared file, 901 ms median to the correct error. A root-only control still spends 369–375 ms in a single preparation |
+| Run `kg check` after that error | A fresh session checks the root without the build's query frames | 48,288 function checks. Error at 18.560 s, exit at 18.571 s. Earlier printing alone cannot remove the preceding work |
+| Change the helper from 11 to 19 and build a KAPP | Whole-product miss. Body hints end at Sema. Full instance planning, lowering and emission follow | 4,096 hits, 44,192 checks, 71,499 lowerings and 71,509 emitted functions. Two pinned edits averaged 48.198 s |
 
-**Example.** Change only `rules.private_bonus` from 11 to 19. A caller
-that reads only the unchanged signature can keep its type facts. Both
-applications must still receive the new value. The [pool comparison](performance-baseline.md#distinguishing-relocation-from-code-changes)
-found the change behind a constant index. Equal instruction words cannot
-prove equal behavior. A new applicable impl can also invalidate an old
-lookup. A new generic argument creates a separate instance.
+###### Current owners and gaps
 
-- **Live edit.** Prefer the existing [change path](../crates/kagari-compiler/src/source/program.rs)
-  for a running host that knows its edits. Preserve selected closures,
-  Futures and frames. Reject an incompatible change without advancing
-  the base, then test a valid edit against the original base.
-- **Fresh CLI process.** Keep exact delivery keys. After a miss use
-  eligible Sema records and build the complete requested product.
-  External pairs still need [independent admission](spec/artifacts.md#checked-library-admission).
-  This leaves the [71,499 lowerings](performance-baseline.md#sema-and-mir-traversal-costs)
-  on the measured private edit. Sharing across roots cannot fix this
-  single-root cost. Revisit cross-process MIR only if a measured
-  standalone build requirement warrants a new storage contract.
-- **Several applications in one invocation.** [PackageBatch](../crates/kagari/src/engine/source/driver/incremental.rs)
-  already shares checked suppliers until the last consumer. Keep separate
-  demands, placements, verification and delivery for each application.
+**Source and HIR.** [Project capture](../crates/kagari-package/src/project.rs#L59)
+uses [discovery parsing](../crates/kagari-package/src/modules.rs#L414) to find
+module declarations. It can accept a previous clean parse. Sema's
+[source cache](../crates/kagari-sema/src/db/source_cache.rs#L82) owns a
+physical parse and HIR lowering against current source identities. The
+[active source loop](../crates/kagari-sema/src/db/source_preparation.rs#L124)
+still visits the snapshot. [Declaration preparation](../crates/kagari-sema/src/db/declarations.rs#L63)
+builds the graph and module entries. The [HIR builder](../crates/kagari-hir/src/imports/builder.rs#L59)
+already supports reuse from a prior catalog after indexing. A prior
+[SourceReuse](../crates/kagari-sema/src/db.rs#L125) supplies that input.
+Ordinary `SemanticDb::snapshot` does not pass it. Keep logical inline modules,
+recovery, import provenance and physical source identity distinct. Share
+a parse only when text, source binding, parse options, limits and recovery
+semantics agree. Retain discovery's independent input checks.
 
-**First experiment.** Replay identical MIR through both verifier revisions
-to isolate the regression above. Count input point facts consumed by
-suspension checks and tracing. If unused snapshots cost measurable time,
-try omitting their construction inside the same verifier. Preserve all
-required checks, limits on remaining work, cancellation and diagnostic
-order. Compare time and peak memory, malformed inputs, await safety and
-final root maps. Keep the existing implementation if this requires a
-second verifier or produces no repeatable benefit.
+**Editor and semantic snapshots.** [Overlay projection](../crates/kagari-analyzer/src/main_loop/contexts.rs#L45)
+already projects the supplied edit onto relevant contexts. The
+[coordinator](../crates/kagari-analyzer/src/coordinator.rs#L87) has a builder
+thread, replaces pending jobs and [retains a SemanticDb per context](../crates/kagari-analyzer/src/coordinator.rs#L228).
+It invokes `db.snapshot` again. A [slot's files](../crates/kagari-analyzer/src/main_loop/contexts.rs#L144)
+already contain just the open documents in that context. Transfer the set
+on replacement when membership is unchanged. Preserve retirement cancellation.
+The residual scans are in [Sema](../crates/kagari-sema/src/db/views.rs#L530)
+and [default lint](../crates/kagari-lint/src/lib.rs#L148). Use one physical
+file lookup for both, including inline modules, lint ancestry and stable order.
 
-**Only if multi-root builds matter.** The [two-root control](scale-audit/g-libraries.md#step-19--shared-diamond)
-saved 1,501 checks at 100k but still lowered 14,842 functions. Measure
-how much repeated work occurs before root-specific IDs and requests
-are assigned. Try sharing only an existing immutable result under the
-same checked owner, inputs and options within that batch. Stop if this
-requires a second representation, replaying scheduler effects or costly
-retention. Compare against separate builds including a viewer-only
-specialization, cancellation, forced byte equality and independent runs.
+The [workspace check](../crates/kagari-analyzer/src/main_loop/checks.rs#L311)
+enumerates physical files and [projects diagnostics](../crates/kagari-analyzer/src/check_runner.rs#L114).
+Keep this explicit scope separate from [Sema's root selection](../crates/kagari-sema/src/program.rs#L287).
+Only Sema can confirm the requested root, including errors without a
+publishable location. Recovery, worker completion, an empty notification
+or a [trace event](../crates/kagari-analyzer/src/main_loop.rs#L284) cannot
+establish success.
 
-Keep the [rustc reuse precedents](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
-and [codegen units](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
-as references. Defer a general query engine, pass invalidation framework,
-background service, persistent MIR and new cache policies. Keep
-[eager JIT definition](performance-baseline.md#independent-bytecode-and-eager-jit)
-separate. Measure current and general versions before moving any work
-to the first call.
+Separately, [projecting an edit](../crates/kagari-source/src/source_database.rs#L285)
+clones the file-map handle and immediately requests mutable access while
+the previous map remains live. That copies the tree of references, not
+the file text. Count its cost before changing snapshot ownership. Never
+mutate a snapshot still in use by a worker.
+
+**Declarations and reuse.** [Signature preparation](../crates/kagari-sema/src/db/views.rs#L102)
+serializes publication for a view. [Workspace identity](../crates/kagari-sema/src/db/semantic_cache.rs#L30)
+orders and examines modules. [BodyReuse](../crates/kagari-sema/src/db/semantic_cache.rs#L239)
+includes that key plus required owners and constant limits. An unrelated
+header change can invalidate resident keys. [Body environments](../crates/kagari-sema/src/db/signatures/body_environment.rs#L95)
+prepare bindings for selected modules. [Module analysis](../crates/kagari-sema/src/db/full.rs#L19)
+can rebind a retained module, otherwise resolving all bodies of that module
+before [function selection](../crates/kagari-sema/src/typeck/check.rs#L782).
+Keep the broad guard wherever narrower proof is incomplete.
+
+Three existing mechanisms cover different parts of the target read relation.
+
+- [BodyMemo and DiskBody](../crates/kagari-sema/src/typeck/check/body_memo.rs#L71)
+  handle enclosing-body identity, geometry, rebinding and validated disk
+  recovery. Keep diagnostic projection and authored text checks. Prove
+  cross-file secondary labels and fixes independently before extending reuse.
+- [Portable reads](../crates/kagari-sema/src/typeck/queries.rs#L253)
+  record definition, method and constant queries. [Validation](../crates/kagari-sema/src/typeck/queries.rs#L409)
+  replays answers for a candidate. This is a forward check. It cannot
+  enumerate every affected consumer of an added candidate. Disk eligibility
+  already [excludes some bodies](../crates/kagari-sema/src/typeck/table/persistent.rs#L163).
+  Failed or diagnostic-bearing results need a resident invalidation path
+  even when no disk record can be saved.
+- [UpdatePlan](../crates/kagari-sema/src/program/update.rs#L150)
+  compares against the installed program, builds reverse module users on
+  header changes and selects affected bodies. [Member and constant users](../crates/kagari-sema/src/program/update/declarations.rs#L331)
+  are already indexed locally but the cross-module traversal revisits
+  modules while constants propagate. [Candidate lookup](../crates/kagari-sema/src/aggregates/candidates.rs#L468)
+  already uses trait and receiver heads. [Overlap checking](../crates/kagari-sema/src/aggregates/implementations/overlap.rs#L56)
+  has its own matching rules. Expose the observed bucket changes to
+  invalidation, including empty and open lookups. Do not create another
+  trait solver or equate applicability with coherence.
+
+**Fresh process.** [CLI checking](../crates/kagari-cli/src/checking.rs#L186)
+shares analysis with optional lint, then flushes each root. Its driver uses
+[one worker by default](../crates/kagari/src/engine/source/driver.rs#L203).
+[Build](../crates/kagari-cli/src/project.rs#L151) supplies jobs and probes
+[exact delivery](../crates/kagari-cli/src/project/store.rs#L119). After a miss,
+[PackageBatch](../crates/kagari/src/engine/source/driver/incremental.rs#L122)
+can share [checked suppliers](../crates/kagari-sema/src/db/supplier.rs#L374)
+across roots in one invocation. It cannot restore prior-process output.
+[QueryInputs](../crates/kagari/src/engine/source/driver/incremental.rs#L263)
+opens a body session and encodes it after export. [Selection](../crates/kagari-sema/src/db/persistence.rs#L265)
+keeps a deterministic prefix subject to 4,096 entries and 16 MiB per
+layer. The measured run evicted 8,750 records. All saved candidates hit,
+but coverage was only 8.5%. A larger limit alone leaves acquisition, root
+enumeration and the complete backend. These optional retention bounds
+must never become input validity limits.
+
+**MIR through delivery.** [Export](../crates/kagari/src/engine/source/driver/incremental.rs#L305)
+always lowers after a product miss. The [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs#L81)
+has a targeted installed path and a full path that initializes every
+module. [MIR compilation](../crates/kagari-mir/src/program.rs#L198)
+captures pre-pass commitments. [Linking](../crates/kagari-mir/src/program.rs#L331)
+checks input MIR, runs passes, verifies final output and resolves layouts,
+exports, instances and calls. The two checks have different inputs.
+[Full emission](../crates/kagari-compiler/src/bytecode/compact_emit.rs#L136)
+walks all functions. The [driver](../crates/kagari/src/engine/source/driver.rs#L318)
+verifies the emitted program. [Delivery](../crates/kagari-cli/src/delivery.rs#L41)
+encodes KAPP or the KBC set and admits those bytes on commit.
+[Restoration](../crates/kagari-cli/src/project/store/snapshot.rs#L13)
+admits stored bytes and rechecks the generation under the lock. Preserve
+both the executable and independent byte boundaries. A prior exact hit
+already took 2.831 s on a different single-package control. Test the
+unavoidable output path against the budget before designing a disk format.
+
+**Live update.** [Replay](../crates/kagari/src/engine/source/replay/patch.rs#L54)
+checks the candidate against the installed root. [Changed applications](../crates/kagari-compiler/src/source/lower/changes.rs#L38)
+seed installed specializations even when new source no longer refers to
+them. The [runtime](../crates/kagari-runtime/src/code/patch.rs#L79) verifies
+the patch and links against the directory. [Publication](../crates/kagari/src/program/reload.rs#L54)
+replaces replay state after acceptance. Keep this path. Its semantic front
+end still enters [root checking](../crates/kagari-sema/src/program.rs#L275)
+and walks the ordered modules. The new constraint when sharing source
+analysis is to retain **two baselines**. A newer checked revision cannot
+acknowledge work owed to the installed one.
+
+###### Parallel execution across the pipeline
+
+**Decision.** A–E must address both [incremental selection and parallel execution](incremental-compilation-model.md#parallel-execution).
+Keep the [bounded workers](#1315-bound-parallel-work), the serial control
+and the same semantic operations for both. The [1M worker sweep](performance-baseline.md#multicore-builds-at-1m)
+shows why worker count is an allowance. Use measured end-to-end time, CPU
+seconds and peak memory to judge changes. Busy cores alone do not qualify.
+No additional global pool, package wave scheduler, hardware-specific worker
+table or public setting is needed.
+
+**Shared constraints.** Use [scoped workers](../crates/kagari-base/src/parallel.rs#L43)
+for independent mutations and [ordered delivery](../crates/kagari-base/src/parallel.rs#L80)
+when a consumer needs stable order. Include the caller. Respect the existing
+project limit, task count, Host policy and serial fallback. When phases
+do not overlap, the same allowance is available again after join.
+Thread-local nesting protection cannot limit simultaneous requests on
+[different Analyzer pools](../crates/kagari-analyzer/src/main_loop.rs#L194).
+The main loop divides its available capacity before dispatch, counting
+active callers across contexts. Keep inner checks serial until covered by
+that allocation. Coalesce queued revisions and reclaim capacity only when
+cancelled tasks release their scratch. Never wait for a queued child while
+holding a worker or lock needed by that child.
+
+Use dynamic claiming for uneven tasks, with the existing order as control.
+Order expensive jobs first only for independent destinations with canonical
+result positions and an existing cheap estimate. Measure queue wait, tail
+and scratch overlap first. Ordered delivery currently waits for the next
+ordinal and publishes under the queue lock. Do not reorder that input,
+perform expensive merges in its callback or hold all late results behind
+one slow owner. An individual giant owner stays local unless measured
+skew justifies splitting independent bodies. Never allocate another full
+IR, clone a catalog per worker or remove a safety check to make work fit.
+
+**A · Overlapping editor work.** Prioritize the requested open files.
+Do not parallelize all projections to hide repeated preparation.
+
+- Keep the expected context and version through [worker completion](../crates/kagari-analyzer/src/main_loop/checks.rs#L386).
+  A run ID alone survives an intervening edit. Cancel superseded targets
+  individually, collect their capacity and ignore their conclusions.
+  Preserve unaffected roots. Gate a late completion across an edit in
+  [protocol checks](../crates/kagari-analyzer/src/tests/protocol_checks.rs#L212).
+- [Module selection](../crates/kagari-sema/src/db/views.rs#L179) precedes
+  signature preparation. Two callers can both see an empty cell and do
+  all the work before one loses the final write. For the same view and
+  analysis inputs, dispatch the open subset separately, give background
+  checks the remaining modules and reuse completed results. Attach a
+  later request to work in flight at the owner. Let surviving consumers
+  retry cancelled work. Return the open result as soon as its subset
+  completes. Keep root completion separate.
+- Force save and open diagnostics to overlap on a cold module. Verify one
+  actual analysis per shared module without cancellation, then cancel
+  either side and check the survivor. Record peak concurrency, queue delay
+  and retained snapshots across rapid edits. Compare with foreground alone.
+
+**B/C · Diagnosis and checking.**
+
+- For a cold CLI check, test passing the existing project worker allowance
+  at [check dispatch](../crates/kagari-cli/src/checking.rs#L197) to the
+  [driver](../crates/kagari/src/engine/source/driver.rs#L203). It currently
+  falls back to one. Use the [ready-file scheduler](../crates/kagari-sema/src/db/views/schedule.rs#L17)
+  after imports, constants and environments settle. Compare the actual
+  check command with one worker. A build's checking interval is only a
+  feasibility signal. Keep serial SDK defaults and Host control. Document
+  any CLI default or flag change in the tool contract before shipping it.
+- In B/C assign source identities and discovery responsibilities once.
+  Where capture and Sema can share a parse, remove duplicate work first.
+  Parallelize remaining independent file parses and HIR lowering over
+  immutable text. Keep file discovery, inline ID creation, shared cache
+  writes and deterministic diagnostic cutoffs with their owner. Reuse the
+  affected declaration region, retaining cycle and coherence decisions
+  together. Parallelize distinct components only when inputs are complete.
+  Include root acquisition and output admission in cold and primed controls.
+
+**C/D · Memory before wider dispatch.** The serial forced build already
+peaked at 4,532.5 MiB in the CLI alone, 436.5 MiB over the 1M goal.
+[Sema](../crates/kagari-sema/src/db/views.rs#L193) prepares all selected
+environments and stages all results before publication. A worker limit
+cannot bound those batches. Apply the [peak attribution checks](scale-audit/e-parallel.md#falsifiable-checks-for-the-roadmap)
+before expanding concurrency. Locate the process-tree peak, identify live
+inputs, committed output, staged results and worker scratch at that point,
+and find each last reader. Compare serial and parallel, growing unrelated
+owners and skewing one job. Shorten unnecessary overlap before adding
+workers. Preserve cancellation and atomic visibility.
+
+**D · Start with MIR lowering.** In the traced 24-worker control,
+instance planning consumed 14.19 s and emission 7.92 s. Function optimization
+consumed 0.27 s. Concentrate on the serial owners. Use the same queue for
+new bodies and missing dependencies discovered on restored units.
+
+1. [The scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs#L213)
+   alone drains activations and [new requests](../crates/kagari-compiler/src/source/program/update_requests.rs#L66)
+   in compilation order. Keep declaration ordering, ABI extension and its
+   requirement observations serialized. Prepare at most one pending task
+   per active module. Keep ready owners in discovery even when ABI extension
+   leaves no processing task. Do not scan dormant modules to construct a batch.
+2. Give each worker exclusive access to that module's existing
+   [lowering state](../crates/kagari-compiler/src/source/lower.rs#L219),
+   its delta and borrowed checked inputs. Move out active states if needed.
+   Call [process](../crates/kagari-compiler/src/source/lower/lifecycle.rs#L107)
+   once, preserving local instance order, recursion ancestry, bridges and
+   diagnostics. Two functions sharing a mutable [planner](../crates/kagari-compiler/src/source/lower/state.rs#L68)
+   are not independent. Do not lock the planner or split it into replicas.
+
+   Exclusive modules can still share [ancestry counters](../crates/kagari-compiler/src/source/lower/recursion.rs#L21).
+   Two inherited implementations can charge the same [default method](../crates/kagari-compiler/src/source/lower/instances.rs#L713).
+   With one admission left, the first thread could decide which call fails.
+   Sorting errors afterwards cannot repair that choice. Keep owners with
+   potentially shared ancestry in serial order, including retained pending
+   work. When independence is unclear, run that batch serially. Exercise
+   a fork across two modules at 1,024 and 1,025 recursive applications.
+   Vary branch delays and compare acceptance, first error kind, module
+   and exact span with serial execution.
+3. Preserve serial first-error order across preparation and processing.
+   If preparation fails at owner k, finish earlier admitted owners before
+   choosing the error. Cancel and discard the candidate on interruption.
+   Restore successful owners in canonical order. [Discovery](../crates/kagari-compiler/src/source/program/discovery.rs#L113)
+   must register the whole new batch before routing uses. Retain its cursors,
+   deduplication and fixed point. A worker never compiles a foreign target
+   recursively. Confirm `Send` and `Sync` with ordinary Rust bounds, narrowing
+   borrows on failure. No unsafe thread-safety declarations.
+4. Next isolate [original MIR verification](../crates/kagari-mir/src/program.rs#L331)
+   per module after fixing input indices. Keep the original error order and
+   validate all pre-pass evidence before any transformation. Reuse
+   [parallel passes and final verification](../crates/kagari-mir/src/passes/batch.rs#L20).
+   Keep cross-module link decisions ordered. Count indexed requests before
+   parallelizing any repeated search.
+
+**D/E · Emit and admit.** [Global numbering](../crates/kagari-compiler/src/bytecode/compact_emit/metadata.rs#L110)
+selects shared wrappers. Assign each function's canonical emitter there.
+The current [append loop](../crates/kagari-compiler/src/bytecode/compact_emit.rs#L146)
+tests the length already published. That test cannot be copied into
+independent workers. Borrow frozen full-image references, move one
+[ModuleTables](../crates/kagari-compiler/src/bytecode/compact_emit/metadata.rs#L645)
+per job and preserve local constant, field and foreign-reference order.
+Assemble by assigned positions with checked bounds. The optional patch
+[Delta](../crates/kagari-compiler/src/bytecode/compact_emit/metadata/changes.rs#L26)
+contains a mutable reference map even though a full image uses no delta.
+Borrow only immutable full-image inputs. Leave patch numbering at its
+owner and share the lowering logic.
+
+[Compact admission](../crates/kagari-bytecode/src/verify.rs#L365) has a
+cross-body dependency. A [metadata downgrade](../crates/kagari-bytecode/src/verify/origins.rs#L18)
+can clear earlier watch data. Keep this loop ordered until independent body
+work can be isolated without changing watch eligibility, budget exhaustion,
+first rejection or cancellation. Preserve the independent artifact reader,
+source-free error behavior, exact-base checks and atomic publication.
+Parallelize only disjoint encoding ranges with known checked offsets.
+
+**E · Patch boundary.** [Replay](../crates/kagari/src/engine/source/replay/patch.rs#L54)
+stays serial without an explicit Host allowance. Reuse independent lowering
+only within that allowance. Preserve [patch verification](../crates/kagari-mir/src/program/changes.rs#L25)
+in module order, including supplied statics, selection evidence, optimization,
+reverification and binding before advancing. Full-image batches would change
+the inputs and failure order. Check a patch that only changes the reader of
+an installed static, and an earlier module's late failure against a later
+module's early failure. A one-body patch should avoid worker startup and
+never enqueue the installed directory.
+
+**Run before accepting each cut.** Hold the compiler, input, worker count
+and output fixed when comparing implementations. Repeat serial and parallel
+controls in balanced order using fresh processes, and report each route
+separately. Record ready jobs per round, time in serial preparation, longest
+task, queue or ordered-join waits, CPU seconds, wall time, peak working set
+and cancellation latency. Measure with tracing off, diagnose separately.
+The [test counters](../crates/kagari-compiler/src/source/work_metrics.rs#L20)
+are thread-local. Sum worker counts per request in the [worklist tests](../crates/kagari-compiler/src/tests/source_programs/worklist.rs#L127).
+Force helper participation, count hits separately and compare generation
+and scan counts with the number of distinct new bodies.
+Reject a change that merely moves time into discovery, the next edit or
+first execution. Require identical deterministic products, ordered diagnostics,
+equivalent source-free runs and unchanged failure cleanup. Exercise skew,
+a cycle, a late discovered bridge, shared wrapper, two simultaneous errors,
+cancellation then retry, a stale base and a tiny edit. Keep
+[existing worker controls](scale-audit/e-parallel.md#falsifiable-checks-for-the-roadmap).
+Keep the [time and memory goals](#proposed-operating-targets) unchanged.
+A miss needs a new critical-path measurement before further concurrency.
+
+**Precedents.** [Go 1.25.5 parsing](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/internal/noder/noder.go#L24-L68)
+bounds concurrent files. [Function compilation](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/internal/gc/compile.go#L111-L193)
+prioritizes large functions and excludes unsafe shared type-size computation.
+Kagari's mutable local planner makes the module the natural lowering owner.
+[Rust 1.85 code generation](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_codegen_ssa/src/back/write.rs#L1146-L1190)
+limits queued work when a producer outruns LLVM. Keep scoped batches and
+bounded unpublished results here. [LLD 19.1.7 ELF emission](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/lld/ELF/Writer.cpp#L2607-L2629)
+orders dependent relocations and hands off work at assigned offsets.
+Kagari must establish shared identities and local pool order before an
+equivalent handoff. None of these mechanisms predicts speedup here.
+
+###### Remediation order and exit conditions
+
+Use the [parallel execution constraints](#parallel-execution-across-the-pipeline)
+at every owner. These are dependent changes to one model. A passing timing on a reduced
+scope cannot retire an obligation. Keep [the target's ownership table](incremental-compilation-model.md#ownership-and-lifetime)
+as the authority. Do not start with a larger cache, more context threads,
+a new daemon or a persisted copy of the entire MIR.
+
+| Order and owner | Keep and merge | Remove or stop doing | Required evidence before retiring the old path |
+| --- | --- | --- | --- |
+| A. Edit feedback, Analyzer and Sema | Apply the supplied edit to the existing context and Sema. Preserve the source catalog and identify changed physical and inline owners. Schedule requested diagnostics promptly and complete the fixed root separately | Share owner lookup across lint and Sema. Avoid rebuilding unaffected contexts. For eligible ordinary edits bypass complete module enumeration, graph solving and workspace key recomputation | Versioned error and explicit clean completion, cancellation and shared-context diagnostics. Count visited entries in both the single-context and shared case |
+| B. Declaration dependencies, HIR and Sema | Record reads at the existing name, binding, constant and candidate owners. Reuse the update path's user facts. Group old and new bindings before resolving cycles. Keep declarations and bodies distinct | Stop recreating reverse module users and rescanning module sets per constant hop after readers are retained. Retire the workspace-wide body guard only for proven coverage | Add an impl to an empty bucket, introduce a glob competitor or constant cycle, move a declaration and repair an error. Compare cold results and actual reader counts |
+| C. Fresh checks, CLI and Sema | Let check and build use the same analysis inputs and body restoration with different requested outputs. Share validated parse inputs and checked supplier facts. Preserve root scope and lint separation | Remove redundant parse ownership where inputs coincide. Avoid collecting reusable records with no possible consumer. Replace bounded prefix churn only with measured useful retention | Cold versus primed checks on the same changed dependency, including errors, reordered IDs, missing or corrupt hints and simultaneous writers. Count candidates, restored bodies, discarded encodes and peak memory |
+| D. Fresh output, compiler and linker | Feed proven reusable units to the existing scheduler. A hit supplies concrete dependencies and outgoing demands as well as code. Recompute final placements per application | Skip lowering and passes only on an exact valid unit. Never reuse old numeric assignments blindly. Discard temporary unconsumed representations | Identical deterministic output under matching flags, correct independent source-free execution, changed constant pools, new generic demand, removed demand and malformed supplier rejection |
+| E. Live and sustained operation, SDK and runtime | Connect checked deltas to the installed directory. Retain extra concrete reads and obligations until successful adoption. Keep static, Host, native, GC and generation checks | Stop repeated full-root selection after change coverage is complete. Reclaim superseded analysis and scratch without retiring selected execution state | Edit `f` while `g` fails, repair only `g`, reject a stale update and retry. Check old closures, parked frames, ordinary inner calls and memory after repeated edits |
+
+**First implementation checkpoint.** Start with the existing split helper
+and root-only control. Associate preparation traces with the exact context
+and input revision at submission and completion. Distinguish time queued,
+source preparation, import graph, declaration finishing, signature access,
+body selection and notification. Expose the completion of the requested
+semantic scope through the existing driver or request owner, including a
+zero-error result. A clean root needs evidence for all previously required
+checks. Exercise [root participation](../crates/kagari-sema/src/db/views/schedule/tests.rs#L162)
+with an erroneous `admin` outside `server`, then add and remove
+`use admin as _`. Compare the root verdict with a fresh check each time.
+
+Profile one root without concurrent edits first. The [150 ms default](../crates/kagari-analyzer/src/cli.rs#L105)
+[delays dispatch](../crates/kagari-analyzer/src/main_loop/publication.rs#L77)
+past the entire 100 ms first-error goal. Test immediate cancellable
+dispatch for ordinary edits with default lint on. Coalesce superseded
+work and retain explicit debounce settings. Update the [LSP contract](lsp-architecture-design.md)
+with any default change. Time default-client edit bursts through the
+current version's E0229 and repairs through confirmed clean completion.
+An explicit zero-delay benchmark alone cannot pass A.
+
+Then bypass preparation for an eligible single-body change with stable
+imports, package participation and externally visible facts. Reuse the
+existing source and declaration owners. Rebind the new body and positions
+including later diagnostics in the file. Never reuse a lowering arena
+through an unrelated source ID. If ownership or header independence is
+uncertain, take the existing full route and report its reason.
+Exit A only if an ordinary edit checks no unrelated bodies and performs
+no global header pass. Grow unrelated modules while holding the edit and
+its contexts fixed. A correct fast error followed by stale clean status
+fails. The tiny leaf must also pass with the feature exercised by the
+ordinary client, with no fixture-specific shortcut.
+
+**Early feasibility controls for C and D.** Before adding any persistence,
+repeat the unchanged exact hit, real leaf edit and forced clean build
+under identical paths, profiles and worker counts. Separate acquisition,
+content validation, restoration, generation, admission and write costs.
+If the unchanged path exceeds the budget, isolate source reacquisition
+and independent output checks first. An artifact hit is a control only.
+Measure zero-use resident insertions in one-shot checks by comparing
+identical inputs and flags with optional retention disabled. Preserve
+within-request reuse and configured resource limits. Keep the change only
+if it removes work without raising peak memory or changing diagnostics.
+
+For D, replay an existing immutable unit in memory across two builds
+before selecting any disk representation. Change `rules.private_bonus` from
+11 to 19. [The pool comparison](performance-baseline.md#distinguishing-relocation-from-code-changes)
+shows why equal words cannot certify meaning. Validate owner, substitution,
+selected evidence, capture layout, constants, options, effects, debug
+locations and erased commitments. On a miss follow normal demand discovery.
+On a hit replay admission after exact deduplication in the current ancestry.
+[Discovery](../crates/kagari-compiler/src/source/program/discovery.rs#L255)
+consumes call origins and [requests](../crates/kagari-compiler/src/source/program/update_requests.rs#L122)
+retain only the first origin. Old edges alone cannot recover that order.
+Treat missing proof as a miss before mutating counters. Extend a previously
+valid recursive chain at its tail with the cross-module prefix cached.
+Require the same boundary and first error as a clean build.
+A reusable unit must avoid more preparation than restoring and rebinding
+cost. If reuse needs a duplicate IR, a second scheduler or a new portable
+contract, stop and reconsider the boundary. Keep a complete artifact
+independent of a live installation.
+
+**Deletion decisions.** No additional whole verifier, semantic store or
+update evidence subsystem was proven dead. Remove redundant enumeration
+directly where an index covers selection. The remaining deletions above
+require consumer migration. Do not weaken
+[checked library admission](spec/artifacts.md#checked-library-admission),
+early failure, scope authorization, cancellation or recursive expansion
+bounds. The 0.309 s verifier difference remains unresolved. Replay identical
+MIR and compare suspension point consumers and root maps before removing
+any unused snapshots. Measure the interface-table scan per request in
+[linking](../crates/kagari-mir/src/program.rs#L583) and associated-family
+lookup separately under width growth. Keep [multi-root evidence](scale-audit/g-libraries.md#step-19--shared-diamond)
+separate from a single-root miss. Do not share root-specific placements.
+JIT and AOT execution policies are outside this compiler remediation.
+
+**Existing regression owners.** Extend the closest cases rather than copying
+their matrices. Use [semantic cache](../crates/kagari-sema/src/db/semantic_cache/tests.rs),
+[update dependencies](../crates/kagari-sema/src/program/update/tests.rs)
+and [shared editor contexts](../crates/kagari-analyzer/src/tests/protocol_contexts.rs)
+for A and B. Use [batch and disk restore](../crates/kagari/src/engine/source/driver/incremental/tests.rs),
+[competing publications](../crates/kagari-cli/src/project/store/tests.rs)
+and [changed demands](../crates/kagari-compiler/src/source/program/changes.rs)
+for C and D. Use [publication and retained callers](../crates/kagari/src/program/reload/patch.rs)
+for E. Include malformed source-free products and cancellation independently.
+Keep the [scale scorecard](#proposed-operating-targets) for final acceptance.
+The audit sampled two traced editor sessions and reexamined earlier CLI
+evidence. No 10M, P95, sustained-memory or full workspace CI result is
+claimed. No compiler behavior changed in this audit.
 
 ## Value layout and allocation
 

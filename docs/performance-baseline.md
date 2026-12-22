@@ -766,6 +766,131 @@ The independent VM returned 1,526,563,063 on both and broad results
 563,366,227,646 → 563,366,227,662. These are output controls. No execution
 speed claim follows from the compile timings.
 
+### Edit feedback and full output at 1M
+
+**Audit control at `94f2d5bcd`.** Use the [split input](#input-and-controls)
+on Windows x64, i9-12900K, 24 logical CPUs, 64 GiB, rustc 1.100.1 MSVC,
+release tools, default features and parallelism. No OS cache flush or
+affinity pinning for diagnostics. These small samples identify work. They
+cannot establish [P95 acceptance](implementation-roadmap.md#proposed-operating-targets).
+
+**Fresh check.** Run `kg check --offline --manifest-path game/Kagari.toml --message-format=json`
+with `KAGARI_OBSERVE` set to a fresh CSV per invocation. Run from a copy of the
+workspace, using the original `rules/src/probe.kgr`, then replace the
+`11i64` result of `private_bonus` with `true`, then with `19i64`. Start before
+process creation and time complete output lines and exit. One run per state,
+one checking worker. Clean success took 19.010 s. The error identified the
+helper and bool/i64 mismatch (E0229) at 18.560 s and exited at 18.571 s.
+The repair succeeded in 17.752 s. No MIR or packaging was requested.
+
+On the error, acquisition took 1.47 s, driver analysis 2.30 s and checking
+13.67 s. Inside checking, 48,288 function checks accounted for 11.91 s.
+There were 2,435 discovery parses and 2,486 Sema source-cache parse misses,
+2,495 logical module checks and 46,175 semantic memory evictions. These
+counters have different units. The parse populations overlap but do not
+establish that every parse can be shared. Evictions do not measure time saved.
+
+**Resident diagnosis.** Run one fresh `kagari-analyzer --stdio --trace trace.jsonl`
+per case with the split tree as the workspace folder and versioned diagnostic
+support. Use default debounce and worker settings. Open version 1 with an
+incorrect `true` result. For the shared case edit the same helper as above.
+For the root case append the same private helper to `game/src/lib.kgr` in the
+editor overlay before opening. Leave disk inputs unchanged. Wait five seconds
+after the first matching error. Send five full-text changes with results
+`1i32`, `false`, `2i32`, `true`, `3i32`. Prefix three line feeds on versions 3
+and 5 only. Wait 2.5 s after each matching error, outside the timed interval.
+Require the requested URI, version, helper, E0229, expected and actual type
+and current line. Measure send through receipt. Exclude opening and clearing.
+
+| Edited file | Warm first error, ms in order | Median | Preparation events per edit | Source-cache hits per event |
+| --- | --- | ---: | ---: | --- |
+| Shared rules | 909.3, 942.8, 877.8, 877.5, 900.8 | 900.8 ms | 5 | 1,432 / 2,486 / 1,432 / 380 / 2,486 |
+| Game root | 576.8, 579.0, 590.8, 587.1, 579.7 | 579.7 ms | 1 | 2,486 |
+
+Each preparation reported one source-cache miss. For rules, four preparation
+events were observed before the open diagnostic event and one afterwards.
+The open diagnostic worker reported 11.2–15.1 ms. For game the single
+preparation took 369.0–375.3 ms and the open diagnostic worker took
+102.2–112.6 ms. Trace delivery time is distinct from worker start. Do not
+sum phases into client latency or attribute the entire difference to the
+number of contexts. Files and semantic environments differ. Even the one
+context exceeds the 100 ms goal in preparation alone. The traces establish
+neither a precise cost per internal pass nor time to full root completion.
+An empty notification arrived before the error on edited versions.
+
+**Fresh output.** In the [pinned private edit](#sema-and-mir-traversal-costs)
+that took 47.833 s, acquisition took 1.48 s, driver analysis 2.17 s, checking
+13.08 s, lowering 22.12 s, emitting 4.57 s, delivery encoding 0.51 s and
+delivery verification 1.71 s. Lowering includes 9.53 s in MIR linking.
+All 4,096 disk candidates hit, covering 8.5% of 48,288 checked or restored
+bodies. The separate [single-package exact hit](#leaf-edit-in-the-single-package-copies)
+took 2.831 s with no semantic or code generation miss. Recheck that older
+control under matched conditions. Both observations make discovery and
+artifact admission relevant to the 2 s goal. Neither establishes a lower
+bound on a parallel release build.
+
+### Multicore builds at 1M
+
+**Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**
+Compiler `94f2d5bcd`, Windows x64 i9-12900K, 24 logical CPUs, 64 GiB,
+rustc 1.100.1 MSVC, release CLI with default features and default Cargo
+parallelism. Use the unchanged [split tree](#input-and-controls), game
+root only, default dev script profile. Run one process at a time with
+the same source paths and a separate empty target per run. Use
+`kg build --app --offline --manifest-path game/Kagari.toml --no-incremental --target-dir DIR --jobs N`.
+Keep the OS file cache intact. No pinning or internal tracing. Background
+activity and CPU frequencies were uncontrolled. Time process launch through
+exit. CPU is user plus kernel time from GetProcessTimes. Peak is the CLI
+process PeakWorkingSetSize from GetProcessMemoryInfo. Average logical CPUs
+are CPU seconds divided by wall seconds. Compare SHA-256 of KAPP outputs
+after timing against the traced serial control.
+
+| Run order | Jobs | Wall s | CPU s | Average logical CPUs | Peak MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 47.524 | 46.516 | 0.98 | 4532.5 |
+| 2 | 8 | 37.020 | 58.625 | 1.58 | 4561.6 |
+| 3 | 24 | 39.135 | 96.766 | 2.47 | 4630.9 |
+| 4 | 4 | 38.371 | 54.516 | 1.42 | 4540.1 |
+| 5 | 12 | 36.596 | 72.688 | 1.99 | 4588.8 |
+| 6 | 24 | 40.926 | 97.219 | 2.38 | 4636.3 |
+| 7 | 8 | 41.340 | 65.781 | 1.59 | 4564.4 |
+| 8 | 1 | 47.787 | 46.906 | 0.98 | 4533.1 |
+
+All output digest sets matched. A separate byte comparison by relative
+path found the same three KAPP files in each of the eight runs and both
+traced controls. This checks product equality only. The forced builds
+exclude the default dev route's [incremental writes](../crates/kagari/src/engine/source/driver/incremental.rs#L286).
+No new execution timing. These are
+exploratory samples. The two-run means for 1, 8 and 24 jobs were 47.66, 39.18 and 40.03
+seconds. Neither 4 nor 12 has a repeat. No default, optimal count or
+platform-independent speedup follows. The best observed time still misses
+the 30 s target. Every run also exceeded the 4 GiB build goal in the
+compiler process alone. Check retained inputs and peak overlap before
+increasing concurrent scratch.
+
+**Separate diagnosis with tracing.** Use the same workload with
+`KAGARI_OBSERVE` set to a fresh CSV, first default (24 jobs), then
+`--jobs 1`. Sample process CPU about every 250 ms. The two wall times
+were 44.73 and 48.09 s. Do not pool with the untraced samples.
+
+| Scope | 1 job, s | 24 jobs, s |
+| --- | ---: | ---: |
+| Driver check | 13.28 | 3.64 |
+| File dispatch inside check | 12.87 | 2.74 |
+| Driver lowering | 22.45 | 22.37 |
+| Instance planning inside lowering | 10.74 | 14.19 |
+| MIR link inside lowering | 9.82 | 5.71 |
+| Original MIR inputs inside link | 3.06 | 2.87 |
+| Driver emit | 4.46 | 7.92 |
+
+The 24-job trace recorded 24 Sema workers, 24 MIR pass workers and 24
+recheck workers. Function optimization itself took 0.27 s. In 161 of 178
+CPU intervals the process used between 0.8 and 1.2 logical CPUs. Tracing
+can change the costs. Greater elapsed time in some serial scopes cannot
+be attributed to any one cause here. Profile demand planning, local
+lowering, verification and output separately, keeping input validation
+and full output identical.
+
 ## Built-in derive on Windows
 
 **22 December 2026, focused samples.** Compare an ordinary hand-written
