@@ -84,6 +84,15 @@ def finish(child):
             ctypes.c_void_p(int(child._handle)), ctypes.byref(counters), size
         ):
             raise ctypes.WinError()
+        # GetProcessTimes reports process-wide kernel and user CPU in
+        # 100 ns ticks. The handle remains valid after wait on Windows.
+        times = (ctypes.c_uint64 * 4)()
+        if not ctypes.windll.kernel32.GetProcessTimes(
+            ctypes.c_void_p(int(child._handle)),
+            *(ctypes.byref(times, i * ctypes.sizeof(ctypes.c_uint64)) for i in range(4))
+        ):
+            raise ctypes.WinError()
+        child.cpu_ns = (times[2] + times[3]) * 100
         return counters[-8]
     _, status, usage = os.wait4(child.pid, 0)
     child.returncode = os.waitstatus_to_exitcode(status)

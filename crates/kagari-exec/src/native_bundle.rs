@@ -84,7 +84,12 @@ impl NativeBundleManifest {
     }
 }
 
-/// DLL export name derived from a program-wide function slot.
+/// The single DLL data export for a reloadable native image.
+pub const RELOADABLE_TABLE: &str = "kagari_entries";
+/// Each Windows x64 row contains the function slot, Core flag and relocated entry.
+pub const RELOADABLE_ROW_BYTES: usize = 16;
+
+/// COFF body symbol and static LLVM export for a program-wide function slot.
 pub fn symbol(function: u32) -> String {
     format!("kagari_compact_{function}")
 }

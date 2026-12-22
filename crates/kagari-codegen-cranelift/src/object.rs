@@ -10,7 +10,9 @@ mod tests;
 
 use crate::{CraneliftBackend, internal_error, jit::compact::lower};
 use cranelift_codegen::{CompiledCode, ir::Function};
-use cranelift_module::{Linkage, Module, ModuleReloc, default_libcall_names};
+use cranelift_module::{
+    DataDescription, FuncId, Linkage, Module, ModuleReloc, default_libcall_names,
+};
 use cranelift_object::{ObjectBuilder, ObjectModule, ObjectProduct};
 use kagari_base::{cancellation::CancellationToken, observe, parallel::try_for_each_ordered};
 use kagari_codegen::{
@@ -20,7 +22,7 @@ use kagari_codegen::{
 };
 use kagari_exec::{
     jit::JitBody,
-    native_bundle::{TARGET, symbol},
+    native_bundle::{MAX_PE_IMAGE_BYTES, RELOADABLE_ROW_BYTES, RELOADABLE_TABLE, TARGET, symbol},
 };
 use std::num::NonZeroUsize;
 
@@ -29,7 +31,7 @@ impl CraneliftBackend {
     /// Consumes each present body for its exact Compact function index.
     /// At most `jobs` workers, including the caller, can lower functions at once.
     /// `dependent` lists sorted body indices whose installed primitives are
-    /// guaranteed by the publisher's guarded exports. Ordinary calls in
+    /// guaranteed by the entry table's Core flags. Ordinary calls in
     /// these bodies remain rebindable.
     /// Use `for_aot`; all Runtime services are reached through the invocation context.
     pub fn emit_compact_object(
@@ -62,6 +64,8 @@ impl CraneliftBackend {
         let bodies = Graph::object_bodies(bodies, cancel)?;
         let mut module = self.object_module()?;
         let mut entries = Vec::with_capacity(bodies.len());
+        let mut table = DataDescription::new();
+        let mut bytes = vec![0; 8];
         let mut dependent = dependent.iter().copied().peekable();
         let tasks = bodies.enumerate().map(|(index, body)| {
             let installed = dependent.next_if_eq(&index).is_some();
@@ -85,12 +89,25 @@ impl CraneliftBackend {
                 };
                 let (function, code, metadata) =
                     lower::compile_object_body(scratch, installed, &body, has_polls, cancel)?;
-                Ok(Some((index, function, code, metadata)))
+                Ok(Some((index, installed, function, code, metadata)))
             },
             |compiled| -> Result<(), BackendCompileError> {
                 check_cancel(cancel)?;
-                let entry = if let Some((index, function, code, metadata)) = compiled {
-                    publish(&mut module, index, &function, &code)?;
+                let entry = if let Some((index, installed, function, code, metadata)) = compiled {
+                    let id = publish(&mut module, index, &function, &code)?;
+                    // Only selected bodies get rows. The PE bound also keeps
+                    // each relocation offset representable as a u32.
+                    if bytes.len() > MAX_PE_IMAGE_BYTES as usize - RELOADABLE_ROW_BYTES {
+                        return Err(internal_error("native entry table exceeds PE image size"));
+                    }
+                    bytes
+                        .try_reserve(RELOADABLE_ROW_BYTES)
+                        .map_err(|e| internal_error(e.to_string()))?;
+                    bytes.extend(index.to_le_bytes());
+                    bytes.extend(u32::from(installed).to_le_bytes());
+                    let reference = module.declare_func_in_data(id, &mut table);
+                    table.write_function_addr(bytes.len() as u32, reference);
+                    bytes.extend([0; 8]);
                     Some(metadata)
                 } else {
                     None
@@ -101,6 +118,17 @@ impl CraneliftBackend {
         );
         check_cancel(cancel)?;
         observe::peak("aot.workers", workers?);
+        let count = (bytes.len() - 8) / RELOADABLE_ROW_BYTES;
+        bytes[..8].copy_from_slice(&(count as u64).to_le_bytes());
+        table.define(bytes.into_boxed_slice());
+        table.set_align(8);
+        let directory = module
+            .declare_data(RELOADABLE_TABLE, Linkage::Export, false, false)
+            .map_err(|e| internal_error(e.to_string()))?;
+        module
+            .define_data(directory, &table)
+            .map_err(|e| internal_error(e.to_string()))?;
+        check_cancel(cancel)?;
         Ok((module.finish(), entries))
     }
 
@@ -119,7 +147,7 @@ fn publish(
     index: u32,
     function: &Function,
     code: &CompiledCode,
-) -> Result<(), BackendCompileError> {
+) -> Result<FuncId, BackendCompileError> {
     let id = module
         .declare_function(&symbol(index), Linkage::Export, &function.signature)
         .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?;
@@ -131,5 +159,6 @@ fn publish(
         .collect::<Vec<_>>();
     module
         .define_function_bytes(id, u64::from(buffer.min_alignment), buffer.data(), &relocs)
-        .map_err(|e| internal_error(format!("define Compact native body: {e}")))
+        .map_err(|e| internal_error(format!("define Compact native body: {e}")))?;
+    Ok(id)
 }

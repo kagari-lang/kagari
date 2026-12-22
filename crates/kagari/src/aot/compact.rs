@@ -1,7 +1,7 @@
 //! Compiler-free loading and admission of an exact trusted Compact bundle.
 use super::{
-    AotError, AotPolicy, BUILD_CONTRACT, LibraryOwner, check_cancel, core_symbol, image_digest,
-    load_library, read_bounded,
+    AotError, AotPolicy, BUILD_CONTRACT, LibraryOwner, check_cancel, image_digest, load_library,
+    read_bounded,
 };
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
@@ -12,10 +12,14 @@ use kagari_bytecode::{
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{JitEntry, JitEntryFn, JitImage},
-    native_bundle::{BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, UpdateMode, symbol},
+    native_bundle::{
+        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_PE_IMAGE_BYTES, RELOADABLE_ROW_BYTES,
+        RELOADABLE_TABLE, UpdateMode, symbol,
+    },
 };
 use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
-use std::{fs::File, path::Path, sync::Arc};
+use libloading::Library;
+use std::{fs::File, path::Path, slice, sync::Arc};
 
 /// The complete verified artifact and its optional per-body native implementation.
 /// Loading does not install providers or publish a program.
@@ -34,7 +38,9 @@ impl AotBundle {
     ///
     /// # Safety
     /// The caller must trust the native producer and dependencies to uphold the
-    /// update mode, exact body semantics, stack bounds and native ABI without unwinding. The
+    /// update mode, exact body semantics, stack bounds and native ABI without
+    /// unwinding. A reloadable image must provide an aligned, readable table
+    /// of the declared extent for the lifetime of the library. The
     /// absolute deployment directory and dependencies must remain immutable,
     /// including path resolution, through verification and all retained uses.
     /// Digests do not authenticate a publisher. The OS can execute initialization
@@ -70,38 +76,44 @@ impl AotBundle {
         // that the same trusted image and dependencies remain at these paths.
         let library = unsafe { load_library(&directory.join(IMAGE_FILE)) }
             .map_err(|error| AotError(format!("open Compact DLL: {}", error.0)))?;
+        let table = match updates {
+            UpdateMode::Static => None,
+            // SAFETY: the caller guarantees the trusted table layout and extent.
+            UpdateMode::Reloadable => Some(unsafe { reloadable_entries(&library, bodies.len())? }),
+        };
         let mut dependent = Vec::new();
-        for bundle::VerifiedBody {
-            metadata: body,
-            local_roots,
-        } in bodies
+        for (
+            ordinal,
+            bundle::VerifiedBody {
+                metadata: body,
+                local_roots,
+            },
+        ) in bodies.into_iter().enumerate()
         {
             check_cancel(cancel)?;
-            let name = symbol(body.function);
-            // SAFETY: load's caller vouches for the exported function's ABI,
-            // stack bound and exact correspondence to this verified body.
-            let function = unsafe { library.get::<JitEntryFn>(name.as_bytes()) };
-            let function = match function {
-                Ok(entry) => *entry,
-                Err(_) if updates == UpdateMode::Reloadable => {
-                    let name = core_symbol(body.function);
-                    // SAFETY: the guarded export uses the same ABI and owner.
-                    let entry =
-                        unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map_err(|error| {
-                            AotError(format!("resolve Compact body {}: {error}", body.function))
-                        })?;
+            let function = if let Some(table) = table {
+                let row = &table[ordinal];
+                if row.function != body.function || row.requires_core > 1 {
+                    return Err(AotError(format!(
+                        "invalid native entry for body {}",
+                        body.function
+                    )));
+                }
+                if row.requires_core == 1 {
                     dependent
                         .try_reserve(1)
                         .map_err(|e| AotError(e.to_string()))?;
                     dependent.push(body.function as usize);
-                    *entry
                 }
-                Err(error) => {
-                    return Err(AotError(format!(
-                        "resolve Compact body {}: {error}",
-                        body.function
-                    )));
-                }
+                row.entry.ok_or_else(|| {
+                    AotError(format!("null native entry for body {}", body.function))
+                })?
+            } else {
+                let name = symbol(body.function);
+                // SAFETY: the caller vouches for the static export's exact ABI and body.
+                *unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map_err(|error| {
+                    AotError(format!("resolve Compact body {}: {error}", body.function))
+                })?
             };
             // SAFETY: admission derived the map from this exact body at
             // original word PCs. The DLL exports no private leaf pointers.
@@ -158,6 +170,37 @@ impl AotBundle {
             )
         }
     }
+}
+
+#[repr(C)]
+struct ReloadableEntry {
+    function: u32,
+    requires_core: u32,
+    entry: Option<JitEntryFn>,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ReloadableEntry>() == RELOADABLE_ROW_BYTES);
+
+/// # Safety
+/// The trusted Win64 image owns an immutable count followed by that many
+/// aligned entry records with valid nullable function pointers.
+unsafe fn reloadable_entries(
+    library: &Library,
+    count: usize,
+) -> Result<&[ReloadableEntry], AotError> {
+    if count > (MAX_PE_IMAGE_BYTES as usize - 8) / RELOADABLE_ROW_BYTES {
+        return Err(AotError("native entry table exceeds PE image size".into()));
+    }
+    // SAFETY: the trusted data export starts with an aligned u64.
+    let header = *unsafe { library.get::<*const u64>(RELOADABLE_TABLE.as_bytes()) }
+        .map_err(|e| AotError(format!("resolve native entry table: {e}")))?;
+    if header.is_null() || unsafe { header.read() } != count as u64 {
+        return Err(AotError("native entry count mismatch".into()));
+    }
+    // SAFETY: the count agrees with the verified manifest and fits a Win64
+    // image. The returned borrow cannot outlive the library owning the rows.
+    Ok(unsafe { slice::from_raw_parts(header.add(1).cast::<ReloadableEntry>(), count) })
 }
 
 #[derive(Debug)]

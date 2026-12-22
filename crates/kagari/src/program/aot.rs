@@ -1,5 +1,5 @@
 //! Prepare and atomically publish a trusted Windows x64 deployment bundle.
-use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, core_symbol, image_digest, read_bounded};
+use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, image_digest, read_bounded};
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -19,8 +19,8 @@ use kagari_codegen_llvm::{
 use kagari_exec::{
     ids::FunctionRef,
     native_bundle::{
-        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest, UpdateMode,
-        symbol,
+        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest,
+        RELOADABLE_TABLE, UpdateMode, symbol,
     },
 };
 use kagari_runtime::native::bundled::CompactProviders;
@@ -55,7 +55,6 @@ struct Export {
     function: u32,
     module: u32,
     entry_pc: u32,
-    requires_core: bool,
 }
 
 /// An exact bytecode package and the selected native exports before linking.
@@ -90,9 +89,9 @@ impl AotBuild {
         if projected.iter().all(Option::is_none) {
             return Ok(None);
         }
-        let mut dependent = Vec::new();
         let product = match backend {
             AotBackend::Cranelift { jobs } => {
+                let mut dependent = Vec::new();
                 let core = CompactProviders::core(cancel).map_err(|e| AotError(e.to_string()))?;
                 let mut present = Vec::new();
                 present
@@ -133,19 +132,17 @@ impl AotBuild {
             }
         };
 
-        Self::from_product(&artifact, product, &dependent, cancel)
+        Self::from_product(&artifact, product, cancel)
     }
 
     fn from_product(
         artifact: &CompactArtifact,
         product: Product,
-        dependent: &[usize],
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, AotError> {
         let program = artifact.program();
         let draft = program.program();
         let mut exports = Vec::new();
-        let mut dependent = dependent.iter().copied().peekable();
         let mut has_normal_entry = false;
         for index in 0..draft.functions.len() {
             check_cancel(cancel)?;
@@ -160,7 +157,6 @@ impl AotBuild {
             let module = program.owner_module(function).expect("verified body owner");
             has_normal_entry |= draft.entry == Some(function);
             exports.push(Export {
-                requires_core: dependent.next_if_eq(&index).is_some(),
                 function: index as u32,
                 module: module.index() as u32,
                 entry_pc: program
@@ -227,13 +223,13 @@ impl AotBuild {
             let image = staging.join(IMAGE_FILE);
             let mut definitions = BufWriter::new(File::create(work.join("program.def"))?);
             writeln!(definitions, "EXPORTS")?;
-            for export in &self.exports {
-                check_cancel(cancel)?;
-                let name = symbol(export.function);
-                if export.requires_core {
-                    writeln!(definitions, "  {}={name}", core_symbol(export.function))?;
-                } else {
-                    writeln!(definitions, "  {name}")?;
+            match &self.product {
+                Product::Cranelift(_) => writeln!(definitions, "  {RELOADABLE_TABLE} DATA")?,
+                Product::Llvm(_) => {
+                    for export in &self.exports {
+                        check_cancel(cancel)?;
+                        writeln!(definitions, "  {}", symbol(export.function))?;
+                    }
                 }
             }
             definitions.flush()?;

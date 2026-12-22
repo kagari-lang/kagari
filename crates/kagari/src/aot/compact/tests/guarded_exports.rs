@@ -1,6 +1,7 @@
 use super::{
-    AotBackend, AotBuild, AotPolicy, BackendCounts, CancellationToken, CompactArtifact, Opcode,
-    TestDirectory, check_handoff, compile, first_word,
+    AotBackend, AotBuild, AotPolicy, BUILD_CONTRACT, BackendCounts, CancellationToken,
+    CompactArtifact, MANIFEST_FILE, Opcode, TestDirectory, bundle, check_handoff, compile,
+    first_word, verify_deployment, write_manifest,
 };
 use crate::{Engine, aot::AotBundle};
 use kagari_core_image::PAIR;
@@ -9,7 +10,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
     native::bundled::{CompactProviders, installation::compact},
 };
-use std::{num::NonZeroUsize, path::Path};
+use std::{fs, num::NonZeroUsize, path::Path};
 
 fn publish(stripped: CompactArtifact, output: &Path, cancel: &CancellationToken) {
     AotBuild::prepare(
@@ -51,6 +52,22 @@ fn reloadable_package_keeps_cross_module_value_calls_native() {
             ..Default::default()
         },
     );
+    drop(program);
+
+    // A valid subset of the manifest must not shift the DLL's row mapping.
+    let mut shorter = bundle::decode_manifest(
+        &fs::read(output.join(MANIFEST_FILE)).unwrap(),
+        BUILD_CONTRACT,
+    )
+    .unwrap()
+    .metadata()
+    .clone();
+    shorter.bodies.remove(0);
+    write_manifest(&output, &shorter);
+    verify_deployment(&output, &cancel).unwrap();
+    // SAFETY: the original trusted DLL is unchanged and no entry is invoked.
+    let error = unsafe { AotBundle::load(&output, &cancel) }.unwrap_err();
+    assert_eq!(error.0, "native entry count mismatch");
 }
 
 #[test]

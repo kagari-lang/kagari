@@ -7,9 +7,9 @@ with JIT. No compiler is needed in the serving process.
 
 Offline compilation uses canonical call sites. In-process links between
 JIT entries, dynamic closure groups and the initial-image allocation leaf
-do not become DLL dependencies. Cranelift can emit Core-dependent exports
+do not become DLL dependencies. Cranelift can emit Core-dependent entries
 for known installed operations. Link checks the actual installation before
-admitting these exports. Cranelift AOT shares checked field, array and enum operations,
+admitting these entries. Cranelift AOT shares checked field, array and enum operations,
 the executing literal table and exact fault and return PCs. Rebuild
 unpublished native bundles after changes to the context layout. Keep
 the producer, loader, target and layout checks paired.
@@ -25,7 +25,7 @@ suspends nor replays in another backend.
   Reloadable object with inline stack probing. The nonzero job limit
   includes the caller. After graph optimization and coverage checks,
   workers consume independent functions. One publisher preserves sparse
-  export order and the earliest failing slot. Only a complete object may
+  entry order and the earliest failing slot. Only a complete object may
   proceed to linking. Coverage includes synchronous functions,
   closures and managed operations supported by [JIT](jit.md).
 - `AotBackend::Llvm` builds a Static image using the pinned
@@ -77,7 +77,7 @@ cleans up staging without replacing an existing bundle.
 
 `unsafe AotBundle::load` accepts an absolute directory. It verifies the
 artifact and the complete manifest before opening the DLL, then resolves every
-listed symbol before allowing the bundle to be mounted. Call
+listed body before allowing the bundle to be mounted. Call
 `bundle.link(&engine, policy, &cancel)` to check the installed providers and
 obtain a `Program`. Provider requirements apply to the complete artifact, not
 just to the functions entered by a given invocation.
@@ -91,7 +91,7 @@ an entry requirement.
   `program.runtime(limits).run_entry(&cancel)` for synchronous execution;
   scheduler entry and bytecode-only successor preparation are rejected.
   Internal callees may still interpret.
-- `AotPolicy::AllowFallback` accepts named exports without `main`. A Reloadable
+- `AotPolicy::AllowFallback` accepts named script functions without `main`. A Reloadable
   installation then permits a compatible bytecode patch.
   Replaced bodies use the new implementation. Unchanged bodies retain
   the mounted execution route. Already admitted frames and retained closures
@@ -100,8 +100,8 @@ an entry requirement.
 
 The immutable image and its library owner live with the exact code lease.
 Retained executions keep the library alive; the last owner releases it. No
-address is persisted in the bundle, and no code is selected merely because a
-replacement reuses a body index. The SDK does not compile on load or prepare a
+process address is persisted in the bundle. No code is selected merely
+because a replacement reuses a body index. The SDK does not compile on load or prepare a
 JIT successor for an AOT installation.
 
 ## Execution policy and return handoff
@@ -126,24 +126,33 @@ effective value and reject a mismatch before opening the DLL, even if its hashes
 and other metadata are valid. See the [manifest owner](../../crates/kagari-exec/src/native_bundle.rs)
 and [pre-load policy check](../../crates/kagari/src/aot/compact.rs).
 Each record names a program-wide function slot, owning module, entry word PC,
-reported machine stack bound and emitted text size. Export names are derived
-from the function slots. Each reloadable export is either the ordinary
-`kagari_compact_<function>` or the Core-dependent
-`kagari_core_<function>`. The producer exports only one name. The latter
-binds the assumption to the digest-covered DLL itself. For example, a
-body lowering Core sqrt requires the exact bundled Core/Alloc provider
-cohort, including its binding map. Probe the ordinary symbol first,
-then the dependent one for reloadable images. Neither found is a load
-error. At link, omit dependent entries without that installation before
-checking required coverage. All imports still undergo normal authorization.
-Retained code uses that installation for its lifetime. Static LLVM output
-uses ordinary exports only.
+reported machine stack bound and emitted text size.
+
+Reloadable Cranelift images export a single read-only data symbol
+`kagari_entries`. It starts with an aligned little-endian u64 count
+followed by that many 16-byte records in manifest order. Each holds the
+u32 function slot, a u32 Core requirement (0 or 1) and the entry's
+64-bit pointer relocated by the OS. A hole takes no record. Object
+symbols stay local to the link. The manifest contains no pointers.
+The trusted producer guarantees the data extent, alignment, lifetime
+and native entry ABI. Before mounting, the loader rejects a missing
+table, mismatched count or slot, invalid requirement or null entry.
+The DLL binds the Core requirement to the same body as its code even
+when a supplied manifest changes. For example, a lowered Core sqrt
+requires the exact bundled Core/Alloc cohort and binding map. At link,
+omit dependent entries without that installation before checking
+required coverage. All imports still undergo normal authorization.
+Retained code uses that installation for its lifetime.
+
+Static LLVM images export `kagari_compact_<function>` by name and
+require every selected symbol. Their machine reconciliation uses
+the linked exports and remains subject to the PE export count.
 
 The loader bounds reads
 and preflights the fixed-width body count against the remaining manifest
 bytes before allocating. Body and module indexes use their encoded widths and
 must exist in the same independently verified bytecode. The manifest may
-name a high-index body even if the DLL exports only that body. Machine code
+name a high-index body even if the DLL contains only that body. Machine code
 and linking remain subject to the [PE32+ Windows x64 image
 constraints](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
 The loader checks both digests and verifies native eligibility for each

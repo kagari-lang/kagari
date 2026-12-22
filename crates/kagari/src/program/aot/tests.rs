@@ -25,7 +25,7 @@ impl AotBuild {
             }
         }
         let module = emit_ir(&bodies, Unsupported::Reject, cancel).unwrap();
-        Self::from_product(artifact, Product::Llvm(module), &[], cancel)
+        Self::from_product(artifact, Product::Llvm(module), cancel)
             .unwrap()
             .unwrap()
     }
@@ -49,7 +49,6 @@ fn build() -> AotBuild {
                 function,
                 module: 0,
                 entry_pc: 0,
-                requires_core: false,
             })
             .into(),
         has_normal_entry: true,
@@ -81,7 +80,7 @@ fn failed_link_and_cancellation_leave_no_partial_deployment() {
             assert_eq!(fs::read(work.join("program.obj"))?, [1, 2]);
             assert_eq!(
                 fs::read_to_string(work.join("program.def"))?,
-                "EXPORTS\n  kagari_compact_0\n  kagari_compact_2\n"
+                "EXPORTS\n  kagari_entries DATA\n"
             );
             fs::write(image, b"original")?;
             Ok(())

@@ -882,7 +882,8 @@ Array and Buffer layouts. Callback plans still require installation. LLVM retain
 As in the [.NET 9 version boundary](#implementation-precedents), a whole
 cohort establishes the lifetime. Here the Core image seal, exact selector
 map and native build fingerprint bind the Rust implementation independently
-of the supplied KBC. Only affected bodies get a [guarded export](spec/aot.md#bundle-and-trust-contract).
+of the supplied KBC. Only affected bodies set the
+[Core requirement in the entry table](spec/aot.md#bundle-and-trust-contract).
 This dependency is part of the hashed DLL. The linker omits the entry for
 a different installation before checking required coverage. It still
 authorizes every import. Ordinary inner calls remain rebindable and no

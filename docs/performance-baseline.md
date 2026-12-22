@@ -1,5 +1,231 @@
 # Performance Measurements
 
+## Step 20 on Windows
+
+First integration sample for [step 20](implementation-roadmap.md#scale-and-sustained-operation).
+CLI and VM/JIT workers at `78fa956ab` with the driver fixes below.
+The AOT comparison identifies the subsequent SDK change. Windows x64,
+i9-12900K, 24 logical CPUs, 64 GiB RAM, Rust 1.100.1 MSVC.
+Release tools, default Cargo jobs, dev script profile,
+one build job, serial fresh processes, standard providers, reused Cargo
+cache and uncontrolled filesystem cache. Each clean route starts with
+an empty product cache shared by its two successive root invocations.
+No Rust builds, input generation or output hashing in the build intervals.
+These are single samples. The [10M targets](implementation-roadmap.md#proposed-operating-targets)
+remain provisional.
+
+### Input and controls
+
+Use [the six-archetype generator](../scripts/scale04_inputs.py), source
+seed 42 and execution seed 1234567. The 1,000,592 business lines include
+343 modules each of combat, inventory, quest and codec and 342 each of
+pipeline and table rules. A single root has 1,003,774 lines in 2,410 files
+(32,689,049 bytes). Game and viewer have separate copies. The split
+workspace and explicit libraries use the same five packages with six edges,
+1,003,882 lines including 3,290 glue lines, 2,437 files and 32,691,800
+bytes across both roots, counting shared sources once.
+
+[The driver](../scripts/scale04_build.py) removes each explicit supplier
+after producing its pair and removes the working source tree before
+running either application. Validate the main result and the broad trace
+across layouts. The second root must change the broad result by one.
+Game returned 1,526,563,063 and 563,366,227,646. Viewer returned the same
+checksum and 563,366,227,647. These match the [earlier independent
+values](#publication-loading-and-execution).
+
+Initial Windows attempts exposed two harness issues. A CLI path with a
+verbatim drive prefix did not compare lexically with its ordinary output
+directory. A staging directory rename also failed with WinError 5.
+Rebase only after matching the real parent directory. Retry transient
+rename failures without overwriting an existing destination. Failures
+and the stopped dependent run are excluded. The same three clean routes
+passed at 5k before the new 1M series. Count process kernel and user time
+through GetProcessTimes and peak working set through GetProcessMemoryInfo.
+
+### Clean build and source-free VM
+
+Charge every producer and root through verified KAPP output. Wall time
+is the sum of non-overlapping child wall intervals including startup
+and exit. CPU is the corresponding sum. Peak is the largest child
+working set, excluding the Python harness. No external linker runs
+in these three builds.
+
+| Layout | Suppliers s | Game s | Viewer s | Total s | CPU s | Peak MiB | Cache bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single | — | 47.557 | 47.858 | 95.415 | 93.781 | 4,585 | 138,283,061 |
+| Split | — | 61.610 | 60.621 | 122.231 | 120.703 | 4,556 | 131,531,492 |
+| Explicit pairs | 23.899 | 52.195 | 55.974 | 132.068 | 129.500 | 4,596 | 618,597,955 |
+
+Split includes supplier processing in the two invocations. Explicit
+rules, combat and inventory took 0.379, 13.716 and 9.803 s. Their pairs
+occupied 4,402,877, 291,777,075 and 267,250,432 bytes. Total disk use
+including caches after each supplier was 8,805,802, 592,360,000 and
+1,126,860,912 bytes. Even with pairs ready the two downstream commands
+accounted for 108.17 s. A cold comparison alone cannot attribute the
+difference to upstream replay, IO or code generation.
+
+Each fresh VM host reported 71,509 functions including 6,432 with
+type arguments and 5,319,927 Compact words. Single had 2,440 modules,
+split and explicit pairs 2,465. Cells show game / viewer. First result
+starts before disk read and includes verification, providers, linking,
+binding and the checksum. Broad traversal follows separately. The peak
+covers the full host process through exit.
+
+| Layout | KAPP bytes | Verify ms | Link ms | First result ms | Broad ms | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single | 29,296,148 / 29,299,191 | 1,174 / 1,145 | 616 / 605 | 1,817 / 1,777 | 57.9 / 55.0 | 711 / 710 |
+| Split | 27,662,916 / 27,662,396 | 1,132 / 1,103 | 666 / 626 | 1,825 / 1,756 | 54.3 / 53.9 | 706 / 707 |
+| Explicit pairs | 27,583,190 / 27,584,157 | 1,130 / 1,150 | 603 / 635 | 1,759 / 1,812 | 58.9 / 57.2 | 707 / 706 |
+
+The single game checksum took 0.711 ms. Verification and linking
+accounted for 1,790 ms of its 1,817 ms first result. Keep those
+independent checks when interpreting the gap to a warm call.
+
+### Independent bytecode and eager JIT
+
+The observed single-root `kg build` without `--app` produced a
+29,296,148-byte KBC. It has the same size as the game KAPP but a
+different digest. Build wall / CPU was 50.900 / 49.891 s and peak
+4,583 MiB. The CLI recorded 48,288 function checks (12.617 s self),
+71,499 MIR lowerings (9.201 s self) and one MIR link (12.016 s
+inclusive, 4.298 s self). Link includes 4,880 verify spans and
+143,018 analysis spans with one worker. Delivery encoding and
+verification took 0.463 and 1.579 s inclusive. Nested times overlap.
+
+Both [fresh hosts](../crates/kagari/examples/mega_scale.rs) reproduced
+both game values. VM loaded the standalone KBC. JIT loaded the sealed
+clean game KAPP. These are observed diagnostic samples with distinct
+artifacts, not paired estimates of steady-state speed.
+
+| Route | Verify ms | Link ms | First result ms | Checksum ms | Broad ms | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| VM KBC | 1,192 | 639 | 1,858 | 0.714 | 57.502 | 711 |
+| Eager JIT KAPP | 1,183 | 196,426 | 197,638 | 0.755 | 37.372 | 3,186 |
+
+JIT reported 62 native entries for the checksum and 6,175 for the
+broad call. Process wall / CPU was 198.204 / 194.891 s. Of link time,
+173.811 s was in 138,805 `jit.define` spans. The
+[entry planner](../crates/kagari-codegen-cranelift/src/jit/compact.rs)
+can lower both a current version and a general one for calls after
+rebinding. This count includes at least 67,296 additional definitions
+over the 71,509 program slots. The trace does not split their costs.
+Any attempt to defer general versions must preserve the selection
+and lifetime of already admitted callers across updates.
+
+### Leaf edit in the single-package copies
+
+The [leaf edit](../scripts/scale04_inputs.py) changes only the return
+literal of `leaf_salt` in module 2055 in each copy. Force builds with
+`--no-incremental` and an empty cache. For reuse, restore the complete
+clean two-root output and pass `--incremental`. The driver compared
+input digests, every KAPP hash and both VM results with sources absent.
+Both roots returned 1,526,491,890. Game and viewer broad results were
+563,366,242,681 and 563,366,242,682.
+
+| Edited build | Game s | Viewer s | Total s | CPU s | Peak MiB | Cache bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Forced | 48.094 | 47.682 | 95.775 | 94.000 | 4,572 | 117,192,390 |
+| Incremental | 49.448 | 48.569 | 98.017 | 96.391 | 4,609 | 196,878,528 |
+
+There is no observed win on this edit. The 2.242 s gap is one sample
+and does not establish a regression.
+
+A diagnostic replay restored the same clean cache in a separate
+directory, kept source paths fixed and enabled `KAGARI_OBSERVE`.
+For game alone, unchanged inputs hit exact delivery in 2.831 s
+(1.332 s project acquisition and 1.386 s delivery verification).
+Remove the generated lock from the scratch input and check both the
+original cache fingerprint and edited input fingerprint before the next
+run. The edited build took 50.156 s. Both outputs matched their original
+hashes. The [session](../crates/kagari-sema/src/db/persistence.rs)
+read 10,594,583 bytes, hit and retained all 4,096 stored bodies, evicted
+8,838 candidates and skipped 28,447 before recording. Function checks
+fell from 48,288 in the observed KBC build to 44,192. Yet the CLI still
+performed 71,499 MIR lowerings (9.255 s self), 4,880 verify spans and
+143,018 analysis spans. MIR link took 11.609 s inclusive. Encoding
+and verifying delivery took another 0.482 and 1.672 s. These counts
+identify a gap between reusing type checks and reusing emitted work.
+They do not establish that increasing the session bound pays for itself.
+
+### Reloadable Cranelift AOT
+
+Start with the exact independent single-game KBC. The first
+`AotBuild::publish` failed at `lld-link` 16.0.4 with
+`too many exported symbols (got 71509, max 65535)`. The publisher
+ran 47.892 s (46.781 s process CPU, 1,603 MiB peak). No bundle
+was published. The [directory change](spec/aot.md#bundle-and-trust-contract)
+affects the reloadable DLL and its loader. Rebuild both tools against
+the same changed native contract. Keep the original KBC.
+
+The second publisher took 48.103 s (47.203 s process CPU, 1,603 MiB
+peak). Reading and verifying the input took 1.357 s, preparing the
+object 46.420 s and publishing including the linker 0.269 s. This is
+a separate offline stage after producing KBC. Process CPU excludes LLD.
+Sampling aggregate working sets every 25 ms saw the linker and peaked
+at 1,603 MiB. This can miss short peaks and count shared pages twice.
+Publication left the KBC byte-identical. The manifest and DLL were
+1,430,432 and 83,281,408 bytes. `llvm-readobj --coff-exports --sections`
+found one export in read-only `.rdata`. Reading its rows independently
+confirmed all 71,509 consecutive slots, 14,435 requiring Core, and
+every relocated target in `.text` after subtracting the image base.
+
+Use two release SDK tools built separately with `--no-default-features`,
+`stdlib,aot-build` for production and `stdlib,aot-load` for hosting.
+Build costs of the Rust tools are excluded. Read with
+`CompactArtifact::from_bytes`, prepare `AotBackend::Cranelift` with
+one job and publish to a fresh path. In a fresh process install the
+standard providers and use `Engine::load_file` on the standalone KBC
+or `AotBundle::load` on the absolute immutable directory and
+`Engine::link_aot` with `AllowFallback`. Bind both i64 functions to
+one actor. Alternate `main_checksum` and `broad_trace` with seed
+1234567 for twelve pairs, checking both values every time.
+
+In one instrumented process per route, backend observations reported
+2,566 / 264,204 interpreted frames for VM and 2,610 / 271,750 AOT
+frames with zero interpreted frames for AOT on every pair. Neither
+used JIT. Peak working sets were 710 / 719 MiB. During the last ten
+pairs the respective maximum working sets were 330 / 362 MiB,
+private commit 345 / 350 MiB and requested live Rust allocations
+245 / 252 MiB. Use GetProcessMemoryInfo and track System allocator
+requests including reallocations. After releasing actor and program
+the providers remained alive with about 5 MiB of live requests and
+22 / 21 MiB working set. These metrics overlap. Mapped pages, script
+GC and retained updates were not attributed separately.
+
+Repeat without frame or allocator instrumentation, in AOT, VM, VM,
+AOT process order. First result starts before provider setup and
+includes loading, binding and the first checksum. Each warm value
+is a median of the last ten calls in that process.
+
+| Process | First result ms | First checksum ms | Warm checksum ms | First broad ms | Warm broad ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AOT 1 | 2,377 | 1.471 | 0.867 | 128.950 | 111.599 |
+| VM 1 | 1,761 | 0.703 | 0.440 | 52.569 | 55.889 |
+| VM 2 | 1,790 | 0.643 | 0.420 | 54.155 | 52.226 |
+| AOT 2 | 2,329 | 1.273 | 0.890 | 116.970 | 113.668 |
+
+AOT took about twice the VM time in both warm workloads. Actual
+native entry and the no-observation repeat rule out wholesale fallback
+and probe overhead as explanations. These calls do not read the export
+table after loading. The sample cannot apportion time between generated
+code and Runtime crossings, or establish a before/after change in
+execution time since the original image failed to link.
+
+### Reproduce the CLI sample
+
+Build the [release binaries](#reproduce-and-resume) with Windows
+executable suffixes and keep the binaries and tree fixed throughout.
+Run these filters in order with a fresh series name. Preserve the game
+KBC from the third command before the driver replaces its scratch tree.
+
+```sh
+uv run python scripts/scale04.py step20 --size 5k --jit --case '^5k-(single|split|pairs)-clean-base-j1-base-r2-0$'
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-(single|split|pairs)-clean-base-j1-base-r2-0$'
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-single-kbc-base-j1-base-r1-obs-0$'
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-single-jitload-base-j1-base-r1-obs-0$'
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-single-(forced|warm)-leaf-j1-base-r2-0$'
+```
+
 ## Built-in derive on Windows
 
 **22 December 2026, focused samples.** Compare an ordinary hand-written

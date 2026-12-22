@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import time
 
 from scale04_inputs import apply_edit, generate
 from scale04_journal import Journal, digest, files, fingerprint, read, save
@@ -34,6 +35,30 @@ def total_bytes(path):
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
 
 
+def publish_tree(source, destination):
+    # A recently closed file can transiently prevent a Windows directory
+    # rename. Keep publication atomic and propagate persistent failures.
+    for delay in (0.1, 0.3, 1.0):
+        try:
+            return source.rename(destination)
+        except PermissionError as error:
+            if getattr(error, "winerror", None) != 5 or destination.exists():
+                raise
+            time.sleep(delay)
+    return source.rename(destination)
+
+
+def product_path(path, output):
+    # The Windows CLI can report a verbatim path while the driver uses
+    # an ordinary drive path. Check the actual directory before rebasing.
+    path = path.resolve(strict=True)
+    output = output.resolve(strict=True)
+    for parent in path.parents:
+        if parent.name == output.name and parent.samefile(output):
+            return path.relative_to(parent)
+    raise ValueError(f"artifact outside output directory: {path}")
+
+
 def prepare(root, case):
     layout = case["layout"]
     shape = "split" if layout == "pairs" else layout
@@ -52,7 +77,7 @@ def prepare(root, case):
         else:
             info = generate(tree, case["lines"], shape, case["factor"])
         save(tmp / "input.json", dict(info=info, files=files(tree)))
-        tmp.rename(base)
+        publish_tree(tmp, base)
     manifest = read(base / "input.json")
     require(files(base / "tree") == manifest["files"], "immutable input changed")
     return base / "tree", manifest
@@ -268,7 +293,7 @@ class Build:
         self.row["artifacts"] = {}
         self.row["hashes"] = {}
         for name, paths in self.apps.items():
-            self.row["artifacts"][name] = [str(p.relative_to(self.output)) for p in paths]
+            self.row["artifacts"][name] = [str(product_path(p, self.output)) for p in paths]
             self.row["hashes"][name] = [digest(p.read_bytes()) for p in paths]
             if self.layout == "diamond":
                 output = self.command("host", name, [KG, "run", paths[0]])
@@ -375,4 +400,4 @@ class Build:
             if self.prime.exists():
                 shutil.rmtree(self.prime)
             self.row["prime"] = fingerprint(files(self.output))
-            self.output.rename(self.prime)
+            publish_tree(self.output, self.prime)

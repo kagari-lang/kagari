@@ -42,11 +42,6 @@ struct LibraryOwner {
 
 impl NativeCodeOwner for LibraryOwner {}
 
-/// A dependent export has no ordinary alias in the DLL.
-pub(crate) fn core_symbol(function: u32) -> String {
-    format!("kagari_core_{function}")
-}
-
 /// Bind the deployment assumption to the exact DLL before opening it.
 pub(crate) fn image_digest(
     updates: UpdateMode,

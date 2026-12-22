@@ -1090,9 +1090,62 @@ inputs in the compiler boundary.
    publication. LLVM IR retained the taken-edge callback and encoded
    origin for `counted_wide`. External LLVM 22.1.8 emission was unrun.
    Structure, formatting, workspace Clippy and diff checks passed.
-   Wider tests and platforms remain with CI. Step 20 is still pending.
+   Wider tests and platforms remain with CI.
 
 ### Scale and sustained operation
+
+**Step 20 in progress.** The [Windows integration sample](performance-baseline.md#step-20-on-windows)
+starts with the unchanged mixed generator and independent source-free
+execution for both roots. Keep the [10M targets](#proposed-operating-targets)
+separate from measured 1M results.
+
+The first Cranelift AOT build reached 71,509 functions. LLD 16.0.4
+[rejected more than 65,535 exports](https://github.com/llvm/llvm-project/blob/llvmorg-16.0.4/lld/COFF/DriverUtils.cpp#L650-L665).
+[PE named exports](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#export-ordinal-table)
+index the address table with 16-bit ordinals. Cranelift now emits one
+[sparse directory](spec/aot.md#bundle-and-trust-contract) with
+[Cranelift 0.137.5 data relocations](https://docs.rs/cranelift-module/0.137.5/cranelift_module/struct.DataDescription.html#method.write_function_addr).
+The publisher pairs function IDs with the exact specialization decision.
+The loader checks each slot and keeps the DLL alive. This removes
+per-body export aliases and the second Core index scan. Stack evidence,
+roots, installed Core selection, both digests and manifest widths are
+unchanged. The native build fingerprint invalidates old DLLs. Static
+LLVM still reconciles named exports against its own machine evidence
+and retains the ordinal limit. The new DLL linked all 71,509 entries
+from identical KBC. Both measured calls ran without interpreter frames.
+
+Three cold layouts passed at 5k and 1M. Single-package leaf edits matched
+forced builds byte for byte on both roots. An independent KBC, actual
+eager JIT and the separate AOT producer and compiler-free host reproduced
+the game results. The [measurements and commands](performance-baseline.md#step-20-on-windows)
+show three costs to isolate before increasing size.
+
+- A fresh game edit took 49.448 s even with primed inputs. The persistent
+  session reused its entire 4,096-body generation, yet 44,192 function
+  checks and 71,499 lowerings remained in the replay. Measure avoided
+  work by body cost and which downstream facts survive. Preserve exact
+  delivery checks and the existing byte and record bounds.
+- Eager JIT spent 173.811 s in definition inside a 196.426 s link.
+  Separate current and general versions in the next diagnostic run.
+  Both have real call-selection obligations.
+- Warm reloadable AOT took about twice the VM time with instrumentation
+  disabled. Compare canonical call and frame transfer costs against
+  generated body work under the same reload rules. The publication
+  change alone supplies no timing comparison against the failed DLL.
+
+Next run split and explicit library edit controls, prebuilt and exact
+delivery, then the five cumulative edits, rejected update, recovery
+and retained callers. The full edit and input-factor matrix, resident
+publication and sustained memory attribution remain open. Do not
+extrapolate to 2M or change the provisional 10M goals from these samples.
+
+Local controls covered the sparse object, deterministic publication,
+cancellation, failed staging, independent bundle verification, a
+shortened manifest against the unchanged DLL, Core cohort selection
+and CLI source-free execution with LLD. The Windows driver tests
+passed with the POSIX wait control skipped. Structure, formatting,
+workspace Clippy and diff checks passed. External static LLVM 22.1.8
+was unrun. Wider platform and feature coverage stays with CI.
 
 | Step | Required evidence |
 | --- | --- |

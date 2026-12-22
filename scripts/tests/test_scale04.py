@@ -11,19 +11,42 @@ from scale04_process import execute
 
 
 class ResourceTests(unittest.TestCase):
+    def test_artifact_paths_rebase_only_the_published_directory(self):
+        from tempfile import TemporaryDirectory
+        from scale04_build import product_path
+
+        with TemporaryDirectory(dir="target") as tmp:
+            directory = Path(tmp).resolve()
+            root = directory / "products"
+            root.mkdir()
+            file = root / "cache" / "game.kapp"
+            file.parent.mkdir()
+            file.touch()
+            if os.name == "nt":
+                file = Path("\\\\?\\" + str(file))
+            self.assertEqual(product_path(file, root), Path("cache/game.kapp"))
+            sibling = directory / "other/products/game.kapp"
+            sibling.parent.mkdir(parents=True)
+            sibling.touch()
+            with self.assertRaisesRegex(ValueError, "outside output"):
+                product_path(sibling, root)
+
     def test_large_output_and_peak(self):
         row = execute([sys.executable, "-c", """
 import sys
+import time
 held = bytearray(32 * 1024**2)
 for i in range(0,len(held),4096): held[i]=1
+# Ensure CPU use crosses a Windows process accounting tick even on fast hosts.
+while time.process_time() < 0.03:
+    sum(range(10000))
 sys.stderr.write("x"*1048576)
 sys.stdout.write("y"*1048576)
 """])
         self.assertEqual(row.status, 0)
         self.assertTrue(32 * 1024**2 <= row.peak_bytes < 1024**3)
         self.assertEqual((len(row.stdout), len(row.stderr)), (1048576, 1048576))
-        if os.name == "posix":
-            self.assertGreater(row.cpu_ns, 0)
+        self.assertGreater(row.cpu_ns, 0)
         self.assertEqual(execute([sys.executable, "-c", "exit(17)"]).status, 17)
 
     @unittest.skipUnless(os.name == "posix", "waitpid")

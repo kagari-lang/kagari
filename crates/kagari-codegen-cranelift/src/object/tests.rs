@@ -125,6 +125,10 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         assert_eq!(symbol.size, u64::from(body.code_bytes));
     }
     assert!(object.object.symbol_id(b"kagari_compact_1").is_none());
+    let directory = object
+        .object
+        .symbol(object.object.symbol_id(b"kagari_entries").unwrap());
+    assert_eq!(directory.size, 40); // Count and two rows, with no hole for slot 1.
     let parallel = object.emit().unwrap();
     assert!(parallel.starts_with(&[0x64, 0x86])); // IMAGE_FILE_MACHINE_AMD64
     let serial = backend
