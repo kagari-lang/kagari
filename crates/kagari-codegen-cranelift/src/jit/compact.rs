@@ -23,7 +23,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::graph::{Binding, Graph, OptConfig, Polls},
+    compact::graph::{Binding, Graph, OptConfig, Poll},
     compact::{CompactJitCompiler, check_cancel},
     diagnostic::BackendCompileError,
 };
@@ -116,7 +116,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                                 skip_egraph: plan.skip_egraph,
                                 ..Plan::new(
                                     plan.direct_heap,
-                                    Polls::collect(fallback.unwrap_or(body)),
+                                    fallback.map_or(plan.has_polls, |source| {
+                                        Poll::sites(source).next().is_some()
+                                    }),
                                 )
                             },
                             bodies,

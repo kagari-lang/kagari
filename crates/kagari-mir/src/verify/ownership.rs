@@ -88,10 +88,11 @@ fn declarations(
 pub(crate) fn validate_local(
     module: &MirModule,
     cancel: &CancellationToken,
-) -> Result<(), DefinitionReferenceError> {
+) -> Result<HashSet<DefinitionId>, DefinitionReferenceError> {
     let declared = declarations(module, cancel)?;
     if module.dependencies.is_empty() {
-        return validate_membership(module, &declared, &HashSet::new(), cancel);
+        validate_membership(module, &declared, &HashSet::new(), cancel)?;
+        return Ok(declared);
     }
     // Foreign declarations, including transitive imports, can only be resolved
     // by the linked verifier. A foreign name cannot excuse a missing local one.
@@ -105,7 +106,8 @@ pub(crate) fn validate_local(
             }
         },
         cancel,
-    )
+    )?;
+    Ok(declared)
 }
 
 pub(crate) struct ProgramDeclarations<'a> {
@@ -120,6 +122,14 @@ pub(crate) struct ScopedEvidence<'a> {
 }
 
 impl<'a> ProgramDeclarations<'a> {
+    pub(crate) fn from_verified(
+        owners: &'a HashMap<ModuleIdentity, usize>,
+        declared: Vec<HashSet<DefinitionId>>,
+    ) -> Self {
+        debug_assert_eq!(owners.len(), declared.len());
+        Self { owners, declared }
+    }
+
     pub(crate) fn collect<'m>(
         modules: &[&'m MirModule],
         owners: &'a HashMap<ModuleIdentity, usize>,

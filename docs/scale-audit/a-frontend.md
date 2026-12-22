@@ -64,7 +64,7 @@ Iterate children directly, poll per leaf and invalidate the changed tree.
 A mutable traversal stack alone still duplicates every final path. Measure
 owned bytes separately from hashing and lookup visits. Preserve namespace
 exclusion, [recovery sites](../../crates/kagari-hir/src/imports/tests/provenance.rs#L100-L151)
-and [failed-prefix dependencies](../../crates/kagari-hir/src/imports/tests/solver.rs#L363-L385).
+and [failed-prefix dependencies](../../crates/kagari-hir/src/imports/tests/solver.rs).
 
 ### Step 07 measurement
 
@@ -74,8 +74,21 @@ of resolved leaves across snapshots. [ImportPath](../architecture/hir.md#structu
 therefore shares parents and leaves independently of their source view.
 Lowering polls between children and iterates without a child list.
 Each solve borrows names and records the terminal lookup once per category.
-Only proper prefixes require the additional watcher pass. Keep failed
-prefixes, glob fallback and independent provenance for each alias.
+The Type walk already observes each visited member, even on failure.
+Earlier leading `super` segments can select different roots, including
+before underflow. Before the first physical module, one walk from the
+installed prefix covers the shorter virtual paths. Both use the original
+Type exclusion. Value lookups, glob fallback, physical dependency edges
+and per-alias provenance remain separate.
+
+For the [batch 5 control](../implementation-roadmap.md#review-follow-up-before-20),
+give each module `mI` a public import of the next module as `next` and
+declare `pub struct Thing {}` in the last. Import `pkg::m0::next::…::Thing`
+from a separate module. Count `lookup_member` calls inside its final
+directive resolution and assert a resolved target without diagnostics.
+At 4, 16 and 64 modules, calls fell from 14, 152 and 2,144 to 8, 32 and
+128. Observation counts stayed at 5, 17 and 65. This isolates member
+visits, excluding earlier solver rounds and the cost of identity hashing.
 
 On Windows x64 i9-12900K, Rust 1.100.1 MSVC, default test profile and
 Cargo parallelism, one fresh HIR lowering per side against `1fa519541`.

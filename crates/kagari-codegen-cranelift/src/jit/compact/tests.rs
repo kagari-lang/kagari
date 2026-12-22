@@ -13,7 +13,7 @@ use cranelift_codegen::settings::ProbestackStrategy;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::compact::{CompactJitCompiler, graph::Polls};
+use kagari_codegen::compact::{CompactJitCompiler, graph::Poll};
 use kagari_exec::{
     abi::{
         native_call::{
@@ -287,7 +287,10 @@ fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [Jit
     let module = owner.0.get_mut().unwrap().as_mut().unwrap();
     let cancel = CancellationToken::default();
     let ids = bodies.map(|body| {
-        let plan = Plan::new(Plan::direct_heap(module), Polls::collect(&body));
+        let plan = Plan::new(
+            Plan::direct_heap(module),
+            Poll::sites(&body).next().is_some(),
+        );
         lower::define_linked(
             module,
             Output::Standalone,

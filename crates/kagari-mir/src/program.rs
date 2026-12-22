@@ -362,8 +362,13 @@ fn link_program(
         updates::verify(&input_refs, &update_evidence, &listings, cancel)
             .map_err(|cause| error(&root, update_error(cause)))?;
     }
-    OptimizationInput::run_all(pending, overflow, jobs, cancel, &mut modules)
-        .map_err(|(identity, cause)| error(&identity, ProgramErrorKind::Verification(cause)))?;
+    let verified = if optimization.is_some() {
+        let declared = OptimizationInput::run_all(pending, overflow, jobs, cancel, &mut modules)
+            .map_err(|(identity, cause)| error(&identity, ProgramErrorKind::Verification(cause)))?;
+        Some(ProgramDeclarations::from_verified(&indices, declared))
+    } else {
+        None
+    };
     let mut layouts = HashMap::new();
     let mut enum_layouts = HashMap::new();
     for (index, module) in modules.iter().enumerate() {
@@ -421,14 +426,19 @@ fn link_program(
     drop(layouts);
     drop(enum_layouts);
     let module_refs = modules.iter().map(|module| &**module).collect::<Vec<_>>();
-    let inventory = ProgramDeclarations::collect(&module_refs, &indices, cancel).map_err(
-        |(module, cause)| {
-            error(
-                module,
-                ProgramErrorKind::Verification(ownership::reference_error(cause)),
-            )
-        },
-    )?;
+    let inventory = if let Some(verified) = verified {
+        verified
+    } else {
+        // Unoptimized admission checks layout and binding conflicts first.
+        ProgramDeclarations::collect(&module_refs, &indices, cancel).map_err(
+            |(module, cause)| {
+                error(
+                    module,
+                    ProgramErrorKind::Verification(ownership::reference_error(cause)),
+                )
+            },
+        )?
+    };
     if optimization.is_some() && !statics::valid(&module_refs, &exports, cancel) {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }

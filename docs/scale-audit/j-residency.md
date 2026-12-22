@@ -146,6 +146,29 @@ are freed too late to reduce link peak by the same amount.
   The VM retained 140 allocations. Placement and usage stay per body,
   with no change to dynamic roots or Watch visibility.
 
+[Batch 5](../implementation-roadmap.md#review-follow-up-before-20) now
+shares each projected map immediately, including offline images. The
+same temporary set remains available to independently derived VM maps.
+The [loop control](../../crates/kagari-bytecode/src/native/jit/tests.rs)
+checks both equal maps and different banks with live suspended calls.
+
+Generate 4,096 maps with 64 locals, one lane and 32 runs ending at
+`Point::before(i)`. Use mask `i+1` for equal maps and add 32 times
+the body index for distinct maps. Keep all results. Count concurrent
+map payloads before each share, including the incoming map. Each costs
+568 bytes including Arc counters and slice headers, excluding allocator
+overhead. Single samples include construction and any hashing.
+
+| Maps | No sharing | Share after projection | Share on production | Peak maps, late → early | Set capacity |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Equal | 0.87 ms | 2.62 ms | 2.10 ms | 4,096 → 2 | 3 |
+| Distinct | 0.79 ms | 6.27 ms | 6.29 ms | 4,096 → 4,096 | 7,168 |
+
+JIT already paid for sharing. Offline emission accepts the extra hash
+work and temporary set for the lower duplicate peak. Distinct maps gain
+no space. This isolates the interner and cannot predict offline workload
+mix, whole-process peak or execution time.
+
 For a separate diagnostic pass compare every key through the last key
 plus two words with the original sorted entries. Check each frame access
 against the old dense ordinal index. Time 16 scans per body with opaque

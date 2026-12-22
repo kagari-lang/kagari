@@ -1,5 +1,5 @@
 //! Reverse postorder, immediate dominators and edge-specific root liveness.
-use super::{Analysis, Budget, Polls, Values, check, check_cancel, invalid, origin};
+use super::{Analysis, Budget, Poll, Values, check, check_cancel, invalid, origin};
 use crate::{compact::guards::Guards, diagnostic::BackendCompileError};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
@@ -231,17 +231,25 @@ impl Analysis {
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         let dominance = Dominance::derive(body, budget, cancel)?;
-        let polls = Polls::collect(body);
         let values = operands(body, budget, cancel)?;
         if cfg!(debug_assertions)
             || !ptr::eq(body, input[index].as_ref().expect("present original"))
         {
             check::verify(body, input, index, &dominance, &values, budget, cancel)?;
         }
-        polls.validate(&body.ssa.working, input, cancel)?;
+        let mut has_polls = false;
+        for site in Poll::sites(body) {
+            check_cancel(cancel)?;
+            if site.in_frame(&body.ssa.working, input).is_none() {
+                return Err(BackendCompileError::unsupported(
+                    "native poll origin is out of range",
+                ));
+            }
+            has_polls = true;
+        }
         let mut facts = Self {
             dominance,
-            polls,
+            has_polls,
             guards: Arc::default(),
             live_roots: BTreeMap::new(),
         };
@@ -356,10 +364,8 @@ impl Analysis {
                         .iter()
                         .filter_map(|&(src, _)| root(&src).then_some(src)),
                 );
-                if (i == block.instructions.len() && self.polls.edges.contains_key(&id))
+                if (i == block.instructions.len() && Poll::edge(&block.terminator).is_some())
                     || block.instructions.get(i).and_then(origin).is_some()
-                    || i == block.instructions.len()
-                        && matches!(block.terminator, ScalarTerminator::NativeFailure { .. })
                 {
                     budget.spend(live.len(), live.len() * 4)?;
                     self.live_roots

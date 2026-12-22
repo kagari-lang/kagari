@@ -206,9 +206,18 @@ pub fn verify_mir(
     module: MirModule,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirModule, MirVerificationError> {
+    verify_with_declarations(module, cancel).map(|(module, _)| module)
+}
+
+/// The linker can consume the local inventory alongside this exact seal.
+/// Standalone verification and pre-pass checks release it immediately.
+pub(crate) fn verify_with_declarations(
+    module: MirModule,
+    cancel: &CancellationToken,
+) -> Result<(VerifiedMirModule, HashSet<DefinitionId>), MirVerificationError> {
     let checked = verify_module(module, cancel)?;
-    ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
-    Ok(checked.seal())
+    let ids = ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
+    Ok((checked.seal(), ids))
 }
 
 pub(crate) fn verify_module(

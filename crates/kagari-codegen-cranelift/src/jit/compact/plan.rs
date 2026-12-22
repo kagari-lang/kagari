@@ -11,7 +11,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
         effects::Summary,
-        graph::{Graph, Polls},
+        graph::Graph,
         physical::call::{Admission, Schedule},
     },
     diagnostic::BackendCompileError,
@@ -23,7 +23,7 @@ pub(super) struct Call(pub(super) Target, pub(super) Admission);
 
 #[derive(Default)]
 pub(super) struct Plan {
-    pub(super) polls: Polls,
+    pub(super) has_polls: bool,
     pub(super) folded_switches: BTreeSet<usize>,
     pub(super) skip_egraph: bool,
     pub(super) direct_heap: bool,
@@ -45,9 +45,9 @@ impl Plan {
         isa.pointer_bytes() == 8 && isa.endianness() == Endianness::Little
     }
 
-    pub(super) fn new(direct_heap: bool, polls: Polls) -> Self {
+    pub(super) fn new(direct_heap: bool, has_polls: bool) -> Self {
         Self {
-            polls,
+            has_polls,
             direct_heap,
             ..Self::default()
         }
@@ -124,10 +124,7 @@ pub(super) fn prepare(
             skip_egraph: !optimize,
             ..Plan::new(
                 direct_heap,
-                graph
-                    .analysis(index)
-                    .map(|facts| facts.polls.clone())
-                    .unwrap_or_default(),
+                graph.analysis(index).is_some_and(|facts| facts.has_polls),
             )
         })
         .collect();

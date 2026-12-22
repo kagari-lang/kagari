@@ -8,7 +8,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, Variable};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{compact::graph::Poll, diagnostic::BackendCompileError};
 use kagari_exec::jit::{
     CallArgs, JIT_STATUS_TAIL, JitBody, JitCapacity, JitSlot, JitVmCtx, ScalarSnapshot,
     origins::Transition,
@@ -270,7 +270,7 @@ impl BodyLowering<'_> {
         let restart = self.builder.create_block();
         let ordinary = self.builder.create_block();
         let resumed = self.builder.use_var(self.calls.restarted);
-        if let Some(site) = self.plan.polls.call(pc) {
+        if let Some(site) = Poll::Call(pc).enabled() {
             let poll = self.builder.create_block();
             self.builder.ins().brif(resumed, poll, &[], select, &[]);
             self.builder.switch_to_block(poll);

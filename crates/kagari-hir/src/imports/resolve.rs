@@ -299,12 +299,11 @@ pub(super) fn resolve_imports(
                 .into_iter()
                 .map(|kind| import_error(kind, directive.span)),
         );
-        // Prefix lookup observes namespaces even when the terminal fails (including
-        // relative-root underflow). Keep those watcher inputs, not navigation hits.
-        // The terminal lookup above already recorded each selected category
-        // with this directive excluded from the same immutable catalog.
+        // The Type walk observes each member even if the terminal fails.
+        // Earlier leading supers select different roots, including before
+        // underflow. They cannot borrow observations from the final root.
         let ctx = context.lookup.excluding(id, NameNamespace::Type);
-        for end in 1..path.len() {
+        for end in 1..path.iter().take_while(|&&part| part == "super").count() {
             catalog.absolute(&ctx, &path[..end], NameNamespace::Type, cancel)?;
         }
         dependencies.extend(directive.direct_dependencies.iter().cloned());

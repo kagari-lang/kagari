@@ -1,6 +1,6 @@
 mod arrays;
 
-use super::{effect, project};
+use super::{effect, project, project_image};
 use crate::{
     program::contract::{BodyRole, Native},
     program::{
@@ -37,6 +37,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
     visibility::Visibility,
 };
+
+use std::sync::Arc;
 
 // Each join here has one demanded scalar. Keep all its predecessors,
 // including the implicit ABI entry and the distinct residual switch.
@@ -284,12 +286,18 @@ fn pending_calls_preserve_loop_inputs_and_drop_replaced_destinations() {
     caller.emit(Opcode::JumpBack, Operands::Jump { offset });
     let last = call(&mut caller, 65, 1);
     caller.emit(Opcode::ReturnRef, Operands::A { a: 1 });
+    let mut other = identity.clone();
+    other.identity = fixture.instance(0, "other");
     fixture.body(caller);
     fixture.body(identity);
+    fixture.body(other);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let projected = project(&sealed, FunctionRef::new(0), &cancel).unwrap();
-    let roots = projected.ssa.local_roots.unwrap().map;
+    let image = project_image(&sealed, &cancel).unwrap();
+    let facts = |i: usize| image[i].as_ref().unwrap().ssa.local_roots.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&facts(1).map, &facts(2).map));
+    assert!(!Arc::ptr_eq(&facts(0).map, &facts(1).map));
+    let roots = &facts(0).map;
     // Slot 64 survives only via the back edge. Slot 65 survives the
     // second call via the exit edge. The final return reads the new 1.
     assert_eq!(

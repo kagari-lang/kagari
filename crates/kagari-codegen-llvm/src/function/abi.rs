@@ -8,6 +8,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
         check_cancel,
+        graph::Poll,
         physical::call::{self, Input},
     },
     diagnostic::BackendCompileError,
@@ -57,7 +58,7 @@ impl<'a> Function<'a> {
         .unwrap();
         self.parameters(cancel)?;
         self.ir.push_str(") nounwind uwtable {\nentry:\n");
-        self.context(self.polls.active(), false);
+        self.context(self.has_polls, false);
         Ok(())
     }
 
@@ -107,7 +108,7 @@ impl<'a> Function<'a> {
         let label = if restarts { "prologue" } else { "entry" };
         writeln!(self.ir, "{label}:").unwrap();
         self.context(
-            self.placement.core.is_none() && self.polls.active(),
+            self.placement.core.is_none() && self.has_polls,
             self.placement.physical || self.body.banked(),
         );
         if !self.placement.physical && self.body.banked() {
@@ -324,7 +325,7 @@ success:"
         if self.placement.physical {
             return self.runtime_call(pc, site.args, site.result, false, cancel);
         }
-        if let Some(site) = self.polls.call(pc) {
+        if let Some(site) = Poll::Call(pc).enabled() {
             self.poll(format_args!("call{pc}"), site)?;
         }
         let child = child.ok_or_else(|| invalid("missing private LLVM callee"))?;

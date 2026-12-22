@@ -82,8 +82,9 @@ impl ProjectionFacts {
         cancel: &CancellationToken,
     ) -> Result<Self, ProjectionError> {
         cancel.check()?;
-        let mut projected = if let Some(request) = jit {
-            project_bodies(product, request, cancel)?
+        let mut maps = RootMaps::default();
+        let projected = if let Some(request) = jit {
+            project_bodies(product, request, &mut maps, cancel)?
         } else {
             Vec::new()
         };
@@ -91,17 +92,8 @@ impl ProjectionFacts {
         local_roots
             .try_reserve_exact(product.body_count())
             .map_err(|_| ProjectionError::Allocation("local root maps"))?;
-        let mut maps = RootMaps::default();
         for (index, body) in product.program().functions.iter().enumerate() {
             cancel.check()?;
-            let native = projected
-                .get_mut(index)
-                .and_then(Option::as_mut)
-                .and_then(|body| body.ssa.local_roots.as_mut())
-                .map(|facts| {
-                    maps.share(&mut facts.map);
-                    &facts.map
-                });
             if body.refs.is_empty() || body.role == BodyRole::Resume {
                 local_roots.push(None);
                 continue;
@@ -112,7 +104,11 @@ impl ProjectionFacts {
             } else if let Some(image) = aot {
                 image.entry(index).and_then(JitEntry::local_roots)
             } else {
-                native
+                projected
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .and_then(|body| body.ssa.local_roots.as_ref())
+                    .map(|facts| &facts.map)
             };
             local_roots.push(match prepared {
                 Some(map) => Some(Arc::clone(map)),
@@ -148,12 +144,18 @@ pub fn project_image(
     program: &VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<JitBody>>, ProjectionError> {
-    project_bodies(program, ProjectionRequest::default(), cancel)
+    project_bodies(
+        program,
+        ProjectionRequest::default(),
+        &mut RootMaps::default(),
+        cancel,
+    )
 }
 
 fn project_bodies(
     program: &VerifiedCompactProgram,
     request: ProjectionRequest,
+    maps: &mut RootMaps,
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<JitBody>>, ProjectionError> {
     check(cancel)?;
@@ -176,7 +178,12 @@ fn project_bodies(
     for (index, function) in functions.iter().take(program.body_count()).enumerate() {
         let id = FunctionRef::new(index);
         image.push(match project(program, id, cancel) {
-            Ok(body) => Some(body),
+            Ok(mut body) => {
+                if let Some(facts) = &mut body.ssa.local_roots {
+                    maps.share(&mut facts.map);
+                }
+                Some(body)
+            }
             Err(error @ ProjectionError::Unsupported { reason, .. }) => {
                 if let Some(report) = request.on_rejection {
                     report(id, function, reason);

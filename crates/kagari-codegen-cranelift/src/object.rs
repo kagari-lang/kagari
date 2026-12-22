@@ -63,7 +63,7 @@ impl CraneliftBackend {
         let mut module = self.object_module()?;
         let mut entries = Vec::with_capacity(bodies.len());
         let mut dependent = dependent.iter().copied().peekable();
-        let tasks = bodies.into_iter().enumerate().map(|(index, body)| {
+        let tasks = bodies.enumerate().map(|(index, body)| {
             let installed = dependent.next_if_eq(&index).is_some();
             (index, body, installed)
         });
@@ -72,7 +72,9 @@ impl CraneliftBackend {
             tasks,
             |scratch: &mut Option<ObjectModule>, (index, body, installed)| {
                 check_cancel(cancel)?;
-                let Some(body) = body else { return Ok(None) };
+                let Some((body, has_polls)) = body else {
+                    return Ok(None);
+                };
                 let index = u32::try_from(index)
                     .map_err(|_| internal_error("Compact function index exceeds u32"))?;
                 // Workers only borrow target configuration and signatures.
@@ -82,7 +84,7 @@ impl CraneliftBackend {
                     None => scratch.insert(self.object_module()?),
                 };
                 let (function, code, metadata) =
-                    lower::compile_object_body(scratch, installed, &body, cancel)?;
+                    lower::compile_object_body(scratch, installed, &body, has_polls, cancel)?;
                 Ok(Some((index, function, code, metadata)))
             },
             |compiled| -> Result<(), BackendCompileError> {

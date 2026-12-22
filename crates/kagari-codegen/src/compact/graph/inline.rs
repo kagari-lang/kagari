@@ -335,11 +335,19 @@ impl Expander<'_> {
             if !expanded && !escape::has_candidates(&body) {
                 return Ok(None);
             }
-            let mut facts =
-                Analysis::derive(&body, self.input, self.index, self.budget, self.cancel)?;
+            // Every committed splice adds a scope. Until then the clone
+            // still has exactly the input's definitions and control flow.
+            let expanded_facts = expanded
+                .then(|| Analysis::derive(&body, self.input, self.index, self.budget, self.cancel))
+                .transpose()?;
             let before = footprint(&body).0;
-            let (changed, sinks) =
-                escape::replace(&mut body, original, &facts, self.budget, self.cancel)?;
+            let (changed, sinks) = escape::replace(
+                &mut body,
+                original,
+                expanded_facts.as_ref().unwrap_or(self.facts),
+                self.budget,
+                self.cancel,
+            )?;
             // A fragment must either bypass a nested transfer or
             // sink an allocation to the very same residual call.
             let old = partial_skipped.len();
@@ -359,7 +367,7 @@ impl Expander<'_> {
                 self.budget.spend(cost.steps, cost.bytes)?;
                 continue;
             }
-            if changed {
+            let facts = if changed {
                 // Scalar replacement can introduce local roots, definitions
                 // and join rows even with expansion disabled. Reject this
                 // speculative transaction before publishing any of them.
@@ -368,10 +376,13 @@ impl Expander<'_> {
                     return Ok(None);
                 };
                 remaining = left;
-                facts = Analysis::derive(&body, self.input, self.index, self.budget, self.cancel)?;
-            } else if !expanded {
+                drop(expanded_facts);
+                Analysis::derive(&body, self.input, self.index, self.budget, self.cancel)?
+            } else if let Some(facts) = expanded_facts {
+                facts
+            } else {
                 return Ok(None);
-            }
+            };
             // A nested operation that still needs its own physical frame
             // must keep its original call. Retry only the independent sites.
             let mut rejected = BTreeSet::new();

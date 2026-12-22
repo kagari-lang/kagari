@@ -453,8 +453,12 @@ fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
     );
     assert_eq!(join.inputs(2).unwrap().collect::<Vec<_>>(), [(4, 5)]);
     assert_eq!(
-        graph.analysis(0).unwrap().polls.edge(2),
-        Poll::Jump(6).enabled()
+        Poll::edge(&result.blocks[2].terminator),
+        Some(Poll::Jump(6))
+    );
+    assert_eq!(
+        graph.analysis(0).unwrap().has_polls,
+        Poll::Jump(6).enabled().is_some()
     );
     // The loop crosses an ordinary Runtime call. Its read proof needs
     // the entire recursive component, but no preheader implementation.

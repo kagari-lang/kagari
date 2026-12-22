@@ -2,15 +2,16 @@
 //! verified modules in input order, including on the first error.
 
 use super::{Layouts, OptimizationInput, PassStatistics, Work, check_cancel, optimize_function};
-use crate::verify::{MirVerificationError, VerifiedMirModule, verify_mir};
+use crate::verify::{MirVerificationError, VerifiedMirModule, verify_with_declarations};
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::ModuleIdentity,
+    identity::{ModuleIdentity, definition::DefinitionId},
     observe,
     parallel::{run_workers, try_for_each_ordered},
 };
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
+    collections::HashSet,
     num::NonZeroUsize,
     sync::{Arc, Mutex},
 };
@@ -22,10 +23,8 @@ impl OptimizationInput {
         jobs: NonZeroUsize,
         cancel: &CancellationToken,
         output: &mut Vec<VerifiedMirModule>,
-    ) -> Result<(), (ModuleIdentity, MirVerificationError)> {
-        if inputs.is_empty() {
-            return Ok(());
-        }
+    ) -> Result<Vec<HashSet<DefinitionId>>, (ModuleIdentity, MirVerificationError)> {
+        let mut declared = Vec::with_capacity(inputs.len());
         let serial = jobs == NonZeroUsize::MIN || cfg!(target_family = "wasm");
         // Developer tracing keeps mutable, ordered per-module diagnostics.
         #[cfg(debug_assertions)]
@@ -34,11 +33,15 @@ impl OptimizationInput {
             for input in inputs {
                 let identity = input.raw.identity.clone();
                 let result = input
-                    .run(overflow, cancel, verify_mir)
+                    .run(overflow, cancel, |raw, cancel| {
+                        let (module, ids) = verify_with_declarations(raw, cancel)?;
+                        declared.push(ids);
+                        Ok(module)
+                    })
                     .map_err(|error| (identity, error))?;
                 output.push(result.module);
             }
-            return Ok(());
+            return Ok(declared);
         }
 
         let failure = transform(&mut inputs, overflow, jobs, cancel);
@@ -55,15 +58,16 @@ impl OptimizationInput {
             |_: &mut (), input| {
                 let _stage = observe::span("mir.recheck");
                 let identity = input.raw.identity.clone();
-                verify_mir(input.raw, cancel).map_err(|error| (identity, error))
+                verify_with_declarations(input.raw, cancel).map_err(|error| (identity, error))
             },
-            |module| {
+            |(module, ids)| {
                 output.push(module);
+                declared.push(ids);
                 Ok(())
             },
         )?;
         observe::peak("mir.recheck_workers", workers);
-        failure.map_or(Ok(()), Err)
+        failure.map_or(Ok(declared), Err)
     }
 }
 

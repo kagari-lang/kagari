@@ -11,7 +11,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
         check_cancel,
-        graph::{Graph, Polls},
+        graph::{Graph, Poll},
         guards::{BranchChange, Guards},
         physical::{
             access,
@@ -41,7 +41,7 @@ pub(crate) struct Function<'a> {
     pub(crate) ir: &'a mut String,
     pub(crate) body: &'a JitBody,
     bodies: &'a [Option<JitBody>],
-    polls: &'a Polls,
+    has_polls: bool,
     pub(crate) floats: bool,
     data: String,
     placement: Offline<'a>,
@@ -66,7 +66,7 @@ impl<'a> Function<'a> {
         let body = bodies[index as usize].as_ref().expect("selected LLVM body");
         let facts = graph.analysis(index as usize).expect("selected SSA");
         let mut f = Self {
-            polls: &facts.polls,
+            has_polls: facts.has_polls,
             ir,
             body,
             bodies,
@@ -238,7 +238,7 @@ impl<'a> Function<'a> {
             JitInstruction::ClearRoot { dst } => self.define_root(dst, "null")?,
             JitInstruction::StageRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::Poll { pc } => {
-                if let Some(site) = self.polls.call(pc) {
+                if let Some(site) = Poll::Call(pc).enabled() {
                     let n = self.fresh;
                     self.fresh += 1;
                     self.poll(format_args!("op{n}"), site)?;
@@ -261,7 +261,7 @@ impl<'a> Function<'a> {
             ScalarTerminator::Return { pc, value } => self.return_value(n, pc, value)?,
             ScalarTerminator::Trap { pc } => self.trap(JitTrap::Trap, pc)?,
             ScalarTerminator::Jump { target, .. } => {
-                if let Some(site) = self.polls.edge(n) {
+                if let Some(site) = Poll::edge(term).and_then(Poll::enabled) {
                     self.poll(n, site)?;
                 }
                 writeln!(self.ir, "  br label %e{n}_{target}").unwrap();
@@ -324,7 +324,7 @@ impl<'a> Function<'a> {
                     "  %again{n} = icmp {cmp} i{bits} %v{next}, %v{limit}"
                 )
                 .unwrap();
-                if let Some(site) = self.polls.edge(n) {
+                if let Some(site) = Poll::edge(term).and_then(Poll::enabled) {
                     writeln!(
                         self.ir,
                         "  br i1 %again{n}, label %poll{n}, label %e{n}_{exit}\npoll{n}:"

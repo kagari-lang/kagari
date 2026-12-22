@@ -424,10 +424,11 @@ fn failed_relative_imports_observe_access_to_successful_prefixes() {
     let tree = insert(&mut sources, "tree", "pub mod middle;");
     insert(&mut sources, "tree::middle", "pub mod leaf;");
     insert(&mut sources, "tree::virtual_parent::child", "");
+    let child = insert(&mut sources, "gap::child", "");
     let leaf = insert(
         &mut sources,
         "tree::middle::leaf",
-        "use super::super::super::super::missing;",
+        "use super::super::super::super::missing; use pkg::gap::child::absent;",
     );
     let input = sources.snapshot();
     let lowered = input
@@ -463,12 +464,22 @@ fn failed_relative_imports_observe_access_to_successful_prefixes() {
             .iter()
             .map(|diagnostic| &diagnostic.kind)
             .collect::<Vec<_>>(),
-        [&DiagnosticKind::UnknownName {
-            name: "super::super::super::super::missing".into()
-        }],
+        [
+            &DiagnosticKind::UnknownName {
+                name: "super::super::super::super::missing".into()
+            },
+            &DiagnosticKind::UnknownName {
+                name: "pkg::gap::child::absent".into()
+            }
+        ],
     );
     assert!(pending.is_empty());
-    assert!(facts.directives[0].resolution.targets().next().is_none());
+    assert!(
+        facts
+            .directives
+            .iter()
+            .all(|d| d.resolution.targets().next().is_none())
+    );
     // A missing terminal still depends on all physical prefixes, even
     // when a source-less namespace separates two of them.
     let mut dependencies = Default::default();
@@ -483,10 +494,18 @@ fn failed_relative_imports_observe_access_to_successful_prefixes() {
     );
     // The full underflowing lookup reads only InputUniverse. The shorter `super`
     // prefix must still watch the parent's access binding, even without editor hits.
+    // The second terminal starts at the physical child. Its shorter
+    // path to gap reads the virtual package root independently.
+    let child = lowered.iter().find(|m| m.source.id() == child).unwrap();
+    let root = identity("gap").parent().unwrap();
     assert_eq!(
         observations.into_inner(),
         [
             Observation::InputUniverse,
+            Observation::Namespace(graph.catalog.installed_prefix(&root).unwrap()),
+            Observation::Namespace(NamespaceId::Module(
+                graph.catalog.unit_for_lowering(child).unwrap()
+            )),
             Observation::Namespace(NamespaceId::Module(
                 graph.catalog.unit_for_lowering(parent).unwrap()
             )),

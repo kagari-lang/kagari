@@ -15,7 +15,6 @@ use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
         JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ProductTransfer, ScalarTerminator,
-        working::WorkingSet,
     },
 };
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
@@ -78,6 +77,21 @@ impl Poll {
         }
     }
 
+    /// Enabled sites in this exact revision. The instruction and taken
+    /// edge already carry the origin needed when emitting their check.
+    pub fn sites(body: &JitBody) -> impl Iterator<Item = PollSite> {
+        body.blocks
+            .iter()
+            .flat_map(|block| {
+                block
+                    .instructions
+                    .iter()
+                    .filter_map(Self::before)
+                    .chain(Self::edge(&block.terminator))
+            })
+            .filter_map(Self::enabled)
+    }
+
     /// Filtering happens after graph construction, independently of observation.
     pub fn enabled(self) -> Option<PollSite> {
         EXECUTION_CANCELLATION.then_some(match self {
@@ -121,73 +135,13 @@ pub fn origin(op: &JitInstruction) -> Option<usize> {
     })
 }
 
-/// A call is keyed by its original word. A latch is keyed by its
-/// working block so two different taken edges cannot share a poll.
-#[derive(Default, Clone)]
-pub struct Polls {
-    calls: BTreeMap<usize, Poll>,
-    edges: BTreeMap<usize, Poll>,
-}
-
-impl Polls {
-    fn validate(
-        &self,
-        working: &WorkingSet,
-        input: &[Option<JitBody>],
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        if EXECUTION_CANCELLATION {
-            for site in self
-                .calls
-                .values()
-                .chain(self.edges.values())
-                .filter_map(|poll| poll.enabled())
-            {
-                check_cancel(cancel)?;
-                if site.in_frame(working, input).is_none() {
-                    return Err(BackendCompileError::unsupported(
-                        "native poll origin is out of range",
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn collect(body: &JitBody) -> Self {
-        let mut polls = Self::default();
-        for (id, block) in body.blocks.iter().enumerate() {
-            for op in &block.instructions {
-                if let Some(poll @ Poll::Call(pc)) = Poll::before(op) {
-                    polls.calls.insert(pc, poll);
-                }
-            }
-            if let Some(poll) = Poll::edge(&block.terminator) {
-                polls.edges.insert(id, poll);
-            }
-        }
-        polls
-    }
-
-    pub fn call(&self, pc: usize) -> Option<PollSite> {
-        self.calls[&pc].enabled()
-    }
-
-    pub fn edge(&self, block: usize) -> Option<PollSite> {
-        self.edges.get(&block)?.enabled()
-    }
-
-    pub fn active(&self) -> bool {
-        EXECUTION_CANCELLATION && !(self.calls.is_empty() && self.edges.is_empty())
-    }
-}
-
 /// Graph structure and dataflow belong to a single revision of one body.
 /// Keys are (block, instruction), with the terminator immediately after
 /// the last instruction. Live roots name SSA definitions, never bank slots.
 pub struct Analysis {
     pub dominance: Dominance,
-    pub polls: Polls,
+    /// Whether the prologue needs the cancellation flag for this revision.
+    pub has_polls: bool,
     pub guards: Arc<Guards>,
     pub live_roots: BTreeMap<(usize, usize), Vec<u32>>,
 }
@@ -408,12 +362,13 @@ impl<'a> Graph<'a> {
     }
 
     /// Consume an offline image after all graph-wide transformations.
-    /// Rebindable calls need no current-installation fallback. The caller can
-    /// release the projections, analyses and budgets before emitting bodies.
+    /// Rebindable calls need no current-installation fallback. Pair each
+    /// body with its need for a cancellation flag as it enters the worker
+    /// queue. Release the other analysis before emission.
     pub fn object_bodies(
         projected: Vec<Option<JitBody>>,
         cancel: &CancellationToken,
-    ) -> Result<Vec<Option<JitBody>>, BackendCompileError> {
+    ) -> Result<impl ExactSizeIterator<Item = Option<(JitBody, bool)>>, BackendCompileError> {
         let graph = Graph::optimized(
             &projected,
             OptConfig::default(),
@@ -421,7 +376,14 @@ impl<'a> Graph<'a> {
             cancel,
         )?;
         graph.require_all()?;
-        Ok(graph.bodies)
+        // Collecting in place can retain the full Analysis allocation.
+        let mut flags = Vec::with_capacity(graph.facts.len());
+        for facts in graph.facts {
+            flags.push(facts.map(|facts| facts.has_polls));
+        }
+        Ok(graph.bodies.into_iter().zip(flags).map(|(body, flag)| {
+            body.map(|body| (body, flag.expect("available body has final analysis")))
+        }))
     }
 
     pub fn bodies(&self) -> &[Option<JitBody>] {

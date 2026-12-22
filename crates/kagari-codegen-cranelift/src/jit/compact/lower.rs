@@ -33,7 +33,7 @@ use cranelift_module::{FuncId, Module};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_codegen::{
     compact::{
-        graph::Polls,
+        graph::Poll,
         guards::BranchChange,
         physical::{
             access,
@@ -71,10 +71,11 @@ pub(crate) fn compile_object_body(
     module: &mut impl Module,
     installed: bool,
     body: &JitBody,
+    has_polls: bool,
     cancel: &CancellationToken,
 ) -> Result<(ir::Function, CompiledCode, ObjectBody), BackendCompileError> {
     let _stage = observe::span("aot.compile");
-    let mut plan = Plan::new(Plan::direct_heap(module), Polls::collect(body));
+    let mut plan = Plan::new(Plan::direct_heap(module), has_polls);
     plan.installed = installed;
     let mut context = lower_context(
         module,
@@ -220,7 +221,7 @@ fn lower_context(
         builder.def_var(depth, count);
         depth
     });
-    let cancel_flag = plan.polls.active().then(|| {
+    let cancel_flag = plan.has_polls.then(|| {
         builder.ins().load(
             pointer,
             MemFlagsData::trusted().with_readonly(),
@@ -574,7 +575,7 @@ impl<'a> BodyLowering<'a> {
     ) -> Result<(), BackendCompileError> {
         match *terminator {
             ScalarTerminator::Jump { target, .. } => {
-                if let Some(site) = self.plan.polls.edge(from) {
+                if let Some(site) = Poll::edge(terminator).and_then(Poll::enabled) {
                     self.poll(site)?;
                 }
                 self.edge(from, target)?.jump(&mut self.builder);
@@ -637,7 +638,7 @@ impl<'a> BodyLowering<'a> {
                 // taken backedge has a cancellation site.
                 let back = self.edge(from, back)?;
                 let exit = self.edge(from, exit)?;
-                if let Some(site) = self.plan.polls.edge(from) {
+                if let Some(site) = Poll::edge(terminator).and_then(Poll::enabled) {
                     let taken = Edge::plain(self.builder.create_block());
                     Edge::branch(&mut self.builder, again, &taken, &exit);
                     self.builder.switch_to_block(taken.block);
@@ -649,7 +650,7 @@ impl<'a> BodyLowering<'a> {
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::NativeFailure { pc, .. } if self.plan.installed => {
-                if let Some(site) = self.plan.polls.edge(from) {
+                if let Some(site) = Poll::edge(terminator).and_then(Poll::enabled) {
                     self.poll(site)?;
                 }
                 self.fault_label(JitTrap::NativeFailure, pc);
@@ -892,7 +893,7 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn poll_call(&mut self, pc: usize) -> Result<(), BackendCompileError> {
-        if let Some(site) = self.plan.polls.call(pc) {
+        if let Some(site) = Poll::Call(pc).enabled() {
             self.poll(site)?;
         }
         Ok(())

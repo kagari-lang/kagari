@@ -697,7 +697,7 @@ impl NamespaceCatalog {
         let Some(importer) = self.module_for_unit(ctx.importer) else {
             return Ok(LookupResult::StaleSource);
         };
-        let Some((package, components)) = self.package_path(importer, path) else {
+        let Some((package, components, base)) = self.package_path(importer, path) else {
             return Ok(LookupResult::Missing);
         };
         for end in 0..=components.len() {
@@ -705,6 +705,12 @@ impl NamespaceCatalog {
                 continue;
             };
             if let Some(units) = self.modules.get(&identity) {
+                // Before the first physical module, shorter written paths
+                // start at the installed prefix instead. Its longest walk
+                // observes every shorter lookup under the same exclusion.
+                if end > base.max(1) && ctx.draft.is_some() && namespace == NameNamespace::Type {
+                    self.resolve_virtual(ctx, package, &components[..end - 1], namespace, cancel)?;
+                }
                 if end == components.len() && namespace == NameNamespace::Value {
                     return Ok(LookupResult::Missing);
                 }
@@ -738,6 +744,17 @@ impl NamespaceCatalog {
                 });
             }
         }
+        self.resolve_virtual(ctx, package, &components, namespace, cancel)
+    }
+
+    fn resolve_virtual(
+        &self,
+        ctx: &LookupContext<'_>,
+        package: &PackageId,
+        components: &[&str],
+        namespace: NameNamespace,
+        cancel: &CancellationToken,
+    ) -> Result<LookupResult, Cancelled> {
         let root = ModuleIdentity::root(package.clone());
         if let Some(&prefix) = self
             .prefixes
@@ -755,7 +772,7 @@ impl NamespaceCatalog {
                     target: ResolvedTarget::Namespace(prefix),
                     via: vec![],
                 }),
-                components.into_iter(),
+                components.iter().copied(),
                 namespace,
                 cancel,
             );
@@ -1029,7 +1046,7 @@ impl NamespaceCatalog {
         &'a self,
         identity: &'a ModuleIdentity,
         path: impl Iterator<Item = &'a str>,
-    ) -> Option<(&'a PackageId, Vec<&'a str>)> {
+    ) -> Option<(&'a PackageId, Vec<&'a str>, usize)> {
         let mut segments = path.filter(|segment| !segment.is_empty()).peekable();
         let (package, mut components) = match segments.next()? {
             "crate" => (identity.package(), vec![]),
@@ -1050,8 +1067,9 @@ impl NamespaceCatalog {
                 vec![],
             ),
         };
+        let base = components.len();
         components.extend(segments);
-        Some((package, components))
+        Some((package, components, base))
     }
 
     fn declared_aliases(&self, importer: &ModuleIdentity) -> Option<&DependencyAliases> {
@@ -1211,7 +1229,7 @@ impl NamespaceCatalog {
         path: &[&str],
         dependencies: &mut BTreeSet<ModuleIdentity>,
     ) {
-        let Some((package, components)) = self
+        let Some((package, components, _)) = self
             .module_for_unit(importer)
             .and_then(|owner| self.package_path(owner, path.iter().copied()))
         else {

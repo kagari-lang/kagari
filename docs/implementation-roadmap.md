@@ -1042,6 +1042,56 @@ inputs in the compiler boundary.
    Structure, formatting, workspace Clippy and diff checks passed.
    Full tests, wider job sweeps and platform coverage remain with CI.
 
+5. **Reuse final facts across layers · 05–10, 15, NI07.**
+   **Locally verified.** The review identified four handoffs. Batch 1
+   already covered NI07 output authority and first and warm math dispatch.
+
+   - [HIR](scale-audit/a-frontend.md#step-07-measurement) observes Type
+     members during resolution. The 64-module chain took 128 member
+     lookups instead of 2,144 in the final solve. Different exclusions,
+     virtual roots and earlier relative roots retain independent reads.
+   - [MIR](scale-audit/c-mir.md#step-07--input-verification-and-retained-slots)
+     moves final local sets into link verification. The 256-module case
+     built 512 sets instead of 768 with the same incremental heap peak.
+     Original checks, visibility, Host authority, global update evidence
+     and unoptimized first-error order remain independent.
+   - [Root maps](scale-audit/j-residency.md#09--installed-metadata)
+     share by full equality as each body finishes. The 4,096-map equal
+     control peaked at two maps. All-distinct offline maps add hashing
+     and a temporary set without saving space. Retain the batch scope
+     and independently derive different physical banks.
+   - [Offline lowering](scale-audit/k-backends.md#final-poll-sites)
+     dropped both poll trees. A prologue flag costs one byte per slot
+     at handoff. The sparse control saved 100 KiB of peak Rust heap
+     with identical COFF bytes. The public graph handoff now yields
+     sparse body and flag pairs. Both backends read exact origins from
+     the working body. No portable record or Runtime ABI changed.
+
+   [LLVM 18.1.8 analysis invalidation](https://releases.llvm.org/18.1.8/docs/NewPassManager.html#implementing-analysis-invalidation)
+   ties reuse to preserved IR. Kagari borrows the original analysis only
+   until a splice commits, then rederives after each changed candidate.
+   The [rustc type interner](https://rustc-dev-guide.rust-lang.org/ty.html)
+   shares equal values within a compiler context. Kagari limits map
+   sharing to a verified batch, leaving usage with its individual body.
+   No persistent cache or cross-installation authority follows.
+
+   Single diagnostic samples against `d4cba2e4f` on Windows x64,
+   i9-12900K, Rust 1.100.1 MSVC, workspace test profile, default Cargo
+   jobs, reused build cache and fresh inputs. Use scoped `cargo test
+   --locked --lib` with one test thread and the linked controls.
+   Enable Cranelift cancellation for the object probe. Heap measurements
+   track requested live allocations via System and exclude compiler
+   build cost. The controls establish no application speedup.
+
+   Focused checks covered failed-prefix invalidation, ordered first
+   failure, transformation budgets, VM and JIT roots across collection,
+   Host reentry, reload and traps. Cranelift covered both cancellation
+   settings, source-free AOT execution, guarded exports and failed
+   publication. LLVM IR retained the taken-edge callback and encoded
+   origin for `counted_wide`. External LLVM 22.1.8 emission was unrun.
+   Structure, formatting, workspace Clippy and diff checks passed.
+   Wider tests and platforms remain with CI. Step 20 is still pending.
+
 ### Scale and sustained operation
 
 | Step | Required evidence |

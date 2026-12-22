@@ -90,8 +90,8 @@ for current-only assumptions. Compare bytes at graph completion, midpoint and ob
 
 [Graph::object_bodies](../../crates/kagari-codegen/src/compact/graph.rs)
 keeps original bodies while inlining and rederiving facts. It transfers
-the working vector only after required coverage, dropping the projections,
-analyses and budgets. The [SDK](../../crates/kagari/src/program/aot.rs)
+the working vector and one cancellation flag per slot after required
+coverage, dropping the projections, analyses and budgets. The [SDK](../../crates/kagari/src/program/aot.rs)
 retains presence bits and guarded export indices. It still checks exact
 sparse coverage. The CLI releases the checked source session after export.
 Current-only JIT proofs retain their original fallback bodies.
@@ -148,6 +148,33 @@ native allocations outside the Rust allocator and linker processes.
 The release CV04 `verify cliff 1 1 13` control passed 54 pairs and 734 JIT
 runs including first and warm calls. The JIT shares lowering and stack
 bounds. Its dispatch and fallback policies are unchanged.
+
+### Final poll sites
+
+The [batch 5 control](../implementation-roadmap.md#review-follow-up-before-20)
+used the sparse COFF fixture with cancellation enabled. Repeat its
+call, hole and empty body 256 times. Track requested Rust heap from
+immediately before `Graph::object_bodies` through return. Initial live
+bytes were 315,547 in each run. Compare the original three-slot object
+separately with one and three workers.
+
+| Handoff | Extra live bytes on return | Peak live bytes |
+| --- | ---: | ---: |
+| Recollect in each worker | 0 | 1,036,955 |
+| Move both poll maps through an in-place collection | 243,712 | 1,036,955 |
+| Pass the flag and read sites from the body | 768 | 934,555 |
+
+Moving maps kept the original 224-byte analysis slots and the call
+tree nodes. The final graph validates each enabled site in its working
+frame, retaining only whether the prologue needs a cancellation flag.
+The iterator pairs flags with bodies in wire order. Cranelift and LLVM
+consume the call PC and the exact taken terminator through the shared
+[Poll rules](../../crates/kagari-codegen/src/compact/graph.rs). Root
+liveness and edit checks still use structural sites with cancellation
+disabled. An unchanged escape candidate borrows the original analysis.
+Every committed splice and successful replacement needs fresh analysis.
+The three-slot COFF bytes matched across designs and job counts.
+These figures exclude worker compilation, linking and native execution.
 
 ## K3 · High · Installed AOT still needs shared execution records
 

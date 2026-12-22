@@ -112,6 +112,23 @@ seal and full point facts. Without passes the first seal goes straight
 to the final module vector. Sparse patches retain their existing local
 initializer and binding rules.
 
+Only the final optimized seal hands its checked local declaration set
+to [program verification](../../crates/kagari-mir/src/verify/ownership.rs)
+in module order. The set now overlaps layout and binding comparison,
+then serves the same closure and update checks. No set survives linking.
+Unoptimized programs still collect declarations after those comparisons
+to keep the first error stable.
+
+[Batch 5](../implementation-roadmap.md#review-follow-up-before-20) used
+the admission fixture's `module` helper for 256 single-function modules
+with the first depending on all others. Run serial `optimize_program`
+with default options. Count local declaration builds and peak requested
+Rust heap above the pre-call live value. Builds fell from 768 to 512.
+Each final set had two entries and capacity three with eight-byte IDs.
+All 256 sets overlapped the 448-slot binding table and empty layout
+tables. The peak increment was 272,158 bytes on both runs. Larger layout
+tables can change which phase sets the peak.
+
 The [rustc MIR pass guide](https://rustc-dev-guide.rust-lang.org/mir/passes.html)
 (live edition) orders readers before the query that takes a body. Kagari
 owns the input directly and can move it after validation. An invalid
