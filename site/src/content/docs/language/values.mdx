@@ -14,11 +14,13 @@ used by collections, closures and data models throughout the guide.
 
 ## Two kinds of copying
 
-Scalars, strings, tuples and enums have **value semantics**. Copying an integer
-copies its number. Copying a tuple or enum follows the semantics of each member:
-a member that names an object still names that same object afterward.
+Scalars, strings, tuples, enums and value structs have **value semantics**.
+Copying an integer copies its number. Copying a record declared with
+`value struct`, a tuple or an enum preserves each member's semantics.
+A member that names an object still names that same object afterward.
+See the <a href={page('language/data-model')}>point snapshot example</a>.
 
-Structs, arrays, vectors, maps and sets are **identity-bearing objects**. Assignment,
+Ordinary structs, arrays, vectors, maps and sets are **identity-bearing objects**. Assignment,
 arguments and returns share their identity. Their script storage is managed by a
 tracing garbage collector, not by Rust moves, lifetimes or a script borrow checker.
 You can keep using an object after passing it to an ordinary function.
@@ -116,6 +118,8 @@ Having fields or an object identity supplies no automatic equality implementatio
 `===` asks whether two statically known object operands identify the same object.
 `!==` is its negation. These operators do not call user equality code. Interface
 values cannot use them, even when the hidden payload is an object.
+Value structs have no identity. An ordinary struct keeps its identity
+even when all its fields use `val`.
 
 Deliberately invalid fragment, not a diagnostic transcript:
 

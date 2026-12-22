@@ -3482,8 +3482,8 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 ### VL5. Explicit value structs
 
 **Design for implementation before step 20.** VS00 and VS01 have landed locally.
-VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05 executes the VM. VS06 executes machine paths. VS07 covers publication and SDK access. VS08–VS09 remain open. Only Script `value struct` declarations
-with `val` fields are in scope. The examples use proposed syntax.
+VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05 executes the VM. VS06 executes machine paths. VS07 covers publication and SDK access. VS08 activates source tools and examples. VS09 remains open. Only Script `value struct` declarations
+with `val` fields are in scope. The examples use the implemented syntax.
 Prioritize compact storage and efficient whole-value replacement. Keep
 the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
 and [scale review](implementation-roadmap.md#large-project-roadmap)
@@ -3933,7 +3933,7 @@ the intermediate tail copy above against frame/value.rs.
 
 #### Delivery and validation
 
-VS00–VS07 passed local checks. Continue with VS08.
+VS00–VS08 passed local checks. Continue with VS09.
 Use the VS02 tuple measurements at VS06. Follow
 VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
 build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
@@ -4439,6 +4439,27 @@ same-path empty value Marker with DtoSchema even though a writable
 ordinary Marker with no fields passed. No change to the owned DTO
 boundary. Fixture formatting, structure, workspace formatting, Clippy
 and diff checks passed. Broad matrices remain in CI.
+
+**VS08 tooling.** Independent VS07 review of persistent queries, publication
+and SDK boundaries found no additional defects. The analyzer omitted the
+module-level completion and modifier keyword. Both checks failed before
+the fixes. Five query and five LSP cases now cover the two fixes plus field
+navigation, hover and ordinary receiver actions. Formatter and lint tests
+exercise comments, a named `value`, reads from the base and a whole store.
+CLI diagnostics point at the offending `var` (E0230). The registered
+[example](../examples/syntax/value-struct.kgr) passed check, double format,
+format verification and lint with warnings denied. VM and eager JIT each
+returned 42 for 10 → 12 → 14 → 16 with the original and alias still live.
+
+The Web session and worker recognize opaque `value_struct` results.
+The protocol case, 15 site Node cases, language inventory (297 inputs),
+source example load, 18 focused editor cases and generated grammar check
+passed. Tree-sitter regeneration accounts for the generated C diff.
+TextMate recognizes same-line modifiers, including nested comments.
+The parser-backed tools handle intervening line breaks. Intentional
+layout, incomplete completion and cross-line modifier inputs retain their
+authored bytes. Structure, Rust formatting, workspace Clippy and diff
+checks passed. Site build and editor host matrices remain with CI.
 
 #### Compact layout and replacement acceptance
 

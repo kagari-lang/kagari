@@ -163,6 +163,43 @@ the result. If the call still uses interface dispatch, resolve the declared
 slot in the **edited** program. A successor also has to preserve that
 installation's [dispatch relationships](spec/module-activation.md#compatible-declaration-changes).
 
+## Value struct layout and execution
+
+In the [Point example](../examples/syntax/value-struct.kgr), changing
+`marker.position` is visible through another handle to the marker.
+The earlier Point still has its original coordinates. Three decisions
+implement these [snapshot rules](spec/value-semantics.md#value-struct-snapshots).
+
+1. **Type and fields.** Syntax and HIR preserve the contextual modifier
+   and its span. The declaration header participates in invalidation.
+   Sema distinguishes `TyKind::ValueStruct` even for all-`val` shapes.
+   It checks required containment through stored parameters and resolves
+   methods and protocols. Lowering uses ordinary construction, projection,
+   calls and stores. Independent Compact verification checks the final
+   application and field graph, including agreement of the `0x18` type
+   category across applications of a definition. Logical reference
+   registers can carry snapshots.
+2. **Storage.** Exec derives inhabited applications, field order and
+   [storage recipes](../crates/kagari-exec/src/layout/storage/product.rs)
+   from the installed shapes. Scalar products can be inline in an object
+   field, array or Buffer. A nested recipe refers to its children. Shared
+   references keep their reachability through the traced representation.
+   Std Vec delegates storage and vacancy to its Buffer. Installation keeps
+   the layout of existing instances stable across compatible edits.
+3. **Transport.** The [group selection](../crates/kagari-exec/src/layout/transport.rs)
+   can place a small scalar product in the same words as a tuple. VM and
+   native frames transfer compatible groups directly. Wider values can use
+   a managed carrier while their array elements stay inline. Native escape
+   analysis can forward components from a checked load through reconstruction
+   to a checked store. An observing call or an escaping snapshot can require
+   materialization. Host access and dynamic erasure still use the declared
+   boundary and rooted values.
+
+A method receives the evaluated snapshot. In `points[i] = points[i].shifted(2)`
+the setter commits only after successful evaluation. The compiler preserves
+the target and index evaluation rules even if a callback replaces the
+destination or changes its contents.
+
 ## Browser hosting
 
 [`kagari-web`](../crates/kagari-web/README.md) compiles the existing compiler and

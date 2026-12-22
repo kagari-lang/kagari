@@ -28,7 +28,15 @@ fn semantic_styles_follow_bindings_and_authored_declaration_flavors() {
             .map(|token| token.style)
             .collect::<Vec<_>>()
     };
+    assert_eq!(
+        find("value")
+            .iter()
+            .map(|style| style.kind)
+            .collect::<Vec<_>>(),
+        [Kind::Parameter, Kind::Keyword, Kind::Property]
+    );
     for (name, kind, modifier) in [
+        ("Sample", Kind::Struct, Modifier::Definition),
         ("Handle", Kind::Struct, Modifier::Host),
         ("signal", Kind::Function, Modifier::Native),
         ("Measure", Kind::Trait, Modifier::Declaration),

@@ -313,6 +313,10 @@ fn protocol_uses_lossless_integer_and_opaque_tags() {
             json!({"tag":"opaque", "kind":"tuple"}),
         ),
         (
+            "value struct Id { val value: i32 } fn main() -> Id { Id { value: 42 } }",
+            json!({"tag":"opaque", "kind":"value_struct"}),
+        ),
+        (
             "fn main() -> char { '😀' }",
             json!({"tag":"opaque", "kind":"char"}),
         ),

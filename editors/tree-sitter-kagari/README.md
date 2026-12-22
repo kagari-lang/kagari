@@ -134,7 +134,9 @@ restrictions; syntactic recognition is not executable support.
   not both) are retained as children.
   Trait/impl `associated_type` remains distinct. `native struct` and `host struct`
   use `external_struct_item`, with a `name` field and an optional field-list `body`.
-  `host` is an anonymous token in the modifier position and an identifier elsewhere.
+  `value struct` uses `struct_item` with the optional anonymous `value` token.
+  Both `host` and `value` remain identifiers outside their modifier positions.
+  The compiler checks that all fields of a value struct use `val`.
 - Names: `identifier`, `type_identifier`, `path`, `type_path`, `generic_path`.
   Declaration/member names have `name` fields; ordinary bindings have a `pattern`
   field, including a `path` for a simple name. `function_item` and

@@ -87,6 +87,15 @@ windows and the [Host storage rule](../../crates/kagari-runtime/src/vm/host.rs).
 A new GC barrier or a new transparent carrier would require reviewing
 the edge-store projection at this boundary.
 
+A [value struct](../architecture.md#value-struct-layout-and-execution)
+can occupy several scalar words behind one logical field. Prepared field
+offsets use 32 bits independently of the field ordinal. Array addressing
+uses the installed payload start and aligned stride. For scalar products
+in Buffer, occupancy lives in a separate bitmap so all-zero payloads
+remain usable. The backing allocation includes the bitmap. Moves and
+release must update it even when the payload has zero width. The GC
+follows the physical reference bank and traced elements.
+
 The [JIT projection](../../crates/kagari-bytecode/src/native/jit.rs)
 can defer a complete adjacent run of distinct argument stores, including
 root copies, to a cold fallback. The [shared inliner](../../crates/kagari-codegen/src/compact/graph/inline.rs)

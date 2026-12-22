@@ -155,6 +155,7 @@ fn score(p: Point) -> i32 { height(p) }
 
 | Question | Where it is answered |
 | --- | --- |
+| Where is the modifier in `pub value struct Point`? | The syntax node holds the contextual token in `value_keyword`. HIR records `Struct.is_value` in the header and exposes the original site via `Module::value_modifier_span`. |
 | What was written in `p.y`? | Lowering stores a field-access node with a receiver expression and the written name `y`. It does not scan all structs for a field named `y`. |
 | Which `height` is visible in `score`? | The import graph resolves the `use` leaf to `geometry::height`. The declaration stage retains its identity and source site. Renaming the local import would not change the target's identity. |
 | What does that function accept and return? | Signature checking gives `height` the contract `Point -> i32` without using `height`'s body to discover the answer. |

@@ -7,11 +7,11 @@ mod helpers {
     }
 }
 
-struct Entry {
+value struct Entry {
     /// The stored count.
     val count: i32,
 }
 
-fn use_help(entry: Entry) ->(String, i32) {
+fn use_help(entry: Entry) -> (String, i32) {
     ("文😀", crate::helpers::keep(entry.count))
 }

@@ -747,7 +747,8 @@ value struct View<T> { val data: [T] }
 Both struct forms occupy the same declaration namespace. The category
 applies to every instantiation. Aliases preserve it. The same bounds,
 visibility, named construction, update, pattern, method and derive rules
-apply. Field shape grants no conversion. See [snapshots](value-semantics.md#value-struct-snapshots).
+apply. Field shape grants no conversion. See [snapshots](value-semantics.md#value-struct-snapshots)
+and the [runnable replacement example](../../examples/syntax/value-struct.kgr).
 
 Reject mandatory containment cycles through value fields and tuples.
 Follow expanded aliases, resolved associated outputs and parameters

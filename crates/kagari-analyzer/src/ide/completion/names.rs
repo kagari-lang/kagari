@@ -113,8 +113,20 @@ pub(super) fn in_scope(
     }
     let keywords: &[&str] = match role {
         NameRole::Module => &[
-            "async", "const", "enum", "fn", "impl", "mod", "native", "pub", "static", "struct",
-            "trait", "type", "use",
+            "async",
+            "const",
+            "enum",
+            "fn",
+            "impl",
+            "mod",
+            "native",
+            "pub",
+            "static",
+            "struct",
+            "trait",
+            "type",
+            "use",
+            "value struct",
         ],
         NameRole::Statement => &[
             "async", "await", "const", "false", "fn", "for", "if", "loop", "match", "return",

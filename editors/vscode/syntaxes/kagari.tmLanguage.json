@@ -239,8 +239,8 @@
         { "match": "\\b(as|async|await|break|continue|else|for|if|in|loop|match|return|use|where|while)\\b", "name": "keyword.control.kagari" },
         { "match": "\\b(const|enum|fn|impl|mod|struct|trait|type|val|var)\\b", "name": "storage.type.kagari" },
         {
-          "comment": "Only color host before struct; look ahead through same-line nested block comments.",
-          "match": "\\bhost\\b(?=(?:\\s|(?<comment>/\\*(?:[^*/]++|/(?!\\*)|\\*(?!/)|\\g<comment>)*\\*/))*\\bstruct\\b)",
+          "comment": "Recognize contextual struct modifiers across same-line nested block comments.",
+          "match": "\\b(?:host|value)\\b(?=(?:\\s|(?<comment>/\\*(?:[^*/]++|/(?!\\*)|\\*(?!/)|\\g<comment>)*\\*/))*\\bstruct\\b)",
           "name": "storage.modifier.kagari"
         },
         { "match": "\\b(native|pub|static)\\b", "name": "storage.modifier.kagari" },

@@ -292,5 +292,6 @@ i32 syntax/trait-inheritance.kgr
 i32 syntax/try-protocols.kgr
 i32 syntax/tuple-types.kgr
 i32 syntax/type-inference.kgr
+i32 syntax/value-struct.kgr
 i32 syntax/visibility.kgr
 i32 syntax/where-bounds.kgr

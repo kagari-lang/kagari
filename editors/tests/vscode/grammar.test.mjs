@@ -50,7 +50,7 @@ test('type aliases reuse type declaration scopes without guessing target identit
   region(source, spans, 'Show', 'code', 'variable.other.kagari');
 });
 
-test('native and host declarations use contextual scopes without reserving host', async () => {
+test('contextual struct modifiers keep ordinary identifier uses', async () => {
   const source = await readFile(new URL('../fixtures/mixed-declarations.kgr', import.meta.url), 'utf8');
   const spans = await tokenize(source);
   regionsIn(source, spans, 'native struct Counter', [['native', 'storage.modifier.kagari'],
@@ -61,6 +61,10 @@ test('native and host declarations use contextual scopes without reserving host'
   regionsIn(source, spans, 'native struct host;', [['host', 'entity.name.type.kagari']]);
   regionsIn(source, spans, 'native fn collect', [['native', 'storage.modifier.kagari'],
     ['collect', 'entity.name.function.kagari']]);
+  regionsIn(source, spans, 'pub value struct Wrap', [['value', 'storage.modifier.kagari'],
+    ['struct', 'storage.type.kagari'], ['Wrap', 'entity.name.type.kagari']]);
+  regionsIn(source, spans, 'pub val value: T', [['value', 'variable.other.kagari']]);
+  regionsIn(source, spans, '-> T {\n    value\n}', [['value', 'variable.other.kagari']]);
   region(source, spans, 'identity', 'code', 'entity.name.function.kagari');
 
   const names = 'native fn host();\nfn call_host() { host() }';

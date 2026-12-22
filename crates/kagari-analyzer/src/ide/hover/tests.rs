@@ -163,6 +163,21 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
     let field = SOURCE.find("count))").unwrap();
     assert!(hover_at(&view, file, field - 1, &cancel).unwrap().is_none());
 
+    let ty = SOURCE.rfind("Entry").unwrap();
+    let result = hover_at(&view, file, ty, &cancel).unwrap().unwrap();
+    assert!(
+        result
+            .markdown
+            .starts_with("```kgr\nvalue struct Entry\n```")
+    );
+    let definition = view
+        .queries()
+        .definition_location(file, ty, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.declaration, Some(definition));
+    assert_eq!(definition.range.start, SOURCE.find("Entry").unwrap());
+
     let entry = SOURCE.find("entry: Entry").unwrap();
     let result = hover_at(&view, file, entry, &cancel).unwrap().unwrap();
     assert_eq!(result.range, Span::new(entry, entry + "entry".len()));

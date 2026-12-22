@@ -83,7 +83,7 @@ fn main() -> u64 {
   `-inf` and `-0`. Consumers choose whether/how to turn these into JS numbers.
 - `string`: string `value`, boolean `truncated`.
 - `opaque`: `kind` only (`char`, `tuple`, `range`, `array`, `enum`, `struct`,
-  `gc_handle`, `interface`, `closure`, `host_root`).
+  `value_struct`, `gc_handle`, `interface`, `closure`, `host_root`).
   No graph traversal, heap addresses or retained JS object handles.
 
 Values remain rooted through conversion, then the root and terminal execution

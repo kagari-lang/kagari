@@ -72,10 +72,11 @@ test('declaration/type captures and bracket pairs use syntax, not name guesses',
     ['function', 'run'], ['variable.parameter', 'n:']]) {
     assert.equal(effectiveCapture(found, text.indexOf(value)), name, `${name}: ${value}`);
   }
-  const handles = 'pub host\nstruct Player { pub val host: i32 } native struct host; native fn host();';
+  const handles = 'pub host\nstruct Player { pub val host: i32 } native struct host; native fn host();'
+    + ' value\nstruct Wrap<T> { val value: T }';
   const handleCaptures = captures(handles);
   for (const [needle, scope] of [['host\nstruct', 'keyword'], ['host:', 'property'], ['host;', 'type'],
-    ['host()', 'function']]) {
+    ['host()', 'function'], ['value\nstruct', 'keyword'], ['value:', 'property']]) {
     assert.equal(effectiveCapture(handleCaptures, handles.indexOf(needle)), scope, needle);
   }
   const names = 'fn main() { val isize = 1i64; val usize = 1u64; isize + usize }';

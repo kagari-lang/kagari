@@ -48,6 +48,7 @@ pub(super) fn owned(value: &EntryValue, runtime: &Runtime) -> Result<OwnedResult
         TyKind::Array(_) => "array",
         TyKind::Enum(_) => "enum",
         TyKind::Struct(_) => "struct",
+        TyKind::ValueStruct(_) => "value_struct",
         TyKind::NativeObject(_) => "gc_handle",
         TyKind::Trait(_) => "interface",
         TyKind::Function { .. } => "closure",

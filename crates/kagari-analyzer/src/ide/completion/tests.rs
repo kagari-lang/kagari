@@ -40,6 +40,7 @@ fn incomplete_nested_receiver_offers_accessible_fields_and_trait_methods() {
             ("measure", CompletionKind::Method)
         ]
     );
+    assert_eq!(list.candidates[0].detail.as_deref(), Some("i32"));
     for candidate in &list.candidates {
         let origin = candidate.origin.unwrap();
         assert_eq!(origin.file, file);
@@ -116,6 +117,13 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             .unwrap()
             .unwrap()
     };
+    let module = complete("struct Record", 0);
+    assert!(
+        module
+            .candidates
+            .iter()
+            .any(|item| { item.label == "value struct" && item.kind == CompletionKind::Keyword })
+    );
     let expression = complete("Some(count)", 0);
     let offered = |label, kind| {
         expression
@@ -139,6 +147,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
     ] {
         assert!(offered(name, kind), "missing {name}");
     }
+    assert!(!offered("value struct", CompletionKind::Keyword));
     assert!(!offered("Double", CompletionKind::Function));
     assert!(!offered("hidden", CompletionKind::Function));
 

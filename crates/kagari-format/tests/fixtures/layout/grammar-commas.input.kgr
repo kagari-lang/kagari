@@ -1,4 +1,4 @@
-struct Point {val x: i32,val y: i32}
+#[derive(Debug)]pub value/*tag*/struct Point {pub val x: i32,val y: i32}
 
 fn singleton(pattern:(i32,))->(i32,){
     val (value,)=pattern;

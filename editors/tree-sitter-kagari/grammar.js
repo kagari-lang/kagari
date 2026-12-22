@@ -93,7 +93,7 @@ module.exports = grammar({
     external_struct_item: $ => seq(repeat($.attribute), optional($.visibility), choice('native', 'host'), 'struct',
       field('name', $.type_identifier), optional($.generic_parameters), optional($.type_bounds),
       optional($.where_clause), choice(';', field('body', $.field_declarations))),
-    struct_item: $ => seq(repeat($.attribute), optional($.visibility), 'struct',
+    struct_item: $ => seq(repeat($.attribute), optional($.visibility), optional('value'), 'struct',
       field('name', $.type_identifier), optional($.generic_parameters),
       optional($.where_clause), field('body', $.field_declarations)),
     field_declarations: $ => seq('{', commaSep($.field_declaration), '}'),

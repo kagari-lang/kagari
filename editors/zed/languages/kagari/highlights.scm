@@ -6,6 +6,7 @@
 (function_item name: (identifier) @function)
 (method_item name: (identifier) @function)
 (struct_item name: (type_identifier) @type)
+(struct_item "value" @keyword)
 (external_struct_item name: (type_identifier) @type)
 (external_struct_item "host" @keyword)
 (enum_item name: (type_identifier) @enum)

@@ -4,7 +4,7 @@ trait Reader<T> {
     fn read(self, value: T) -> T;
 }
 
-struct Handle {}
+value struct Handle {}
 
 impl Reader<i32> for Handle {}
 

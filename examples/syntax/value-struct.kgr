@@ -1,0 +1,38 @@
+// Run: cargo run -p kagari-cli -- run examples/syntax/value-struct.kgr
+// Result: main returns 42.
+#[derive(PartialEq)]
+value struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+impl Point {
+    fn shifted(self, dx: i32) -> Point {
+        Point { x: self.x + dx, ..self }
+    }
+}
+
+struct Marker {
+    var position: Point,
+}
+
+fn main() -> i32 {
+    var p = Point { x: 10, y: 3 };
+    val before = p;
+    val value = 2;
+    p = p.shifted(value);
+
+    val marker = Marker { position: p };
+    val alias = marker;
+    val points = [p];
+    points[0] = points[0].shifted(value);
+    val items = Vec::from(points);
+    items.set(0, items[0].shifted(value));
+    alias.position = items[0];
+
+    if marker === alias && marker.position == items[0] && before.x == 10 && before.y == items[0].y {
+        p.x + points[0].x + marker.position.x
+    } else {
+        0
+    }
+}

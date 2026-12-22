@@ -46,9 +46,9 @@ nothing and performs no field read of its own. `Point { .. }` can omit every
 field; explicitly listed fields still require access, even if their subpattern
 is `_`. An inaccessible field may be omitted with rest.
 
-This is different from the expression `Point { ..base }`, which constructs a
-new object using a base. Pattern rest has no operand; an update base requires
-one. Tuples use exact positional shapes: Kagari has no tuple-rest, slice-rest or
+The expression `Point { ..base }` uses a base to construct a new ordinary
+object or a value snapshot, depending on the declaration. Pattern rest
+has no operand. An update base requires one. Tuples use exact positional shapes: Kagari has no tuple-rest, slice-rest or
 Rust reference patterns. `(p)` groups a pattern; `(p,)` matches a one-element tuple.
 
 ## Declare only what cannot fail

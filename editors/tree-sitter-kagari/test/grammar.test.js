@@ -131,7 +131,7 @@ test('async blocks are distinct cold expressions with ordinary postfix and recov
   assert.ok(nodes(broken.rootNode, 'binding_statement').some(n => n.childForFieldName('pattern')?.text === 'after'));
 });
 
-test('native and host structs share declaration syntax with ordinary fields and types', () => {
+test('script and external structs share field syntax without reserving contextual modifiers', () => {
   const file = path.join(__dirname, '../../tests/fixtures/mixed-declarations.kgr');
   const tree = valid(fs.readFileSync(file, 'utf8'));
   const structs = nodes(tree.rootNode, 'external_struct_item');
@@ -144,7 +144,10 @@ test('native and host structs share declaration syntax with ordinary fields and 
   const [field] = nodes(structs[4], 'field_declaration');
   assert.equal(field.childForFieldName('name').text, 'host');
   assert.equal(field.childForFieldName('type').text, 'host');
-  assert.equal(nodes(tree.rootNode, 'struct_item').length, 1);
+  const script = nodes(tree.rootNode, 'struct_item');
+  assert.deepEqual(script.map(node => [node.childForFieldName('name').text,
+    node.children.some(child => child.type === 'value')]), [['Script', false], ['Wrap', true]]);
+  assert.equal(nodes(script[1], 'field_declaration')[0].childForFieldName('name').type, 'identifier');
   assert.equal(nodes(tree.rootNode, 'associated_type_binding')[0].text, 'Item = i32');
   const functions = nodes(tree.rootNode, 'function_item');
   assert.deepEqual(functions.map(node => [node.childForFieldName('name').text, !!node.childForFieldName('body')]),
@@ -153,7 +156,8 @@ test('native and host structs share declaration syntax with ordinary fields and 
   assert.deepEqual(methods.map(node => [node.childForFieldName('name').text, !!node.childForFieldName('body')]),
     [['read', false], ['answer', true], ['new', false], ['inspect', false], ['read', false]]);
   for (const source of ['fn missing();', 'native fn body() {}', 'native struct Alias = i32;',
-    'host fn misplaced();', 'impl T { native fn body(self) {} }']) assert.ok(parse(source).rootNode.hasError, source);
+    'host fn misplaced();', 'native value struct Mixed {}', 'value host struct Mixed {}',
+    'impl T { native fn body(self) {} }']) assert.ok(parse(source).rootNode.hasError, source);
 });
 
 test('module type aliases retain targets and bounds separately from associated types', () => {

@@ -436,6 +436,13 @@ fn patterns_and_struct_update_capture_preserve_usage() {
     assert_eq!(base.reads, 1);
     assert_eq!(base.writes, 0);
     assert!(base.captured);
+    // The update still evaluates its base when all fields are supplied.
+    let value = usage
+        .iter()
+        .find(|binding| binding.declaration.name == "value")
+        .unwrap();
+    assert!(value.mutable && !value.captured);
+    assert_eq!((value.reads, value.writes), (2, 1));
     let read_only: Vec<_> = usage
         .iter()
         .filter(|binding| {

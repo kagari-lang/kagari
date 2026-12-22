@@ -88,8 +88,9 @@ The grammar uses theme scopes, not fixed colors. Cooked text segments, rather
 than their enclosing context, carry string scopes so identifier colors do not
 inherit the outer string. Declaration names and simple explicit type positions
 are contextual captures; comments/newlines between declaration tokens may prevent
-those captures. TextMate scopes `host` as a modifier only when `struct` follows on
-the same line, allowing intervening whitespace and nested block comments.
+those captures. TextMate scopes `host` and `value` as modifiers only when
+`struct` follows on the same line, allowing intervening whitespace and nested
+block comments.
 Arbitrary capitalized identifiers, constructors, generic arguments,
 parameter types and generic/comparison angle brackets are not semantically resolved.
 Binding patterns reuse lexical identifier, separator, operator and recursive brace

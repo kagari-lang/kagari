@@ -33,6 +33,40 @@ Later the closure returns that same point and changes `y` again. The pair and
 array were already initialized from scalar reads, so their saved values remain
 `20` and `22`. Their final sum explains the program's result.
 
+## Keep a point as a snapshot
+
+In this example each position has two immutable coordinates. A marker
+can move by replacing its entire position. A reader can keep the point
+where the marker used to be.
+
+<SourceExample
+  path="examples/syntax/value-struct.kgr"
+  command="cargo run -p kagari-cli -- run examples/syntax/value-struct.kgr"
+  result="The three x coordinates add up to 42. The process exits with status 42."
+/>
+
+Every field of a `value struct` must use `val`. The binding `var p` lets you
+replace the point with `p = p.shifted(value)`. Assigning to `p.x` would
+be an error. The method evaluates its ordinary `self` receiver once,
+calculates a new x and takes y from `..self`. The word `value` is a
+modifier immediately before `struct` and a legal variable name elsewhere.
+
+| Operation | x after the operation |
+| --- | ---: |
+| Save the initial point as `before` | 10 |
+| Replace `p` | 12 |
+| Replace `points[0]` | 14 |
+| Replace `items[0]` and assign it to `alias.position` | 16 |
+
+The two marker bindings refer to one ordinary object. Writing through
+`alias` changes what `marker.position` reads. The earlier points keep
+their coordinates. `PartialEq` supplies the point comparison. Only
+the markers in this example support identity comparison with `===`.
+
+Snapshots are shallow. If a point also held an array of labels, copying
+the point would keep the same array. Changing a label through either
+snapshot would be visible through both.
+
 ## Give alternatives a name
 
 Definition excerpt from the complete example:

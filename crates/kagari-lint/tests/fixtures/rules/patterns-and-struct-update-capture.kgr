@@ -1,5 +1,5 @@
-struct Point {
-    val n: i32
+value struct Point {
+    val n: i32,
 }
 
 fn read() -> i32 {
@@ -9,7 +9,9 @@ fn read() -> i32 {
     val (_, unused) = (4, 5);
     val base = Point { n: 1 };
     val copy = || Point { ..base };
-    read() + stable + copy().n
+    var value = copy();
+    value = Point { n: stable, ..value };
+    read() + value.n
 }
 
 fn capture_pair() -> i32 {

@@ -12,6 +12,11 @@ pub struct Script {
     val value: i32,
 }
 
+#[derive(Debug)]
+pub value struct Wrap<T> {
+    pub val value: T,
+}
+
 pub fn identity<T>(value: T) -> T {
     value
 }

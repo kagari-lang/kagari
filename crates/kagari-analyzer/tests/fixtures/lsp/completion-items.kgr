@@ -1,5 +1,5 @@
 mod store {
-    pub struct Items<T> {
+    pub value struct Items<T> {
         /// The **first** stored value.
         pub val length: T,
         val hidden: T,

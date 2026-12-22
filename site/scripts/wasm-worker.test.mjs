@@ -74,6 +74,8 @@ test('adapter/event validation rejects malformed envelopes and unbounded fields'
     output: Array(16).fill(text), error: { code: 'KG_TEST', severity: 'error', message: text, truncated: false } });
   assert(maximum.length <= LIMITS.responseCharacters, 'raw bound includes maximum diagnostics and JSON escaping');
   assert.equal(parseResponse(maximum).diagnostics.length, 32);
+  const snapshot = { ...emptyResponse('complete'), result: { tag: 'opaque', kind: 'value_struct' } };
+  assert.deepEqual(parseResponse(JSON.stringify(snapshot)), snapshot);
   for (const response of [{}, { ...emptyResponse('complete'), output: ['x'.repeat(LIMITS.messageBytes + 1)] }, { ...emptyResponse('complete'), result: { tag: 'u64', value: 18446744073709551615 } }]) {
     assert.equal(validEvent(event('result', { response })), false);
   }

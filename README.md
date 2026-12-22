@@ -25,6 +25,31 @@ host disable the default features and use `engine.load_bytes(bytes)`. The
 [embedding guide](docs/spec/embedding-api.md) covers registration, ownership,
 cancellation and reload. See the [Rust examples](crates/kagari/examples).
 
+## Records in scripts
+
+An ordinary `struct` has shared identity. Use a `value struct` for an
+immutable record whose fields travel together. A method can return a
+replacement using the usual `self` receiver.
+
+```kagari
+value struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+impl Point {
+    fn shifted(self, dx: i32) -> Point {
+        Point { x: self.x + dx, ..self }
+    }
+}
+```
+
+The [runnable example](examples/syntax/value-struct.kgr) replaces a local,
+an array element, a Vec element and an ordinary object's writable field.
+It keeps an earlier point unchanged. See the
+[snapshot rules](docs/spec/value-semantics.md#value-struct-snapshots)
+for evaluation order and shared references.
+
 ## Project Status
 
 Kagari is still an early language, but the repository now contains an end-to-end implementation slice. The implemented pipeline includes parsing, semantic analysis, IR lowering, bytecode lowering and verification, `.kbc` package and `.kapp` application builds, VM execution, hot-reload validation metadata, host registration boundaries, cooperative cancellation, debugger hooks, and an optional baseline Cranelift JIT backend.

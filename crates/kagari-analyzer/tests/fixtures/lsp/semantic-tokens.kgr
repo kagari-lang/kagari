@@ -6,7 +6,7 @@ trait Measure<T> {
     fn measure(self, offset: T) -> i32;
 }
 
-struct Sample {
+value struct Sample {
     val value: i32,
 }
 

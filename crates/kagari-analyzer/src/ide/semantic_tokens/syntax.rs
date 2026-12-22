@@ -23,6 +23,11 @@ pub(super) fn headers(
         if cancel.check().is_err() || !intersects(node.body_span(), viewport) {
             return false;
         }
+        if let NodeRef::StructDef(item) = node
+            && let Some(span) = item.value_modifier_span()
+        {
+            result.insert((span.start, span.end), Style::new(Kind::Keyword));
+        }
         if let Some((name, style)) = header(node) {
             let span = name.body_span();
             result.insert(

@@ -59,6 +59,10 @@ fn canonical_commas_follow_each_list_role() {
         assert!(after_base.trim_start().starts_with('}'), "{output}");
         assert_eq!(formatted(output, width), *output);
     }
+    assert!(
+        wide.starts_with("#[derive(Debug)]\npub value /*tag*/ struct Point {\n    pub val x: i32,"),
+        "{wide}"
+    );
     assert!(wide.contains("val pair = (1, 2);"), "{wide}");
     assert!(wide.contains("Point { .. } = base"), "{wide}");
 }

@@ -51,7 +51,7 @@ skips later work and final construction, without rolling back completed effects.
 
 ## New outside, shared inside
 
-The update result has a fresh outer identity, so `changed === base` is false.
+For this ordinary struct, the update result has a fresh outer identity, so `changed === base` is false.
 Its scalar slots are independent. Its items field still refers to the same vector,
 so `changed.items !== base.items` is false as well.
 
@@ -63,6 +63,11 @@ right model for the example.
 
 Finally, the contextual update supplies health `20` over a default base. The
 last expression adds it to the shared inventory's `22` and returns `42`.
+
+For a `value struct`, the same evaluation order produces a new
+snapshot. It has no outer identity. A vector field would still refer
+to the same vector. See the
+<a href={page('language/data-model')}>point replacement example</a>.
 
 ## Keep the two uses of dots separate
 

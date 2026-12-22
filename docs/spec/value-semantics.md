@@ -5,9 +5,10 @@ allocation, Rust `Clone`/`PartialEq`, and backend choices do not define semantic
 
 ## Values and identity
 
-Scalars, strings, tuples, and enums (including Option and Result) have value
-semantics. Tuple and enum copies preserve the semantics of each member; copying
-a member that refers to a mutable object does not copy that object. Enum payloads
+Scalars, strings, tuples, [value structs](#value-struct-snapshots) and
+enums (including Option and Result) have value semantics. Aggregate
+copies preserve the semantics of each member. A member referring to a
+mutable object continues to refer to that same object. Enum payloads
 cannot be reassigned in place.
 
 Ordinary structs and arrays have object identity. This includes the Script structs
