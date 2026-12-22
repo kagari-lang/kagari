@@ -171,7 +171,7 @@ fn apply(
         fs::write(&target, &patch.content).expect("write patch");
         original
     };
-    let before = (!patch.expect_ok).then(|| shared.patch_predecessor().expect("patch support"));
+    let before = shared.patch_predecessor().expect("patch support");
     let stage = observe::span(match patch.kind.as_str() {
         "fanout_l0" => "sdk.fanout",
         "additive_decl" => "sdk.addition",
@@ -190,7 +190,7 @@ fn apply(
     if let Some(backup) = backup {
         fs::write(target, backup).expect("restore rejected patch");
     }
-    if let Some(before) = before {
+    if !patch.expect_ok {
         let error = result.expect_err("expected incompatible declaration");
         assert!(
             matches!(&error, Error::Preparation(e)
@@ -203,6 +203,7 @@ fn apply(
         (elapsed, Some(format_error(&error)))
     } else {
         result.unwrap_or_else(|e| panic!("{}: {}", patch.kind, format_error(&e)));
+        assert_ne!(shared.patch_predecessor().expect("published patch"), before);
         (elapsed, None)
     }
 }
@@ -233,6 +234,15 @@ fn reloads(
         got
     };
 
+    // The added declaration has no callers in either checksum. Bind it after
+    // publication and keep using that handle across rejection and recovery.
+    let mut added = None;
+    let check_added = |actor: &mut Runtime, entry: Option<Entry>| {
+        if let Some(entry) = entry {
+            let got = actor.call(entry, (spec.seed,)).expect("call added_helper");
+            assert_eq!(got, mix64(spec.seed, 777));
+        }
+    };
     let mut previous = initial;
     let mut restore = None;
     let mut reports = Vec::new();
@@ -261,6 +271,20 @@ fn reloads(
         if !patch.expect_checksum_change {
             assert_eq!(values, previous, "{}", patch.kind);
         }
+        if patch.kind == "additive_decl" {
+            let module = patch
+                .file
+                .strip_prefix("src/")
+                .and_then(|path| path.strip_suffix(".kgr"))
+                .expect("generated module path")
+                .replace('/', "::");
+            added = Some(
+                shared
+                    .bind::<(i64,), i64>(&format!("{module}::added_helper"))
+                    .expect("new public function"),
+            );
+        }
+        check_added(actor, added);
         previous = values;
         let retained = check_saved(actor);
         reports.push(json!({
@@ -276,11 +300,16 @@ fn reloads(
     let recovery = restore.map(|(reverse, expected)| {
         let (elapsed, _) = apply(shared, root, &reverse, opts.files);
         let (next, broad) = entries.measure(actor, opts);
-        let values = (next.value, broad.map(|r| r.value));
+        let values = (next.value, broad.as_ref().map(|r| r.value));
         assert_eq!(values, expected, "operation after rejection");
+        check_added(actor, added);
         let retained = check_saved(actor);
-        json!({"kind": reverse.kind, "ms": elapsed, "call_ms": next.ms,
-              "checksum": values.0, "broad": values.1, "retained": retained})
+        json!({
+            "kind": reverse.kind, "ms": elapsed, "call_ms": next.ms,
+            "checksum": values.0, "broad": values.1, "retained": retained,
+            "broad_ms": broad.as_ref().map(|r| r.ms),
+            "transfers": next.transfers, "broad_transfers": broad.and_then(|r| r.transfers),
+        })
     });
     (reports, recovery)
 }

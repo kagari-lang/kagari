@@ -1133,11 +1133,46 @@ show three costs to isolate before increasing size.
   generated body work under the same reload rules. The publication
   change alone supplies no timing comparison against the failed DLL.
 
-Next run split and explicit library edit controls, prebuilt and exact
-delivery, then the five cumulative edits, rejected update, recovery
-and retained callers. The full edit and input-factor matrix, resident
-publication and sustained memory attribution remain open. Do not
-extrapolate to 2M or change the provisional 10M goals from these samples.
+The [1M cross-package controls](performance-baseline.md#cross-package-incremental-checks-at-1m)
+passed on the split workspace and explicit library routes. Both roots
+matched forced builds byte for byte on seven edits per route. Explicit
+supplier pairs also matched. Both routes preserved the previous application
+hashes and behavior after rejecting invalid input. Only viewer rebuilt
+on the viewer-only generic demand. Check the actual type argument since
+the total instance count did not change. Parallel groups shared the
+machine. Compare work counts and outputs, not small timing differences.
+
+Exact hits avoided checking and lowering. With only upstream pairs
+ready, each consumer still reconstructed 2,433 supplier files and
+checked 48,288 functions. A shared private edit missed all five explicit
+products. Even when the source route recovered more than 4,000 body
+checks, each affected application still lowered 71,499 functions.
+Prioritize reuse across the checked-body to emitted-code boundary.
+Keep independent supplier admission and authorization. Do not infer
+cache validity from file length or from the presence of a prebuilt pair.
+
+The [resident checks](performance-baseline.md#five-cumulative-updates-at-1m)
+matched independent fresh results after each of five cumulative updates.
+An incompatible sixth edit preserved the predecessor and both calls.
+Restoring the shared salt succeeded. The closure retained its captured
+value and called the current implementation. Since adding an unused
+helper cannot affect either checksum, the
+[worker](../crates/kagari/examples/mega_scale.rs) now checks publication
+advancement, calls the new helper and keeps its binding through rejection
+and recovery. This adds a direct oracle without changing the workload.
+
+With supplied files the isolated VM published in 198–238 ms. The disk
+route reacquired the full package on each request. Keep these separate
+under the [host input contract](spec/embedding-api.md#hot-reload-api).
+The first JIT checksum after the shared salt changed took 12.8 and
+11.8 ms in two loaded runs, with 222 JIT entries instead of 51. Both
+stayed native. Separate adoption and rebind work from subsequent calls
+before attributing this cost. The five-update VM working set grew about
+133 MiB with the closure live. The sample cannot establish a leak.
+
+Keep the full input-factor matrix, retained frames and Futures, native
+retirement, GC and sustained memory attribution open. Do not extrapolate
+to 2M or change the provisional 10M goals from these samples.
 
 Local controls covered the sparse object, deterministic publication,
 cancellation, failed staging, independent bundle verification, a

@@ -226,6 +226,256 @@ uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-single-jitlo
 uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-single-(forced|warm)-leaf-j1-base-r2-0$'
 ```
 
+### Five cumulative updates at 1M
+
+Keep the single-game inputs, seeds, hardware and toolchain above. Use
+the [SDK worker](../crates/kagari/examples/mega_scale.rs) with release
+`stdlib`, adding `jit` for the native run. Keep the CLI and original
+worker binaries at the preceding sample's exact hashes. Additional
+controls rebuild the worker with stronger assertions over `b0b63f448`.
+The generated source and patches are identical. These are single
+observations. Only the supplied-file VM sample ran in isolation.
+Package and JIT runs overlapped independent build checks. The timings
+identify where work occurs, not relative backend speed.
+
+Use one shared installation and one actor with a 512 MiB script heap
+limit. Retain the initial closure and typed handles across the entire
+sequence. After every operation compare `main_checksum` and
+`broad_trace` with source-free runs of independently rebuilt programs.
+The closure must mix the value captured before the first edit with
+the **current** result of its ordinary inner call. The first five rows
+are cumulative. Publication time ends before the next call. Each cell
+shows publication or rejection / first checksum in ms.
+
+| Operation | VM supplied file | VM disk package | Eager JIT supplied file |
+| --- | ---: | ---: | ---: |
+| Leaf 1 | 229.1 / 0.617 | 1,121.8 / 1.130 | 391.7 / 0.522 |
+| Leaf 2 | 203.6 / 0.617 | 1,038.2 / 0.744 | 297.8 / 0.406 |
+| Leaf 3 | 197.6 / 0.597 | 974.7 / 0.617 | 292.8 / 0.405 |
+| Shared core salt | 227.9 / 0.680 | 959.6 / 0.614 | 319.7 / 12.772 |
+| New public helper | 238.2 / 0.686 | 955.3 / 0.607 | 346.3 / 0.851 |
+| Rejected signature | 109.1 / 0.792 | 721.7 / 0.822 | 188.3 / 0.495 |
+| Restore shared salt | 220.9 / 0.598 | 820.0 / 0.630 | 317.7 / 1.312 |
+
+Leaf edits changed both results on each call. Changing the shared
+salt gave 795,267,799 and 550,553,277,365. The fifth edit intentionally
+does not affect either result. A missing publication would pass both
+checks. The stronger worker checks predecessor advancement and calls
+`added_helper` by its newly published path. The incompatible
+`leaf_salt` return type must report a changed installed declaration
+and leave the predecessor, results and closure unchanged. The same new
+helper handle still works after rejection and recovery. Reverting only
+the shared salt restored the third pair of results, 1,526,478,577 and
+563,366,240,504.
+
+The supplied-file VM took 45.531 s through initial compilation and
+installation. It read 32,689,091 bytes during acquisition and made
+no more input reads on the seven operations. The package VM took
+53.862 s initially. It read 261,512,906 bytes across eight acquisitions
+and reused 16,863 unchanged documents. The 38,568 reads took 5.273 s
+total, including initial compilation. Both runs counted 48,294 function
+checks, 71,505 MIR lowerings and six Compact patches including recovery.
+[Reacquisition](spec/embedding-api.md#hot-reload-api) explains substantial
+extra work even when subsequent compilation is selective. The supplied
+file route relies on the host knowing which documents changed.
+
+Sample process working set and private commit every 50 ms. Align samples
+approximately to the broad calls using the trace and elapsed durations
+since the first edit. Values are MiB, rounded. These include compiler
+state, code, caches and allocator slack. A short peak can be missed.
+Process peak comes from the OS and includes compilation.
+
+| VM supplied file | Initial | Leaf 1 | Leaf 2 | Leaf 3 | Shared | Addition | Rejected | Recovery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Working set | 2,651 | 2,718 | 2,755 | 2,759 | 2,781 | 2,785 | 2,785 | 2,807 |
+| Private commit | 2,719 | 2,790 | 2,830 | 2,833 | 2,856 | 2,859 | 2,859 | 2,883 |
+
+Process peaks for VM files, VM package and JIT files were 4,700,
+4,694 and 5,375 MiB. The first five file updates added about 133 MiB
+of VM working set. Rejection changed it by less than 1 MiB. No
+individual object lifetime, leak or steady-state bound can be inferred
+from this window. The closure is still live. Explicit release, GC,
+frame and Future pins and native retirement belong to the sustained
+operation study.
+
+The first eager JIT host took 427.907 s through installation under load.
+On the shared-salt edit the first checksum rose from 0.405 to 12.772 ms.
+A second run with the new helper assertion took 443.973 s through
+installation and reproduced the spike (0.380 to 11.787 ms). Publications
+in that run took 252, 238, 211, 256 and 266 ms. Both runs changed from
+51 to 222 JIT entries on the checksum and from 6,199 to 34,655 on the
+broad call. Neither entered the interpreter for those calls. The second
+run also checked JIT recovery (182 / 28,170 JIT entries, no interpreter
+frames). The [eager update path](../crates/kagari-runtime/src/code/compiled.rs)
+can prepare new entries and queue background rebinding. Counts alone
+do not separate actor adoption, stale direct edges, code preparation
+and execution. Measure these before changing the call path.
+
+The stronger [worker](../crates/kagari/examples/mega_scale.rs) ran at
+5k with both engines and at 1M with VM package and JIT supplied-file
+reload. To reproduce, use the release tools and generator above and
+keep the single clean and forced leaf cases as prerequisites. Generate
+the remaining independent oracles and run both VM modes with
+
+```sh
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-single-forced-patch[2-5]-j1-base-r1-0$'
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-single-(resident|combined)-base-j1-base-r1-obs-0$'
+```
+
+For the supplied-file JIT control, copy the pristine game directory
+and run `scale04_jit run <game>/Kagari.toml --broad --entries --jit --files --reload-spec <game>/reload_patches.json`
+with `KAGARI_OBSERVE` pointing to a new CSV. Compare both results
+after each edit to forced leaf and cumulative patches 2–5, then patches
+5 and 3 for rejection and recovery. The standard driver JIT mode omits
+`--files` and reacquires the whole package instead.
+
+### Cross-package incremental checks at 1M
+
+Use the same [mixed workload and machine](#step-20-on-windows) and
+hash-checked release CLI and VM binaries as the first sample. Test two
+source roots with one job each in game then viewer order. The split
+workspace uses `kg build --app`. The explicit route runs `kgc` on
+rules, combat, inventory and both applications. Each consumer sees
+only the required upstream pairs. The [driver](../scripts/scale04_build.py)
+removes each producer's sources immediately and removes application
+sources before VM execution.
+
+An exploratory run used different directories for the two sides of
+an edit. Even unchanged rules metadata grew by 23 bytes. It contains
+the source path and the package IDs differed. Exclude those cross-path
+comparisons. Keep a fixed absolute scratch path for a layout, its clean
+prime and all forced and warm comparisons. Restore the immutable input
+and verify the clean cache fingerprint each time. Reuse compatible
+single-package checksums across directories only for semantic comparisons.
+
+Each row uses a fresh process per producer and root. Up to six independent
+groups ran concurrently in separate directories, some alongside SDK
+controls or Rust tool builds. Jobs within each group were serial. These
+are **correctness and work-count samples**. Contention varied substantially.
+Even clean split builds ranged from 222 to 331 s across the groups.
+Do not use the differences as speedup or regression estimates. Filesystem
+cache state was uncontrolled. Release CLI, dev scripts, standard providers,
+one observation per cell. Forced builds disabled incremental compilation
+and tracing. The other columns use the traced incremental run. They
+include process startup, validation and publication, excluding harness
+setup, hashing and host execution. Supplier time is already included
+in total wall and CPU. Peak is the largest producer or application
+builder working set within a group. No compiler subprocess was needed.
+Cache size excludes separate library and application output directories.
+
+For prebuilt and delivery, start with the three pairs and remove all
+supplier sources before either root. Prebuilt uses empty local caches.
+Delivery also restores the downstream caches. Compare both against
+the clean output. For unchanged and edited builds include every
+supplier invocation on the explicit route.
+
+| Layout | Edit or control | Forced s | Suppliers s | Game s | Viewer s | Total s | CPU s | Peak MiB | Cache MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Split | unchanged | 293.8 | — | 3.2 | 3.2 | 6.4 | 6.3 | 716 | 125 |
+| Split | leaf | 198.4 | — | 93.5 | 102.1 | 195.6 | 193.9 | 4,590 | 178 |
+| Split | private | 173.9 | — | 95.3 | 96.7 | 192.0 | 190.3 | 4,588 | 178 |
+| Split | signature | 300.4 | — | 127.8 | 148.2 | 276.0 | 273.5 | 4,584 | 178 |
+| Split | constant | 175.8 | — | 95.6 | 82.9 | 178.5 | 176.9 | 4,593 | 178 |
+| Split | generic | 279.5 | — | 117.4 | 102.8 | 220.2 | 217.9 | 4,594 | 178 |
+| Split | trait | 183.3 | — | 94.0 | 94.7 | 188.7 | 185.9 | 4,586 | 178 |
+| Split | specialization | 278.9 | — | 3.2 | 139.0 | 142.2 | 140.6 | 4,586 | 152 |
+| Pairs | unchanged | 151.7 | 3.0 | 2.3 | 2.3 | 7.5 | 7.2 | 1,220 | 590 |
+| Pairs | delivery | — | — | 2.6 | 2.5 | 5.1 | 5.0 | 1,228 | 590 |
+| Pairs | prebuilt | — | — | 64.4 | 67.5 | 131.9 | 130.6 | 4,596 | 53 |
+| Pairs | leaf | 149.1 | 13.2 | 64.0 | 62.5 | 139.7 | 138.1 | 4,596 | 897 |
+| Pairs | private | 200.7 | 32.5 | 83.6 | 83.7 | 199.8 | 197.9 | 4,583 | 1,180 |
+| Pairs | signature | 157.6 | 28.3 | 65.7 | 63.6 | 157.5 | 156.1 | 4,585 | 1,180 |
+| Pairs | constant | 149.4 | 31.0 | 64.6 | 66.0 | 161.5 | 159.5 | 4,600 | 1,180 |
+| Pairs | generic | 150.1 | 28.2 | 60.4 | 60.2 | 148.8 | 147.2 | 4,585 | 1,180 |
+| Pairs | trait | 139.7 | 26.1 | 55.4 | 53.1 | 134.6 | 132.7 | 4,598 | 1,180 |
+| Pairs | specialization | 186.5 | 3.2 | 2.3 | 83.1 | 88.6 | 87.8 | 4,583 | 616 |
+
+### What the edit controls distinguish
+
+The [individual edits](../scripts/scale04_inputs.py) have two independent
+checks. Match both application hashes to the same-layout forced build
+and compare the executed results with single-package controls. Also
+compare both files of every explicit library, including unchanged hits.
+For private helper, signature with edited callers, constant, generic
+template and trait selection, the expected broad deltas are +16, +10,
++44, +650 and +14 respectively. The main checksum stays fixed. The
+generic template contributes 65 calls with an extra 10 per call. The
+leaf affects inventory only and must give the same two new results
+as [the single-package edit](#leaf-edit-in-the-single-package-copies).
+
+The viewer-only edit replaces the `i64` demand with `bool` and changes
+its broad result by one. The game artifact stays byte-identical. For
+both layouts independently read the baseline and edited KAPP through
+[`verify_executable`](../crates/kagari-bytecode/src/artifact.rs).
+Filter the verified function identities to `apply` with one argument.
+All retain `Kind0`. Only edited viewer has `Bool` instead of `I64`.
+The count of 6,432 generic bodies alone misses this distinction.
+
+An incompatible `leaf_salt` return type must fail compilation with
+`E0229` at that function. Both layouts rejected forced and warm builds
+and ran both previous products with their original hashes and results after the
+warm rejection. Split rejected in 39.7 / 43.3 s and explicit libraries
+in 23.9 / 9.8 s (forced / warm). This source type error differs from
+the installed-declaration check in the resident test.
+
+### Work remaining on a cache miss
+
+Each unchanged split root still parsed 2,435 inputs and independently
+verified its artifact. Neither performed body checks or MIR lowering.
+After a leaf or private edit, game and viewer hit 4,111 / 4,096
+checked bodies and performed 44,177 / 44,192 function checks. A public
+signature edit reduced hits to 295 / 294 (47,993 / 47,994 checks).
+Trait selection also gave 295 / 294 hits (47,994 / 47,995 checks).
+Constant and generic edits hit 4,107 / 4,090 and 4,096 / 4,100.
+The [reader](../crates/kagari-cli/src/project/store/sessions.rs)
+consumes per-package histories. Hits across them can exceed the
+4,096 records retained in one new generation. For the leaf, both
+roots together read 41,704,965 session bytes and wrote 41,704,084.
+
+All six shared or library edits reached both applications. In both
+layouts each rebuilt root lowered 71,499 functions, or 71,500 after
+adding the trait method. Only viewer rebuilt for the new specialization.
+Game had an exact hit. On the explicit route the three libraries also
+hit. Changing the inventory leaf instead hit rules and combat and
+recompiled inventory. The five shared-supplier edits rebuilt all
+five packages, including the private change.
+
+With three prebuilt pairs but empty downstream caches, **each**
+application read 563,430,339 supplier bytes. Game reconstructed 2,433
+supplier syntax files (2.39 s reconstruction), spent 20.56 s in pair
+verification, and counted 48,288 function checks. Viewer counted the
+same files and checks. Exact delivery skipped reconstruction and
+function checks but still read the same six upstream files per root.
+[Library capture](../crates/kagari-cli/src/standalone/libraries.rs)
+precedes the [cache lookup](../crates/kagari-cli/src/standalone.rs).
+For both roots combined, exact delivery read 55,167,713 cache bytes
+and wrote 55,167,633 bytes to the store. With empty caches they wrote
+55,167,713 cache bytes. Cache and store counters overlap.
+
+For the explicit leaf, suppliers and applications together read
+1,135,666,402 upstream bytes and 296,180,018 cache bytes and wrote
+322,418,178 cache bytes. The output directory, including restored
+products and caches, occupied 1,237,196,168 bytes after rules and
+combat and 1,504,446,633 after inventory. For the private edit the
+three checkpoints were 1,241,371,312, 1,533,148,420 and 1,800,398,885
+bytes. There were no cache reads for those exact products and
+618,484,269 cache bytes were written. Counts are logical bytes seen
+by the driver and compiler, independent of filesystem cache activity.
+
+To reproduce the controls serially, use the same binaries and clean
+prerequisites as the [CLI sample](#reproduce-the-cli-sample). Within
+one fresh series keep the work path fixed. The following filters
+select the single-package oracles and paired controls. Inspect the
+`processes` and `stages` views of [the report](../scripts/report_scale04.py).
+Compare the two supplier member hashes as well as application hashes.
+The serial commands reproduce the checks without the concurrent load.
+
+```sh
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-single-forced-(leaf|private|signature|constant|generic|trait|specialization|invalid_rollback)-j1-base-r2-0$'
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-(split|pairs)-forced-(base|leaf|private|signature|constant|generic|trait|specialization|invalid_rollback)-j1-base-r2-0$'
+uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-((split|pairs)-warm-(base|leaf|private|signature|constant|generic|trait|specialization|invalid_rollback)|pairs-(prebuilt|delivery)-base)-j1-base-r2-obs-0$'
+```
+
 ## Built-in derive on Windows
 
 **22 December 2026, focused samples.** Compare an ordinary hand-written
