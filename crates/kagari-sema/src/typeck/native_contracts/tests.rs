@@ -250,6 +250,12 @@ fn closed_provider_types_use_the_checked_nominal_environment() {
     let cancel = CancellationToken::default();
     let validate = fixture.checked.provider_type_validator(&cancel).unwrap();
     assert_eq!(validate(&fixture.receiver()), Ok(()));
+    let ordinary = fixture.nominal(fixture.good.clone(), vec![]);
+    assert_eq!(validate(&Ty::structure(ordinary.clone())), Ok(()));
+    assert_eq!(
+        validate(&Ty::value_struct(ordinary)),
+        Err(DefinitionReferenceError::InvalidContract)
+    );
     let bounded = fixture.id(DefinitionKind::Struct, "Bounded");
     let invalid = Ty::structure(fixture.nominal(bounded, vec![Ty::builtin(BuiltinType::Bool)]));
     assert_eq!(

@@ -146,6 +146,9 @@ fn validate_shape(
                 let arity = match ty.kind() {
                     TyKind::Struct(_) | TyKind::ValueStruct(_) => catalog
                         .structure(&instance.declaration)
+                        .filter(|contract| {
+                            contract.is_value == matches!(ty.kind(), TyKind::ValueStruct(_))
+                        })
                         .map(|contract| contract.generic_params.len()),
                     TyKind::Enum(_) => catalog
                         .enumeration(&instance.declaration)

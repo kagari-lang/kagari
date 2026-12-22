@@ -4014,6 +4014,15 @@ destructuring. All three affected fixtures passed kg fmt and its check.
 Structure, formatting, workspace Clippy and diff checks passed. Full
 workspace and platform coverage remain CI-only.
 
+**VS03 independent review.** Both reviewers identified a provider
+category mismatch. With the existing `Good` ID, the forged value
+constructor passed `closed_provider_types_use_the_checked_nominal_environment`
+because both forms use DefinitionKind::Struct. Compare the checked
+category during the existing application shape lookup. The same test
+now admits only the matching application. It passed together with the
+nominal contract, derived bounds and category edit controls, structure,
+format, workspace Clippy and diff checks.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results
