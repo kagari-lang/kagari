@@ -99,6 +99,13 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 answers.insert((name, round), (expected as f64).to_bits());
             }
         }
+    } else if suite.is_empty() {
+        for round in -2..11 {
+            // Alternating bases 1 and 2 raised to -2 give exact binary fractions.
+            let tail = if (round + 23) & 1 == 0 { 1.0 } else { 0.25 };
+            let sum = f64::from(n / 2) * 1.25 + f64::from(n % 2) * tail;
+            answers.insert(("powival", round), sum.to_bits());
+        }
     } else if suite == "migration" {
         for round in -2..11 {
             let seed = round + 23;
@@ -139,6 +146,20 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             (work.helpers, work.native_calls, work.leaves),
                             (0, 0, 0),
                             "{name}"
+                        );
+                    } else if suite.is_empty() && matches!(name, "sinval_lib" | "powival_lib") {
+                        // Only the installed VM and JIT can select sin directly.
+                        // Offline Std calls and the generic powi control use Native.
+                        let calls = if mode == "aot" || name == "powival_lib" {
+                            n as usize
+                        } else {
+                            0
+                        };
+                        let helpers = if mode == "vm" { 0 } else { calls };
+                        assert_eq!(
+                            (work.helpers, work.native_calls, work.leaves),
+                            (helpers, calls, 0),
+                            "{mode} {name} round {round}"
                         );
                     }
                     v?

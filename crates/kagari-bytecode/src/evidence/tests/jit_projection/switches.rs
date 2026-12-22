@@ -102,6 +102,53 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
 }
 
 #[test]
+fn a_folded_table_releases_space_for_eliminated_blocks() {
+    let cancel = CancellationToken::default();
+    let n = 512;
+    let mut program = program();
+    add_body(&mut program, 0, "lookup", I32);
+    let body = &mut program.functions[0];
+    body.signature.params.push(Ty::builtin(I32));
+    body.scalars.push(SlotType::Value(Ty::builtin(I32)));
+    body.switches.push(SwitchTable {
+        default: 1 + 2 * n,
+        cases: (0..n)
+            .map(|i| SwitchCase {
+                choice: TypedConstant {
+                    ty: I32,
+                    value: ConstantOperand::I32(i),
+                },
+                offset: 1 + 2 * i,
+            })
+            .collect(),
+    });
+    emit(body, Opcode::Switch, Operands::Index { reg: 0, index: 0 });
+    for i in 0..n {
+        emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: i + 1 });
+        emit(
+            body,
+            Opcode::Jump,
+            Operands::Jump {
+                offset: i64::from(2 * (n - i) - 1),
+            },
+        );
+    }
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel).unwrap();
+    let ScalarTerminator::Select(selection) = &body.blocks[0].terminator else {
+        panic!("expected one dense selection");
+    };
+    assert_eq!(
+        selection.values.as_ref(),
+        (1..=n).collect::<Vec<_>>().as_slice()
+    );
+    assert_eq!(body.blocks.len(), 3);
+    // Leave allocator rounding unspecified, but no room for the original arms.
+    assert!(body.blocks.capacity() < n as usize);
+}
+
+#[test]
 fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
     let cancel = CancellationToken::default();
     let mut program = program();

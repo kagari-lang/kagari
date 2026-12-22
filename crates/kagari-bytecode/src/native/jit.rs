@@ -556,6 +556,9 @@ impl Projection<'_> {
                 terminator,
             });
         }
+        // Folding can replace many source blocks with a single selection.
+        // Cold inputs retain the emitted graph after projection scratch is gone.
+        blocks.shrink_to_fit();
         let mut ssa = self.definitions.finish(&mut blocks, self.cancel)?;
         ssa.local_roots = roots::derive(self.flow, self.code, self.function, true, self.cancel)
             .map_err(|error| match error {

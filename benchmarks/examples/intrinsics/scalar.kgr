@@ -417,6 +417,18 @@ pub fn sqrtval_fn(n: i32, seed: i32) -> f64 {
     acc
 }
 
+// Keep a general Native math call beside the installed scalar leaves.
+pub fn powival_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val x = (((i + seed) & 1) + 1) as f64;
+        acc += x.powi(-2i32);
+        i += 1;
+    }
+    acc
+}
+
 fn helper_sinval(x: f64) -> f64 {
     x.sin()
 }

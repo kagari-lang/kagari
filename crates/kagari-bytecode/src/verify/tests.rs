@@ -1,5 +1,6 @@
 mod access;
 mod async_cases;
+mod control;
 mod numeric_cases;
 mod park_cases;
 mod tail_cases;
@@ -290,61 +291,6 @@ fn expanded_layout_keys_are_bounded_before_comparing_duplicate_definitions() {
         VerifiedCompactProgram::new(program, &CancellationToken::default()).unwrap_err(),
         VerifyError::Limit("expanded type"),
     );
-}
-
-#[test]
-fn a_local_initialized_on_only_one_branch_is_not_readable_at_the_join() {
-    let mut program = fixture(&[BuiltinType::Bool], &[BuiltinType::I32], BuiltinType::I32);
-    let body = &mut program.functions[0];
-    emit(
-        body,
-        Opcode::JumpIfTrue,
-        Operands::Branch {
-            condition: 0,
-            offset: 2,
-        },
-    );
-    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 7 });
-    let ret = with_origin(body, Opcode::ReturnScalar, Operands::A { a: 1 });
-    body.debug.locals.push(DebugLocal {
-        name: "joined".into(),
-        bank: SlotBank::Scalar,
-        slot: 1,
-        pcs: ret..ret + 1,
-    });
-    // Optional checks cannot mask an invalid executable read at that point.
-    assert_matches!(
-        VerifiedCompactProgram::new(program.clone(), &CancellationToken::default()),
-        Err(VerifyError::InvalidProduct {
-            reason: "read of uninitialized local",
-            ..
-        })
-    );
-
-    // Replace the explicit read with a watch on the same join.
-    let body = &mut program.functions[0];
-    body.signature.result = Ty::builtin(BuiltinType::Unit);
-    body.words[ret as usize] = encode(Opcode::ReturnUnit, Operands::None)
-        .unwrap()
-        .as_words()[0];
-    let admitted =
-        VerifiedCompactProgram::new(program.clone(), &CancellationToken::default()).unwrap();
-    assert!(admitted.program().functions[0].debug.locals.is_empty());
-    assert_eq!(
-        admitted.program().functions[0].debug.origins,
-        program.functions[0].debug.origins
-    );
-    // With both edges reaching the load, the watch is definitely assigned.
-    program.functions[0].words[0] = encode(
-        Opcode::JumpIfTrue,
-        Operands::Branch {
-            condition: 0,
-            offset: 1,
-        },
-    )
-    .unwrap()
-    .as_words()[0];
-    assert!(check(&program).is_ok());
 }
 
 fn call_fixture() -> CompactProgram {

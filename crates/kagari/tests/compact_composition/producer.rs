@@ -195,6 +195,25 @@ fn instrument_a_branch_and_allocating_call_without_source() {
                 ),
                 tick,
             ],
+            // Slot 2 is true. Take one branch to the next word and fall
+            // through the other, keeping the comparison and sum live.
+            _ if matches!(op.opcode, Opcode::EqI32 | Opcode::AddI32) => {
+                let branch = if op.opcode == Opcode::EqI32 {
+                    Opcode::JumpIfTrue
+                } else {
+                    Opcode::JumpIfFalse
+                };
+                vec![
+                    (op.opcode, op.operands),
+                    (
+                        branch,
+                        Operands::Branch {
+                            condition: 2,
+                            offset: 1,
+                        },
+                    ),
+                ]
+            }
             // Enlarge the skipped block. A stale displacement now enters Trap.
             _ if op.opcode == Opcode::Trap => vec![tick, (op.opcode, op.operands)],
             _ => vec![(op.opcode, op.operands)],

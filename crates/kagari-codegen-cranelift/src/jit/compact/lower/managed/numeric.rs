@@ -1,6 +1,6 @@
 //! Scalar results stay in SSA. Only bad clamp bounds need a fault edge.
 use super::{BodyLowering, abi};
-use crate::internal_error;
+use crate::{internal_error, jit::compact::origins::Output};
 use cranelift_codegen::ir::{
     InstBuilder, Value,
     condcodes::{FloatCC, IntCC},
@@ -37,9 +37,9 @@ impl BodyLowering<'_> {
             NumericMethod::Math(width, op) => {
                 // Process addresses belong only to in-process images. Offline
                 // Core selection has no authority over optional Std bindings.
-                if self.maps.is_none() {
+                let Output::Image(_) = self.output else {
                     return Err(BackendCompileError::unsupported("process-local math leaf"));
-                }
+                };
                 let (carrier, target) = match width {
                     FloatType::F32 => (types::F32, op.f32() as *const ()),
                     FloatType::F64 => (types::F64, op.f64() as *const ()),

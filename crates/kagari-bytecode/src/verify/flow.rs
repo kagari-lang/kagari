@@ -117,7 +117,17 @@ pub(super) enum Control {
 }
 
 impl Control {
-    pub(super) fn successors(&self, next: usize) -> impl Iterator<Item = usize> + '_ {
+    // Switch targets are already distinct and back edges go strictly backwards.
+    // Only a forward branch can deliver the same state twice to one destination.
+    pub(super) fn destinations(&self, next: usize) -> impl Iterator<Item = usize> + '_ {
+        match self {
+            Self::Branch(target) if *target == next => Self::Next.successors(next),
+            _ => self.successors(next),
+        }
+    }
+
+    // Sealing keeps both arms in execution order, even when they coincide.
+    fn successors(&self, next: usize) -> impl Iterator<Item = usize> + '_ {
         let (first, second, rest): (_, _, &[_]) = match self {
             Self::Next => (Some(next), None, &[]),
             Self::Stop => (None, None, &[]),
@@ -348,7 +358,7 @@ pub(super) fn verify(
             if next < steps.len() && leader[next] == Leader::Interior {
                 leader[next] = Leader::Split;
             }
-            for successor in step.control.successors(next) {
+            for successor in step.control.destinations(next) {
                 leader[successor] = match leader[successor] {
                     Leader::Interior | Leader::Split => Leader::Single,
                     Leader::Single | Leader::Merge => Leader::Merge,
@@ -418,7 +428,7 @@ pub(super) fn verify(
         }
         let mut successors = steps[range.end - 1]
             .control
-            .successors(range.end)
+            .destinations(range.end)
             .peekable();
         while let Some(successor) = successors.next() {
             if successors.peek().is_none() {
@@ -714,6 +724,15 @@ impl VerifiedFlow {
 
     pub(crate) fn clean_entry(&self, block: usize) -> bool {
         self.blocks[block].staged.staged_refs.is_none()
+    }
+
+    // Predecessor analyses need one transfer per source, unlike incoming counts.
+    pub(super) fn destinations(&self, block: usize) -> &[u32] {
+        let edges = self.successors(block);
+        match edges {
+            [a, b] if a == b => &edges[..1],
+            _ => edges,
+        }
     }
 
     pub(crate) fn successors(&self, block: usize) -> &[u32] {

@@ -61,7 +61,7 @@ impl Edges {
     fn new(flow: &VerifiedFlow, cancel: &CancellationToken) -> Result<Self, Cancelled> {
         let mut predecessors = vec![Vec::new(); flow.len()];
         for block in 0..flow.len() {
-            for &next in flow.successors(block) {
+            for &next in flow.destinations(block) {
                 cancel.check()?;
                 predecessors[next as usize].push(block);
             }

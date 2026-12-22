@@ -142,7 +142,7 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             sites[id] = start..site;
-            for successor in steps[range.end - 1].control.successors(range.end) {
+            for successor in steps[range.end - 1].control.destinations(range.end) {
                 predecessors.edge(id, flow.block_index(successor), budget)?;
             }
         }

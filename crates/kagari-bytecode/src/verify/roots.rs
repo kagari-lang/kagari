@@ -133,7 +133,7 @@ pub(crate) fn derive(
         let mut predecessors = Predecessors::new(flow.len())?;
         for block in 0..flow.len() {
             budget.check()?;
-            for &next in flow.successors(block) {
+            for &next in flow.destinations(block) {
                 predecessors.edge(block, next as usize, &mut budget)?;
             }
         }

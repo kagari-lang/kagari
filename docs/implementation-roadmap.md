@@ -898,6 +898,45 @@ combines module summaries before backend work. Kagari also needs explicit
 provider identity, source rebinding and current root demand. Keep these
 inputs in the compiler boundary.
 
+### Review follow-up before 20
+
+1. **Restore verification and bound retained JIT data · 08, 10, NI07.**
+   **Locally verified.** The 617-word conditional
+   went from a verification work limit to admission with the same 72,448
+   units. Leader discovery, state transfer and predecessor analyses visit
+   a shared destination once. Both ordered arms and incoming counts remain.
+   The [verifier controls](../crates/kagari-bytecode/src/verify/tests/control.rs)
+   cover the live window, condition type, a genuine join and Watch fallback.
+   Rewritten source-free calls exercise taken and untaken arms in VM and JIT.
+
+   [Switch projection](../crates/kagari-bytecode/src/native/jit.rs)
+   keeps the checked reservation and shrinks once after emission. For 8,
+   64 and 512 consecutive keys the three emitted blocks retained 3 slots
+   each, down from 10, 66 and 514. At 72 B per slot the largest case
+   released 36,792 B of vector capacity. With keys spaced by two, all
+   514 blocks remained. Growing on emission instead peaked at 4 slots
+   for the folded case but 1,024 for the unfolded case, versus 514 for
+   both with preallocation. These are vector capacities only. The
+   [regression](../crates/kagari-bytecode/src/evidence/tests/jit_projection/switches.rs)
+   checks the selected values without requiring exact allocator rounding.
+
+   [NI07](native-execution-architecture-design.md#ni07-scalar-math) now
+   requires image output for a process address. Installed provider and
+   width checks remain. Run `cargo run --locked -p kagari-bench --example intrinsics --features jit-dump -- 9`.
+   On first and warm calls, VM and JIT `sinval_lib` recorded zero helpers,
+   general Native calls and leaf bridges. The `powival_lib` control made
+   nine general calls in both engines and nine helpers only in JIT.
+   Offline Cranelift AOT made nine helper and nine general calls for
+   each operation. All leaf bridge counts were zero.
+
+   Windows x64, i9-12900K, Rust 1.100.1 MSVC, workspace test and dev
+   profiles, default Cargo parallelism, warm build cache, fresh products
+   and one AOT worker. Focused bytecode, Cranelift and `jit-entry-counts,stdlib`
+   integration checks passed, including residual Switch edges, loops,
+   roots, suspension and VL5 snapshots across calls and publication.
+   No timing or RSS claim. Full workspace tests and platform coverage
+   remain with CI.
+
 ### Scale and sustained operation
 
 | Step | Required evidence |

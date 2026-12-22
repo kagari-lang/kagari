@@ -231,7 +231,10 @@ fn lower_context(
     let mut lower = BodyLowering {
         cancel_flag,
         pending,
-        maps: output.maps(),
+        output: match output {
+            Output::Standalone => Output::Standalone,
+            Output::Image(maps) => Output::Image(maps),
+        },
         plan,
         cancel,
         flow: Flow::new(&mut builder, body, ingress, cancel)?,
@@ -293,7 +296,7 @@ enum Ingress {
 
 struct BodyLowering<'a> {
     cancel_flag: Option<ir::Value>,
-    maps: Option<&'a mut Maps>,
+    output: Output<'a>,
     plan: &'a Plan,
     cancel: &'a CancellationToken,
     flow: Flow<'a>,
@@ -785,7 +788,7 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn position(&mut self, pc: usize) -> Option<(&mut Maps, u32)> {
-        let maps = self.maps.as_deref_mut()?;
+        let maps = self.output.maps()?;
         fn position(maps: &mut Maps, working: &WorkingSet, key: usize) -> u32 {
             let (body, caller) = match working.scope(key) {
                 Some(scope) => (
@@ -843,7 +846,7 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn mark_call(&mut self, call: ir::Inst, site: Transition) {
-        if let Some(maps) = &mut self.maps {
+        if let Some(maps) = self.output.maps() {
             maps.tag(self.builder.func, call, site);
         }
     }
