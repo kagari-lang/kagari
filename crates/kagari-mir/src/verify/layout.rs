@@ -11,14 +11,23 @@ use kagari_exec::{
         verify::{self as abi_verify, private_types},
     },
     host, layout,
-    layout::{LayoutValidationError, validate_layouts},
+    layout::{
+        EnumLayout, LayoutIndex, LayoutValidationError, StructLayout, validate_struct_layouts,
+    },
 };
 use std::iter;
+
+pub(super) struct ModuleIndex<'a> {
+    pub module: &'a MirModule,
+    pub named: NamedDeclarationIndex<'a>,
+    pub structures: LayoutIndex<'a, StructLayout>,
+    pub enumerations: LayoutIndex<'a, EnumLayout>,
+}
 
 pub(super) fn verify<'a>(
     module: &'a MirModule,
     context: Context<'_>,
-) -> Result<NamedDeclarationIndex<'a>, MirVerificationError> {
+) -> Result<ModuleIndex<'a>, MirVerificationError> {
     host::validate(
         &module.external_types,
         &module.abi.public_items,
@@ -168,22 +177,32 @@ pub(super) fn verify<'a>(
     {
         return Err(context.error(Error::InvalidEnumLayout));
     }
-    validate_layouts(&module.structures, context.cancel).map_err(|error| {
-        context.error(match error {
-            LayoutValidationError::Invalid => Error::InvalidStructLayout,
-            LayoutValidationError::Limit { resource, limit } => Error::Limit { resource, limit },
-            LayoutValidationError::Cancelled => Error::Cancelled,
-        })
-    })?;
-    layout::validate_enum_layouts(&module.enumerations, &module.structures, context.cancel)
-        .map_err(|error| {
+    let structures =
+        validate_struct_layouts(&module.structures, context.cancel).map_err(|error| {
             context.error(match error {
-                LayoutValidationError::Invalid => Error::InvalidEnumLayout,
+                LayoutValidationError::Invalid => Error::InvalidStructLayout,
                 LayoutValidationError::Limit { resource, limit } => {
                     Error::Limit { resource, limit }
                 }
                 LayoutValidationError::Cancelled => Error::Cancelled,
             })
         })?;
-    Ok(named)
+    let enumerations = layout::validate_enum_layouts(
+        &module.enumerations,
+        &structures,
+        context.cancel,
+    )
+    .map_err(|error| {
+        context.error(match error {
+            LayoutValidationError::Invalid => Error::InvalidEnumLayout,
+            LayoutValidationError::Limit { resource, limit } => Error::Limit { resource, limit },
+            LayoutValidationError::Cancelled => Error::Cancelled,
+        })
+    })?;
+    Ok(ModuleIndex {
+        module,
+        named,
+        structures,
+        enumerations,
+    })
 }

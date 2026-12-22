@@ -16,10 +16,7 @@ use kagari_exec::{
     abi::representation::ValueType,
     contracts::{self, ContractError},
     effects::EffectSet,
-    exec_types::{
-        inherent::executable_signature_matches,
-        named::verify::{NamedDeclarationIndex, signature_matches},
-    },
+    exec_types::{inherent::executable_signature_matches, named::verify::signature_matches},
 };
 use kagari_types::{
     scalar::BuiltinType as Builtin,
@@ -238,7 +235,7 @@ pub(crate) fn verify_local(
     context.check_cancel()?;
     let _stage = observe::span("mir.verify");
     observe::count("mir.verified_functions", module.functions.len());
-    let named = layout::verify(&module, context)?;
+    let checked = layout::verify(&module, context)?;
     let mut interfaces = HashSet::new();
     for instance in &module.interface_instances {
         context.check_cancel()?;
@@ -311,9 +308,8 @@ pub(crate) fn verify_local(
     let mut analyses = Vec::new();
     for function in &module.functions {
         analyses.push(verify_function(
-            &module,
+            &checked,
             function,
-            &named,
             Context {
                 function: Some(function.id),
                 span: Some(function.debug.source_span),
@@ -422,18 +418,17 @@ impl Context<'_> {
 }
 
 fn verify_function(
-    module: &MirModule,
+    checked: &layout::ModuleIndex<'_>,
     function: &MirFunction,
-    named: &NamedDeclarationIndex<'_>,
     context: Context<'_>,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
     if !executable_signature_matches(
-        &module.abi.public_items,
+        &checked.module.abi.public_items,
         &function.instance,
         &function.semantic,
         context.cancel,
     ) || !signature_matches(
-        named.get(&function.instance.declaration).copied(),
+        checked.named.get(&function.instance.declaration).copied(),
         &function.instance,
         &function.semantic,
         context.cancel,
@@ -462,7 +457,7 @@ fn verify_function(
     verify_frame(function, context)?;
     types::verify_frame(function, context)?;
     let mut budget = Budget::default();
-    let tuple_fields = verify_body(function, module, context)?;
+    let tuple_fields = verify_body(function, checked, context)?;
     if function
         .params
         .iter()
@@ -564,7 +559,7 @@ fn verify_frame(function: &MirFunction, context: Context<'_>) -> Result<(), MirV
 
 fn verify_body(
     function: &MirFunction,
-    module: &MirModule,
+    checked: &layout::ModuleIndex<'_>,
     context: Context<'_>,
 ) -> Result<TupleFields, MirVerificationError> {
     let mut definitions = Definitions::new(function, context)?;
@@ -625,7 +620,7 @@ fn verify_body(
                 context.value(function, dst)?;
                 definitions.instruction(function, instruction, dst, context)?;
             }
-            operation::verify(module, function, instruction, context)?;
+            operation::verify(checked, function, instruction, context)?;
             if let Instruction::Call { dst, .. } | Instruction::Await { dst, .. } = instruction
                 && *dst == OperationResult::Diverges
                 && (index + 1 != block.instructions.len()

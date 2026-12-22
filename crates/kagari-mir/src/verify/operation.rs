@@ -6,7 +6,7 @@ use crate::{
     },
     verify::{
         Context, MirVerificationError, MirVerificationErrorKind as Error, constant_fits,
-        suspension::invalid_retained_slot,
+        layout::ModuleIndex, suspension::invalid_retained_slot,
     },
 };
 use kagari_exec::{
@@ -26,11 +26,12 @@ use kagari_types::{
 use std::collections::HashSet;
 
 pub(super) fn verify(
-    module: &MirModule,
+    checked: &ModuleIndex<'_>,
     function: &MirFunction,
     instruction: &Instruction,
     context: Context<'_>,
 ) -> Result<(), MirVerificationError> {
+    let module = checked.module;
     let contract = |error| context.error(Error::Contract(error));
     let exact = |value, ty: &Ty, reason| expect_value(function, value, ty, reason, context);
     let value_ty = |value: MirValue| match function.temp_type(value.temp) {
@@ -41,8 +42,10 @@ pub(super) fn verify(
     // layout supplies the category. Compare the existing register type
     // without allocating a second application for every field access.
     let struct_operand = |value: MirValue, owner: &NominalTy, reason, error| {
-        let layout = module
-            .structure(owner)
+        let layout = checked
+            .structures
+            .get(&(&owner.declaration, owner.arguments.as_slice()))
+            .copied()
             .ok_or_else(|| context.error(error))?;
         let actual = value_ty(value)?;
         context.expect(value.ty, semantic_representation(actual), reason)?;
@@ -663,14 +666,10 @@ pub(super) fn verify(
                 &Ty::enumeration(enumeration.clone()),
                 "enum destination",
             )?;
-            let variant = module
+            let variant = checked
                 .enumerations
-                .iter()
-                .find(|layout| {
-                    layout.declaration == enumeration.declaration
-                        && layout.arguments == enumeration.arguments
-                })
-                .and_then(|layout| layout.variants.get(*variant).cloned())
+                .get(&(&enumeration.declaration, enumeration.arguments.as_slice()))
+                .and_then(|layout| layout.variants.get(*variant))
                 .ok_or_else(|| context.error(Error::InvalidEnumInitializer))?;
             if fields.len() != variant.payload.len() {
                 return Err(context.error(Error::InvalidEnumInitializer));
@@ -692,14 +691,10 @@ pub(super) fn verify(
                 "enum pattern value",
             )?;
             exact(*dst, &Ty::builtin(BuiltinType::Bool), "enum pattern result")?;
-            module
+            checked
                 .enumerations
-                .iter()
-                .find(|layout| {
-                    layout.declaration == enumeration.declaration
-                        && layout.arguments == enumeration.arguments
-                })
-                .and_then(|layout| layout.variants.get(*variant).cloned())
+                .get(&(&enumeration.declaration, enumeration.arguments.as_slice()))
+                .and_then(|layout| layout.variants.get(*variant))
                 .ok_or_else(|| context.error(Error::InvalidEnumInitializer))?;
         }
         Instruction::ReadEnumPayload {
@@ -714,17 +709,13 @@ pub(super) fn verify(
                 &Ty::enumeration(enumeration.clone()),
                 "enum pattern value",
             )?;
-            let payload = module
+            let payload = checked
                 .enumerations
-                .iter()
-                .find(|layout| {
-                    layout.declaration == enumeration.declaration
-                        && layout.arguments == enumeration.arguments
-                })
-                .and_then(|layout| layout.variants.get(*variant).cloned())
-                .and_then(|variant| variant.payload.get(*index).cloned())
+                .get(&(&enumeration.declaration, enumeration.arguments.as_slice()))
+                .and_then(|layout| layout.variants.get(*variant))
+                .and_then(|variant| variant.payload.get(*index))
                 .ok_or_else(|| context.error(Error::InvalidEnumInitializer))?;
-            exact(*dst, &payload, "enum pattern payload")?;
+            exact(*dst, payload, "enum pattern payload")?;
         }
         Instruction::MakeStruct {
             dst,

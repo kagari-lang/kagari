@@ -4080,6 +4080,28 @@ arguments. Both the corrected Host rejection and the unrelated guard
 schema control passed, as did the four local checks. Include value
 records in the opaque Debug arm. Exercise the latter after VM activation.
 
+Two reviewers traced a repeated scan in MIR admission. For n layouts
+in ascending order, with two fields of the preceding application on
+each row after the first, closure checked n(n−1) declaration IDs.
+Keep the two uniqueness maps until module verification finishes.
+The same graph takes 2(n−1) exact lookups. Use the template maps for
+unresolved references only. Each MIR field operation borrows the
+exact layout and each enum read borrows its variant. This changes
+lookup work, with no timing claim. The earlier Sema review also found
+the written-name pass could postpone cancellation for a very wide
+initializer. Poll during insertion as during member matching.
+
+The liveness-only test called the previous function verifier directly.
+Running module admission on its synthetic Host input gave
+InvalidHostInterface. Supply the same empty function-level declaration
+indexes as before. Ten focused controls passed across Exec, MIR,
+compiler and Sema, including that suspension case, projections,
+categories and enum aliases. The four local checks passed. Independent follow-up review
+confirmed the Host and index changes.
+A generic field operand still owns a NominalTy argument vector.
+Count that cost in the VS09 width comparison before changing the
+MIR representation.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

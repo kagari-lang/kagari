@@ -141,17 +141,22 @@ fn result_payloads_valid(layout: &EnumLayout) -> bool {
         && err.payload.as_slice() == slice::from_ref(failure)
 }
 
+/// Exact applications borrowed for one module verification pass.
+pub type LayoutIndex<'a, T> = HashMap<(&'a DefinitionId, &'a [Ty]), &'a T>;
+
 /// Check nominal layout shape and concrete layout dependencies. An open enum's
 /// payload applications are checked against declarations by the linked verifier.
-pub fn validate_enum_layouts(
-    layouts: &[EnumLayout],
-    structures: &[StructLayout],
+pub fn validate_enum_layouts<'a>(
+    layouts: &'a [EnumLayout],
+    structures: &LayoutIndex<'_, StructLayout>,
     cancel: &CancellationToken,
-) -> Result<(), LayoutValidationError> {
+) -> Result<LayoutIndex<'a, EnumLayout>, LayoutValidationError> {
     cancel
         .check()
         .map_err(|_| LayoutValidationError::Cancelled)?;
-    if structures.iter().any(|layout| !layout.types_valid(cancel))
+    if structures
+        .values()
+        .any(|layout| !layout.types_valid(cancel))
         || layouts.iter().any(|layout| !layout.types_valid(cancel))
     {
         cancel
@@ -160,11 +165,11 @@ pub fn validate_enum_layouts(
         return Err(LayoutValidationError::Invalid);
     }
     let structure_templates: HashMap<_, _> = structures
-        .iter()
+        .values()
         .filter(|layout| layout.arguments.iter().any(|ty| !ty.is_concrete()))
-        .map(|layout| (&layout.declaration, layout))
+        .map(|&layout| (&layout.declaration, layout))
         .collect();
-    for applied in structures {
+    for &applied in structures.values() {
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
@@ -194,7 +199,7 @@ pub fn validate_enum_layouts(
         }
     }
     let mut pending = structures
-        .iter()
+        .values()
         .flat_map(|s| {
             s.arguments
                 .iter()
@@ -203,7 +208,7 @@ pub fn validate_enum_layouts(
         .chain(layouts.iter().flat_map(|e| &e.arguments))
         .map(|ty| (ty, false))
         .collect::<Vec<_>>();
-    let mut identities = HashSet::new();
+    let mut identities = LayoutIndex::new();
     let result = binding::result_declaration();
     for layout in layouts {
         cancel
@@ -211,7 +216,7 @@ pub fn validate_enum_layouts(
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let id = &layout.declaration;
         if !top_level(id.clone(), DefinitionKind::Enum, Some(0))
-            || !identities.insert((id, &layout.arguments))
+            || identities.insert((id, &layout.arguments), layout).is_some()
         {
             return Err(LayoutValidationError::Invalid);
         }
@@ -300,26 +305,34 @@ pub fn validate_enum_layouts(
                 if schema && !concrete {
                     continue;
                 }
-                if (kind == DefinitionKind::Struct
-                    && !structures.iter().any(|layout| {
-                        &layout.declaration == id
-                            && layout.is_value == matches!(ty.kind(), TyKind::ValueStruct(_))
-                            && (layout.arguments == instance.arguments
-                                || (!concrete && layout.accepts(&instance.arguments)))
-                    }))
-                    || (kind == DefinitionKind::Enum
-                        && !layouts.iter().any(|layout| {
-                            &layout.declaration == id
-                                && (layout.arguments == instance.arguments
-                                    || (!concrete && layout.accepts(&instance.arguments)))
-                        }))
-                {
+                let key = (id, instance.arguments.as_slice());
+                let present = match kind {
+                    DefinitionKind::Struct => {
+                        let matches = |layout: &&StructLayout| {
+                            layout.is_value == matches!(ty.kind(), TyKind::ValueStruct(_))
+                        };
+                        structures.get(&key).is_some_and(matches)
+                            || (!concrete
+                                && structure_templates.get(id).is_some_and(|template| {
+                                    matches(template) && template.accepts(&instance.arguments)
+                                }))
+                    }
+                    DefinitionKind::Enum => {
+                        identities.contains_key(&key)
+                            || (!concrete
+                                && enum_templates
+                                    .get(id)
+                                    .is_some_and(|template| template.accepts(&instance.arguments)))
+                    }
+                    _ => true,
+                };
+                if !present {
                     return Err(LayoutValidationError::Invalid);
                 }
             }
         }
     }
-    Ok(())
+    Ok(identities)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -367,10 +380,10 @@ pub enum LayoutValidationError {
     Cancelled,
 }
 
-pub fn validate_layouts(
-    layouts: &[StructLayout],
+pub fn validate_struct_layouts<'a>(
+    layouts: &'a [StructLayout],
     cancel: &CancellationToken,
-) -> Result<(), LayoutValidationError> {
+) -> Result<LayoutIndex<'a, StructLayout>, LayoutValidationError> {
     let limit = |count: usize, resource| {
         if count <= u32::MAX as usize {
             Ok(())
@@ -385,7 +398,7 @@ pub fn validate_layouts(
         .check()
         .map_err(|_| LayoutValidationError::Cancelled)?;
     limit(layouts.len(), "struct layouts")?;
-    let mut identities = HashSet::new();
+    let mut identities = LayoutIndex::new();
     let mut field_count = 0usize;
     for structure in layouts {
         cancel
@@ -393,7 +406,9 @@ pub fn validate_layouts(
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let id = &structure.declaration;
         if !top_level(id.clone(), DefinitionKind::Struct, Some(0))
-            || !identities.insert((id, &structure.arguments))
+            || identities
+                .insert((id, &structure.arguments), structure)
+                .is_some()
         {
             return Err(LayoutValidationError::Invalid);
         }
@@ -421,7 +436,7 @@ pub fn validate_layouts(
             }
         }
     }
-    Ok(())
+    Ok(identities)
 }
 
 fn top_level(id: DefinitionId, kind: DefinitionKind, occurrence: Option<u32>) -> bool {

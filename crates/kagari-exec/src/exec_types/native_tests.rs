@@ -192,7 +192,7 @@ fn result_layouts_validate_ordered_positional_payloads() {
         local_enum_abi_matches(std::slice::from_ref(layout), &module, &items, &cancel).unwrap()
     };
     let valid = |layout: &EnumLayout| {
-        validate_enum_layouts(std::slice::from_ref(layout), &[], &cancel).is_ok()
+        validate_enum_layouts(std::slice::from_ref(layout), &Default::default(), &cancel).is_ok()
     };
     assert!(matches(&layout) && valid(&layout));
     let mut wrong = layout.clone();

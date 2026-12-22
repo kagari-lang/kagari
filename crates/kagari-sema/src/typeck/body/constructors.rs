@@ -417,6 +417,9 @@ impl<'a> BodyChecker<'a> {
         // duplicate diagnostics and the source order for inference.
         let mut explicit = HashMap::default();
         for (index, field) in fields.iter().enumerate() {
+            if self.interrupted() {
+                return Ty::unknown();
+            }
             explicit.entry(field.name).or_insert((index, None));
         }
         for member in &struct_def.fields {

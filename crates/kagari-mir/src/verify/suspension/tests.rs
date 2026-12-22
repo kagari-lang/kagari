@@ -3,7 +3,7 @@ use crate::{
     function::{BasicBlock, MirFunction, MirLocal, MirModule, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Instruction as I, MirValue, OperationResult, Terminator},
-    verify::{Context, verify_function},
+    verify::{Context, layout, verify_function},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
@@ -195,7 +195,14 @@ fn only_the_edge_source_is_live_before_await() {
         span: None,
         cancel: &Default::default(),
     };
-    let analysis = verify_function(&module, function, &Default::default(), context).unwrap();
+    // This local liveness witness supplies no Host declaration inventory.
+    let checked = layout::ModuleIndex {
+        module: &module,
+        named: Default::default(),
+        structures: Default::default(),
+        enumerations: Default::default(),
+    };
+    let analysis = verify_function(&checked, function, context).unwrap();
     let await_point = analysis.block(entry).unwrap().instruction(3).unwrap();
     assert!(await_point.live().contains_temp(value(0).temp));
     assert!(!await_point.live().contains_temp(value(4).temp));
