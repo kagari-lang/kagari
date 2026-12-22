@@ -4,26 +4,18 @@ use crate::{
     aggregates::CatalogView, declarations::Declarations, resolver::resolved::ResolvedName,
     semantic::signatures::TypedFunction, typeck::GenericBounds,
 };
-use kagari_hir::hir::item::Module;
+use kagari_hir::hir::ids::TraitId;
 use kagari_types::ty::{NominalTy, Ty};
 
 pub(super) fn function_bounds(
-    module: &Module,
+    owner: Option<TraitId>,
     function: &TypedFunction,
     declarations: &Declarations,
     catalog: &CatalogView<'_>,
 ) -> GenericBounds {
     let mut bounds = function.bounds.clone();
-    if let Some(contract) = module
-        .headers
-        .traits
-        .iter()
-        .find(|item| {
-            item.methods
-                .iter()
-                .any(|method| method.function == function.id)
-        })
-        .and_then(|item| declarations.definition(ResolvedName::Trait(item.id)))
+    if let Some(contract) = owner
+        .and_then(|id| declarations.definition(ResolvedName::Trait(id)))
         .and_then(|id| catalog.trait_(id))
     {
         let receiver = Ty::self_type(contract.id.clone());

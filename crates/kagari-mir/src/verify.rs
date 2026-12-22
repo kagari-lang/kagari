@@ -432,7 +432,7 @@ fn verify_function(
     context: Context<'_>,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
     if !executable_signature_matches(
-        &checked.module.abi.public_items,
+        &checked.inherent,
         &function.instance,
         &function.semantic,
         context.cancel,

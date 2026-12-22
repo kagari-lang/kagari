@@ -182,7 +182,7 @@ impl Applications<'_> {
                 .function(id)
                 .ok_or(MirLoweringError::MissingTypedFunction(id))?;
             if typed.implementation != FunctionImplementation::Script
-                || function.kind == FunctionKind::TraitMethod
+                || matches!(function.kind, FunctionKind::TraitMethod(_))
             {
                 continue;
             }

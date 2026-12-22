@@ -205,7 +205,7 @@ pub(super) fn authored_native<'a>(
     if header.id != function
         || !matches!(
             header.kind,
-            FunctionKind::User | FunctionKind::TraitMethod | FunctionKind::ImplMethod
+            FunctionKind::User | FunctionKind::TraitMethod(_) | FunctionKind::ImplMethod(_)
         )
         || header.is_async
         || !matches!(
@@ -291,7 +291,7 @@ fn project_signature(
         .scope(cancel)
         .map_err(|_| SourceInputError::Cancelled)?;
     let method = catalog.trait_method(declaration);
-    if header.kind == FunctionKind::TraitMethod && method.is_none() {
+    if matches!(header.kind, FunctionKind::TraitMethod(_)) && method.is_none() {
         return Err(SourceInputError::InvalidModule(
             "missing checked trait method",
         ));

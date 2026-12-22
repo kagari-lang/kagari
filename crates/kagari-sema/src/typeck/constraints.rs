@@ -120,7 +120,7 @@ pub(super) fn resolve_constraints(
         resolve_owner_in(
             lowered,
             &item.bounds,
-            function_type_context(&lowered.module, item, declarations),
+            function_type_context(item, declarations),
             table,
             diagnostics,
             cancel,

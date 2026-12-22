@@ -1,4 +1,4 @@
-//! Delta use extraction and contract-owned construction closure over retained summaries.
+//! Delta use extraction and contract-owned construction demands from new outputs.
 
 use crate::source::{
     lower::{
@@ -23,19 +23,11 @@ use kagari_base::{
     observe,
 };
 use kagari_exec::{
-    call_contracts::construction::{
-        ConstructionBody, closed_constructions, evidence::ConstructionSelection,
-        native_construction,
-    },
+    call_contracts::construction::evidence::ConstructionSelection,
     declarations::collection::CollectionDemand,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
-    native_import::NativeImport,
 };
-
-use kagari_mir::program::construction::{
-    function_construction,
-    methods::{ConstructionModule, construction_methods},
-};
+use kagari_mir::program::construction::ConstructionDemands;
 use kagari_types::ty::{Ty, substitution::TypeTransformError};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -107,30 +99,6 @@ impl ProductCursor {
     }
 }
 
-// Match whole-program collection precedence even when an earlier module's
-// native target or ordinary body is discovered after a later module's import.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum SummaryOrigin {
-    Script {
-        module: usize,
-        bridge: bool,
-        function: usize,
-    },
-    Native {
-        module: usize,
-        section: NativeSection,
-        body: usize,
-        import: usize,
-    },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum NativeSection {
-    Target,
-    Function,
-    Bridge,
-}
-
 #[derive(Default)]
 pub(super) struct Discovery {
     pub views: Views,
@@ -138,8 +106,7 @@ pub(super) struct Discovery {
     materialized: HashSet<ConcreteFunctionIdentity>,
     interfaces: HashSet<InterfaceTableApplication>,
     foreign: HashSet<(usize, InterfaceTableApplication)>,
-    bodies: Vec<ConstructionBody>,
-    body_indices: HashMap<ConcreteFunctionIdentity, (usize, SummaryOrigin)>,
+    demands: ConstructionDemands,
 }
 
 impl Discovery {
@@ -283,7 +250,7 @@ impl Discovery {
                 crate::source::work_metrics::scanned_body();
                 observe::count("instances.scanned", 1);
                 let uses = function
-                    .callable_uses(&options.cancel)
+                    .callable_uses(&mut self.demands, &options.cancel)
                     .map_err(|cause| error(construction_error(cause)))?;
                 let mut call_origins = if bridge {
                     None
@@ -307,35 +274,8 @@ impl Discovery {
                         foreign.request(caller, &instance, requests)?;
                     }
                 }
-                let body = function_construction(function, products.functions, &options.cancel)
-                    .map_err(|cause| error(construction_error(cause)))?;
-                self.record_body(
-                    body,
-                    SummaryOrigin::Script {
-                        module: index,
-                        bridge,
-                        function: function_index,
-                    },
-                );
-                for (import_index, import) in uses.natives.into_iter().enumerate() {
-                    self.record_native(
-                        import,
-                        SummaryOrigin::Native {
-                            module: index,
-                            section: if bridge {
-                                NativeSection::Bridge
-                            } else {
-                                NativeSection::Function
-                            },
-                            body: function_index,
-                            import: import_index,
-                        },
-                    );
-                }
             }
-            for (import_index, import) in
-                products.native_targets[cursor.natives..].iter().enumerate()
-            {
+            for import in &products.native_targets[cursor.natives..] {
                 options
                     .cancel
                     .check()
@@ -353,15 +293,9 @@ impl Discovery {
                         requests.function(call.instance.clone()).map_err(error)?;
                     }
                 }
-                self.record_native(
-                    import,
-                    SummaryOrigin::Native {
-                        module: index,
-                        section: NativeSection::Target,
-                        body: 0,
-                        import: cursor.natives + import_index,
-                    },
-                );
+                self.demands
+                    .native(import)
+                    .map_err(|cause| error(construction_error(cause)))?;
             }
             for instance in &products.interface_instances[cursor.interfaces..] {
                 if self.foreign.insert((index, instance.clone())) {
@@ -442,57 +376,20 @@ impl Discovery {
         Ok(())
     }
 
-    fn record_native(&mut self, import: &NativeImport, origin: SummaryOrigin) {
-        if let Some(body) = native_construction(import) {
-            self.record_body(body, origin);
-        }
-    }
-
-    fn record_body(&mut self, body: ConstructionBody, origin: SummaryOrigin) {
-        if let Some((index, previous)) = self.body_indices.get_mut(&body.identity) {
-            if origin < *previous {
-                self.bodies[*index] = body;
-                *previous = origin;
-            }
-        } else {
-            self.body_indices
-                .insert(body.identity.clone(), (self.bodies.len(), origin));
-            self.bodies.push(body);
-        }
-    }
-
     pub fn close_constructions(
         &self,
-        states: &BTreeMap<usize, ScheduledModule<'_>>,
         requests: &mut RequestQueue,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
     ) -> Result<bool, SourceProgramError> {
-        let views = states
-            .values()
-            .map(|retained| {
-                let products = retained.state.products();
-                ConstructionModule {
-                    identity: retained.identity,
-                    functions: products.functions,
-                    bridge_functions: products.bridge_functions,
-                    native_targets: products.native_targets,
-                    interface_instances: products.interface_instances,
-                    abi: products.abi,
-                }
-            })
-            .collect::<Vec<_>>();
         let error = |cause| lowering_error(root, construction_error(cause));
-        let methods = construction_methods(&views, &options.cancel).map_err(error)?;
-        let constructions =
-            closed_constructions(&self.bodies, &methods, &options.cancel).map_err(error)?;
         let mut changed = false;
-        for instance in constructions {
+        for instance in self.demands.instances() {
             options
                 .cancel
                 .check()
                 .map_err(|_| error(TypeTransformError::Cancelled))?;
-            if !self.interfaces.contains(&instance) {
+            if !self.interfaces.contains(instance) {
                 let added = requests
                     .construction(instance.clone())
                     .map_err(|cause| lowering_error(root, cause))?;
@@ -506,7 +403,7 @@ impl Discovery {
             }
             if instance.key.authored().is_some() {
                 changed |= requests
-                    .boxing(instance)
+                    .boxing(instance.clone())
                     .map_err(|cause| lowering_error(root, cause))?;
             }
         }

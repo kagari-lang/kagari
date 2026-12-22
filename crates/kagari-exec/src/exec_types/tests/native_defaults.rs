@@ -117,7 +117,7 @@ fn closed_placement_cannot_authorize_an_open_native_default() {
     // No receiver type mentions Self, but the default still has an implicit binder.
     fixture.contract.methods[0].signature.params[0].ty = scalar();
     let validate_trait = |contract: &TraitDef| {
-        verify::validate(&[PublicItem::Trait(contract.clone())], &module(), &cancel)
+        verify::validate(&[PublicItem::Trait(contract.clone())], &module(), &cancel).map(drop)
     };
     assert!(validate_trait(&fixture.contract).is_err());
     fixture.contract.methods[0].implementation = CallableImplementation::Script;
@@ -189,6 +189,9 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
     forged.method_origins.clear();
     assert!(valid(&forged));
     forged.method_origins = fixture.table.method_origins.clone();
+    forged.method_origins.push(forged.method_origins[0].clone());
+    assert!(!valid(&forged));
+    forged.method_origins.pop();
     forged.method_origins[0].authored = fixture
         .owner
         .child(DefinitionKind::Method, "replacement", 0)

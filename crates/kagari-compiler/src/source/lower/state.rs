@@ -9,7 +9,10 @@ use crate::source::{
     },
 };
 use kagari_base::span::Span;
-use kagari_exec::{abi::representation::ValueType, effects::EffectSet};
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    effects::EffectSet,
+};
 use kagari_hir::hir::ids::{LocalId as HirLocalId, ParamId};
 use kagari_mir::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
@@ -27,7 +30,7 @@ use kagari_sema::{
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Executable signature independent of whether the authored body is a function or static.
 pub(super) struct LoweringSignature {
@@ -75,7 +78,6 @@ pub(crate) struct FunctionLowerer<'a, 'p> {
 
     pub(crate) params: HashMap<ParamId, LocalId>,
     pub(crate) locals: HashMap<HirLocalId, LocalId>,
-    pub(crate) cell_locals: HashSet<HirLocalId>,
     pub(super) loops: Vec<LoopScope>,
     pub(crate) effects: EffectSet,
     pub(crate) current_scope: usize,
@@ -100,19 +102,21 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         }
         let entry = BlockId::new(0);
         let span = instance.body.diagnostic_span(module);
-        let value_type = |ty| planner.value_type(ty, &instance.substitution, span);
+        let identity = instance.lower(planner.catalog, planner.options, span)?;
+        let concrete = |ty: &Ty| planner.concrete_argument(ty, &instance.substitution, span);
+        let result = concrete(&signature.return_type)?;
         let mut function = MirFunction {
             semantic: Default::default(),
             carriers: Default::default(),
             id: instance.id,
-            instance: instance.lower(planner.catalog, planner.options, span)?,
+            instance: identity,
             name: if instance.key.arguments.is_empty() {
                 signature.name.clone()
             } else {
                 format!("{}#{}", signature.name, instance.id.index())
             },
             params: ParameterBuffer::new(),
-            return_type: value_type(&signature.return_type)?,
+            return_type: semantic_representation(&result),
             locals: Vec::new(),
             temps: Vec::new(),
             blocks: vec![BasicBlock {
@@ -145,16 +149,18 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             .body
             .owner()
             .and_then(|owner| module.body_for(owner));
-        let cell_locals = body
-            .as_ref()
-            .map(|body| body.cell_locals.clone())
-            .unwrap_or_default();
+        function.semantic.result = Some(planner.encode_type(&result));
         let mut params = HashMap::new();
-        for param in &signature.params {
+        for (index, param) in signature.params.iter().enumerate() {
+            let argument = concrete(&param.ty)?;
+            let ty = semantic_representation(&argument);
+            let encoded = planner.encode_type(&argument);
+            function.semantic.params.insert(index, encoded.clone());
+            function.semantic.locals.insert(index, encoded);
             let local = LocalId::new(function.locals.len());
             function.locals.push(MirLocal {
                 name: param.name.clone(),
-                ty: value_type(&param.ty)?,
+                ty,
             });
             function.debug.locals.push(MirLocalDebugInfo {
                 local,
@@ -163,22 +169,17 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
                     .and_then(|input| input.binding(BindingId::Parameter(param.id)))
                     .ok_or(MirLoweringError::MissingBinding("parameter source binding"))?
                     .span,
-                ty: value_type(&param.ty)?,
+                ty,
                 is_parameter: true,
             });
             function.params.push(MirParameter {
                 name: param.name.clone(),
-                ty: value_type(&param.ty)?,
+                ty,
                 local,
             });
             params.insert(param.id, local);
         }
 
-        let concrete = |ty: &Ty| {
-            let ty = planner.argument(ty, &instance.substitution, span)?;
-            Ok::<_, MirLoweringError>(planner.encode_type(&ty))
-        };
-        function.semantic.result = Some(concrete(&signature.return_type)?);
         let scope_bounds = if instance.closure.is_some() {
             instance
                 .body
@@ -188,10 +189,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         } else {
             &signature.bounds
         };
-        for (index, param) in signature.params.iter().enumerate() {
-            function.semantic.params.insert(index, concrete(&param.ty)?);
-            function.semantic.locals.insert(index, concrete(&param.ty)?);
-        }
         let implementation_bounds =
             planner.implementation_bounds(scope_bounds, &instance.substitution)?;
         Ok(Self {
@@ -206,7 +203,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
 
             params,
             locals: HashMap::new(),
-            cell_locals,
             loops: Vec::new(),
             effects: EffectSet::default(),
             current_scope: 0,

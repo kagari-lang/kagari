@@ -130,7 +130,7 @@ struct ModuleDecls {
     names: Arc<NameTable>,
     catalog: Arc<NamespaceCatalog>,
     source: Option<Arc<AuthoredDeclarations>>,
-    /// Omitted implementation methods declared by a resolved trait header.
+    /// Per impl, map each implicit placement back to its authored trait method.
     implicit_methods: HashMap<DefinitionId, HashMap<DefinitionId, DefinitionId>>,
 }
 
@@ -388,13 +388,10 @@ impl Declarations {
                 .implicit_methods
                 .entry(owner.clone())
                 .or_default();
-            if placements.contains_key(method) {
-                return Ok(());
-            }
             let placement = owner
                 .child(DefinitionKind::Method, name, occurrence)
                 .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
-            placements.insert(method.clone(), placement);
+            placements.insert(placement, method.clone());
         }
         Ok(())
     }
@@ -410,7 +407,7 @@ impl Declarations {
             .flat_map(|methods| {
                 methods
                     .iter()
-                    .map(|(method, placement)| (method.clone(), placement.clone()))
+                    .map(|(placement, method)| (method.clone(), placement.clone()))
             })
     }
 
@@ -423,9 +420,7 @@ impl Declarations {
             .module
             .implicit_methods
             .get_key_value(target.parent()?)?;
-        methods
-            .iter()
-            .find_map(|(slot, placement)| (placement == target).then_some((owner, slot)))
+        Some((owner, methods.get(target)?))
     }
 
     pub(crate) fn owns_definition(&self, id: &DefinitionId) -> bool {

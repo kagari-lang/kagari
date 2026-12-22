@@ -345,7 +345,7 @@ impl Lowerer {
             .map(|target_type| self.lower_type(&target_type));
         let methods = impl_block
             .methods()
-            .map(|method| self.lower_impl_method(&method, for_type, &generic_params))
+            .map(|method| self.lower_impl_method(id, &method, for_type, &generic_params))
             .collect::<Vec<_>>();
         Impl {
             id,
@@ -421,8 +421,12 @@ impl Lowerer {
         owner: TraitId,
         slot: usize,
     ) -> TraitMethod {
-        let function =
-            self.lower_method_function(method, FunctionKind::TraitMethod, None, inherited_generics);
+        let function = self.lower_method_function(
+            method,
+            FunctionKind::TraitMethod(owner),
+            None,
+            inherited_generics,
+        );
         let id = TraitMethodId::new(self.module.nodes.arena(), owner, slot);
         let function_id = function.id;
         self.finish_function(function);
@@ -436,13 +440,14 @@ impl Lowerer {
 
     fn lower_impl_method(
         &mut self,
+        owner: ImplId,
         method: &Ast<'_, MethodDef>,
         receiver_ty: Option<TypeRefId>,
         inherited_generics: &[GenericParamId],
     ) -> ImplMethod {
         let function = self.lower_method_function(
             method,
-            FunctionKind::ImplMethod,
+            FunctionKind::ImplMethod(owner),
             receiver_ty,
             inherited_generics,
         );

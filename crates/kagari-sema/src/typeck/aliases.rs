@@ -442,7 +442,7 @@ impl AliasValidation<'_> {
             let function = &module.headers.functions[signature.id.index()];
             // Shared impl receivers and inherited binders keep the enclosing declaration's bounds.
             pending.extend(function.params.iter().filter_map(|parameter| {
-                (function.kind != FunctionKind::ImplMethod || parameter.name != "self")
+                (!matches!(function.kind, FunctionKind::ImplMethod(_)) || parameter.name != "self")
                     .then_some(parameter.ty)
             }));
             pending.extend(function.return_type);

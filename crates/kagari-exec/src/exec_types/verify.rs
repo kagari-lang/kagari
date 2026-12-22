@@ -1,7 +1,7 @@
 //! Validate serialized semantic types independently of display strings.
 
 use crate::exec_types::bridges::InterfaceTableKey;
-use crate::exec_types::identity::last_segment;
+use crate::exec_types::{identity::last_segment, inherent::InherentMethods};
 use kagari_types::{
     ownership::owns_inherent_methods,
     scalar::BuiltinType,
@@ -29,19 +29,23 @@ use crate::declarations::{
     FnDecl, TraitDef, TypeDefKind, callable::CallableImplementation, native::method_context_valid,
     ownership::ReceiverOwners,
 };
-use std::{collections::HashSet, iter};
+use std::{
+    collections::{HashMap, HashSet},
+    iter,
+};
 
-pub fn validate(
-    items: &[PublicItem],
+pub fn validate<'a>(
+    items: &'a [PublicItem],
     module: &ModuleIdentity,
     cancel: &CancellationToken,
-) -> Result<(), LayoutValidationError> {
+) -> Result<InherentMethods<'a>, LayoutValidationError> {
+    let mut inherent = InherentMethods::new();
     let invalid = || LayoutValidationError::Invalid;
     let root = DefinitionId::root((module).clone())
         .ok()
         .ok_or_else(invalid)?;
     let mut aggregate_names = HashSet::new();
-    let mut trait_names = HashSet::new();
+    let mut traits = HashMap::new();
     let mut interface_identities = HashSet::new();
     let mut bridge_keys = HashSet::new();
     let receivers = ReceiverOwners::from_types(items.iter().filter_map(|item| match item {
@@ -84,7 +88,7 @@ pub fn validate(
                     && type_definition_valid(ty, &owner, cancel)
             }
             PublicItem::Trait(ty) => {
-                trait_names.insert(&ty.name)
+                traits.insert(ty.name.as_str(), ty).is_none()
                     && (root)
                         .child(DefinitionKind::Trait, &ty.name, 0)
                         .ok()
@@ -103,13 +107,17 @@ pub fn validate(
                 .then(|| parameters(&table.generic_params, owner, &Parameters::new()))
                 .flatten();
                 params.is_some_and(|params| {
-                    let mut names = HashSet::new();
                     !table.methods.is_empty()
                         && owns_inherent_methods(module, receivers.owner(&table.for_type))
                         && bounds_valid(&table.bounds, &params, cancel)
                         && type_valid(&table.for_type, &params, None, cancel)
                         && table.methods.iter().all(|method| {
-                            names.insert(&method.signature.name)
+                            inherent
+                                .insert(
+                                    (owner, &method.signature.name),
+                                    (&table.generic_params, method),
+                                )
+                                .is_none()
                                 && method.signature.params.first().is_none_or(|receiver| {
                                     receiver.name != "self" || receiver.ty == table.for_type
                                 })
@@ -174,10 +182,7 @@ pub fn validate(
         let Some(trait_name) = last_segment(declaration).map(|part| part.name) else {
             return Err(invalid());
         };
-        let Some(PublicItem::Trait(interface)) = items
-            .iter()
-            .find(|item| matches!(item, PublicItem::Trait(ty) if ty.name == trait_name))
-        else {
+        let Some(interface) = traits.get(trait_name) else {
             // Private traits are absent from the public ABI table.
             continue;
         };
@@ -188,7 +193,7 @@ pub fn validate(
             return Err(invalid());
         }
     }
-    Ok(())
+    Ok(inherent)
 }
 
 fn interface_placement_valid(owner: &DefinitionId) -> bool {
@@ -267,24 +272,27 @@ pub fn validate_trait_contracts(
     module: &ModuleIdentity,
     cancel: &CancellationToken,
 ) -> Result<(), LayoutValidationError> {
-    let mut names = HashSet::new();
+    let mut traits = HashMap::new();
     for contract in contracts {
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let id = &contract.declaration;
         if (id).module() != module
-            || !names.insert(&contract.abi.name)
+            || traits
+                .insert(contract.abi.name.as_str(), Some(contract))
+                .is_some()
             || !trait_valid(&contract.abi, id, cancel)
         {
             return Err(LayoutValidationError::Invalid);
         }
     }
-    if items
-        .iter()
-        .any(|item| matches!(item, PublicItem::Trait(public) if names.contains(&public.name)))
-    {
-        return Err(LayoutValidationError::Invalid);
+    for item in items {
+        if let PublicItem::Trait(public) = item
+            && traits.insert(public.name.as_str(), None).is_some()
+        {
+            return Err(LayoutValidationError::Invalid);
+        }
     }
     for item in items {
         cancel
@@ -297,19 +305,19 @@ pub fn validate_trait_contracts(
             return Err(LayoutValidationError::Invalid);
         };
         let declaration = &instance.declaration;
-        if declaration.module() != module
-            || items.iter().any(|item| {
-                matches!(item, PublicItem::Trait(public) if last_segment(declaration).is_some_and(|part| part.name == public.name))
-            })
-        {
+        if declaration.module() != module {
             continue;
         }
-        let Some(contract) = contracts
-            .iter()
-            .find(|contract| contract.declaration == instance.declaration)
-        else {
+        let Some(contract) = declaration.name().and_then(|name| traits.get(name)) else {
             return Err(LayoutValidationError::Invalid);
         };
+        let Some(contract) = contract else {
+            // The public ABI already checked this table.
+            continue;
+        };
+        if contract.declaration != *declaration {
+            return Err(LayoutValidationError::Invalid);
+        }
         if !interface_contract_matches(table, &contract.abi, cancel) {
             cancel
                 .check()
@@ -320,17 +328,6 @@ pub fn validate_trait_contracts(
     Ok(())
 }
 
-/// Engine defaults are declared once on their canonical protocol. They need no
-/// per-implementation ABI entry, especially when their bounds do not hold here.
-fn required_methods_present(table: &InterfaceTable, interface: &TraitDef) -> bool {
-    interface.methods.iter().all(|method| {
-        table
-            .methods
-            .iter()
-            .any(|actual| actual.signature.name == method.signature.name)
-    })
-}
-
 pub fn interface_contract_matches(
     table: &InterfaceTable,
     interface: &TraitDef,
@@ -339,7 +336,6 @@ pub fn interface_contract_matches(
     let TyKind::Trait(instance) = table.trait_type.kind() else {
         return false;
     };
-    let mut matched = HashSet::new();
     interface_constants_match(table, interface)
         && instance.arguments.len() == interface.generic_params.len()
         && instance.associated_types.len()
@@ -353,16 +349,7 @@ pub fn interface_contract_matches(
             .iter()
             .filter(|member| member.generic_params.is_empty())
             .all(|member| instance.associated_types.contains_key(&member.declaration))
-        && required_methods_present(table, interface)
-        && method_origins_valid(table, interface)
-        && table.methods.iter().all(|method| {
-            cancel.check().is_ok()
-                && interface.methods.iter().any(|declared| {
-                    declared.signature.name == method.signature.name
-                        && same_method_contract(declared, method, instance, table, cancel)
-                        && matched.insert(&declared.signature.name)
-                })
-        })
+        && methods_match(table, interface, instance, cancel)
 }
 
 pub fn interface_constants_match(table: &InterfaceTable, interface: &TraitDef) -> bool {
@@ -384,35 +371,60 @@ pub fn interface_constants_match(table: &InterfaceTable, interface: &TraitDef) -
     }
 }
 
-fn method_origins_valid(table: &InterfaceTable, interface: &TraitDef) -> bool {
-    let TyKind::Trait(instance) = table.trait_type.kind() else {
+fn methods_match(
+    table: &InterfaceTable,
+    interface: &TraitDef,
+    instance: &NominalTy,
+    cancel: &CancellationToken,
+) -> bool {
+    if table.methods.len() != interface.methods.len() {
         return false;
-    };
-    let mut seen = HashSet::new();
-    table.method_origins.iter().all(|origin| {
-        let view = &origin.placement;
-        let Some(name) = last_segment(view) else {
+    }
+    let mut methods = HashMap::new();
+    for declared in &interface.methods {
+        if cancel.check().is_err()
+            || methods
+                .insert(declared.signature.name.as_str(), (declared, None))
+                .is_some()
+        {
+            return false;
+        }
+    }
+    // Equal lengths and one match per name also prove completeness.
+    for method in &table.methods {
+        let Some((declared, actual)) = methods.get_mut(method.signature.name.as_str()) else {
             return false;
         };
-        seen.insert(origin.placement.clone())
+        if cancel.check().is_err()
+            || actual.replace(method).is_some()
+            || !same_method_contract(declared, method, instance, table, cancel)
+        {
+            return false;
+        }
+    }
+    table.method_origins.iter().all(|origin| {
+        let Some(name) = last_segment(&origin.placement) else {
+            return false;
+        };
+        // The parent and occurrence are fixed. Consuming the match rejects duplicate origins.
+        let Some((declared, Some(actual))) = methods.remove(name.name) else {
+            return false;
+        };
+        cancel.check().is_ok()
             && name.kind == DefinitionKind::Method
             && name.occurrence == 0
             && table
                 .key
                 .authored()
                 .is_some_and(|id| origin.placement.parent() == Some(id))
-            && (instance.declaration)
+            && instance
+                .declaration
                 .child(DefinitionKind::Method, name.name, 0)
                 .ok()
-                == Some(origin.authored.clone())
-            && interface.methods.iter().any(|declared| {
-                declared.signature.name == name.name
-                    && declared.implementation == CallableImplementation::Script
-                    && table.methods.iter().any(|implemented| {
-                        implemented.signature.name == name.name
-                            && implemented.implementation == declared.implementation
-                    })
-            })
+                .as_ref()
+                == Some(&origin.authored)
+            && declared.implementation == CallableImplementation::Script
+            && actual.implementation == declared.implementation
     })
 }
 

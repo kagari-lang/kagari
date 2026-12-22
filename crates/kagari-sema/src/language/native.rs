@@ -44,7 +44,7 @@ pub(crate) fn check(
     let header = &module.headers.functions[function.id.index()];
     let name = module.item_site(Item::Function(function.id)).name_or_full();
     let reject = |span| Some(invalid(&function.name).with_span(span));
-    if header.kind == FunctionKind::TraitMethod {
+    if matches!(header.kind, FunctionKind::TraitMethod(_)) {
         // Even a static trait default with no written parameters inherits Self.
         return reject(name);
     }
@@ -59,7 +59,7 @@ pub(crate) fn check(
     if !function.generic_params.is_empty() {
         return reject(name);
     }
-    if header.kind == FunctionKind::ImplMethod {
+    if matches!(header.kind, FunctionKind::ImplMethod(_)) {
         if let Some(method) = catalog.inherent_method_by_id(id) {
             if !closed(&method.owner) {
                 return reject(name);

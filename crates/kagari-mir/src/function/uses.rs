@@ -3,21 +3,17 @@
 use crate::{
     function::MirFunction,
     instruction::{CallTarget, ConstructionTarget, Instruction},
+    program::construction::ConstructionDemands,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
-    native_import::NativeImport,
-};
+use kagari_exec::exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication};
 use kagari_types::ty::substitution::TypeTransformError;
 
 /// Scheduling facts for concrete scheduling, not proof authority.
-/// Native imports borrow the body; all identity/application records are owned.
 #[derive(Default)]
-pub struct CallableUses<'a> {
+pub struct CallableUses {
     pub functions: Vec<ConcreteFunctionIdentity>,
     pub interfaces: Vec<InterfaceTableApplication>,
-    pub natives: Vec<&'a NativeImport>,
 }
 
 impl MirFunction {
@@ -26,8 +22,9 @@ impl MirFunction {
     /// The caller decides whether a semantic target is already materialized.
     pub fn callable_uses(
         &self,
+        demands: &mut ConstructionDemands,
         cancel: &CancellationToken,
-    ) -> Result<CallableUses<'_>, TypeTransformError> {
+    ) -> Result<CallableUses, TypeTransformError> {
         let mut uses = CallableUses::default();
         for instruction in self.blocks.iter().flat_map(|block| &block.instructions) {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
@@ -49,20 +46,26 @@ impl MirFunction {
                     callee: CallTarget::Native(import),
                     ..
                 } => {
-                    uses.natives.push(import);
+                    demands.native(import)?;
                 }
                 Instruction::MakeInterface {
                     target:
                         ConstructionTarget::Declared {
                             implementation,
                             arguments,
+                            operations,
+                            constructions,
                             ..
                         },
                     ..
-                } => uses.interfaces.push(InterfaceTableApplication {
-                    key: implementation.clone(),
-                    arguments: arguments.clone(),
-                }),
+                } => {
+                    let instance = InterfaceTableApplication {
+                        key: implementation.clone(),
+                        arguments: arguments.clone(),
+                    };
+                    demands.declared(&instance, operations, constructions, cancel)?;
+                    uses.interfaces.push(instance);
+                }
                 _ => {}
             }
             for call in instruction.selected_callables() {

@@ -1,7 +1,7 @@
 //! Function declarations, inline parameters and method origin tags.
 
 use crate::hir::{
-    ids::{BlockId, FunctionId, GenericParamId, ParamId, TypeRefId},
+    ids::{BlockId, FunctionId, GenericParamId, ImplId, ParamId, TraitId, TypeRefId},
     item::behavior::TraitBound,
 };
 use kagari_types::visibility::Visibility;
@@ -89,14 +89,14 @@ pub enum FunctionImplementation {
 /// | Source location | Tag | Owning link |
 /// | --- | --- | --- |
 /// | `fn run() {}` at module level | `User` | `Item::Function(f)` |
-/// | `trait R { fn run(self); }` or a default body | `TraitMethod` | `TraitMethod.function = f` |
-/// | `impl R for S { fn run(self) {} }` | `ImplMethod` | `ImplMethod.function = f` |
+/// | `trait R { fn run(self); }` or a default body | `TraitMethod(owner)` | `TraitMethod.function = f` |
+/// | `impl R for S { fn run(self) {} }` | `ImplMethod(owner)` | `ImplMethod.function = f` |
 ///
 /// | `fn run() {}` inside a block | `Local { block }` | `StmtKind::Function(f)` |
 ///
-/// All origins use `ModuleItems.functions`. This tag neither identifies the particular
-/// trait/impl nor chooses the runtime calling convention. `User` also covers
-/// declaration-only installed functions; a closure remains an expression.
+/// All origins use `ModuleItems.functions`. Method owners are local to this
+/// lowering. `User` also covers declaration-only installed functions.
+/// A closure remains an expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunctionKind {
     /// A named block-local function; the block carries the enclosing body owner.
@@ -104,9 +104,9 @@ pub enum FunctionKind {
     /// A free `fn` declaration, including a declaration-only installed function.
     User,
     /// A trait requirement or default method.
-    TraitMethod,
+    TraitMethod(TraitId),
     /// A method declared inside an implementation block.
-    ImplMethod,
+    ImplMethod(ImplId),
 }
 
 /// A function parameter stored inline in `Function.params`, in source order.

@@ -665,6 +665,107 @@ captures, ABI and wire type identity, layout publication and native
 switch folding. Structure, formatting, workspace Clippy and diff
 checks passed. Expanded backend and platform matrices remain with CI.
 
+### Sema and MIR traversal costs
+
+**22 December 2026.** Compare the compiler at `0c7d9c7d6` and the
+[owner and demand changes](implementation-roadmap.md#cross-package-reuse-after-an-exact-miss).
+Windows x64, Core i9-12900K, 64 GiB, rustc 1.100.1 MSVC, release CLI,
+default Cargo features and parallelism, one build worker. Keep
+`KAGARI_OBSERVE` enabled and the OS file cache intact. Times below are
+seconds for compilation including CLI startup. VM execution is separate.
+
+**Width control.** Build the same game package with
+`kg build --offline --no-incremental --app --jobs 1` in the default dev
+script profile with a fresh target per run. In one source file emit N
+public functions named fn0 through fn(N-1). For index i, use
+`fn fn0(x: i64) -> i64 { val y: i64 = x; y + 0i64 }` with both zeros
+replaced by i. Compare free functions, public methods in one inherent
+impl on an empty public T and defaults on one public trait Many with
+`impl Many for T {}`. Methods take self first. Export main_checksum
+calling the last member on the seed, broad_trace adding one and main
+using 1234567. Alternate baseline/changed, changed/baseline,
+baseline/changed for each shape. Compare each KAPP with its own shape's
+baseline and run both paths after removing the source. All 54 matched
+the corresponding bytes and returned 1234567 + N - 1 and 1234567 + N.
+
+| Shape | 1,000 old → new | 4,000 old → new | 8,000 old → new | 8,000 peak MiB old → new |
+| --- | ---: | ---: | ---: | ---: |
+| Trait defaults | 0.325 → 0.326 | 0.944 → 0.714 | 2.422 → 1.278 | 182.7 → 182.0 |
+| Inherent | 0.326 → 0.302 | 0.764 → 0.703 | 1.459 → 1.249 | 185.7 → 184.5 |
+| Free | 0.294 → 0.301 | 0.789 → 0.641 | 0.971 → 0.943 | 176.9 → 177.4 |
+
+Each cell uses three-run medians. At 8,000 the trait ranges were
+2.370–2.424 and 1.244–1.333, inherent 1.378–1.832 and 1.145–1.258.
+Free ranges overlapped at 0.932–0.995 and 0.913–0.986. Free CPU medians
+were 0.906 and 0.938. The 4,000 free baseline ranged from 0.619 to
+1.148. The controls do not establish a consistent free-function win.
+
+| 8,000 | Driver check | Sema signatures | Instance planning | MIR link | MIR verify |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Trait defaults | 0.323 → 0.256 | 0.061 → 0.044 | 0.650 → 0.231 | 1.010 → 0.342 | 0.597 → 0.097 |
+| Inherent | 0.343 → 0.288 | 0.108 → 0.079 | 0.222 → 0.216 | 0.383 → 0.247 | 0.251 → 0.091 |
+| Free | 0.233 → 0.218 | 0.027 → 0.024 | 0.177 → 0.189 | 0.192 → 0.187 | 0.076 → 0.075 |
+
+Signatures are inside checking and verification inside linking. In a
+separate single-run ablation, changing HIR/Sema alone left 8,000 trait
+defaults at 3.339 s versus 3.488 s, including 0.948 versus 0.929 s in
+verification. With indexed verification and parameter lowering, before
+removing method reconstruction and inverse placement searches, verification
+fell to 0.133 s but planning still took 0.736 s. Machine speeds varied
+between series. The paired results measure the combined change.
+
+**Million-line control.** Repeat the [split game build](#static-validation-in-a-split-build)
+on each compiler from a clean target, then restore that compiler's own
+target before the private edit. Run order was changed then baseline.
+Fresh CLI processes, same absolute paths, one observation per row.
+
+| Build | Wall | CPU | Peak MiB | Driver check | Driver lower | MIR link | Emit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clean baseline | 57.447 | 56.391 | 4,557 | 17.791 | 24.452 | 10.712 | 4.798 |
+| Clean changed | 57.467 | 56.078 | 4,548 | 18.126 | 26.605 | 11.968 | 4.371 |
+| Private baseline | 65.853 | 64.859 | 4,572 | 19.361 | 27.260 | 10.670 | 7.493 |
+| Private changed | 57.867 | 57.078 | 4,564 | 14.472 | 26.135 | 11.320 | 7.039 |
+
+The earlier same-code baseline was 53.393 s for the private edit.
+The two old observations straddle the changed one. Link is included
+in lowering. Stage variability also affects unchanged work such as
+emission. Do not attribute this wall-time difference to the change.
+
+To control for scheduling, pin only the test driver and inherited child
+processes to logical processor 4 (Windows mask 0x10). Repeat the same
+warm private edit with the corresponding saved clean targets in ABBA
+order. All warm runs reused 4,096 bodies and checked 44,192. They
+lowered 71,499 functions, scheduled and optimized 71,509 including
+generated entries, and verified 143,018 function inputs. The 4,096
+persisted records were byte-identical to their previous values.
+On the changed build, 8,750 other bodies were encoded and subsequently
+evicted. Body saving took about 0.49 s in the pinned runs.
+
+| Private edit | Wall | CPU | Peak MiB | Driver check | Driver lower | MIR link | MIR verify |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 48.301 | 46.266 | 4,574 | 13.754 | 21.890 | 9.165 | 3.725 |
+| Changed | 48.563 | 45.688 | 4,563 | 13.347 | 22.480 | 9.625 | 4.127 |
+| Changed | 47.833 | 45.422 | 4,563 | 13.078 | 22.123 | 9.534 | 4.169 |
+| Baseline | 50.118 | 46.828 | 4,572 | 14.419 | 22.436 | 9.365 | 3.954 |
+
+The two-run means were 49.210 → 48.198 s wall and 46.547 → 45.555 s
+CPU. Two samples per revision and overlapping wall ranges are insufficient
+to establish a stable overall improvement. Checking averaged 14.087 →
+13.213 s. Linking averaged 9.265 → 9.580 s. Track a local regression
+in verification, 3.840 → 4.148 s. The unchanged analysis inside it
+accounted for 0.176 s of that 0.309 s difference, with identical
+72,445,381 analysis work units, 16,230,671 intersection words,
+8,075,411 reachable points and 52,233,152 retained bytes in every run.
+There is no additional analysis pass. The cause of the time difference
+remains open. Do not attribute the entire difference to ABI lookup.
+Isolate the two verifier builds on identical MIR before changing any
+analysis or guard.
+
+Clean and edited KAPP digests matched their respective original controls.
+The independent VM returned 1,526,563,063 on both and broad results
+563,366,227,646 → 563,366,227,662. These are output controls. No execution
+speed claim follows from the compile timings.
+
 ## Built-in derive on Windows
 
 **22 December 2026, focused samples.** Compare an ordinary hand-written

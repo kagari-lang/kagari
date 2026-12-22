@@ -50,7 +50,7 @@ use kagari_hir::{
     hir::{
         ids::{BodyOwner, HirOwner},
         item::{
-            Item, Module,
+            Item,
             function::{Function, FunctionImplementation as HirImplementation, FunctionKind},
             storage::ConstOwner,
         },
@@ -225,7 +225,7 @@ pub(crate) fn check_signatures(
             HirImplementation::Required => FunctionImplementation::Required,
         };
         let mut params: TypedParameterBuffer = SmallVec::new();
-        let context = function_type_context(&lowered.module, function, declarations);
+        let context = function_type_context(function, declarations);
         let bounds = constraints::function_bounds(
             &lowered.module,
             function,
@@ -250,22 +250,23 @@ pub(crate) fn check_signatures(
 
             // An implicit impl receiver reuses the impl header's type reference.
             // Its generics belong to the impl, even if this method shadows a name.
-            let param_type = if function.kind == FunctionKind::ImplMethod && param.name == "self" {
-                type_table
-                    .type_ref(param.ty)
-                    .map(|resolved| resolved.ty.clone())
-                    .unwrap_or(Ty::error())
-            } else if let Some(fact) = callable_contracts::replay(
-                &lowered.module,
-                param.ty,
-                contract.and_then(|contract| contract.parameter(ordinal)),
-                &mut type_table,
-            ) {
-                reused_contract = true;
-                fact.ty.clone()
-            } else {
-                resolve_type_in(&lowered.module, param.ty, context, &mut type_table, cancel)
-            };
+            let param_type =
+                if matches!(function.kind, FunctionKind::ImplMethod(_)) && param.name == "self" {
+                    type_table
+                        .type_ref(param.ty)
+                        .map(|resolved| resolved.ty.clone())
+                        .unwrap_or(Ty::error())
+                } else if let Some(fact) = callable_contracts::replay(
+                    &lowered.module,
+                    param.ty,
+                    contract.and_then(|contract| contract.parameter(ordinal)),
+                    &mut type_table,
+                ) {
+                    reused_contract = true;
+                    fact.ty.clone()
+                } else {
+                    resolve_type_in(&lowered.module, param.ty, context, &mut type_table, cancel)
+                };
             if needs_type_diagnostic(&param_type) {
                 diagnostics.push(context.unknown_type(
                     &lowered.module,
@@ -319,7 +320,7 @@ pub(crate) fn check_signatures(
         reused_callable_contracts += usize::from(reused_contract);
 
         let return_type = if function.is_async {
-            if function.kind == FunctionKind::TraitMethod {
+            if matches!(function.kind, FunctionKind::TraitMethod(_)) {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::UnsupportedSyntax {
                         feature: "async trait methods",
@@ -783,17 +784,6 @@ pub(crate) fn check_bodies_controlled(
             let Some(body) = lowered.module.function_body(function.id) else {
                 continue;
             };
-            if matches!(function.kind, FunctionKind::TraitMethod)
-                && !lowered
-                    .module
-                    .headers
-                    .traits
-                    .iter()
-                    .flat_map(|item| &item.methods)
-                    .any(|method| method.function == function.id && method.has_default)
-            {
-                continue;
-            }
             if !selection.includes(function.id)
                 && lowered
                     .module
@@ -850,7 +840,7 @@ pub(crate) fn check_bodies_controlled(
             let mut env = BodyTypeEnv::default();
             if let Some(typed_function) = body_signatures.function(function.id) {
                 let before = key.map(|_| type_table.shared_signatures());
-                let context = function_type_context(&lowered.module, function, declarations);
+                let context = function_type_context(function, declarations);
                 env.self_type = if let Some(owner) = context.self_type {
                     declarations
                         .definition(ResolvedName::Trait(owner))
@@ -859,20 +849,13 @@ pub(crate) fn check_bodies_controlled(
                 } else {
                     context
                         .implementation
-                        .and_then(|owner| {
-                            lowered
-                                .module
-                                .headers
-                                .impls
-                                .iter()
-                                .find(|item| item.id == owner)
-                        })
+                        .and_then(|owner| lowered.module.headers.impls.get(owner.index()))
                         .and_then(|item| item.for_type)
                         .and_then(|ty| type_table.type_ref(ty))
                         .map(|ty| ty.ty.clone())
                 };
                 let declared =
-                    function_bounds(&lowered.module, typed_function, declarations, aggregates);
+                    function_bounds(context.self_type, typed_function, declarations, aggregates);
                 let Some(scope) = BoundScope::prepare(
                     aggregates,
                     &declared,
@@ -932,16 +915,15 @@ pub(crate) fn check_bodies_controlled(
                     scope.assumptions(),
                     &mut diagnostics,
                 );
-                let Ok(completes) = completion::block_can_complete(
-                    &lowered.module,
-                    names,
-                    &type_table,
-                    body,
-                    cancel,
-                ) else {
-                    break;
-                };
-                if completes && let Some((body_ty, body_output)) = mismatch {
+                if let Some((body_ty, body_output)) = mismatch
+                    && completion::block_can_complete(
+                        &lowered.module,
+                        names,
+                        &type_table,
+                        body,
+                        cancel,
+                    )?
+                {
                     let span = lowered
                         .module
                         .block(body)
@@ -1015,34 +997,16 @@ pub(crate) fn check_bodies_controlled(
 }
 
 pub(super) fn function_type_context<'a>(
-    module: &'a Module,
     function: &'a Function,
     declarations: &'a Declarations,
 ) -> TypeContext<'a> {
     TypeContext {
         declarations,
         generics: &function.generic_params,
-        implementation: module
-            .headers
-            .impls
-            .iter()
-            .find(|item| {
-                item.methods
-                    .iter()
-                    .any(|method| method.function == function.id)
-            })
-            .map(|item| item.id),
-        self_type: module
-            .headers
-            .traits
-            .iter()
-            .find(|item| {
-                item.methods
-                    .iter()
-                    .any(|method| method.function == function.id)
-            })
-            .map(|item| item.id),
+        implementation: None,
+        self_type: None,
     }
+    .with_owner(function.kind)
 }
 
 pub(crate) fn possibly_overlapping_impls(left: &Ty, right: &Ty) -> bool {

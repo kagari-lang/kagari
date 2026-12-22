@@ -275,7 +275,7 @@ pub(crate) fn lower_function<'a>(
         .signatures()
         .function(function.id)
         .ok_or(MirLoweringError::MissingTypedFunction(function.id))?;
-    let mut typed = typed.clone();
+    let mut typed = LoweringSignature::from(typed);
     if instance.is_future_body() {
         typed.return_type = completed_output(&typed.return_type)?;
     }
@@ -290,14 +290,7 @@ pub(crate) fn lower_function<'a>(
     } else {
         Some(Builder::new(input, catalog, &planner.options.cancel)?.finish()?)
     };
-    let mut lowerer = FunctionLowerer::new(
-        module,
-        catalog,
-        &LoweringSignature::from(&typed),
-        body,
-        instance,
-        planner,
-    )?;
+    let mut lowerer = FunctionLowerer::new(module, catalog, &typed, body, instance, planner)?;
     if lowerer.close_impossible_entry() {
         return lowerer.finish();
     }

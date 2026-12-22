@@ -185,9 +185,23 @@ and [separately built libraries](#cross-package-build-measurements) on
 the same application. Keep a single deployable application per root.
 No route should require splits to bypass a compiler or loader quota.
 
+**Architecture.** The [incremental compilation model](incremental-compilation-model.md)
+defines one target across CLI, editor and live updates. The implementation
+can be scheduled independently. A slower full operation preserves correctness
+but cannot close the corresponding incremental performance requirement.
+Keep outstanding evidence here so deferring implementation loses no contract.
+
+| Obligation still requiring acceptance evidence | Evidence to retain |
+| --- | --- |
+| Shared semantic decisions | Same results for a cold root, resident editing and restored build state, including stale revisions, errors, repairs and cancellation |
+| Bounded local changes in either package layout | Visited declarations, body readers and candidate buckets for a leaf, a signature, a new impl and a new cycle |
+| Complete cross-process builds | Validated restoration, partial and stale records, changed output positions, edited dependency and fresh source-free result |
+| Live updates | Pending changes across failed checks, old frames and concrete instances, failed publication and successful retry |
+| Sustainable performance | Timings below, peak and retained memory, work counts, first blocker and recovery after repeated edits |
+
 **Measure at the owner of each change.** Keep the 04 diagnosis and
-capture the missing lifetime evidence in 05 and 06. A new build-speed
-matrix is optional.
+capture the missing lifetime evidence in 05 and 06. Use focused samples
+during development and the protocol below when claiming a target.
 [01–03](#incremental-build-follow-ups) are the starting point.
 [Audit findings](#cross-layer-audit-follow-ups) supply constraints for
 the steps below. The existing [scale contract](native-execution-architecture-design.md#large-project-acceptance),
@@ -197,32 +211,87 @@ still apply.
 
 ### Proposed operating targets
 
-These are provisional engineering targets for **10M source lines** on
-the [reference workstation](performance-baseline.md#local-stage-isolation)
+**One engineering target per operation and size.** These are acceptance
+goals for the [reference workstation](performance-baseline.md#local-stage-isolation)
 (Windows x64, i9-12900K, 24 logical CPUs, 64 GiB RAM, local storage).
-The initial goal is a planning threshold. The preferred goal leaves room
-for a game host, editor and build tools. Lower is better throughout.
-No target changes input validity, sets a language limit or establishes
-support. Review the targets after 04–06 and again at 1M. Record any
-revision with its reason and keep the original comparison.
+They do not assert measured support or set any input or resource limit.
+Use the [mixed workload](performance-baseline.md#input-and-controls) with the
+same source distribution, fixed seeds and one requested application root.
+Test single-package and split-package layouts separately at both sizes.
+For split builds change a dependency, including all affected producers in
+the timing. Report prebuilt supplier scenarios separately.
 
-| Measured operation | Initial goal | Preferred |
+| End-to-end operation | Statistic | 1M lines | 10M lines |
+| --- | --- | ---: | ---: |
+| Cold CLI check through complete diagnostics | Median | ≤ 10 s | ≤ 60 s |
+| Cold CLI build through verified KAPP on disk | Median | ≤ 30 s | ≤ 180 s |
+| Primed fresh CLI check, failing leaf and valid repair timed separately | P95 | ≤ 1 s | ≤ 3 s |
+| Primed fresh CLI build after a leaf edit through verified KAPP on disk | P95 | ≤ 2 s | ≤ 5 s |
+| Resident leaf edit to first correct type error | P95 | ≤ 100 ms | ≤ 200 ms |
+| Resident leaf repair to confirmed clean root | P95 | ≤ 150 ms | ≤ 300 ms |
+| Resident local signature edit through complete diagnostics | P95 | ≤ 500 ms | ≤ 1 s |
+| Resident SDK compatible leaf edit through publication | P95 | ≤ 200 ms | ≤ 500 ms |
+| Peak process-tree memory during either KAPP build | Maximum | ≤ 4 GiB | ≤ 12 GiB |
+
+**Why these numbers.** Cold compilation budgets about 33,000 and 56,000
+lines/s respectively. At 10M this requires efficient parallel work and
+shared storage. The 12 GiB peak leaves about 1,288 bytes per line for
+the entire build. Interaction has a different budget. Growing unrelated
+code tenfold should cost little on a resident leaf edit. The two diagnostic
+goals budget 250 and 500 ms for the two waits in an error/repair cycle
+when each meets its threshold. Time the paired cycle too. Separate P95
+values do not establish a P95 for their sum. A fresh process pays extra
+for discovery, restoration and output. These are design choices to test.
+
+**Workloads and endpoints.** Start with a valid build. Edit a small private
+non-generic helper with fixed callers, changing its result while preserving
+its signature, imports and package participation. For diagnostics, alternate
+a wrong return type and a valid repair with different contents. For the
+signature case, change a helper with two callers, keep membership stable
+and check both callers. Include the reverse edit. Measure a public layout
+change, blanket impl and large generic expansion separately against a clean
+build of the same final input. Report fan-out and duration. Do not claim the
+leaf budget for those cases or substitute a no-op for a real edit.
+
+CLI clocks start before process launch and end at exit, including discovery,
+dependency work, cache I/O and output replacement. A primed run starts with
+only the prior successful revision's local products and no resident worker.
+Prime before the erroneous edit for a repair test, run the failing check
+and keep its actual cache state. Resident clocks start when a client submits
+the file and include queueing and debounce. Check the exact revision, scope,
+location and error kind. Completion requires a final answer for the root.
+Time initial session creation separately. Measure live publication against
+the installed base and report the first call as well. Never charge required
+work to an unmeasured follow-up request.
+
+**Evidence.** Record at least five independent cold runs per layout and
+size, 20 primed process samples and 100 resident samples per timed edit
+class. Use nearest-rank P95. Keep median, P95 where applicable, maximum,
+failure count, workload counts and peak memory. A timeout, wrong output,
+stale answer or missing completion fails the case. Verify completed products
+with source removed and a known result outside the build timer. Check edit
+results against a fresh analysis independently. Smaller exploratory samples
+locate costs only. Never pool sizes, layouts or operations to claim a pass.
+
+**Target history.** Earlier 10M planning figures paired 5 and 3 minutes
+for cold KAPP, 30 and 15 seconds for a primed fresh KAPP, 16 and 12 GiB
+for peak build memory, and 500 and 200 ms for publication. The cold and
+memory targets retain the tighter figures. The new 5 s build target reflects
+repeated AI edits. Publication now has a single tail-latency criterion.
+The old pair did not define a percentile. Record later revisions here
+with their rationale.
+
+**Separate deployment and offline production.** Their existing 10M planning
+ranges remain independent of the compiler feedback budgets.
+
+| Measured operation at 10M | Initial goal | Preferred |
 | --- | ---: | ---: |
-| Clean source to verified KAPP on disk | ≤ 5 min | ≤ 3 min |
-| Peak build memory on that path | ≤ 16 GiB | ≤ 12 GiB |
 | Clean source to published reloadable Cranelift AOT bundle, including bytecode production | ≤ 10 min | ≤ 6 min |
 | Peak build memory on the full AOT path | ≤ 24 GiB | ≤ 16 GiB |
-| Fresh process rebuilding one leaf body to verified KAPP with a primed local cache | ≤ 30 s | ≤ 15 s |
-| Resident SDK leaf replacement through publication, supplied file edit | ≤ 500 ms | ≤ 200 ms |
 | Deployment from local artifacts through the first correct result | ≤ 10 s | ≤ 5 s |
 | Deployment peak through that result | ≤ 3 GiB | ≤ 2 GiB |
 | Installed program working set after warm execution and quiescence | ≤ 1.5 GiB | ≤ 1 GiB |
 
-The clean KAPP goal requires about 33–56 thousand lines/s, counting
-source discovery through output verification and writing. The 16 GiB
-goal uses one quarter of the reference host's RAM, roughly 1.68 KiB
-per line. Offline native production has another 8 GiB for code generation
-and linking. These are allocation priorities for a shared workstation.
 Track source bytes, functions, concrete instances and Compact words too.
 Line count alone cannot distinguish a long expression from many small
 functions. Time offline AOT compilation separately from host startup.
@@ -1274,28 +1343,187 @@ delete from work that needs a consumer change.
   neither a lost root nor a deadlock. A crate split, global mutex or
   public API merger would not by itself remove measured work.
 
-**Next decision.** Keep exact delivery keys. A private edit preserves
-three library interfaces but changes both applications. External pairs
-still need [independent admission](spec/artifacts.md#checked-library-admission).
-The [two-root invocation](scale-audit/g-libraries.md#step-19--shared-diamond)
-saved 1,501 checks at 100k yet lowered 14,842 functions. First measure
-how many matching instances the existing [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs)
-can share under the same checked owner, configuration and demands.
-Test only in that acquisition, release at the last consumer, and rebind
-all downstream requests, layouts, selections and generated entries.
-Keep final placement and verification per root. Stop if recording and
-rebinding erase the savings or retained memory dominates.
+**Sema and MIR traversal audit.** The [paired controls](performance-baseline.md#sema-and-mir-traversal-costs)
+separate wide declarations from a split program with many small modules.
+The same 8,000 short functions took 2.422 s as trait defaults and
+0.971 s as free functions before the change. The largest removable
+costs were in planning and linking. The 1M edit has a different shape.
 
-Defer disk fragments and new cache policies. [rustc dependency results](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+- [HIR lowering](../crates/kagari-hir/src/lower/item.rs) knows the
+  trait or impl when reserving the function. Keep its module-local
+  ID in the existing kind, as for a local function's block. Signatures,
+  bounds, Self references and MIR seeds consume it directly. Explicit
+  type context still wins. No owner survives independently of the HIR.
+  Only script methods have a block, so checking for a default after
+  finding a block was redundant. Revisit tail completion for a possible
+  return diagnostic only. Implicit placements preserve name and occurrence.
+  Use the declaration map in reverse and the catalog's ordered slot map
+  in the other direction. Compare the full placement before accepting it.
+- [Parameter lowering](../crates/kagari-compiler/src/source/lower/state.rs)
+  used to substitute each parameter five times. Check one concrete
+  argument and derive both its physical representation and encoded
+  semantic type. Keep the debug binding, type bounds and independent
+  verification. Read cell ownership from the expanded body.
+- Delete reconstruction of dispatch slots at scheduling barriers and
+  during final linking. Its only production consumer checked two vectors
+  always constructed empty. A late target supplies its own instructions.
+  [Discovery](../crates/kagari-compiler/src/source/program/discovery.rs)
+  now records only actual demands while extracting uses. This removes a
+  second instruction walk, copied calls, per-body summaries and their
+  priority map. Preserve every distinct adapter application even when
+  different imports refer to one Native identity. [Linking](../crates/kagari-mir/src/program.rs)
+  collects a fresh set while checking final instructions. Local checks
+  still validate concrete bodies and closure/Future indices. Cross-module
+  calls resolve exact closed instances. Intrinsic bridges require Script
+  methods. Keep evidence depth, cancellation, bounds and provider membership.
+- [ABI verification](../crates/kagari-exec/src/exec_types/verify.rs)
+  uses the inherent uniqueness map for executable signatures while
+  borrowing the same module. Match trait declarations and implementations
+  once by name and consume each origin at most once after matching. The
+  map dies after this pair. Require completeness, exact owners, signatures
+  and the Script default contract. Preserve standalone named records and
+  Native authorization. No wire, source language or runtime changes.
+
+[Rust 1.85 HIR IDs](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_hir/src/hir_id.rs#L76-L79)
+pair an owner with a local slot. Its [associated item collection](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/ty/assoc.rs#L140-L157)
+indexes items by symbol. Kagari already has local IDs, and executable
+inputs can arrive independently of source. Use temporary borrowed
+indexes at the verifier instead of sharing source names or installing
+another persistent query layer.
+
+**Remaining scope.** A warm private edit still verified 143,018
+function inputs across the two MIR boundaries. The first checks the
+original input before any transformation. [Suspension validation](../crates/kagari-mir/src/verify/suspension.rs)
+uses await-point liveness. After any requested debug trace starts,
+[OptimizationInput](../crates/kagari-mir/src/passes.rs) takes the raw
+module and drops the point analyses. The passes do not read them.
+The second check validates transformed code and produces final analysis.
+Reuse would need an unchanged body, layout,
+obligations and matching analysis, including suspension and root facts.
+Keep independent rejection at admission. The fixed-core control found
+a 0.309 s increase in combined verification, 0.176 s inside analysis
+with identical measured work. Isolate the verifier on the same MIR
+before attributing this difference to the new indexes. In Sema, the [persistent
+generation](../crates/kagari-sema/src/db/persistence.rs) retained
+4,096 bodies. All matched on the measured edit. It still encoded 8,750
+other candidates that failed to survive deterministic selection.
+A previous ceiling cannot prove a new key will lose when an old entry
+can disappear. Measure the cost before changing selection. Discovery
+and Sema also parse overlapping inputs with different source identities,
+revision ownership and limits. Neither count justifies a new cache.
+Outstanding narrower searches include associated families by impl in
+[aggregate building](../crates/kagari-sema/src/aggregates/implementations.rs)
+and interface-table lookup per request in the linker. The wide default
+test does not stress either dimension.
+
+**Local checks.** The 61 passing targeted tests sampled HIR ownership,
+Self and shadowing, mismatch and cancellation, closed demands and
+late bridges, generics, inherited origins, Native result adapters,
+captured cells, async creation, update demands and independent artifacts.
+Check actual Native slots and target owners directly now that the
+reconstructed slot vector is gone. An explicit consumer copy does not
+rescue a missing provider application. The negative origin case guards
+against accepting a repeated match. Structure, formatting, workspace
+Clippy with warnings denied and diff checks passed. The separate
+worklist harness also passed all 21 bounded runs, including the chain
+and fan-out byte-equality checks. Full workspace
+tests and backend/platform combinations remain with CI.
+
+**Reference designs for the next experiment.** Use these distinctions
+inside the existing scheduler and verifier. No new persistent format
+or general pass manager is proposed.
+
+- [Rust 1.85 type checking](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/query/mod.rs#L1005-L1009)
+  and [optimized MIR](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/query/mod.rs#L551-L557)
+  have separate query and persistence decisions. [Red-green tracking](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+  stops propagation when a recomputed result is unchanged. Rust optimizes
+  [generic MIR](https://rustc-dev-guide.rust-lang.org/mir/optimizations.html).
+  Kagari lowers concrete instances. Compare a full instance and its observed
+  inputs before sharing. A declaration or a local function number alone
+  cannot establish equivalence.
+- [Swift 6.1 lookup tracking](https://github.com/swiftlang/swift/blob/swift-6.1-RELEASE/docs/DependencyAnalysis.md#L16-L49)
+  records provided names and lookup dependencies within a module.
+  [Kotlin/JVM snapshots](https://kotlinlang.org/docs/gradle-compilation-and-caches.html#incremental-compilation)
+  distinguish class and member changes across dependencies.
+  [Constants and inlined bodies](https://blog.jetbrains.com/kotlin/2020/09/the-dark-secrets-of-fast-compilation-for-kotlin/)
+  illustrate caller-visible inputs. A private literal edit can preserve
+  a caller's type facts while changing the application. A new applicable
+  impl can change a lookup even if the old winner is untouched. Compare
+  both controls against forced builds before narrowing a Sema guard.
+- [LLVM 18.1.8](https://releases.llvm.org/18.1.8/docs/NewPassManager.html#implementing-analysis-invalidation)
+  lets transforms preserve or invalidate individual analyses. First measure
+  which input point facts Kagari actually consumes, split by suspension
+  and tracing. Preserve initialization errors, analysis limits, cancellation,
+  error order and final root maps. Analysis reuse cannot authorize external
+  input or replace verification of changed instructions.
+- [Dart 3.7 incremental compilation](https://github.com/dart-lang/sdk/blob/3.7.0/pkg/vm/lib/incremental_compiler.dart#L120-L178)
+  separates pending deltas from accepted state. A failed candidate must
+  not advance Kagari's installed base. Keep the [existing reload owner](architecture.md#incremental-hot-reload)
+  and test a rejected change followed by a valid edit. A fresh CLI process
+  cannot assume the prior runtime or scheduler still exists.
+
+##### Proposed design for Sema and MIR reuse
+
+**Decision for review.** Keep one [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs)
+and its existing work queue. Start it with the demands of a complete
+application or the changes against an exact installed base. Each stage
+owns the facts it can prove. When an optional result cannot be reused,
+run that stage normally. An invalid input still fails at its boundary.
+
+| Existing owner | Responsibility | Lifetime |
+| --- | --- | --- |
+| [Sema](architecture.md#local-compiler-sessions) | Rebind a checked body only while its declaration, environment and observed reads still match. Keep the wider guard where lookup tracking is incomplete. | Current analysis or validated session record |
+| [Scheduler](architecture.md#program-owned-instance-scheduling) | Lower each demanded concrete instance once per application. Discover further calls, tables and layouts from new outputs. | One build or patch |
+| [MIR verifier](../crates/kagari-mir/src/verify.rs) | Check original inputs before passes. Validate transformed output and produce final execution facts. | The corresponding immutable MIR |
+| [Linker](../crates/kagari-mir/src/program.rs) and [Runtime](architecture.md#incremental-hot-reload) | Resolve final targets separately per application. Runtime publishes a patch only against the accepted base. | One delivered product or installed revision |
+
+**Example.** Change only `rules.private_bonus` from 11 to 19. A caller
+that reads only the unchanged signature can keep its type facts. Both
+applications must still receive the new value. The [pool comparison](performance-baseline.md#distinguishing-relocation-from-code-changes)
+found the change behind a constant index. Equal instruction words cannot
+prove equal behavior. A new applicable impl can also invalidate an old
+lookup. A new generic argument creates a separate instance.
+
+- **Live edit.** Prefer the existing [change path](../crates/kagari-compiler/src/source/program.rs)
+  for a running host that knows its edits. Preserve selected closures,
+  Futures and frames. Reject an incompatible change without advancing
+  the base, then test a valid edit against the original base.
+- **Fresh CLI process.** Keep exact delivery keys. After a miss use
+  eligible Sema records and build the complete requested product.
+  External pairs still need [independent admission](spec/artifacts.md#checked-library-admission).
+  This leaves the [71,499 lowerings](performance-baseline.md#sema-and-mir-traversal-costs)
+  on the measured private edit. Sharing across roots cannot fix this
+  single-root cost. Revisit cross-process MIR only if a measured
+  standalone build requirement warrants a new storage contract.
+- **Several applications in one invocation.** [PackageBatch](../crates/kagari/src/engine/source/driver/incremental.rs)
+  already shares checked suppliers until the last consumer. Keep separate
+  demands, placements, verification and delivery for each application.
+
+**First experiment.** Replay identical MIR through both verifier revisions
+to isolate the regression above. Count input point facts consumed by
+suspension checks and tracing. If unused snapshots cost measurable time,
+try omitting their construction inside the same verifier. Preserve all
+required checks, limits on remaining work, cancellation and diagnostic
+order. Compare time and peak memory, malformed inputs, await safety and
+final root maps. Keep the existing implementation if this requires a
+second verifier or produces no repeatable benefit.
+
+**Only if multi-root builds matter.** The [two-root control](scale-audit/g-libraries.md#step-19--shared-diamond)
+saved 1,501 checks at 100k but still lowered 14,842 functions. Measure
+how much repeated work occurs before root-specific IDs and requests
+are assigned. Try sharing only an existing immutable result under the
+same checked owner, inputs and options within that batch. Stop if this
+requires a second representation, replaying scheduler effects or costly
+retention. Compare against separate builds including a viewer-only
+specialization, cancellation, forced byte equality and independent runs.
+
+Keep the [rustc reuse precedents](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
 and [codegen units](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
-(online guides consulted 22 December 2026) are precedents for distinguishing an unchanged lookup from a
-changed implementation. Unlike local compiler products, independent
-library files carry no proof of prior admission. Require forced byte
-equality, independent execution, rejection and rollback before widening
-reuse. Measure cold, exact, private, signature and demand-only changes
-separately. Keep [eager JIT definition](performance-baseline.md#independent-bytecode-and-eager-jit)
-as a separate cost. Attribute current and general versions before
-changing their production or moving work into the first call.
+as references. Defer a general query engine, pass invalidation framework,
+background service, persistent MIR and new cache policies. Keep
+[eager JIT definition](performance-baseline.md#independent-bytecode-and-eager-jit)
+separate. Measure current and general versions before moving any work
+to the first call.
 
 ## Value layout and allocation
 

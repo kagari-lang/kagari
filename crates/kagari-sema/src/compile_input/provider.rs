@@ -392,8 +392,12 @@ impl<'a> Projection<'a, '_> {
             .iter()
             .map(|method| {
                 let method_id = self.definition(ResolvedName::Function(method.function))?;
-                let mut function =
-                    self.method(&id, method.function, FunctionKind::TraitMethod, natives)?;
+                let mut function = self.method(
+                    &id,
+                    method.function,
+                    FunctionKind::TraitMethod(header.id),
+                    natives,
+                )?;
                 // A nested trait method declares only its own binders and obligations.
                 // The standalone Native template still carries the entire scope.
                 let signature = &mut function.signature;
@@ -488,7 +492,14 @@ impl<'a> Projection<'a, '_> {
         let methods = header
             .methods
             .iter()
-            .map(|method| self.method(&id, method.function, FunctionKind::ImplMethod, natives))
+            .map(|method| {
+                self.method(
+                    &id,
+                    method.function,
+                    FunctionKind::ImplMethod(header.id),
+                    natives,
+                )
+            })
             .collect::<Result<_, SourceInputError>>()?;
         Ok((
             id,
@@ -542,7 +553,7 @@ impl<'a> Projection<'a, '_> {
         let callable_kind = match (&header.implementation, &typed.implementation) {
             (HirImplementation::Script, FunctionImplementation::Script) => CallableKind::Script,
             (HirImplementation::Required, FunctionImplementation::Required)
-                if kind == FunctionKind::TraitMethod =>
+                if matches!(kind, FunctionKind::TraitMethod(_)) =>
             {
                 CallableKind::Required
             }
@@ -550,7 +561,7 @@ impl<'a> Projection<'a, '_> {
         };
         // Keep the declared projection of a trait method, rather than choosing a
         // blanket output before the method is applied to a receiver.
-        let normalize = kind != FunctionKind::TraitMethod;
+        let normalize = !matches!(kind, FunctionKind::TraitMethod(_));
         let params = typed
             .params
             .iter()

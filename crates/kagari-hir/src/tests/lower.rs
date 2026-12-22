@@ -768,7 +768,10 @@ fn lowers_module_trait_and_impl_namespace_items() {
         .iter()
         .find(|function| function.id == trait_method.function)
         .expect("expected lowered trait method function");
-    assert!(matches!(trait_function.kind, FunctionKind::TraitMethod));
+    assert_eq!(
+        trait_function.kind,
+        FunctionKind::TraitMethod(lowered.module.headers.traits[0].id)
+    );
     assert_eq!(trait_function.params[0].name, "self");
 
     assert_eq!(lowered.module.headers.impls.len(), 1);
@@ -796,7 +799,10 @@ fn lowers_module_trait_and_impl_namespace_items() {
         .iter()
         .find(|function| function.id == impl_method.function)
         .expect("expected lowered impl method function");
-    assert!(matches!(impl_function.kind, FunctionKind::ImplMethod));
+    assert_eq!(
+        impl_function.kind,
+        FunctionKind::ImplMethod(lowered.module.headers.impls[0].id)
+    );
     assert_eq!(impl_function.params[0].name, "self");
 
     assert!(matches!(lowered.module.headers.items[0], Item::Module(_)));

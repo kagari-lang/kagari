@@ -6,7 +6,7 @@ use crate::{
 use kagari_exec::{
     declarations::verify::validate_native_declarations,
     exec_types::{
-        inherent::native_signatures_match,
+        inherent::{InherentMethods, native_signatures_match},
         named::verify::{self as named_verify, NamedDeclarationIndex},
         verify::{self as abi_verify, private_types},
     },
@@ -20,6 +20,7 @@ use std::iter;
 pub(super) struct ModuleIndex<'a> {
     pub module: &'a MirModule,
     pub named: NamedDeclarationIndex<'a>,
+    pub inherent: InherentMethods<'a>,
     pub structures: LayoutIndex<'a, StructLayout>,
     pub enumerations: LayoutIndex<'a, EnumLayout>,
 }
@@ -99,14 +100,13 @@ pub(super) fn verify<'a>(
     {
         return Err(context.error(Error::InvalidHostInterface));
     }
-    abi_verify::validate(&module.abi.public_items, &module.identity, context.cancel).map_err(
-        |error| {
+    let inherent = abi_verify::validate(&module.abi.public_items, &module.identity, context.cancel)
+        .map_err(|error| {
             context.error(match error {
                 LayoutValidationError::Cancelled => Error::Cancelled,
                 _ => Error::InvalidPublicAbi,
             })
-        },
-    )?;
+        })?;
     let named = named_verify::validate(
         &module.abi.named_declarations,
         &module.abi.public_items,
@@ -202,6 +202,7 @@ pub(super) fn verify<'a>(
     Ok(ModuleIndex {
         module,
         named,
+        inherent,
         structures,
         enumerations,
     })

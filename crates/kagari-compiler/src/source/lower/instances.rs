@@ -1107,11 +1107,24 @@ impl<'a> InstancePlanner<'a> {
         substitution: &TypeSubstitution,
         span: Span,
     ) -> Result<ValueType, MirLoweringError> {
+        Ok(semantic_representation(&self.concrete_argument(
+            ty,
+            substitution,
+            span,
+        )?))
+    }
+
+    pub(super) fn concrete_argument(
+        &self,
+        ty: &Ty,
+        substitution: &TypeSubstitution,
+        span: Span,
+    ) -> Result<Ty, MirLoweringError> {
         let ty = self.argument(ty, substitution, span)?;
         if !ty.is_concrete() {
             return Err(unresolved_type(&ty, span));
         }
-        Ok(semantic_representation(&ty))
+        Ok(ty)
     }
 }
 

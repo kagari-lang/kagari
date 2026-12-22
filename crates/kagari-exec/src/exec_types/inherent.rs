@@ -25,6 +25,11 @@ use kagari_types::{
     language::constructors::NativeTypeConstructor,
     ty::{GenericBound, GenericParam, Ty},
 };
+use std::collections::HashMap;
+
+/// Borrowed from one module's validated public ABI for its local body checks.
+pub type InherentMethods<'a> =
+    HashMap<(&'a DefinitionId, &'a str), (&'a [GenericParam], &'a FnDecl)>;
 
 /// Only publicly callable members are exported. Private and parent-visible
 /// methods remain absent, independently of their executable function records.
@@ -129,7 +134,7 @@ pub fn native_signatures_match(items: &[PublicItem], declarations: &[NativeDecla
 /// Compare an exported method with its executable body after applying the
 /// impl-owned and method-owned binders in their original order.
 pub fn executable_signature_matches(
-    items: &[PublicItem],
+    methods: &InherentMethods<'_>,
     identity: &ConcreteFunctionIdentity,
     semantic: &impl FunctionTypeFacts,
     cancel: &CancellationToken,
@@ -140,25 +145,14 @@ pub fn executable_signature_matches(
     if member.kind != DefinitionKind::Method || member.occurrence != 0 {
         return true;
     }
-    let Some(table) = items.iter().find_map(|item| match item {
-        PublicItem::InherentTable(table)
-            if (identity.declaration).parent() == Some(&table.declaration) =>
-        {
-            Some(table)
-        }
-        _ => None,
-    }) else {
+    let Some(parent) = identity.declaration.parent() else {
         return true;
     };
-    let Some(method) = table
-        .methods
-        .iter()
-        .find(|method| method.signature.name == member.name)
-    else {
+    let Some(&(params, method)) = methods.get(&(parent, member.name)) else {
         return true;
     };
     if !matches!(method.implementation, CallableImplementation::Script) {
         return false;
     }
-    applied_signature_matches(method, &table.generic_params, identity, semantic, cancel)
+    applied_signature_matches(method, params, identity, semantic, cancel)
 }

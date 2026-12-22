@@ -21,7 +21,7 @@ use kagari_base::{
 };
 use kagari_hir::hir::{
     ids::{BodyOwner, GenericParamId, HirOwner, ImplId, TraitId, TypeRefId},
-    item::Module,
+    item::{Module, function::FunctionKind},
     path::PathNames,
     ty::{TypeArgument, TypeArguments, TypeKind},
 };
@@ -57,6 +57,15 @@ pub(super) struct TypeContext<'a> {
 }
 
 impl TypeContext<'_> {
+    pub(super) fn with_owner(mut self, kind: FunctionKind) -> Self {
+        match kind {
+            FunctionKind::TraitMethod(id) => self.self_type = self.self_type.or(Some(id)),
+            FunctionKind::ImplMethod(id) => self.implementation = self.implementation.or(Some(id)),
+            FunctionKind::User | FunctionKind::Local { .. } => {}
+        }
+        self
+    }
+
     pub(super) fn unknown_type(
         self,
         module: &Module,
@@ -356,33 +365,7 @@ fn resolve_type_bounded(
         return Ty::error();
     }
     let context = if let HirOwner::Body(BodyOwner::Function(function)) = ty.owner() {
-        TypeContext {
-            self_type: context.self_type.or_else(|| {
-                module
-                    .headers
-                    .traits
-                    .iter()
-                    .find(|item| {
-                        item.methods
-                            .iter()
-                            .any(|method| method.function == function)
-                    })
-                    .map(|item| item.id)
-            }),
-            implementation: context.implementation.or_else(|| {
-                module
-                    .headers
-                    .impls
-                    .iter()
-                    .find(|item| {
-                        item.methods
-                            .iter()
-                            .any(|method| method.function == function)
-                    })
-                    .map(|item| item.id)
-            }),
-            ..context
-        }
+        context.with_owner(module.headers.functions[function.index()].kind)
     } else {
         context
     };
@@ -392,11 +375,9 @@ fn resolve_type_bounded(
         TypeKind::Named(path)
             if path.single_name() == Some("Self") && context.implementation.is_some() =>
         {
-            module
-                .headers
-                .impls
-                .iter()
-                .find(|item| Some(item.id) == context.implementation)
+            context
+                .implementation
+                .and_then(|id| module.headers.impls.get(id.index()))
                 .and_then(|item| item.for_type)
                 .map(|receiver| {
                     resolve_type_argument(module, receiver, context, table, cancel, budget)

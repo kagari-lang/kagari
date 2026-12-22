@@ -655,11 +655,16 @@ impl<'a> CatalogView<'a> {
         target: &DefinitionId,
     ) -> Option<(&'a ImplementationSignature, &'a MethodSignature)> {
         let implementation = self.implementation_signature(target.parent()?)?;
-        let method = implementation
-            .default_placements
-            .iter()
-            .find_map(|(method, placement)| (placement == target).then_some(method))?;
-        let signature = self.trait_method(method)?;
+        // Implicit placements preserve the trait member's name and occurrence.
+        let slot = implementation
+            .trait_type
+            .declaration
+            .child(DefinitionKind::Method, target.name()?, target.occurrence()?)
+            .ok()?;
+        if implementation.default_placements.get(&slot)? != target {
+            return None;
+        }
+        let signature = self.trait_method(&slot)?;
         matches!(
             signature.default,
             Some(MethodDefault::Script | MethodDefault::Native)

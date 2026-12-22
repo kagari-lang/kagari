@@ -47,6 +47,7 @@ fn closed_bridge_rejects_oversized_shared_receivers_before_comparison() {
             &module,
             &CancellationToken::default(),
         )
+        .map(drop)
     };
     assert_eq!(validate_table(1), Ok(()));
     assert_eq!(validate_table(26), Err(LayoutValidationError::Invalid));
@@ -69,7 +70,7 @@ fn frontend_native_fields_do_not_authorize_executable_schemas() {
         variants: vec![],
     };
     assert_eq!(
-        validate(&[PublicItem::Type(definition.clone())], &module, &cancel),
+        validate(&[PublicItem::Type(definition.clone())], &module, &cancel).map(drop),
         Ok(())
     );
     assert_eq!(
@@ -98,7 +99,7 @@ fn frontend_native_fields_do_not_authorize_executable_schemas() {
         "valid static interface must reach the executable gate"
     );
     assert_eq!(
-        validate(&[PublicItem::Type(definition.clone())], &module, &cancel),
+        validate(&[PublicItem::Type(definition.clone())], &module, &cancel).map(drop),
         Err(LayoutValidationError::Invalid)
     );
     assert_eq!(

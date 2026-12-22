@@ -160,8 +160,8 @@ impl SourceDeclarations {
             let kind = match item.kind {
                 FunctionKind::User => DefinitionKind::Function,
                 FunctionKind::Local { .. }
-                | FunctionKind::TraitMethod
-                | FunctionKind::ImplMethod => continue,
+                | FunctionKind::TraitMethod(_)
+                | FunctionKind::ImplMethod(_) => continue,
             };
             let owner = builder.definition(
                 SourceItem::Function(item.id),

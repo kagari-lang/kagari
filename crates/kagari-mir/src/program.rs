@@ -22,6 +22,7 @@ use crate::{
     },
     passes::{OptLevel, OptimizationInput, PassOptions},
     program::{
+        construction::ConstructionDemands,
         records::{InterfaceView, MirProgram},
         visibility::Visibility,
     },
@@ -42,7 +43,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::semantic_representation,
     exec_types::{
-        ConcreteFunctionIdentity, PublicItem, materialization,
+        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, materialization,
         named::{correspondence::validate_inventory, origins},
     },
     exports::{
@@ -515,6 +516,9 @@ fn link_program(
             }
         }
     }
+    let mut demands = ConstructionDemands::default();
+    let mut retained = HashSet::new();
+    let invalid_construction = |_| error(&root, ProgramErrorKind::InvalidGraph);
     // Calls may follow public facades, so their owner can be a transitive dependency.
     for (index, (module, evidence)) in modules.iter().zip(scoped_evidence).enumerate() {
         let dependencies = Visibility::new(
@@ -577,15 +581,16 @@ fn link_program(
             )
         })?;
         for request in &module.interface_instances {
+            cancel.check().map_err(|_| cancelled(&module.identity))?;
+            if request.key.module() == &module.identity {
+                retained.insert(request);
+            }
             let valid = visible_module(request.key.module()).is_some_and(|owner| {
                 owner.abi.public_items.iter().any(|item| {
                     let PublicItem::InterfaceTable(table) = item else {
                         return false;
                     };
-                    table.key == request.key
-                        && table
-                            .instantiate(&request.arguments, &table.generic_params)
-                            .is_some()
+                    table.key == request.key && table.instantiate(&request.arguments, &[]).is_some()
                 })
             });
             if !valid {
@@ -607,6 +612,10 @@ fn link_program(
             {
                 return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
             }
+        }
+        for import in &module.native_targets {
+            cancel.check().map_err(|_| cancelled(&module.identity))?;
+            demands.native(import).map_err(invalid_construction)?;
         }
         for (caller, instruction) in module.functions.iter().flat_map(|caller| {
             caller.blocks.iter().flat_map(move |block| {
@@ -675,10 +684,23 @@ fn link_program(
                     MirConstruction::Declared {
                         implementation,
                         arguments,
+                        operations,
+                        constructions,
                         ..
                     },
             } = instruction
             {
+                demands
+                    .declared(
+                        &InterfaceTableApplication {
+                            key: implementation.clone(),
+                            arguments: arguments.clone(),
+                        },
+                        operations,
+                        constructions,
+                        cancel,
+                    )
+                    .map_err(invalid_construction)?;
                 let table = visible_module(implementation.module()).and_then(|target| {
                     target.abi.public_items.iter().find_map(|item| match item {
                         PublicItem::InterfaceTable(table) if table.key == *implementation => {
@@ -711,6 +733,13 @@ fn link_program(
             }
             let direct;
             let key = match instruction {
+                Instruction::Call {
+                    callee: CallTarget::Native(import),
+                    ..
+                } => {
+                    demands.native(import).map_err(invalid_construction)?;
+                    continue;
+                }
                 Instruction::MakeSourceFunction { target, .. } => target.as_ref(),
                 Instruction::Call {
                     callee: CallTarget::SourceFunction(contract),
@@ -792,19 +821,14 @@ fn link_program(
     cancel
         .check()
         .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-    construction::verify_closed_interfaces(
-        &modules.iter().map(|module| &**module).collect::<Vec<_>>(),
-        cancel,
-    )
-    .map_err(|cause| {
-        error(
-            &root,
-            match cause {
-                TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
-                _ => ProgramErrorKind::InvalidGraph,
-            },
-        )
-    })?;
+    // Every retained application was instantiated against its visible table above.
+    // The provider itself must retain each demanded application.
+    for demand in demands.instances() {
+        cancel.check().map_err(|_| cancelled(&root))?;
+        if !retained.contains(demand) {
+            return Err(error(&root, ProgramErrorKind::InvalidGraph));
+        }
+    }
     let mut generic_declarations = HashSet::new();
     let mut public_data = HashSet::new();
     let mut public_functions = Vec::with_capacity(modules.len());

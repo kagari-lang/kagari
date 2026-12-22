@@ -914,12 +914,20 @@ are retained separately and receive candidate-local tail IDs. Their semantic
 identities and outgoing planner-body references remain stable after later demands.
 
 The [discovery owner](../crates/kagari-compiler/src/source/program/discovery.rs)
-extracts callable uses and construction summaries only from new bodies/imports.
-MIR owns extraction; `kagari-exec` owns the construction-closure algorithm.
-At closure barriers, method selection is refreshed over borrowed product views and
-closure runs over retained summaries. Late target availability therefore remains
-visible without rescanning old instructions. Generic declarations retain their
-binders; reachable executable bodies, calls and table applications are closed.
+collects callable uses and [concrete interface demands](../crates/kagari-mir/src/program/construction.rs)
+while visiting newly completed bodies and Native imports. Generic declarations
+retain their binders. Each executable body is closed and contributes its own
+demands. Only declared boxing operations, their selected nested witnesses
+and Native result adapters introduce applications. Keep distinct applications
+in encounter order across scheduling rounds. The request queue delivers
+missing providers and boxing proofs. Ordinary calls and created bodies keep
+their separate target and placement checks.
+
+Linking collects demands independently from the final instructions and Native
+targets. It validates applications against visible tables, then requires each
+demand in its provider's own inventory. A consumer's copy cannot supply it.
+Dispatch, slot contracts, inherited origins and Native authorization remain
+independent of construction discovery.
 
 [Candidate assembly](../crates/kagari-compiler/src/source/program/candidate.rs)
 snapshots unoptimized products only after demand closure, completes dependencies

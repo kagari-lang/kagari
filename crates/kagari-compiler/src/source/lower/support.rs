@@ -1,5 +1,5 @@
 use crate::source::{
-    elaborate::model::{CheckedLocal, ValueBinding},
+    elaborate::model::ValueBinding,
     lower::{MirLoweringError, state::FunctionLowerer},
     types,
 };
@@ -66,20 +66,6 @@ impl FunctionLowerer<'_, '_> {
             .and_then(|contract| contract.methods.get(slot))
             .map(|method| method.id.clone())
             .ok_or(MirLoweringError::MissingBinding("checked protocol method"))
-    }
-
-    pub(crate) fn bind_local(
-        &mut self,
-        binding: &CheckedLocal,
-    ) -> Result<LocalId, MirLoweringError> {
-        let carrier = self
-            .cell_locals
-            .contains(&binding.id)
-            .then_some(MirCarrier::Cell);
-        let semantic = self.semantic_type(&binding.ty)?;
-        let local = self.alloc_local(binding.name.clone(), semantic, binding.span, carrier);
-        self.locals.insert(binding.id, local);
-        Ok(local)
     }
 
     pub(crate) fn lookup_binding(&self, binding: BindingId) -> Result<LocalId, MirLoweringError> {

@@ -24,12 +24,7 @@ use kagari_exec::{
 use kagari_hir::hir::item::{Item, function::FunctionKind};
 use kagari_mir::function::MirFunction;
 use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
-use std::{
-    collections::{HashMap, HashSet},
-    mem,
-    ops::Range,
-    ptr,
-};
+use std::{collections::HashMap, mem, ops::Range, ptr};
 
 struct BodyBatch {
     remaining: Range<usize>,
@@ -396,19 +391,16 @@ fn seed(
     planner: &mut InstancePlanner<'_>,
 ) -> Result<(), MirLoweringError> {
     planner.enqueue_statics()?;
-    let callable_methods = module
-        .headers()
-        .impls
-        .iter()
-        .filter(|implementation| {
-            implementation.trait_ref.is_none() || implementation.generic_params.is_empty()
-        })
-        .flat_map(|implementation| implementation.methods.iter().map(|method| method.function))
-        .collect::<HashSet<_>>();
     for function in &module.headers().functions {
-        if (matches!(function.kind, FunctionKind::User) || callable_methods.contains(&function.id))
-            && function.generic_params.is_empty()
-        {
+        let callable = match function.kind {
+            FunctionKind::User => true,
+            FunctionKind::ImplMethod(owner) => {
+                let implementation = &module.headers().impls[owner.index()];
+                implementation.trait_ref.is_none() || implementation.generic_params.is_empty()
+            }
+            FunctionKind::TraitMethod(_) | FunctionKind::Local { .. } => false,
+        };
+        if callable && function.generic_params.is_empty() {
             let signature = module
                 .environment()
                 .signatures()

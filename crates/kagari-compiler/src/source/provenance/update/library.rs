@@ -40,8 +40,8 @@ fn template(
                 };
                 id = parent;
             }
-            FunctionKind::TraitMethod => return Ok(true),
-            FunctionKind::User | FunctionKind::ImplMethod => {
+            FunctionKind::TraitMethod(_) => return Ok(true),
+            FunctionKind::User | FunctionKind::ImplMethod(_) => {
                 let signature = module
                     .typed
                     .signatures()

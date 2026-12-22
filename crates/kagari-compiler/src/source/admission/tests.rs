@@ -26,11 +26,14 @@ use kagari_exec::declarations::{
     native::{NativeStorageLayout, is_buffer_declaration, is_foundation_provider},
     verify::validate_native_declarations,
 };
-use kagari_exec::exec_types::named::{NamedContract, verify as named_verify};
+use kagari_exec::exec_types::{
+    PublicItem,
+    named::{NamedContract, verify as named_verify},
+};
 use kagari_hir::hir::item::function::FunctionImplementation;
 use kagari_mir::{
     instruction::{CallTarget, ConstructionTarget, Instruction},
-    program::construction::methods::{ConstructionModule, construction_methods},
+    program::{ProgramErrorKind, verify_program},
 };
 use kagari_sema::{db::SemanticDb, resolver::resolved::ResolvedName};
 use kagari_source::{
@@ -378,12 +381,6 @@ fn foreign_native_slots_keep_closed_applied_receivers_and_trait_arguments() {
         );
     }
     let mir = lower_program(&input, &Default::default()).unwrap();
-    let modules = mir
-        .modules()
-        .iter()
-        .map(|module| ConstructionModule::from(&**module))
-        .collect::<Vec<_>>();
-    let methods = construction_methods(&modules, &cancel).unwrap();
     let supplier_code = mir
         .modules()
         .iter()
@@ -439,16 +436,39 @@ fn foreign_native_slots_keep_closed_applied_receivers_and_trait_arguments() {
     };
     assert_eq!(constraint.declaration.module(), &supplier);
     assert_eq!(constraint.declaration.name(), Some("Enabled"));
-    assert_eq!(methods.len(), 2);
-    let method = methods
+    let tables = supplier_code
+        .abi
+        .public_items
         .iter()
-        .find(|method| method.body.declaration == read)
-        .unwrap();
-    assert_eq!(method.body, target.instance);
-    assert_eq!(method.interface.declaration.name(), Some("Read"));
-    assert_eq!(method.interface.arguments, slice::from_ref(&integer));
-    assert_eq!(method.slot, 0);
-    assert!(method.parameters.is_empty() && method.arguments.is_empty());
+        .filter_map(|item| match item {
+            PublicItem::InterfaceTable(table) if !table.methods.is_empty() => Some(table),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(tables.len(), 2);
+    let slot = |id: &DefinitionId| {
+        let table = tables
+            .iter()
+            .find(|table| table.key.authored() == id.parent())
+            .unwrap();
+        let [method] = table.methods.as_slice() else {
+            panic!("one Native slot")
+        };
+        assert_eq!(method.signature.name, id.name().unwrap());
+        assert_eq!(
+            method.implementation,
+            CallableImplementation::Native(id.clone())
+        );
+        assert!(method.signature.generic_params.is_empty());
+        assert!(supplier_code.interface_instances.iter().any(|application| application.key == table.key && application.arguments.is_empty()));
+        let TyKind::Trait(interface) = table.trait_type.kind() else {
+            panic!("trait table")
+        };
+        interface
+    };
+    let interface = slot(&target.instance.declaration);
+    assert_eq!(interface.declaration.name(), Some("Read"));
+    assert_eq!(interface.arguments, slice::from_ref(&integer));
     let calls = instructions()
         .filter_map(|op| match op {
             Instruction::Call {
@@ -462,10 +482,33 @@ fn foreign_native_slots_keep_closed_applied_receivers_and_trait_arguments() {
         panic!("the static Echo call has one direct Native import");
     };
     assert_eq!(target.instance.declaration.name(), Some("echo"));
-    assert!(methods.iter().any(|method| method.body == target.instance
-        && method.interface.declaration.name() == Some("Echo")));
+    assert_eq!(
+        slot(&target.instance.declaration).declaration.name(),
+        Some("Echo")
+    );
     assert!(target.instance.arguments.is_empty());
     assert_eq!(target.signature.result, boolean);
+
+    // A consumer's copy cannot discharge the provider's construction obligation.
+    let application = supplier_code
+        .interface_instances
+        .iter()
+        .find(|instance| &instance.key == implementation)
+        .unwrap()
+        .clone();
+    let mut forged = mir.into_unverified(&cancel).unwrap();
+    for module in &mut forged.modules {
+        if module.identity == supplier {
+            module
+                .interface_instances
+                .retain(|instance| instance != &application);
+        } else if module.identity == root && !module.interface_instances.contains(&application) {
+            module.interface_instances.push(application.clone());
+        }
+    }
+    let error = verify_program(forged, &cancel).unwrap_err();
+    assert_eq!(*error.module, root);
+    assert!(matches!(error.kind, ProgramErrorKind::InvalidGraph));
 }
 
 #[test]

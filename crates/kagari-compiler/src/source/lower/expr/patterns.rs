@@ -577,10 +577,16 @@ impl FunctionLowerer<'_, '_> {
     ) -> Result<(), MirLoweringError> {
         let mut staged = Vec::with_capacity(bindings.len());
         for PatternBinding { binding, value } in bindings {
-            let local = self.bind_local(&binding)?;
-            let value = if self.cell_locals.contains(&binding.id) {
-                let cell = self
-                    .alloc_carried_temp(self.local_type(local)?.clone(), Some(MirCarrier::Cell));
+            let carrier = self
+                .source_body()
+                .cell_locals
+                .contains(&binding.id)
+                .then_some(MirCarrier::Cell);
+            let semantic = self.semantic_type(&binding.ty)?;
+            let local = self.alloc_local(binding.name, semantic.clone(), binding.span, carrier);
+            self.locals.insert(binding.id, local);
+            let value = if carrier.is_some() {
+                let cell = self.alloc_carried_temp(semantic, carrier);
                 self.emit(Instruction::MakeCell { dst: cell, value });
                 cell
             } else {

@@ -201,12 +201,10 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
-            if self.discovery.close_constructions(
-                &self.states,
-                &mut self.requests,
-                self.root,
-                self.options,
-            )? {
+            if self
+                .discovery
+                .close_constructions(&mut self.requests, self.root, self.options)?
+            {
                 return Ok(());
             }
         }
