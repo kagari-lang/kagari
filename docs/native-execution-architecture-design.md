@@ -14772,7 +14772,7 @@ their specified order.
 
 ##### NA05-C JIT inline budget allocation
 
-**Decision, 2026-12-17.** Adopt ranked selection and 256 growth units
+**Historical decision, 2026-12-17.** Adopt ranked selection and 256 growth units
 per caller. Leave projection, 128 recovery and 128 recursion allowances,
 32 variables and eight predictions independent. No persisted change.
 
@@ -14809,13 +14809,9 @@ former Cranelift selection (now [shared](../crates/kagari-codegen/src/compact/gr
   Distinct copies pay independently. An arm's score assumes a hit.
   Tie by smaller growth, word PC and target. Skip non-fitting sites.
   The dump records cost, evidence, benefit, rank, outcome and final route.
-- [Iterative SCCs](../crates/kagari-codegen/src/compact/repetition.rs)
-  visit blocks and edges once on contended loop bodies. Candidate storage
-  is linear in sites and bounded selection lists, sorting O(S log S).
-  Ten times as many sites increase planning work but cannot multiply
-  the growth cap. Uncontested callers skip both SCCs and sorting.
-  The VM never builds this graph. LLVM can consume the same copy facts
-  without adopting JIT thresholds.
+- The ranked experiment used iterative SCCs to classify cyclic blocks
+  on contended bodies. The current [shared SSA expander](../crates/kagari-codegen/src/compact/graph/inline.rs)
+  replaced this planner. It no longer builds a separate repetition map.
 
 **Single-machine policy experiment, 2026-12-17.** Compare the two passes
 and ranked qualification with the same exact-copy proof and 128 units.

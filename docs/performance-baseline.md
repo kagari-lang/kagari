@@ -476,6 +476,195 @@ uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-(split|pairs
 uv run python scripts/scale04.py step20 --size 1m --jit --case '^1m-((split|pairs)-warm-(base|leaf|private|signature|constant|generic|trait|specialization|invalid_rollback)|pairs-(prebuilt|delivery)-base)-j1-base-r2-obs-0$'
 ```
 
+### What changes after a private edit
+
+**22 December 2026.** Focused serial probes at `a3acc2c19`, Windows x64,
+i9-12900K, 24 logical processors, 64 GiB, Rust 1.100.1 MSVC. Workspace
+release CLIs, default features and Cargo jobs, dev scripts, one project
+worker, `KAGARI_OBSERVE`, no OS cache flush. Each row is one observation.
+Process wall includes acquisition and publication. VM execution is
+separate. Use work counts for attribution. These samples cannot establish
+a stable speedup.
+
+Use [the build driver](../scripts/scale04_build.py) with the
+[split generator](../scripts/scale04_inputs.py), base factors and
+100,000 or 1,000,000 requested lines. Keep the absolute source path and
+target fixed within each comparison. Save clean products and restore
+a fresh copy before each warm trial. Change only `rules.private_bonus`
+from 11 to 19. Force the same edit from an empty target with
+`--no-incremental`. Compare KAPP bytes, remove source and run both
+entries in the VM. At 98,749 lines prime game then viewer. At 1M
+select game alone, so the history differs from the two-root sample.
+
+| Game build | Wall s | CPU s | Peak MiB | Rebound / checked | Check s | Lower s | Emit s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100k split, private | 4.263 | 4.125 | 531 | 3,324 / 1,972 | 0.698 | 2.298 | 0.391 |
+| Same, sessions withheld | 5.044 | 4.906 | 505 | 0 / 5,296 | 1.630 | 2.206 | 0.394 |
+| Same, forced | 4.592 | 4.438 | 497 | 0 / 5,296 | 1.304 | 2.186 | 0.339 |
+| 1M split, clean | 52.164 | 51.469 | 4,560 | 0 / 48,288 | 15.172 | 25.126 | 4.204 |
+| 1M unchanged | 4.209 | 4.125 | 708 | 0 / 0 | — | — | — |
+| 1M private, repeat | 50.005 | 49.078 | 4,579 | 4,096 / 44,192 | 13.992 | 23.797 | 4.438 |
+| 1M forced private | 52.245 | 51.484 | 4,546 | 0 / 48,288 | 14.317 | 25.172 | 4.490 |
+
+Check, lower and emit are the corresponding driver spans. The 100k
+control withheld only `sessions.bin` in the restored copy. Both
+incremental runs still lowered 7,421 functions and optimized 7,431.
+Withholding differs from disabling all session work. In another
+matched 100k trial, compare two sequential builds with one invocation
+at the workspace manifest using `-p game -p viewer` and the same flags.
+Wall fell from 8.885 to 7.611 s and aggregate checks from 3,943 to
+2,442. Peak process working set rose from 529 to 539 MiB. Both routes
+performed 14,842 lowerings and optimized 14,862 functions. Applications
+matched byte for byte.
+
+The first 1M private run took 78.997 s during other Rust builds. The
+table uses a repeat from the identical clean snapshot. The forced run
+overlapped an artifact inspection on other files. Both private runs
+matched forced bytes and VM results (main 1,526,563,063 and broad
+563,366,227,662, up 16 for broad only). The unchanged build spent
+2.149 s in acquisition and 1.962 s in cache validation.
+
+The repeat read 10,567,717 session bytes. All 4,096 disk candidates
+rebound successfully. The [bounded selection](architecture.md#local-compiler-sessions)
+retained 4,096 records, evicted 8,786 and excluded 28,445 before
+recording. These are capture counts, not additional misses. Increasing
+coverage alone leaves 71,499 lowerings, 71,509 optimized functions and
+143,018 analysis calls. Inside the 23.797 s lowering span, instance
+planning took 10.632 s including 9.382 s in individual lowerings.
+MIR linking took 11.367 s including input checks, optimization and
+rechecking. No nested timer is added to its parent.
+
+**Explicit libraries.** Repeat at 100k with the driver's `libraries`
+route. In a fresh serial repeat the private edit rebuilt all five
+packages. Game alone took 5.454 s (5.375 CPU s, 500 MiB peak) against
+5.428 s forced. Of the 5.454 s, capture took 0.069 s for 54,851,092
+supplier bytes, syntax reconstruction 0.223 s for 253 files, supplier
+verification 1.886 s and lowering 2.357 s. The process checked 5,296
+functions. With unchanged prebuilt pairs and an empty consumer cache,
+game took 5.437 s with the same check count. Exact delivery took
+0.263 s and skipped checking. These timings exclude supplier builds.
+Earlier explicit timings overlapped another Rust build and were
+discarded. All three private pairs and both applications matched forced
+outputs. Both layouts preserved the main checksum and increased the
+broad result by 16 on each measured application.
+
+Compare the sections defined by the [wire encoder](../crates/kagari/src/engine/source/units/wire.rs)
+before and after the private edit. All three interface digests stayed
+equal. The rules implementation payload and its digest changed.
+Combat and inventory changed their dependency headers and corresponding
+metadata keys. Their declaration bytes and implementation bytes after
+the key stayed identical. A fresh [standalone process](../crates/kagari-cli/src/standalone.rs)
+looks up an exact product after capture. A miss without an admitted
+live producer requires independent supplier checking.
+
+#### Distinguishing relocation from code changes
+
+Run [verify_executable](../crates/kagari-bytecode/src/artifact.rs)
+on each clean and edited KAPP. Include the 1M constant, trait and
+specialization controls above. Join functions by full concrete identity.
+Count changes in table position and raw word vectors separately. Decode
+both streams with [decode_at](../crates/kagari-bytecode/src/word.rs).
+Require equal instruction boundaries, opcodes and other operands. Resolve
+script targets to concrete identities and constant or string loads to
+typed pool values. Compare all matched streams, even identical words.
+
+| 1M comparison | Moved slots | Different word vectors | Differences after resolving these operands |
+| --- | ---: | ---: | ---: |
+| Split game, private | 0 | 5 | 1 |
+| Split game, constant | 0 | 0 | 2 |
+| Split game, trait | 589 | 216 | 0 |
+| Explicit game, trait | 65,342 | 27,650 | 0 |
+| Explicit viewer, specialization | 0 | 1 | 1 |
+
+The private edit retained 71,509 identities. Five functions differed
+only in constant indices. The changed literal in `private_bonus` was
+visible only through its pool. Both 100k layouts showed the same pattern.
+The constant edit changed three module pools and affected loads in two
+`run` functions. For the explicit trait edit, 27,645 word vectors differed
+only by script target numbers. The remaining five also matched after
+resolving constants. Each trait build added a method and changed the
+signature or local slot description of one matched function. Viewer
+replaced one specialization while keeping the total count fixed.
+This comparison omits other tables, contracts and provenance. It
+measures placement effects and cannot authorize reuse.
+
+Apply the same comparison **between game and viewer**. In the 100k
+two-root private build, 7,421 of 7,431 identities matched. All 1,488
+different matched word vectors differed only by script target numbers.
+For the 1M split constant edit, 71,499 of 71,509 matched, with 61,335
+word vectors differing solely by target numbers. The 1M explicit
+viewer-only specialization shared 71,498 identities with game.
+These intersections measure candidates for the
+[shared lowering trial](implementation-roadmap.md#cross-package-reuse-after-an-exact-miss).
+They do not count reusable MIR results.
+
+### Static validation in a split build
+
+**22 December 2026.** Same Windows machine, release profile, default
+features, Rust toolchain and [private edit](#what-changes-after-a-private-edit)
+as above. Use the 1M split graph, game only, workspace CLI built with
+`cargo build --release --locked -p kagari-cli --bin kg --bin kgc`.
+Keep the same absolute source and target paths across revisions. Build
+with `kg build --offline --incremental --app -j 1` at the game manifest,
+save the clean target and restore it before each edit. Retain
+`KAGARI_OBSERVE`. No OS cache flush. Run the independent VM separately.
+
+A normal call formerly caused [MIR static validation](../crates/kagari-mir/src/verify/statics.rs)
+to search for its callee, then scan owners for initializer slots.
+At worst each external call visited all functions, even with no
+static in the source. A local call also scanned modules after its
+indexed lookup. The new test uses the existing local set or the
+target declaration kind. Ordinary linked-call checks still resolve
+the exact instance and validate access. Descriptor validation still
+checks the supplied initializer and the static's lexical owner.
+
+To isolate this cost, build `a3acc2c19` in a temporary copy. Time
+the linked `statics::valid` call in
+[link_program](../crates/kagari-mir/src/program.rs) after optimization
+and the separate `updates::refresh_borrowed` call with observation
+spans. Keep those spans unchanged and replace only the target check.
+Also compare ordinary CLIs with no extra timers. Each of the following
+runs restored the same original target but **rebound zero bodies**.
+All checked 48,288 functions, lowered 71,499 and optimized 71,509.
+
+| Private edit | Process s | CPU s | Peak MiB | MIR link s | Static check s | Evidence refresh s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Timed original | 137.945 | 130.141 | 4,555 | 86.804 | 77.112 | 0.713 |
+| Timed local check | 59.167 | 57.406 | 4,550 | 9.990 | 0.028 | 0.547 |
+| Original CLI | 175.484 | 146.453 | 4,554 | 120.096 | — | — |
+| Updated CLI | 58.327 | 56.969 | 4,554 | 9.857 | — | — |
+
+Static validation and refresh are inside link. The separate pre-pass
+`mir.evidence` took 0.392 s in the timed original. The initial coarse
+probe saw 57.771 s clean and 118.357 s edited for the larger region
+containing static validation, directories and declaration checks.
+Other Rust compilation overlapped some observations, especially the
+original CLI. The earlier 50.005 s warm run used a different history
+and path. The reason for the large variation in the old scan is
+unresolved. The measurements isolate the removed work on these inputs.
+Do not extrapolate an end-to-end ratio.
+
+With the updated CLI priming its own store, clean game took 55.742 s
+(54.266 CPU s, 4,549 MiB peak). The private edit took 53.393 s
+(52.219 CPU s, 4,569 MiB peak). It rebound 4,096 bodies and checked
+44,192 in 16.346 s of driver checking. Lowering took 22.673 s including
+10.082 s in 71,499 individual lowerings and 9.361 s in MIR linking.
+All 71,509 functions still went through optimization. Emission took
+4.789 s. Each clean or edited KAPP matched the corresponding original
+bytes, including the four comparisons above. Independent VM results
+matched, including the increase by 16 in the broad result. There is
+no evidence here of a consistent improvement over the previous best
+warm time.
+
+The negative MIR control supplied a correctly typed zero-argument
+call to a hidden initializer in another module. Before the change,
+the module alone accepted it. Now it reports `InvalidModuleSlot`.
+Whole-program rejection was already required. Local tests sampled
+imported statics, source-free descriptors and recipes, generated
+captures, ABI and wire type identity, layout publication and native
+switch folding. Structure, formatting, workspace Clippy and diff
+checks passed. Expanded backend and platform matrices remain with CI.
+
 ## Built-in derive on Windows
 
 **22 December 2026, focused samples.** Compare an ordinary hand-written

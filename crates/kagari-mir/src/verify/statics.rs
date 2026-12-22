@@ -157,7 +157,7 @@ pub(crate) fn valid_module(
             if cancel.check().is_err() {
                 return false;
             }
-            let target = match instruction {
+            let initializer = match instruction {
                 Instruction::LoadModule { slot, .. } | Instruction::StoreModule { slot, .. } => {
                     if !module
                         .module_slots
@@ -173,38 +173,19 @@ pub(crate) fn valid_module(
                     ..
                 }
                 | Instruction::MakeClosure { function, .. }
-                | Instruction::MakeFuture { function, .. } => {
-                    module.functions.get(function.index())
+                | Instruction::MakeFuture { function, .. } => initializers.contains(function),
+                // Static bodies are never ordinary callees. Generated children
+                // have their own placement, even inside an initializer.
+                Instruction::MakeSourceFunction { target, .. } => {
+                    target.declaration.kind() == Some(DefinitionKind::Static)
                 }
-                Instruction::MakeSourceFunction { target, .. } => modules
-                    .iter()
-                    .flat_map(|module| &module.functions)
-                    .find(|function| function.instance == **target),
                 Instruction::Call {
                     callee: CallTarget::SourceFunction(contract),
                     ..
-                } => modules
-                    .iter()
-                    .flat_map(|module| &module.functions)
-                    .find(|function| {
-                        function.instance.declaration == contract.declaration
-                            && function.instance.arguments == contract.arguments
-                    }),
-                _ => None,
+                } => contract.declaration.kind() == Some(DefinitionKind::Static),
+                _ => false,
             };
-            if let Some(target) = target
-                && modules.iter().any(|owner| {
-                    owner.module_slots.iter().any(|slot| {
-                        slot.contract.supplier == owner.identity
-                            && supplied
-                                .is_none_or(|cells| cells.contains(&slot.contract.declaration))
-                            && owner
-                                .functions
-                                .get(slot.initializer.index())
-                                .is_some_and(|initializer| initializer.instance == target.instance)
-                    })
-                })
-            {
+            if initializer {
                 return false;
             }
         }

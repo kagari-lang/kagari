@@ -3,7 +3,10 @@ use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirModule, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{Constant, Instruction, MirValue, Terminator},
+    instruction::{
+        CallTarget, Constant, Instruction, MirValue, OperationResult, SourceFunctionContract,
+        Terminator,
+    },
     passes::optimize,
     program::{
         ProgramError, ProgramErrorKind, VerifiedMirProgram, link_program, optimize_program,
@@ -347,6 +350,29 @@ fn static_imports_require_exact_supplier_and_initializer_contracts() {
     importer.module_slots = owner.module_slots.clone();
     owner.dependencies.push(importer.identity.clone());
     verify_mir(owner.clone(), &Default::default()).unwrap();
+    let mut forged = importer.clone();
+    let function = &mut forged.functions[0];
+    let call = Instruction::Call {
+        dst: OperationResult::DiscardUnit,
+        callee: CallTarget::SourceFunction(Box::new(SourceFunctionContract {
+            declaration: owner.functions[0].instance.declaration.clone(),
+            arguments: vec![],
+            params: vec![],
+            return_type: ValueType::Unit,
+        })),
+        args: Default::default(),
+    };
+    function.effects = call.effects();
+    let block = &mut function.blocks[0];
+    block.instructions.push(call);
+    block.instruction_spans.push(Default::default());
+    block.instruction_scopes.push(0);
+    // A partial module already knows this is a hidden initializer.
+    let err = verify_mir(forged, &Default::default()).unwrap_err();
+    assert!(
+        matches!(err.kind, MirVerificationErrorKind::InvalidModuleSlot),
+        "{err:?}"
+    );
     let modules = vec![owner, importer];
     verify_modules(modules.clone()).unwrap();
     for mutation in 0..4 {

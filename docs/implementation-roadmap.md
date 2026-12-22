@@ -1147,7 +1147,7 @@ ready, each consumer still reconstructed 2,433 supplier files and
 checked 48,288 functions. A shared private edit missed all five explicit
 products. Even when the source route recovered more than 4,000 body
 checks, each affected application still lowered 71,499 functions.
-Prioritize reuse across the checked-body to emitted-code boundary.
+[Investigate reuse after a miss](#cross-package-reuse-after-an-exact-miss).
 Keep independent supplier admission and authorization. Do not infer
 cache validity from file length or from the presence of a prebuilt pair.
 
@@ -1207,6 +1207,87 @@ background completion and warm calls separately. Large deployments
 prioritize offline AOT. Keep eager JIT as a complete preparation control,
 with no workload-specific fast paths. A missed goal calls for diagnosis
 at the responsible stage. Never relax a safety check to hit a number.
+
+#### Cross-package reuse after an exact miss
+
+The [static validation measurements](performance-baseline.md#static-validation-in-a-split-build)
+change the priority of the [private edit study](performance-baseline.md#what-changes-after-a-private-edit).
+The first fix removes a search, with no new index. A call from
+`combat` to an ordinary function in `rules` previously searched all
+functions and then all modules for a matching initializer. The linker
+already resolves that call by concrete identity and checks visibility
+and signature. [Static validation](../crates/kagari-mir/src/verify/statics.rs)
+only needs the local initializer set or the cross-module declaration
+kind. Generated children have their own placement. Keep checks on the
+supplier, descriptor, effects and access. Reject a direct call to a
+hidden initializer even when its supplier has yet to be linked.
+The previous module-only check accepted that call in the
+[import control](../crates/kagari-mir/src/program/admission_tests.rs).
+[The initializer rule](spec/bytecode.md#persistent-static-descriptors-and-transitions) already
+applies at execution. No Compact encoding or loader changes.
+
+[Rust 1.85 MIR validation](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_mir_transform/src/validate.rs#L1445-L1456)
+likewise checks whether a call operand has a callable type locally.
+Kagari has a specific hidden static entry and an independent linked
+supplier contract. Local exclusion cannot grant authority to call.
+
+**Middle and backend audit reconciliation.** The review used
+`a81914771`, 67 commits before `a3acc2c19`. Separate code we can
+delete from work that needs a consumer change.
+
+- Removed the unused layout wire module, static descriptor codec and
+  old inline ranking SCC pass. Its isolated test exercised only the
+  retired algorithm. The [SSA expander](../crates/kagari-codegen/src/compact/graph/inline.rs)
+  has no such input. Keep the static contract codec used by public
+  items and independent Compact decoding. No speedup is attributed
+  to deleting unreachable code. [Scalar recipe replay](scale-audit/f-incremental.md#isolating-scalar-replay)
+  was already removed.
+- Full [MIR evidence](../crates/kagari-mir/src/program/updates.rs)
+  records canonical instructions selectively for static recipes and
+  editable listings. [Admission](../crates/kagari-exec/src/updates/admission.rs)
+  consumes classifications, initializers and targets. Measure whether
+  the ordinary full build could retain only the calls and provenance
+  needed downstream before changing editable admission. Keep trapping
+  calls, observable effects, generated ownership and update selection.
+- [Native entry](../crates/kagari-runtime/src/vm/jit/boundary.rs)
+  already preserves matching component homes. Only unmatched inputs
+  can require [packing](../crates/kagari-runtime/src/vm/frame/boundary.rs).
+  Count actual conversions and allocations before redesigning frames.
+  [Origin tables](../crates/kagari-runtime/src/compact/jit.rs) have a
+  runtime validation consumer. Separate optional address queries from
+  required origin and trap evidence before removing any tables.
+  Keep [retained loop binding](native-execution-architecture-design.md#na05-hot-retained-loop-binding)
+  and the [Apple interpreter path](performance-baseline.md#ie13-final-m1-max-comparison)
+  pending equivalent measurements on their own workloads.
+- Treat [pending native frames](../crates/kagari-runtime/src/vm/jit/direct.rs)
+  and [publication locking](../crates/kagari-runtime/src/vm/publication.rs)
+  as safety review items. Check site storage overlap, publication before
+  collection, cancellation and lock order. The audit alone demonstrates
+  neither a lost root nor a deadlock. A crate split, global mutex or
+  public API merger would not by itself remove measured work.
+
+**Next decision.** Keep exact delivery keys. A private edit preserves
+three library interfaces but changes both applications. External pairs
+still need [independent admission](spec/artifacts.md#checked-library-admission).
+The [two-root invocation](scale-audit/g-libraries.md#step-19--shared-diamond)
+saved 1,501 checks at 100k yet lowered 14,842 functions. First measure
+how many matching instances the existing [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs)
+can share under the same checked owner, configuration and demands.
+Test only in that acquisition, release at the last consumer, and rebind
+all downstream requests, layouts, selections and generated entries.
+Keep final placement and verification per root. Stop if recording and
+rebinding erase the savings or retained memory dominates.
+
+Defer disk fragments and new cache policies. [rustc dependency results](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+and [codegen units](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
+(online guides consulted 22 December 2026) are precedents for distinguishing an unchanged lookup from a
+changed implementation. Unlike local compiler products, independent
+library files carry no proof of prior admission. Require forced byte
+equality, independent execution, rejection and rollback before widening
+reuse. Measure cold, exact, private, signature and demand-only changes
+separately. Keep [eager JIT definition](performance-baseline.md#independent-bytecode-and-eager-jit)
+as a separate cost. Attribute current and general versions before
+changing their production or moving work into the first call.
 
 ## Value layout and allocation
 

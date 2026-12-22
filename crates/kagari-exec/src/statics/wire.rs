@@ -1,6 +1,6 @@
 //! Portable static records use the enclosing artifact's bounded identity table.
 use crate::exec_types::identity::wire_error;
-use crate::statics::{StaticContract, StaticDescriptor};
+use crate::statics::StaticContract;
 use crate::type_wire::WireType;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -51,36 +51,6 @@ impl StaticContractRecord {
             ty: self.ty.decode(decoding, cancel)?,
             mutable: self.mutable,
             visibility: self.visibility,
-        })
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct StaticDescriptorRecord<I> {
-    contract: StaticContractRecord,
-    initializer: I,
-}
-
-impl<I: Clone> StaticDescriptorRecord<I> {
-    pub fn encode(
-        value: &StaticDescriptor<I>,
-        encoding: &DefinitionEncoding,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionReferenceError> {
-        Ok(Self {
-            contract: StaticContractRecord::encode(&value.contract, encoding, cancel)?,
-            initializer: value.initializer.clone(),
-        })
-    }
-
-    pub fn decode(
-        self,
-        decoding: &DefinitionDecoding,
-        cancel: &CancellationToken,
-    ) -> Result<StaticDescriptor<I>, DefinitionReferenceError> {
-        Ok(StaticDescriptor {
-            contract: self.contract.decode(decoding, cancel)?,
-            initializer: self.initializer,
         })
     }
 }

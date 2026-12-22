@@ -4,7 +4,6 @@ pub mod effects;
 pub mod graph;
 pub mod guards;
 pub mod physical;
-pub mod repetition;
 
 use crate::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
 use kagari_base::cancellation::CancellationToken;
