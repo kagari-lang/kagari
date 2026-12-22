@@ -2,8 +2,10 @@
 //! instance scheduling. Imported metadata is compared with a fresh projection
 //! of the independently rechecked unit. It is never executable evidence.
 
+pub mod receiving;
+
 use crate::source::{
-    admission::{CheckedCompilation, CheckedModule},
+    admission::{AdmissionError, CheckedCompilation, CheckedModule},
     lower::{MirLoweringError, module_contract},
     provenance::update::{SourceBodyKind, SourceEvidence, library},
 };
@@ -47,6 +49,8 @@ pub struct Projection {
 /// No metadata is returned on cancellation, missing inputs or failed projection.
 #[derive(Debug, thiserror::Error)]
 pub enum UnitError {
+    #[error("checked library admission failed: {0:?}")]
+    Admission(AdmissionError),
     #[error("library metadata projection cancelled")]
     Cancelled,
     #[error("selected library root is absent from the checked program")]
@@ -57,6 +61,12 @@ pub enum UnitError {
     Invalid,
     #[error("library declaration projection failed: {0:?}")]
     Lowering(Box<MirLoweringError>),
+}
+
+impl From<AdmissionError> for UnitError {
+    fn from(error: AdmissionError) -> Self {
+        Self::Admission(error)
+    }
 }
 
 impl From<DefinitionReferenceError> for UnitError {
@@ -105,6 +115,14 @@ pub fn project(
             modules.push(module);
         }
     }
+    render(modules, |owner| checked.dependencies(owner), cancel)
+}
+
+fn render<'a>(
+    mut modules: Vec<&CheckedModule<'_>>,
+    dependencies: impl Fn(&ModuleIdentity) -> Option<&'a [ModuleIdentity]>,
+    cancel: &CancellationToken,
+) -> Result<Projection, UnitError> {
     modules.sort_unstable_by_key(|module| module.source().module_identity());
     let mut metadata = Output(Vec::new());
     let mut implementation = Output(Vec::new());
@@ -126,7 +144,7 @@ pub fn project(
                 ordinary.bodies.push(body.clone());
             }
         }
-        let dependencies = checked.dependencies(owner).ok_or(UnitError::Invalid)?;
+        let dependencies = dependencies(owner).ok_or(UnitError::Invalid)?;
         implementation.implementation(dependencies, &ordinary, cancel)?;
     }
     check_cancel(cancel)?;

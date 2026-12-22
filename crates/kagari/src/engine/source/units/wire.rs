@@ -282,7 +282,9 @@ fn read_frame<'a>(bytes: &mut &'a [u8]) -> CompileResult<&'a [u8]> {
 mod tests {
     use super::*;
     use crate::engine::source::{
-        ArtifactOptions, SourceSession, driver::Driver, standalone::SourceMode,
+        ArtifactOptions, SourceSession,
+        driver::Driver,
+        standalone::{LibraryOutput, SourceMode},
         units::LibraryInputs,
     };
     use kagari_syntax::parser::{ParseOptions, parse};
@@ -304,7 +306,7 @@ mod tests {
             )
         };
         let policy = OverflowPolicy::from_checks(true);
-        let unit = capture("rules")?.compile_library(policy, &cancel)?;
+        let unit = capture("rules")?.compile_library(LibraryOutput::InProcess, policy, &cancel)?;
         let owner = unit.package().clone();
         // Only the derived PartialEq reads this private field. Change its
         // dependency in the ordinary section, leaving the grammar intact.

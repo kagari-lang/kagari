@@ -39,13 +39,27 @@ impl Owner {
         }
     }
 
+    pub fn queries(
+        workspace: &str,
+        profile: &str,
+        selection: &PackageSelection,
+        kind: ArtifactKind,
+    ) -> Self {
+        let mut owner = Self::new(workspace, profile, selection, kind);
+        owner.kind.push_str(".queries");
+        owner
+    }
+
     pub fn scope(&self) -> Result<String, CliError> {
         Ok(digest(&json(self)?))
     }
 
     pub fn validate(&self, profile: &str, scope: &str) -> Result<(), CliError> {
         if self.profile != profile
-            || !matches!(self.kind.as_str(), "kbc" | "kapp")
+            || !matches!(
+                self.kind.as_str(),
+                "kbc" | "kapp" | "kbc.queries" | "kapp.queries"
+            )
             || !valid_digest(&self.workspace)
             || !valid_digest(&self.selection)
             || !self

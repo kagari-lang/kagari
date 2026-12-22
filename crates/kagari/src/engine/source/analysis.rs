@@ -80,28 +80,9 @@ impl SourceAnalysis {
         self.check_candidate(NonZeroUsize::MIN, Some(baseline), cancel)
     }
 
-    fn check_candidate(
-        &self,
-        jobs: NonZeroUsize,
-        baseline: Option<&CheckedProgram>,
-        cancel: &CancellationToken,
-    ) -> CompileResult<(CheckedModule, SourceChanges)> {
-        let analysis = self
-            .snapshot
-            .module(self.root)
-            .ok_or_else(|| EmbeddingError::Source {
-                message: "file is absent from this source snapshot".into(),
-            })?;
-        let source = analysis.source();
-
+    pub(super) fn program_error(&self, error: ProgramCheckError) -> EmbeddingError {
         let snapshot = &self.snapshot;
-        let (program, changes) = match baseline {
-            Some(installed) => snapshot.check_update(self.root, installed, cancel),
-            None => snapshot
-                .check_program_with_jobs(self.root, jobs, cancel)
-                .map(|program| (program, SourceChanges::default())),
-        }
-        .map_err(|error| match error {
+        match error {
             ProgramCheckError::Cancelled => EmbeddingError::Cancelled,
             ProgramCheckError::Preparation(error) => analysis_error(error),
             ProgramCheckError::Update(message) | ProgramCheckError::Exports(message) => {
@@ -158,7 +139,31 @@ impl SourceAnalysis {
                     report: DiagnosticReport::capture(diagnostics, |id| snapshot.source(id)),
                 }
             }
-        })?;
+        }
+    }
+
+    fn check_candidate(
+        &self,
+        jobs: NonZeroUsize,
+        baseline: Option<&CheckedProgram>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<(CheckedModule, SourceChanges)> {
+        let analysis = self
+            .snapshot
+            .module(self.root)
+            .ok_or_else(|| EmbeddingError::Source {
+                message: "file is absent from this source snapshot".into(),
+            })?;
+        let source = analysis.source();
+
+        let snapshot = &self.snapshot;
+        let (program, changes) = match baseline {
+            Some(installed) => snapshot.check_update(self.root, installed, cancel),
+            None => snapshot
+                .check_program_with_jobs(self.root, jobs, cancel)
+                .map(|program| (program, SourceChanges::default())),
+        }
+        .map_err(|error| self.program_error(error))?;
         Ok((
             CheckedModule {
                 source_name: source.name().to_owned(),

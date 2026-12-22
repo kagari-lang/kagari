@@ -5,13 +5,15 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,
+        definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use kagari_hir::collections::HashSet;
 
-pub(super) fn validate_schema_closure(
+pub(in crate::source) fn validate_schema_closure(
     modules: &[CheckedModule<'_>],
+    previously_admitted: impl Fn(&DefinitionId) -> bool,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
     let schemas = modules.iter().flat_map(|m| m.registered_host_schemas());
@@ -26,7 +28,10 @@ pub(super) fn validate_schema_closure(
         schema
             .visit_definition_ids(
                 &mut |id| {
-                    if id.kind() == Some(DefinitionKind::HostType) && !owners.contains(id) {
+                    if id.kind() == Some(DefinitionKind::HostType)
+                        && !owners.contains(id)
+                        && !previously_admitted(id)
+                    {
                         return Err(DefinitionReferenceError::InvalidContract);
                     }
                     Ok(())

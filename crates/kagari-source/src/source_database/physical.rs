@@ -73,14 +73,14 @@ impl SourceDatabase {
                     overlay: None,
                     export_base: false,
                 });
-            doc.base = base;
+            doc.base = base.map(Into::into);
             let id = doc.id;
-            let text = doc.overlay.as_deref().or(doc.base.as_deref());
-            if self.snapshot.file(id).map(|file| file.text()) != text {
+            let text = doc.overlay.as_ref().or(doc.base.as_ref());
+            if self.snapshot.file(id).map(|file| file.text()) != text.map(AsRef::as_ref) {
                 let file = text.map(|text| {
                     Arc::new(SourceFile::whole(
                         name.clone(),
-                        text.to_owned(),
+                        text.clone(),
                         doc.module.clone(),
                         id,
                         revision,

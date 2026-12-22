@@ -111,85 +111,96 @@ impl CheckedSupplier {
         }
         let physical = &reuse.sources;
         let mut packages = HashMap::<PackageId, Package>::default();
-        for (owner, scope) in physical.packages().scopes() {
+        // Follow effective scopes (including unused aliases and the prelude)
+        // as well as checked participation edges. Visit each owner once, even
+        // in cycles. A producer's private importers cannot affect its suppliers.
+        let mut members = HashMap::default();
+        for module in program.modules() {
             cancel.check()?;
-            packages.entry(owner.clone()).or_default().scope = Some(scope.clone());
-            for dependency in scope
-                .dependency_aliases
-                .values()
-                .chain(scope.prelude.iter().map(ModuleIdentity::package))
-            {
+            let owner = module.lowered.source.module_identity().package();
+            members.entry(owner).or_insert_with(Vec::new).push(module);
+        }
+        requests.retain(|owner, _| members.contains_key(owner));
+        let mut pending = requests.keys().cloned().collect::<Vec<_>>();
+        let mut visited = HashSet::default();
+        while let Some(owner) = pending.pop() {
+            cancel.check()?;
+            if !visited.insert(owner.clone()) {
+                continue;
+            }
+            let scope = physical.packages().scope(&owner);
+            let mut dependencies = HashSet::default();
+            if let Some(scope) = scope {
+                for dependency in scope
+                    .dependency_aliases
+                    .values()
+                    .chain(scope.prelude.iter().map(ModuleIdentity::package))
+                {
+                    cancel.check()?;
+                    dependencies.insert(dependency);
+                }
+            }
+            let package = packages.entry(owner.clone()).or_default();
+            package.scope = scope.cloned();
+            for module in members.remove(&owner).unwrap_or_default() {
                 cancel.check()?;
-                packages
-                    .entry(dependency.clone())
-                    .or_default()
-                    .users
-                    .insert(owner.clone());
+                let source = &module.lowered.source;
+                let identity = source.module_identity();
+                let file = source.id();
+                let edges = program.dependencies(identity).expect("checked member");
+                for edge in edges {
+                    cancel.check()?;
+                    dependencies.insert(edge.package());
+                }
+                let mut implementations = Vec::new();
+                for id in module.declarations.implementation_ids() {
+                    cancel.check()?;
+                    implementations.push(id.clone());
+                }
+                package.checked.push(Member {
+                    identity: identity.clone(),
+                    file,
+                    dependencies: edges.to_vec(),
+                    implementations,
+                });
+                if let Some(modules) = requests.get_mut(&owner) {
+                    if program.diagnostics.contains(&file)
+                        || !module.signatures.diagnostics().is_empty()
+                    {
+                        requests.remove(&owner);
+                        continue;
+                    }
+                    let Some(lexical) = module.names.detached() else {
+                        requests.remove(&owner);
+                        continue;
+                    };
+                    modules.insert(
+                        file,
+                        SupplierModule {
+                            lexical: lexical.clone(),
+                            signatures: module.signatures.clone(),
+                            typed: module.typed.clone(),
+                            imported_constants: module.imported_constants.clone(),
+                        },
+                    );
+                }
+            }
+            for dependency in dependencies {
+                cancel.check()?;
+                if dependency != &owner {
+                    let entry = packages.entry(dependency.clone()).or_default();
+                    entry.users.insert(owner.clone());
+                    pending.push(dependency.clone());
+                }
             }
         }
         for source in physical.files() {
             cancel.check()?;
-            let file = source.id();
-            packages
-                .entry(source.module_identity().package().clone())
-                .or_default()
-                .sources
-                .push((file, Arc::downgrade(source)));
-        }
-        for module in program.modules() {
-            cancel.check()?;
-            let source = &module.lowered.source;
-            let identity = source.module_identity();
-            let owner = identity.package();
-            let file = source.id();
-            let dependencies = program.dependencies(identity).expect("checked member");
-            for dependency in dependencies {
-                cancel.check()?;
-                if dependency.package() != owner {
-                    packages
-                        .entry(dependency.package().clone())
-                        .or_default()
-                        .users
-                        .insert(owner.clone());
-                }
-            }
-            let mut implementations = Vec::new();
-            for id in module.declarations.implementation_ids() {
-                cancel.check()?;
-                implementations.push(id.clone());
-            }
-            packages
-                .entry(owner.clone())
-                .or_default()
-                .checked
-                .push(Member {
-                    identity: identity.clone(),
-                    file,
-                    dependencies: dependencies.to_vec(),
-                    implementations,
-                });
-            if let Some(modules) = requests.get_mut(owner) {
-                if program.diagnostics.contains(&file)
-                    || !module.signatures.diagnostics().is_empty()
-                {
-                    requests.remove(owner);
-                    continue;
-                }
-                let Some(lexical) = module.names.detached() else {
-                    requests.remove(owner);
-                    continue;
-                };
-                modules.insert(
-                    file,
-                    SupplierModule {
-                        lexical: lexical.clone(),
-                        signatures: module.signatures.clone(),
-                        typed: module.typed.clone(),
-                        imported_constants: module.imported_constants.clone(),
-                    },
-                );
+            if let Some(package) = packages.get_mut(source.module_identity().package()) {
+                package.sources.push((source.id(), Arc::downgrade(source)));
             }
         }
+        observe::count("sema.supplier_packages", packages.len());
         let evidence = Arc::new(Evidence {
             root: program
                 .root()

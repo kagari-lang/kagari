@@ -1,4 +1,4 @@
-use super::{MANIFEST, Target, clean, digest, sessions};
+use super::{MANIFEST, Sessions, Target, clean, digest, sessions};
 use crate::{
     args::ScriptBuild,
     compact::{export_artifact, source_session},
@@ -25,7 +25,13 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let kind = ArtifactKind::Package;
     let encode = || Delivery::project(inputs, &artifact, kind, cancel).unwrap();
     let target = Target::open(&workspace, None, script).unwrap();
-    let begin = || target.begin(inputs.root(), kind, cancel).unwrap();
+    let begin = || target.begin(inputs, kind, cancel).unwrap();
+    let frames = |root| {
+        Some(Sessions {
+            root,
+            ..Default::default()
+        })
+    };
     let old = begin();
     let first = begin();
     let same = begin();
@@ -38,11 +44,11 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         let key = id.clone();
         let pending = scope.spawn(move || {
             first
-                .commit(key, left, Some(vec![1]), None, cancel)
+                .commit(key, left, frames(vec![1]), None, cancel)
                 .unwrap()
         });
         let b = same
-            .commit(id.clone(), right, Some(vec![1]), None, cancel)
+            .commit(id.clone(), right, frames(vec![1]), None, cancel)
             .unwrap();
         (pending.join().unwrap(), b)
     });
@@ -51,7 +57,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert_eq!(a.product.dependencies.len(), 1);
     let committed = fs::read(&manifest).unwrap();
     let stale = old
-        .commit(digest(b"stale"), encode(), Some(vec![9]), None, cancel)
+        .commit(digest(b"stale"), encode(), frames(vec![9]), None, cancel)
         .err()
         .unwrap();
     assert!(stale.to_string().contains("stale build"));
@@ -74,7 +80,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
             .commit(
                 next.clone(),
                 delivery,
-                Some(vec![9]),
+                frames(vec![9]),
                 Some(&output),
                 &cancelled
             )
@@ -82,10 +88,24 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     );
     assert!(!output.exists());
     assert_eq!(fs::read(&manifest).unwrap(), committed);
+    let dependency = inputs
+        .packages()
+        .keys()
+        .find(|s| *s != inputs.root())
+        .unwrap()
+        .family
+        .package_id();
     begin()
         .build(next.clone(), None, true, cancel, |sessions| {
-            assert_eq!(sessions, [vec![1]]);
-            Ok((encode(), Some(vec![2])))
+            assert_eq!(sessions.root, [vec![1]]);
+            assert!(sessions.suppliers[&dependency].is_empty());
+            Ok((
+                encode(),
+                Some(Sessions {
+                    root: vec![2],
+                    suppliers: [(dependency.clone(), vec![7])].into(),
+                }),
+            ))
         })
         .unwrap();
     assert!(reader.restore(&id, Some(&output), cancel).is_err());
@@ -101,8 +121,8 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert!(fresh.reused);
     let forced = begin()
         .build(next.clone(), None, false, cancel, |sessions| {
-            assert!(sessions.is_empty());
-            Ok((encode(), Some(vec![9])))
+            assert!(sessions.root.is_empty() && sessions.suppliers.is_empty());
+            Ok((encode(), frames(vec![9])))
         })
         .unwrap();
     assert!(!forced.reused);
@@ -116,8 +136,9 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .unwrap();
     let repaired = begin()
         .build(next.clone(), None, true, cancel, |sessions| {
-            assert_eq!(sessions, [vec![2], vec![1]]);
-            Ok((encode(), Some(b"replacement".to_vec())))
+            assert_eq!(sessions.root, [vec![2], vec![1]]);
+            assert_eq!(sessions.suppliers[&dependency], [vec![7]]);
+            Ok((encode(), frames(b"replacement".to_vec())))
         })
         .unwrap();
     assert!(!repaired.reused);
@@ -141,21 +162,23 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     fs::write(&history, damaged).unwrap();
     let rebuilt = begin()
         .build(next.clone(), None, true, cancel, |sessions| {
-            assert_eq!(sessions, [vec![1]]);
-            Ok((encode(), Some(vec![3])))
+            assert_eq!(sessions.root, [vec![1]]);
+            // A damaged root and a repair without supplier writes leave its history intact.
+            assert_eq!(sessions.suppliers[&dependency], [vec![7]]);
+            Ok((encode(), frames(vec![3])))
         })
         .unwrap();
     assert!(!rebuilt.reused);
     assert_eq!(rebuilt.product.path, repaired.product.path);
     begin()
         .build(digest(b"third"), None, true, cancel, |sessions| {
-            assert_eq!(sessions, [vec![3], vec![1]]);
-            Ok((encode(), Some(vec![4])))
+            assert_eq!(sessions.root, [vec![3], vec![1]]);
+            Ok((encode(), frames(vec![4])))
         })
         .unwrap();
-    assert_eq!(begin().sessions(cancel).unwrap(), [vec![4], vec![3]]);
+    assert_eq!(begin().sessions(cancel).unwrap().root, [vec![4], vec![3]]);
     fs::write(&history, b"truncated").unwrap();
-    assert!(begin().sessions(cancel).unwrap().is_empty());
+    assert!(begin().sessions(cancel).unwrap().root.is_empty());
 
     // A second workspace still claims the same delivery in the shared target.
     let peer = Target::open(
@@ -164,16 +187,16 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         script,
     )
     .unwrap();
-    let ticket = peer.begin(inputs.root(), kind, cancel).unwrap();
+    let ticket = peer.begin(inputs, kind, cancel).unwrap();
     let foreign = ticket.dir.join(sessions::NAME);
     let receipt = ticket.dir.join("claims").join(sessions::NAME);
     let published = ticket
-        .commit(next.clone(), encode(), Some(vec![0]), None, cancel)
+        .commit(next.clone(), encode(), frames(vec![0]), None, cancel)
         .unwrap();
     // Even a well-formed copy from the other workspace is ineligible.
     fs::write(&foreign, saved).unwrap();
-    let mismatched = peer.begin(inputs.root(), kind, cancel).unwrap();
-    assert!(mismatched.sessions(cancel).unwrap().is_empty());
+    let mismatched = peer.begin(inputs, kind, cancel).unwrap();
+    assert!(mismatched.sessions(cancel).unwrap().root.is_empty());
     fs::remove_file(receipt).unwrap();
     fs::write(&foreign, b"unclaimed").unwrap();
     assert_eq!(published.product.path, a.product.path);
@@ -188,7 +211,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert!(!a.product.dependencies[0].1.exists());
     assert!(
         before_clean
-            .commit(next, encode(), Some(vec![9]), None, cancel)
+            .commit(next, encode(), frames(vec![9]), None, cancel)
             .is_err()
     );
     assert!(!history.exists());

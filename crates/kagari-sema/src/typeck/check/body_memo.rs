@@ -324,9 +324,11 @@ impl<'a> DiskBody<'a> {
         indexes: TypeIndexes<'_>,
     ) -> Option<Self> {
         let key = key?;
+        let session = session?;
+        let key = direct_key(lowered, owner, key.content, names, indexes).unwrap_or(key.resident);
         Some(Self {
-            session: session?,
-            key: direct_key(lowered, owner, key.content, names, indexes).unwrap_or(key.resident),
+            session,
+            key: session.scoped_key(lowered.source.module_identity().package(), key),
             lowered,
             owner,
         })
@@ -374,7 +376,8 @@ impl<'a> DiskBody<'a> {
         {
             return Ok(false);
         }
-        self.session.promote(self.key);
+        self.session
+            .promote(self.lowered.source.module_identity().package(), self.key);
         Ok(true)
     }
 
@@ -407,7 +410,11 @@ impl<'a> DiskBody<'a> {
         };
         bytes.extend_from_slice(&facts);
         observe::count("sema.encodable_bodies", 1);
-        self.session.record(self.key, bytes);
+        self.session.record(
+            self.lowered.source.module_identity().package(),
+            self.key,
+            bytes,
+        );
         Ok(())
     }
 }

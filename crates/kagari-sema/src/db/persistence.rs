@@ -3,7 +3,7 @@
 //! Only successful compilations submit the new generation to the store.
 
 use super::semantic_cache::{Fingerprint, SemanticHash};
-use blake3::Hasher;
+use blake3::{Hasher, keyed_hash};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{PackageId, definition::DefinitionId},
@@ -22,6 +22,7 @@ const MAX_RECORD: usize = 256 * 1024;
 const PREFIX: usize = 32 + 4;
 const OVERHEAD: usize = MAGIC.len() + 4 + 32;
 type Records = BTreeMap<Fingerprint, Arc<[u8]>>;
+type Selected = BTreeMap<Fingerprint, (Option<PackageId>, Arc<[u8]>)>;
 type BorrowedRecords<'a> = Vec<(Fingerprint, &'a [u8])>;
 
 /// Per-snapshot candidates, restricted to the acquired script packages.
@@ -40,6 +41,7 @@ impl fmt::Debug for BodySession {
 struct Session {
     domain: Fingerprint,
     bodies: Layer,
+    suppliers: BTreeMap<PackageId, Fingerprint>,
     derived: DerivedQueries,
 }
 
@@ -61,7 +63,7 @@ struct Layer {
 struct Generation {
     bytes: usize,
     ceiling: Option<Fingerprint>,
-    records: Records,
+    records: Selected,
     checked: usize,
     reused: usize,
 }
@@ -77,6 +79,13 @@ pub struct BodyStats {
     pub retained: usize,
 }
 
+/// Separate frames for the selected root and independently published owners.
+#[derive(Default)]
+pub struct QueryFrames {
+    pub root: Vec<u8>,
+    pub suppliers: BTreeMap<PackageId, Vec<u8>>,
+}
+
 impl BodySession {
     /// Read the two most recent managed compiler generations, newest first.
     /// The domain must identify this compiler build, providers and options.
@@ -86,6 +95,7 @@ impl BodySession {
         domain: Fingerprint,
         owners: BTreeSet<PackageId>,
         generations: impl IntoIterator<Item = &'a [u8]>,
+        packages: BTreeMap<PackageId, (Fingerprint, Vec<Vec<u8>>)>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
@@ -106,9 +116,31 @@ impl BodySession {
                 }
             }
         }
-        let [bodies, layer] = layers;
+        let [mut bodies, layer] = layers;
+        let mut suppliers = BTreeMap::new();
+        for (owner, (scope, frames)) in packages {
+            cancel.check()?;
+            if !owners.contains(&owner) {
+                continue;
+            }
+            for bytes in frames.iter().take(2) {
+                if let Some([records, derived]) = parse(&scope, bytes, cancel)?
+                    && derived.is_empty()
+                {
+                    for (key, record) in records {
+                        cancel.check()?;
+                        bodies
+                            .previous
+                            .entry(key)
+                            .or_insert_with(|| Arc::from(record));
+                    }
+                }
+            }
+            suppliers.insert(owner, scope);
+        }
         Ok(Self(Arc::new(Session {
             domain,
+            suppliers,
             bodies,
             derived: DerivedQueries { owners, layer },
         })))
@@ -121,7 +153,7 @@ impl BodySession {
 
     /// Encode the complete selected results after successful checking.
     /// Missing or unsupported bodies are checked again on demand.
-    pub fn encode(&self, cancel: &CancellationToken) -> Result<Vec<u8>, Cancelled> {
+    pub fn encode(&self, cancel: &CancellationToken) -> Result<QueryFrames, Cancelled> {
         cancel.check()?;
         let _stage = observe::span("session.encode");
         if observe::enabled() {
@@ -133,15 +165,33 @@ impl BodySession {
             observe::count("session.mir_hits", derived.reused);
             observe::count("session.retained_mir", derived.retained);
         }
-        let mut bytes = MAGIC.to_vec();
-        let pos = bytes.len();
-        bytes.extend_from_slice(&[0; 4]);
-        self.0.bodies.encode(&mut bytes, cancel)?;
-        let size = (bytes.len() - pos - 4) as u32;
-        bytes[pos..pos + 4].copy_from_slice(&size.to_le_bytes());
-        self.derived().layer.encode(&mut bytes, cancel)?;
-        bytes.extend_from_slice(&seal(&self.0.domain, &bytes, cancel)?);
-        Ok(bytes)
+        let mut frames = QueryFrames {
+            root: start_frame(),
+            ..Default::default()
+        };
+        self.0.bodies.encode(&mut frames, cancel)?;
+        finish_bodies(&mut frames.root);
+        self.derived().layer.encode(&mut frames, cancel)?;
+        finish_frame(&self.0.domain, &mut frames.root, cancel)?;
+        for (owner, bytes) in &mut frames.suppliers {
+            cancel.check()?;
+            finish_bodies(bytes);
+            finish_frame(&self.0.suppliers[owner], bytes, cancel)?;
+        }
+        Ok(frames)
+    }
+
+    // Never probe a sibling package or the root with a supplier key. The
+    // record's own observed answers still need validation in this view.
+    pub(crate) fn scoped_key(&self, owner: &PackageId, key: Fingerprint) -> Fingerprint {
+        match self.0.suppliers.get(owner) {
+            Some(domain) => *keyed_hash(domain, &key).as_bytes(),
+            None => key,
+        }
+    }
+
+    fn partition(&self, owner: &PackageId) -> Option<PackageId> {
+        self.0.suppliers.contains_key(owner).then(|| owner.clone())
     }
 
     /// Count actual checks and validated disk hits independently of linking.
@@ -166,16 +216,16 @@ impl BodySession {
         self.0.bodies.candidate(key)
     }
 
-    pub(crate) fn promote(&self, key: Fingerprint) {
-        self.0.bodies.promote(key);
+    pub(crate) fn promote(&self, owner: &PackageId, key: Fingerprint) {
+        self.0.bodies.promote(self.partition(owner), key);
     }
 
     pub(crate) fn may_encode(&self, key: &Fingerprint) -> bool {
         self.0.bodies.may_encode(key)
     }
 
-    pub(crate) fn record(&self, key: Fingerprint, bytes: Vec<u8>) {
-        self.0.bodies.record(key, bytes);
+    pub(crate) fn record(&self, owner: &PackageId, key: Fingerprint, bytes: Vec<u8>) {
+        self.0.bodies.record(self.partition(owner), key, bytes);
     }
 }
 
@@ -207,7 +257,7 @@ impl DerivedQueries {
 
     /// Count and retain an earlier candidate after successful rebinding.
     pub fn promote(&self, key: Fingerprint) {
-        self.layer.promote(key);
+        self.layer.promote(None, key);
     }
 
     /// A false result excludes fresh encoding for this generation. This
@@ -218,7 +268,7 @@ impl DerivedQueries {
 
     /// Submit a successfully lowered record for bounded retention.
     pub fn record(&self, key: Fingerprint, bytes: Vec<u8>) {
-        self.layer.record(key, bytes);
+        self.layer.record(None, key, bytes);
     }
 
     pub fn stats(&self) -> DerivedStats {
@@ -231,9 +281,20 @@ impl DerivedQueries {
 }
 
 impl Layer {
-    fn encode(&self, bytes: &mut Vec<u8>, cancel: &CancellationToken) -> Result<(), Cancelled> {
+    fn encode(
+        &self,
+        frames: &mut QueryFrames,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
         let records = self.next.lock().unwrap();
-        for (key, record) in &records.records {
+        for (key, (owner, record)) in &records.records {
+            let bytes = match owner {
+                Some(owner) => frames
+                    .suppliers
+                    .entry(owner.clone())
+                    .or_insert_with(start_frame),
+                None => &mut frames.root,
+            };
             cancel.check()?;
             if observe::enabled() && self.candidate(key) == Some(record.as_ref()) {
                 observe::count("session.identical_records", 1);
@@ -250,11 +311,11 @@ impl Layer {
         self.previous.get(key).map(AsRef::as_ref)
     }
 
-    fn promote(&self, key: Fingerprint) {
+    fn promote(&self, owner: Option<PackageId>, key: Fingerprint) {
         if let Some(record) = self.previous.get(&key) {
             let mut next = self.next.lock().unwrap();
             next.reused += 1;
-            next.insert(key, record.clone());
+            next.insert(owner, key, record.clone());
         }
     }
 
@@ -268,9 +329,9 @@ impl Layer {
         true
     }
 
-    fn record(&self, key: Fingerprint, bytes: Vec<u8>) {
+    fn record(&self, owner: Option<PackageId>, key: Fingerprint, bytes: Vec<u8>) {
         if (1..=MAX_RECORD).contains(&bytes.len()) {
-            self.next.lock().unwrap().insert(key, bytes.into());
+            self.next.lock().unwrap().insert(owner, key, bytes.into());
         } else {
             observe::count("session.oversize", 1);
         }
@@ -282,7 +343,7 @@ impl Generation {
         self.ceiling.as_ref().is_some_and(|limit| key >= limit)
     }
 
-    fn insert(&mut self, key: Fingerprint, record: Arc<[u8]>) {
+    fn insert(&mut self, owner: Option<PackageId>, key: Fingerprint, record: Arc<[u8]>) {
         // Deterministic selection even when ready packages finish in different
         // orders. Keep a bounded prefix in stable query-key order.
         if self.excluded(&key) || self.records.contains_key(&key) {
@@ -290,14 +351,34 @@ impl Generation {
             return;
         }
         self.bytes += PREFIX + record.len();
-        self.records.insert(key, record);
+        self.records.insert(key, (owner, record));
         while self.bytes + OVERHEAD > MAX_LAYER || self.records.len() > MAX_ENTRIES {
-            let (limit, evicted) = self.records.pop_last().expect("nonempty generation");
+            let (limit, (_, evicted)) = self.records.pop_last().expect("nonempty generation");
             observe::count("session.evictions", 1);
             self.ceiling = Some(limit);
             self.bytes -= PREFIX + evicted.len();
         }
     }
+}
+
+fn start_frame() -> Vec<u8> {
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend_from_slice(&[0; 4]);
+    bytes
+}
+
+fn finish_bodies(bytes: &mut [u8]) {
+    let size = (bytes.len() - MAGIC.len() - 4) as u32;
+    bytes[MAGIC.len()..][..4].copy_from_slice(&size.to_le_bytes());
+}
+
+fn finish_frame(
+    domain: &Fingerprint,
+    bytes: &mut Vec<u8>,
+    cancel: &CancellationToken,
+) -> Result<(), Cancelled> {
+    bytes.extend_from_slice(&seal(domain, bytes, cancel)?);
+    Ok(())
 }
 
 fn seal(
@@ -392,12 +473,12 @@ mod tests {
                 let key = key(if reverse { count - 1 - i } else { i });
                 if layer.may_encode(&key) {
                     encoded += 1;
-                    layer.record(key, vec![7]);
+                    layer.record(None, key, vec![7]);
                 }
             }
             assert!(!layer.may_encode(&old));
             assert_eq!(layer.candidate(&old), Some([9].as_slice()));
-            layer.promote(old);
+            layer.promote(None, old);
             let selected = layer.next.into_inner().unwrap();
             assert_eq!(selected.reused, 1);
             assert_eq!(selected.records.len(), MAX_ENTRIES);

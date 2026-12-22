@@ -19,7 +19,7 @@ use clap::{Parser, ValueEnum};
 use kagari::engine::source::{
     ArtifactOptions, SourceSession,
     driver::Driver,
-    standalone::{SourceMode, Standalone},
+    standalone::{LibraryOutput, SourceMode, Standalone},
 };
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::ArtifactKind;
@@ -272,7 +272,7 @@ impl Compiler {
             let driver = unit.driver();
             if self.kind == Kind::Lib {
                 let library = capture
-                    .compile_library(overflow, cancel)
+                    .compile_library(LibraryOutput::Files, overflow, cancel)
                     .map_err(embedding_error)?;
                 Products::library(paths, library)
             } else {

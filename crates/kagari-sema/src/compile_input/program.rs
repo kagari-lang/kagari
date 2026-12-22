@@ -178,9 +178,25 @@ impl<'a> CheckedSourceModule<'a> {
         cancel: &CancellationToken,
     ) -> Result<Vec<Self>, SourceInputError> {
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+        let modules = Self::for_members(program, |_| true, cancel)?;
+        let _ = program.admitted.set(());
+        Ok(modules)
+    }
+
+    /// Check selected members against their own complete dependency scopes.
+    /// Partial projections do not certify an executable program or update baseline.
+    pub fn for_members(
+        program: &'a CheckedProgram,
+        mut selected: impl FnMut(&CheckedAnalysis) -> bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Self>, SourceInputError> {
         let _stage = observe::span("sema.admit");
-        let mut modules = Vec::with_capacity(program.modules().len());
+        let mut modules = Vec::new();
         for module in program.modules() {
+            cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+            if !selected(module) {
+                continue;
+            }
             let file = module.lowered.source.id();
             let fresh = program
                 .pending
@@ -208,7 +224,7 @@ impl<'a> CheckedSourceModule<'a> {
             )?);
         }
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
-        let _ = program.admitted.set(());
+        observe::count("sema.admitted_modules", modules.len());
         Ok(modules)
     }
 

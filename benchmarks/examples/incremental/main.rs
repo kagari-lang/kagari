@@ -69,6 +69,7 @@ fn queries(
         Some(QueryInputs {
             toolchain: [23; 32],
             previous: previous.into(),
+            suppliers: Default::default(),
         }),
     )
 }

@@ -31,7 +31,7 @@ struct CopiedSource {
 
 #[derive(Debug)]
 struct SourceContent {
-    text: String,
+    text: Arc<str>,
     lines: LineIndex,
 }
 
@@ -137,11 +137,12 @@ impl SourceFile {
 
     pub(crate) fn whole(
         name: String,
-        text: String,
+        text: impl Into<Arc<str>>,
         module: ModuleIdentity,
         id: FileId,
         revision: Revision,
     ) -> Self {
+        let text = text.into();
         Self {
             id,
             extent: SourceExtent::Whole,
@@ -170,12 +171,8 @@ impl SourceFile {
     }
 
     /// Returns the complete physical source text, including for an inline module.
-    /// Reuses the string allocation when no other source snapshot retains it.
     pub fn into_text(self) -> String {
-        match Arc::try_unwrap(self.content) {
-            Ok(content) => content.text,
-            Err(content) => content.text.clone(),
-        }
+        self.text().to_owned()
     }
 
     pub fn id(&self) -> FileId {

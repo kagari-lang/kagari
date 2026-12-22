@@ -33,50 +33,6 @@ use std::{
     sync::Arc,
 };
 
-/// The new capture owns membership and package scopes. Only whole
-/// documents with identical logical and physical inputs can keep their
-/// parse, lowering and source locations across reacquisition.
-pub(super) fn share_documents<'a>(
-    files: impl Iterator<Item = &'a Arc<SourceFile>>,
-    captured: SourceSnapshot,
-    cancel: &CancellationToken,
-) -> CompileResult<SourceSnapshot> {
-    let mut previous = BTreeMap::new();
-    for file in files {
-        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        if file.inline_range().is_none() && file.copied_sources().next().is_none() {
-            if captured
-                .file(file.id())
-                .is_some_and(|current| Arc::ptr_eq(current, file))
-            {
-                continue;
-            }
-            previous.insert(file.module_identity(), file);
-        }
-    }
-    if previous.is_empty() {
-        return Ok(captured);
-    }
-    let mut retained = Vec::new();
-    let changed = captured.project_modules(
-        |file| {
-            let owner = file.module_identity();
-            if let Some(&old) = previous.get(owner)
-                && old.name() == file.name()
-                && old.text() == file.text()
-            {
-                retained.push(old.clone());
-                None
-            } else {
-                Some(owner.clone())
-            }
-        },
-        captured.packages().clone(),
-        cancel,
-    )?;
-    Ok(changed.include_files(retained, cancel)?)
-}
-
 /// Exact authored documents and declaration environment used by one source analysis.
 /// Package acquisition is provenance, not permission to read sources again. After
 /// edits, `sources` is authoritative; provenance still describes the original capture.
@@ -141,16 +97,6 @@ impl CheckedInputs {
             edited: false,
             compiler_contract: COMPILER_FINGERPRINT,
         }))
-    }
-
-    /// Check another root in this exact standalone projection. Keep the
-    /// physical source index and parse handles shared with the consumer.
-    pub(super) fn supplier(&self, root: &ModuleIdentity) -> Arc<Self> {
-        Arc::new(Self {
-            root: root.clone(),
-            libraries: None,
-            ..self.clone()
-        })
     }
 
     pub(super) fn documents(&self) -> impl Iterator<Item = &Arc<SourceFile>> {

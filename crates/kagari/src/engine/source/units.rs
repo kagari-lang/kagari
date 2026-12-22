@@ -9,7 +9,7 @@ use super::{
     CheckedModule,
     analysis::SourceAnalysis,
     inputs::source_error,
-    standalone::{fingerprint_document, named_root},
+    standalone::{LibraryOutput, fingerprint_document, named_root},
 };
 use crate::{CompileResult, engine::source_providers::SourceProviders, error::EmbeddingError};
 use blake3::Hasher;
@@ -130,6 +130,7 @@ impl LibraryUnit {
         header: Header,
         source: &SourceSnapshot,
         checked: &CheckedModule,
+        output: LibraryOutput,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         let root = header.selection.root()?;
@@ -146,14 +147,16 @@ impl LibraryUnit {
             projection,
             cancel,
         )?;
-        unit.checked = CheckedSupplier::capture(
-            checked.program(),
-            [&unit.owner],
-            &checked.inputs.source_reuse,
-            cancel,
-        )
-        .map_err(|_| EmbeddingError::Cancelled)?
-        .remove(&unit.owner);
+        if matches!(output, LibraryOutput::InProcess) {
+            unit.checked = CheckedSupplier::capture(
+                checked.program(),
+                [&unit.owner],
+                &checked.inputs.source_reuse,
+                cancel,
+            )
+            .map_err(|_| EmbeddingError::Cancelled)?
+            .remove(&unit.owner);
+        }
         Ok(unit)
     }
 }
@@ -161,12 +164,16 @@ impl LibraryUnit {
 fn project(checked: &CheckedModule, cancel: &CancellationToken) -> CompileResult<Projection> {
     let _stage = observe::span("pairs.project");
     let compilation = checked.compilation_input(cancel)?;
-    unit::project(&compilation, checked.module_identity().package(), cancel).map_err(|error| {
-        match error {
-            UnitError::Cancelled => EmbeddingError::Cancelled,
-            other => source_error(format!("cannot project library declarations: {other}")),
-        }
-    })
+    unit::project(&compilation, checked.module_identity().package(), cancel)
+        .map_err(projection_error)
+}
+
+fn projection_error(error: UnitError) -> EmbeddingError {
+    match error {
+        UnitError::Cancelled => EmbeddingError::Cancelled,
+        UnitError::Admission(error) => CheckedModule::admission_error(error),
+        other => source_error(format!("cannot project library declarations: {other}")),
+    }
 }
 
 /// Direct bindings and unaliased transitive inputs for one explicit root.
@@ -397,6 +404,10 @@ impl LibraryInputs {
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
         let _stage = observe::span("pairs.verify");
+        let mut receiver = consumer
+            .inputs
+            .source_providers
+            .receiver(consumer.snapshot());
         // The wire reader emits each owner once in selection order, root first.
         // Inclusion preserves those exact physical files and rejects collisions.
         for group in documents
@@ -410,14 +421,11 @@ impl LibraryInputs {
                 continue;
             }
             observe::count("pairs.checks", 1);
-            let analysis = SourceAnalysis {
-                snapshot: consumer.snapshot.clone(),
-                root: file.id(),
-                inputs: consumer.inputs.supplier(file.module_identity()),
-            };
-            let checked = analysis.check(cancel)?;
-            verify_documents(&analysis, group, cancel)?;
-            let record = project(&checked, cancel)?;
+            let checked = receiver
+                .check(file.id(), cancel)
+                .map_err(|error| consumer.program_error(error))?;
+            verify_documents(consumer, group, cancel)?;
+            let record = checked.project(cancel).map_err(projection_error)?;
             if unit.header.interface(record.interface)? != unit.interface
                 || record.metadata != unit.metadata[unit.declarations..]
                 || record.implementation != unit.symbols()
@@ -448,7 +456,7 @@ fn verify_documents(
     cancel: &CancellationToken,
 ) -> CompileResult<()> {
     let snapshot = analysis.snapshot();
-    let mut pending = vec![snapshot.module(analysis.root()).expect("checked root")];
+    let mut pending = vec![snapshot.module(group[0].id()).expect("checked root")];
     let mut declared = BTreeSet::new();
     while let Some(module) = pending.pop() {
         check(cancel)?;

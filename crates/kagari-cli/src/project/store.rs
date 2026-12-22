@@ -20,16 +20,16 @@ use crate::{
 };
 use blake3::{Hasher, hash};
 use kagari::engine::source::driver::Profile;
-use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
-    identity::PackageSelection,
+    snapshot::ProgramInputs,
     workspace::{MemberSelection, WorkspaceInputs},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_slice, to_vec};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Display,
     fs::File,
     io::{ErrorKind, Read},
@@ -51,11 +51,19 @@ pub(super) struct Target {
 
 pub(super) struct Ticket<'a> {
     target: &'a Target,
+    inputs: &'a ProgramInputs,
     owner: Owner,
     kind: ArtifactKind,
     dir: PathBuf,
+    suppliers: BTreeMap<PackageId, Owner>,
     predecessor: Option<String>,
     epoch: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Sessions<T> {
+    pub root: T,
+    pub suppliers: BTreeMap<PackageId, T>,
 }
 
 pub(super) struct Published {
@@ -88,21 +96,23 @@ impl Target {
         self.store.root().join(self.profile)
     }
 
-    pub fn begin(
-        &self,
-        selection: &PackageSelection,
+    pub fn begin<'a>(
+        &'a self,
+        inputs: &'a ProgramInputs,
         kind: ArtifactKind,
         cancel: &CancellationToken,
-    ) -> Result<Ticket<'_>, CliError> {
-        let owner = Owner::new(&self.workspace, self.profile, selection, kind);
+    ) -> Result<Ticket<'a>, CliError> {
+        let owner = Owner::new(&self.workspace, self.profile, inputs.root(), kind);
         let dir = self.profile_dir().join("roots").join(owner.scope()?);
         let _guard = self.store.read(cancel)?;
         let predecessor = revision_checked(&dir, &owner)?;
         Ok(Ticket {
             target: self,
+            inputs,
             owner,
             kind,
             dir,
+            suppliers: BTreeMap::new(),
             predecessor,
             epoch: epoch(&self.store)?,
         })
@@ -111,12 +121,14 @@ impl Target {
 
 impl Ticket<'_> {
     pub fn build(
-        self,
+        mut self,
         input: String,
         output: Option<&Path>,
         reuse: bool,
         cancel: &CancellationToken,
-        compile: impl FnOnce(Vec<Vec<u8>>) -> Result<(Delivery, Option<Vec<u8>>), CliError>,
+        compile: impl FnOnce(
+            Sessions<Vec<Vec<u8>>>,
+        ) -> Result<(Delivery, Option<Sessions<Vec<u8>>>), CliError>,
     ) -> Result<Published, CliError> {
         if reuse && let Some(product) = self.restore(&input, output, cancel)? {
             observe::count("cache.exact", 1);
@@ -124,9 +136,21 @@ impl Ticket<'_> {
         }
         observe::count("cache.compile", 1);
         let previous = if reuse {
+            // A selected root may itself supply a later application. All
+            // packages use the same body scope regardless of selection order.
+            for selection in self.inputs.packages().keys() {
+                check(cancel)?;
+                let owner = Owner::queries(
+                    &self.target.workspace,
+                    self.target.profile,
+                    selection,
+                    self.kind,
+                );
+                self.suppliers.insert(selection.family.package_id(), owner);
+            }
             self.sessions(cancel)?
         } else {
-            Vec::new()
+            Sessions::default()
         };
         check(cancel)?;
         let (delivery, session) = compile(previous)?;
@@ -139,7 +163,7 @@ impl Ticket<'_> {
         self,
         input: String,
         delivery: Delivery,
-        session: Option<Vec<u8>>,
+        session: Option<Sessions<Vec<u8>>>,
         output: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<Published, CliError> {
@@ -202,9 +226,9 @@ impl Ticket<'_> {
         let history = if revision == self.predecessor
             && let Some(blob) = session
         {
-            sessions::stage(&self.dir, &generation.scope, candidate, blob, cancel)?
+            self.stage_sessions(candidate, blob, cancel)?
         } else {
-            None
+            Vec::new()
         };
         if !same {
             let path = self.dir.join(MANIFEST);
@@ -216,7 +240,9 @@ impl Ticket<'_> {
         }
         // The optional cache never makes an uncommitted generation visible.
         // Once committed, report the managed paths even on a post-commit error.
-        let cached = history.map_or(Ok(()), |file| file.replace(&self.dir.join(sessions::NAME)));
+        let cached = history
+            .into_iter()
+            .try_for_each(|(path, file)| file.replace(&path));
         let mut published = self.export(&generation, &delivery.root, output, cancel);
         published.export = published.export.and(cached);
         Ok(published)

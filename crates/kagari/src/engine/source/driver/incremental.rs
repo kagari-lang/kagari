@@ -11,7 +11,7 @@ use crate::{
     error::EmbeddingError,
 };
 use blake3::Hasher;
-use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_package::{
@@ -24,7 +24,7 @@ use kagari_sema::db::{
 };
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
 };
 
@@ -183,11 +183,17 @@ pub struct QueryInputs<'a> {
     /// Transfer disposable buffers to release them immediately after decoding,
     /// or borrow bytes already owned by a longer-lived compiler store.
     pub previous: Cow<'a, [Vec<u8>]>,
+    /// Package-owned histories, newest first. An empty history requests
+    /// independent publication on a cold build. Omitted owners stay root-local.
+    pub suppliers: BTreeMap<PackageId, Vec<Vec<u8>>>,
 }
 
 /// A new local query generation. Publish only with its successful delivery.
 pub struct Generation {
     pub bytes: Vec<u8>,
+    /// Publish each collected supplier once. Keep earlier histories for
+    /// owners served entirely from the current acquisition.
+    pub suppliers: BTreeMap<PackageId, Vec<u8>>,
     pub bodies: BodyStats,
     /// Bound and retained unoptimized concrete MIR instances.
     pub mir: DerivedStats,
@@ -215,19 +221,35 @@ impl QueryInputs<'_> {
             .map_err(analysis_error)?;
         let mut hash = Hasher::new_derive_key("kagari package body domain v1");
         hash.update(&self.toolchain);
-        hash.update(inputs.root().fingerprint().as_bytes());
         hash.update(session.source_providers.fingerprint());
         hash.update(environment.as_bytes());
         hash.update(COMPILER_FINGERPRINT.as_bytes());
-        let owners = inputs
-            .packages()
-            .keys()
-            .map(|selection| selection.family.package_id())
-            .collect();
+        let mut histories = self.suppliers;
+        let mut packages = BTreeMap::new();
+        let mut owners = BTreeSet::new();
+        for (selection, package) in inputs.packages() {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            let id = selection.family.package_id();
+            if let Some(previous) = histories.remove(&id) {
+                let mut domain = hash.clone();
+                domain.update(b"supplier");
+                domain.update(selection.fingerprint().as_bytes());
+                for (alias, dependency) in package.dependencies() {
+                    cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                    domain.update(&(alias.len() as u64).to_le_bytes());
+                    domain.update(alias.as_bytes());
+                    domain.update(dependency.fingerprint().as_bytes());
+                }
+                packages.insert(id.clone(), (*domain.finalize().as_bytes(), previous));
+            }
+            owners.insert(id);
+        }
+        hash.update(inputs.root().fingerprint().as_bytes());
         BodySession::new(
             *hash.finalize().as_bytes(),
             owners,
             self.previous.iter().map(Vec::as_slice),
+            packages,
             cancel,
         )
         .map_err(|_| EmbeddingError::Cancelled)
@@ -263,10 +285,12 @@ impl Driver<'_> {
             .to_owned();
         let artifact = driver.export_package(checked, &options)?;
         let generation = if let Some(bodies) = bodies {
+            let frames = bodies
+                .encode(cancel)
+                .map_err(|_| EmbeddingError::Cancelled)?;
             Some(Generation {
-                bytes: bodies
-                    .encode(cancel)
-                    .map_err(|_| EmbeddingError::Cancelled)?,
+                bytes: frames.root,
+                suppliers: frames.suppliers,
                 bodies: bodies.stats(),
                 mir: bodies.derived().stats(),
             })

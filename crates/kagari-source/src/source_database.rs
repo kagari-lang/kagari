@@ -13,10 +13,11 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, ModuleIdentityError, PackageId},
+    observe,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    env, fs, io, ptr,
     sync::Arc,
 };
 use thiserror::Error;
@@ -90,20 +91,20 @@ pub enum SourceLayer {
 struct Document {
     id: FileId,
     module: ModuleIdentity,
-    base: Option<String>,
+    base: Option<Arc<str>>,
     // Declaration discovery owns this base; an overlay may outlive its removal.
     export_base: bool,
-    overlay: Option<String>,
+    overlay: Option<Arc<str>>,
     display_name: String,
 }
 
 /// One captured document: stable database key, diagnostic origin, module and bytes.
 /// For generated batches, the key and origin must resolve to the same source name.
-pub struct CapturedSource {
+pub struct CapturedSource<T = String> {
     pub key: String,
     pub display_name: String,
     pub module: ModuleIdentity,
-    pub text: String,
+    pub text: T,
 }
 
 /// Assembly failed without modifying the input database or retained snapshots.
@@ -480,6 +481,18 @@ impl SourceDatabase {
         packages: PackageEnvironment,
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, SourceDatabaseError> {
+        self.replace_with_documents(sources, packages, &BTreeMap::new(), cancel)
+    }
+
+    /// Assemble fresh membership and scopes, retaining only whole physical
+    /// documents with the same owner, diagnostic origin and bytes.
+    pub fn replace_with_documents(
+        &mut self,
+        sources: Vec<CapturedSource<impl Into<Arc<str>>>>,
+        packages: PackageEnvironment,
+        previous: &BTreeMap<&ModuleIdentity, &Arc<SourceFile>>,
+        cancel: &CancellationToken,
+    ) -> Result<SourceSnapshot, SourceDatabaseError> {
         cancel
             .check()
             .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
@@ -501,25 +514,41 @@ impl SourceDatabase {
             if !identities.insert(source.module.clone()) || documents.contains_key(&key) {
                 return Err(SourceDatabaseError::DuplicateCapturedSource);
             }
-            let id = self
-                .documents
-                .get(&key)
-                .map(|document| document.id)
-                .unwrap_or_else(FileId::fresh);
-            let file = self.captured_file(
-                id,
-                revision,
-                &source.display_name,
-                &source.module,
-                &source.text,
-            );
-            files.insert(id, file);
+            let text = source.text.into();
+            let existing = self.documents.get(&key).map(|doc| doc.id);
+            let old = previous.get(&source.module).copied().filter(|file| {
+                file.module_identity() == &source.module
+                    && file.name() == source.display_name
+                    && file.inline_range().is_none()
+                    && file.copied_sources().next().is_none()
+                    && (ptr::eq(file.text(), text.as_ref()) || file.text() == text.as_ref())
+            });
+            let file = match old {
+                Some(file) => {
+                    observe::count("input.reused_documents", 1);
+                    if ptr::eq(file.text(), text.as_ref()) {
+                        observe::count("input.shared_text_bytes", text.len());
+                    }
+                    file.clone()
+                }
+                None => self.captured_file(
+                    existing.unwrap_or_else(FileId::fresh),
+                    revision,
+                    &source.display_name,
+                    &source.module,
+                    &text,
+                ),
+            };
+            let id = file.id();
+            if files.insert(id, file).is_some() {
+                return Err(SourceDatabaseError::DuplicateCapturedSource);
+            }
             documents.insert(
                 key,
                 Document {
                     id,
                     module: source.module,
-                    base: Some(source.text),
+                    base: Some(text),
                     export_base: false,
                     overlay: None,
                     display_name: source.display_name,
@@ -576,10 +605,10 @@ impl SourceDatabase {
             });
         match layer {
             SourceLayer::Base => {
-                document.base = Some(text);
+                document.base = Some(text.into());
                 document.export_base = false;
             }
-            SourceLayer::Overlay => document.overlay = Some(text),
+            SourceLayer::Overlay => document.overlay = Some(text.into()),
         }
         let id = document.id;
         self.refresh(&name);
@@ -654,18 +683,20 @@ impl SourceDatabase {
         revision: Revision,
         name: &str,
         module: &ModuleIdentity,
-        text: &str,
+        text: &Arc<str>,
     ) -> Arc<SourceFile> {
         self.snapshot
             .file(id)
             .filter(|file| {
-                file.text() == text && file.module_identity() == module && file.name() == name
+                file.text() == text.as_ref()
+                    && file.module_identity() == module
+                    && file.name() == name
             })
             .cloned()
             .unwrap_or_else(|| {
                 Arc::new(SourceFile::whole(
                     name.to_owned(),
-                    text.to_owned(),
+                    text.clone(),
                     module.clone(),
                     id,
                     revision,
@@ -683,7 +714,7 @@ impl SourceDatabase {
             .files
             .get(&document.id)
             .map(|file| (file.text(), file.module_identity()))
-            == text.map(|text| (text.as_str(), &document.module))
+            == text.map(|text| (text.as_ref(), &document.module))
         {
             return;
         }

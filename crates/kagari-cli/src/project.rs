@@ -4,7 +4,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-use self::store::{Published, Target};
+use self::store::{Published, Sessions, Target};
 use crate::{
     CliError,
     args::{JitMode, OutputOptions, ProjectAction, ProjectArgs},
@@ -159,7 +159,7 @@ fn run_from(
         let selected = batch.select(inputs);
         let _root = observe::span("project.root");
         observe::peak("project.jobs", jobs.get());
-        let ticket = target.begin(inputs.root(), kind, cancel)?;
+        let ticket = target.begin(inputs, kind, cancel)?;
         let package = session
             .package_fingerprint(inputs, cancel)
             .map_err(embedding_error)?;
@@ -168,10 +168,11 @@ fn run_from(
             let driver = unit.driver().with_jobs(jobs);
             let options = args.script.options(cancel);
             let queries = reuse.then(|| QueryInputs {
+                // The driver adds exact package and root selections separately.
                 toolchain: *toolchain
                     .key(
                         "kagari CLI package queries v1",
-                        inputs.root().family.name(),
+                        "workspace",
                         args.script,
                         kind.extension(),
                         options.retain_source,
@@ -179,7 +180,8 @@ fn run_from(
                     )
                     .finalize()
                     .as_bytes(),
-                previous: previous.into(),
+                previous: previous.root.into(),
+                suppliers: previous.suppliers,
             });
             let product = driver
                 .build_package(&session, selected, options, queries)
@@ -193,7 +195,10 @@ fn run_from(
             let delivery = Delivery::project(inputs, &product.artifact, kind, cancel)?;
             Ok((
                 delivery,
-                product.generation.map(|generation| generation.bytes),
+                product.generation.map(|generation| Sessions {
+                    root: generation.bytes,
+                    suppliers: generation.suppliers,
+                }),
             ))
         })
     });

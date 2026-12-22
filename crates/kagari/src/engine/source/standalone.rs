@@ -173,6 +173,15 @@ impl<'a> Driver<'a> {
     }
 }
 
+/// Select the lifetime of the checked library implementations.
+#[derive(Clone, Copy)]
+pub enum LibraryOutput {
+    /// Keep only the serialized pair.
+    Files,
+    /// Also detach checked suppliers for later in-process roots.
+    InProcess,
+}
+
 impl StandaloneCapture<'_> {
     /// The captured physical paths, in the order of [Standalone::inputs].
     pub fn inputs(&self) -> &[PathBuf] {
@@ -245,12 +254,13 @@ impl StandaloneCapture<'_> {
     }
 
     /// Produce a checked library pair for a named input. A loose single file
-    /// needs an explicit name. The returned unit can share this producer's
-    /// checked implementations and authored documents with later compilations.
-    /// Serializing the pair discards this process-local evidence.
+    /// needs an explicit name. Only [`LibraryOutput::InProcess`] retains checked
+    /// implementations and documents for later compilations. Serializing the
+    /// pair always discards this process-local evidence.
     /// Returns ordinary source or unit validation errors.
     pub fn compile_library(
         self,
+        output: LibraryOutput,
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> CompileResult<LibraryUnit> {
@@ -268,7 +278,7 @@ impl StandaloneCapture<'_> {
         )?;
         let authored = self.authored.clone();
         let checked = self.compile(cancel)?.checked;
-        LibraryUnit::emit(header, &authored, &checked, cancel)
+        LibraryUnit::emit(header, &authored, &checked, output, cancel)
     }
 
     /// Check the frozen sources without reopening files or replacing newer
@@ -497,16 +507,17 @@ mod tests {
         };
         let options = ArtifactOptions::default();
         let policy = options.lowering.overflow;
-        let rules = Arc::new(
-            capture("kagari-compiler/tests/fixtures/library-unit.kgr", "rules")?
-                .compile_library(policy, &cancel)?,
-        );
+        let rules =
+            Arc::new(
+                capture("kagari-compiler/tests/fixtures/library-unit.kgr", "rules")?
+                    .compile_library(LibraryOutput::InProcess, policy, &cancel)?,
+            );
         let mut inputs = LibraryInputs::default();
         inputs.insert(Some("formula"), rules.clone())?;
         let combat = Arc::new(
             capture("kagari-cli/tests/fixtures/units/combat.kgr", "combat")?
                 .with_libraries(inputs, policy, &cancel)?
-                .compile_library(policy, &cancel)?,
+                .compile_library(LibraryOutput::InProcess, policy, &cancel)?,
         );
         for (name, kind) in [("server", BuiltinType::I32), ("second", BuiltinType::F64)] {
             let mut inputs = LibraryInputs::default();

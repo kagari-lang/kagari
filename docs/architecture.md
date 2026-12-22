@@ -430,9 +430,12 @@ Inline units share immutable source content, line indexing and one physical
 parse of their exact document while retaining independent module identities and HIR
 arenas. See the [HIR query contract](architecture/hir.md#query-work-reuse-and-publication)
 for logical traversal, diagnostic projection and physical parse validity.
-`SourceDatabase::replace_captured` publishes the complete batch and package scopes
-atomically, preserves unchanged file IDs/revisions, and keeps diagnostic origins
-separate from stable logical keys. Invalid or cancelled batches leave old inputs
+The source database publishes captured batches and package scopes atomically.
+[Package capture](../crates/kagari-package/src/snapshot.rs) shares immutable
+text with the database and its files. A prior whole document can supply
+its ID, revision and line index only for the same logical owner, diagnostic
+origin and bytes. Reacquired buffers require content equality. The new
+batch still checks key, module and file collisions. Invalid or cancelled batches leave old inputs
 usable. Retained source and analysis snapshots own their previous scopes and bytes.
 
 `PackageEnvironment` is a bounded, validated graph of importer-specific source
@@ -710,11 +713,21 @@ checked consumer owns the facts it still needs.
 
 [Sema](../crates/kagari-sema/src/db/supplier.rs) retains a supplier's
 physical documents, logical lowerings, lexical names, signatures and typed
-bodies. Dependency evidence refers weakly to foreign documents. Scope,
+bodies. A batch follows effective aliases, preludes and checked dependency
+edges from the requested owners, including cycles and unused aliases.
+Foreign document references are weak. Scope,
 participation, provider, implementation and analysis changes invalidate
 affected users. New catalogs own their binding references, visibility
 and overlap checks. This also supports [SDK library units](spec/artifacts.md#checked-library-admission).
-External files go through independent admission. Each program closes
+File-only CLI output skips detaching in-process evidence. The
+[external reader](../crates/kagari-compiler/src/source/unit/receiving.rs)
+borrows one receiving view and provider set. It retains only admitted
+member and Host schema identities between projections. Each supplier
+still checks its own reachable program, diagnostics, declared physical
+coverage and both pair sections. A previously admitted Host schema
+must belong to the current closure. A module used earlier as a dependency
+is admitted again when its own records are required. Partial projections
+cannot certify an executable or a reload baseline. Each program closes
 its concrete demands separately and retains its own execution contracts.
 
 ## Local compiler sessions
@@ -722,10 +735,19 @@ its concrete demands separately and retains its own execution contracts.
 [Incremental project builds](spec/toolchain-tools.md#exact-build-reuse)
 consult compiler records only after discovery and an exact delivery miss.
 The [driver](../crates/kagari/src/engine/source/driver/incremental.rs)
-binds the selected root, toolchain, settings and provider environment.
+binds the toolchain, compiler, settings and provider environment. The
+project CLI gives checked bodies a package history keyed by the selected
+owner and direct alias-to-selection bindings. The root owns MIR and the
+final product. SDK callers choose independent package histories through
+`QueryInputs.suppliers`. An empty history starts a new package frame.
+Unlisted owners use the root frame. Consumers must still rebind each
+body, including its observed reads or the wider workspace guard.
+A live supplier bypassing checking leaves its previous history intact.
+
 [Session storage](../crates/kagari-sema/src/db/persistence.rs) admits
-two previous local generations. Each generation seals two separately
-bounded maps. Each map retains at most 4,096 entries of at most 256 KiB
+up to two previous generations per scope. It selects one body map and one
+MIR map per build before partitioning the output by owner and sealing
+each frame. Each map retains at most 4,096 entries of at most 256 KiB
 within 16 MiB. A prefix in stable digest order makes capacity decisions
 independent of worker completion. Successful rebindings are candidates
 for the next generation. Once eviction excludes a key, the ceiling can
@@ -734,7 +756,8 @@ encoding, and insertion always checks the current ceiling under the lock.
 Admission validates complete frames using borrowed records. Only the
 newest payload per layer and key is materialized. The CLI releases
 input buffers at that point. Publication selects the predecessor again
-under the writer lock and streams both frames into the same staged file.
+under the writer lock and skips unchanged frames. The delivery manifest
+commits before any history replacement.
 The target directory requires trusted writers.
 
 The approach follows the selective persistence of

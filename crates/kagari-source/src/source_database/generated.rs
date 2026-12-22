@@ -69,13 +69,12 @@ impl SourceDatabase {
                 return Err(SourceDatabaseError::GeneratedNameConflict { name });
             }
             let id = old.map_or_else(FileId::fresh, |doc| doc.id);
-            let text = old
-                .and_then(|doc| doc.overlay.as_deref())
-                .unwrap_or(&source.text);
+            let base: Arc<str> = source.text.into();
+            let text = old.and_then(|doc| doc.overlay.as_ref()).unwrap_or(&base);
             let file = self.captured_file(id, revision, &name, &source.module, text);
             changed |= file.revision() == revision;
             files.insert(id, file);
-            updates.insert(name, (id, source));
+            updates.insert(name, (id, source.module, base));
         }
         for (key, doc) in &self.documents {
             check()?;
@@ -106,7 +105,7 @@ impl SourceDatabase {
             }
             true
         });
-        for (name, (id, source)) in updates {
+        for (name, (id, module, base)) in updates {
             let overlay = self
                 .documents
                 .get_mut(&name)
@@ -115,8 +114,8 @@ impl SourceDatabase {
                 name.clone(),
                 Document {
                     id,
-                    module: source.module,
-                    base: Some(source.text),
+                    module,
+                    base: Some(base),
                     export_base: true,
                     overlay,
                     display_name: name,

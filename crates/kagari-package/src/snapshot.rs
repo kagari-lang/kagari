@@ -13,10 +13,12 @@ use kagari_base::{
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    iter,
     sync::Arc,
 };
 
@@ -83,7 +85,22 @@ impl ProgramInputs {
         sources: &mut SourceDatabase,
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, PackageError> {
+        self.source_snapshot_with_documents(sources, iter::empty(), cancel)
+    }
+
+    /// Rebind the exact physical files of earlier checked inputs during acquisition.
+    pub fn source_snapshot_with_documents<'a>(
+        &self,
+        sources: &mut SourceDatabase,
+        files: impl Iterator<Item = &'a Arc<SourceFile>>,
+        cancel: &CancellationToken,
+    ) -> Result<SourceSnapshot, PackageError> {
         cancel.check()?;
+        let mut previous = BTreeMap::new();
+        for file in files {
+            cancel.check()?;
+            previous.insert(file.module_identity(), file);
+        }
         let mut scopes = BTreeMap::new();
         let mut captured = Vec::new();
         for (selection, package) in &self.packages {
@@ -112,7 +129,7 @@ impl ProgramInputs {
                     key: name,
                     module: ModuleIdentity::new(id.clone(), module)
                         .map_err(|error| PackageError::input(&file.origin, error.to_string()))?,
-                    text: file.text.to_string(),
+                    text: file.text.clone(),
                     display_name: file.origin.clone(),
                 });
             }
@@ -120,7 +137,7 @@ impl ProgramInputs {
         let environment = PackageEnvironment::new(scopes)
             .map_err(|error| PackageError::input("package environment", error.to_string()))?;
         sources
-            .replace_captured(captured, environment, cancel)
+            .replace_with_documents(captured, environment, &previous, cancel)
             .map_err(|error| match error {
                 SourceDatabaseError::CaptureCancelled => PackageError::Cancelled,
                 error => PackageError::input("package sources", error.to_string()),

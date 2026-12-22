@@ -152,18 +152,20 @@ impl<'a> Driver<'a> {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         let _stage = observe::span("driver.analyze");
-        let source = inputs.source_snapshot(&mut session.sources.borrow_mut(), cancel)?;
-        let source = match self.prior {
-            Some(prior) => inputs::share_documents(prior.documents(), source, cancel)?,
-            None if !self.suppliers.is_empty() => inputs::share_documents(
+        let files = self
+            .prior
+            .into_iter()
+            .flat_map(CheckedInputs::documents)
+            .chain(
                 self.suppliers
                     .iter()
                     .flat_map(|supplier| supplier.documents()),
-                source,
-                cancel,
-            )?,
-            None => source,
-        };
+            );
+        let source = inputs.source_snapshot_with_documents(
+            &mut session.sources.borrow_mut(),
+            files,
+            cancel,
+        )?;
         let root = ModuleIdentity::root(inputs.root().family.package_id());
         let file = source
             .module(&root)

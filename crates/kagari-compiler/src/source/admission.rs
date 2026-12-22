@@ -1,7 +1,7 @@
 //! Executable admission over an immutable checked source closure.
 
 mod baseline;
-mod source_host;
+pub(in crate::source) mod source_host;
 mod source_registration;
 #[cfg(test)]
 mod tests;
@@ -92,7 +92,7 @@ impl<'a> Deref for CheckedModule<'a> {
 }
 
 impl<'a> CheckedModule<'a> {
-    fn admit(
+    pub(in crate::source) fn admit(
         source: CheckedSourceModule<'a>,
         program: &'a CheckedProgram,
         evidence: Option<&ExecutableModule>,
@@ -330,7 +330,7 @@ impl<'a> CheckedCompilation<'a> {
                 cancel,
             )?);
         }
-        source_host::validate_schema_closure(&modules, cancel)?;
+        source_host::validate_schema_closure(&modules, |_| false, cancel)?;
 
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         Ok(Self {

@@ -936,6 +936,50 @@ inputs in the compiler boundary.
    roots, suspension and VL5 snapshots across calls and publication.
    No timing or RSS claim. Full workspace tests and platform coverage
    remain with CI.
+2. **Share inputs and checked suppliers · 11–12, 16–19.**
+   **Locally verified.** A live supplier skipped the second application's
+   checking and saving. Its next process had only the application's MIR.
+   [Package histories](architecture.md#local-compiler-sessions) now outlive
+   the first consumer. Like the Rust query model linked there, candidates
+   need current answers. Kagari additionally scopes them to selected
+   dependencies, providers and settings. Each root keeps its own delivery,
+   visibility, locations and instance planning.
+
+   Repeated the two-root control with 128 ordinary rules functions
+   with fresh stores, four script jobs and `KAGARI_OBSERVE`. Editing only
+   viewer after game + viewer went from 129 checks and zero hits to one
+   check and 128 hits, matching viewer alone. Both had 128 MIR hits.
+   Reversing the selection with an exact first-root hit also gave 1/128.
+   KAPP bytes matched forced builds, including after a supplier body edit.
+   Changing the supplier result to Bool gave byte-identical E0229 and
+   E0219 reports. Building rules itself first also preserved its records.
+
+   The edited joint route read 5,936 → 26,132 payload bytes, plus the
+   same amounts again under the writer lock. Session writes including
+   headers fell from 32,122 to 12,226 B. The solo route read 26,050 →
+   26,132 B and wrote 52,236 → 12,226 B. The first joint build still
+   reads 20,155 B for the second root before confirming live reuse.
+   Both adjacent and nonadjacent roots shared the same 4,004 B document
+   directly. Acquisition parses stayed at three and four respectively.
+   Adding a private package with 64 inline children left four packages
+   in the supplier evidence. File-only production skipped all eight
+   detachments across the four-library star and chain.
+
+   [External admission](architecture.md#checked-packages-across-roots)
+   visited 111 and 114 full module inputs in the final star and chain
+   samples, down from one per reached member (264 and 270). The chain
+   count depends on supplier order. Reachability visits, 473 body checks
+   and four physical owner probes per shape remained. Both apps returned
+   4. A stale transitive pair, an undeclared child and altered declarations
+   failed independently. Focused source, package, Sema, SDK, CLI publication,
+   cleanup and generic-demand checks passed. The mixed-delivery control now
+   checks the current B1 package mismatch and edits the pinned specialization.
+
+   Single diagnostic comparisons on Windows x64, i9-12900K, Rust 1.100.1
+   MSVC, default Cargo jobs and features, workspace dev tools, one kgc
+   worker, warm compiler builds and uncontrolled OS cache. No elapsed-time,
+   total allocation or large-project claim. Full tests and platform
+   coverage remain with CI.
 
 ### Scale and sustained operation
 

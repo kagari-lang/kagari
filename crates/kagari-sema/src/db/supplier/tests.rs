@@ -64,6 +64,8 @@ fn checked_siblings_relink_without_retaining_a_catalog_or_rechecking_initializer
     )
     .unwrap();
     assert_eq!(captured.len(), 2);
+    assert_eq!(captured[&lib].evidence.packages.len(), 2);
+    assert!(!captured[&lib].evidence.packages.contains_key(&other));
     assert_eq!(
         captured[&lib]
             .documents()

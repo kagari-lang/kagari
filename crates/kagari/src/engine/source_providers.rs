@@ -18,7 +18,10 @@ use kagari_base::{
     identifier::is_package_alias,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
+use kagari_compiler::source::{
+    admission::{AdmissionError, CheckedCompilation},
+    unit::receiving::Receiver,
+};
 use kagari_core_source::LIBRARY as FOUNDATION;
 use kagari_exec::{
     canonical,
@@ -26,7 +29,7 @@ use kagari_exec::{
 };
 use kagari_hir::host_declarations::Evidence;
 use kagari_sema::{
-    analysis::error::AnalysisError, compile_input::program::SourceInputError,
+    analysis::error::AnalysisError, compile_input::program::SourceInputError, db::ProjectView,
     program::CheckedProgram,
 };
 use kagari_source::{
@@ -508,6 +511,10 @@ impl SourceProviders {
             }
         }
         Ok(additional)
+    }
+
+    pub(super) fn receiver<'a>(&'a self, view: &'a ProjectView) -> Receiver<'a> {
+        Receiver::new(view, &self.evidence)
     }
 
     pub(super) fn admit<'a>(

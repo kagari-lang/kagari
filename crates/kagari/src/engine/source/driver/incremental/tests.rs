@@ -50,6 +50,7 @@ fn compile_with(
         options,
         previous.map(|previous| QueryInputs {
             toolchain: [19; 32],
+            suppliers: BTreeMap::new(),
             previous: previous.into(),
         }),
     )
@@ -148,6 +149,7 @@ fn derive_edits_rebind_after_reopening_the_generation() -> CompileResult<()> {
             },
             Some(QueryInputs {
                 toolchain: [19; 32],
+                suppliers: BTreeMap::new(),
                 previous: Cow::Borrowed(baseline.as_slice()),
             }),
         )?;
@@ -213,6 +215,7 @@ fn batch_rebinds_nonadjacent_packages_and_drops_the_last_share() -> CompileResul
         let inputs = &roots[name];
         let queries = QueryInputs {
             toolchain: [19; 32],
+            suppliers: BTreeMap::new(),
             previous: Cow::Owned(Vec::new()),
         };
         let shared = driver.build_package(
@@ -231,6 +234,70 @@ fn batch_rebinds_nonadjacent_packages_and_drops_the_last_share() -> CompileResul
     assert_eq!(batch.shared.len(), 1);
     drop(batch.select(&roots["rules"]));
     assert!(batch.shared.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_joint_build_preserves_supplier_hits_for_the_next_independent_root() -> CompileResult<()> {
+    let cancel = CancellationToken::default();
+    let driver = Driver::default();
+    // Ordinary scalar bodies have exact reads even when the other root's
+    // declarations differ. Workspace-guarded bodies need not hit here.
+    let rules = "pub fn bonus(n: i32) -> i32 { n }";
+    let initial = "pub fn points() -> i32 { rules::bonus(1) }";
+    let edited = initial.replace("bonus(1)", "bonus(2)");
+    let project = graph(initial, rules, ENTRY, MemberSelection::Workspace, &cancel)?;
+    let next = graph(&edited, rules, ENTRY, MemberSelection::Workspace, &cancel)?;
+    let roots = project.programs();
+    let owner = roots["rules"].root().family.package_id();
+    let current = &next.programs()["combat"];
+    let fresh = || SourceSession::core(Some("/"), &cancel);
+    let forced = driver.build_package(&fresh()?, current, ArtifactOptions::default(), None)?;
+    for joint in [true, false] {
+        let session = fresh()?;
+        let mut batch = PackageBatch::new(roots.values(), &cancel)?;
+        let mut history = Vec::new();
+        let mut previous = Vec::new();
+        for name in if joint {
+            &["loot", "combat"][..]
+        } else {
+            &["combat"][..]
+        } {
+            let product = driver.build_package(
+                &session,
+                batch.select(&roots[*name]),
+                ArtifactOptions::default(),
+                Some(QueryInputs {
+                    toolchain: [19; 32],
+                    previous: Cow::Borrowed(&[]),
+                    suppliers: [(owner.clone(), history.clone())].into(),
+                }),
+            )?;
+            let mut generation = product.generation.unwrap();
+            if history.is_empty() {
+                history.push(generation.suppliers.remove(&owner).unwrap());
+            } else {
+                // The already checked supplier needs no second serialization.
+                assert!(generation.suppliers.is_empty());
+            }
+            if *name == "combat" {
+                previous.push(generation.bytes);
+            }
+        }
+        let warm = driver.build_package(
+            &fresh()?,
+            current,
+            ArtifactOptions::default(),
+            Some(QueryInputs {
+                toolchain: [19; 32],
+                previous: previous.into(),
+                suppliers: [(owner.clone(), history)].into(),
+            }),
+        )?;
+        equivalent(&warm, &forced);
+        let bodies = warm.generation.unwrap().bodies;
+        assert_eq!((bodies.checked, bodies.reused), (1, 1), "joint={joint}");
+    }
     Ok(())
 }
 

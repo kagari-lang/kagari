@@ -87,9 +87,12 @@ fn reject_mixed(source: &Project, root: &str, dependencies: &[String]) {
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     assert!(result.stdout.is_empty(), "{result:?}");
     let diagnostic = String::from_utf8_lossy(&result.stderr);
+    let package = diagnostic.lines().next().and_then(|line| {
+        line.strip_prefix("cannot load Compact artifact: [B1] artifact dependency: mismatched package source-package:")
+    });
     assert!(
-        diagnostic.contains("artifact dependency:")
-            && diagnostic.contains("requires matching records from source-package:"),
+        package.is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            && diagnostic.contains("--dep PATH"),
         "{result:?}"
     );
 }
@@ -179,7 +182,9 @@ fn edit_dependency(source: &Project, profile: &Path, original: &wire::Artifact, 
 
     // Only combat changes its call. Loot still needs the original instance
     // and the unchanged rules source must now supply both.
-    let widened = edited.replacen("rules::bonus(1)", "rules::bonus(1.0)", 1);
+    let widened = edited
+        .replacen("rules::bonus::<i32>", "rules::bonus::<f64>", 1)
+        .replacen("bonus(1)", "bonus(1.0)", 1);
     assert_ne!(widened, edited);
     fs::write(path, widened).unwrap();
     let specialized = build_server(source, profile);
