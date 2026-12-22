@@ -790,6 +790,10 @@ target/debug/examples/incremental 7
 cargo build --locked -p kagari-cli --bin kg
 ```
 
+The CLI and SDK tables below predate the
+[removal of scalar MIR replay](../docs/scale-audit/f-incremental.md#isolating-scalar-replay).
+Current incremental runs report body reuse and rebuild MIR on a delivery miss.
+
 The following local measurements used Windows 11 x64, Core i9-12900K
 (24 logical CPUs), 64 GiB RAM and Rust 1.100.0 MSVC. Cargo used the dev
 profile (opt-level 1), default features and default build parallelism.

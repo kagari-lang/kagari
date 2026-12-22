@@ -1,4 +1,4 @@
-use super::{MANIFEST, Sessions, Target, clean, digest, sessions};
+use super::{MANIFEST, Owner, Sessions, Target, clean, digest, sessions};
 use crate::{
     args::ScriptBuild,
     compact::{export_artifact, source_session},
@@ -26,17 +26,23 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let encode = || Delivery::project(inputs, &artifact, kind, cancel).unwrap();
     let target = Target::open(&workspace, None, script).unwrap();
     let begin = || target.begin(inputs, kind, cancel).unwrap();
-    let frames = |root| {
-        Some(Sessions {
-            root,
-            ..Default::default()
-        })
+    let root = inputs.root().family.package_id();
+    let frames = |bytes| Some(Sessions::from([(root.clone(), bytes)]));
+    let history_path = |target: &Target| {
+        let owner = Owner::queries(&target.workspace, target.profile, inputs.root(), kind);
+        target
+            .profile_dir()
+            .join("roots")
+            .join(owner.scope().unwrap())
+            .join(sessions::NAME)
     };
     let old = begin();
-    let first = begin();
-    let same = begin();
+    let mut first = begin();
+    let mut same = begin();
+    first.sessions(cancel).unwrap();
+    same.sessions(cancel).unwrap();
     let manifest = first.dir.join(MANIFEST);
-    let history = first.dir.join(sessions::NAME);
+    let history = history_path(&target);
     let id = digest(b"first");
     let left = encode();
     let right = encode();
@@ -97,14 +103,14 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .package_id();
     begin()
         .build(next.clone(), None, true, cancel, |sessions| {
-            assert_eq!(sessions.root, [vec![1]]);
-            assert!(sessions.suppliers[&dependency].is_empty());
+            assert_eq!(sessions[&root], [vec![1]]);
+            assert!(sessions[&dependency].is_empty());
             Ok((
                 encode(),
-                Some(Sessions {
-                    root: vec![2],
-                    suppliers: [(dependency.clone(), vec![7])].into(),
-                }),
+                Some(Sessions::from([
+                    (root.clone(), vec![2]),
+                    (dependency.clone(), vec![7]),
+                ])),
             ))
         })
         .unwrap();
@@ -121,7 +127,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert!(fresh.reused);
     let forced = begin()
         .build(next.clone(), None, false, cancel, |sessions| {
-            assert!(sessions.root.is_empty() && sessions.suppliers.is_empty());
+            assert!(sessions.is_empty());
             Ok((encode(), frames(vec![9])))
         })
         .unwrap();
@@ -136,8 +142,8 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .unwrap();
     let repaired = begin()
         .build(next.clone(), None, true, cancel, |sessions| {
-            assert_eq!(sessions.root, [vec![2], vec![1]]);
-            assert_eq!(sessions.suppliers[&dependency], [vec![7]]);
+            assert_eq!(sessions[&root], [vec![2], vec![1]]);
+            assert_eq!(sessions[&dependency], [vec![7]]);
             Ok((encode(), frames(b"replacement".to_vec())))
         })
         .unwrap();
@@ -162,9 +168,9 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     fs::write(&history, damaged).unwrap();
     let rebuilt = begin()
         .build(next.clone(), None, true, cancel, |sessions| {
-            assert_eq!(sessions.root, [vec![1]]);
+            assert_eq!(sessions[&root], [vec![2]]);
             // A damaged root and a repair without supplier writes leave its history intact.
-            assert_eq!(sessions.suppliers[&dependency], [vec![7]]);
+            assert_eq!(sessions[&dependency], [vec![7]]);
             Ok((encode(), frames(vec![3])))
         })
         .unwrap();
@@ -172,13 +178,13 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert_eq!(rebuilt.product.path, repaired.product.path);
     begin()
         .build(digest(b"third"), None, true, cancel, |sessions| {
-            assert_eq!(sessions.root, [vec![3], vec![1]]);
+            assert_eq!(sessions[&root], [vec![3], vec![2]]);
             Ok((encode(), frames(vec![4])))
         })
         .unwrap();
-    assert_eq!(begin().sessions(cancel).unwrap().root, [vec![4], vec![3]]);
+    assert_eq!(begin().sessions(cancel).unwrap()[&root], [vec![4], vec![3]]);
     fs::write(&history, b"truncated").unwrap();
-    assert!(begin().sessions(cancel).unwrap().root.is_empty());
+    assert!(begin().sessions(cancel).unwrap()[&root].is_empty());
 
     // A second workspace still claims the same delivery in the shared target.
     let peer = Target::open(
@@ -187,16 +193,21 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         script,
     )
     .unwrap();
-    let ticket = peer.begin(inputs, kind, cancel).unwrap();
-    let foreign = ticket.dir.join(sessions::NAME);
-    let receipt = ticket.dir.join("claims").join(sessions::NAME);
+    let mut ticket = peer.begin(inputs, kind, cancel).unwrap();
+    ticket.sessions(cancel).unwrap();
+    let foreign = history_path(&peer);
+    let receipt = foreign
+        .parent()
+        .unwrap()
+        .join("claims")
+        .join(sessions::NAME);
     let published = ticket
         .commit(next.clone(), encode(), frames(vec![0]), None, cancel)
         .unwrap();
     // Even a well-formed copy from the other workspace is ineligible.
     fs::write(&foreign, saved).unwrap();
-    let mismatched = peer.begin(inputs, kind, cancel).unwrap();
-    assert!(mismatched.sessions(cancel).unwrap().root.is_empty());
+    let mut mismatched = peer.begin(inputs, kind, cancel).unwrap();
+    assert!(mismatched.sessions(cancel).unwrap()[&root].is_empty());
     fs::remove_file(receipt).unwrap();
     fs::write(&foreign, b"unclaimed").unwrap();
     assert_eq!(published.product.path, a.product.path);

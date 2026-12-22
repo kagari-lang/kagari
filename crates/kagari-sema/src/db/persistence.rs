@@ -1,12 +1,12 @@
-//! A bounded, per-build generation of selected checked bodies and derived queries.
+//! A bounded, per-build generation of selected checked bodies.
 //! This is local compiler storage. It must never be used to import libraries.
 //! Only successful compilations submit the new generation to the store.
 
-use super::semantic_cache::{Fingerprint, SemanticHash};
+use super::semantic_cache::Fingerprint;
 use blake3::{Hasher, keyed_hash};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{PackageId, definition::DefinitionId},
+    identity::PackageId,
     observe,
 };
 use std::{
@@ -20,7 +20,7 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_LAYER: usize = 16 * 1024 * 1024;
 const MAX_RECORD: usize = 256 * 1024;
 const PREFIX: usize = 32 + 4;
-const OVERHEAD: usize = MAGIC.len() + 4 + 32;
+const OVERHEAD: usize = MAGIC.len() + 32;
 type Records = BTreeMap<Fingerprint, Arc<[u8]>>;
 type Selected = BTreeMap<Fingerprint, (Option<PackageId>, Arc<[u8]>)>;
 type BorrowedRecords<'a> = Vec<(Fingerprint, &'a [u8])>;
@@ -42,15 +42,7 @@ struct Session {
     domain: Fingerprint,
     bodies: Layer,
     suppliers: BTreeMap<PackageId, Fingerprint>,
-    derived: DerivedQueries,
-}
-
-/// Opaque downstream records under the same toolchain, provider and root
-/// domain. The lowering owner supplies keys and validates each candidate
-/// against the current admitted inputs before promotion.
-pub struct DerivedQueries {
     owners: BTreeSet<PackageId>,
-    layer: Layer,
 }
 
 #[derive(Default)]
@@ -100,55 +92,22 @@ impl BodySession {
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
         let _stage = observe::span("session.decode");
-        let mut layers = [Layer::default(), Layer::default()];
-        for bytes in generations.into_iter().take(2) {
-            if let Some(records) = parse(&domain, bytes, cancel)? {
-                for (layer, records) in layers.iter_mut().zip(records) {
-                    for (key, record) in records {
-                        cancel.check()?;
-                        // Validate both complete layers before admitting any entry.
-                        // Overlapping generations only own the newest payload.
-                        layer
-                            .previous
-                            .entry(key)
-                            .or_insert_with(|| Arc::from(record));
-                    }
-                }
-            }
-        }
-        let [mut bodies, layer] = layers;
+        let mut bodies = Layer::default();
+        bodies.load(&domain, generations, cancel)?;
         let mut suppliers = BTreeMap::new();
         for (owner, (scope, frames)) in packages {
             cancel.check()?;
-            if !owners.contains(&owner) {
-                continue;
+            if owners.contains(&owner) {
+                bodies.load(&scope, frames.iter().map(Vec::as_slice), cancel)?;
+                suppliers.insert(owner, scope);
             }
-            for bytes in frames.iter().take(2) {
-                if let Some([records, derived]) = parse(&scope, bytes, cancel)?
-                    && derived.is_empty()
-                {
-                    for (key, record) in records {
-                        cancel.check()?;
-                        bodies
-                            .previous
-                            .entry(key)
-                            .or_insert_with(|| Arc::from(record));
-                    }
-                }
-            }
-            suppliers.insert(owner, scope);
         }
         Ok(Self(Arc::new(Session {
             domain,
             suppliers,
             bodies,
-            derived: DerivedQueries { owners, layer },
+            owners,
         })))
-    }
-
-    /// The compiler may borrow this layer for a single admitted root.
-    pub fn derived(&self) -> &DerivedQueries {
-        &self.0.derived
     }
 
     /// Encode the complete selected results after successful checking.
@@ -158,24 +117,17 @@ impl BodySession {
         let _stage = observe::span("session.encode");
         if observe::enabled() {
             let bodies = self.stats();
-            let derived = self.derived().stats();
             observe::count("session.checked", bodies.checked);
             observe::count("session.body_hits", bodies.reused);
             observe::count("session.retained_bodies", bodies.retained);
-            observe::count("session.mir_hits", derived.reused);
-            observe::count("session.retained_mir", derived.retained);
         }
-        let mut frames = QueryFrames {
-            root: start_frame(),
-            ..Default::default()
-        };
+        let mut frames = QueryFrames::default();
         self.0.bodies.encode(&mut frames, cancel)?;
-        finish_bodies(&mut frames.root);
-        self.derived().layer.encode(&mut frames, cancel)?;
-        finish_frame(&self.0.domain, &mut frames.root, cancel)?;
+        if !frames.root.is_empty() {
+            finish_frame(&self.0.domain, &mut frames.root, cancel)?;
+        }
         for (owner, bytes) in &mut frames.suppliers {
             cancel.check()?;
-            finish_bodies(bytes);
             finish_frame(&self.0.suppliers[owner], bytes, cancel)?;
         }
         Ok(frames)
@@ -205,7 +157,7 @@ impl BodySession {
     }
 
     pub(crate) fn contains(&self, package: &PackageId) -> bool {
-        self.derived().contains(package)
+        self.0.owners.contains(package)
     }
 
     pub(crate) fn checked(&self) {
@@ -220,8 +172,8 @@ impl BodySession {
         self.0.bodies.promote(self.partition(owner), key);
     }
 
-    pub(crate) fn may_encode(&self, key: &Fingerprint) -> bool {
-        self.0.bodies.may_encode(key)
+    pub(crate) fn may_record(&self, key: &Fingerprint) -> bool {
+        self.0.bodies.may_record(key)
     }
 
     pub(crate) fn record(&self, owner: &PackageId, key: Fingerprint, bytes: Vec<u8>) {
@@ -229,58 +181,29 @@ impl BodySession {
     }
 }
 
-/// Successful downstream bindings and the selected output set.
-#[derive(Debug, Clone, Copy)]
-pub struct DerivedStats {
-    pub reused: usize,
-    pub retained: usize,
-}
-
-impl DerivedQueries {
-    /// Only acquired packages may contribute instances.
-    pub fn contains(&self, package: &PackageId) -> bool {
-        self.owners.contains(package)
-    }
-
-    /// Stable owner identity for local lowering keys. Include the whole
-    /// parent path, matching the semantic layer without encoding a wire table.
-    pub fn declaration_key(id: &DefinitionId) -> Fingerprint {
-        let mut hash = SemanticHash::new("kagari query declaration");
-        hash.definition(id);
-        hash.finish_digest()
-    }
-
-    /// Look up a portable lowering record by its concrete input fingerprint.
-    pub fn candidate(&self, key: &Fingerprint) -> Option<&[u8]> {
-        self.layer.candidate(key)
-    }
-
-    /// Count and retain an earlier candidate after successful rebinding.
-    pub fn promote(&self, key: Fingerprint) {
-        self.layer.promote(None, key);
-    }
-
-    /// A false result excludes fresh encoding for this generation. This
-    /// is independent of prior lookup. Insertion rechecks concurrent changes.
-    pub fn may_encode(&self, key: &Fingerprint) -> bool {
-        self.layer.may_encode(key)
-    }
-
-    /// Submit a successfully lowered record for bounded retention.
-    pub fn record(&self, key: Fingerprint, bytes: Vec<u8>) {
-        self.layer.record(None, key, bytes);
-    }
-
-    pub fn stats(&self) -> DerivedStats {
-        let next = self.layer.next.lock().unwrap();
-        DerivedStats {
-            reused: next.reused,
-            retained: next.records.len(),
-        }
-    }
-}
-
 impl Layer {
+    fn load<'a>(
+        &mut self,
+        domain: &Fingerprint,
+        generations: impl IntoIterator<Item = &'a [u8]>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        for bytes in generations.into_iter().take(2) {
+            let Some(records) = parse(domain, bytes, cancel)? else {
+                continue;
+            };
+            // Validate the whole frame before admitting any record. Only
+            // materialize the newest payload of overlapping generations.
+            for (key, record) in records {
+                cancel.check()?;
+                self.previous
+                    .entry(key)
+                    .or_insert_with(|| Arc::from(record));
+            }
+        }
+        Ok(())
+    }
+
     fn encode(
         &self,
         frames: &mut QueryFrames,
@@ -289,16 +212,16 @@ impl Layer {
         let records = self.next.lock().unwrap();
         for (key, (owner, record)) in &records.records {
             let bytes = match owner {
-                Some(owner) => frames
-                    .suppliers
-                    .entry(owner.clone())
-                    .or_insert_with(start_frame),
+                Some(owner) => frames.suppliers.entry(owner.clone()).or_default(),
                 None => &mut frames.root,
             };
             cancel.check()?;
             if observe::enabled() && self.candidate(key) == Some(record.as_ref()) {
                 observe::count("session.identical_records", 1);
                 observe::count("session.identical_bytes", PREFIX + record.len());
+            }
+            if bytes.is_empty() {
+                bytes.extend_from_slice(MAGIC);
             }
             bytes.extend_from_slice(key);
             bytes.extend_from_slice(&(record.len() as u32).to_le_bytes());
@@ -319,11 +242,11 @@ impl Layer {
         }
     }
 
-    fn may_encode(&self, key: &Fingerprint) -> bool {
+    fn may_record(&self, key: &Fingerprint) -> bool {
         // The exclusive ceiling can only decrease after an eviction.
-        // Release the lock before capturing and encoding checked results.
+        // Record reads outside the lock. Insertion rechecks under the lock.
         if self.next.lock().unwrap().excluded(key) {
-            observe::count("session.excluded_before_encode", 1);
+            observe::count("session.excluded_before_record", 1);
             return false;
         }
         true
@@ -361,17 +284,6 @@ impl Generation {
     }
 }
 
-fn start_frame() -> Vec<u8> {
-    let mut bytes = MAGIC.to_vec();
-    bytes.extend_from_slice(&[0; 4]);
-    bytes
-}
-
-fn finish_bodies(bytes: &mut [u8]) {
-    let size = (bytes.len() - MAGIC.len() - 4) as u32;
-    bytes[MAGIC.len()..][..4].copy_from_slice(&size.to_le_bytes());
-}
-
 fn finish_frame(
     domain: &Fingerprint,
     bytes: &mut Vec<u8>,
@@ -386,7 +298,7 @@ fn seal(
     bytes: &[u8],
     cancel: &CancellationToken,
 ) -> Result<Fingerprint, Cancelled> {
-    let mut hash = Hasher::new_derive_key("kagari checked body session postcard");
+    let mut hash = Hasher::new_derive_key("kagari checked body records postcard");
     hash.update(domain);
     for chunk in bytes.chunks(64 * 1024) {
         cancel.check()?;
@@ -399,34 +311,15 @@ fn parse<'a>(
     domain: &Fingerprint,
     bytes: &'a [u8],
     cancel: &CancellationToken,
-) -> Result<Option<[BorrowedRecords<'a>; 2]>, Cancelled> {
-    if !(OVERHEAD..=2 * MAX_LAYER).contains(&bytes.len()) || !bytes.starts_with(MAGIC) {
+) -> Result<Option<BorrowedRecords<'a>>, Cancelled> {
+    if !(OVERHEAD..=MAX_LAYER).contains(&bytes.len()) || !bytes.starts_with(MAGIC) {
         return Ok(None);
     }
     let (encoded, digest) = bytes.split_at(bytes.len() - 32);
     if seal(domain, encoded, cancel)? != digest {
         return Ok(None);
     }
-    let Some((size, payload)) = encoded[MAGIC.len()..].split_first_chunk::<4>() else {
-        return Ok(None);
-    };
-    let Some((bodies, derived)) = payload.split_at_checked(u32::from_le_bytes(*size) as usize)
-    else {
-        return Ok(None);
-    };
-    if bodies.len().max(derived.len()) + OVERHEAD > MAX_LAYER {
-        return Ok(None);
-    }
-    let Some(first) = parse_layer(bodies, cancel)? else {
-        return Ok(None);
-    };
-    Ok(parse_layer(derived, cancel)?.map(|second| [first, second]))
-}
-
-fn parse_layer<'a>(
-    mut body: &'a [u8],
-    cancel: &CancellationToken,
-) -> Result<Option<BorrowedRecords<'a>>, Cancelled> {
+    let mut body = &encoded[MAGIC.len()..];
     let mut records = Vec::new();
     while !body.is_empty() {
         cancel.check()?;
@@ -471,12 +364,12 @@ mod tests {
             let mut encoded = 0;
             for i in 0..count {
                 let key = key(if reverse { count - 1 - i } else { i });
-                if layer.may_encode(&key) {
+                if layer.may_record(&key) {
                     encoded += 1;
                     layer.record(None, key, vec![7]);
                 }
             }
-            assert!(!layer.may_encode(&old));
+            assert!(!layer.may_record(&old));
             assert_eq!(layer.candidate(&old), Some([9].as_slice()));
             layer.promote(None, old);
             let selected = layer.next.into_inner().unwrap();

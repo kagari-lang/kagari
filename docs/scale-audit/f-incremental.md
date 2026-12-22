@@ -4,6 +4,8 @@
 
 Scope covers [steps 16–18](../implementation-roadmap.md#1619-reuse-work-across-processes) at `896408c6d`.
 The initial observations are followed by measured controls for steps 16 and 18.
+MIR counts below describe the earlier implementation. See
+[the isolated comparison](#isolating-scalar-replay) for its removal.
 The [tool contract](../spec/toolchain-tools.md#exact-build-reuse) separates exact product replay from
 [local compiler sessions](../architecture.md#local-compiler-sessions). Losing every session record must still allow a valid build.
 
@@ -15,7 +17,7 @@ flowchart TD
     A -->|"valid"| E["Verify delivery outside lock, recheck revision and epoch, export"]
     A -->|"miss or damaged product"| B["Read available sessions, compile package"]
     E -->|"delivery verification failed"| B
-    B --> C["Rebind or check bodies, plan demands, reuse or lower MIR, emit Compact"]
+    B --> C["Rebind or check bodies, plan demands, lower MIR, emit Compact"]
     C --> D["Check package fingerprint and writer ticket, commit products, swap history and export"]
     S["kgc with incremental directory"] --> L["Capture source and external libraries"]
     L --> O["Look up exact cacheable products"]
@@ -35,19 +37,16 @@ has [exact product decoding](../../crates/kagari-cli/src/standalone/cache.rs#L10
 ```mermaid
 flowchart TD
     T["CLI ticket for one root"] --> M["Manifest revision, claims and managed product objects"]
-    T --> H["Optional sessions.bin, two generation frames"]
+    T --> H["Optional sessions.bin per package, two generation frames"]
     H -->|"transfer frames for admission"| Q["Driver QueryInputs plus current environment"]
     Q --> S["Sema BodySession for this snapshot"]
-    S --> B["Body layer, validated by Sema"]
-    S --> D["Derived layer, validated by compiler lowering"]
-    B --> P["Each layer owns previous ordered map and mutex protected next generation"]
-    D --> P
-    P -->|"encode selected records"| G["Driver generation with bytes and separate body and MIR counts"]
+    S --> P["Validated body map and mutex protected next generation"]
+    P -->|"partition selected records by package"| G["Driver generation with frames and body counts"]
     G -->|"CLI publishes bytes only"| H
 ```
 
-The [domain](../../crates/kagari/src/engine/source/driver/incremental.rs#L41-L69) binds toolchain, root selection,
-providers, analysis environment and compiler. [Layers](../../crates/kagari-sema/src/db/persistence.rs#L38-L106)
+The [domain](../../crates/kagari/src/engine/source/driver/incremental.rs#L209-L255) binds toolchain, selections,
+providers, analysis environment and compiler. [Body histories](../../crates/kagari-sema/src/db/persistence.rs)
 merge newest first. A successful lookup grants no runtime, installation or reload authority.
 
 ## F1 · High · A single header edit can prevent every disk read-set comparison
@@ -67,8 +66,8 @@ Compare current answers in recorded order, stop at the first difference and rebi
 reuses previous dependencies recursively and can force unknown queries. Kagari's partial read list cannot certify the same coverage.
 
 Extend the [six-body control](../../crates/kagari/src/engine/source/driver/incremental/tests.rs#L101-L166) with the unrelated header, then introduce a competing candidate.
-Compare forced diagnostics, ranges, outputs and checks. The existing body edit expects five body hits and three MIR hits.
-[Lowering](../../crates/kagari-compiler/src/source/lower/function/reuse.rs#L151-L200) only admits narrow tails such as a scalar, parameter or eligible direct call.
+Compare forced diagnostics, ranges, outputs and checks. The body edit expects five body hits.
+[Lowering](../../crates/kagari-compiler/src/source/lower/function.rs) plans the current instances.
 Count new concrete demands separately from failed body reuse.
 
 ### Step 16 · Recheck ordinary direct calls independently
@@ -205,19 +204,19 @@ on disk. A prior candidate remains usable beyond the ceiling.
 
 ## F3 · Medium · A sparse lookup reads whole frames and publication rereads history
 
-[CLI acquisition](../../crates/kagari-cli/src/project/store/sessions.rs#L19-L36) may read two 32 MiB frames under a shared lock.
-[Frame checks](../../crates/kagari-cli/src/project/store/sessions.rs#L78-L110) skip a damaged payload but stop at a broken length.
+[CLI acquisition](../../crates/kagari-cli/src/project/store/sessions.rs#L19-L67) may read two 16 MiB frames per package under a shared lock, up to 64 MiB in total.
+[Frame checks](../../crates/kagari-cli/src/project/store/sessions.rs#L126-L170) skip a damaged payload but stop at a broken length.
 [Parsing](../../crates/kagari-sema/src/db/persistence.rs) verifies the seal and admits complete valid frames before any lookup.
 With S valid payload bytes and R records, setup scans S bytes and takes up to O(R log R) map work before even one O(log R) lookup.
-[Staging](../../crates/kagari-cli/src/project/store/sessions.rs#L113-L152) rereads the first distinct predecessor under the writer lock.
+[Staging](../../crates/kagari-cli/src/project/store/sessions.rs#L174-L226) rereads the first distinct predecessor under the writer lock.
 Reusing the precompile copy risks losing a concurrent repair under the same manifest revision.
 
 ### Step 18 · Ownership and selection
 
 Following [Rust's query model](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html),
 stable declaration identities can be hashed directly from their structural
-path, including every parent. Kagari validates current scalar operands and
-rebinds planner effects on each hit. A complete dependency graph would
+path, including every parent. Kagari rebinds checked bodies against
+current inputs and plans the concrete calls on each build miss. A complete dependency graph would
 permit skipping more work. See [local sessions](../architecture.md#local-compiler-sessions)
 for the record contract.
 
@@ -317,10 +316,8 @@ four-worker session bytes matched. Both KBC files matched a forced
 four-worker build. Process wall was 0.551, 0.452 and 0.450 s respectively
 for the edit. The incremental four-worker lowering spans totaled 57.12 ms.
 The small program still pays for checking and replaying call operands,
-planning instances and producing a verified linked image. Retain the
-bounded scalar coverage without extending it to whole functions on the
-strength of hit counts. The leaf measurements above precede this final
-change to key and comparison handling.
+planning instances and producing a verified linked image. The leaf
+measurements above precede this final change to key and comparison handling.
 
 **AOT object trial.** Use the [513-body input](k-backends.md#step-15--offline-handoff)
 with four workers and LLD 16.0.4 on the same host. In a temporary
@@ -342,3 +339,46 @@ The trial knows the original object. A disk cache would have to prove
 code and stack evidence, target settings and whole-graph inlining
 dependencies again after edits. Keep exact native bundle admission
 separate from disposable compiler sessions.
+
+### Isolating scalar replay
+
+Compare the [pre-removal implementation](https://github.com/kagari-lang/kagari/blob/6129c37c97d5ce44292f222028f2c0c79796ec86/crates/kagari-compiler/src/source/lower/function/reuse.rs)
+with ordinary lowering in the **same** release binary. At `6129c37c9`,
+temporarily gate only the driver's `with_mir_session` call per process.
+Count entries to the ordinary named-function Builder branch in
+[lower_function](../../crates/kagari-compiler/src/source/lower/function.rs)
+and recorder starts in [body checking](../../crates/kagari-sema/src/typeck/check.rs).
+Use `cargo build --release --locked -p kagari-cli --bin kg` with default
+features and Cargo parallelism. Windows x64, i9-12900K, 24 logical CPUs,
+Rust 1.100.1 MSVC, warm build and filesystem caches without flushing.
+One diagnostic observation per configuration, including tracing overhead.
+Use the [leaf command](#step-18--ownership-and-selection) with `--offline`,
+dev scripts, four workers and separate fresh stores at the same source
+path. Run enabled then disabled for each input, keeping each store across
+edits. Use the eight-module control above and the 98,660-line game
+(`5 → 6 → 8`, measure the last edit). Compare the entire package
+`sessions.bin` after every step. Each pair was byte-identical.
+The empty MIR envelope remained in the disabled control.
+
+| Input | Sema checked / rebound | Recipes built / hits | Builder on / off | Extra bytes read / written | Summed mir.lower ms on / off | Process s on / off |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Nested cold | 4,209 / 0 | 4,209 / 0 | 4,209 / 4,209 | 0 / 490,117 | 91.48 / 53.49 | 0.526 / 0.485 |
+| Nested edit | 114 / 4,095 | 4,209 / 4,095 | 114 / 4,209 | 490,117 / 980,234 | 54.17 / 55.23 | 0.455 / 0.461 |
+| Leaf cold | 4,828 / 0 | 202 / 0 | 5,759 / 5,759 | 0 / 8,580 | 907.00 / 903.70 | 3.461 / 3.395 |
+| Leaf edit | 1,504 / 3,324 | 202 / 201 | 5,558 / 5,759 | 17,160 / 17,160 | 947.31 / 951.69 | 3.326 / 3.329 |
+
+Use `KAGARI_OBSERVE` counts for `mir.supported_functions`, `session.mir_hits`,
+`session.read_bytes` (prior payload) and `session.write_bytes` (full publication).
+The leaf considered 5,028 package functions for replay. Builder counts
+also include functions outside those packages. Both edited products matched
+forced builds (0.457 and 3.339 s respectively). Summed spans can overlap.
+The small warm differences do not establish a speedup.
+
+For `outer(inner(x), 7)`, a hit still reconstructed the current ordered
+loads and calls, hashed them, compared their encoding with saved bytes
+and executed the reconstructed steps. Misses also translated ordinary
+MIR back into steps. Even the high-hit case barely changed lowering
+time while cold capture added work. Remove the recipe, reverse capture,
+private step interpreter and derived frame. Retain ordinary lowering and
+the independent forced-output controls. A future improvement to checked
+call lowering should benefit both cold and warm callers.

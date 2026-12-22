@@ -737,25 +737,27 @@ consult compiler records only after discovery and an exact delivery miss.
 The [driver](../crates/kagari/src/engine/source/driver/incremental.rs)
 binds the toolchain, compiler, settings and provider environment. The
 project CLI gives checked bodies a package history keyed by the selected
-owner and direct alias-to-selection bindings. The root owns MIR and the
-final product. SDK callers choose independent package histories through
+owner and direct alias-to-selection bindings. The root owns the final
+product. SDK callers choose independent package histories through
 `QueryInputs.suppliers`. An empty history starts a new package frame.
 Unlisted owners use the root frame. Consumers must still rebind each
 body, including its observed reads or the wider workspace guard.
 A live supplier bypassing checking leaves its previous history intact.
 
 [Session storage](../crates/kagari-sema/src/db/persistence.rs) admits
-up to two previous generations per scope. It selects one body map and one
-MIR map per build before partitioning the output by owner and sealing
-each frame. Each map retains at most 4,096 entries of at most 256 KiB
+up to two previous generations per scope. It selects one body map per
+build before partitioning the output by owner and sealing each nonempty
+frame. The map retains at most 4,096 entries of at most 256 KiB
 within 16 MiB. A prefix in stable digest order makes capacity decisions
 independent of worker completion. Successful rebindings are candidates
 for the next generation. Once eviction excludes a key, the ceiling can
-only decrease. Producers still try prior records but can skip fresh
-encoding, and insertion always checks the current ceiling under the lock.
-Admission validates complete frames using borrowed records. Only the
-newest payload per layer and key is materialized. The CLI releases
-input buffers at that point. Publication selects the predecessor again
+only decrease. The body codec excludes unsupported headers such as async
+functions before disk lookup. For eligible bodies Sema tries prior records
+before consulting the ceiling. A miss at or above the ceiling requires
+checking but skips read recording and encoding. Insertion rechecks the
+current ceiling under the lock. Admission validates complete frames using
+borrowed records. Only the newest payload per key is materialized. The CLI
+releases input buffers at that point. Publication selects the predecessor again
 under the writer lock and skips unchanged frames. The delivery manifest
 commits before any history replacement.
 The target directory requires trusted writers.
@@ -793,24 +795,14 @@ fingerprints across capture and validation for one immutable set of
 indexes. Body-local read order and capture budgets stay independent.
 Other bodies and lint requests keep their normal analysis paths.
 
-[Lowering](../crates/kagari-compiler/src/source/lower/function/reuse.rs)
-can save an unoptimized scalar expression followed by a return. Literals,
-parameter loads and direct script calls form a flat sequence in evaluation
-order. Each call takes a suffix of the preceding values. Cold capture
-requires the same operands, spans, semantic results and return value in
-the emitted block. The key binds the stable declaration, concrete type
-arguments, signature and checked sequence. An unused type argument still
-distinguishes two specializations. A hit matches the current literals,
-parameter positions, applied targets and operand order. Compare the
-encoded sequence against the entire stored record before using it.
-The receiving compiler rebuilds the
-frame, temporaries, callee demands, layout roots and source anchors and
-charges the current instruction budget.
-For example, changing a literal in `base()` replaces its record. A previously
-checked `bonus<i32>` returning `base()` can retain its call instruction and
-request the current callee. A new `bonus<f64>` requires separate lowering.
-Generated adapters retain their entire parent identity through normal
-lowering. No Compact fragment is cached. Program scheduling, optimization,
+[Function lowering](../crates/kagari-compiler/src/source/lower/function.rs)
+consumes the current checked inputs on both hits and misses. For example,
+after a literal edit in `base()`, Sema can rebind the caller's checked
+body. Ordinary lowering still visits the call in evaluation order, uses
+its current span and requests the current callee. Calls to `bonus<i32>`
+and `bonus<f64>` demand separate instances even if their results agree.
+Generated adapters retain their entire parent identity. Local sessions
+store neither MIR nor Compact fragments. Program scheduling, optimization,
 verification, linking and live update admission retain their usual owners.
 
 ## Compilation Pipeline
@@ -2231,7 +2223,7 @@ booleans and option tags u8. Scalars preserve their bits. Strings carry
 their UTF-8 byte length. Field order and collection order belong to the
 producer. This grammar has no storage reader.
 
-Compiler library headers and module identities, private scalar MIR records,
+Compiler library headers and module identities, local checked bodies,
 offline Native registrar data and KHST payloads use the Postcard 1 wire
 format. The owner of each complete record checks exact consumption.
 KHST carries a digest of the transfer payload. After checking declarations,

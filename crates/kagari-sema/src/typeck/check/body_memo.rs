@@ -26,7 +26,7 @@ use kagari_hir::{
     hir::{
         expr::ExprKind,
         ids::{BodyOwner, FunctionId, HirOwner},
-        item::function::FunctionKind,
+        item::function::{Function, FunctionKind},
         pattern::PatternKind,
         stmt::StmtKind,
     },
@@ -232,10 +232,6 @@ fn direct_key(
     let BodyOwner::Function(slot) = owner else {
         return None;
     };
-    let function = &module.headers.functions[slot.index()];
-    if function.kind != FunctionKind::User || function.is_async {
-        return None;
-    }
     let block = module.block(module.function_body(slot)?);
     for statement in block.statements() {
         indexes.cancel.check().ok()?;
@@ -319,12 +315,16 @@ impl<'a> DiskBody<'a> {
         session: Option<&'a BodySession>,
         key: Option<BodyKey>,
         lowered: &'a LoweredModule,
-        owner: BodyOwner,
+        function: &Function,
         names: &ResolvedNames,
         indexes: TypeIndexes<'_>,
     ) -> Option<Self> {
         let key = key?;
         let session = session?;
+        if !persistent::eligible(function) {
+            return None;
+        }
+        let owner = BodyOwner::Function(function.id);
         let key = direct_key(lowered, owner, key.content, names, indexes).unwrap_or(key.resident);
         Some(Self {
             session,
@@ -381,6 +381,10 @@ impl<'a> DiskBody<'a> {
         Ok(true)
     }
 
+    pub(super) fn may_record(&self) -> bool {
+        self.session.may_record(&self.key)
+    }
+
     pub(super) fn save(
         &self,
         reads: Reads,
@@ -388,9 +392,6 @@ impl<'a> DiskBody<'a> {
         indexes: TypeIndexes<'_>,
     ) -> Result<(), Cancelled> {
         indexes.cancel.check()?;
-        if !self.session.may_encode(&self.key) {
-            return Ok(());
-        }
         let _stage = observe::span("sema.body_save");
         let Some(body) = table.body(self.owner) else {
             return Ok(());

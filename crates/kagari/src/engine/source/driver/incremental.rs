@@ -19,7 +19,7 @@ use kagari_package::{
     snapshot::{CapturedPackage, ProgramInputs},
 };
 use kagari_sema::db::{
-    persistence::{BodySession, BodyStats, DerivedStats},
+    persistence::{BodySession, BodyStats},
     supplier::CheckedSupplier,
 };
 use std::{
@@ -190,13 +190,12 @@ pub struct QueryInputs<'a> {
 
 /// A new local query generation. Publish only with its successful delivery.
 pub struct Generation {
+    /// Root-local body records. Empty when no root-local record was selected.
     pub bytes: Vec<u8>,
     /// Publish each collected supplier once. Keep earlier histories for
     /// owners served entirely from the current acquisition.
     pub suppliers: BTreeMap<PackageId, Vec<u8>>,
     pub bodies: BodyStats,
-    /// Bound and retained unoptimized concrete MIR instances.
-    pub mir: DerivedStats,
 }
 
 /// The artifact, exact checked package fingerprint and optional reusable facts.
@@ -292,7 +291,6 @@ impl Driver<'_> {
                 bytes: frames.root,
                 suppliers: frames.suppliers,
                 bodies: bodies.stats(),
-                mir: bodies.derived().stats(),
             })
         } else {
             None

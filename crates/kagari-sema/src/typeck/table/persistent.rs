@@ -160,6 +160,12 @@ struct Place {
     field: Option<Name>,
 }
 
+pub(crate) fn eligible(function: &Function) -> bool {
+    function.kind == FunctionKind::User
+        && !function.is_async
+        && function.implementation == FunctionImplementation::Script
+}
+
 struct Body<'a> {
     lowered: &'a LoweredModule,
     function: &'a Function,
@@ -178,11 +184,7 @@ impl<'a> Body<'a> {
             return None;
         };
         let function = lowered.module.headers.functions.get(slot.index())?;
-        if function.id != slot
-            || function.kind != FunctionKind::User
-            || function.is_async
-            || function.implementation != FunctionImplementation::Script
-        {
+        if function.id != slot || !eligible(function) {
             return None;
         }
         let id = DefinitionId::root(lowered.source.module_identity().clone())

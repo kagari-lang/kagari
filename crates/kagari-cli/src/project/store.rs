@@ -60,11 +60,7 @@ pub(super) struct Ticket<'a> {
     epoch: u64,
 }
 
-#[derive(Default)]
-pub(super) struct Sessions<T> {
-    pub root: T,
-    pub suppliers: BTreeMap<PackageId, T>,
-}
+type Sessions<T> = BTreeMap<PackageId, T>;
 
 pub(super) struct Published {
     pub reused: bool,
@@ -136,18 +132,6 @@ impl Ticket<'_> {
         }
         observe::count("cache.compile", 1);
         let previous = if reuse {
-            // A selected root may itself supply a later application. All
-            // packages use the same body scope regardless of selection order.
-            for selection in self.inputs.packages().keys() {
-                check(cancel)?;
-                let owner = Owner::queries(
-                    &self.target.workspace,
-                    self.target.profile,
-                    selection,
-                    self.kind,
-                );
-                self.suppliers.insert(selection.family.package_id(), owner);
-            }
             self.sessions(cancel)?
         } else {
             Sessions::default()
@@ -226,7 +210,7 @@ impl Ticket<'_> {
         let history = if revision == self.predecessor
             && let Some(blob) = session
         {
-            self.stage_sessions(candidate, blob, cancel)?
+            self.stage_sessions(blob, cancel)?
         } else {
             Vec::new()
         };

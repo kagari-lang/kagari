@@ -135,7 +135,6 @@ impl<'a> CheckedCompilation<'a> {
             successor: None,
             platform: baseline.platform.clone(),
             collection_demands: HashMap::default(),
-            mir_session: None,
         };
         let mut next = baseline.clone();
         next.add_aliases(&changes.export_paths, cancel)?;

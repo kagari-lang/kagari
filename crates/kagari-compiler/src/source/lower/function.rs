@@ -1,4 +1,3 @@
-use self::reuse::Query as MirQuery;
 use crate::source::{
     admission::CheckedModule,
     elaborate::build::Builder,
@@ -32,7 +31,6 @@ use kagari_types::{
 use std::iter;
 
 mod derived;
-mod reuse;
 
 fn completed_output(future: &Ty) -> Result<Ty, MirLoweringError> {
     let TyKind::NativeObject(nominal) = future.kind() else {
@@ -287,9 +285,7 @@ pub(crate) fn lower_function<'a>(
         .and_then(|owner| module.body_for(owner))
         .ok_or(MirLoweringError::MissingBinding("admitted function body"))?;
     let is_factory = function.is_async && !instance.is_future_body();
-    let query = MirQuery::new(function, &typed, input, &instance, planner);
-    let replay = query.as_ref().is_some_and(MirQuery::reusable);
-    let body = if is_factory || replay {
+    let body = if is_factory {
         None
     } else {
         Some(Builder::new(input, catalog, &planner.options.cancel)?.finish()?)
@@ -309,9 +305,6 @@ pub(crate) fn lower_function<'a>(
         lowerer.lower_future_factory()?;
         return lowerer.finish();
     }
-    if replay && let Some(query) = query {
-        return query.replay(lowerer);
-    }
     lowerer.mark_resume();
     let BodyRoot::Block(body) = lowerer.source_body().root else {
         return Err(MirLoweringError::MissingBinding("function root block"));
@@ -320,11 +313,7 @@ pub(crate) fn lower_function<'a>(
         lowerer.set_terminator(Terminator::Return(value));
     }
     lowerer.planner.check()?;
-    let mir = lowerer.finish()?;
-    if let Some(query) = query {
-        query.record(&mir, planner);
-    }
-    Ok(mir)
+    lowerer.finish()
 }
 
 pub(crate) fn lower_closure<'a>(

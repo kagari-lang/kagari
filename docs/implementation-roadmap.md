@@ -303,7 +303,7 @@ fresh 04 series nor completion of the old journal gates later work.
 **Cache accounting for affected builds.** Compare [exact hits and partial sessions](spec/toolchain-tools.md#exact-build-reuse)
 against forced builds on the [four-package control](../benchmarks/README.md#incremental-builds-and-source-reload)
 or the relevant mixed project. After an exact miss, `kg build` can recover
-selected checked functions and MIR instances from local sessions.
+selected checked functions from local sessions.
 `kgc --incremental DIR` only reuses exact products today. Track hits,
 unsupported records, evictions, validation, IO and avoided work by stage.
 Identify which consumers force full upstream replay.
@@ -382,8 +382,8 @@ does not change step dependencies. Keep 05–06 separate.
    game process took 44.65 s despite 1,313 hits. The
    [portable table](../crates/kagari-sema/src/typeck/table/persistent.rs)
    admits a narrow set of expression rows and requires rebinding.
-   [MIR reuse](../crates/kagari-compiler/src/source/lower/function/reuse.rs)
-   covers selected scalar returns. Increasing retention alone cannot
+   [Ordinary lowering](../crates/kagari-compiler/src/source/lower/function.rs)
+   rebuilds each demanded instance. Increasing retention alone cannot
    capture the missing work. Rank rejected shapes by computation saved
    after decoding. Separate stable body identity from the
    [workspace header digest](../crates/kagari-sema/src/db/semantic_cache.rs)
@@ -825,7 +825,7 @@ and transitive input keys change. Do not use a hash of the whole
 | --- | --- |
 | `.kmeta` | The producer projects checked declarations under stable package and definition identities. Sema consumes public names and re-exports, signatures, types, traits and implementation candidates, bounds, constants, dependency edges and interface fingerprints. Keep private dependencies resolvable without exposing private names. |
 | `.kimpl` | The compiler indexes relocatable checked implementations by owner. Read the bodies required for specialization, constant evaluation, inlining or code generation, including private helpers. Preserve origins and symbolic dependencies. An ordinary call can use a symbol only when the final link supplies matching code. |
-| [Local sessions](architecture.md#local-compiler-sessions) | The build driver owns disposable query, body, MIR and eventually AOT records. A missing or evicted record triggers recomputation. A required external input that is absent or invalid fails the build. |
+| [Local sessions](architecture.md#local-compiler-sessions) | The build driver owns disposable checked bodies and any future AOT records. A missing or evicted record triggers recomputation. A required external input that is absent or invalid fails the build. |
 | KBC, KAPP and AOT | The linker resolves current demands. Runtime verifies executable inputs and installed providers independently. Compiler records carry no installation or reload authority. |
 
 **16 · Invalidation.** [Ordered answers](scale-audit/f-incremental.md#step-16--recheck-ordinary-direct-calls-independently)
@@ -862,13 +862,12 @@ authorize another provider.
 
 **18 · Persistent records and generated code.** [Frame admission](scale-audit/f-incremental.md#step-18--ownership-and-selection)
 releases owned CLI input buffers, avoids shadowed payloads and skips
-exclusions before encoding. Keep independent generation seals and atomic
-publication. The dense leaf trial gave little reason to add an index.
-[Scalar replay](scale-audit/f-incremental.md#step-18--instance-and-object-reuse)
-covers nested generic calls, preserving operand order, instance demand and
-source rebinding. The final control reused 4,095 of 4,209 MIR instances.
-There is no demonstrated end-to-end speedup. Keep full adapter parent
-identity. The Windows object trial exercised linking with zero relocations.
+excluded writes before recording reads. Keep independent generation seals
+and atomic publication. The dense leaf trial gave little reason to add an index.
+[Isolating scalar replay](scale-audit/f-incremental.md#isolating-scalar-replay)
+showed no clear net benefit. Ordinary lowering now owns operand order,
+source spans, concrete demands and full adapter parent identity.
+The Windows object trial exercised linking with zero relocations.
 Persistent native code and Compact fragments remain deferred pending
 safe rebinding, dependency proofs and measured net savings.
 
@@ -980,6 +979,45 @@ inputs in the compiler boundary.
    worker, warm compiler builds and uncontrolled OS cache. No elapsed-time,
    total allocation or large-project claim. Full tests and platform
    coverage remain with CI.
+3. **Decide which incremental work to remove · 16, 18.**
+   **Locally verified.** Following [rustc's selective persistence and ordered
+   validation](architecture.md#local-compiler-sessions) at `5f4effd5795`,
+   keep reusable checked results with Sema. Its partial read lists still
+   require conservative workspace keys outside the direct-call subset.
+   The codec rules out [unsupported headers](../crates/kagari-sema/src/typeck/table/persistent.rs#L163)
+   before recording. Eligible old results still get a lookup before the
+   retention test. Recording runs outside the lock and insertion checks
+   the current ceiling under it.
+
+   In the [isolated comparison](scale-audit/f-incremental.md#isolating-scalar-replay)
+   the package histories matched byte for byte. Reconstructing all
+   4,209 nested-call recipes skipped 4,095 Builder invocations on the
+   edit, saved about 1 ms in summed lowering spans and added 980,234
+   written bytes. Cold lowering took 91.48 vs 53.49 ms. The ordinary
+   leaf skipped 201 of 5,759 Builders. Neither warm process difference
+   establishes a speedup. Removed the second lowering path, its record
+   format, API, counters and CLI delivery-local history. SDK callers
+   retain root-local checked bodies for owners without package scopes.
+   A new seal domain invalidates old optional frames. Executable formats
+   and the ordinary call, span, instance and verification paths stay intact.
+
+   On the same release setup, replace each nested module with 128 public
+   async functions returning distinct i32 literals and a synchronous
+   identity `step0`. Keep the same entry edit. At one and four workers
+   recorder starts fell from 1,033 to 9 cold and 1,025 to 1 after editing.
+   Eight ordinary bodies still rebound. In the nested edit the ceiling
+   excluded three starts at one worker and zero at four. Both workloads
+   produced identical session files and KBC across worker counts. The
+   leaf edit kept 3,324 hits and 1,504 checks, starting 1,071 recorders.
+   All three matched forced builds and the old product at the same path.
+   The shared viewer still checked one body and rebound 128 after joint,
+   solo and exact-first builds. Edited KAPP bytes matched forced delivery.
+
+   Focused Sema, SDK, compiler, evaluation order, CLI publication, trap
+   location and cleanup tests passed. Structure, formatting, workspace
+   Clippy and diff checks passed. Final correctness probes overlapped
+   other builds and supply no timing comparison. Full tests and platform
+   matrices remain with CI.
 
 ### Scale and sustained operation
 
@@ -4554,7 +4592,7 @@ production graphs stay free of the codec.
 | Owner | Result |
 | --- | --- |
 | Exec, MIR and compiler | Stream canonical keys to digests. Materialize keys for actual comparisons, names and library declaration evidence. Preserve signed-zero bits, reference ordering and instruction tags. |
-| Compiler and SDK | Use Postcard for library headers and module identities, scalar MIR reuse records and KHST. The compiler fingerprint invalidates stale tool products. Rebuild unit pairs and re-export Host declarations. |
+| Compiler and SDK | Use Postcard for library headers and module identities, local checked bodies and KHST. The compiler fingerprint invalidates stale tool products. Rebuild unit pairs and re-export Host declarations. |
 | Registered providers | One ordered projection serves semantic fingerprints and transfer. Export checks dictionary expansion and validation on actual records. Import also checks payload integrity, canonical encoding and trailing bytes. No extra registration authority. |
 | Bundled installers and native admission | Regenerate the offline registrar. Only `core.map` changed. The KGAO reader consumes the fixed-width body table directly after checking its exact extent. Keep the deployment, image and program checks. |
 

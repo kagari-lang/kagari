@@ -4,7 +4,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-use self::store::{Published, Sessions, Target};
+use self::store::{Published, Target};
 use crate::{
     CliError,
     args::{JitMode, OutputOptions, ProjectAction, ProjectArgs},
@@ -180,8 +180,8 @@ fn run_from(
                     )
                     .finalize()
                     .as_bytes(),
-                previous: previous.root.into(),
-                suppliers: previous.suppliers,
+                previous: Default::default(),
+                suppliers: previous,
             });
             let product = driver
                 .build_package(&session, selected, options, queries)
@@ -195,10 +195,7 @@ fn run_from(
             let delivery = Delivery::project(inputs, &product.artifact, kind, cancel)?;
             Ok((
                 delivery,
-                product.generation.map(|generation| Sessions {
-                    root: generation.bytes,
-                    suppliers: generation.suppliers,
-                }),
+                product.generation.map(|generation| generation.suppliers),
             ))
         })
     });

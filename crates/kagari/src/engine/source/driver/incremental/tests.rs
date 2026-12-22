@@ -105,6 +105,18 @@ fn graph(
     )?)
 }
 
+fn type_arguments(product: &PackageProduct, name: &str) -> Vec<Vec<Ty>> {
+    product
+        .artifact
+        .program()
+        .program()
+        .functions
+        .iter()
+        .filter(|body| body.identity.declaration.name() == Some(name))
+        .map(|body| body.identity.arguments.clone())
+        .collect()
+}
+
 fn equivalent(left: &PackageProduct, right: &PackageProduct) {
     assert_eq!(left.fingerprint, right.fingerprint);
     let packages = |product: &PackageProduct| {
@@ -305,7 +317,7 @@ fn a_joint_build_preserves_supplier_hits_for_the_next_independent_root() -> Comp
 fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> CompileResult<()> {
     // This control needs an inferred direct call so changing only the
     // argument requests a new specialization. The graph also tests a pinned
-    // function value, which is outside the persisted expression subset.
+    // function value that keeps the original specialization live.
     let direct = include_str!("../../../../../tests/fixtures/sdk/direct-bonus.kgr");
     let initial = compile(direct, RULES, ENTRY, Some(&[]))?;
     let first = initial.generation.unwrap();
@@ -313,9 +325,6 @@ fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> Compil
     // Two functions in the entry and rules, one per branch.
     assert_eq!(first.bodies.checked, 6);
     assert_eq!(first.bodies.retained, 6, "{:?}", first.bodies);
-    // base, bonus<i32> and the entry calling score.
-    assert_eq!(first.mir.retained, 3);
-    assert_eq!(first.mir.reused, 0);
     let mut previous = [first.bytes];
     // An unrelated type changes the workspace inventory. The two rules
     // bodies and the ordinary call to score have no protocol selection.
@@ -337,14 +346,14 @@ fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> Compil
         generation.bodies
     );
     assert_eq!(generation.bodies.checked, 1);
-    assert_eq!(generation.mir.reused, first.mir.retained);
     let specialized = updated.replace("bonus(1)", "bonus(1.0)");
     let extra = compile(&specialized, RULES, &shifted, Some(&previous))?;
     equivalent(&extra, &compile(&specialized, RULES, &shifted, None)?);
-    let instances = extra.generation.unwrap().mir;
     // Loot still demands bonus<i32>. Combat now demands a separate bonus<f64>.
-    assert_eq!(instances.reused, first.mir.retained);
-    assert_eq!(instances.retained, first.mir.retained + 1);
+    let bonus = type_arguments(&extra, "bonus");
+    assert_eq!(bonus.len(), 2);
+    assert!(bonus.contains(&vec![Ty::builtin(BuiltinType::I32)]));
+    assert!(bonus.contains(&vec![Ty::builtin(BuiltinType::F64)]));
 
     let next = [generation.bytes];
     let promoted = compile(&updated, RULES, &shifted, Some(&next))?;
@@ -444,7 +453,6 @@ fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> Compil
     equivalent(&damaged, &cold);
     let invalid = damaged.generation.unwrap();
     assert_eq!(invalid.bodies.reused, 0);
-    assert_eq!(invalid.mir.reused, 0);
     Ok(())
 }
 
@@ -458,26 +466,28 @@ fn equal_parameter_types_do_not_make_their_slots_interchangeable() -> CompileRes
     let shifted = format!("// header\n{entry}");
     let warm = compile(COMBAT, RULES, &shifted, Some(&previous))?;
     equivalent(&warm, &compile(COMBAT, RULES, &shifted, None)?);
-    let baseline = warm.generation.unwrap().mir.reused;
-    // The two rules bodies, choose<i32>, forward<i32>, ignore<i32> and main.
-    // The latter calls a foreign function after a nested local application.
-    assert_eq!(baseline, 6);
+    let baseline = warm.generation.unwrap().bodies.reused;
+    assert_eq!(baseline, first.bodies.retained);
 
     let changed = shifted.replace("    left\n", "    right\n");
     let rebound = compile(COMBAT, RULES, &changed, Some(&previous))?;
     equivalent(&rebound, &compile(COMBAT, RULES, &changed, None)?);
-    assert_eq!(rebound.generation.unwrap().mir.reused + 1, baseline);
+    assert_eq!(rebound.generation.unwrap().bodies.reused + 1, baseline);
 
     let reordered = shifted.replace("choose(a, b)", "choose(b, a)");
     let warm = compile(COMBAT, RULES, &reordered, Some(&previous))?;
     equivalent(&warm, &compile(COMBAT, RULES, &reordered, None)?);
-    assert_eq!(warm.generation.unwrap().mir.reused + 1, baseline);
+    assert_eq!(warm.generation.unwrap().bodies.reused + 1, baseline);
 
     // Even with the same caller result and callee constant, the demand
     // in main changed and ignore<f64> needs its own lowered body.
     let new_demand = shifted.replace("ignore(40)", "ignore(40.0)");
     let warm = compile(COMBAT, RULES, &new_demand, Some(&previous))?;
     equivalent(&warm, &compile(COMBAT, RULES, &new_demand, None)?);
-    assert_eq!(warm.generation.unwrap().mir.reused + 2, baseline);
+    assert_eq!(
+        type_arguments(&warm, "ignore"),
+        [vec![Ty::builtin(BuiltinType::F64)]]
+    );
+    assert_eq!(warm.generation.unwrap().bodies.reused + 1, baseline);
     Ok(())
 }

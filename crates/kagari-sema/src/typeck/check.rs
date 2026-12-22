@@ -822,9 +822,12 @@ pub(crate) fn check_bodies_controlled(
                 memo.count_hit();
                 continue;
             }
-            let disk = DiskBody::new(session, key, lowered, owner, names, indexes);
-            if shared_valid
-                && let Some((key, disk)) = key.zip(disk.as_ref())
+            let disk = if shared_valid {
+                DiskBody::new(session, key, lowered, function, names, indexes)
+            } else {
+                None
+            };
+            if let Some((key, disk)) = key.zip(disk.as_ref())
                 && disk.restore(&answers, names, &mut type_table)?
             {
                 memo.record(key.resident, lowered, owner, &type_table, &[]);
@@ -895,7 +898,11 @@ pub(crate) fn check_bodies_controlled(
                         span: lowered.module.block_span(body),
                     },
                 );
-                let recorder = disk.as_ref().map(|_| answers.recorder());
+                // A prior hit is useful even when this generation cannot retain the key.
+                let recorder = disk.as_ref().filter(|disk| disk.may_record()).map(|_| {
+                    observe::count("sema.recorders", 1);
+                    answers.recorder()
+                });
                 checker.record_reads(recorder.as_ref());
                 checker.set_async(function.is_async);
                 observe::count("sema.body_checks", 1);
@@ -966,8 +973,7 @@ pub(crate) fn check_bodies_controlled(
                 if let Some((key, before)) = key.zip(before)
                     && ptr::eq(before.as_ref(), type_table.signature_facts())
                 {
-                    if shared_valid
-                        && local_valid
+                    if local_valid
                         && body_diagnostics.is_empty()
                         && let Some(disk) = disk
                         && let Some(reads) = recorder.and_then(Recorder::finish)

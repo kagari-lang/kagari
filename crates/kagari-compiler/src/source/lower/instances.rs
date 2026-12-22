@@ -43,7 +43,6 @@ use kagari_sema::{
         },
         traits::MethodDefault,
     },
-    db::persistence::DerivedQueries,
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
     typeck::GenericBounds,
@@ -356,10 +355,6 @@ impl<'a> InstancePlanner<'a> {
             .try_reserve(1)
             .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
         Ok(InstanceId::new(index))
-    }
-
-    pub(super) fn mir_session(&self) -> Option<&'a DerivedQueries> {
-        self.compilation.mir_session
     }
 
     /// Encode value types after source substitution and implementation selection.

@@ -219,16 +219,16 @@ fail the request. Failed builds supply no hits. Check and lint perform their
 own analysis. An executable hit supplies no SDK source replay state.
 
 After a project miss, incremental builds can rebind selected
-[checked functions and MIR instances](../architecture.md#local-compiler-sessions)
+[checked functions](../architecture.md#local-compiler-sessions)
 from up to two successful generations per scope. A package can supply
 checked bodies across application roots in the same workspace, profile
 and output kind. The compiler must match its selection, dependencies,
-environment and recorded answers. MIR stays with the selected root.
+environment and recorded answers. Each root lowers its own concrete instances.
 Keep the target directory private to trusted local writers. Checksums
 detect corruption, which causes a miss. They do not authenticate a writer.
-Each scope can own a `sessions.bin` with two bounded records (at most
-32 MiB each) and a separate ownership claim. The CLI reads at most
-64 MiB of prior query payload per compilation, starting with the root.
+Each package scope can own a `sessions.bin` with two bounded records
+(at most 16 MiB each) and a separate ownership claim. The CLI reads at
+most 64 MiB of prior query payload across packages per compilation.
 The manifest commits before session replacement.
 An interrupted replacement may lose reuse. A verified delivery remains
 available. Cleanup checks the claim even for a damaged session.

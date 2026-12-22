@@ -1,8 +1,10 @@
-//! Optional query hints inside a validated root scope. Each frame carries a
+//! Optional query hints inside a validated package scope. Each frame carries a
 //! generation digest, its own checksum and a bounded opaque compiler payload.
 //! A claim independent of the bytes permits repair even after truncation.
 
-use super::{OWNER, Sessions, Ticket, check, check_owner, claim, failure, install, json, read};
+use super::{
+    OWNER, Owner, Sessions, Ticket, check, check_owner, claim, failure, install, json, read,
+};
 use crate::{
     CliError,
     publication::Staged,
@@ -17,46 +19,49 @@ use std::{
 };
 
 pub(super) const NAME: &str = "sessions.bin";
-const LIMIT: usize = 32 * 1024 * 1024;
+const LIMIT: usize = 16 * 1024 * 1024;
+const READ_BUDGET: usize = 64 * 1024 * 1024;
 const HEADER: usize = 4 + 32 + 32;
 const COUNT: usize = 2;
 
 impl Ticket<'_> {
     pub(super) fn sessions(
-        &self,
+        &mut self,
         cancel: &CancellationToken,
     ) -> Result<Sessions<Vec<Vec<u8>>>, CliError> {
         let _stage = observe::span("session.read");
+        // A selected root can also supply a later application. Use the same
+        // package scope for both roles, and only prepare it on delivery misses.
+        for selection in self.inputs.packages().keys() {
+            check(cancel)?;
+            let owner = Owner::queries(
+                &self.target.workspace,
+                self.target.profile,
+                selection,
+                self.kind,
+            );
+            self.suppliers.insert(selection.family.package_id(), owner);
+        }
         let _guard = self.target.store.read(cancel)?;
         self.require_current()?;
-        // Splitting the body layer must not multiply the per-build read budget.
-        let mut remaining = COUNT * LIMIT;
-        let mut load = |dir: &Path, scope: &str| {
-            let mut previous = Vec::new();
-            if remaining > 0 && receipt(dir, scope)?.is_some() {
-                visit(dir, scope, &mut remaining, cancel, |_, bytes| {
-                    observe::count("session.read_bytes", bytes.len());
-                    previous.push(bytes);
-                    true
-                })?;
-            }
-            Ok::<_, CliError>(previous)
-        };
-        let mut histories = Sessions {
-            root: load(&self.dir, &self.owner.scope()?)?,
-            ..Default::default()
-        };
+        let mut remaining = READ_BUDGET;
+        let mut histories = Sessions::default();
         for (id, owner) in &self.suppliers {
             check(cancel)?;
             let scope = owner.scope()?;
             let dir = self.target.profile_dir().join("roots").join(&scope);
-            let frames = if directory(&dir, false)? {
+            let mut previous = Vec::new();
+            if directory(&dir, false)? {
                 check_owner(&dir, owner)?;
-                load(&dir, &scope)?
-            } else {
-                Vec::new()
-            };
-            histories.suppliers.insert(id.clone(), frames);
+                if remaining > 0 && receipt(&dir, &scope)?.is_some() {
+                    visit(&dir, &scope, &mut remaining, cancel, |_, bytes| {
+                        observe::count("session.read_bytes", bytes.len());
+                        previous.push(bytes);
+                        true
+                    })?;
+                }
+            }
+            histories.insert(id.clone(), previous);
         }
         Ok(histories)
     }
@@ -65,21 +70,11 @@ impl Ticket<'_> {
     // A supplier history advances with its own records, never a caller edit.
     pub(super) fn stage_sessions(
         &self,
-        generation: Hash,
         frames: Sessions<Vec<u8>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<(PathBuf, Staged)>, CliError> {
         let mut pending = Vec::new();
-        if let Some(file) = stage(
-            &self.dir,
-            &self.owner.scope()?,
-            generation,
-            frames.root,
-            cancel,
-        )? {
-            pending.push((self.dir.join(NAME), file));
-        }
-        for (id, bytes) in frames.suppliers {
+        for (id, bytes) in frames {
             check(cancel)?;
             let owner = &self.suppliers[&id];
             let scope = owner.scope()?;
@@ -91,7 +86,7 @@ impl Ticket<'_> {
                 install(&dir.join(OWNER), &json(owner)?)?;
             }
             directory(&dir.join("claims"), true)?;
-            if let Some(file) = stage(&dir, &scope, hash(&bytes), bytes, cancel)? {
+            if let Some(file) = stage(&dir, &scope, bytes, cancel)? {
                 pending.push((dir.join(NAME), file));
             }
         }
@@ -179,7 +174,6 @@ fn visit(
 fn stage(
     dir: &Path,
     scope: &str,
-    generation: Hash,
     blob: Vec<u8>,
     cancel: &CancellationToken,
 ) -> Result<Option<Staged>, CliError> {
@@ -198,6 +192,7 @@ fn stage(
             claim(scope, NAME).as_bytes(),
         )?;
     }
+    let generation = hash(&blob);
     let seal = checksum(scope, generation.as_bytes(), &blob, cancel)?;
     let mut first = [0; HEADER];
     first[..4].copy_from_slice(&(blob.len() as u32).to_le_bytes());
