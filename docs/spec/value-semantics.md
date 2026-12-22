@@ -497,6 +497,20 @@ just like a local slot. If S starts at 1 and `rhs()` writes 10 to S and returns
 2, `S += rhs()` commits 12. If the RHS traps after writing 10, or the final
 arithmetic fails, the cell keeps 10.
 
+For a static tuple, initialize the cell before indexes and RHS. Read
+its current contents when resolving the place, as for a local tuple.
+For a built-in tuple update this happens after the RHS. Reconstruct
+the tuple with its current siblings. If `S` starts at `(1, 2)` and
+`rhs()` writes `(10, 30)` to S and returns `2`, then `S[0] = rhs()`
+commits `(2, 30)` and `S[0] += rhs()` commits `(12, 30)`.
+
+A user `Index` getter returning a shared object starts a new root.
+For `S[0][install()][key()].value = rhs()`, suppose `S[0]` holds an
+array of bags. Read the current tuple after `install()` selects the
+array index, then select the bag, evaluate `key()` and call its getter
+once before the RHS. The write still targets the returned object
+if the RHS replaces S or the bag's item.
+
 For `S.values[index()] += rhs()`, capture S's object root first, evaluate the index
 once, then evaluate the RHS once. Only afterward resolve intermediate projections,
 check bounds, read the current destination value and commit. Rebinding S during

@@ -16,7 +16,7 @@ guided [08–10](#deployment-and-runtime-memory) on the same KBC.
 [Shared inputs](#inputs-and-supplier-validation), [parallel work](#1315-bound-parallel-work)
 and [checked reuse](#1619-reuse-work-across-processes) have focused local
 evidence through 19. Full tests and platform coverage remain with CI.
-The next scale acceptance is [20](#scale-and-sustained-operation).
+Take [explicit value structs](#value-struct-decision) next.
 Keep interleaved library work and later JIT cliffs in their scheduled rows.
 Follow the [quick measurement policy](#quick-measurements) in each step.
 
@@ -99,11 +99,11 @@ key retains its identity.
 | Alongside 13–19 | [Utilities](stdlib/packages.md#utilities) | Add archive and compression tools, digests, decimal, statistics, Unicode and collection algorithms. |
 | 13–15 | [Parallel compilation](#1315-bound-parallel-work) | Schedule ready work within measured memory and job budgets. |
 | 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
+| **VL5 · next** | [Explicit value structs](value-layout-design.md#vl5-explicit-value-structs) | Require immutable fields, compact array and Vec storage, and efficient whole-value replacement before scale integration. |
 | Alongside 20–30 | [Official packages](stdlib/packages.md#official-packages) | Verify portable consumption of optional packages and tooling in fresh projects and stripped deployments. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
 | 24–26 · NI08 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Eliminate temporary compound results at 24, then measure escaping values and retained storage. |
 | 27–30 · NI09–NI10 | [Interpreter, synchronous JIT, async JIT and integrated acceptance](#execution-performance-and-integration) | Evaluate reloadable AOT calls alongside 28. Integrate workload and reload evidence at 30. |
-| 31 | [Review explicit `value struct`](#value-struct-decision) | Deferred until 30 passes. Decide semantics and scope before scheduling implementation. |
 
 This is the default order of work. Hard dependencies are stated at the
 owning step. A blocker found at scale returns to the owner of the cost.
@@ -141,7 +141,7 @@ They have no relation to the build-speed measurement in step 04.
   correctness fix forward from 07. Retain the failing case and the frozen
   baseline. Do not delay a known correctness fix for a library release.
 * **From 07**, prefer the numbered work when the same owner is needed.
-  Later optional packages cannot block 10M acceptance or the step 31 decision.
+  Later optional packages cannot block 10M acceptance or VL5.
   An early driver can ship with an explicit local dependency. Registry
   publication remains with [package delivery](#package-acceptance-and-follow-ups).
 
@@ -930,8 +930,8 @@ at the responsible stage. Never relax a safety check to hit a number.
 
 At 24, [NI08](native-execution-architecture-design.md#later-intrinsic-work)
 uses the existing value layout work for consumed Option, Result and pair
-values. Feed the escaping controls into 25–26 and the decision at 31.
-This requires no new language-level value type.
+values. Feed the escaping controls into 25–26. Keep the original
+benchmarks alongside the [VL5 controls](value-layout-design.md#delivery-and-validation).
 
 The [value layout design](#general-value-layout) covers enums, tuples,
 arguments, results and stored elements. Preserve direct payloads, real
@@ -976,12 +976,15 @@ paths. Keep offline AOT build time separate from warm JIT throughput.
 
 ## Value struct decision
 
-**31 · Review nominal value types.** After 30, use a small `PlayerId`
-wrapper to compare a shared object and an inline copy. Measure arrays,
-calls and generic use. Decide field mutation, recursive layout, copy
-cost, identity, reflection, GC, Host conversion and reload before accepting
-a [language proposal](#deferred-value-structs). Ordinary `struct` keeps its
-shared identity. The [storage of scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
+**VL5 · Next, before 20.** The [design and implementation sequence](value-layout-design.md#vl5-explicit-value-structs)
+owns this language change. The first version accepts only `val` fields.
+Keep ordinary by-value calls and use construction or `..base` to replace
+a whole value in writable storage. Verify [layout and replacement costs](value-layout-design.md#compact-layout-and-replacement-acceptance)
+on arrays, Buffers and Vec. The proposed syntax remains unavailable.
+Preserve the existing 20–30 acceptance workloads. Recheck representative
+VL5 cases when changing shared storage, GC and execution paths.
+
+Ordinary `struct` keeps its shared identity. The [storage of scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
 is a separate post-30 question requiring live-heap evidence.
 
 ## Independent work and open acceptance
@@ -3816,7 +3819,7 @@ Remaining owners and recovery conditions:
 | Type/layout provenance retaining retired whole code | R13 in review.md; physical graph integration does not solve it. |
 | Managed/mutual/async/general tail replacement | Runtime execution follow-up here. Requires checked lowering/verification, safe argument/result/root handoff, current-target fallback, diagnostic/cancellation behavior and measured benefit. First scalar scope is complete; broader work is not activated. |
 | Native public-entry review, broader compiled operations and deoptimization/continuations | Existing deferred native API review, cranelift-expansion-plan.md and review.md native expansion gates. No new optimizing tier or native tail path is activated. |
-| Enum and tuple representation | [General value layout](#general-value-layout) is active. [Value structs](#deferred-value-structs) remain deferred. |
+| Enum and tuple representation | [General value layout](#general-value-layout) is active. [Value structs](#value-struct-decision) precede 20. |
 | Collector performance/provider ergonomics | GC library redesign below; comparative protocol stays at crates/kagari-gc/BENCHMARKS.md. |
 | Complete acceptance | Verification and open CI acceptance below: full workspace no-fail-fast and exhaustive features/backends/platforms, Windows/wasm and broader Miri/fuzz/sanitizers remain pending. Local samples do not certify them. |
 
@@ -4798,31 +4801,6 @@ Final acceptance is in [30](#execution-performance-and-integration).
 Share representation facts across VM, Cranelift and LLVM. NA05-A owns
 dispatch, B/C own shared optimization and NA06 checks existing LLVM
 consumers. LA owns additional LLVM layout support.
-
-## Deferred value structs
-
-Recorded at the user's request on 2026-11-08; design and implementation are
-deferred. Consider an explicit declaration such as
-`value struct PlayerId { val value: u64 }` for nominal value types that can store
-their payload inline without a per-value GC wrapper. The spelling is a proposal,
-not accepted syntax or an implemented feature.
-
-The direction is to preserve distinct type identity, methods, trait implementations
-and field access rules while giving these declarations content-copy semantics and
-no object identity. Ordinary `struct` retains its current shared-object semantics;
-all-`val` fields alone must not silently change that category. This addresses
-numeric domain wrappers such as PlayerId without reducing them to type aliases.
-
-Before activation, define permitted field types, `val`/`var` rules, recursive
-layout constraints, large-value copy costs, generic/interface transport, GC edges,
-host conversion and reload contracts. Scalar-only and nested value-struct payloads
-are an initial scope candidate, not a frozen restriction. Reject invalid declarations
-during checked compilation and preserve independent executable validation.
-
-[31](#value-struct-decision) revisits [VL5](value-layout-design.md#future-value-structs)
-after integrated acceptance in 30 (NA09).
-It can reuse the layout and transport rules built for existing values.
-VL1–VL4 do not depend on new language syntax.
 
 ## Deferred bytecode protection and obfuscation
 

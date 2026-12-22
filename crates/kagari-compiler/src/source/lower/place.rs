@@ -33,8 +33,7 @@ pub(super) struct PreparedPlace {
 
 enum Root {
     Local(LocalId),
-    Cell(LocalId),
-    Static { slot: ModuleSlotId, value: MirValue },
+    Static(ModuleSlotId),
     Value(MirValue),
 }
 
@@ -70,37 +69,37 @@ impl FunctionLowerer<'_, '_> {
         let place = self.source_body().places[&id].clone();
         match place.kind {
             CheckedPlaceKind::Binding(binding) => {
-                let binding = match binding {
-                    ValueBinding::Static(declaration) => {
-                        let slot = self.planner.static_slot(declaration)?;
-                        // Initialization occurs before RHS evaluation, even for plain assignment.
-                        let value = self.load_static(slot);
-                        return Ok(Normal(PreparedPlace {
-                            root: Root::Static { slot, value },
-                            projections: Vec::new(),
-                        }));
-                    }
-                    ValueBinding::Lexical(binding) => binding,
-                };
-                let local = self.lookup_binding(binding)?;
-                let is_cell =
-                    self.function.carriers.locals.get(&local.index()) == Some(&MirCarrier::Cell);
-                // Identity semantics belong to the instantiated receiver, including
-                // roots declared as generic parameters or associated projections.
-                let root = if projected
-                    && matches!(
-                        self.local_type(local)?.kind(),
+                // Capture a projected object's identity now. A value slot must
+                // instead be read when a getter or the final write needs it.
+                let capture = |ty: &Ty| {
+                    matches!(
+                        ty.kind(),
                         TyKind::Trait(_)
                             | TyKind::NativeObject(_)
                             | TyKind::Struct(_)
                             | TyKind::Array(_)
                             | TyKind::Host(_)
-                    ) {
-                    Root::Value(self.read_local(local)?)
-                } else if is_cell {
-                    Root::Cell(local)
-                } else {
-                    Root::Local(local)
+                    )
+                };
+                let root = match binding {
+                    ValueBinding::Static(declaration) => {
+                        let slot = self.planner.static_slot(declaration)?;
+                        // Initialize before indexes and RHS, even for a plain store.
+                        let value = self.load_static(slot);
+                        if projected && capture(self.register_type(value)?) {
+                            Root::Value(value)
+                        } else {
+                            Root::Static(slot)
+                        }
+                    }
+                    ValueBinding::Lexical(binding) => {
+                        let local = self.lookup_binding(binding)?;
+                        if projected && capture(self.local_type(local)?) {
+                            Root::Value(self.read_local(local)?)
+                        } else {
+                            Root::Local(local)
+                        }
+                    }
                 };
                 Ok(Normal(PreparedPlace {
                     root,
@@ -247,12 +246,17 @@ impl FunctionLowerer<'_, '_> {
         }
     }
 
+    fn read_place_root(&mut self, root: &Root) -> Result<MirValue, MirLoweringError> {
+        match *root {
+            Root::Static(slot) => Ok(self.load_static(slot)),
+            Root::Value(value) => Ok(value),
+            Root::Local(local) => self.read_local(local),
+        }
+    }
+
     /// Resolve the current value of a captured location without recomputing root or indexes.
     fn read_prepared_place(&mut self, place: &PreparedPlace) -> Lowered {
-        let mut value = match place.root {
-            Root::Static { value, .. } | Root::Value(value) => value,
-            Root::Local(local) | Root::Cell(local) => self.read_local(local)?,
-        };
+        let mut value = self.read_place_root(&place.root)?;
         for projection in &place.projections {
             let Normal(next) = self.read_projection(value, projection)? else {
                 return Ok(Diverged);
@@ -279,30 +283,10 @@ impl FunctionLowerer<'_, '_> {
                 "compound assignment to Host field",
             ));
         }
-        // Rebinding an object variable still targets the slot, not its old object.
-        let root = match place.root {
-            Root::Local(local) => {
-                if place.projections.is_empty() && op.is_none() {
-                    self.emit(Instruction::StoreLocal { local, src: rhs });
-                    return Ok(());
-                }
-                self.load_local(local)?
-            }
-            Root::Cell(local) => {
-                let cell = self.load_local(local)?;
-                if place.projections.is_empty() && op.is_none() {
-                    self.emit(Instruction::WriteCell { cell, value: rhs });
-                    return Ok(());
-                }
-                self.read_cell(cell)?
-            }
-            // The first access initialized the cell. The RHS can have written it.
-            // A projected place still belongs to the object captured at preparation.
-            Root::Static { slot, .. } if place.projections.is_empty() && op.is_some() => {
-                self.load_static(slot)
-            }
-            Root::Static { value, .. } | Root::Value(value) => value,
-        };
+        if place.projections.is_empty() && op.is_none() {
+            return self.store_place_root(place.root, rhs);
+        }
+        let root = self.read_place_root(&place.root)?;
         // RHS effects may have replaced intermediate elements or Host children.
         // Traverse the current location using the previously captured operands.
         let mut base = root;
@@ -390,20 +374,24 @@ impl FunctionLowerer<'_, '_> {
             }
             return Ok(());
         }
-        match place.root {
+        self.store_place_root(place.root, result)
+    }
+
+    fn store_place_root(&mut self, root: Root, result: MirValue) -> Result<(), MirLoweringError> {
+        match root {
             Root::Local(local) => {
-                self.emit(Instruction::StoreLocal { local, src: result });
+                if self.function.carriers.locals.get(&local.index()) == Some(&MirCarrier::Cell) {
+                    let cell = self.load_local(local)?;
+                    self.emit(Instruction::WriteCell {
+                        cell,
+                        value: result,
+                    });
+                } else {
+                    self.emit(Instruction::StoreLocal { local, src: result });
+                }
                 Ok(())
             }
-            Root::Cell(local) => {
-                let cell = self.load_local(local)?;
-                self.emit(Instruction::WriteCell {
-                    cell,
-                    value: result,
-                });
-                Ok(())
-            }
-            Root::Static { slot, .. } => {
+            Root::Static(slot) => {
                 self.emit(Instruction::StoreModule { slot, src: result });
                 Ok(())
             }

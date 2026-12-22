@@ -117,8 +117,8 @@ work and acceptance criteria.
 
 - [Value layout and allocation](implementation-roadmap.md#value-layout-and-allocation)
   cover existing enums and tuples in steps 24–26. The [layout design](value-layout-design.md#delivery-sequence)
-  records the direct payload and call controls. Step 31 reserves a separate
-  [value struct decision](implementation-roadmap.md#value-struct-decision) after integrated acceptance.
+  records the direct payload and call controls. Its [VL5 sequence](value-layout-design.md#vl5-explicit-value-structs)
+  covers explicit value structs before step 20.
 
 - [Actor heap and GC](spec/runtime.md#gc-heap) owns the current heap and traced
   storage contract. [Collector characterization](implementation-roadmap.md#gc-library-redesign)

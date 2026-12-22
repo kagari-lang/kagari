@@ -5,10 +5,12 @@ Preserve the VL1 and VL2 controls. [Steps 24–26](implementation-roadmap.md#val
 cover remaining work on existing values. Step 30 checks the integrated
 product. This plan replaces the deferred enum-only proposal.
 It defines target behavior for the implementation, with current behavior
-identified separately below. No new syntax, public Native API or collector
-is required. [User-declared value structs](#future-value-structs) remain deferred.
+identified separately below. VL1–VL4 require no new syntax, public Native
+API or collector. [VL5](#vl5-explicit-value-structs) is the next language
+change. Its proposed syntax is separate from the current contract.
 
-**Resume order.** The [native consolidation plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
+**Resume order.** Start with [VL5 delivery](#delivery-and-validation).
+The [native consolidation plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
 now owns the checked graph and explicit polls (P0-1), and the
 [layout correction](#layout-consistency-review-2026-12-17) and canonical
 interpreter frames (P0-2). Their independent review is complete.
@@ -3477,13 +3479,559 @@ faults, selected actual-JIT counters, two existing LLVM field/array
 routes, fixture format and all local structure, format, workspace
 Clippy and diff checks passed. CI retains full and 32-bit coverage.
 
-### Future value structs
+### VL5. Explicit value structs
 
-[Step 31](implementation-roadmap.md#value-struct-decision) reviews VL5 after NA09. A user-defined value
-struct could use the tuple field layout with a distinct nominal identity.
-First decide mutable field writes, copy costs, recursive types, interface
-conversion, reflection and Host mapping. VL1–VL4 need no such declaration.
-Keep the official AWFY vectors as ordinary shared structs throughout.
+**Design for implementation before step 20.** VS00 fixes existing tuple
+assignment. VS01–VS09 are planned. Only Script `value struct` declarations
+with `val` fields are in scope. The examples use proposed syntax.
+Prioritize compact storage and efficient whole-value replacement. Keep
+the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
+and [scale review](implementation-roadmap.md#large-project-roadmap)
+independent.
+
+#### Immutable fields and replaceable values
+
+```text
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub value struct PlayerId { val value: u64 }
+
+value struct Point { val x: i32, val y: i32 }
+
+impl Point {
+    fn shifted(self, dx: i32) -> Point {
+        Point { x: self.x + dx, ..self }
+    }
+}
+
+struct Player { var position: Point }
+
+fn example() -> (i32, i32) {
+    val player = Player { position: Point { x: 10, y: 3 } };
+    val before = player.position;
+    player.position = before.shifted(2);
+    (before.x, player.position.x) // (10, 12)
+}
+```
+
+Use contextual `value` immediately before a Script `struct`, after
+attributes and visibility. Keep it legal as an identifier. Reject Host
+and Native combinations. Sema diagnoses each `var` field at its modifier,
+including private, unused and generic declarations. Reuse ordinary
+construction, patterns, visibility, bounds and [field access](spec/syntax.md#binding-and-field-writeability).
+An ordinary `struct` keeps shared identity even with only `val` fields.
+A value struct has no object identity. Reject `===` and `!==` regardless of
+representation. Equal layouts grant no implicit conversion.
+
+`player.position.x = 12` is invalid even though `position` is writable.
+A `var` local, writable static, ordinary `var` field, array element or
+supported setter can receive a complete new value. A `val` binding or
+field cannot be replaced. To change a nested value, construct each new
+enclosing value up to a writable destination. No implicit writeback.
+
+#### When values are copied
+
+Use the [ordinary receiver and parameter model](spec/traits.md#receiver-model)
+for `self`, including trait, generic, derived and async methods. A call
+reads the receiver before arguments. If an argument replaces its source,
+the method still sees the earlier value. Returning a new value never
+implicitly replaces the receiver.
+
+| Operation | Observable result |
+| --- | --- |
+| Binding, assignment RHS, argument, return, destructuring, iteration or aggregate construction | Take the value at that point. Later replacement of the source leaves the snapshot intact. Copying runs no user code. |
+| Array subscript, `Vec` index, getter, Buffer or reflection read | Obtain a value. Array and Vec reads agree. An available whole-element store is a separate operation. |
+| Captures and suspension | Keep existing `val` snapshots and shared `var` cells. A closure reading a cell sees later replacements. A Future retains values already evaluated under the ordinary suspension contract. |
+| Interface conversion or supported Host transfer | Preserve the exact value and access rights. Erasure may require boxing. A generic bound alone does not. |
+
+Immutability is shallow. Nested value fields remain fixed, while copied
+references still name the same object. For a field `val data: [i32]`,
+`s.data[0] = 7` updates the shared array. Replacing
+`s.data` is illegal. Methods may have effects through such references.
+Preserve Host permissions, scoped loans and GC roots. Array repetition
+evaluates its initializer once and retains those same reference edges.
+
+#### Whole-value replacement
+
+```text
+var p = Point { x: 10, y: 3 };
+p = p.shifted(2);
+points[i] = points[i].shifted(2); // built-in array
+items.set(i, items[i].shifted(2)); // Vec<Point>
+```
+
+Use [struct update](spec/syntax.md#struct-update-expressions) and
+[ordinary assignment](spec/value-semantics.md#evaluation-and-assignment).
+Keep the exact applied type and all-field access requirement, including
+omitted private fields. An external caller can use a public method that
+constructs a new value in its defining module. It gains no private access.
+
+1. Keep the two index calls in `a[index()] = a[index()].shifted(delta())`
+   distinct. An invalid RHS read skips `delta()`. Check the destination
+   at commit. Preserve [static initialization](spec/value-semantics.md#static-roots)
+   and once-only getter effects.
+2. Evaluate explicit fields in source order, then the base once even
+   when every field is overridden. Read only omitted fields from the
+   resulting base. Start each test with `p` at (10, 3). Let a closure
+   `f` replace the captured `var p` with (40, 7) and return 2.
+   `p = Point { x: f(), ..p }` produces (2, 7).
+   `p = p.shifted(f())` produces (12, 3) from the earlier receiver.
+3. Distinguish a call from an assignment through a value slot. Adapt the
+   [Sequence fixture](../crates/kagari/tests/fixtures/language/collection_interfaces/ordinary/user_containers_implement_the_same_storage_independent_contracts.kgr)
+   to a value wrapper over Vec A. In each run `swap()` rebinds `var s`
+   to a wrapper over Vec B and returns 7. `s.set(0, swap())` calls the
+   earlier receiver and changes A. `s[0] = swap()` resolves the current
+   value slot at commit and changes B, as does `s.items[0] = swap()`.
+   Only the [selected MutableList setter](../crates/kagari-sema/src/typeck/body/places.rs)
+   permits that first subscript store. `Index` alone grants no write.
+   Captured object roots and objects returned by a custom getter stay
+   fixed. A managed representation gives a value slot no such identity.
+4. In `items.set(i, items[i].shifted(f()))`, let `f` grow that same
+   Vec or remove the last element at `i`. Use the old Point but the
+   current guard, length and backing at `set`. Check the grown Vec or
+   the bounds trap and retained removal. Never keep a raw element
+   address across calls. Preserve revision rules.
+5. Publish one complete replacement after the required checks. On
+   overflow, trap or cancellation before that store, preserve completed
+   effects, including an intervening replacement. Never expose partially
+   written fields. Keep pending values rooted across GC and reentry.
+
+Extend the [existing aggregate lowering](../crates/kagari-compiler/src/source/lower/expr/aggregates.rs)
+to accept the new nominal category for `..base`. Reuse ordinary reads,
+construction and [destination stores](../crates/kagari-compiler/src/source/lower/place.rs).
+Reuse the concrete owner for omitted fields. Today each
+[field reference](../crates/kagari-compiler/src/source/lower/support.rs)
+can repeat argument normalization and the update looks up the field
+again. Check a wide generic update for repeated owner work. Keep each
+distinct field's substitution, access and divergence rules.
+Keep the call ABI. Immutable backing may be shared. No receiver
+locations, mutation inference, copy-on-write or field patch instruction.
+
+The [OpenJDK JEP 401 JVM draft, July 2026](https://cr.openjdk.org/~dlsmith/jep401/jep401-20260717/specs/value-objects-jvms.html)
+pairs immutable instance fields with absence of identity so a VM can
+vary representation. Adopt that invariant. Kagari retains nominal value
+semantics, explicit comparison protocols and its own GC and reload
+contracts. As with [Rust 1.90 functional update](https://doc.rust-lang.org/1.90.0/reference/expressions/struct-expr.html#functional-update-syntax),
+the base supplies omitted fields. Kagari leaves the base usable.
+
+#### Type, storage and execution contracts
+
+**One nominal category.** Give HIR's struct declaration a category and
+source range. Carry a distinct `TyKind::ValueStruct(NominalTy)` in checked
+types so a new type cannot silently satisfy existing reference tests.
+Keep the same declaration namespace, nominal key machinery, field slots
+and generic substitution. Audit wildcard matches in
+[identity](../crates/kagari-exec/src/operations.rs),
+[reference storage](../crates/kagari-exec/src/abi/representation.rs)
+and [direct enum payloads](../crates/kagari-bytecode/src/verify/layout.rs).
+For example, `Option<PlayerId>` cannot assume a non-null object pointer
+just because `PlayerId` has named fields.
+
+Keep the same declaration ID kind for both struct forms. Encode the
+category once in the type constructor. Preserve it from [decode](../crates/kagari-bytecode/src/wire/decode.rs)
+through field layout application, [type reconstruction](../crates/kagari-bytecode/src/program/contract.rs)
+and rewriting. Today `Layout::ty` reconstructs every structure as
+`Ty::structure`. Neither a bare nominal key nor all-`val` fields
+distinguish the two. Reuse the ordered field schema and nominal inventory.
+
+Allow ordinary legal stored fields, including nested values, strings,
+shared objects and arrays, subject to the same transitive storage and
+Host capability checks. For unconstrained parameters defer layout to
+the exact application. Preserve the distinction between an uninhabited
+value and an empty record with one possible value. Reject mandatory
+containment cycles through value fields, aliases and tuples, including
+mutual recursion and constructor growth through a used generic field.
+Follow actual fields. A phantom parameter creates no edge. A field
+of type `Wrap<Wrap<i32>>` can shrink to `i32` without a cycle. A shared
+object or array breaks direct containment. Preserve existing recursive
+enum semantics and an indirect carrier at a recursive enum boundary.
+Separate three decisions.
+
+1. Sema follows required fields and used parameters with a stack-safe,
+   cancellable declaration walk that avoids expanding growing types. Normalize known associated outputs with existing
+   proofs. Defer open projections to the source application's
+   [field substitution](../crates/kagari-compiler/src/source/lower/layouts.rs).
+   Diagnose a remaining cycle there at its use and retain the impl
+   dependency. A visited set alone only deduplicates applications.
+   Adapt [Projected](../crates/kagari-sema/tests/fixtures/analysis/derive_bounds/generic.kgr)
+   to a value with field `S::Output`. If `Node` contains
+   `Projected<Supply<Node>>`, `Output = T` closes a cycle and
+   `Output = [T]` breaks it. `Supply` is only a type argument.
+2. Closing executable types visits all exact arguments, including
+   phantom ones. `Phantom<Node>` can close. For
+   `Grow<T> { val p: Phantom<Grow<[T]>> }` with empty `Phantom`,
+   `Grow<i32>` expands metadata indefinitely. Keep existing
+   [instantiation limits](../crates/kagari-compiler/src/tests/lower.rs)
+   and report expansion separately from mandatory containment.
+3. Independent Compact verification requires an acyclic **type table** (T1), exact
+   closed definitions (L1) and terminating storage derivation (L2).
+   A back edge between layout rows is distinct from a type table cycle.
+   Test a closed self-edge used only in an empty array. Break recursive
+   storage with a managed edge. No operation may synthesize a value
+   without its required live fields. Do not replay source containment
+   or trait proofs in the loader.
+
+Compare a 65-declaration chain ending in `i32` with one returning to
+its head. Only the latter fails source containment. Force a managed
+round trip of a long valid chain in both declaration orders. A cached
+child can hide depth from the builder's active stack, and one scalar
+fits the frame budget even for a deep chain. Keep [charge, pack and gather](../crates/kagari-runtime/src/vm/frame/value.rs)
+stack-safe using the actual physical depth for indirect selection
+or iterative traversal. Check `V0 {}` and
+`Vn { val left: Vprev, val right: Vprev }` for exponential expansion
+even with empty leaves. Share child layouts per application. Measure
+visits, retained edges and peak bytes without enumerating every path.
+Keep checked size, alignment and allocation arithmetic. Use indirect
+storage where inline placement cannot fit. Add no source width limit.
+
+**Protocols.** No implicit equality or hash. Preserve handwritten
+selection, [derive bounds](spec/traits.md#derived-implementations), Eq,
+Hash-only calls, Debug precedence and the mixed-key lint. A callback
+cannot change a scalar field of the copied receiver. It may change
+the contents of a referenced object before its comparison. Preserve
+member order, first failure and cancellation. A map keeps the inserted
+key when the original variable is reassigned. Shared members still
+carry the [key stability obligations](spec/value-semantics.md#hash-containers-and-user-obligations).
+
+**Host and reflection.** Preserve exact categories and declared access
+at binding and reflection. A field read returns a snapshot. No setter
+or object identity follows from a box. The existing
+[DTO derive](../crates/kagari-runtime/src/vm/dto/derive.rs) describes an
+ordinary struct with writable public fields. Keep this contract.
+Keep the [SDK authority case](../crates/kagari/tests/sdk_values.rs)
+for writable `Score` and its readonly rejection. Isolate category
+matching with an authorized empty ordinary DTO and a same-path
+`pub struct Marker {}` used by `echo`. Adding only `value` must fail
+linking with `DtoSchema`. No [field comparison](../crates/kagari-exec/src/layout/definition.rs)
+can distinguish the empty shapes. Exercise a Script-owned value
+through an export taking and returning scalars. No new Rust DTO
+mapping or structural coercion in VL5.
+
+**Layout.** Feed one untagged ordered product per applied type into
+[logical applications](../crates/kagari-exec/src/layout/logical.rs).
+Reuse tuple component ordering and projection where valid. Keep nominal
+access checks on all paths. Derive storage and transport independently.
+
+- Derive the payload start, alignment, stride, occupancy and trace plan
+  once per installed application and storage context. Follow the
+  [storage and reload rules](#storage-lifetime-and-updates). Inline
+  scalar products in arrays, Buffers and containing structs when they
+  fit, including nested fields. [Vec](../library/std/std/collections/sequence/vec.kgr)
+  shares Buffer storage. Call budgets do not dictate stride. Mixed
+  products may retain managed backing with ordinary root scanning.
+  [Heap arrays](../crates/kagari-runtime/src/heap/storage/arrays.rs)
+  currently assume a fixed offset, usually align by width and decode
+  a closed `ArrayKind` from the header. A 56-byte stride needs a
+  separate power-of-two alignment. Keep the header kind valid, avoid narrowing application
+  IDs into it and never hide roots in a [scalar tail](../crates/kagari-runtime/src/heap/storage.rs).
+- Apply [managed vacancy](spec/builtins.md#backing-storage-and-guards)
+  even to empty records and scalar wrappers. `release` restores vacancy.
+  All `PlayerId` bit patterns are live values, so account separately
+  for occupancy. Fixed arrays stay populated. `Empty {}` can be written
+  and read. `Impossible { val x: ! }` has no value. A positive-capacity
+  Buffer of that nominal type can hold only vacancies. Preserve the
+  existing trap for positive `Buffer<!>` capacity. With resources
+  available and no cancellation, a positive array count must reach the first
+  [from_fn callback](../crates/kagari-runtime/src/vm/native/array_access.rs)
+  for an impossible element. Check that it diverges and preserves its
+  effects and cleanup.
+- Admit a [raw range move](../crates/kagari-runtime/src/native/binding/link.rs)
+  only when the existing [address calculation and byte move](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/bulk.rs)
+  cover the entire transfer including occupancy and GC obligations.
+  Otherwise use the checked storage operation. Select once at linking.
+  Likewise restrict [VM fast paths](../crates/kagari-runtime/src/vm/dispatch.rs)
+  and [ARM64](../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s)
+  to layouts they handle. The latter reads fixed site offsets and
+  interprets some small tags as packed enums. Use portable dispatch
+  for other layouts. Preserve scalar and enum controls.
+- Select [VM homes](../crates/kagari-exec/src/layout/frame.rs) and
+  [native transport](../crates/kagari-exec/src/layout/transport.rs)
+  from those logical facts. T3 keeps a constructed value in the logical
+  reference bank. The VM skips zero-width groups and native tuple
+  selection currently accepts two or three scalars. Support one scalar
+  without erasing nominal identity. Reuse group transfer and generalize
+  field traversal if needed. Avoid a separate variant for every nesting.
+  The three-word and one-root native budgets select a path. A larger
+  value can use an admitted indirect result or managed representation.
+  A retained snapshot may share immutable backing. Replacing a slot
+  never modifies backing still visible through another snapshot.
+- Retain the ordinary external signature for Host handles, callbacks and
+  erased calls. At an internal transfer select the actual body and lease
+  first. Transfer components directly when the verified order, active
+  roots, types and physical spans agree or have a proven mapping. Reserve
+  destination capacity before moving roots and account for overlap.
+  Keep the source live until the complete result is validated and
+  committed. A mismatch uses the existing checked managed conversion.
+  Preserve native publication, stack admission, helper polls, precise
+  faults and retained-code ownership. No new frame engine.
+
+**Independent execution.** Before changing the reader, specify the
+new type constructor, its encoding and valid, malformed and boundary
+examples in the [Compact chapters](spec/bytecode.md). Keep unpublished
+identifiers and invalidate affected products. Reuse the existing
+[ordered Struct layout](spec/bytecode/records.md#5-layouts-imports-and-dispatch)
+and aggregate operations where their effects agree.
+
+| Fact | Producer and consumer | Independent validation |
+| --- | --- | --- |
+| Nominal category and exact application | Type writer to verifier, linker, reflection and patch admission | Use the full type for construction, projection and storage. Reject identity tests on values, wrong applications and inconsistent categories across units. |
+| Ordered fields and visibility | Layout writer to construction, reads and storage | Require the existing writable flag to be false on every value field, even in an unused layout. A forged writable field would let code mutate shared immutable backing. Reuse [field and construction checks](../crates/kagari-bytecode/src/verify/structure/aggregates.rs) to reject stores and unauthorized reads. |
+
+Use normal destination checks including static grants, bounds and
+Host authority. No new call operand or replacement opcode. Derive
+layout, roots and transport from the verified program. Enum direct
+storage has no wire flag. Load `Option<PlayerId>` successfully and
+round-trip `None` and `Some` carrying IDs with zero and all bits set
+without interpreting payload bits as pointers.
+
+Include the category in the [HIR header](../crates/kagari-hir/src/hir/item/fingerprint.rs)
+from VS03. Inserting only `value` must invalidate an unchanged client's
+`===` even through [header reuse](../crates/kagari-sema/src/db/semantic_cache.rs).
+Enforce one category per declaration at [catalog construction](../crates/kagari-bytecode/src/catalog/graph.rs)
+and against the [installed declaration family](../crates/kagari-bytecode/src/patch/directory.rs)
+at [patch admission](../crates/kagari-bytecode/src/patch/scope.rs).
+Exact-type freshness misses a stripped P3 patch adding only value
+`Wrap<bool>` to an installed ordinary `Wrap<i32>`. Reject it even
+without references to old applications. Accept a compatible ordinary
+`Wrap<bool>` under the same permissions. Reject an installed category
+switch even with identical fields. Preserve the old actor and
+bindings on failure. Follow [publication rules](spec/module-activation.md#incremental-publication-contract)
+without rescanning unrelated layouts.
+
+#### Evidence before changing transport
+
+On `c51542bfa`, Windows x64 MSVC, i9-12900K, rustc 1.100.1, workspace
+release and default jobs, build `kagari` with `stdlib,jit-entry-counts`,
+`kagari-runtime/jit-dump`, `kagari-runtime/jit-call-controls` and
+`kagari-codegen-cranelift/jit-unoptimized`. Reuse the Cargo target.
+Compile with Core, export release KBC and verify without source. Warm
+each entry once on a fresh actor. Measure one more call with
+`measure_invocation` and backend observation. These are managed allocation
+counts, excluding compilation and setup. No timing comparison.
+
+```text
+fn helper(x: (i32, i32)) -> i32 { x[0] + x[1] }
+pub fn direct(n: i32) -> i32 { helper((n, 2)) }
+fn make(n: i32) -> (i32, i32) { (n, 2) }
+pub fn consume(n: i32) -> i32 { val x = make(n); x[0] + x[1] }
+```
+
+Call each wrapper with 40. Repeat with an `(i32, bool)` carrying
+`(n, n > 0)` and add 2 only for true. Import `core::cmp::PartialOrd`.
+Use Cranelift's unoptimized host configuration to keep calls, suppress
+one body using the [mixed engine test](../crates/kagari/tests/compact_jit.rs)
+to force each crossing, and separately make the helper functions public.
+All results were 42. Each row applies independently to argument and
+result transfer on both input shapes.
+
+| Route | Entries | Allocations per call |
+| --- | --- | --- |
+| VM to VM | Two interpreted | 0 |
+| JIT to private JIT function | One Runtime JIT and one private | 0 |
+| JIT to exported JIT function | One Runtime JIT and one private | 1 × 32 bytes |
+| VM to JIT or JIT to VM | One interpreted and one JIT | 1 × 32 bytes |
+
+[Exporting VM inputs](../crates/kagari-runtime/src/vm/frame/boundary.rs)
+can pack a tuple immediately before [native entry](../crates/kagari-runtime/src/vm/jit/boundary.rs)
+unpacks it. [Native calls](../crates/kagari-runtime/src/vm/jit/call.rs)
+preserve matching groups between native bodies. [External ingress](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+also protects named handles. Exporting a function and forcing public
+machine entry are different experiments. Repeat the measured argument
+and return cases separately. The table establishes a managed allocation
+on these routes. It does not establish a profitable universal bridge.
+
+For VS02 keep default optimizations and disable only expansion with
+[`KAGARI_JIT_NO_INLINE`](../crates/kagari-codegen/src/compact/graph/inline.rs)
+and `kagari-codegen-cranelift/jit-call-controls`. The unoptimized
+[Cranelift configuration](../crates/kagari-codegen-cranelift/src/jit/compact.rs)
+also changes graph and e-graph optimization. Confirm a surviving call
+and the selected bodies. Compare default expansion separately. Count
+conversions and words moved at the actual handoff for one representative
+edge. [`copied_bytes`](../crates/kagari-runtime/src/compact/jit.rs)
+covers bulk slot and string writes only. Time the same KBC without
+diagnostics. Zero heap allocations alone cannot establish zero copying.
+
+VS02 isolates costs on existing tuples. Reuse its controls for actual
+nominal calls at VS06. Remove proven redundant conversions at the
+shared handoff. Require zero wrappers on compatible typed transfers
+including mixed engines. Record the exact constraint and cost for
+public admission, retained handles or incompatible layouts. Leave
+general external entry and frame redesign to
+[24–26](implementation-roadmap.md#value-layout-and-allocation).
+No tuple-only bypass or new ABI based on export visibility.
+
+The [retained closure test](../crates/kagari/tests/compact_composition/enum_storage.rs)
+currently uses exported `hold(Option<i64>)` to force materialization
+under a 48-byte heap after a patch. Group selection covers enums too.
+If that call becomes direct, prove the new route and success, then
+exercise the same failure-before-commit and recovery with a genuinely
+managed edge and an exact heap budget. Preserve the independent VM,
+previous handle and later successful patch checks.
+
+#### Delivery and validation
+
+VS00 passed local acceptance. Start VS01, then VS03 → VS04 → VS05.
+Run VS02 on existing tuples independently and join at VS06. Follow
+VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
+build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
+prevent a checked program, so gate incomplete support at the first
+unsupported product boundary. VS03 checks real source, VS04 lowers
+it and verifies independent bytes, VS05 executes the VM. Decline
+unsupported execution and publication explicitly. Remove any remaining
+temporary gates at VS08. No dummy body, bypass, permanent flag or
+parallel compiler entry point.
+
+| Phase | Work and ownership | Exit evidence |
+| --- | --- | --- |
+| VS00 · Static assignment | Initialize before indexes. Capture projected object roots and resolve value slots at getter or commit. | SDK plain and compound updates, MIR order and stripped getter controls below. |
+| VS01 · Contracts | Specify `val`-only declarations, shallow copies, construction, replacement, protocols, collection and Host behavior, reflection and publication. Specify Compact changes before implementation. | Walk `PlayerId`, `Point`, a stored reference and malformed declarations through source and hand-authored Compact. Match each rejection to its clause and invariant. Keep ordinary call rules and wire versions. |
+| VS02 · Existing call boundaries | Identify the first pack and unpack in each direction. Establish which checked mappings are reusable at VS06. Keep external admission and roots intact. | Repeat the table with surviving calls. Document the selected carriers. Preserve both zero paths. Check a declined native target, prior handle, changed lease and incompatible layout. |
+| VS03 · Front end | Track contextual `value`, its span and header fingerprint. Sema enforces `val` declarations, nominal typing, containment and substitution. Reuse existing field, update, call and derive rules. | Check a category-only edit, resolved projections, shrinking wrapper, phantom parameter, reference cycle and generic derived key. Diagnose `var` at declaration even without uses, field assignment through a `var` binding, identity tests, private access, inline growth and overlapping impls. Preserve recovery. |
+| VS04 · Lowering and independent load | Extend ordinary construction, projection, `..base` and whole stores through MIR and Compact. Verify decoding and rewriting without source. | Close deferred projections. Inspect MIR for [replacement order and rebinding](#whole-value-replacement) with optimization off and on. Retain [struct update controls](../crates/kagari/tests/compact_composition/evaluation.rs). Reject writable value layouts, writes to value fields, forged categories, missing phantom layouts and unauthorized construction. Load the closed recursive and enum controls. |
+| VS05 · Storage and VM | Bind applied layouts to fields, frames, arrays and Buffers. Exercise actual Vec indexing, replacement and growth. Execute the VS04 order cases and the storage and replacement controls below on the VM. | Require the stated strides and allocation behavior. Check deep graphs, empty and uninhabited records, multiple roots, vacancy, overlap, failure before commit, alias visibility, GC, cancellation, depth and actor reuse. |
+| VS06 · Machine execution | Reuse component transport and aggregate optimizations in shared Native lowering, Cranelift and LLVM. Apply VS02 findings to measured nominal paths. | Compare stripped VM, actual JIT with and without expansion, forced mixed calls, Cranelift AOT and supported LLVM controls. Check real entries, complete and malformed replies, precise faults, barriers and fallbacks. A VM fallback cannot certify native execution. |
+| VS07 · Products and publication | Preserve nominal contracts, layout dependencies and permissions across incremental builds, libraries, SDK and reload. Check exact DTO authority and reflection. | Instantiate a private generic dependency without supplier source. Compare warm, reopened and forced builds. Check both P3 family cases, changed associated outputs and atomic failure. Publish a changed `shifted` body. Check current calls from a retained closure, a parked snapshot, old Vec storage and a map key. |
+| VS08 · Tools and activation | Enable complete forms together. Update formatter, diagnostics, lint, completion, hover, navigation, public docs, site examples and editor grammars. | Check, format twice and execute examples. Show `val` fields and whole replacement. Keep `value` legal as an identifier, ordinary `self` and ordinary struct identity. |
+| VS09 · Acceptance | Run matched layout, replacement and call controls. Remove temporary probes and superseded conversions. | Record costs, regressions and CI scope. Resolve required local failures. Move lasting contracts to specs and architecture, keep actionable limits on the roadmap and retire this sequence. |
+
+#### Compact layout and replacement acceptance
+
+These are targets for VS05, VS06 and VS09. Record measured results
+separately. Keep inputs, final checksums, provider set, overflow mode
+and actual capacities matched. Verify the final container contents and
+a retained earlier value. Returning only the computed result can hide a
+missing store.
+
+**Storage.** Measure two lengths for a fixed array, a populated Buffer
+and a reserved Vec. Record payload stride, alignment, padding, occupancy
+bytes, total charged backing, live roots and object counts. Separate
+container overhead and spare capacity. Check the installed layout and
+the change in bytes with capacity. Pointer-sized slots alone cannot
+prove inline storage.
+
+| Shape | Required result for the scalar controls |
+| --- | --- |
+| `PlayerId(u64)`, `Point(i32, i32)`, two `f32` coordinates | 8-byte payload stride each, no element headers, references or per-element allocations. Compare against raw `u64` and equivalent pairs. Round-trip high bits, signed zero and NaN payloads. |
+| Two nested Points | 16-byte payload stride. No child wrappers. Keep the same payload layout in Buffer and Vec. |
+| Particle with six `f64` fields and one `i32` | Keep 52 bytes of fields inline per element. Report alignment padding separately. No per-element box from exceeding the native call budget. |
+
+Count occupancy bytes separately. Exercise these storage boundaries.
+
+- Extend the [overlap and prefix case](../crates/kagari-runtime/src/vm/native/buffer.rs)
+  with holes and overlapping moves in both directions. Cross occupancy
+  word boundaries at unaligned positions if using a bitmap. Check `swap`,
+  shifts, release and vacant reads. With valid bounds `to_array` must
+  reject a hole inside the prefix and allow one beyond it. Force
+  Vec growth on VM and actual JIT, read back the full prefix and
+  preserve the original on failed growth. Retain a mixed record's
+  reference through GC and release it after the last snapshot is gone.
+- Check physical offsets 65,535 and 65,536 in source-free field reads.
+  With 32,768 two-word fields the next scalar's **ordinal** fits the
+  [field limit](spec/bytecode/encoding.md), yet its bank offset exceeds
+  the [prepared operand](../crates/kagari-runtime/src/code/aggregate.rs).
+  The [existing wide field map](../crates/kagari-bytecode/src/verify/layout.rs)
+  advances by two even before VL5. Check the trailing ordinary field,
+  header counts and loads through each selected path. Use a wider site
+  or indirect storage when needed. Do not truncate, panic or reduce
+  the legal field count.
+
+**Replacement.** At fixed size and capacity vary the number of updates.
+Separate initial construction, steady replacement and growth. Use the
+same array or Vec API for each pair. Run on the VM and actual native
+code, isolating expanded and surviving calls.
+
+1. Compare `p = p.shifted(dx)` with explicit reconstruction and a
+   scalar loop. Require zero per-update managed allocations for
+   `PlayerId` and `Point` in a local, writable object field, fixed array
+   and preallocated Vec on VM and optimized JIT. Vary the iteration
+   count, keep an earlier snapshot alive and inspect the full path
+   with and without Script inlining. Include the actual `Index` →
+   `Buffer.read` → method → `Vec.set` → `Buffer.write` route.
+   The [sealed import analysis](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+   and [VM transfer](../crates/kagari-runtime/src/vm/native/buffer.rs)
+   currently special-case wide enums. Record selected carriers and any
+   conversions at each boundary. A fallback cannot waive this target.
+2. Compare a particle step changing position, velocity and lifetime
+   via `..self` against full reconstruction. Count wrappers, helpers
+   and payload bytes read, staged and written. Both spellings can
+   reach the same `MakeStruct`. For an optimized native array update
+   changing just one field, with no surviving call or escaping result,
+   require zero managed wrappers per update and no intermediate
+   full-record staging round trip. One complete final store is valid.
+   For a nested Point pair (16 bytes, four scalar components) and a
+   surviving wide call, separate VM and call costs. Require no extra
+   wrapper or full-record staging pass for `..base` over reconstruction.
+3. Inspect MIR, VM homes and final machine code for redundant extraction,
+   packing and copies. Forward unchanged components and eliminate
+   intermediate products where existing proofs allow. For example, a
+   store of only `x` is valid only if the destination still holds the
+   required `y` and no observer can see a partial result. An intervening
+   callback replacing the destination invalidates that proof. Keep the
+   full checked store when needed.
+
+Report time per update and matched ratios as well as allocation and
+copy counts. Diagnose a clear slowdown against explicit reconstruction
+before acceptance. Locate the first extra cost in lowering, transfer
+or storage. Do not add custom update instructions,
+a new collection API or an extra optimization pass on timing alone.
+
+**Integration.** Compare `AddrRes(i32, bool)` returns as shared objects,
+tuples and values through real calls. Run the [emulator controls](implementation-roadmap.md#emulator-workloads-for-steps-2428)
+on matching frames and hashes, separating media transfer. Keep shared
+audio channels unchanged. Compare `Wrap<T>`, interface calls and derived
+keys against handwritten controls. Count demanded instances, actual
+erasure boxes and temporary Hash tuples independently. Verify lookup
+with the original key after replacing its source variable.
+
+Use the [quick policy](implementation-roadmap.md#quick-measurements).
+Report toolchain, machine, profile, flags, job count, cache state, shape,
+input size and sample count. Label single observations and leave small
+differences inconclusive. Separate compilation, independent load,
+link, native build and warm execution. Record peak memory, retained bytes,
+KBC and native code size, entries, helper calls, copies, allocations and
+collections. Count with diagnostics separately from timing. Keep the
+existing [measurement gates](#measurement-gates) on their original inputs.
+If a target fails, locate the first extra materialization, copy, scan or
+fallback before proposing another optimization.
+
+At implementation checkpoints run the [repository checks](../AGENTS.md#validation-and-execution)
+and focused tests at the affected owner. Include independent source-free
+and actual machine execution whenever the boundary changes. Record failed
+commands, first diagnostic, owner and successful rerun here. Leave the
+whole workspace test suite, exhaustive feature, backend and platform
+matrices and site build to CI. Record unsupported local routes explicitly.
+
+**VS00 evidence.** Before the fix the CLI example in the
+[static assignment rule](spec/value-semantics.md#static-roots) returned
+a sum of 5. The strengthened [SDK scenario](../crates/kagari/tests/fixtures/sdk/static-update.kgr)
+observed `(3, 2)` instead of `(12, 30)` with
+`cargo test --locked -p kagari --features stdlib,jit-entry-counts,cancellation --test sdk -- static_compound_update_reads_after_rhs`.
+The CLI sum became 42 after reading the current tuple at commit.
+The SDK case passed for both `(12, 30)` and
+`(2, 30)` on the interpreter and a loaded JIT artifact. The two compiler
+library filters `static_assignment_initializes_first` and
+`static_roots_are_captured_early` passed. Five Compact integration cases
+also passed for plain, compound and nested targets, removal during the
+RHS and a failing shift.
+
+Review exposed an earlier read before a user getter. Running `kg run`
+on the strengthened [operator fixture](../crates/kagari/tests/fixtures/language/operator_traits/ordinary/operator_operands_and_index_getters_evaluate_once_in_order.kgr)
+trapped with `KG_RUNTIME_INDEX_OUT_OF_BOUNDS`. The index installed a
+nonempty array but the getter receiver still used the original empty
+array. A commit-only reload happened too late. Static and lexical roots
+now distinguish captured objects from slots during preparation. Both
+getter and commit read a slot through the same path. A plain direct
+store skips that read. The second index now clears the array again
+to detect a receiver read delayed past the key. The CLI returned 42.
+The `operator_traits` Compact case passed on the source VM and reloaded
+VM and JIT with order `1234`, old item `42`, replacement `99` and
+final tuple marker `2`. The `compact_jit` test
+`closure_reads_live_cell_and_array_before_its_terminal_commit` passed
+after removing the separate cell root and using the local carrier.
+
+Fixture formatting, structure, workspace formatting, workspace Clippy
+and diff checks passed locally. Rebuild
+previously compiled affected code. The fix changes lowering only.
+Full workspace tests and platform matrices remain in CI.
 
 ## Acceptance and evidence
 

@@ -241,10 +241,9 @@ The Java key covers the vendored sources, harness and tool settings.
 ## W2. Remove integer iteration overhead at the source
 
 Keep the six existing Native range representations and [Script cursors](../library/core/core/ops.kgr).
-Revisit moving ranges to KGR with the separate
-[value struct decision](implementation-roadmap.md#deferred-value-structs)
-after NA09. Ordinary structs retain identity even with all fields declared
-`val`. The [repeat rule](spec/value-semantics.md#repeat-arrays-and-bulk-replacement)
+After NA09, revisit moving ranges to KGR using the
+[VL5 results](value-layout-design.md#vl5-explicit-value-structs).
+Ordinary structs retain identity even with all fields declared `val`. The [repeat rule](spec/value-semantics.md#repeat-arrays-and-bulk-replacement)
 now permits shared objects. Eligibility for repetition cannot prove value
 semantics. Leave observable iterator objects, custom iterators and collection
 traversal on their normal routes.

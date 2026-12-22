@@ -159,6 +159,17 @@ fn static_compound_update_reads_after_rhs_and_keeps_its_effects_on_failure() -> 
         assert_eq!(error.to_string(), "integer division by zero");
         assert_eq!(actor.call(total, ())?, 10);
         assert_eq!(actor.call(trace, ())?, 122);
+
+        let update_pair = program.bind::<(bool,), i32>("update_pair")?;
+        let sibling = program.bind::<(), i32>("sibling")?;
+        for (compound, expected) in [(true, 12), (false, 2)] {
+            actor.start_backend_observation();
+            let first = actor.call(update_pair, (compound,))?;
+            let route = actor.take_backend_observation().unwrap();
+            assert_eq!(route.jit > 0, native);
+            assert_eq!(route.interpreted > 0, !native);
+            assert_eq!((first, actor.call(sibling, ())?), (expected, 30));
+        }
         Ok(())
     };
     check(engine.compile(source)?, false)?;

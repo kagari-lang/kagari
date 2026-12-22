@@ -25,3 +25,24 @@ pub fn total() -> i32 {
 pub fn trace() -> i32 {
     TRACE
 }
+
+static var PAIR: (i32, i32) = (1, 2);
+
+fn replace_pair() -> i32 {
+    PAIR = (10, 30);
+    2
+}
+
+pub fn update_pair(compound: bool) -> i32 {
+    PAIR = (1, 2);
+    if compound {
+        PAIR[0] += replace_pair();
+    } else {
+        PAIR[0] = replace_pair();
+    }
+    PAIR[0]
+}
+
+pub fn sibling() -> i32 {
+    PAIR[1]
+}

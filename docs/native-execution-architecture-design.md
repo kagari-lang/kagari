@@ -528,7 +528,7 @@ These decisions apply at migration. Until the relevant change lands, use
 the current language and SDK contracts for all comparisons.
 
 - **D01–D02 and D09–D12.** Keep ordinary structs and arrays shared. Pursue
-  [explicit value structs](implementation-roadmap.md#deferred-value-structs)
+  [explicit value structs](value-layout-design.md#vl5-explicit-value-structs)
   separately. Keep checked indexing, conversion rules, width-specific
   floating point and NaN behavior. Use explicit fused operations where
   requested. [General value layout](value-layout-design.md) owns enum and
@@ -1459,7 +1459,7 @@ Full backend and platform coverage remains with CI.
 | Phase | Integration and decision |
 | --- | --- |
 | **NI07 · After 04** | [Measured scalar math](#ni07-scalar-math) uses closed installed leaves in VM and JIT. Keep effectful services and offline Std calls on their Runtime paths. |
-| **NI08 · Steps 24–26** | Follow checked_add through unwrap_or, overflowing pairs and iterator results. Eliminate proven nonescaping temporaries through [value layout](implementation-roadmap.md#value-layout-and-allocation). Measure escaping controls separately. Inform the later value struct decision without introducing a Native-only representation. |
+| **NI08 · Steps 24–26** | Follow checked_add through unwrap_or, overflowing pairs and iterator results. Eliminate proven nonescaping temporaries through [value layout](implementation-roadmap.md#value-layout-and-allocation). Measure escaping controls separately. Recheck VL5 controls without introducing a Native-only representation. |
 | **NI09 · Alongside 28** | Evaluate ordinary cross-function AOT expansion separately from NI02. Compare static and reloadable builds. Preserve [current inner calls](spec/module-activation.md#live-installations-and-call-selection) from retained closures, Futures and admitted frames. Include a changed callee and an unrelated update. Keep rebindable edges wherever assumptions can expire. |
 | **NI10 · At 30** | Recheck integrated execution, build costs, memory and reload. When the demo repository is available, pin its revision and inputs for ray-craft (pixel math), planck-2d and neon-pinball (physics), arena-sim (concurrent ticks) and mini-sql (text and allocation). Report external coverage separately from repository controls. |
 

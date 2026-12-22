@@ -1,48 +1,55 @@
 use std::ops::{Add, Index};
 
 struct State {
-    var steps: i32
+    var steps: i32,
 }
 
 struct Item {
-    var value: i32
+    var value: i32,
 }
 
 struct Bag {
     var item: Item,
-    val state: State
+    val state: State,
 }
 
 impl Index<i32> for Bag {
     type Output = Item;
+
     fn index(self, rhs: i32) -> Item {
         self.state.steps = self.state.steps * 10 + 3;
         self.item
     }
 }
 
-fn receiver(b: Bag) -> Bag {
+static var BAGS: ([Bag], i32) = ([], 0);
+
+fn install(b: Bag) -> u64 {
     b.state.steps = b.state.steps * 10 + 1;
-    b
+    BAGS = ([b], 1);
+    0
 }
 
 fn index(s: State) -> i32 {
     s.steps = s.steps * 10 + 2;
+    BAGS = ([], -1);
     0
 }
 
 fn rhs(b: Bag) -> i32 {
     b.state.steps = b.state.steps * 10 + 4;
+    BAGS = ([], 2);
     b.item = Item { value: 99 };
     42
 }
 
 struct Number {
-    val value: i32
+    val value: i32,
 }
 
 impl Add<Number> for Number {
     type Output = Number;
+
     fn add(self, rhs: Number) -> Number {
         Number { value: self.value + rhs.value }
     }
@@ -57,8 +64,8 @@ fn main() -> i32 {
     val s = State { steps: 0 };
     val old = Item { value: 0 };
     val b = Bag { item: old, state: s };
-    receiver(b)[index(s)].value = rhs(b);
-    if !(s.steps == 1234 && old.value == 42 && b.item.value == 99) {
+    BAGS[0][install(b)][index(s)].value = rhs(b);
+    if !(s.steps == 1234 && old.value == 42 && b.item.value == 99 && BAGS[1] == 2) {
         return 0;
     }
     s.steps = 0;
