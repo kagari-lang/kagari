@@ -14,6 +14,7 @@ use super::{
     BodyCheckResult, CallTarget, ResolvedEnumConstructor, ResolvedTypeRef, ResolvedTypeTarget,
 };
 use crate::{
+    aggregates::CatalogView,
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     semantic::body_slots::BodyNode,
@@ -55,6 +56,7 @@ pub(crate) fn encode(
     facts: &BodyCheckResult,
     lowered: &LoweredModule,
     owner: BodyOwner,
+    aggregates: &CatalogView<'_>,
     cancel: &CancellationToken,
 ) -> Result<Option<Vec<u8>>, Cancelled> {
     cancel.check()?;
@@ -63,7 +65,7 @@ pub(crate) fn encode(
         let record = body.capture(facts)?;
         // Reject every unsupported side table, coercion or incomplete signature,
         // including facts introduced after this codec was written.
-        if body.bind(&record)? != *facts {
+        if body.bind(&record, aggregates)? != *facts {
             return None;
         }
         encode_part(&record, 0)
@@ -78,6 +80,7 @@ pub(crate) fn decode(
     owner: BodyOwner,
     names: &ResolvedNames,
     declarations: &Declarations,
+    aggregates: &CatalogView<'_>,
     cancel: &CancellationToken,
 ) -> Result<Option<BodyCheckResult>, Cancelled> {
     cancel.check()?;
@@ -90,7 +93,7 @@ pub(crate) fn decode(
         if !tail.is_empty() {
             return None;
         }
-        let facts = body.bind(&record)?;
+        let facts = body.bind(&record, aggregates)?;
         body.check_bindings(&facts, names, declarations)?;
         let canonical = encode_part(&body.capture(&facts)?, 0)?;
         (canonical == bytes).then_some(facts)
@@ -353,8 +356,8 @@ impl<'a> Body<'a> {
         Some(())
     }
 
-    fn bind(&self, record: &Record) -> Option<BodyCheckResult> {
-        let input = record.dictionary.bind(self)?;
+    fn bind(&self, record: &Record, aggregates: &CatalogView<'_>) -> Option<BodyCheckResult> {
+        let input = record.dictionary.bind(self, aggregates)?;
         if input.name(record.owner)? != self.id {
             return None;
         }
@@ -526,15 +529,22 @@ mod tests {
             2
         );
         let cancel = CancellationToken::default();
-        let bytes = encode(facts, &module.lowered, owner, &cancel)
-            .unwrap()
-            .unwrap();
+        let bytes = encode(
+            facts,
+            &module.lowered,
+            owner,
+            &module.aggregates.scope(&cancel).unwrap(),
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
         let rebound = decode(
             &bytes,
             &module.lowered,
             owner,
             &module.names,
             &module.declarations,
+            &module.aggregates.scope(&cancel).unwrap(),
             &cancel,
         )
         .unwrap();
@@ -562,9 +572,15 @@ mod tests {
             matches!(&call.target, CallTarget::Function(id) if id.name() == Some("deposit"))
         }));
         let cancel = CancellationToken::default();
-        let bytes = encode(facts, &before.lowered, owner, &cancel)
-            .unwrap()
-            .unwrap();
+        let bytes = encode(
+            facts,
+            &before.lowered,
+            owner,
+            &before.aggregates.scope(&cancel).unwrap(),
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
         let moved =
             BodyOwner::Function(shifted.lowered.module.headers.functions.last().unwrap().id);
         let actual = decode(
@@ -573,6 +589,7 @@ mod tests {
             moved,
             &shifted.names,
             &shifted.declarations,
+            &shifted.aggregates.scope(&cancel).unwrap(),
             &cancel,
         )
         .unwrap()
@@ -598,10 +615,12 @@ mod tests {
         shifted.insert_str(0, "fn other<T>(value: T) -> T { value }\n");
         let after = analyze(shifted);
         let cancel = CancellationToken::default();
+        let original = before.aggregates.scope(&cancel).unwrap();
+        let current = after.aggregates.scope(&cancel).unwrap();
         for (index, function) in before.lowered.module.headers.functions.iter().enumerate() {
             let owner = BodyOwner::Function(function.id);
             let facts = before.typed.body(owner).unwrap();
-            let bytes = encode(facts, &before.lowered, owner, &cancel)
+            let bytes = encode(facts, &before.lowered, owner, &original, &cancel)
                 .unwrap()
                 .unwrap();
             let shifted = BodyOwner::Function(after.lowered.module.headers.functions[index + 1].id);
@@ -612,6 +631,7 @@ mod tests {
                     shifted,
                     &after.names,
                     &after.declarations,
+                    &current,
                     &cancel,
                 )
             };
@@ -622,7 +642,7 @@ mod tests {
                 let mut incomplete = facts.clone();
                 incomplete.scalars.clear();
                 assert!(
-                    encode(&incomplete, &before.lowered, owner, &cancel)
+                    encode(&incomplete, &before.lowered, owner, &original, &cancel)
                         .unwrap()
                         .is_none()
                 );
@@ -638,7 +658,7 @@ mod tests {
                     .find(|call| matches!(call.target, CallTarget::Function(_)))
                     .unwrap();
                 selected.target = CallTarget::Function(target.clone());
-                let redirected = encode(&wrong, &before.lowered, owner, &cancel)
+                let redirected = encode(&wrong, &before.lowered, owner, &original, &cancel)
                     .unwrap()
                     .unwrap();
                 assert!(read(&redirected).unwrap().is_none());

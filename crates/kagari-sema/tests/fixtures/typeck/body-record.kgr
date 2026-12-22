@@ -1,6 +1,10 @@
 use core::option::Option;
 use core::result::Result;
 
+value struct Credit {
+    val value: i32,
+}
+
 struct Account {
     var balance: i32,
 }
@@ -12,11 +16,11 @@ impl Account {
     }
 }
 
-fn credit(item: Account, incoming: Option<i32>) -> Result<i32, i32> {
-    val amount: Option<i32> = incoming;
+fn credit(item: Account, incoming: Option<Credit>) -> Result<i32, i32> {
+    val amount: Option<Credit> = incoming;
     val delta = match amount {
         Option::None => 0,
-        Option::Some(n) => n,
+        Option::Some(n) => n.value,
     };
     val current = item.deposit(delta)?;
     item.balance = current + 1;

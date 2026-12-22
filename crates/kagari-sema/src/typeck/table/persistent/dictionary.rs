@@ -2,6 +2,7 @@
 //! leaves, so a short or damaged record cannot expand a recursive type DAG.
 
 use super::{Body, MAX_ARGUMENTS, MAX_ROWS, arguments, rows};
+use crate::aggregates::CatalogView;
 use kagari_base::identity::{
     DefinitionKind,
     definition::DefinitionId,
@@ -71,6 +72,7 @@ impl Encoder {
             TyKind::Builtin(kind) => Some(Atom::Builtin(*kind)),
             TyKind::Parameter(param) => Some(Atom::Parameter(param.position.try_into().ok()?)),
             TyKind::Struct(item)
+            | TyKind::ValueStruct(item)
             | TyKind::Enum(item)
             | TyKind::NativeObject(item)
             | TyKind::Trait(item)
@@ -98,6 +100,7 @@ impl Encoder {
         }
         let shape = match ty.kind() {
             TyKind::Struct(item)
+            | TyKind::ValueStruct(item)
             | TyKind::Enum(item)
             | TyKind::NativeObject(item)
             | TyKind::Trait(item)
@@ -144,7 +147,7 @@ pub(super) struct Decoder {
 }
 
 impl Dictionary {
-    pub(super) fn bind(&self, body: &Body<'_>) -> Option<Decoder> {
+    pub(super) fn bind(&self, body: &Body<'_>, aggregates: &CatalogView<'_>) -> Option<Decoder> {
         let definitions = self.definitions.decode(body.cancel).ok()?;
         let names = self
             .names
@@ -165,7 +168,7 @@ impl Dictionary {
                     position,
                 }))
             }
-            Atom::Named(name) => decoder.nominal(name, Vec::new()),
+            Atom::Named(name) => decoder.nominal(name, Vec::new(), aggregates),
         };
         let list = |atoms: &[Atom]| atoms.iter().map(bind).collect::<Option<Vec<_>>>();
         let mut types = Vec::with_capacity(self.types.len());
@@ -173,7 +176,7 @@ impl Dictionary {
             body.cancel.check().ok()?;
             types.push(match shape {
                 Shape::Leaf(atom) => bind(atom)?,
-                Shape::Applied(name, args) => decoder.nominal(*name, list(args)?)?,
+                Shape::Applied(name, args) => decoder.nominal(*name, list(args)?, aggregates)?,
                 Shape::Tuple(items) => Ty::tuple(list(items)?),
                 Shape::Array(item) => Ty::array(Box::new(bind(item)?)),
             });
@@ -196,7 +199,7 @@ impl Decoder {
         items.iter().map(|index| self.ty(*index)).collect()
     }
 
-    fn nominal(&self, name: Name, arguments: Vec<Ty>) -> Option<Ty> {
+    fn nominal(&self, name: Name, arguments: Vec<Ty>, aggregates: &CatalogView<'_>) -> Option<Ty> {
         let declaration = self.name(name)?;
         let kind = declaration.kind()?;
         let item = NominalTy {
@@ -205,7 +208,12 @@ impl Decoder {
             associated_types: Default::default(),
         };
         Some(match kind {
-            DefinitionKind::Struct => Ty::structure(item),
+            // Ordered reads and the body key already match this catalog.
+            // The declaration supplies the category for every application.
+            DefinitionKind::Struct => {
+                let is_value = aggregates.structure(&item.declaration)?.is_value;
+                Ty::script_struct(item, is_value)
+            }
             DefinitionKind::Enum => Ty::enumeration(item),
             DefinitionKind::NativeType => Ty::native_object(item),
             DefinitionKind::Trait => Ty::interface(item),

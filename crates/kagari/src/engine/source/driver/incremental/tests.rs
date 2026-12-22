@@ -2,11 +2,13 @@
 //! the actual delivery bytes, not just the number of memo lookups.
 
 use super::*;
+use kagari_bytecode::program::contract::Shape;
 use kagari_package::{
     modules::VirtualSources,
     project::{ProjectInputs, ProjectOptions},
     workspace::MemberSelection,
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::slice;
 
 const COMBAT: &str = include_str!("../../../../../tests/fixtures/sdk/graph/combat/src/lib.kgr");
@@ -132,6 +134,8 @@ fn derive_edits_rebind_after_reopening_the_generation() -> CompileResult<()> {
         source.replace("derive(PartialEq)", "derive(Debug, PartialEq)"),
         source.replace("val salt: i32,", "val salt: i64,"),
         source.replace("self.n == other.n", "self.n != other.n"),
+        source.replace("value struct Key", "struct Key"),
+        source.replace("type Item = i32", "type Item = i64"),
     ] {
         let project = graph(&edit, RULES, ENTRY, Default::default(), &cancel)?;
         let inputs = project.programs().values().next().unwrap();
@@ -149,6 +153,26 @@ fn derive_edits_rebind_after_reopening_the_generation() -> CompileResult<()> {
         )?;
         let forced = compile(&edit, RULES, ENTRY, None)?;
         equivalent(&warm, &forced);
+        let structure = |name| {
+            warm.artifact
+                .program()
+                .program()
+                .modules
+                .iter()
+                .flat_map(|module| &module.layouts)
+                .find_map(|layout| match &layout.shape {
+                    Shape::Structure(row) if row.name() == Some(name) => Some(row),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(structure("Key").is_value, edit.contains("value struct Key"));
+        let item = if edit.contains("type Item = i64") {
+            BuiltinType::I64
+        } else {
+            BuiltinType::I32
+        };
+        assert_eq!(structure("Request").fields[0].ty, Ty::builtin(item));
         let generation = warm.generation.unwrap();
         if let Some(previous) = &baseline {
             let reopened = compile(&edit, RULES, ENTRY, Some(slice::from_ref(previous)))?;
@@ -159,6 +183,8 @@ fn derive_edits_rebind_after_reopening_the_generation() -> CompileResult<()> {
             if edit.starts_with("//") {
                 assert_eq!(generation.bodies.checked, 0);
                 assert_eq!(bodies.reused, bodies.retained);
+                // Five ordinary graph functions plus preserve(Request<Mode>).
+                assert!(bodies.reused >= 6, "{bodies:?}");
             }
             assert!(bodies.reused >= 2, "{bodies:?}");
         } else {

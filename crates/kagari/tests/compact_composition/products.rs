@@ -1,9 +1,19 @@
 //! Exercise real standard-library calls from independently loaded products.
-use super::stripped::{build, engines, load};
-use kagari::engine::source::SourceSession;
+use super::stripped::{build, engines, load, standard_editor};
+use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::{compact::RuntimeLimits, error::RuntimeErrorKind};
+use kagari_bytecode::{
+    patch::{Error as BytecodeError, Part, Patch},
+    program::{CompactProgram, contract::Shape},
+    verify::{Rule, VerifyError},
+};
+use kagari_runtime::{
+    compact::{DriveStatus, FutureRoot, RuntimeLimits, SharedProgram, patch::Error as PatchError},
+    error::RuntimeErrorKind,
+};
+use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
+use std::collections::HashSet;
 
 #[test]
 fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
@@ -80,5 +90,128 @@ fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
         );
         assert_eq!(small.call(reserve, (0,)).unwrap(), capacity);
         assert_eq!(small.call(saved, ()).unwrap(), 42);
+    }
+}
+
+fn reject_category_change(
+    program: &SharedProgram,
+    input: &CompactProgram,
+    cancel: &CancellationToken,
+) {
+    let root = &input.modules[input.root.index()];
+    let mut layout = root
+        .layouts
+        .iter()
+        .find(|row| {
+            row.declaration()
+                .is_some_and(|id| id.name() == Some("Point"))
+        })
+        .unwrap()
+        .clone();
+    let Shape::Structure(point) = &mut layout.shape else {
+        panic!("expected a Point struct layout")
+    };
+    assert!(point.is_value);
+    point.is_value = false;
+    let mut part = Part::new(root.identity.clone());
+    part.module.layouts.push(layout);
+    let previous = program.patch_predecessor().unwrap();
+    let bytes = Patch {
+        modules: vec![part],
+        ..Default::default()
+    }
+    .encode(previous, cancel)
+    .unwrap();
+    let owners = HashSet::from([root.identity.clone()]);
+    let error = program
+        .patch_base()
+        .prepare_bytes(&bytes, &owners, cancel)
+        .err()
+        .expect("a value cannot acquire identity in place");
+    assert!(
+        matches!(
+            error,
+            PatchError::Patch(BytecodeError::Verify(VerifyError::InvalidProduct {
+                rule: Rule::Update,
+                reason: "installed struct category change",
+                ..
+            }))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(program.patch_predecessor(), Some(previous));
+}
+
+#[test]
+fn retained_value_snapshots_call_current_methods_after_publication() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/value-reload.kgr");
+    let cancel = CancellationToken::default();
+    let original = SourceSession::standard(None, &cancel)
+        .unwrap()
+        .compile_source(SourceFile::new("memory:///value-reload.kgr", SOURCE))
+        .unwrap();
+    let artifact = export(&original, Default::default()).unwrap();
+    let bytes = artifact.to_bytes(&cancel).unwrap();
+    let changed = SOURCE
+        .replace("self.x + dx", "self.x + 2 * dx")
+        .replace("100 + saved", "300 + saved")
+        .replace("200 + saved", "400 + saved");
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        let program = engine
+            .link(load(&bytes, &cancel), &cancel)
+            .unwrap()
+            .into_shared();
+        let start = program.bind::<(i32,), ()>("start").unwrap();
+        let read = program.bind::<(i32,), i32>("read").unwrap();
+        let advance = program.bind::<(i32,), i32>("advance").unwrap();
+        let waiting = program
+            .bind_async::<(FutureRoot<i32>,), i32>("waiting")
+            .unwrap();
+        let mut actor = program.runtime(RuntimeLimits {
+            max_heap_bytes: 8192,
+            ..Default::default()
+        });
+        actor.call(start, (10,)).unwrap();
+        assert_eq!(actor.call(read, (4,)).unwrap(), 114);
+        let (gate, done) = actor.pending::<i32>().unwrap();
+        let task = actor.submit(waiting, (&gate,)).unwrap();
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+        reject_category_change(&program, artifact.program().program(), &cancel);
+        assert_eq!(actor.call(read, (5,)).unwrap(), 115);
+        standard_editor(&original, &cancel)(&program, &changed);
+
+        // Replace (15, 3) in the old Vec and query the original (10, 2) key.
+        assert_eq!(actor.call(advance, (6,)).unwrap(), 273);
+        let garbage = "x".repeat(1024);
+        for _ in 0..16 {
+            drop(actor.root_string(&garbage, &cancel).unwrap());
+        }
+
+        // The old closure and parked frame retain different snapshots and
+        // constants (100 and 200). Both call the current doubling method.
+        actor.start_backend_observation();
+        assert_eq!(actor.call(read, (4,)).unwrap(), 118);
+        let calls = actor.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
+        assert!(done.complete(7).unwrap());
+        let before = actor.jit_entries();
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+        assert_eq!(task.outcome().unwrap().result().unwrap(), 493);
+        assert_eq!(actor.jit_entries() > before, jit);
+
+        // The same handles now create the new bodies, reading (27, 3) from
+        // the updated Vec and a fresh snapshot of (20, 2) in the closure.
+        actor.call(start, (20,)).unwrap();
+        assert_eq!(actor.call(read, (4,)).unwrap(), 328);
+        let (gate, done) = actor.pending::<i32>().unwrap();
+        assert!(done.complete(7).unwrap());
+        let fresh = actor.submit(waiting, (&gate,)).unwrap();
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+        assert_eq!(fresh.outcome().unwrap().result().unwrap(), 813);
     }
 }

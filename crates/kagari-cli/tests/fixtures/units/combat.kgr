@@ -3,11 +3,21 @@ pub fn score() -> i32 {
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub struct Award<T> {
+pub value struct Award<T> {
     val player: T,
     val points: i32,
 }
 
+value struct Claim<T> {
+    val player: T,
+}
+
+impl<T> Claim<T> {
+    fn grant(self) -> Award<T> {
+        Award { player: self.player, points: score() }
+    }
+}
+
 pub fn award<T>(player: T) -> Award<T> {
-    Award { player, points: score() }
+    Claim { player }.grant()
 }

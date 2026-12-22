@@ -972,7 +972,7 @@ pub(crate) fn check_bodies_controlled(
                         && let Some(disk) = disk
                         && let Some(reads) = recorder.and_then(Recorder::finish)
                     {
-                        disk.save(reads, &type_table, cancel)?;
+                        disk.save(reads, &type_table, indexes)?;
                     }
                     memo.record(key.resident, lowered, owner, &type_table, body_diagnostics);
                 }

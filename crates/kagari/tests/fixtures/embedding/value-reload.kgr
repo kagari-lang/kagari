@@ -1,0 +1,47 @@
+use core::future::Future;
+use std::collections::HashMap;
+
+#[derive(PartialEq, Eq, Hash)]
+value struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+impl Point {
+    fn shifted(self, dx: i32) -> Point {
+        Point { x: self.x + dx, ..self }
+    }
+}
+
+static val ITEMS: Vec<Point> = Vec::with_capacity(1);
+static val SCORES: HashMap<Point, i32> = HashMap::new();
+static var READ: Option<fn(i32) -> i32> = None;
+
+pub fn start(x: i32) {
+    var key = Point { x, y: 2 };
+    SCORES.insert(key, 17);
+    val saved = key;
+    READ = Some(|dx| 100 + saved.shifted(dx).x);
+    key = Point { x: key.x + 5, y: 3 };
+    ITEMS.push(key);
+}
+
+pub fn read(dx: i32) -> i32 {
+    READ.unwrap()(dx)
+}
+
+pub async fn waiting(gate: Future<i32>) -> i32 {
+    val saved = ITEMS[0];
+    val dx = gate.await;
+    200 + saved.shifted(dx).x * 10 + saved.y
+}
+
+pub fn advance(dx: i32) -> i32 {
+    ITEMS.set(0, ITEMS[0].shifted(dx));
+    val p = ITEMS[0];
+    if SCORES.get(Point { x: 10, y: 2 }) == Some(17) && SCORES.get(p).is_none() {
+        p.x * 10 + p.y
+    } else {
+        -1
+    }
+}

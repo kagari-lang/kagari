@@ -43,8 +43,10 @@ use kagari::{advanced::InstallError, engine::source::export};
 use kagari_base::{cancellation::Cancelled, identity::ModuleIdentity};
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_bytecode::{artifact::CompactArtifact, word::Operands};
+use kagari_runtime::compact::{ReflectionAccessError, StructFieldBindError};
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_source::source::SourceFile;
+use kagari_types::ty::TyKind;
 
 #[cfg(feature = "derive")]
 #[derive(Clone, Copy, Debug, NativeType)]
@@ -568,6 +570,26 @@ fn script_owned_conversion_needs_exact_authority_including_mutability() -> kagar
     Ok(())
 }
 
+#[cfg(feature = "derive")]
+#[test]
+fn empty_dto_still_requires_an_ordinary_struct() -> kagari::Result<()> {
+    #[derive(Debug, PartialEq, KagariValue)]
+    #[kagari(path = "game::players::Marker")]
+    struct Marker {}
+
+    let source = include_str!("fixtures/sdk/values/marker.kgr");
+    let engine = Engine::builder().authorize_dto::<Marker>()?.build()?;
+    let program = engine.compile_module("game::players", source)?;
+    let echo = program.bind::<(Marker,), Marker>("echo")?;
+    assert_eq!(program.actor().call(echo, (Marker {},))?, Marker {});
+    let changed = source.replace("pub struct", "pub value struct");
+    assert!(matches!(
+        engine.compile_module("game::players", &changed),
+        Err(Error::Link(error)) if matches!(*error, LinkError::DtoSchema(ref id) if id.name() == Some("Marker"))
+    ));
+    Ok(())
+}
+
 #[test]
 fn borrowed_callback_returns_a_structural_result() -> kagari::Result<()> {
     let engine = Engine::builder()
@@ -848,6 +870,51 @@ fn dynamic_struct_lease_survives_collection_only_in_its_actor() -> kagari::Resul
         actor.call_dynamic(&increment, &args)?,
         Value::I32(2)
     ));
+    Ok(())
+}
+
+#[test]
+fn dynamic_value_struct_preserves_a_readonly_field_snapshot() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let bytes = engine.export_bytes(include_str!("fixtures/sdk/values/reading.kgr"))?;
+    let program = engine.load_bytes(&bytes)?;
+    let snapshot = program.function("snapshot")?;
+    let delta = program.function("delta")?;
+    let advance = program.bind::<(i32,), i32>("advance")?;
+    let total = program.bind_method::<(), i32>("Reading", "total")?;
+    let metadata = program.public_type("Reading", &[]).unwrap();
+    assert!(matches!(metadata.ty.kind(), TyKind::ValueStruct(_)));
+    assert_eq!(snapshot.return_type(), &ValType::Struct(metadata.ty));
+    assert_eq!(metadata.fields.len(), 1);
+    let cancel = CancellationToken::default();
+    let mut actor = program.actor();
+    let old = [actor.call_dynamic(&snapshot, &[])?];
+    assert_eq!(actor.call(advance, (7,))?, 49);
+    drop(actor.root("x".repeat(512 * 1024))?);
+    let Value::Struct(root) = &old[0] else {
+        panic!("expected a Reading snapshot")
+    };
+    let count = root.bind_field::<i32>("count").unwrap();
+    assert!(!count.is_mutable());
+    assert!(matches!(
+        root.bind_field::<i32>("bias"),
+        Err(StructFieldBindError::Missing)
+    ));
+    assert!(matches!(
+        actor.set_struct_field(root, &count, 0, &cancel),
+        Err(ReflectionAccessError::ReadOnly)
+    ));
+    assert_eq!(actor.get_struct_field(root, &count, &cancel).unwrap(), 40);
+    assert_eq!(actor.call_method(root, &total, ())?, 42);
+    assert_eq!(
+        program
+            .actor()
+            .call_dynamic(&delta, &old)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert!(matches!(actor.call_dynamic(&delta, &old)?, Value::I32(7)));
     Ok(())
 }
 

@@ -1,0 +1,5 @@
+pub struct Marker {}
+
+pub fn echo(value: Marker) -> Marker {
+    value
+}

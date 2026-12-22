@@ -119,7 +119,12 @@ impl StagedProgram {
 
     /// Follow public module edges only. A public closed alias also authorizes
     /// its exact target, without granting access to other instantiations.
-    pub(crate) fn exported_layout(&self, ty: &Ty) -> Option<ReflectedStruct> {
+    /// Only a dynamic result needs a field map. Parameter binding checks the
+    /// same access and application without building an unused map.
+    pub(crate) fn exported_layout<'a>(
+        &'a self,
+        ty: &'a Ty,
+    ) -> Option<impl FnOnce() -> ReflectedStruct + 'a> {
         let (TyKind::Struct(application) | TyKind::ValueStruct(application)) = ty.kind() else {
             return None;
         };
@@ -132,7 +137,7 @@ impl StagedProgram {
             .descriptors
             .aggregates
             .struct_fields(application)?;
-        Some(self.reflected_layout(ty.clone(), fields))
+        Some(move || self.reflected_layout(ty.clone(), fields))
     }
 
     fn reflected_layout(&self, ty: Ty, fields: &[StructFieldLayout]) -> ReflectedStruct {

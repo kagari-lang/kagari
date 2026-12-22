@@ -11,7 +11,7 @@ impl PartialEq for Leaf {
 }
 
 #[derive(PartialEq)]
-struct Key<T> {
+value struct Key<T> {
     val value: T,
     val salt: i32,
 }
@@ -24,4 +24,22 @@ pub fn points() -> i32 {
     } else {
         20
     }
+}
+
+pub trait Policy {
+    type Item;
+}
+
+pub value struct Mode {}
+
+impl Policy for Mode {
+    type Item = i32;
+}
+
+pub value struct Request<P: Policy> {
+    pub val item: P::Item,
+}
+
+pub fn preserve(request: Request<Mode>) -> Request<Mode> {
+    request
 }

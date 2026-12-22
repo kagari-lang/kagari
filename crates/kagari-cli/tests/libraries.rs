@@ -94,8 +94,10 @@ fn library_units_close_private_templates_after_source_removal() {
     compile(&project, &combat);
     fs::remove_file(project.0.join("combat.kgr")).unwrap();
 
-    // Only the downstream root knows Player, the type argument for Award's derived methods.
-    project.write("server.kgr", include_str!("fixtures/units/server.kgr"));
+    // Only this root knows Player. Both private Claim<Player>::grant
+    // and the derived Award<Player> methods must specialize from units.
+    let source = include_str!("fixtures/units/server.kgr");
+    project.write("server.kgr", source);
     let base = ["server.kgr", "--extern=combat=combat", "--out-dir=out"];
     reject(&project, &base, "missing required library unit rules");
     let server = [
@@ -124,6 +126,18 @@ fn library_units_close_private_templates_after_source_removal() {
     }
     assert!(!deps.contains("rules.kgr") && !deps.contains("combat.kgr"));
     execute(&project, package, EXPECTED);
+
+    // The imported type must still reject identity even though every
+    // field would also be valid in an ordinary immutable struct.
+    project.write(
+        "identity.kgr",
+        &source.replace("val same =", "val same = award === award &&"),
+    );
+    reject(
+        &project,
+        &["identity.kgr", "--extern=combat=combat", "--dep-unit=rules"],
+        "binary operator `===` expects statically known object types",
+    );
 
     // Relocation must reuse code but rebind dep-info to this invocation.
     let cache = fs::read_dir(project.0.join("consumer/kagari/standalone"))

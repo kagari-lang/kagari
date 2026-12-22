@@ -1,0 +1,30 @@
+pub value struct Reading {
+    val bias: i32,
+    pub val count: i32,
+}
+
+impl Reading {
+    pub fn total(self) -> i32 {
+        self.bias + self.count
+    }
+}
+
+struct Counter {
+    var current: Reading,
+}
+
+static val STATE: Counter = Counter { current: Reading { bias: 2, count: 40 } };
+
+pub fn snapshot() -> Reading {
+    STATE.current
+}
+
+pub fn advance(by: i32) -> i32 {
+    val old = STATE.current;
+    STATE.current = Reading { count: old.count + by, ..old };
+    STATE.current.total()
+}
+
+pub fn delta(reading: Reading) -> i32 {
+    STATE.current.count - reading.count
+}

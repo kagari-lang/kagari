@@ -38,22 +38,29 @@ impl fmt::Debug for Func {
 }
 
 impl Func {
-    pub(in crate::api) fn bind(
-        program: &StagedProgram,
+    pub(in crate::api) fn bind<'a>(
+        program: &'a StagedProgram,
         entry: NamedEntry,
-        signature: &Signature,
+        signature: &'a Signature,
     ) -> Result<Self, BindError> {
+        let bind = |ty: &'a Ty| {
+            if let TyKind::Builtin(kind) = ty.kind() {
+                return Ok((ValType::builtin(*kind)?, None));
+            }
+            let layout = program.exported_layout(ty).ok_or(BindError::Signature)?;
+            Ok((ValType::Struct(ty.clone()), Some(layout)))
+        };
         let params = signature
             .params
             .iter()
-            .map(|ty| ValType::bind(program, ty).map(|(ty, _)| ty))
-            .collect::<Result<_, _>>()?;
-        let (result, layout) = ValType::bind(program, &signature.result)?;
+            .map(|ty| bind(ty).map(|(ty, _)| ty))
+            .collect::<Result<_, BindError>>()?;
+        let (result, layout) = bind(&signature.result)?;
         Ok(Self {
             entry,
             params,
             result,
-            layout,
+            layout: layout.map(|build| Arc::new(build())),
         })
     }
 
@@ -89,20 +96,13 @@ macro_rules! dynamic_values {
         }
 
         impl ValType {
-            fn bind(program: &StagedProgram, ty: &Ty)
-                -> Result<(Self, Option<Arc<ReflectedStruct>>), BindError>
-            {
-                let scalar = match ty.kind() {
-                    TyKind::Builtin(BuiltinType::Unit) => Self::Unit,
-                    $(TyKind::Builtin(BuiltinType::$tag) => Self::$tag,)+
-                    TyKind::Builtin(BuiltinType::String) => Self::String,
-                    TyKind::Struct(_) => {
-                        let layout = program.exported_layout(ty).ok_or(BindError::Signature)?;
-                        return Ok((Self::Struct(ty.clone()), Some(Arc::new(layout))));
-                    }
-                    _ => return Err(BindError::Signature),
-                };
-                Ok((scalar, None))
+            fn builtin(kind: BuiltinType) -> Result<Self, BindError> {
+                match kind {
+                    BuiltinType::Unit => Ok(Self::Unit),
+                    $(BuiltinType::$tag => Ok(Self::$tag),)+
+                    BuiltinType::String => Ok(Self::String),
+                    BuiltinType::Never => Err(BindError::Signature),
+                }
             }
 
             fn decode_scalar(&self, bits: u64) -> Result<Value, Fault> {

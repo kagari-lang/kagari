@@ -357,6 +357,7 @@ impl<'a> DiskBody<'a> {
             self.owner,
             names,
             indexes.declarations,
+            indexes.aggregates,
             cancel,
         )?
         else {
@@ -381,9 +382,9 @@ impl<'a> DiskBody<'a> {
         &self,
         reads: Reads,
         table: &TypeTable,
-        cancel: &CancellationToken,
+        indexes: TypeIndexes<'_>,
     ) -> Result<(), Cancelled> {
-        cancel.check()?;
+        indexes.cancel.check()?;
         if !self.session.may_encode(&self.key) {
             return Ok(());
         }
@@ -391,7 +392,14 @@ impl<'a> DiskBody<'a> {
         let Some(body) = table.body(self.owner) else {
             return Ok(());
         };
-        let Some(facts) = persistent::encode(body, self.lowered, self.owner, cancel)? else {
+        let Some(facts) = persistent::encode(
+            body,
+            self.lowered,
+            self.owner,
+            indexes.aggregates,
+            indexes.cancel,
+        )?
+        else {
             return Ok(());
         };
         let Some(mut bytes) = persistent::encode_part(&reads, facts.len()) else {

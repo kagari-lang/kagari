@@ -3482,7 +3482,7 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 ### VL5. Explicit value structs
 
 **Design for implementation before step 20.** VS00 and VS01 have landed locally.
-VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05 executes the VM. VS06 executes machine paths. VS07–VS09 remain open. Only Script `value struct` declarations
+VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05 executes the VM. VS06 executes machine paths. VS07 covers publication and SDK access. VS08–VS09 remain open. Only Script `value struct` declarations
 with `val` fields are in scope. The examples use proposed syntax.
 Prioritize compact storage and efficient whole-value replacement. Keep
 the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
@@ -3933,7 +3933,7 @@ the intermediate tail copy above against frame/value.rs.
 
 #### Delivery and validation
 
-VS00–VS06 passed local checks. Continue with VS07.
+VS00–VS07 passed local checks. Continue with VS08.
 Use the VS02 tuple measurements at VS06. Follow
 VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
 build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
@@ -4389,6 +4389,56 @@ the three-word argument without allocation. The two-size scale probe
 retained linear child work. Added the inhabited and impossible tag
 oracle at Exec. All three logical controls, Point and i32/bool call
 probes and the four repository checks passed.
+
+**VS07 products and publication.** Independent review confirmed the
+two-step enum fix restored private and public JIT placement, including
+the impossible back edge. Updated the compiler fingerprint to invalidate
+disposable compiler generations, unit pairs and Host contracts with
+old semantic records. Runtime ABI and Compact identifiers are unchanged.
+On disk the Sema body dictionary now accepts value applications and
+leaves. It resolves the category through the current catalog after
+query replay, including on its exact save round trip. No per-use flag.
+The trivia-only reopen went from five to six reused bodies with
+preserve(Request<Mode>) on the same input. Warm and reopened artifacts
+matched forced fingerprints and all package bytes across derive,
+field, equality body, category and associated output edits. Checked
+the actual Key category and Request field (i32 → i64). Initial workspace
+Clippy found E0061/E0308 in direct codec tests after the catalog
+change. Narrowed the codec input to the borrowed catalog, migrated
+those tests and exercised a value inside Option. Four Sema cache and
+codec checks, generation, sealed library and Host record controls
+passed on rerun.
+
+In the CLI unit test the supplier and intermediate sources were both
+removed. Only the consumer knew Player. Private Claim<Player>::grant
+produced the public Award with points 42 and equal derived keys.
+Identity on the same imported type failed at the operator. Damaged units,
+relocation and dependency changes kept their previous controls.
+
+The independent P3 family test rejects changing the category for the
+old arguments or fresh arguments and accepts compatible expansion.
+The shared recipe check also passed. On stripped VM and required JIT,
+[the publication test](../crates/kagari/tests/compact_composition/products.rs)
+rejected a category-only patch before the predecessor changed and ran
+the prior handle again. A compatible method patch then preserved the
+old closure and parked code but doubled their inner shifts. The old
+Vec now contained (27,3), lookup by (10,2) still returned 17 after
+source replacement. Under an 8 KiB heap with 16 KiB of disposable
+strings, the old closure and resumed frame returned 118 and 493.
+New instances returned 328 and 813. The JIT closure had no interpreted
+entries. Resuming added native entries.
+
+The dynamic SDK test first failed with Bind(Signature) for Reading.
+Reuse export authorization for both categories, only building a field
+map for the dynamic result. A loaded Reading retained count 40 and
+total 42 after a scalar update returned 49. Private bias, writing count
+and using another actor failed with the respective missing, readonly
+and stale handle errors. Six dynamic and DTO tests plus a shared
+snapshot regression passed. The existing nominal check rejected a
+same-path empty value Marker with DtoSchema even though a writable
+ordinary Marker with no fields passed. No change to the owned DTO
+boundary. Fixture formatting, structure, workspace formatting, Clippy
+and diff checks passed. Broad matrices remain in CI.
 
 #### Compact layout and replacement acceptance
 

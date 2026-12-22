@@ -49,7 +49,10 @@ fn add(program: &Program, actor: &mut Runtime) -> kagari::Result<()> {
 ```
 
 Dynamic calls support unit, exact scalar types, owned strings and actor-local
-struct roots. Unsupported signatures fail at lookup. Argument count and
+struct roots. An exported value struct uses the same opaque root API.
+Its exact type and public fields are retained. The root owns a shallow
+snapshot and grants no field write or object identity. A method can
+return a replacement. Unsupported signatures fail at lookup. Argument count and
 type errors report expected and actual values, including the zero-based
 position of a type error, before the script runs. The checked result never
 implicitly coerces a number. `bind_method` takes the type path and member
