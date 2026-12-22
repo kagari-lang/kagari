@@ -1,5 +1,9 @@
 # Large-project architecture review
 
+**[Review after NI07 and steps 05–19](ni07-through-19.md)** · `345e23c87` ·
+Reproduced verifier, multi-root, JIT retention and scheduling cases,
+with recommendations before step 20. The original review follows.
+
 **Review snapshot** · `896408c6d` · [Steps 04–23](../implementation-roadmap.md#implementation-order) · Windows x64
 
 **Keep the measurement baseline first. Add an order-sensitive compiler

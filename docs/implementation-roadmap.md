@@ -16,7 +16,9 @@ guided [08–10](#deployment-and-runtime-memory) on the same KBC.
 [Shared inputs](#inputs-and-supplier-validation), [parallel work](#1315-bound-parallel-work)
 and [checked reuse](#1619-reuse-work-across-processes) have focused local
 evidence through 19. Full tests and platform coverage remain with CI.
-[Explicit value structs](#value-struct-decision) passed local acceptance.
+[Explicit value structs](#value-struct-decision) passed local acceptance. Preserve the
+unchanged scale inputs and address the [NI07 and 05–19 review findings](#review-follow-up-before-20)
+before [20 · 1M integration](#scale-and-sustained-operation).
 Keep interleaved library work and later JIT cliffs in their scheduled rows.
 Follow the [quick measurement policy](#quick-measurements) in each step.
 
@@ -100,6 +102,7 @@ key retains its identity.
 | 13–15 | [Parallel compilation](#1315-bound-parallel-work) | Schedule ready work within measured memory and job budgets. |
 | 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
 | VL5 | [Explicit value structs](value-layout-design.md#vl5-explicit-value-structs) | Preserve the compact array and Vec layouts, snapshot rules and whole-value replacement controls. |
+| **Before 20** | [Review follow-up for NI07 and 05–19](#review-follow-up-before-20) | Restore Compact acceptance, fix retention and reuse regressions, then simplify lowering, scheduling and repeated checks. |
 | Alongside 20–30 | [Official packages](stdlib/packages.md#official-packages) | Verify portable consumption of optional packages and tooling in fresh projects and stripped deployments. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
 | 24–26 · NI08 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Eliminate temporary compound results at 24, then measure escaping values and retained storage. |
@@ -892,6 +895,12 @@ inputs in the compiler boundary.
 
 ### Review follow-up before 20
 
+**Five batches locally verified.** The [review at `345e23c87`](scale-audit/ni07-through-19.md)
+records the evidence and [small reproductions](scale-audit/ni07-through-19.md#reproducing-the-controls).
+Work through these five batches in order under the original phase owners.
+Use [quick measurements](#quick-measurements). Record the result or the
+reason for retaining a design here before starting 1M integration.
+
 1. **Restore verification and bound retained JIT data · 08, 10, NI07.**
    **Locally verified.** The 617-word conditional
    went from a verification work limit to admission with the same 72,448
@@ -1041,7 +1050,6 @@ inputs in the compiler boundary.
    bounds and malformed shapes, Host callbacks and update evidence.
    Structure, formatting, workspace Clippy and diff checks passed.
    Full tests, wider job sweeps and platform coverage remain with CI.
-
 5. **Reuse final facts across layers · 05–10, 15, NI07.**
    **Locally verified.** The review identified four handoffs. Batch 1
    already covered NI07 output authority and first and warm math dispatch.
@@ -1337,6 +1345,42 @@ Steps 20–23 establish scale on the current execution paths. Step 30 checks
 that the integrated changes preserve it. Reuse valid evidence on unchanged
 paths. Keep offline AOT build time separate from warm JIT throughput.
 
+### Emulator workloads for steps 24–28
+
+Use Retro-NES and Retro-GB as application controls. First correct the
+sustained benchmarks in both demos. The Host requests 120 frames and
+divides elapsed time by 120, but `step_frames` clamps the request to 60.
+This doubles reported JIT FPS and speedup. Run the same 60 completed
+frames on each engine and check the final state. The 60-frame diagnostic
+comparison is unaffected. Time [media transfer](#host-integration-follow-ups)
+separately from emulation.
+
+In a separate 60-frame NEON RUNNER count, the VM executed 578,316
+6502 instructions, constructed 3,896 `AddrRes` results and 27,714
+scanline arrays, and made 876,704 renderer calls to `Mapper.ppu_read`.
+These are script operations. Measure actual allocations and GC at 24–26.
+At 27–28 profile VM frame transfers, instruction dispatch, field and
+array access, interface targets and JIT fallback by function. Compare
+stable and changing mapper targets across reload before specializing.
+The counts alone establish no percentage of execution time.
+
+Retro-NES VM medians in ms per frame, three fresh `--smoke-vm` processes
+per variant in varied order. Windows x64, i9-12900K, Rust 1.100.1, release
+Thin LTO, default Cargo parallelism, source, collections, math, JSON and JIT
+enabled. All runs reused one executable with the column fix in `b133f44a6`.
+Each loaded scripts afresh and excluded compilation from the frame timings.
+
+| Change to the 29-module demo | Diagnostic ROM | NEON RUNNER |
+| --- | ---: | ---: |
+| Original | 29.36 | 30.37 |
+| Return and destructure `(i32, bool)` in the three indexed addressing modes | 31.51 | 32.67 |
+| Reuse two 256-byte PPU arrays and call `fill(0u8)` at each former construction | 29.47 | 30.85 |
+| Both changes | 30.13 | 31.05 |
+
+The smoke checks and recorded frame hashes agreed. Neither change gave
+a consistent improvement. The tuple trial measures today's tuple path.
+Repeat with nominal values once available.
+
 ## Value struct decision
 
 The [Script declaration](spec/syntax.md#value-structs) uses only `val`
@@ -1359,7 +1403,8 @@ Use the existing workload owners for the measured limits.
   Separate actual spill traffic, code placement and dispatch before
   changing the shared handoff. Preserve the GB control and media hashes.
 
-Preserve the existing 20–30 acceptance workloads. Recheck representative
+Preserve the separate [review follow-up](#review-follow-up-before-20)
+and the existing 20–30 acceptance workloads. Recheck representative
 VL5 cases when changing shared storage, GC and execution paths.
 
 Ordinary `struct` keeps its shared identity. The [storage of scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
@@ -3645,6 +3690,14 @@ remain with CI. Keep these extensions separate from incremental builds.
    image buffer, an owned snapshot for saving and idempotent close during a
    save. Check no borrow spans the wait, later edits fail and storage releases
    once, including GC fallback.
+4. **Evaluate bulk scalar array transfer.** Each video frame currently
+   takes 4,096 `span15` callbacks in Retro-NES and 1,536 in Retro-GB.
+   The NES sink locks on each call. Compare one checked range transfer
+   per frame or audio block with the same pixels and sample count. Reuse
+   [typed array access](../crates/kagari-runtime/src/vm/native/array_access.rs).
+   Evaluate bounded copies first. Any borrowed view must stay rooted,
+   respect aliasing and end before collection, reentry or suspension.
+   Evaluate script slices separately, including writable ranges.
 
 ## Async blocks, structured concurrency and Runtime API
 
@@ -5179,6 +5232,16 @@ Final acceptance is in [30](#execution-performance-and-integration).
 Share representation facts across VM, Cranelift and LLVM. NA05-A owns
 dispatch, B/C own shared optimization and NA06 checks existing LLVM
 consumers. LA owns additional LLVM layout support.
+
+## Fixed-size value arrays
+
+Keep this proposal separate from [VL5](#value-struct-decision).
+Evaluate fixed-size value arrays such as
+`[u8; 256]` for local scanline storage and `[u8; 32]` for an embedded
+palette. Keep [existing shared arrays](spec/value-semantics.md#repeat-arrays-and-bulk-replacement)
+unchanged. Define length as part of the proposed type and measure copy
+and stack costs before choosing placement. Consider const generics later
+if generic callers need to abstract over the length.
 
 ## Deferred bytecode protection and obfuscation
 
