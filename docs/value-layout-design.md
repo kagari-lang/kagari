@@ -3482,7 +3482,7 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 ### VL5. Explicit value structs
 
 **Design for implementation before step 20.** VS00 and VS01 have landed locally.
-VS02–VS09 remain open. Only Script `value struct` declarations
+VS02 measured existing transfers. VS03–VS09 remain open. Only Script `value struct` declarations
 with `val` fields are in scope. The examples use proposed syntax.
 Prioritize compact storage and efficient whole-value replacement. Keep
 the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
@@ -3867,10 +3867,70 @@ exercise the same failure-before-commit and recovery with a genuinely
 managed edge and an exact heap budget. Preserve the independent VM,
 previous handle and later successful patch checks.
 
+**VS02 measured transfers.** Repeated the two input shapes above on
+`c51542bfa`, same Windows host, toolchain, release profile and default
+jobs (24 logical CPUs). Cold separate build, reused for diagnostics.
+Use Core, MIR Release, stripped `ArtifactOptions::release()`, reload
+identical bytes per route with `CompactArtifact::from_bytes` and link.
+Use default Cranelift with `kagari-codegen-cranelift/jit-call-controls`,
+set `KAGARI_JIT_NO_INLINE=1` or unset the variable in a fresh process.
+Omit direct/consume or helper/make using mixed_engine for crossings.
+Force public machine entries separately with `set_public_jit_entries`.
+
+Warm one typed call per fresh actor. Observe one more via
+`measure_invocation` with stdlib, jit-entry-counts and kagari-runtime/jit-dump.
+Time separately with stdlib, jit and the call controls only. One sample
+of 50,000 calls includes Host overhead and sums to 2,100,000. Both
+shapes returned 42 with matching allocation and entry counts for both
+directions. Times are ns per call for the i32 pair, argument/result.
+Small differences are inconclusive.
+
+| Without expansion | VM / Runtime JIT / private entries | Managed bytes | ns |
+| --- | --- | --- | --- |
+| VM → VM (either visibility) | 2/0/0 | 0 | 208/185 (private) |
+| JIT → private JIT | 0/1/1 | 0 | 150/137 |
+| JIT → exported JIT | 0/1/1 | 32 | 196/295 |
+| VM → private JIT | 1/1/0 | 32 | 450/416 |
+| JIT → private VM | 1/1/0 | 32 | 496/472 |
+| Forced public entries, private helper | 0/2/0 | 0 | 372/397 |
+| Forced public entries, exported helper | 0/2/0 | 32 | 417/450 |
+
+Each 32 B is one tuple. Exporting either mixed target retained its
+entry and allocation counts. Default expansion eliminated the private
+entry and wrapper on both JIT → JIT paths (one JIT entry, 138/134 and
+130/124 ns). Crossings and forced public entries retained their counts.
+Four release filters passed under compact_composition and compact_jit
+with diagnostic features before instrumentation. `retained_calls_adapt`
+and `retained_tuple_moves` check changed leases, incompatible managed
+edges and shifted suffixes. `typed_jit_handle_selects` and
+`unsupported_required_jit_entry` check old handles and declined targets.
+
+A separate width trace at Registers::copy_value, Value load, pack and
+unpack, alloc_tuple, Native materialize, components and result publication
+preserved diagnostic counts. Each step below transfers two u64 words,
+excluding root slots. These are logical copies, not instruction counts.
+VM → VM copies construction, staging and child admission (3 × 2) for
+the argument, construction and local return (2 × 2) for the result,
+plus two single-word projections in either case. VM → private JIT
+repeats the three argument copies. export_entry loads two words and
+packs a two-word heap tail. enter_native_window reads that tail and
+copies the pair into native scratch. Results pass from try_run_native
+through materialize to VM unpack_into. JIT → VM arguments cross
+materialize_arguments and import_inputs. Results pass from
+reference_result through commit_managed to scratch and the callback
+reply (two separate two-word writes even on forced public JIT → private
+JIT without a heap tail). An exported native helper receives or returns
+a managed tuple directly because Ingress prevents grouping.
+
+At VS06 reuse verified spans after body and lease selection, preserving
+root activity, ordering and full reply validation. Do not infer a mapping
+from width. Retain external admission and incompatible conversions.
+Temporary instrumentation and the example were removed.
+
 #### Delivery and validation
 
 VS00 and VS01 passed local acceptance. Continue VS03 → VS04 → VS05.
-Run VS02 on existing tuples independently and join at VS06. Follow
+Use the VS02 tuple measurements at VS06. Follow
 VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
 build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
 prevent a checked program, so gate incomplete support at the first
