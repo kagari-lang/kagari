@@ -59,6 +59,7 @@ fn fixture(reverse: bool) -> Vec<Ty> {
         }),
         Ty::host(path(DefinitionKind::HostType, "Host")),
         Ty::structure(plain(DefinitionKind::Struct, "Schema")),
+        Ty::value_struct(plain(DefinitionKind::Struct, "Point")),
         Ty::enumeration(plain(DefinitionKind::Enum, "State")),
         Ty::native_object(plain(DefinitionKind::NativeType, "Storage")),
         Ty::tuple(vec![Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))]),

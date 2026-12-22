@@ -163,10 +163,14 @@ pub(super) fn requested_types<'a>(
             check_cancel(cancel)?;
             match ty.kind() {
                 TyKind::Struct(nominal)
+                | TyKind::ValueStruct(nominal)
                 | TyKind::Enum(nominal)
                 | TyKind::Trait(nominal)
                 | TyKind::NativeObject(nominal) => {
-                    if matches!((ty).kind(), TyKind::Struct(_) | TyKind::Enum(_)) {
+                    if matches!(
+                        (ty).kind(),
+                        TyKind::Struct(_) | TyKind::ValueStruct(_) | TyKind::Enum(_)
+                    ) {
                         roots.insert(ty.clone());
                     }
                     pending.extend(&nominal.arguments);

@@ -67,7 +67,7 @@ impl NativeTypeDeclaration {
 /// ```text
 /// pub struct Point<T> { pub var x: T, val label: String }
 /// Struct {
-///     id: s, visibility: Public, name: "Point",
+///     id: s, is_value: false, visibility: Public, name: "Point",
 ///     generic_params: [g],
 ///     fields: [x_field, label_field], impls: [],
 /// }
@@ -88,6 +88,9 @@ impl NativeTypeDeclaration {
 pub struct Struct {
     /// Slot in `ModuleItems.structs`.
     pub id: StructId,
+    /// True only for explicit `value struct` declarations. The modifier's
+    /// source site is available from `Module::value_modifier_span`.
+    pub is_value: bool,
     /// Declared visibility.
     pub visibility: Visibility,
     /// Nominal struct name.

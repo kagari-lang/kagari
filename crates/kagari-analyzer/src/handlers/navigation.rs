@@ -80,6 +80,7 @@ fn nominal_site(
     let definition = match ty.kind() {
         TyKind::Host(ty)
         | TyKind::Struct(ty)
+        | TyKind::ValueStruct(ty)
         | TyKind::Enum(ty)
         | TyKind::Trait(ty)
         | TyKind::NativeObject(ty) => &ty.declaration,

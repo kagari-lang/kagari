@@ -144,20 +144,20 @@ fn binding_and_assignment_values_require_types_only_when_they_complete() {
             "`val` binding cannot be reassigned",
         ),
         (
-            "val cell = Cell { value: 1 };",
+            "var cell = Cell { value: 1 };",
             "cell.value",
             "`val` field `value` cannot be assigned",
         ),
         (
             "val cells = [1];",
             "cells[true]",
-            "indexed value is not assignable",
+            "expected index of type `u64`, found `bool`",
         ),
     ] {
         let analysis = analyze_with_standard(
             &SourceFile::new(
                 "invalid-terminating-assignment.kgr",
-                format!("struct Cell {{ val value: i32 }} fn main() -> i32 {{ {setup} {target} = if true {{ return 42; }} else {{ return 7; }}; 0 }}"),
+                format!("value struct Cell {{ val value: i32 }} fn main() -> i32 {{ {setup} {target} = if true {{ return 42; }} else {{ return 7; }}; 0 }}"),
             ),
         ).expect("installed declaration analysis");
         assert!(

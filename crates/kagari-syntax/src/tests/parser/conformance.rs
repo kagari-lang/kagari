@@ -167,4 +167,20 @@ fn invalid_syntax_diagnostics_reject_non_spec_forms() {
         parse.diagnostics()[0].to_string(),
         "Error: expected `val` or `var` before field name at 16..18"
     );
+    let parsed = common::parse("value struct Record { value: i32 } struct Next {}");
+    assert_eq!(parsed.diagnostics().len(), 1);
+    assert_eq!(
+        parsed.diagnostics()[0].kind,
+        DiagnosticKind::ExpectedFieldBinding
+    );
+    let module = parsed.module();
+    let items = module.items().collect::<Vec<_>>();
+    let [ItemView::StructDef(record), ItemView::StructDef(next)] = items.as_slice() else {
+        panic!("missing field modifier must not consume the next item")
+    };
+    let field = record.field_list().unwrap().fields().next().unwrap();
+    assert_eq!(field.name_text().as_deref(), Some("value"));
+    assert_eq!(field.binding_span(), None);
+    assert!(record.value_modifier_span().is_some());
+    assert!(next.value_modifier_span().is_none());
 }

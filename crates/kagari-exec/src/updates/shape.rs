@@ -60,6 +60,7 @@ fn type_nodes(
             type_nodes(result, depth + 1, left, cancel)?;
         }
         TyKind::Struct(nominal)
+        | TyKind::ValueStruct(nominal)
         | TyKind::NativeObject(nominal)
         | TyKind::Enum(nominal)
         | TyKind::Trait(nominal) => nominal_nodes(nominal, depth + 1, left, cancel)?,

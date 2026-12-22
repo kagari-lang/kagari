@@ -119,6 +119,7 @@ impl<'a> Comparison<'a> {
             }
             (TyKind::Host(a), TyKind::Host(b))
             | (TyKind::Struct(a), TyKind::Struct(b))
+            | (TyKind::ValueStruct(a), TyKind::ValueStruct(b))
             | (TyKind::Enum(a), TyKind::Enum(b))
             | (TyKind::Trait(a), TyKind::Trait(b))
             | (TyKind::NativeObject(a), TyKind::NativeObject(b)) => {

@@ -857,6 +857,7 @@ pub(crate) fn match_implementation_header(
                 }
             }
             (TyKind::Struct(left), TyKind::Struct(right))
+            | (TyKind::ValueStruct(left), TyKind::ValueStruct(right))
             | (TyKind::NativeObject(left), TyKind::NativeObject(right))
             | (TyKind::Enum(left), TyKind::Enum(right))
             | (TyKind::Trait(left), TyKind::Trait(right)) => {

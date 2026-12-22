@@ -808,6 +808,8 @@ impl Lowerer {
 
     fn lower_struct(&mut self, struct_def: &Ast<'_, StructDef>) -> Struct {
         let id = StructId::new(self.module.headers.structs.len());
+        let modifier = struct_def.value_modifier_span();
+        self.module.item_sources.record_value_modifier(id, modifier);
         self.record_header(
             AttributeTarget::Item(Item::Struct(id)),
             *struct_def,
@@ -821,6 +823,7 @@ impl Lowerer {
 
         Struct {
             id,
+            is_value: modifier.is_some(),
             visibility: lower_visibility(struct_def.visibility()),
             name: struct_def.name_text().unwrap_or_default(),
             generic_params,
@@ -840,11 +843,12 @@ impl Lowerer {
                 .enumerate()
                 .map(|(slot, field)| {
                     let field_id = FieldId::new(self.module.nodes.arena(), owner, slot);
-                    self.record_header(
-                        AttributeTarget::Field(field_id),
-                        field,
-                        field.name().as_ref().map(token_span),
+                    self.module.item_sources.record_field(
+                        field_id,
+                        header_site(&field, field.name().as_ref().map(token_span)),
+                        field.binding_span(),
                     );
+                    self.attach_attributes(field, AttributeTarget::Field(field_id));
                     Field {
                         visibility: lower_visibility(field.visibility()),
                         id: field_id,

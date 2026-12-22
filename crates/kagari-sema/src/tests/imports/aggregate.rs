@@ -31,12 +31,18 @@ fn private_foreign_fields_are_rejected_but_public_fields_remain_accessible() {
 
 #[test]
 fn struct_update_requires_every_foreign_field_to_be_accessible() {
-    for fields in ["..base", "shown: 2, ..base", "shown: 2, hidden: 3, ..base"] {
+    for (category, fields) in [
+        ("", "..base"),
+        ("value ", "shown: 2, ..base"),
+        ("", "shown: 2, hidden: 3, ..base"),
+    ] {
         let mut sources = SourceDatabase::default();
         let models = insert(
             &mut sources,
             "models",
-            "pub struct Data { val hidden: i32, pub val shown: i32 } pub fn local(base: Data) -> Data { Data { shown: 1, ..base } }",
+            &format!(
+                "pub {category}struct Data {{ val hidden: i32, pub val shown: i32 }} pub fn local(base: Data) -> Data {{ Data {{ shown: 1, ..base }} }}"
+            ),
         );
         let root = insert(
             &mut sources,

@@ -1,0 +1,51 @@
+value struct Unused<T> {
+    var left: T,
+    pub var right: i32,
+}
+
+value struct Wrap<T> {
+    val item: T,
+}
+
+value struct Phantom<T> {}
+
+value struct Safe {
+    val nested: Wrap<Wrap<i32>>,
+    val phantom: Phantom<Safe>,
+    val array: [Safe],
+    val object: Link,
+    val optional: Choice,
+}
+
+struct Link {
+    val parent: Safe,
+}
+
+enum Choice {
+    None,
+    Some(Safe),
+}
+
+type Pair<T> = (i32, Wrap<T>);
+
+value struct Growing<T> {
+    val next: Pair<Growing<[T]>>,
+}
+
+trait Source {
+    type Output;
+}
+
+struct Supply<T> {}
+
+impl<T> Source for Supply<T> {
+    type Output = T;
+}
+
+value struct Projected<S: Source> {
+    val data: S::Output,
+}
+
+value struct Closed {
+    val data: <Supply<Closed> as Source>::Output,
+}

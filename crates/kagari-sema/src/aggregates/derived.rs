@@ -110,7 +110,11 @@ impl ModuleBuilder {
         let (parameters, bounds, for_type) = match owner {
             SourceItem::Struct(_) => {
                 let item = &self.indexes.structures[declaration];
-                (&item.generic_params, &item.bounds, Ty::structure(receiver))
+                (
+                    &item.generic_params,
+                    &item.bounds,
+                    Ty::script_struct(receiver, item.is_value),
+                )
             }
             SourceItem::Enum(_) => {
                 let item = &self.indexes.enumerations[declaration];
@@ -169,7 +173,7 @@ pub(crate) fn visit_members(
             .collect()
     };
     match (request.owner, implementation.for_type.kind()) {
-        (SourceItem::Struct(id), TyKind::Struct(receiver)) => {
+        (SourceItem::Struct(id), TyKind::Struct(receiver) | TyKind::ValueStruct(receiver)) => {
             let item = catalog
                 .structure(&receiver.declaration)
                 .expect("derived struct");

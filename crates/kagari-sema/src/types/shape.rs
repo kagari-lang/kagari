@@ -43,6 +43,7 @@ fn visit_types(
             TyKind::Host(ty)
             | TyKind::NativeObject(ty)
             | TyKind::Struct(ty)
+            | TyKind::ValueStruct(ty)
             | TyKind::Enum(ty)
             | TyKind::Trait(ty) => nominal(ty, next, &mut pending, visit, cancel)?,
             TyKind::Projection {

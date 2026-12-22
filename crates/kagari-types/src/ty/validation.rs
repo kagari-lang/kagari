@@ -285,6 +285,7 @@ fn type_valid_with<'a>(
             TyKind::Array(ty) => pending.push(ty),
             TyKind::Host(nominal)
             | TyKind::Struct(nominal)
+            | TyKind::ValueStruct(nominal)
             | TyKind::NativeObject(nominal)
             | TyKind::Enum(nominal)
             | TyKind::Trait(nominal) => {

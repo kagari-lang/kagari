@@ -373,6 +373,7 @@ impl Types<'_, '_> {
 
             TyKind::Range(ty, kind) => Ty::range(Box::new(self.ty(ty, depth + 1)?), *kind),
             TyKind::Struct(ty) => Ty::structure(self.nominal(ty, depth)?),
+            TyKind::ValueStruct(ty) => Ty::value_struct(self.nominal(ty, depth)?),
             TyKind::NativeObject(ty) => Ty::native_object(self.nominal(ty, depth)?),
             TyKind::Enum(ty) => Ty::enumeration(self.nominal(ty, depth)?),
             TyKind::Trait(ty) => Ty::interface(self.nominal(ty, depth)?),

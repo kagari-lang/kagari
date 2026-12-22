@@ -42,6 +42,7 @@ use kagari_source::{diagnostic::Diagnostic, identity::FileId, source::SourceFile
 use std::{collections::BTreeMap, mem, sync::Arc};
 
 pub(super) mod body_environment;
+mod containment;
 
 #[cfg(test)]
 mod tests;
@@ -371,6 +372,13 @@ pub(super) fn prepare_signatures(
     let mut overlaps = ImplementationOverlapIndex::default();
     if !needs_validation.is_empty() {
         let workspace = aggregates.scope(cancel)?;
+        containment::validate(
+            &aggregates,
+            &workspace,
+            &mut files,
+            &needs_validation,
+            cancel,
+        )?;
         for file in files.values() {
             overlaps.add_module(file.lowered(), file.declarations(), &workspace, cancel)?;
         }

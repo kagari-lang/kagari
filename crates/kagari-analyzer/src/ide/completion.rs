@@ -308,7 +308,7 @@ impl SnapshotQueries<'_> {
         };
         let catalog = file.facts().aggregates.scope(cancel)?;
         let fields: Option<(&[FieldSignature], &NominalTy)> = match receiver.kind() {
-            TyKind::Struct(ty) => catalog
+            TyKind::Struct(ty) | TyKind::ValueStruct(ty) => catalog
                 .structure(&ty.declaration)
                 .filter(|owner| owner.generic_params.len() == ty.arguments.len())
                 .map(|owner| (owner.fields.as_slice(), ty)),

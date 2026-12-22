@@ -380,7 +380,8 @@ impl<'a> BodyChecker<'a> {
             .as_ref()
             .or_else(|| alias.map(|alias| &alias.target).or(expected));
         let mut substitution = TypeSubstitution::default();
-        if let Some(TyKind::Struct(nominal)) = (expected).map(Ty::kind)
+        if let Some(TyKind::Struct(nominal) | TyKind::ValueStruct(nominal)) =
+            (expected).map(Ty::kind)
             && nominal.declaration == struct_def.id
             && nominal.arguments.len() == struct_def.generic_params.len()
         {
@@ -465,16 +466,24 @@ impl<'a> BodyChecker<'a> {
             }
             field_tys.push((field.name, field.value, actual, field_completes));
         }
-        let template = Ty::structure(NominalTy {
-            associated_types: Default::default(),
-            declaration: struct_def.id.clone(),
-            arguments: struct_def
-                .generic_params
-                .iter()
-                .map(|param| param.as_type())
-                .collect(),
-        });
+        let applied = |arguments| {
+            Ty::script_struct(
+                NominalTy {
+                    associated_types: Default::default(),
+                    declaration: struct_def.id.clone(),
+                    arguments,
+                },
+                struct_def.is_value,
+            )
+        };
         let base_ty = if let Some(base) = base {
+            let template = applied(
+                struct_def
+                    .generic_params
+                    .iter()
+                    .map(|param| param.as_type())
+                    .collect(),
+            );
             let expected = self.semantic_type(&self.inference.deep_resolve(
                 &template.argument_context(&substitution, &struct_def.generic_params),
             ));
@@ -526,11 +535,7 @@ impl<'a> BodyChecker<'a> {
         ) else {
             return Ty::unknown();
         };
-        let result = Ty::structure(NominalTy {
-            associated_types: Default::default(),
-            declaration: struct_def.id.clone(),
-            arguments,
-        });
+        let result = applied(arguments);
         let result = if base.is_some() {
             self.semantic_type(&self.inference.deep_resolve(&result))
         } else {
@@ -659,7 +664,7 @@ impl<'a> BodyChecker<'a> {
         }
         // Incomplete arguments do not hide an independently wrong base category
         // or owner, including after an earlier field terminates construction.
-        let same_owner = matches!(((expected).kind(), (actual).kind()), (TyKind::Struct(expected), TyKind::Struct(actual))
+        let same_owner = matches!(((expected).kind(), (actual).kind()), (TyKind::Struct(expected), TyKind::Struct(actual)) | (TyKind::ValueStruct(expected), TyKind::ValueStruct(actual))
             if expected.declaration == actual.declaration && expected.arguments.len() == actual.arguments.len());
         // No coercion, structural lookalike or type-changing update: even an
         // all-overridden base must have exactly the constructed owned type.

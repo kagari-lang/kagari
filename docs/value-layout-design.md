@@ -3482,7 +3482,7 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 ### VL5. Explicit value structs
 
 **Design for implementation before step 20.** VS00 and VS01 have landed locally.
-VS02 measured existing transfers. VS03–VS09 remain open. Only Script `value struct` declarations
+VS02 measured existing transfers. VS03 checks source. VS04–VS09 remain open. Only Script `value struct` declarations
 with `val` fields are in scope. The examples use proposed syntax.
 Prioritize compact storage and efficient whole-value replacement. Keep
 the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
@@ -3933,7 +3933,7 @@ the intermediate tail copy above against frame/value.rs.
 
 #### Delivery and validation
 
-VS00 and VS01 passed local acceptance. Continue VS03 → VS04 → VS05.
+VS00–VS03 passed local checks. Continue VS04 → VS05.
 Use the VS02 tuple measurements at VS06. Follow
 VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
 build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
@@ -3959,8 +3959,8 @@ parallel compiler entry point.
 
 **VS01 contract.** The [source form](spec/syntax.md#value-structs)
 and [independent vectors](spec/bytecode/conformance.md#value-products)
-are the agreed target. The current frontend and reader do not yet
-accept the modifier or tag 18. The unused next nominal tag maps to
+are the agreed target. The VS03 frontend accepts the modifier. The reader does not yet
+accept tag 18. The unused next nominal tag maps to
 the existing struct symbol, avoiding another category field in Layout.
 The T1/L1/I6 and P3 checks protect category, immutable backing, access
 and the installed family respectively. The [three records](spec/bytecode/records.md#3-concrete-types)
@@ -3975,6 +3975,44 @@ other operands and scoped T1 to executable uses. The existing automatic
 Debug fallback in language/semantics.rs and opaque runtime formatter
 also cover value structs. A map retains the first equivalent key under
 ordinary shallow semantics, independent of boxing.
+
+**VS03 front end.** Parse a contextual modifier through the existing
+provider lookahead. The common struct header and the source map retain
+the modifier and field binding sites. The header digest includes the
+category. Checked StructSignature and ValueStruct applications preserve
+it through imported aliases, projections, derived and written receivers,
+field and pattern access, inference, portable types and tooling queries.
+Identity and receiver loans retain their original object restrictions.
+Constructors build the generic base template only on an update.
+Checked source is available. Until VS04, executable admission explicitly
+declines value declarations and the executable application validator
+has no corresponding definition kind. The optional persisted body
+dictionary skips unrepresented shapes until VS07.
+
+[Like rustc 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_ty_utils/src/representability.rs#L63-L115),
+follow only arguments actually stored by each declaration. The
+cancellable postorder walk in db/signatures/containment.rs summarizes
+those parameters once per declaration in signature validation. Scratch
+expires after the walk. Kagari arrays, ordinary objects and recursive
+enum boundaries stop mandatory containment. Use the declaring scope
+for known outputs. VS04 must close deferred outputs at layout application.
+A 65-declaration repeated-child chain passed, its back edge failed.
+The fixture also checks exact var sites, a shrinking wrapper, phantom
+and reference breaks, alias growth and an associated output cycle.
+
+Local checks used the syntax/HIR declaration, recovery and fingerprint
+filters (15), seven Sema cases (containment, category-only edit through
+an imported alias, assignment, private update, derive predicates and
+overlap), the error-code registry and Exec portable type round trip.
+The initial Sema `binding_and_assignment_values` filter expected a
+generic error on `cells[true]`. The u64 key rule from `55ff83efe`
+already diagnoses the expected and actual types. The corrected exact
+assertion and all seven filters passed. Intermediate cargo checks found
+missing exhaustive category arms and HIR fields during migration.
+The CLI built and checked the Point method, update, array store and
+destructuring. All three affected fixtures passed kg fmt and its check.
+Structure, formatting, workspace Clippy and diff checks passed. Full
+workspace and platform coverage remain CI-only.
 
 #### Compact layout and replacement acceptance
 

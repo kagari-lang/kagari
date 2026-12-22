@@ -45,7 +45,11 @@ pub(crate) fn infer(
     if let (Some(context), TyKind::Trait(target)) = (context, actual.kind())
         && matches!(
             (expected).kind(),
-            TyKind::Struct(_) | TyKind::NativeObject(_) | TyKind::Enum(_) | TyKind::Array(_)
+            TyKind::Struct(_)
+                | TyKind::ValueStruct(_)
+                | TyKind::NativeObject(_)
+                | TyKind::Enum(_)
+                | TyKind::Array(_)
         )
     {
         return context.infer_result(expected, target, parameters, substitution, cancel);
@@ -61,6 +65,7 @@ pub(crate) fn infer(
         match (expected.kind(), actual.kind()) {
             (TyKind::NativeObject(expected), TyKind::NativeObject(actual))
             | (TyKind::Struct(expected), TyKind::Struct(actual))
+            | (TyKind::ValueStruct(expected), TyKind::ValueStruct(actual))
             | (TyKind::Enum(expected), TyKind::Enum(actual))
             | (TyKind::Trait(expected), TyKind::Trait(actual))
                 if expected.declaration == actual.declaration

@@ -91,7 +91,10 @@ pub(super) fn validate<'ty, 'declaration>(
                     pending.extend(&interface.arguments);
                     pending.extend(interface.associated_types.values());
                 }
-                TyKind::Struct(nominal) | TyKind::Enum(nominal) | TyKind::NativeObject(nominal) => {
+                TyKind::Struct(nominal)
+                | TyKind::ValueStruct(nominal)
+                | TyKind::Enum(nominal)
+                | TyKind::NativeObject(nominal) => {
                     pending.extend(&nominal.arguments);
                     pending.extend(nominal.associated_types.values());
                 }

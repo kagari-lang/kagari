@@ -45,7 +45,9 @@ pub fn public_derived_implementations(
             let signature = catalog
                 .implementation_signature(id)
                 .expect("checked derive");
-            let (TyKind::Struct(owner) | TyKind::Enum(owner)) = signature.for_type.kind() else {
+            let (TyKind::Struct(owner) | TyKind::ValueStruct(owner) | TyKind::Enum(owner)) =
+                signature.for_type.kind()
+            else {
                 unreachable!("checked derive receiver")
             };
             if !public.contains(&owner.declaration) {

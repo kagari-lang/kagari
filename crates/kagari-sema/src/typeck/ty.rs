@@ -109,7 +109,7 @@ impl TypeContext<'_> {
         if reference.ty.is_unresolved()
             || alias_target(reference.target.as_ref(), self.declarations)
                 .is_some_and(|alias| !alias.parameters.is_empty())
-            || matches!(reference.ty.kind(), TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::Trait(ty) | TyKind::NativeObject(ty) if !ty.arguments.is_empty())
+            || matches!(reference.ty.kind(), TyKind::Struct(ty) | TyKind::ValueStruct(ty) | TyKind::Enum(ty) | TyKind::Trait(ty) | TyKind::NativeObject(ty) if !ty.arguments.is_empty())
         {
             return None;
         }
@@ -196,7 +196,13 @@ pub(super) fn resolve_path_reference(
                 .declarations
                 .resolve_type_path(path)
                 .and_then(|resolved| {
-                    resolve_declaration_reference(resolved, context, materialize_alias, &mut target)
+                    resolve_declaration_reference(
+                        module,
+                        resolved,
+                        context,
+                        materialize_alias,
+                        &mut target,
+                    )
                 })
         }
     })();
@@ -207,6 +213,7 @@ pub(super) fn resolve_path_reference(
 }
 
 fn resolve_declaration_reference(
+    module: &Module,
     resolved: ResolvedName,
     context: TypeContext<'_>,
     materialize_alias: bool,
@@ -248,11 +255,14 @@ fn resolve_declaration_reference(
         ResolvedName::NativeType(_) => {
             return native_type(target.clone(), context.declarations)?.apply(&arguments);
         }
-        ResolvedName::Struct(_) => Ty::structure(NominalTy {
-            associated_types: Default::default(),
-            declaration: definition,
-            arguments,
-        }),
+        ResolvedName::Struct(id) => Ty::script_struct(
+            NominalTy {
+                associated_types: Default::default(),
+                declaration: definition,
+                arguments,
+            },
+            module.headers.structs[id.index()].is_value,
+        ),
         ResolvedName::Enum(_) => Ty::enumeration(NominalTy {
             associated_types: Default::default(),
             declaration: definition,
@@ -424,6 +434,7 @@ fn resolve_type_bounded(
                     }
                     TyKind::NativeObject(ty)
                     | TyKind::Struct(ty)
+                    | TyKind::ValueStruct(ty)
                     | TyKind::Enum(ty)
                     | TyKind::Trait(ty)
                         if !ty.arguments.is_empty() =>
@@ -477,58 +488,51 @@ fn resolve_type_bounded(
                         kind.apply(&args).unwrap_or(Ty::error())
                     }
                     Some(_) => Ty::error(),
-                    None => match reference.ty.into_kind() {
-                        TyKind::Struct(mut nominal)
-                            if !nominal.arguments.is_empty()
-                                && nominal.arguments.len() == args.len()
-                                && !has_bindings =>
-                        {
-                            nominal.arguments = args;
-                            Ty::structure(nominal)
-                        }
-                        TyKind::Enum(mut nominal)
-                            if !nominal.arguments.is_empty()
-                                && nominal.arguments.len() == args.len()
-                                && !has_bindings =>
-                        {
-                            nominal.arguments = args;
-                            Ty::enumeration(nominal)
-                        }
-                        TyKind::Trait(mut nominal)
-                            if nominal.arguments.len() == args.len()
-                                && (!nominal.arguments.is_empty() || has_bindings)
-                                && !arguments.positional_after_binding()
-                                && (!callable_syntax
-                                    || Protocol::from_definition(&nominal.declaration)
-                                        == Some(Protocol::Fn)) =>
-                        {
-                            nominal.arguments = args;
-                            let mut valid = true;
-                            for (member, value) in resolved_bindings {
-                                let Some((id, name)) = associated_member(
-                                    context.declarations,
-                                    &nominal.declaration,
-                                    member,
-                                ) else {
-                                    valid = false;
-                                    continue;
-                                };
-                                valid &= associated::member_arity(
-                                    module,
-                                    context.declarations,
-                                    &nominal.declaration,
-                                    name,
-                                ) == Some(0)
-                                    && nominal.associated_types.insert(id, value).is_none();
+                    None => {
+                        let mut kind = reference.ty.into_kind();
+                        match &mut kind {
+                            TyKind::Struct(nominal)
+                            | TyKind::ValueStruct(nominal)
+                            | TyKind::Enum(nominal)
+                                if !nominal.arguments.is_empty()
+                                    && nominal.arguments.len() == args.len()
+                                    && !has_bindings =>
+                            {
+                                nominal.arguments = args;
+                                Ty::new(kind)
                             }
-                            if valid {
-                                Ty::interface(nominal)
-                            } else {
-                                Ty::error()
+                            TyKind::Trait(nominal)
+                                if nominal.arguments.len() == args.len()
+                                    && (!nominal.arguments.is_empty() || has_bindings)
+                                    && !arguments.positional_after_binding()
+                                    && (!callable_syntax
+                                        || Protocol::from_definition(&nominal.declaration)
+                                            == Some(Protocol::Fn)) =>
+                            {
+                                nominal.arguments = args;
+                                let mut valid = true;
+                                for (member, value) in resolved_bindings {
+                                    let Some((id, name)) = associated_member(
+                                        context.declarations,
+                                        &nominal.declaration,
+                                        member,
+                                    ) else {
+                                        valid = false;
+                                        continue;
+                                    };
+                                    valid &= associated::member_arity(
+                                        module,
+                                        context.declarations,
+                                        &nominal.declaration,
+                                        name,
+                                    ) == Some(0)
+                                        && nominal.associated_types.insert(id, value).is_none();
+                                }
+                                if valid { Ty::new(kind) } else { Ty::error() }
                             }
+                            _ => Ty::error(),
                         }
-                        _ => Ty::error(),
-                    },
+                    }
                 }
             }
         }

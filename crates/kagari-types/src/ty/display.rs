@@ -78,6 +78,7 @@ impl Ty {
                     TyKind::Host(nominal)
                     | TyKind::NativeObject(nominal)
                     | TyKind::Struct(nominal)
+                    | TyKind::ValueStruct(nominal)
                     | TyKind::Enum(nominal)
                     | TyKind::Trait(nominal) => {
                         if !nominal.arguments.is_empty() || !nominal.associated_types.is_empty() {

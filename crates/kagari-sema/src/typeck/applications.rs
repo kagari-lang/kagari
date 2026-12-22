@@ -139,9 +139,12 @@ fn validate_shape(
                 trait_shape(instance)?;
                 Some(instance)
             }
-            TyKind::NativeObject(instance) | TyKind::Struct(instance) | TyKind::Enum(instance) => {
+            TyKind::NativeObject(instance)
+            | TyKind::Struct(instance)
+            | TyKind::ValueStruct(instance)
+            | TyKind::Enum(instance) => {
                 let arity = match ty.kind() {
-                    TyKind::Struct(_) => catalog
+                    TyKind::Struct(_) | TyKind::ValueStruct(_) => catalog
                         .structure(&instance.declaration)
                         .map(|contract| contract.generic_params.len()),
                     TyKind::Enum(_) => catalog
@@ -401,7 +404,7 @@ fn application_contract<'a>(
         TyKind::NativeObject(_) => catalog
             .native_type(id)
             .map(|s| (s.generic_params.as_slice(), &s.bounds)),
-        TyKind::Struct(_) => catalog
+        TyKind::Struct(_) | TyKind::ValueStruct(_) => catalog
             .structure(id)
             .map(|s| (s.generic_params.as_slice(), &s.bounds)),
         TyKind::Enum(_) => catalog
@@ -555,6 +558,7 @@ fn validate_inner(
             }
             TyKind::NativeObject(instance)
             | TyKind::Struct(instance)
+            | TyKind::ValueStruct(instance)
             | TyKind::Enum(instance)
             | TyKind::Trait(instance) => {
                 let contract = application_contract(catalog, ty, instance);

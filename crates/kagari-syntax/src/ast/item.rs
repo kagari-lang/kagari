@@ -446,9 +446,12 @@ node!(
     /// For `struct Point<T> { val x: T }`, `name` is `Point`, `generics` is
     /// `Some(GenericParamList(T))`, and `fields` contains a [`FieldList`] node.
     /// The list owns the braces; each field owns its own attributes and visibility.
+    /// In `pub value struct Point {}`, `value_keyword` is the contextual identifier
+    /// between visibility and `keyword`. Ordinary structs leave it absent.
     StructDef {
         attributes: Attributes,
         visibility: Visibility,
+        value_keyword: Option<Token<tokens::ValueModifier>>,
         keyword: Required<Token<tokens::StructKw>>,
         name: Required<Name>,
         generics: Option<Box<GenericParamList>>,

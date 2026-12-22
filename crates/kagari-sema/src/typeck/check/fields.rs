@@ -23,22 +23,42 @@ pub(super) fn check(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    for (name, generic_params, fields) in module
+    for (name, generic_params, fields, is_value) in module
         .headers
         .structs
         .iter()
-        .map(|item| (&item.name, &item.generic_params, &item.fields))
+        .map(|item| {
+            (
+                &item.name,
+                &item.generic_params,
+                &item.fields,
+                item.is_value,
+            )
+        })
         .chain(
             module
                 .headers
                 .native_types
                 .iter()
-                .map(|item| (&item.name, &item.generic_params, &item.fields)),
+                .map(|item| (&item.name, &item.generic_params, &item.fields, false)),
         )
     {
         let mut field_names = HashMap::default();
         for field in fields {
             cancel.check()?;
+            if is_value && field.writeability.is_var() {
+                diagnostics.push(
+                    Diagnostic::error(DiagnosticKind::InvalidValueStruct {
+                        name: name.clone(),
+                        reason: "fields must be declared with `val`",
+                    })
+                    .with_span(
+                        module
+                            .field_binding_span(field.id)
+                            .expect("explicit var field"),
+                    ),
+                );
+            }
             field_names
                 .entry(&field.name)
                 .and_modify(|&mut first| {

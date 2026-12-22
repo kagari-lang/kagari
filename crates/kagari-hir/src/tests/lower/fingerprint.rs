@@ -153,3 +153,29 @@ fn items_fingerprint_changes_with_order_and_header_metadata() {
     let text = edit(&text, "    type Item<T:", "    #[meta]\n    type Item<T:");
     assert_ne!(expected, fingerprint(&text));
 }
+
+#[test]
+fn value_modifier_changes_an_all_val_header_and_retains_token_sites() {
+    let source = edit(SOURCE, "pub var value", "pub val value");
+    let ordinary = lower_ok(&source);
+    let record = &ordinary.module.headers.structs[0];
+    assert!(!record.is_value);
+    assert_eq!(ordinary.module.value_modifier_span(record.id), None);
+
+    let source = edit(&source, "struct Record", "value struct Record");
+    let value = lower_ok(&source);
+    let record = &value.module.headers.structs[0];
+    assert!(record.is_value);
+    assert_ne!(
+        ordinary.module.items_fingerprint(),
+        value.module.items_fingerprint()
+    );
+    let modifier = value.module.value_modifier_span(record.id).unwrap();
+    assert_eq!(modifier.start, source.find("value struct").unwrap());
+    assert_eq!(&source[modifier.start..modifier.end], "value");
+    let binding = value
+        .module
+        .field_binding_span(record.fields[0].id)
+        .unwrap();
+    assert_eq!(&source[binding.start..binding.end], "val");
+}

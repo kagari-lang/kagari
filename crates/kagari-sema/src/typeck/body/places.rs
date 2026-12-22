@@ -385,7 +385,7 @@ impl<'a> BodyChecker<'a> {
 
     fn receiver_fields<'b>(&'b self, receiver: &'b Ty) -> Option<ReceiverFields<'b>> {
         let (arguments, generic_params, fields) = match receiver.kind() {
-            TyKind::Struct(id) => {
+            TyKind::Struct(id) | TyKind::ValueStruct(id) => {
                 let owner = self.queries().struct_signature(&id.declaration)?;
                 (
                     id.arguments.as_slice(),

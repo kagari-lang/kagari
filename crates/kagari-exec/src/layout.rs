@@ -272,6 +272,7 @@ pub fn validate_enum_layouts(
             TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push((ty, schema)),
 
             TyKind::Struct(instance)
+            | TyKind::ValueStruct(instance)
             | TyKind::NativeObject(instance)
             | TyKind::Enum(instance)
             | TyKind::Trait(instance) => {
@@ -284,7 +285,7 @@ pub fn validate_enum_layouts(
                 );
                 let id = &instance.declaration;
                 let kind = match ty.kind() {
-                    TyKind::Struct(_) => DefinitionKind::Struct,
+                    TyKind::Struct(_) | TyKind::ValueStruct(_) => DefinitionKind::Struct,
                     TyKind::NativeObject(_) => DefinitionKind::NativeType,
                     TyKind::Enum(_) => DefinitionKind::Enum,
                     _ => DefinitionKind::Trait,

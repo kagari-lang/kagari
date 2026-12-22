@@ -36,6 +36,7 @@ impl ShapeBudget {
             TyKind::Function { params, .. } => params.len().saturating_add(1),
             TyKind::Host(nominal)
             | TyKind::Struct(nominal)
+            | TyKind::ValueStruct(nominal)
             | TyKind::NativeObject(nominal)
             | TyKind::Enum(nominal) => {
                 if !nominal.associated_types.is_empty() {
@@ -98,6 +99,7 @@ impl ShapeBudget {
             }
             TyKind::Host(nominal)
             | TyKind::Struct(nominal)
+            | TyKind::ValueStruct(nominal)
             | TyKind::NativeObject(nominal)
             | TyKind::Enum(nominal)
             | TyKind::Trait(nominal) => self.nominal_children(nominal, depth + 1, cancel)?,

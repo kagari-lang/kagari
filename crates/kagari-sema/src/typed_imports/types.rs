@@ -201,7 +201,10 @@ impl TypeSurfaceData<'_> {
             SourceItem::TypeAlias(_) => Ty::error(),
             _ if native_type.is_some() => native_type.clone()?.apply(&nominal.arguments)?,
             SourceItem::NativeType(_) => Ty::native_object(nominal),
-            SourceItem::Struct(_) => Ty::structure(nominal),
+            SourceItem::Struct(id) => Ty::script_struct(
+                nominal,
+                module.lowered.module.headers.structs[id.index()].is_value,
+            ),
             SourceItem::Enum(_) => Ty::enumeration(nominal),
             SourceItem::Trait(_) => Ty::interface(nominal),
             _ => return None,

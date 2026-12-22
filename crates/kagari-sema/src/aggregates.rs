@@ -114,6 +114,8 @@ pub struct InherentMethodSignature {
 /// Shared nominal struct contract with typed field slots and generic requirements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructSignature {
+    /// All applications of a value declaration lack object identity.
+    pub is_value: bool,
     /// Canonical semantic definition identity used as the catalog key.
     pub id: DefinitionId,
     /// Generic binders in declaration order, identified by owner and position.
@@ -641,6 +643,7 @@ impl ModuleBuilder {
             self.indexes.structures.insert(
                 id.clone(),
                 Arc::new(StructSignature {
+                    is_value: structure.is_value,
                     id: id.clone(),
                     generic_params: declarations.parameters_of(id),
                     bounds: signatures

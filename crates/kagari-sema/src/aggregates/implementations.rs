@@ -384,6 +384,7 @@ impl<'a> CatalogView<'a> {
                     | TyKind::Trait(_)
                     | TyKind::NativeObject(_)
                     | TyKind::Struct(_)
+                    | TyKind::ValueStruct(_)
                     | TyKind::Enum(_)
             ) && let Some(interface) = &interface
             {
@@ -1119,9 +1120,10 @@ fn occurs_in_constructor(parameter: &Ty, ty: &Ty) -> bool {
             return true;
         }
         match ty.kind() {
-            TyKind::NativeObject(n) | TyKind::Struct(n) | TyKind::Enum(n) => {
-                pending.extend(&n.arguments)
-            }
+            TyKind::NativeObject(n)
+            | TyKind::Struct(n)
+            | TyKind::ValueStruct(n)
+            | TyKind::Enum(n) => pending.extend(&n.arguments),
             TyKind::Tuple(items) => pending.extend(items),
             TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
 

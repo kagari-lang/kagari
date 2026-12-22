@@ -242,6 +242,7 @@ impl HeaderEncoder<'_> {
             Item::Struct(id) => {
                 self.tag(6);
                 let item = &headers.structs[id.index()];
+                self.tag(u8::from(item.is_value));
                 self.name(item.visibility, &item.name);
                 self.generics(&item.generic_params, &item.bounds);
                 self.sequence(item.fields.iter(), Self::field);

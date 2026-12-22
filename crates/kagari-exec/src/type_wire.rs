@@ -63,7 +63,7 @@ enum Node {
         )]
         bindings: Vec<PortableDefinitionRef>,
     },
-    // The retired reference node occupied tag 13. Leave it unassigned.
+    ValueStruct(PortableDefinitionRef, u32),
 }
 
 /// Codec-owned flat records. References are local to the enclosing file table.
@@ -187,6 +187,10 @@ fn wire_nodes(
                     )
                 }
             }
+            TyKind::ValueStruct(ty) => {
+                pending.extend(ty.arguments.iter().rev().map(|ty| (ty, depth + 1)));
+                Node::ValueStruct(convert(&ty.declaration)?, ty.arguments.len() as u32)
+            }
             TyKind::Enum(ty) => {
                 pending.extend(ty.arguments.iter().rev().map(|ty| (ty, depth + 1)));
                 Node::Enum(convert(&ty.declaration)?, ty.arguments.len() as u32)
@@ -259,6 +263,11 @@ fn build(
         Node::Array => Ty::array(Box::new(build(nodes, depth + 1, decoding, cancel)?)),
 
         Node::Struct(id, count) => Ty::structure(NominalTy {
+            associated_types: Default::default(),
+            declaration: convert(id)?,
+            arguments: children(nodes, count, depth, decoding, cancel)?,
+        }),
+        Node::ValueStruct(id, count) => Ty::value_struct(NominalTy {
             associated_types: Default::default(),
             declaration: convert(id)?,
             arguments: children(nodes, count, depth, decoding, cancel)?,

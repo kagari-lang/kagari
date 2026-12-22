@@ -102,7 +102,7 @@ impl Parser<'_> {
                 TokenKind::StructKw => AttributedItemKind::ModifiedStruct { modifier_index },
                 _ => AttributedItemKind::UnrecognizedPrefixedItem,
             },
-            TokenKind::Ident if self.token_text(modifier_index) == "host" => {
+            TokenKind::Ident if matches!(self.token_text(modifier_index), "host" | "value") => {
                 if self.nth_nontrivia_kind_from(&mut cursor) == Some(TokenKind::StructKw) {
                     AttributedItemKind::ModifiedStruct { modifier_index }
                 } else {

@@ -238,7 +238,7 @@ impl<'a> BodyChecker<'a> {
                     self.check_named_pattern(pattern, path, fields, has_rest, expected, env);
                     return;
                 }
-                let TyKind::Struct(owner) = expected.kind() else {
+                let (TyKind::Struct(owner) | TyKind::ValueStruct(owner)) = expected.kind() else {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
                             expected: self.declarations.display_type(expected),
@@ -372,11 +372,14 @@ impl<'a> BodyChecker<'a> {
             PatternKind::Struct { path, .. } => {
                 let declaration = self.resolve_struct_id(path)?;
                 let structure = self.queries().struct_signature(&declaration)?;
-                Some(Ty::structure(NominalTy {
-                    declaration,
-                    arguments: vec![expected.clone(); structure.generic_params.len()],
-                    associated_types: Default::default(),
-                }))
+                Some(Ty::script_struct(
+                    NominalTy {
+                        declaration,
+                        arguments: vec![expected.clone(); structure.generic_params.len()],
+                        associated_types: Default::default(),
+                    },
+                    structure.is_value,
+                ))
             }
             PatternKind::Or(alternatives) => alternatives
                 .first()

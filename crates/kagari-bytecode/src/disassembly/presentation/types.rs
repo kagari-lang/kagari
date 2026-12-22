@@ -79,6 +79,10 @@ impl DisplayContext {
                 output.push_str("struct ");
                 self.push_nominal(output, nominal);
             }
+            TyKind::ValueStruct(nominal) => {
+                output.push_str("value struct ");
+                self.push_nominal(output, nominal);
+            }
             TyKind::NativeObject(nominal) => {
                 output.push_str("native_object ");
                 self.push_nominal(output, nominal);

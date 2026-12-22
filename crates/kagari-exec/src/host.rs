@@ -87,6 +87,7 @@ pub fn type_references<'ty>(
             TyKind::Array(ty) => pending.push(ty),
             TyKind::NativeObject(ty)
             | TyKind::Struct(ty)
+            | TyKind::ValueStruct(ty)
             | TyKind::Enum(ty)
             | TyKind::Trait(ty) => {
                 pending.extend(&ty.arguments);

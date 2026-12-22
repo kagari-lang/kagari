@@ -251,11 +251,13 @@ impl AggregateCatalog {
 
 impl Header<'_> {
     fn permutes(&self, receiver: &Ty) -> bool {
-        let (TyKind::Struct(owner) | TyKind::Enum(owner)) = receiver.kind() else {
+        let (TyKind::Struct(owner) | TyKind::ValueStruct(owner) | TyKind::Enum(owner)) =
+            receiver.kind()
+        else {
             unreachable!("derived receiver")
         };
         self.members.iter().any(|seed| {
-            matches!(seed.ty.kind(), TyKind::Struct(n) | TyKind::Enum(n)
+            matches!(seed.ty.kind(), TyKind::Struct(n) | TyKind::ValueStruct(n) | TyKind::Enum(n)
                 if n.declaration == owner.declaration && seed.ty != *receiver
                 && n.arguments.iter().all(|arg| matches!(arg.kind(), TyKind::Parameter(_))))
         })

@@ -377,6 +377,7 @@ impl<'a, 'b> Transform<'a, 'b> {
             TyKind::Array(ty) => Ty::array(Box::new(self.visit(ty, depth + 1, replace)?)),
 
             TyKind::Struct(ty) => Ty::structure(self.nominal(ty, depth, replace)?),
+            TyKind::ValueStruct(ty) => Ty::value_struct(self.nominal(ty, depth, replace)?),
             TyKind::NativeObject(ty) => Ty::native_object(self.nominal(ty, depth, replace)?),
             TyKind::Enum(ty) => Ty::enumeration(self.nominal(ty, depth, replace)?),
             TyKind::Trait(ty) => Ty::interface(self.nominal(ty, depth, replace)?),

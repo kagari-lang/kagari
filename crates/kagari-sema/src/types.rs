@@ -294,6 +294,7 @@ impl TyExt for Ty {
             match ty.kind() {
                 TyKind::NativeObject(nominal)
                 | TyKind::Struct(nominal)
+                | TyKind::ValueStruct(nominal)
                 | TyKind::Enum(nominal)
                 | TyKind::Trait(nominal) => {
                     pending.extend(&nominal.arguments);
@@ -361,6 +362,7 @@ impl TyExt for Ty {
                 TyKind::Tuple(items) => pending.extend(items),
                 TyKind::NativeObject(ty)
                 | TyKind::Struct(ty)
+                | TyKind::ValueStruct(ty)
                 | TyKind::Enum(ty)
                 | TyKind::Trait(ty) => {
                     pending.extend(&ty.arguments);
@@ -422,6 +424,7 @@ impl TyExt for Ty {
                 }
                 (TyKind::NativeObject(left), TyKind::NativeObject(right))
                 | (TyKind::Struct(left), TyKind::Struct(right))
+                | (TyKind::ValueStruct(left), TyKind::ValueStruct(right))
                 | (TyKind::Enum(left), TyKind::Enum(right))
                 | (TyKind::Trait(left), TyKind::Trait(right)) => {
                     if left.declaration != right.declaration

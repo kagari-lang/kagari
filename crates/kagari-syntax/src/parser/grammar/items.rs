@@ -73,7 +73,7 @@ impl Parser<'_> {
     fn parse_item(&mut self) -> Option<Item> {
         let kind = match self.attributed_item_head() {
             Some(ModifiedStruct { modifier_index }) => {
-                return Some(self.parse_modified_struct(modifier_index));
+                return Some(self.parse_struct(Some(modifier_index)));
             }
             Some(UnrecognizedPrefixedItem) => {
                 let mark = self.begin();
@@ -95,7 +95,7 @@ impl Parser<'_> {
             },
             Some(TokenKind::ConstKw) => Some(Item::ConstDef(Box::new(self.parse_const(false)))),
             Some(TokenKind::StaticKw) => Some(Item::StaticDef(Box::new(self.parse_static()))),
-            Some(TokenKind::StructKw) => Some(Item::StructDef(Box::new(self.parse_struct()))),
+            Some(TokenKind::StructKw) => Some(self.parse_struct(None)),
             Some(TokenKind::EnumKw) => Some(Item::EnumDef(Box::new(self.parse_enum()))),
             Some(TokenKind::TraitKw) => Some(Item::TraitDef(Box::new(self.parse_trait()))),
             Some(TokenKind::ImplKw) if !self.at(TokenKind::PubKw) => {
@@ -363,26 +363,71 @@ impl Parser<'_> {
         )
     }
 
-    fn parse_struct(&mut self) -> StructDef {
+    fn parse_struct(&mut self, modifier_index: Option<usize>) -> Item {
         let mark = self.begin();
         let attributes = self.parse_attributes();
         let visibility = self.parse_visibility();
+        // Prefix recovery can leave us elsewhere or stop with an unparsed suffix.
+        // Consume only the exact modifier selected by lookahead.
+        let (value_keyword, provider) = match modifier_index {
+            None => (None, None),
+            Some(i) if self.cursor() == i && self.at(TokenKind::NativeKw) => {
+                (None, Some(NativeTypeModifier::Native(self.take())))
+            }
+            Some(i) if self.cursor() == i && self.at(TokenKind::Ident) => {
+                if self.token_text(i) == "value" {
+                    (Some(self.take()), None)
+                } else {
+                    (None, Some(NativeTypeModifier::Host(self.take())))
+                }
+            }
+            Some(_) => {
+                self.recover_unrecognized_item();
+                return Item::Error(self.end(mark));
+            }
+        };
         let keyword = self.expect(TokenKind::StructKw, DiagnosticKind::ExpectedStructKeyword);
         let name = self.parse_name(DiagnosticKind::ExpectedStructName);
         let generics = self.parse_generic_params();
+        if let Some(modifier) = provider {
+            let bounds = self.eat(TokenKind::Colon).map(|colon| Supertraits {
+                colon,
+                bounds: self.parse_trait_bound_list().node,
+            });
+            let where_clause = self.parse_where_clause();
+            let fields = self.at(TokenKind::LBrace).then(|| self.parse_fields());
+            let terminator = fields
+                .is_none()
+                .then(|| self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator));
+            let site = self.end(mark);
+            return Item::NativeTypeDef(Box::new(NativeTypeDef {
+                site,
+                attributes,
+                visibility,
+                modifier,
+                keyword,
+                name,
+                generics,
+                bounds,
+                where_clause,
+                fields,
+                terminator,
+            }));
+        }
         let where_clause = self.parse_where_clause();
         let fields = Required::Present(self.parse_fields());
         let site = self.end(mark);
-        StructDef {
+        Item::StructDef(Box::new(StructDef {
             site,
             attributes,
             visibility,
+            value_keyword,
             keyword,
             name,
             generics,
             where_clause,
             fields,
-        }
+        }))
     }
 
     fn parse_fields(&mut self) -> FieldList {
@@ -560,52 +605,6 @@ impl Parser<'_> {
             target,
             terminator,
         }
-    }
-
-    fn parse_modified_struct(&mut self, modifier_index: usize) -> Item {
-        let mark = self.begin();
-        let attributes = self.parse_attributes();
-        let visibility = self.parse_visibility();
-        // Only consume the exact token selected by lookahead. Prefix recovery
-        // can leave us elsewhere or stop with an unparsed suffix.
-        let modifier = match self.current_kind() {
-            TokenKind::NativeKw if self.cursor() == modifier_index => {
-                NativeTypeModifier::Native(self.take())
-            }
-            TokenKind::Ident if self.cursor() == modifier_index => {
-                NativeTypeModifier::Host(self.take())
-            }
-            _ => {
-                self.recover_unrecognized_item();
-                return Item::Error(self.end(mark));
-            }
-        };
-        let keyword = self.expect(TokenKind::StructKw, DiagnosticKind::ExpectedStructKeyword);
-        let name = self.parse_name(DiagnosticKind::ExpectedStructName);
-        let generics = self.parse_generic_params();
-        let bounds = self.eat(TokenKind::Colon).map(|colon| Supertraits {
-            colon,
-            bounds: self.parse_trait_bound_list().node,
-        });
-        let where_clause = self.parse_where_clause();
-        let fields = self.at(TokenKind::LBrace).then(|| self.parse_fields());
-        let terminator = fields
-            .is_none()
-            .then(|| self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator));
-        let site = self.end(mark);
-        Item::NativeTypeDef(Box::new(NativeTypeDef {
-            site,
-            attributes,
-            visibility,
-            modifier,
-            keyword,
-            name,
-            generics,
-            bounds,
-            where_clause,
-            fields,
-            terminator,
-        }))
     }
 
     fn parse_use(&mut self) -> UseDecl {

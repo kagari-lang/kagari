@@ -365,6 +365,10 @@ impl Digest<'_> {
                 self.hash.number(8);
                 self.nominal(item)?;
             }
+            TyKind::ValueStruct(item) => {
+                self.hash.number(13);
+                self.nominal(item)?;
+            }
             TyKind::NativeObject(item) => {
                 self.hash.number(9);
                 self.nominal(item)?;

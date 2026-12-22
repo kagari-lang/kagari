@@ -505,6 +505,39 @@ fn participation_changes_invalidate_even_unchanged_bodies() {
 }
 
 #[test]
+fn category_only_edit_invalidates_identity_on_an_imported_alias() {
+    let mut sources = SourceDatabase::default();
+    let original = "pub struct Token<T> { pub val data: T } pub type Key = Token<i32>;";
+    insert_import_test_source(&mut sources, "provider", original);
+    let client = insert_import_test_source(
+        &mut sources,
+        "client",
+        "use pkg::provider::Key; fn same(a: Key, b: Key) -> bool { a === b }",
+    );
+    let mut db = SemanticDb::default();
+    let diagnostics = |db: &mut SemanticDb, sources: &SourceDatabase| {
+        snapshot(db, sources)
+            .diagnostics(client, &Default::default())
+            .unwrap()
+    };
+    let initial = diagnostics(&mut db, &sources);
+    assert!(initial.is_empty(), "{initial:?}");
+    sources
+        .set(
+            "mem://provider",
+            original.replace("pub struct", "pub value struct"),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let changed = diagnostics(&mut db, &sources);
+    assert_eq!(changed, diagnostics(&mut SemanticDb::default(), &sources));
+    assert!(
+        matches!(changed.as_slice(), [error] if matches!(error.kind, DiagnosticKind::BinaryOperandTypeMismatch { operator: "===", .. })),
+        "{changed:?}"
+    );
+}
+
+#[test]
 fn cached_argument_evidence_follows_the_current_parameter_site() {
     let mut sources = SourceDatabase::default();
     let provider =

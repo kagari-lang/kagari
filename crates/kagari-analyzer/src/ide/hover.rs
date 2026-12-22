@@ -67,7 +67,9 @@ pub fn hover_at(
     let target = queries.cursor_target(module, query.as_ref(), offset, cancel)?;
     if let Some(CursorTarget::Derived(declaration, implementation, supplier)) = &target {
         // An inferred receiver can be private even though its method is callable.
-        let (TyKind::Struct(owner) | TyKind::Enum(owner)) = implementation.for_type.kind() else {
+        let (TyKind::Struct(owner) | TyKind::ValueStruct(owner) | TyKind::Enum(owner)) =
+            implementation.for_type.kind()
+        else {
             unreachable!("checked derive receiver")
         };
         let mut header =

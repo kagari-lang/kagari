@@ -78,6 +78,7 @@ fn push_children(left: &Ty, right: &Ty, pending: &mut SmallVec<[(Ty, Ty); 8]>) -
     let mut push = |a: &Ty, b: &Ty| pending.push((a.clone(), b.clone()));
     match (left.kind(), right.kind()) {
         (TyKind::Struct(a), TyKind::Struct(b))
+        | (TyKind::ValueStruct(a), TyKind::ValueStruct(b))
         | (TyKind::NativeObject(a), TyKind::NativeObject(b))
         | (TyKind::Enum(a), TyKind::Enum(b))
         | (TyKind::Trait(a), TyKind::Trait(b))

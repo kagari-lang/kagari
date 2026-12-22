@@ -141,10 +141,20 @@ fn type_aliases_do_not_replace_associated_types() {
 
 #[test]
 fn parses_struct_definition_with_fields() {
-    let module = common::parse_ok("struct Player { val hp: i32, pub var name: string }");
+    let module = common::parse_ok(
+        "#[tag] pub(crate) value /* gap */ struct Player { val value: i32, pub var name: string }",
+    );
 
     let struct_def = common::first_struct(&module);
 
+    assert_eq!(struct_def.visibility(), VisibilityKind::PublicCrate);
+    let modifier = struct_def.value_modifier_span().unwrap();
+    assert_eq!(modifier.start, module.text().find("value").unwrap());
+    assert_eq!(&module.text()[modifier.start..modifier.end], "value");
+    assert_eq!(
+        common::grammar_text(NodeRef::from(struct_def)),
+        "#[tag]pub(crate)valuestructPlayer{valvalue:i32,pubvarname:string}"
+    );
     assert_eq!(struct_def.name_text().as_deref(), Some("Player"));
 
     let field_list = struct_def.field_list().expect("expected field list");
@@ -152,7 +162,7 @@ fn parses_struct_definition_with_fields() {
 
     assert_eq!(fields.len(), 2);
     assert!(fields[0].is_val());
-    assert_eq!(fields[0].name_text().as_deref(), Some("hp"));
+    assert_eq!(fields[0].name_text().as_deref(), Some("value"));
     assert_eq!(
         fields[0].ty().and_then(common::type_name).as_deref(),
         Some("i32")

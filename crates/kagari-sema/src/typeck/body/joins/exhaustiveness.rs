@@ -439,7 +439,7 @@ impl Coverage<'_, '_> {
                         .collect();
                 }
             }
-            TyKind::Struct(owner) => {
+            TyKind::Struct(owner) | TyKind::ValueStruct(owner) => {
                 if let Some(sig) = self.checker.queries().struct_signature(&owner.declaration) {
                     let subst = substitution(owner, &sig.generic_params);
                     return vec![(
@@ -587,7 +587,7 @@ impl Coverage<'_, '_> {
             TyKind::Builtin(BuiltinType::Never) => Ok(true),
             TyKind::Tuple(types) => self.empty_product(types, empty_params, visiting),
             TyKind::Parameter(param) => Ok(empty_params.contains(param)),
-            TyKind::Enum(owner) | TyKind::Struct(owner)
+            TyKind::Enum(owner) | TyKind::Struct(owner) | TyKind::ValueStruct(owner)
                 if visiting.len() < 32 && !visiting.contains(&owner.declaration) =>
             {
                 // Inhabitation depends on whether each parameter has values, not

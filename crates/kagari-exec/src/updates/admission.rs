@@ -98,7 +98,10 @@ fn validate_selections(
             CallRequirement::Construction(root) => root,
             CallRequirement::Direct(_) | CallRequirement::Native(_) => continue,
             CallRequirement::Layout(ty)
-                if matches!(ty.kind(), TyKind::Struct(_) | TyKind::Enum(_)) =>
+                if matches!(
+                    ty.kind(),
+                    TyKind::Struct(_) | TyKind::ValueStruct(_) | TyKind::Enum(_)
+                ) =>
             {
                 continue;
             }

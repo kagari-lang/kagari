@@ -179,6 +179,7 @@ pub(crate) fn expansion_size(
             TyKind::Array(item) | TyKind::Range(item, _) => push(item),
 
             TyKind::Struct(nominal)
+            | TyKind::ValueStruct(nominal)
             | TyKind::Enum(nominal)
             | TyKind::Trait(nominal)
             | TyKind::NativeObject(nominal) => {

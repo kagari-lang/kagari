@@ -1188,6 +1188,7 @@ fn instantiate(
 
         TyKind::NativeObject(nominal)
         | TyKind::Struct(nominal)
+        | TyKind::ValueStruct(nominal)
         | TyKind::Enum(nominal)
         | TyKind::Trait(nominal) => {
             let instance = NominalTy {
@@ -1206,6 +1207,7 @@ fn instantiate(
             match ty.kind() {
                 TyKind::NativeObject(_) => Ty::native_object(instance),
                 TyKind::Struct(_) => Ty::structure(instance),
+                TyKind::ValueStruct(_) => Ty::value_struct(instance),
                 TyKind::Enum(_) => Ty::enumeration(instance),
                 _ => Ty::interface(instance),
             }

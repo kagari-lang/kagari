@@ -295,6 +295,7 @@ impl TypeRenderer<'_> {
             )),
             TyKind::Host(ty)
             | TyKind::Struct(ty)
+            | TyKind::ValueStruct(ty)
             | TyKind::NativeObject(ty)
             | TyKind::Enum(ty)
             | TyKind::Trait(ty) => self.nominal(ty, method),

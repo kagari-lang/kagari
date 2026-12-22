@@ -220,6 +220,8 @@ markers!(
     NativeKw,
     /// The contextual identifier `host` before `struct` in an item declaration.
     HostModifier,
+    /// The contextual identifier `value` before `struct` in a Script declaration.
+    ValueModifier,
     /// The `fn` keyword introducing a function declaration or function type.
     FnKw,
     /// The `mod` keyword introducing a module declaration.

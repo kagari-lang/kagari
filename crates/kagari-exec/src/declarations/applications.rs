@@ -68,7 +68,7 @@ where
             }
             remaining -= 1;
             match ty.kind() {
-                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                TyKind::ValueStruct(_) | TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                     return Err(TypeTransformError::InvalidContract);
                 }
                 TyKind::Projection {

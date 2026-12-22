@@ -49,7 +49,10 @@ impl CatalogView<'_> {
         // Only a direct nominal Debug call can select another generated
         // body. Automatic tuple formatting never dispatches on its elements.
         if protocol == Some(Protocol::Debug)
-            && !matches!(receiver.kind(), TyKind::Struct(_) | TyKind::Enum(_))
+            && !matches!(
+                receiver.kind(),
+                TyKind::Struct(_) | TyKind::ValueStruct(_) | TyKind::Enum(_)
+            )
         {
             return Ok(DeriveDependencies::default());
         }

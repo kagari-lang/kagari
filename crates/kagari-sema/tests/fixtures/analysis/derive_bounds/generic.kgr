@@ -2,7 +2,7 @@ use core::cmp::PartialEq;
 use core::hash::Hash;
 
 #[derive(PartialEq, Eq, Hash)]
-struct Key<T, Phantom> {
+value struct Key<T, Phantom> {
     val key: T,
 }
 
@@ -45,7 +45,7 @@ impl<T> Source for Supply<T> {
 }
 
 #[derive(Hash)]
-struct Projected<S: Source> {
+value struct Projected<S: Source> {
     val data: S::Output,
 }
 

@@ -199,7 +199,7 @@ fn pattern_owner<'a>(
 
 fn as_struct(ty: &Ty) -> Option<&NominalTy> {
     match ty.kind() {
-        TyKind::Struct(structure) => Some(structure),
+        TyKind::Struct(structure) | TyKind::ValueStruct(structure) => Some(structure),
         _ => None,
     }
 }

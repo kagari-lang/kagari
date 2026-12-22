@@ -169,6 +169,7 @@ fn label(view: &ProjectView, body: &BodyView<'_>, offset: usize, ty: &Ty) -> Opt
     let id = match ty.kind() {
         TyKind::Host(ty)
         | TyKind::Struct(ty)
+        | TyKind::ValueStruct(ty)
         | TyKind::NativeObject(ty)
         | TyKind::Enum(ty)
         | TyKind::Trait(ty) => Some(DeclarationId::Definition(ty.declaration.clone())),

@@ -370,7 +370,10 @@ fn intrinsic_shape_holds(
                 }
             }
             TyKind::Enum(_) | TyKind::Host(_) if protocol == Protocol::Debug => {}
-            TyKind::NativeObject(_) | TyKind::Struct(_) | TyKind::Array(_)
+            TyKind::NativeObject(_)
+            | TyKind::Struct(_)
+            | TyKind::ValueStruct(_)
+            | TyKind::Array(_)
                 if protocol == Protocol::Debug => {}
             TyKind::Tuple(elements) if protocol != Protocol::Display => {
                 pending.extend(elements.iter().cloned().map(|ty| (ty, depth + 1)))

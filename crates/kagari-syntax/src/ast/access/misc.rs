@@ -277,6 +277,11 @@ impl<'a> Ast<'a, Field> {
     required_child!(name, Name, name);
     required_child!(ty, TypeSyntax, ty);
 
+    /// Exact `val` or `var` token. Absent if recovery skipped the binding.
+    pub fn binding_span(self) -> Option<Span> {
+        Some(self.with(&self.node.binding.as_ref()?.token).body_span())
+    }
+
     pub fn name_text(self) -> Option<String> {
         self.name()?.text()
     }

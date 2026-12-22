@@ -1042,6 +1042,7 @@ pub(crate) fn possibly_overlapping_impls(left: &Ty, right: &Ty) -> bool {
     }
     match (left.kind(), right.kind()) {
         (TyKind::Struct(left), TyKind::Struct(right))
+        | (TyKind::ValueStruct(left), TyKind::ValueStruct(right))
         | (TyKind::Enum(left), TyKind::Enum(right)) => left.declaration == right.declaration,
 
         (TyKind::Tuple(left), TyKind::Tuple(right)) => left.len() == right.len(),

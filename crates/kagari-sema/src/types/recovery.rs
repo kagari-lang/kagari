@@ -66,6 +66,7 @@ fn pair_children<'a>(left: &'a Ty, right: &'a Ty, pending: &mut Vec<Step<'a>>) {
         }
         (TyKind::NativeObject(left), TyKind::NativeObject(right))
         | (TyKind::Struct(left), TyKind::Struct(right))
+        | (TyKind::ValueStruct(left), TyKind::ValueStruct(right))
         | (TyKind::Enum(left), TyKind::Enum(right))
         | (TyKind::Trait(left), TyKind::Trait(right))
             if left.declaration == right.declaration

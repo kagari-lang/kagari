@@ -345,6 +345,8 @@ fn unrecognized_declaration_heads_do_not_promote_the_tail_to_an_item() {
     for rejected in [
         "native type Rejected = fn(i32) -> i32;",
         "#[tag] pub(crate) host native struct Rejected { var field: i32 }",
+        "native value struct Rejected;",
+        "value host struct Rejected { val field: i32 }",
     ] {
         let text = format!("{rejected} host struct Healthy;");
         let parsed = common::parse(&text);

@@ -34,6 +34,7 @@ pub(crate) fn type_head(ty: &Ty) -> Option<TypeHead> {
         TyKind::Builtin(kind) => TypeHead::Builtin(*kind),
         TyKind::Host(ty)
         | TyKind::Struct(ty)
+        | TyKind::ValueStruct(ty)
         | TyKind::Enum(ty)
         | TyKind::NativeObject(ty)
         | TyKind::Trait(ty) => TypeHead::Nominal(ty.declaration.clone()),

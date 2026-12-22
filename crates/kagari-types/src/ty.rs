@@ -94,6 +94,8 @@ pub enum TyKind {
     Array(Box<Ty>),
 
     Struct(NominalTy),
+    /// A nominal immutable product with no object identity.
+    ValueStruct(NominalTy),
     /// A nominal script-heap object backed by a registered traced Rust payload.
     NativeObject(NominalTy),
     Enum(NominalTy),
@@ -229,6 +231,19 @@ impl Ty {
         Self::allocate(TyKind::Struct(ty))
     }
 
+    pub fn value_struct(ty: NominalTy) -> Self {
+        Self::allocate(TyKind::ValueStruct(ty))
+    }
+
+    /// Apply the category from the declaring Script header or signature.
+    pub fn script_struct(ty: NominalTy, is_value: bool) -> Self {
+        if is_value {
+            Self::value_struct(ty)
+        } else {
+            Self::structure(ty)
+        }
+    }
+
     pub fn enumeration(ty: NominalTy) -> Self {
         Self::allocate(TyKind::Enum(ty))
     }
@@ -263,7 +278,9 @@ impl Ty {
 
     pub(crate) fn nominal_identity(&self) -> Option<(&DefinitionId, DefinitionKind)> {
         Some(match self.kind() {
-            TyKind::Struct(nominal) => (&nominal.declaration, DefinitionKind::Struct),
+            TyKind::Struct(nominal) | TyKind::ValueStruct(nominal) => {
+                (&nominal.declaration, DefinitionKind::Struct)
+            }
             TyKind::Enum(nominal) => (&nominal.declaration, DefinitionKind::Enum),
             TyKind::Trait(nominal) => (&nominal.declaration, DefinitionKind::Trait),
             TyKind::Host(ty) => (&ty.declaration, DefinitionKind::HostType),
@@ -339,9 +356,11 @@ impl TyKind {
                 flags = result.flags();
                 combine(&mut flags, params);
             }
-            Self::Host(ty) | Self::Struct(ty) | Self::NativeObject(ty) | Self::Enum(ty) => {
-                nominal(&mut flags, ty)
-            }
+            Self::Host(ty)
+            | Self::Struct(ty)
+            | Self::ValueStruct(ty)
+            | Self::NativeObject(ty)
+            | Self::Enum(ty) => nominal(&mut flags, ty),
             Self::Trait(ty) => {
                 flags = TypeFlags::HAS_INTERFACE;
                 nominal(&mut flags, ty);

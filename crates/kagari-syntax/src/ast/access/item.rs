@@ -1,5 +1,7 @@
 //! Declaration/member access retains the known attribute owner and signature fields.
 
+use kagari_base::span::Span;
+
 use crate::ast::{
     access::misc::visibility_kind,
     borrow::{Ast, AttributeOwner},
@@ -217,6 +219,11 @@ impl<'a> Ast<'a, StaticDef> {
 
 impl<'a> Ast<'a, StructDef> {
     required_child!(field_list, FieldList, fields);
+
+    /// Exact contextual `value` token before `struct`, excluding adjacent trivia.
+    pub fn value_modifier_span(self) -> Option<Span> {
+        Some(self.with(self.node.value_keyword.as_ref()?).body_span())
+    }
 }
 
 impl<'a> Ast<'a, EnumDef> {

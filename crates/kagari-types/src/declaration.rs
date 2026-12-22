@@ -98,6 +98,7 @@ impl TypeDef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeKind {
     Struct,
+    ValueStruct,
     Enum,
     Native(NativeTypeConstructor),
     /// A Native type without a language constructor; its layout is not part of the header.
@@ -110,7 +111,7 @@ impl TypeKind {
     /// Return the identity kind used for this nominal declaration.
     pub fn definition_kind(self) -> DefinitionKind {
         match self {
-            Self::Struct => DefinitionKind::Struct,
+            Self::Struct | Self::ValueStruct => DefinitionKind::Struct,
             Self::Enum => DefinitionKind::Enum,
             Self::Native(_) | Self::NativeStorage => DefinitionKind::NativeType,
             Self::Host => DefinitionKind::HostType,

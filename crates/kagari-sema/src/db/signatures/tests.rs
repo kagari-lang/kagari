@@ -18,6 +18,7 @@ use kagari_types::{
 };
 use std::time::Instant;
 
+mod containment;
 mod derive;
 mod overlap_derive;
 mod predicates;

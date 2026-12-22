@@ -60,6 +60,7 @@ impl CatalogView<'_> {
         search: ImplementationSearchContext<'_>,
     ) -> Result<(), ImplementationSearchError> {
         let (TyKind::Struct(instance)
+        | TyKind::ValueStruct(instance)
         | TyKind::Enum(instance)
         | TyKind::NativeObject(instance)
         | TyKind::Trait(instance)) = ty.kind()

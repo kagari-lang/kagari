@@ -211,7 +211,11 @@ impl<'a> Projection<'a, '_> {
                 .ok_or(invalid("missing checked struct"))?;
             types.push(TypeDef {
                 name: header.name.clone(),
-                kind: TypeKind::Struct,
+                kind: if signature.is_value {
+                    TypeKind::ValueStruct
+                } else {
+                    TypeKind::Struct
+                },
                 generic_params: parameters(&signature.generic_params),
                 bounds: self.bounds(&signature.bounds)?,
                 fields: self.fields(&signature.fields, header.fields.len())?,

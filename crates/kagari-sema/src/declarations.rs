@@ -544,7 +544,7 @@ impl Declarations {
             } else {
                 &self.imported_types().resolved(&name)?.ty
             };
-            let TyKind::Struct(nominal) = ty.kind() else {
+            let (TyKind::Struct(nominal) | TyKind::ValueStruct(nominal)) = ty.kind() else {
                 return None;
             };
             Some(&nominal.declaration)

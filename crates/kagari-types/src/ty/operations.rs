@@ -52,6 +52,7 @@ impl Ty {
             TyKind::Host(ty) => Self::new(TyKind::Host(ty.map_arguments(map))),
             TyKind::NativeObject(ty) => Self::native_object(ty.map_arguments(map)),
             TyKind::Struct(ty) => Self::structure(ty.map_arguments(map)),
+            TyKind::ValueStruct(ty) => Self::value_struct(ty.map_arguments(map)),
             TyKind::Enum(ty) => Self::enumeration(ty.map_arguments(map)),
             TyKind::Trait(ty) => Self::interface(ty.map_arguments(map)),
 
@@ -148,6 +149,7 @@ impl Ty {
             TyKind::Host(ty)
             | TyKind::NativeObject(ty)
             | TyKind::Struct(ty)
+            | TyKind::ValueStruct(ty)
             | TyKind::Enum(ty)
             | TyKind::Trait(ty) => nominal(ty, &mut visit),
             TyKind::Projection {
@@ -210,6 +212,7 @@ impl Ty {
             | TyKind::Array(_)
             | TyKind::NativeObject(_)
             | TyKind::Struct(_)
+            | TyKind::ValueStruct(_)
             | TyKind::Enum(_)
             | TyKind::Trait(_)
             | TyKind::Host(_)

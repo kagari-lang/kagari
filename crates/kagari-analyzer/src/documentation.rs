@@ -28,6 +28,7 @@ pub(crate) fn predicate_mentions(
     fn contains(ty: &Ty, matches: &mut impl FnMut(&DefinitionId) -> bool) -> bool {
         ty.any_component(|ty| match ty.kind() {
             TyKind::Struct(n)
+            | TyKind::ValueStruct(n)
             | TyKind::Enum(n)
             | TyKind::Trait(n)
             | TyKind::NativeObject(n)

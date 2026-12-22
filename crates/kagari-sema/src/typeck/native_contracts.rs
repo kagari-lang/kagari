@@ -93,6 +93,7 @@ fn validate_type_access(
             }
             TyKind::Host(_)
             | TyKind::Struct(_)
+            | TyKind::ValueStruct(_)
             | TyKind::Enum(_)
             | TyKind::NativeObject(_)
             | TyKind::Trait(_)
@@ -104,6 +105,7 @@ fn validate_type_access(
             TyKind::Projection { interface, .. } => Some(interface.as_ref()),
             TyKind::Host(nominal)
             | TyKind::Struct(nominal)
+            | TyKind::ValueStruct(nominal)
             | TyKind::Enum(nominal)
             | TyKind::NativeObject(nominal)
             | TyKind::Trait(nominal) => Some(nominal),
@@ -525,6 +527,7 @@ fn mentions_binder(ty: &Ty, owner: &DefinitionId) -> bool {
             }
             TyKind::NativeObject(instance)
             | TyKind::Struct(instance)
+            | TyKind::ValueStruct(instance)
             | TyKind::Enum(instance)
             | TyKind::Trait(instance) => {
                 pending.extend(&instance.arguments);

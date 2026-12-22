@@ -37,6 +37,7 @@ impl DefinitionReferences for Ty {
                     parameter.owner.visit_definition_ids(visit, cancel)?
                 }
                 TyKind::Struct(ty)
+                | TyKind::ValueStruct(ty)
                 | TyKind::Host(ty)
                 | TyKind::NativeObject(ty)
                 | TyKind::Enum(ty)

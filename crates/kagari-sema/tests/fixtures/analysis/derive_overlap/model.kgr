@@ -1,2 +1,2 @@
 #[derive(Hash)]
-pub struct Key<T> {}
+pub value struct Key<T> {}

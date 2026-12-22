@@ -249,7 +249,7 @@ impl Lookups {
     }
 
     fn add_receiver(&mut self, receiver: Option<&TyKind>) -> Result<()> {
-        let Some(TyKind::Struct(t) | TyKind::Enum(t)) = receiver else {
+        let Some(TyKind::Struct(t) | TyKind::ValueStruct(t) | TyKind::Enum(t)) = receiver else {
             return Err(reject(
                 "new implementation requires a fresh outer nominal type",
             ));

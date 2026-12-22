@@ -250,6 +250,10 @@ pub enum DiagnosticKind {
         struct_name: String,
         reason: String,
     },
+    InvalidValueStruct {
+        name: String,
+        reason: &'static str,
+    },
     UnknownTrait {
         trait_name: String,
     },
@@ -696,6 +700,9 @@ impl Display for DiagnosticKind {
                 f,
                 "invalid struct initializer for `{struct_name}`: {reason}"
             ),
+            Self::InvalidValueStruct { name, reason } => {
+                write!(f, "invalid value struct `{name}`: {reason}")
+            }
             Self::UnknownTrait { trait_name } => write!(f, "unknown trait `{trait_name}`"),
             Self::UnresolvedConcreteType { type_name } => write!(
                 f,

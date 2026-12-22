@@ -1,12 +1,13 @@
 //! Header source sites in the exact lowering that produced the declaration inventory.
 
 use kagari_base::span::Span;
+use std::num::NonZeroUsize;
 
 use crate::hir::{
     attribute::{AssociatedOwner, AttributeFact, AttributeTarget},
     ids::{
-        BodyOwner, FieldId, FieldOwner, GenericParamId, HirOwner, ParamId, StaticId, TraitMethodId,
-        UseId, VariantId,
+        BodyOwner, FieldId, FieldOwner, GenericParamId, HirOwner, ParamId, StaticId, StructId,
+        TraitMethodId, UseId, VariantId,
     },
     item::{Item, Module, module::Import},
 };
@@ -51,6 +52,13 @@ pub struct AttributeSite {
 }
 
 #[derive(Debug, Clone)]
+struct FieldSite {
+    declaration: DeclarationSite,
+    // Both binding tokens have three bytes. Retain one offset per field.
+    binding_end: Option<NonZeroUsize>,
+}
+
+#[derive(Debug, Clone)]
 struct VariantSite {
     declaration: DeclarationSite,
     labels: Box<[Option<Span>]>,
@@ -63,7 +71,8 @@ struct VariantSite {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ModuleSourceMap {
     items: [Vec<DeclarationSite>; 10],
-    fields: [Vec<Vec<DeclarationSite>>; 2],
+    fields: [Vec<Vec<FieldSite>>; 2],
+    value_modifier_ends: Vec<Option<NonZeroUsize>>,
     variants: Vec<Vec<VariantSite>>,
     parameters: Vec<Vec<DeclarationSite>>,
     associated_types: [Vec<Vec<DeclarationSite>>; 2],
@@ -84,10 +93,6 @@ impl ModuleSourceMap {
     pub(crate) fn record_target(&mut self, target: AttributeTarget, site: DeclarationSite) {
         match target {
             AttributeTarget::Item(item) => self.record_item(item, site),
-            AttributeTarget::Field(id) => {
-                let (kind, owner) = field_slot(id.owner());
-                push_member(&mut self.fields[kind], owner, id.slot(), site);
-            }
             AttributeTarget::Variant(id) => {
                 let variant = VariantSite {
                     declaration: site,
@@ -99,10 +104,34 @@ impl ModuleSourceMap {
                 let (kind, slot) = associated_slot(owner);
                 push_member(&mut self.associated_types[kind], slot, index, site);
             }
-            AttributeTarget::AssociatedConst { .. } | AttributeTarget::Use(_) => {
+            AttributeTarget::Field(_)
+            | AttributeTarget::AssociatedConst { .. }
+            | AttributeTarget::Use(_) => {
                 unreachable!("these targets have dedicated site allocation")
             }
         }
+    }
+
+    pub(crate) fn record_value_modifier(&mut self, id: StructId, modifier: Option<Span>) {
+        push_at(
+            &mut self.value_modifier_ends,
+            id.index(),
+            modifier.and_then(|span| NonZeroUsize::new(span.end)),
+        );
+    }
+
+    pub(crate) fn record_field(
+        &mut self,
+        id: FieldId,
+        declaration: DeclarationSite,
+        binding: Option<Span>,
+    ) {
+        let (kind, owner) = field_slot(id.owner());
+        let site = FieldSite {
+            declaration,
+            binding_end: binding.and_then(|span| NonZeroUsize::new(span.end)),
+        };
+        push_member(&mut self.fields[kind], owner, id.slot(), site);
     }
 
     pub(crate) fn record_variant_labels(&mut self, id: VariantId, labels: Vec<Option<Span>>) {
@@ -160,11 +189,27 @@ impl Module {
         self.item_sources.items[kind].get(slot).copied()
     }
 
-    /// Returns the full and exact name sites for a field. Checks the qualified ID.
-    pub fn field_site(&self, id: FieldId) -> DeclarationSite {
+    /// Exact `value` token in `pub value struct Point {}`. Absent for ordinary structs.
+    pub fn value_modifier_span(&self, id: StructId) -> Option<Span> {
+        let end = self.item_sources.value_modifier_ends[id.index()]?.get();
+        Some(Span::new(end - "value".len(), end))
+    }
+
+    fn field_source(&self, id: FieldId) -> &FieldSite {
         self.field(id);
         let (kind, owner) = field_slot(id.owner());
-        self.item_sources.fields[kind][owner][id.slot()]
+        &self.item_sources.fields[kind][owner][id.slot()]
+    }
+
+    /// Returns the full and exact name sites for a field. Checks the qualified ID.
+    pub fn field_site(&self, id: FieldId) -> DeclarationSite {
+        self.field_source(id).declaration
+    }
+
+    /// Exact `val` or `var` keyword on a field, absent on a missing binding.
+    pub fn field_binding_span(&self, id: FieldId) -> Option<Span> {
+        let end = self.field_source(id).binding_end?.get();
+        Some(Span::new(end - "var".len(), end))
     }
 
     /// Returns the full and exact name sites for a variant. Checks the qualified ID.

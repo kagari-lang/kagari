@@ -181,6 +181,7 @@ registry! {
     E0227 Type InvalidInterfaceType { .. } => "invalid-interface-type", "Invalid interface type";
     E0228 Type TraitMethodMismatch { .. } => "trait-method-mismatch", "Method does not match its trait declaration";
     E0229 Type ReturnTypeMismatch { .. } => "return-type-mismatch", "Return value has the wrong type";
+    E0230 Type InvalidValueStruct { .. } => "invalid-value-struct", "Invalid value struct declaration";
 
     E0301 ControlFlow NonExhaustiveEnumMatch { .. } => "non-exhaustive-enum-match", "Match does not cover every variant";
     E0302 ControlFlow AwaitOutsideAsync => "await-outside-async", "Await requires an async context";

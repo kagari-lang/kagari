@@ -240,8 +240,10 @@ impl<'a> SnapshotQueries<'a> {
         receiver: &Ty,
         cancel: &CancellationToken,
     ) -> Result<Option<CursorTarget<'a>>, AnalysisError> {
-        let (TyKind::Struct(ty) | TyKind::Enum(ty), DeclarationId::Definition(method_id)) =
-            (receiver.kind(), &method.id)
+        let (
+            TyKind::Struct(ty) | TyKind::ValueStruct(ty) | TyKind::Enum(ty),
+            DeclarationId::Definition(method_id),
+        ) = (receiver.kind(), &method.id)
         else {
             return Ok(None);
         };

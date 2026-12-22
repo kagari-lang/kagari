@@ -244,7 +244,10 @@ impl<'a> TypeExportValidator<'a> {
         while let Some(ty) = pending.pop() {
             self.check_cancel()?;
             match ty.kind() {
-                TyKind::Struct(applied) | TyKind::Enum(applied) | TyKind::NativeObject(applied) => {
+                TyKind::Struct(applied)
+                | TyKind::ValueStruct(applied)
+                | TyKind::Enum(applied)
+                | TyKind::NativeObject(applied) => {
                     if public {
                         require(self.public_nominals.contains_key(&applied.declaration))?;
                     }
@@ -257,7 +260,7 @@ impl<'a> TypeExportValidator<'a> {
                         &record.generic_params,
                         &record.bounds,
                     )?;
-                    if public && matches!((ty).kind(), TyKind::Struct(_)) {
+                    if public && matches!((ty).kind(), TyKind::Struct(_) | TyKind::ValueStruct(_)) {
                         self.layout_candidates(
                             applied.declaration.clone(),
                             self.public_nominals[&applied.declaration],
@@ -363,6 +366,7 @@ impl<'a> TypeExportValidator<'a> {
 fn children<'a>(ty: &'a Ty, pending: &mut Vec<&'a Ty>) {
     match ty.kind() {
         TyKind::Struct(applied)
+        | TyKind::ValueStruct(applied)
         | TyKind::Enum(applied)
         | TyKind::NativeObject(applied)
         | TyKind::Trait(applied) => {

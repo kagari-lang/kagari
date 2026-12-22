@@ -49,7 +49,10 @@ pub(super) fn validate_type(
                 pending.extend(&instance.arguments);
                 pending.extend(instance.associated_types.values());
             }
-            TyKind::NativeObject(instance) | TyKind::Struct(instance) | TyKind::Enum(instance) => {
+            TyKind::NativeObject(instance)
+            | TyKind::Struct(instance)
+            | TyKind::ValueStruct(instance)
+            | TyKind::Enum(instance) => {
                 pending.extend(&instance.arguments);
                 pending.extend(instance.associated_types.values());
             }
