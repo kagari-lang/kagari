@@ -3,6 +3,7 @@
 mod body;
 pub(crate) mod declarations;
 mod diagnostics;
+mod edits;
 mod error_boundaries;
 mod full;
 mod input_fingerprint;
@@ -128,7 +129,7 @@ impl SourceReuse {
         sources: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> Result<ProjectView, AnalysisError> {
-        db.prepare_snapshot(sources, None, Some(self), cancel)
+        db.prepare_snapshot(sources, None, Some(self), None, cancel)
     }
 }
 
@@ -250,7 +251,7 @@ impl SemanticDb {
         session: Option<&BodySession>,
         cancel: &CancellationToken,
     ) -> Result<ProjectView, AnalysisError> {
-        self.prepare_snapshot(sources, session, None, cancel)
+        self.prepare_snapshot(sources, session, None, None, cancel)
     }
 
     fn prepare_snapshot(
@@ -258,9 +259,11 @@ impl SemanticDb {
         sources: SourceSnapshot,
         session: Option<&BodySession>,
         prior: Option<&SourceReuse>,
+        previous: Option<&ProjectView>,
         cancel: &CancellationToken,
     ) -> Result<ProjectView, AnalysisError> {
-        let (graph, modules) = self.prepare_declarations(&sources, None, prior, cancel)?;
+        let (graph, modules) =
+            self.prepare_declarations(&sources, None, prior, previous, cancel)?;
         #[cfg(test)]
         checkpoint(Checkpoint::Publish);
         cancel.check()?;

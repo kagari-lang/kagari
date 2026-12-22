@@ -7,9 +7,10 @@ use crate::{
         DiagnosticInputStamp, DiagnosticSource, DiagnosticStore, DiagnosticUpdate, LiveDocument,
     },
     language::diagnostics::project,
-    main_loop::{Event, MainLoop},
+    main_loop::{Event, MainLoop, TraceContext, WorkerTrace},
     protocol::source_uri,
-    state::{ContextKey, ContextVersion, RunId},
+    state::{ContextVersion, RunId},
+    transport::TraceEvent,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_lint::{lint_files, policy::Policy};
@@ -19,6 +20,7 @@ use lsp_types::{
     Diagnostic, PublishDiagnosticsParams, Uri,
     notification::{Notification as NotificationMethod, PublishDiagnostics},
 };
+use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -31,6 +33,55 @@ pub(super) struct Publication {
     published: BTreeMap<FileId, Published>,
     next: u64,
     run: Option<Run>,
+    busy: bool,
+}
+
+pub(super) struct OpenTiming {
+    generation: u64,
+    queued: Duration,
+    elapsed: Duration,
+}
+
+#[derive(Serialize)]
+struct OpenTrace {
+    #[serde(flatten)]
+    worker: WorkerTrace<'static>,
+    file_id: FileId,
+    diagnostic_count: usize,
+}
+
+impl OpenTrace {
+    fn from_batch(timing: OpenTiming, updates: &[DiagnosticUpdate], at_ms: f64) -> Option<Self> {
+        let update = updates.first()?;
+        let DiagnosticInputStamp::Open {
+            revision,
+            client_version,
+        } = update.stamp
+        else {
+            return None;
+        };
+        Some(Self {
+            file_id: update.file,
+            diagnostic_count: updates.iter().map(|update| update.items.len()).sum(),
+            worker: WorkerTrace {
+                context: Some(TraceContext::new(&update.context, update.version)),
+                source_revision: Some(revision),
+                queued_ms: timing.queued.as_secs_f64() * 1000.0,
+                event: TraceEvent {
+                    method: "openDiagnostics",
+                    generation: Some(timing.generation),
+                    elapsed_ms: timing.elapsed.as_secs_f64() * 1000.0,
+                    at_ms,
+                    cache: None,
+                    status: "ready",
+                    source_cache: None,
+                    signature_reuse: None,
+                    document_version: Some(client_version),
+                    run_id: Some(update.run.0),
+                },
+            },
+        })
+    }
 }
 
 struct Published {
@@ -43,7 +94,8 @@ struct Run {
     id: RunId,
     debounce: Option<(Instant, Duration)>,
     cancel: CancellationToken,
-    submitted: BTreeSet<(ContextKey, ContextVersion)>,
+    submitted: BTreeSet<(ContextVersion, bool)>,
+    focus: Option<FileId>,
 }
 
 impl Drop for Run {
@@ -57,10 +109,25 @@ impl Publication {
         self.next += 1;
         self.run = Some(Run {
             id: RunId(self.next),
-            debounce: Some((Instant::now(), delay)),
+            debounce: (!delay.is_zero()).then(|| (Instant::now(), delay)),
+            focus: None,
             cancel: CancellationToken::default(),
             submitted: BTreeSet::new(),
         });
+    }
+
+    pub(super) fn focus(&mut self, file: Option<FileId>) {
+        if let Some(run) = &mut self.run {
+            run.focus = file;
+        }
+    }
+
+    pub(super) fn focused_file(&self) -> Option<FileId> {
+        self.run.as_ref()?.focus
+    }
+
+    pub(super) fn finish(&mut self) {
+        self.busy = false;
     }
 
     pub(super) fn remaining(&self) -> Option<Duration> {
@@ -86,13 +153,39 @@ impl MainLoop<'_> {
             return;
         };
         run.debounce = None;
+        // Only Main retains the pending selection. A blocked worker pins one
+        // view regardless of how many edits replace that selection.
+        if self.publication.busy {
+            return;
+        }
         let physical = self.text.snapshot();
         let tracing = self.trace.is_enabled();
         let generation = self.world.generation;
-        for (key, slot) in &self.contexts {
+        let focus = run.focus;
+        // Dispatch the edited file in every ready owning context before
+        // the other open files. A context version identifies one slot.
+        let focused = focus.into_iter().flat_map(|file| {
+            self.contexts
+                .iter()
+                .filter(move |(_, slot)| slot.files.contains(&file))
+        });
+        let candidates = focused
+            .map(|entry| (entry, true))
+            .chain(self.contexts.iter().map(|entry| (entry, false)));
+        let preparing_focus = focus.is_some_and(|file| {
+            self.contexts.iter().any(|(key, slot)| {
+                slot.files.contains(&file)
+                    && self.roots.committed(key.root())
+                    && slot.outcome.is_none()
+            })
+        });
+        for ((key, slot), priority) in candidates {
+            if !priority && preparing_focus {
+                return;
+            }
             if slot.files.is_empty()
                 || !self.roots.committed(key.root())
-                || run.submitted.contains(&(key.clone(), slot.version))
+                || run.submitted.contains(&(slot.version, priority))
             {
                 continue;
             }
@@ -103,26 +196,42 @@ impl MainLoop<'_> {
                 }
                 _ => continue,
             };
+            run.submitted.insert((slot.version, priority));
             let files: Vec<_> = slot
                 .files
                 .iter()
+                .filter(|&&id| (Some(id) == focus) == priority)
+                // Edits and saves prune changed documents and contexts before
+                // dispatch. Keep admitted contributions from independent roots.
+                .filter(|&&id| {
+                    focus.is_none()
+                        || priority
+                        || !self.publication.store.has_open_diagnostics(
+                            id,
+                            key,
+                            self.config.lint_enabled,
+                        )
+                })
                 .filter_map(|id| {
                     Some((physical.file(*id)?.clone(), self.text.open.get(id)?.version))
                 })
                 .collect();
+            if files.is_empty() {
+                continue;
+            }
             let emit = self.emit.clone();
             let run_id = run.id;
             let version = slot.version;
             let cancel = run.cancel.clone();
             let lint_enabled = self.config.lint_enabled;
-            run.submitted.insert((key.clone(), version));
             let key = key.clone();
             #[cfg(test)]
             let hook = self.hooks.diagnostic.clone();
             #[cfg(test)]
             let before_publish = self.hooks.publish_diagnostics.clone();
-            if let Err(error) = self.diagnostics.submit(move || {
-                let started = tracing.then(Instant::now);
+            let submitted = tracing.then(Instant::now);
+            let compute = move || {
+                let started = submitted.map(|submitted| (Instant::now(), submitted.elapsed()));
                 #[cfg(test)]
                 if let Some(hook) = hook {
                     hook(&key);
@@ -165,22 +274,38 @@ impl MainLoop<'_> {
                         let items = lint.remove(&file.id()).unwrap_or_default();
                         updates.push(update(DiagnosticSource::Lint, items));
                     }
-                    if let Some(started) = started {
-                        let _ = emit.send(Event::OpenDiagnostics {
-                            generation,
-                            document_version: client_version,
-                            elapsed: started.elapsed(),
-                        });
-                    }
-                    let _ = emit.send(Event::Diagnostics(updates));
+                    let trace = started.map(|(started, queued)| OpenTiming {
+                        generation,
+                        queued,
+                        elapsed: started.elapsed(),
+                    });
+                    let _ = emit.send(Event::Diagnostics(updates, trace));
                 }
+            };
+            let finished = self.emit.clone();
+            if let Err(error) = self.diagnostics.submit(move || {
+                compute();
+                let _ = finished.send(Event::OpenFinished);
             }) {
                 eprintln!("kagari-analyzer: {error}");
+            } else {
+                self.publication.busy = true;
+                return;
             }
         }
     }
 
     pub(super) fn prune_diagnostics(&mut self) {
+        self.invalidate_checks();
+        // Discovery can withdraw a context and later restore the same slot.
+        if let Some(run) = &mut self.publication.run {
+            for (key, slot) in &self.contexts {
+                if !self.roots.committed(key.root()) {
+                    run.submitted.remove(&(slot.version, true));
+                    run.submitted.remove(&(slot.version, false));
+                }
+            }
+        }
         let physical = self.text.snapshot();
         let affected = self.publication.store.retain_valid(
             |file| {
@@ -209,16 +334,22 @@ impl MainLoop<'_> {
         }
     }
 
-    pub(super) fn publish_updates(&mut self, updates: Vec<DiagnosticUpdate>) {
+    pub(super) fn publish_updates(
+        &mut self,
+        updates: Vec<DiagnosticUpdate>,
+        trace: Option<OpenTiming>,
+    ) {
+        let trace = trace.and_then(|timing| {
+            OpenTrace::from_batch(timing, &updates, self.trace.timestamp(Instant::now()))
+        });
         let physical = self.text.snapshot();
         let active_open = self.publication.run.as_ref().map(|run| run.id);
-        let active_workspace = self.checks.active_run();
         let mut affected = BTreeSet::new();
         for update in updates {
             let file = update.file;
             let version = self.live_version(&update.context);
             let active = if update.source.workspace() {
-                active_workspace
+                self.checks.active_target(&update.context, update.version)
             } else {
                 active_open
             };
@@ -230,8 +361,14 @@ impl MainLoop<'_> {
                 affected.insert(file);
             }
         }
-        for file in affected {
+        for &file in &affected {
             self.publish_file(file);
+        }
+        if let Some(mut trace) = trace {
+            if !affected.contains(&trace.file_id) {
+                trace.worker.event.status = "superseded";
+            }
+            self.record_trace(trace);
         }
     }
 

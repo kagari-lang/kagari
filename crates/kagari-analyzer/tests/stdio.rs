@@ -596,8 +596,6 @@ fn tcp_listen_announces_port_and_serves_hover_before_orderly_exit() {
         "127.0.0.1:0",
         "--trace",
         "stderr",
-        "--debounce-ms",
-        "0",
         "--max-check-threads",
         "1",
     ]);
@@ -649,6 +647,10 @@ fn tcp_listen_announces_port_and_serves_hover_before_orderly_exit() {
             match record["method"].as_str() {
                 Some("semanticPreparation") => {
                     assert_eq!(record["status"], "ok");
+                    assert_eq!(record["generation"], 2);
+                    assert_eq!(record["context_version"], 1);
+                    assert!(record["source_revision"].is_u64());
+                    assert!(record["queued_ms"].as_f64().unwrap() >= 0.0);
                     assert_eq!(record["source_cache"]["hits"], 0);
                     assert!(record["source_cache"]["misses"].as_u64().unwrap() > 0);
                     false
@@ -667,6 +669,9 @@ fn tcp_listen_announces_port_and_serves_hover_before_orderly_exit() {
                 Some("openDiagnostics") => {
                     assert_eq!(record["status"], "ready");
                     assert_eq!(record["document_version"], 1);
+                    assert_eq!(record["context_version"], 1);
+                    assert!(record["source_revision"].is_u64());
+                    assert!(record["diagnostic_count"].is_u64());
                     false
                 }
                 _ => true,

@@ -313,6 +313,27 @@ impl MainLoop<'_> {
     }
 
     pub(super) fn advance_requests(&mut self) {
+        // A displaced root releases its check slot only on worker exit.
+        let stale: Vec<_> = self
+            .requests
+            .active
+            .iter()
+            .filter(|(_, active)| {
+                active.trace.method == "kagari/checkRoot"
+                    && active
+                        .completion
+                        .as_ref()
+                        .is_some_and(|input| !self.completion_current(input))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            self.respond(Response::new_err(
+                id,
+                ErrorCode::ContentModified as i32,
+                "root inputs changed".into(),
+            ));
+        }
         let pending: Vec<_> = self
             .requests
             .active
@@ -392,7 +413,9 @@ impl MainLoop<'_> {
                 let Pending::Document(document) = work else {
                     unreachable!("document admission")
                 };
-                if document.request.needs_completion_owners() {
+                if document.request.needs_completion_owners()
+                    || matches!(document.request, DocumentRequest::CheckRoot(_))
+                {
                     let active = self.requests.active.get_mut(&id).expect("active request");
                     active.completion = Some(CompletionInput {
                         file: document.file.id(),
@@ -479,7 +502,10 @@ impl MainLoop<'_> {
                 document.contexts.insert(key, version);
             }
         }
-        if !discovered {
+        if !discovered
+            || (matches!(document.request, DocumentRequest::CheckRoot(_))
+                && !self.checks.available(self.config.max_check_threads.get()))
+        {
             document.waited = true;
             return Admission::Wait;
         }
@@ -518,7 +544,12 @@ impl MainLoop<'_> {
                     return Admission::Error(ErrorCode::RequestFailed, message.clone());
                 }
                 Some(ContextOutcome::Superseded) => return modified(),
-                None => waiting = true,
+                None => {
+                    if matches!(document.request, DocumentRequest::CheckRoot(_)) {
+                        self.coordinator.prioritize(key, *version);
+                    }
+                    waiting = true;
+                }
             }
         }
         if waiting {
@@ -629,7 +660,13 @@ impl MainLoop<'_> {
         }
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
+        let root_check = matches!(request, DocumentRequest::CheckRoot(_));
         active.edit_generation = workspace.is_some().then_some(self.world.generation);
+        let open_files: Vec<_> = if root_check {
+            self.text.open.keys().copied().collect()
+        } else {
+            Vec::new()
+        };
         let format = request.is_formatting().then(|| {
             active.format_revision = Some(FormatInput {
                 file: file.id(),
@@ -661,7 +698,10 @@ impl MainLoop<'_> {
             .flatten();
         #[cfg(test)]
         let hook = self.hooks.request.clone();
-        let pool = if request.is_text_only() {
+        let pool = if root_check {
+            self.checks.running += 1;
+            &self.check_workers
+        } else if request.is_text_only() {
             &self.syntax
         } else {
             &self.interactive
@@ -671,10 +711,11 @@ impl MainLoop<'_> {
             if let Some(hook) = hook {
                 hook(&reply_id, &views);
             }
-            if cancel.check().is_err() {
+            if !root_check && cancel.check().is_err() {
                 return;
             }
             let input = RequestInput {
+                open_files: &open_files,
                 views: &views,
                 owner_versions: &owner_versions,
                 lexical: lexical.as_deref(),
@@ -699,8 +740,15 @@ impl MainLoop<'_> {
                 }
             }
             let _ = emit.send(Event::Reply(serial, reply, signature_reuse));
+            if root_check {
+                drop(views);
+                let _ = emit.send(Event::RootFinished);
+            }
         });
         if let Err(error) = result {
+            if root_check {
+                self.checks.running -= 1;
+            }
             self.respond(Response::new_err(
                 id,
                 ErrorCode::RequestFailed as i32,

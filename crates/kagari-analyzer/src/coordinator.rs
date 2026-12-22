@@ -10,7 +10,11 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ProjectView, SemanticDb},
 };
-use kagari_source::{diagnostic::Diagnostic, identity::FileId, source_database::SourceSnapshot};
+use kagari_source::{
+    diagnostic::Diagnostic,
+    identity::{FileId, Revision},
+    source_database::SourceSnapshot,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     io, mem,
@@ -20,6 +24,10 @@ use std::{
 };
 
 pub(crate) struct BuildJob {
+    pub(crate) edit: Option<FileId>,
+    pub(crate) submitted: Option<Instant>,
+    pub(crate) generation: u64,
+    pub(crate) foreground: bool,
     pub(crate) key: ContextKey,
     pub(crate) version: ContextVersion,
     /// Fully projected inputs for this version, including its foundation and package environment.
@@ -33,7 +41,13 @@ pub(crate) struct BuildJob {
 /// Reuse for one live context, retained by its slot and outstanding builds.
 /// The coordinator is the only consumer that locks or initializes the database.
 #[derive(Clone, Default)]
-pub(crate) struct ContextCache(Arc<Mutex<Option<SemanticDb>>>);
+pub(crate) struct ContextCache(Arc<Mutex<Option<ContextState>>>);
+
+struct ContextState {
+    db: SemanticDb,
+    // Last completed input for this projection, also across coalesced edits.
+    previous: Option<Arc<ProjectView>>,
+}
 
 #[cfg(test)]
 pub(crate) type BuildHook = Arc<dyn Fn(&ContextKey, ContextVersion) + Send + Sync>;
@@ -57,6 +71,9 @@ impl ContextOutcome {
 }
 
 pub(crate) struct BuildMetrics {
+    pub(crate) queued: Duration,
+    pub(crate) generation: u64,
+    pub(crate) revision: Revision,
     pub(crate) elapsed: Duration,
     pub(crate) cache: TraceSourceCache,
 }
@@ -70,14 +87,15 @@ pub(crate) struct Coordinator {
 #[derive(Default)]
 struct Mailbox {
     pending: BTreeMap<ContextKey, BuildJob>,
-    order: VecDeque<ContextKey>,
+    foreground: VecDeque<ContextKey>,
+    background: VecDeque<ContextKey>,
     superseded: Vec<(ContextKey, ContextVersion)>,
     active: Option<CancellationToken>,
     stopping: bool,
 }
 
 enum NextBuild {
-    Job(BuildJob),
+    Job(Box<BuildJob>),
     Wait,
     Stop(BTreeMap<ContextKey, BuildJob>),
 }
@@ -102,6 +120,20 @@ impl Coordinator {
             wake,
             worker: Some(worker),
         })
+    }
+
+    /// A request for a closed root should follow the open document, without
+    /// waiting for other closed projections that share its dependency.
+    pub(crate) fn prioritize(&self, key: &ContextKey, version: ContextVersion) {
+        let mut mailbox = self.mailbox.lock().unwrap();
+        if let Some(job) = mailbox.pending.get_mut(key)
+            && job.version == version
+            && !job.foreground
+        {
+            job.foreground = true;
+            mailbox.background.retain(|item| item != key);
+            mailbox.foreground.push_back(key.clone());
+        }
     }
 
     /// Mailbox replacement retains no obsolete snapshot. Main owns cancellation of
@@ -148,9 +180,18 @@ impl Mailbox {
             Some(job)
         } else {
             let key = job.key.clone();
+            let foreground = job.foreground;
             let old = self.pending.insert(key.clone(), job);
-            if old.is_none() {
-                self.order.push_back(key);
+            if old.as_ref().is_none_or(|old| old.foreground != foreground) {
+                let (queue, other) = if foreground {
+                    (&mut self.foreground, &mut self.background)
+                } else {
+                    (&mut self.background, &mut self.foreground)
+                };
+                if old.is_some() {
+                    other.retain(|item| item != &key);
+                }
+                queue.push_back(key);
             }
             old
         };
@@ -162,13 +203,20 @@ impl Mailbox {
 
     fn next(&mut self) -> NextBuild {
         if self.stopping {
-            self.order.clear();
+            self.foreground.clear();
+            self.background.clear();
             return NextBuild::Stop(mem::take(&mut self.pending));
         }
-        if let Some(key) = self.order.pop_front() {
+        // Keep FIFO order within each priority. Closed projections still
+        // have to complete, but need not delay the requested document.
+        if let Some(key) = self
+            .foreground
+            .pop_front()
+            .or_else(|| self.background.pop_front())
+        {
             let job = self.pending.remove(&key).expect("queued context");
             self.active = Some(job.cancel.clone());
-            NextBuild::Job(job)
+            NextBuild::Job(Box::new(job))
         } else {
             NextBuild::Wait
         }
@@ -237,17 +285,27 @@ impl ContextCache {
         let mut entry = self.0.lock().unwrap();
         if entry.is_none() {
             match SemanticDb::new(root) {
-                Ok(db) => *entry = Some(db),
+                Ok(db) => *entry = Some(ContextState { db, previous: None }),
                 Err(error) => return (ContextOutcome::Failed(error.to_string()), None),
             }
         }
-        let db = entry.as_mut().expect("context database initialized");
+        let ContextState { db, previous } = entry.as_mut().expect("context database initialized");
         let start = trace.then(|| (Instant::now(), db.source_cache_stats()));
-        let outcome = prepare(db, job);
+        let outcome = prepare(db, previous.as_deref(), job);
+        match &outcome {
+            ContextOutcome::Ready(view) => *previous = Some(view.clone()),
+            ContextOutcome::Superseded => {}
+            _ => *previous = None,
+        }
         let metrics = start.map(|(start, before)| {
             let elapsed = start.elapsed();
             let after = db.source_cache_stats();
             BuildMetrics {
+                queued: job
+                    .submitted
+                    .map_or(Duration::ZERO, |at| start.saturating_duration_since(at)),
+                generation: job.generation,
+                revision: job.source.revision(),
                 elapsed,
                 cache: TraceSourceCache {
                     hits: after.hits - before.hits,
@@ -260,8 +318,12 @@ impl ContextCache {
     }
 }
 
-fn prepare(db: &mut SemanticDb, job: &BuildJob) -> ContextOutcome {
-    let result = match db.snapshot(job.source.clone(), &job.cancel) {
+fn prepare(db: &mut SemanticDb, previous: Option<&ProjectView>, job: &BuildJob) -> ContextOutcome {
+    let snapshot = match previous.zip(job.edit) {
+        Some((view, file)) => db.snapshot_edit(view, job.source.clone(), file, &job.cancel),
+        None => db.snapshot(job.source.clone(), &job.cancel),
+    };
+    let result = match snapshot {
         Ok(project) => return ContextOutcome::Ready(Arc::new(project)),
         Err(AnalysisError::ModuleIdentity(_)) => {
             db.recover_diagnostics(job.source.clone(), &job.cancel)

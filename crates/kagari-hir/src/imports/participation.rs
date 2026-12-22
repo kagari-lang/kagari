@@ -74,6 +74,30 @@ pub(super) fn add_references(
     Ok(())
 }
 
+impl LoweredModule {
+    /// Compare all executable inputs to package participation. The caller
+    /// separately proves identical declarations, imports and package scopes.
+    pub fn same_references(
+        &self,
+        other: &Self,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        let (before, mut left) = references(self, cancel)?;
+        let (after, mut right) = references(other, cancel)?;
+        if before != after {
+            return Ok(false);
+        }
+        loop {
+            cancel.check()?;
+            match (left.next(), right.next()) {
+                (None, None) => return Ok(true),
+                (Some(a), Some(b)) if a == b => {}
+                _ => return Ok(false),
+            }
+        }
+    }
+}
+
 pub(super) fn reference_fingerprint(
     module: &LoweredModule,
     cancel: &CancellationToken,
@@ -200,7 +224,7 @@ pub(super) fn references_package(
     Ok(false)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ReferencePath<'a>(PathNames<'a>, PathRole);
 
 impl ReferencePath<'_> {

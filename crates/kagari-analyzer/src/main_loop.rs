@@ -18,7 +18,7 @@ use crate::{
         ContextKey, ContextSlot, ContextVersion, RunId, ServerConfig, WorldSnapshot,
         text::TextState,
     },
-    transport::{TraceEvent, TraceSignatureReuse, TraceSink, TraceSourceCache},
+    transport::{TraceEvent, TraceSignatureReuse, TraceSink},
     watch::WatchTarget,
 };
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
@@ -39,10 +39,10 @@ use std::{
 };
 
 use self::{
-    checks::Checks,
+    checks::{CheckWorker, Checks},
     discovery::{DiscoveryReport, OverlayReport, Roots},
     indexing::Indexing,
-    publication::Publication,
+    publication::{OpenTiming, Publication},
     requests::{Requests, semantic_tokens::TokenReply},
 };
 
@@ -71,19 +71,48 @@ enum Event {
         Option<BuildMetrics>,
     ),
     Reply(u64, Response, Option<TraceSignatureReuse>),
-    Diagnostics(Vec<DiagnosticUpdate>),
-    OpenDiagnostics {
-        generation: u64,
-        document_version: i32,
-        elapsed: Duration,
-    },
+    Diagnostics(Vec<DiagnosticUpdate>, Option<OpenTiming>),
+    OpenFinished,
+    RootFinished,
     CheckWorkerTrace {
-        run: RunId,
+        worker: CheckWorker,
+        queued: Duration,
         status: &'static str,
         at: Instant,
         elapsed: Duration,
     },
-    CheckFinished(RunId, Result<(), String>),
+    CheckFinished(CheckWorker, Result<(), String>),
+}
+
+#[derive(Serialize)]
+struct WorkerTrace<'a> {
+    #[serde(flatten)]
+    event: TraceEvent<'a>,
+    #[serde(flatten)]
+    context: Option<TraceContext>,
+    queued_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_revision: Option<Revision>,
+}
+
+#[derive(Serialize)]
+struct TraceContext {
+    root: Option<u64>,
+    package: Option<String>,
+    context_version: u64,
+}
+
+impl TraceContext {
+    fn new(key: &ContextKey, version: ContextVersion) -> Self {
+        Self {
+            root: key.root(),
+            package: match key {
+                ContextKey::Package(_, selection) => Some(selection.family.name().to_owned()),
+                _ => None,
+            },
+            context_version: version.0,
+        }
+    }
 }
 
 pub(crate) struct MainLoop<'a> {
@@ -284,12 +313,23 @@ impl<'a> MainLoop<'a> {
             } => self.commit_overlay(root, discovery, report),
             Event::Context(key, version, outcome, metrics) => {
                 if let Some(metrics) = metrics {
-                    self.record_phase(
-                        "semanticPreparation",
-                        metrics.elapsed,
-                        outcome.trace_status(),
-                        Some(metrics.cache),
-                    );
+                    self.record_trace(WorkerTrace {
+                        context: Some(TraceContext::new(&key, version)),
+                        source_revision: Some(metrics.revision),
+                        queued_ms: metrics.queued.as_secs_f64() * 1000.0,
+                        event: TraceEvent {
+                            method: "semanticPreparation",
+                            generation: Some(metrics.generation),
+                            elapsed_ms: metrics.elapsed.as_secs_f64() * 1000.0,
+                            at_ms: self.trace.timestamp(Instant::now()),
+                            cache: None,
+                            status: outcome.trace_status(),
+                            source_cache: Some(metrics.cache),
+                            signature_reuse: None,
+                            document_version: None,
+                            run_id: None,
+                        },
+                    });
                 }
                 if let Some(context) = self.contexts.get_mut(&key)
                     && context.version == version
@@ -302,40 +342,48 @@ impl<'a> MainLoop<'a> {
                 self.complete_worker(serial, response, signature_reuse)
             }
             Event::TokenReply(reply) => self.finish_semantic_tokens(*reply),
-            Event::Diagnostics(updates) => self.publish_updates(updates),
-            Event::OpenDiagnostics {
-                generation,
-                document_version,
-                elapsed,
-            } => self.record_trace(TraceEvent {
-                method: "openDiagnostics",
-                generation: Some(generation),
-                elapsed_ms: elapsed.as_secs_f64() * 1000.0,
-                at_ms: self.trace.timestamp(Instant::now()),
-                cache: None,
-                status: "ready",
-                source_cache: None,
-                signature_reuse: None,
-                document_version: Some(document_version),
-                run_id: None,
-            }),
+            Event::Diagnostics(updates, trace) => self.publish_updates(updates, trace),
+            Event::OpenFinished => self.publication.finish(),
+            Event::RootFinished => self.checks.running -= 1,
             Event::CheckWorkerTrace {
-                run,
+                worker,
+                queued,
                 status,
                 at,
                 elapsed,
-            } => self.record_check("workspaceCheckWorker", run, status, at, elapsed),
+            } => {
+                let context = worker
+                    .target
+                    .as_ref()
+                    .map(|(key, version)| TraceContext::new(key, *version));
+                let status = if status != "started" && !self.checks.accepts(&worker) {
+                    "superseded"
+                } else {
+                    status
+                };
+                self.record_trace(WorkerTrace {
+                    context,
+                    source_revision: None,
+                    queued_ms: queued.as_secs_f64() * 1000.0,
+                    event: TraceEvent {
+                        method: "workspaceCheckWorker",
+                        generation: Some(worker.generation),
+                        elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+                        at_ms: self.trace.timestamp(at),
+                        cache: None,
+                        status,
+                        source_cache: None,
+                        signature_reuse: None,
+                        document_version: None,
+                        run_id: Some(worker.run.0),
+                    },
+                })
+            }
             Event::CheckFinished(run, result) => self.check_finished(run, result),
         }
     }
 
-    fn record_phase(
-        &self,
-        method: &str,
-        elapsed: Duration,
-        status: &str,
-        source_cache: Option<TraceSourceCache>,
-    ) {
+    fn record_phase(&self, method: &str, elapsed: Duration, status: &str) {
         self.record_trace(TraceEvent {
             method,
             generation: Some(self.world.generation),
@@ -343,7 +391,7 @@ impl<'a> MainLoop<'a> {
             at_ms: self.trace.timestamp(Instant::now()),
             cache: None,
             status,
-            source_cache,
+            source_cache: None,
             signature_reuse: None,
             document_version: None,
             run_id: None,

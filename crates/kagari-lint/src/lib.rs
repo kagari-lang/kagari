@@ -150,14 +150,7 @@ pub fn lint_files(
     files: impl IntoIterator<Item = FileId>,
     cancel: &CancellationToken,
 ) -> Result<LintEvidence, LintError> {
-    let origins = files.into_iter().collect::<BTreeSet<_>>();
-    let mut selected = Vec::new();
-    for module in snapshot.modules() {
-        cancel.check()?;
-        if origins.contains(&module.source().origin_id()) {
-            selected.push(module);
-        }
-    }
+    let selected = snapshot.modules_for_files(files, cancel)?;
     lint_modules(snapshot, selected, cancel)
 }
 

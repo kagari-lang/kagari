@@ -1,10 +1,10 @@
+mod preparation;
 mod schedule;
-mod signature_preparation;
 
-use self::signature_preparation::SignaturePreparation;
+use self::preparation::{ModuleClaim, Preparation};
 use super::{
     SemanticReuse, SignatureReuse, SourceReuse,
-    declarations::{ModuleEntry, finish_declarations},
+    declarations::{DeclaredModules, ModuleEntry, finish_declarations},
     full::{AnalysisPolicy, analyze_parsed},
     persistence::BodySession,
     semantic_cache::{SemanticCache, WorkspaceCache, workspace_key},
@@ -20,7 +20,7 @@ use crate::{
     aggregates::AggregateCatalog,
     analysis::{eligibility::BodyEligibility, error::AnalysisError, inputs::AnalysisInputs},
     declarations::{Declaration, DeclarationId, Declarations},
-    program::{CheckedProgram, update::UpdatePlan},
+    program::{CheckedProgram, RootCheck, update::UpdatePlan},
     semantic::body::ModuleFacts,
     typeck::ModuleSignatures,
 };
@@ -55,19 +55,21 @@ use std::{
 /// Lazy results are computed without holding a publication lock and are only retained
 /// after completing successfully under the caller's cancellation token.
 #[derive(Debug, Clone)]
-pub struct ProjectView(Arc<ProjectData>);
+pub struct ProjectView(pub(super) Arc<ProjectData>);
 
 #[derive(Debug)]
 pub(super) struct ProjectData {
     pub(super) inputs: Arc<AnalysisInputs>,
-    sources: SourceSnapshot,
+    pub(super) sources: SourceSnapshot,
     pub(super) graph: ModuleGraph,
-    modules: BTreeMap<FileId, ModuleEntry>,
-    signatures: OnceLock<SignatureFacts>,
-    suppliers: HashSet<PackageId>,
-    signature_preparation: Arc<SignaturePreparation>,
+    pub(super) modules: BTreeMap<FileId, ModuleEntry>,
+    inline_modules: HashMap<FileId, Vec<FileId>>,
+    pub(super) signatures: OnceLock<SignatureFacts>,
+    pub(super) suppliers: HashSet<PackageId>,
+    preparation: Arc<Preparation>,
+    pub(super) root_check: RootCheck,
     cache: SemanticCache,
-    session: Option<BodySession>,
+    pub(super) session: Option<BodySession>,
 }
 
 impl ProjectData {
@@ -75,7 +77,7 @@ impl ProjectData {
         inputs: Arc<AnalysisInputs>,
         sources: SourceSnapshot,
         graph: ModuleGraph,
-        modules: BTreeMap<FileId, ModuleEntry>,
+        modules: DeclaredModules,
         cache: SemanticCache,
         session: Option<BodySession>,
     ) -> Self {
@@ -83,10 +85,12 @@ impl ProjectData {
             inputs,
             sources,
             graph,
-            modules,
+            modules: modules.entries,
+            inline_modules: modules.inline_modules,
             signatures: OnceLock::new(),
             suppliers: HashSet::default(),
-            signature_preparation: Arc::default(),
+            preparation: Arc::default(),
+            root_check: RootCheck::default(),
             cache,
             session,
         }
@@ -109,15 +113,10 @@ impl ProjectData {
         if let Some(facts) = self.signatures.get() {
             return Ok(facts);
         }
-        let Some(_claim) = self
-            .signature_preparation
-            .claim(|| self.signatures.get().is_some(), cancel)?
-        else {
-            return Ok(self
-                .signatures
-                .get()
-                .expect("published while claiming signatures"));
-        };
+        let _claim = self.preparation.signatures(cancel)?;
+        if let Some(facts) = self.signatures.get() {
+            return Ok(facts);
+        }
         let key_for = |installed| {
             workspace_key(
                 &self.modules,
@@ -167,6 +166,27 @@ impl ProjectData {
             .then(|| &module.checked.get().expect("supplied module").facts.typed)
     }
 
+    fn claim_modules(
+        &self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ModuleClaim<'_>>, AnalysisError> {
+        cancel.check()?;
+        let mut pending = Vec::new();
+        for id in files {
+            cancel.check()?;
+            if let Some(module) = self.modules.get(&id)
+                && module.checked.get().is_none()
+            {
+                pending.push(module);
+            }
+        }
+        if pending.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.preparation.modules(pending, cancel)?)
+    }
+
     fn analyze_modules(
         &self,
         files: impl IntoIterator<Item = FileId>,
@@ -174,32 +194,52 @@ impl ProjectData {
         update: Option<&UpdatePlan<'_>>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
-        cancel.check()?;
-        let mut selected = HashSet::default();
-        for id in files {
-            cancel.check()?;
-            if self
-                .modules
-                .get(&id)
-                .is_some_and(|module| module.checked.get().is_none())
-            {
-                selected.insert(id);
-            }
-        }
-        if selected.is_empty() {
+        let Some(claim) = self.claim_modules(files, cancel)? else {
             return Ok(());
+        };
+        let completed =
+            self.check_selected(&claim.selected, jobs, update, true, cancel, |_, result| {
+                result
+            })?;
+        #[cfg(test)]
+        checkpoint(Checkpoint::Publish);
+        cancel.check()?;
+        for (id, result) in completed {
+            assert!(self.modules[&id].checked.set(result).is_ok());
         }
+        Ok(())
+    }
+
+    fn check_selected<T: Send>(
+        &self,
+        selected: &HashSet<FileId>,
+        jobs: NonZeroUsize,
+        update: Option<&UpdatePlan<'_>>,
+        retain_bodies: bool,
+        cancel: &CancellationToken,
+        consume: impl Fn(FileId, AnalysisResult<AnalyzedModule>) -> T + Sync,
+    ) -> Result<Vec<(FileId, T)>, AnalysisError> {
         let signatures = self.signature_facts(cancel)?;
-        let environments = signatures.body_environments(
-            &selected,
+        let mut environments = signatures.body_environments(
+            selected,
             self.inputs.const_limits(),
             |id| self.supplied(id),
             cancel,
         )?;
+        // A streaming root verdict has no consumer for unopened typed
+        // bodies. Filling the bounded memo here evicts the open working set.
+        if !retain_bodies && self.session.is_none() {
+            for env in environments.values_mut() {
+                cancel.check()?;
+                env.body_reuse = None;
+            }
+        }
         let check = |id: FileId, environment| {
             let _stage = observe::span("sema.file");
             cancel.check()?;
-            analyze_parsed(
+            #[cfg(test)]
+            checkpoint(Checkpoint::ModuleStart);
+            let result = analyze_parsed(
                 &signatures.files[&id],
                 &self.modules[&id].parsed,
                 AnalysisPolicy {
@@ -209,20 +249,16 @@ impl ProjectData {
                 },
                 environment,
                 cancel,
-            )
+            )?;
+            Ok(consume(id, result))
         };
         observe::peak("sema.prepared", environments.len());
         let _stage = observe::span("sema.dispatch");
         debug_assert_eq!(environments.len(), selected.len());
         let completed = schedule::run(jobs, environments, check, cancel)?;
         observe::peak("sema.staged", completed.len());
-        #[cfg(test)]
-        checkpoint(Checkpoint::Publish);
         cancel.check()?;
-        for (id, result) in completed {
-            let _ = self.modules[&id].checked.set(result);
-        }
-        Ok(())
+        Ok(completed)
     }
 }
 
@@ -245,7 +281,7 @@ impl ProjectView {
         inputs: Arc<AnalysisInputs>,
         sources: SourceSnapshot,
         graph: ModuleGraph,
-        modules: BTreeMap<FileId, ModuleEntry>,
+        modules: DeclaredModules,
         cache: SemanticCache,
         session: Option<BodySession>,
     ) -> Self {
@@ -325,7 +361,7 @@ impl ProjectView {
             cancel.check()?;
             prepared.insert(id, module.prepared_source());
         }
-        let (graph, entries) = finish_declarations(prepared, graph, cancel)?;
+        let (graph, entries) = finish_declarations(prepared, graph, None, cancel)?;
         Ok(Self::new(
             self.0.inputs.clone(),
             self.0.sources.clone(),
@@ -341,21 +377,63 @@ impl ProjectView {
         &self.0.inputs
     }
 
+    pub(crate) fn claim_root(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<impl Drop + '_, AnalysisError> {
+        Ok(self.0.preparation.root(cancel)?)
+    }
+
+    pub(crate) fn root_check(&self) -> &RootCheck {
+        &self.0.root_check
+    }
+
+    /// During cold root validation the only consumer of unopened modules
+    /// needs a verdict. Drop their typed bodies as each check completes.
+    pub(crate) fn check_unopened<T: Send>(
+        &self,
+        files: impl Iterator<Item = FileId>,
+        cancel: &CancellationToken,
+        consume: impl Fn(FileId, AnalysisResult<AnalyzedModule>) -> T + Sync,
+    ) -> Result<HashMap<FileId, T>, AnalysisError> {
+        let Some(claim) = self.0.claim_modules(files, cancel)? else {
+            return Ok(HashMap::default());
+        };
+        let results = self.0.check_selected(
+            &claim.selected,
+            NonZeroUsize::MIN,
+            None,
+            false,
+            cancel,
+            consume,
+        )?;
+        Ok(results.into_iter().collect())
+    }
+
     /// Retain one generation of immutable source products, grouped by physical file.
     pub fn source_reuse(&self) -> SourceReuse {
+        self.capture_sources(&CancellationToken::default())
+            .expect("uncancelled capture")
+    }
+
+    pub(super) fn capture_sources(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<SourceReuse, AnalysisError> {
         let mut documents = HashMap::<_, Vec<_>>::default();
         for module in self.0.modules.values() {
+            cancel.check()?;
             documents
-                .entry(module.source().origin_id())
+                .entry(module.parsed.physical().source().id())
                 .or_default()
                 .push(module.prepared_source());
         }
-        SourceReuse {
+        Ok(SourceReuse {
             inputs: self.inputs().clone(),
             sources: self.0.sources.clone(),
             documents: Arc::new(documents),
             catalog: Arc::downgrade(&self.0.graph.catalog),
-        }
+        })
     }
 
     /// Shares only bounded, source-independent query products with later analyses.
@@ -408,6 +486,39 @@ impl ProjectView {
         })
     }
 
+    /// Selects logical modules of the requested physical documents in file ID order.
+    /// Repeated IDs, synthetic IDs and unknown documents add no further modules.
+    pub fn modules_for_files(
+        &self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ModuleView<'_>>, AnalysisError> {
+        let mut seen = HashSet::default();
+        let mut selected = Vec::new();
+        for file in files {
+            cancel.check()?;
+            if !seen.insert(file) {
+                continue;
+            }
+            if let Some(module) = self.module(file)
+                && module.source().origin_id() == file
+            {
+                selected.push(module);
+            }
+            if let Some(children) = self.0.inline_modules.get(&file) {
+                for &child in children {
+                    cancel.check()?;
+                    selected.push(self.module(child).expect("indexed inline module"));
+                }
+            }
+        }
+        observe::count("sema.requested_files", seen.len());
+        observe::count("sema.selected_modules", selected.len());
+        selected.sort_unstable_by_key(|module| module.source().id());
+        cancel.check()?;
+        Ok(selected)
+    }
+
     /// Enumerates resolved graph modules belonging to this package, including inline modules.
     pub fn package_modules(&self, package: &PackageId) -> impl Iterator<Item = ModuleView<'_>> {
         self.module_graph()
@@ -448,9 +559,11 @@ impl ProjectView {
         file: FileId,
         cancel: &CancellationToken,
     ) -> Result<Vec<Diagnostic>, AnalysisError> {
-        self.0
-            .collect_diagnostics(|origin| origin == file, BTreeMap::new(), cancel)
-            .map(|mut batch| batch.remove(&file).unwrap_or_default())
+        Ok(self
+            .diagnostics_for([file], cancel)?
+            .0
+            .remove(&file)
+            .unwrap_or_default())
     }
 
     /// Collects diagnostics for several physical files while preparing shared
@@ -460,10 +573,9 @@ impl ProjectView {
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<DiagnosticView, AnalysisError> {
-        cancel.check()?;
-        let files = files.into_iter().collect::<HashSet<_>>();
+        let modules = self.modules_for_files(files, cancel)?;
         Ok(DiagnosticView(self.0.collect_diagnostics(
-            |origin| files.contains(&origin),
+            modules.iter().map(|module| module.entry),
             BTreeMap::new(),
             cancel,
         )?))
@@ -527,23 +639,19 @@ impl DiagnosticView {
 }
 
 impl ProjectData {
-    pub(super) fn collect_diagnostics(
+    pub(super) fn collect_diagnostics<'a>(
         &self,
-        include: impl Fn(FileId) -> bool,
+        selected: impl Iterator<Item = &'a ModuleEntry> + Clone,
         mut diagnostics: BTreeMap<FileId, Vec<Diagnostic>>,
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, AnalysisError> {
-        let selected = self
-            .modules
-            .iter()
-            .filter(|(_, module)| include(module.source().origin_id()));
         self.analyze_modules(
-            selected.clone().map(|(id, _)| *id),
+            selected.clone().map(|module| module.source().id()),
             NonZeroUsize::MIN,
             None,
             cancel,
         )?;
-        for (_, module) in selected {
+        for module in selected {
             cancel.check()?;
             diagnostics
                 .entry(module.source().origin_id())
@@ -676,10 +784,10 @@ impl<'a> ModuleView<'a> {
         self.entry.checked.get()
     }
 
-    pub(crate) fn semantic_diagnostics(
+    pub(crate) fn semantic_diagnostics<'b>(
         &self,
-        result: &'a AnalysisResult<AnalyzedModule>,
-    ) -> &'a [Diagnostic] {
+        result: &'b AnalysisResult<AnalyzedModule>,
+    ) -> &'b [Diagnostic] {
         let diagnostics = result.diagnostics();
         &diagnostics[..diagnostics.len() - self.entry.parsed.diagnostics().len()]
     }

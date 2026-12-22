@@ -651,6 +651,7 @@ mod tests {
         versions: &'a [ContextVersion],
     ) -> RequestInput<'a> {
         RequestInput {
+            open_files: &[],
             views,
             owner_versions: versions,
             lexical: None,

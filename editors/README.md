@@ -79,8 +79,8 @@ The first command uses stdio and keeps stdout reserved for protocol frames. The
 second reports the actual bound address on stderr before accepting one client.
 `--connect 127.0.0.1:<port>` (or `--socket <port>`) connects to an editor-owned
 listener; TCP modes reject non-loopback addresses. `--trace <path>` appends JSON
-Lines to a file instead of logging them to stderr. Diagnostics default to 150 ms
-after edits; `--debounce-ms` sets the launch default and
+Lines to a file instead of logging them to stderr. Diagnostics are scheduled
+immediately by default. `--debounce-ms` sets the launch delay and
 `workspace/didChangeConfiguration` accepts `kagari.debounceMs`.
 
 Core, Alloc and Std work immediately, including in untitled buffers.

@@ -27,7 +27,7 @@ impl SemanticDb {
     ) -> Result<DiagnosticView, AnalysisError> {
         let mut diagnostics = BTreeMap::new();
         let (graph, modules) =
-            self.prepare_declarations(&sources, Some(&mut diagnostics), None, cancel)?;
+            self.prepare_declarations(&sources, Some(&mut diagnostics), None, None, cancel)?;
         let data = ProjectData::new(
             self.inputs(),
             sources,
@@ -37,7 +37,7 @@ impl SemanticDb {
             None,
         );
         Ok(DiagnosticView(data.collect_diagnostics(
-            |_| true,
+            data.modules.values(),
             diagnostics,
             cancel,
         )?))

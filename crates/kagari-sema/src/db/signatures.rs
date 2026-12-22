@@ -108,6 +108,89 @@ impl SignatureFacts {
     pub(crate) fn workspace(&self) -> Option<Fingerprint> {
         self.cache.as_ref().map(|cache| cache.key)
     }
+
+    /// A body edit preserves the exact header inventory and visible packages.
+    /// Local type references in a replaced arena still need fresh signatures.
+    pub(super) fn rebind_edit(
+        &self,
+        declared: &BTreeMap<FileId, ModuleEntry>,
+        changed: &[FileId],
+        cache: WorkspaceCache,
+        graph: &ModuleGraph,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, AnalysisError> {
+        let _stage = observe::span("sema.rebind_signatures");
+        let Some(&first) = changed.first() else {
+            return Ok(None);
+        };
+        let mut aggregate_edit = false;
+        for id in changed {
+            let header = &declared[id].header;
+            if header.declarations.derived_impls().next().is_some() {
+                return Ok(None);
+            }
+            let items = &header.lowered.module.headers;
+            aggregate_edit |= !items.structs.is_empty()
+                || !items.enums.is_empty()
+                || !items.native_types.is_empty()
+                || !items.traits.is_empty()
+                || !items.type_aliases.is_empty()
+                || !items.impls.is_empty();
+        }
+        let imports = if aggregate_edit {
+            let replay = cache.signatures();
+            let (surfaces, _) = WorkspaceTypeSurfaces::prepare(
+                declared.values().map(|file| &file.header),
+                replay.as_ref().map(|pure| &pure.types),
+                cancel,
+            )?;
+            surfaces.imported_types()
+        } else {
+            self.files[&first].declarations.imported_types().clone()
+        };
+        let mut files = BTreeMap::new();
+        let mut reuse = SignatureReuse {
+            type_surfaces: !aggregate_edit,
+            callable_contracts: 0,
+        };
+        for (&id, entry) in declared {
+            cancel.check()?;
+            let old = &self.files[&id];
+            let header = &entry.header;
+            let signed = if Arc::ptr_eq(&header.lowered, &old.lowered) {
+                reuse.callable_contracts += old.signatures.facts().functions().len();
+                SignedModule {
+                    lowered: old.lowered.clone(),
+                    names: header.names.clone(),
+                    declarations: header
+                        .declarations
+                        .rebind_contracts(&old.declarations, imports.clone()),
+                    signatures: old.signatures.clone(),
+                    retained: old.retained.clone(),
+                    diagnostics: entry.diagnostics.clone(),
+                }
+            } else {
+                let signed = header.check_signatures(imports.clone(), None, None, cancel)?;
+                if !signed.signatures.diagnostics().is_empty() {
+                    return Ok(None);
+                }
+                signed
+            };
+            files.insert(id, signed);
+        }
+        let aggregates = if aggregate_edit {
+            build_catalog(graph, declared, &mut files, cancel)?
+        } else {
+            self.aggregates.clone()
+        };
+        Ok(Some(Self {
+            files,
+            aggregates,
+            shared_valid: true,
+            cache: Some(cache),
+            reuse,
+        }))
+    }
 }
 
 impl SignedModule {
@@ -328,47 +411,7 @@ pub(super) fn prepare_signatures(
     }
     observe::count("sema.callable_hits", reuse.callable_contracts);
     observe::count("sema.signature_validations", needs_validation.len());
-    let _catalog = observe::span("sema.catalog");
-    let mut builder = CatalogBuilder::default();
-    let mut derived = Vec::new();
-    for (id, file) in &mut files {
-        // Two source units for one logical module have no shared occurrence
-        // space. Keep their import diagnostics but publish neither inventory.
-        if graph
-            .catalog
-            .source_unit(file.source().module_identity())
-            .is_none()
-        {
-            continue;
-        }
-        builder.add_module(
-            &file.lowered,
-            &file.declarations,
-            &file.signatures,
-            declared[id].has_header_errors,
-            cancel,
-        )?;
-        if file.declarations.derived_impls().next().is_some() {
-            derived.push((&declared[id].header.declarations, file));
-        }
-    }
-    for (source, signed) in &mut derived {
-        builder.add_derived(
-            source,
-            &mut signed.declarations,
-            &mut signed.diagnostics,
-            cancel,
-        )?;
-    }
-    let mut aggregates = builder.finish(graph, cancel)?;
-    if !derived.is_empty() {
-        aggregates.seal_derived(
-            derived
-                .into_iter()
-                .map(|(source, signed)| (&signed.lowered.module, source, &mut signed.diagnostics)),
-            cancel,
-        )?;
-    }
+    let aggregates = build_catalog(graph, declared, &mut files, cancel)?;
     let mut overlaps = ImplementationOverlapIndex::default();
     if !needs_validation.is_empty() {
         let workspace = aggregates.scope(cancel)?;
@@ -383,7 +426,6 @@ pub(super) fn prepare_signatures(
             overlaps.add_module(file.lowered(), file.declarations(), &workspace, cancel)?;
         }
     }
-    drop(_catalog);
     let _validation = observe::span("sema.validate");
     let mut shared_valid = true;
     for (id, file) in &mut files {
@@ -426,4 +468,54 @@ pub(super) fn prepare_signatures(
         },
         pending,
     ))
+}
+
+fn build_catalog(
+    graph: &ModuleGraph,
+    declared: &BTreeMap<FileId, ModuleEntry>,
+    files: &mut BTreeMap<FileId, SignedModule>,
+    cancel: &CancellationToken,
+) -> Result<AggregateCatalog, AnalysisError> {
+    let _catalog = observe::span("sema.catalog");
+    let mut builder = CatalogBuilder::default();
+    let mut derived = Vec::new();
+    for (id, file) in files {
+        // Two source units for one logical module have no shared occurrence
+        // space. Keep their import diagnostics but publish neither inventory.
+        if graph
+            .catalog
+            .source_unit(file.source().module_identity())
+            .is_none()
+        {
+            continue;
+        }
+        builder.add_module(
+            &file.lowered,
+            &file.declarations,
+            &file.signatures,
+            declared[id].has_header_errors,
+            cancel,
+        )?;
+        if file.declarations.derived_impls().next().is_some() {
+            derived.push((&declared[id].header.declarations, file));
+        }
+    }
+    for (source, signed) in &mut derived {
+        builder.add_derived(
+            source,
+            &mut signed.declarations,
+            &mut signed.diagnostics,
+            cancel,
+        )?;
+    }
+    let mut aggregates = builder.finish(graph, cancel)?;
+    if !derived.is_empty() {
+        aggregates.seal_derived(
+            derived
+                .into_iter()
+                .map(|(source, signed)| (&signed.lowered.module, source, &mut signed.diagnostics)),
+            cancel,
+        )?;
+    }
+    Ok(aggregates)
 }

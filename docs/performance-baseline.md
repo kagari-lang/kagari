@@ -829,6 +829,105 @@ control under matched conditions. Both observations make discovery and
 artifact admission relevant to the 2 s goal. Neither establishes a lower
 bound on a parallel release build.
 
+#### Resident edit checkpoint A
+
+Use the same Windows host, compiler, release defaults, split tree and
+full-text overlays as the audit above. Leave lint on. Rebuild with
+`cargo build --release -p kagari-analyzer`. Default dispatch now has
+zero debounce. The comparisons include that change. No OS cache flush,
+CPU pinning or claim of stable CPU frequency.
+
+**Traced control.** Repeat the five versioned errors above from a new
+stdio client for each file. Ignore the initial clear and wait for the
+matching E0229. The shared case took 18.6, 18.2,
+41.8, 37.8 and 37.9 ms (median 37.8 ms, previously 900.8 ms).
+The game case took 46.2, 42.8, 44.2, 41.1 and 44.6 ms (median
+44.2 ms, previously 579.7 ms). Shared edits still submit five
+projections. The coordinator prioritizes the open document. These
+sparse samples do not measure root completion.
+
+**End-to-end checks.** Use a fresh untraced stdio process per row, one
+open document, versioned publications and the same private helper. Open
+valid version 1, wait 12 s for discovery and request `kagari/checkRoot`
+with the URI of `game/src/lib.kgr`. Include the delay separately in
+setup. Repeat 100 times without sleeps. On even versions alternate
+`true` and `2i32`. Verify the URI, version, line, function, mismatch
+and E0229, then request the game verdict and require one error. On odd
+versions use a new valid i64 literal (10 + version) and immediately
+request the same verdict. Require zero errors and a strictly newer
+revision on each repair. Prefix three blank lines on versions congruent
+to 0 or 3 modulo 4. Start both clocks at the edit. Sum each error and
+repair through their respective verdicts for the paired cycle.
+Report median / nearest-rank P95 / maximum in ms, separately by file.
+The first error can precede the game verdict by several context builds.
+
+| Edited file | First E0229 | Root with error | Clean game root | Paired cycle | Peak working set |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Game | 55.2 / 70.9 / 75.6 | 55.5 / 71.4 / 76.1 | 55.5 / 70.4 / 76.6 | 112.3 / 136.7 / 149.9 | 3.31 GiB |
+| Rules | 19.4 / 24.4 / 60.2 | 162.2 / 192.4 / 196.8 | 124.0 / 146.7 / 162.8 | 284.6 / 334.0 / 358.6 | 3.80 GiB |
+
+Both processes completed all samples without a missing or incorrect
+answer. Setup through the initial verdict including the fixed wait took
+28.75 and 29.68 s respectively. Read process peak working set before
+shutdown. In the shared case the open rules view can answer before
+game is prepared. On repair, asking for the closed game root immediately
+promotes its queued projection behind open documents. Before promotion
+the shared repair P95 was 180.3 ms, with 17.0 ms to first error.
+The new result has little headroom. CPU scheduling and other load
+varied between runs. These are single sessions, with no separate
+10M, monolithic, save-overlap or sustained memory acceptance result.
+
+**Work counts.** Separately, use the game projection directly with
+2,487 physical and 2,496 logical sources. Prepare the open diagnostic
+and a clean root, then enable `KAGARI_OBSERVE` for seven edits.
+Use the six error literals including the initial `true` in the traced
+control, then `19i64`. Feed the overlay through `with_projected_edits`,
+`snapshot_edit`, diagnostics and default lint for the edited file,
+then `check_root` for game. Check six failing verdicts and the repair.
+This probe measures one projection even when the client has five.
+
+| Edited file | Root members visited | Full declaration checks | Other rows rebound | Actual function checks | Cached body bindings |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Game | 7 | 7 | 17,465 | 6 | 43 |
+| Rules | 70 | 112 | 17,360 | 6 | 162 |
+
+One literal repeats. Before streaming the cold root without populating
+the resident body memo, the same sequence required 12 and 29 function
+checks. The new root visits just the changed physical owner and its
+logical children. The surrounding snapshot still touches 2,496 rows per
+edit. Seven import projections took 264 and 345 ms respectively, with
+no full import solve or workspace key regeneration in these probes.
+Signature rebinding took 10 and 250 ms. Rules includes nominal types
+and spent 180 ms of the latter rebuilding the aggregate catalog. These
+are cumulative instrumented spans, separate from client timing.
+
+**Fixed-context growth.** Use one package with a root containing
+`pub mod group;` and a constant-returning main, plus the same private
+helper overlay. In `group.kgr` declare 0, 128 or 2,048 children under
+`group/`, each with one unrelated constant-returning function. Use
+the same 100-pair procedure with tracing, a 3 s setup wait and one
+fresh client per size. Cold parse misses confirm the children actually
+participate. Files on disk without module declarations do not suffice.
+All 300 pairs completed with the expected results.
+
+| Children | Cold misses | First E0229 (ms) | Clean root (ms) | Peak working set |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 54 | 0.5 / 0.7 / 0.8 | 0.53 / 0.61 / 0.73 | 31.4 MiB |
+| 128 | 182 | 1.9 / 2.8 / 3.4 | 1.87 / 2.59 / 3.21 | 43.4 MiB |
+| 2,048 | 2,102 | 27.15 / 41.3 / 45.0 | 27.61 / 38.95 / 44.72 | 220.8 MiB |
+
+**Overlap control.** Use a separate 36-file package and a leaf returning
+i32. In each of six stdio bursts send seven valid replacements followed
+by `true` and optionally a save. Wait for the terminal version's E0229
+and any save completion, then repair. Median / maximum to error was
+1.07 / 1.36 ms alone and 28.00 / 31.54 ms with save. The corresponding
+open diagnostic worker reached zero diagnostics after 1.59 / 1.95
+and 2.14 / 2.56 ms. These repairs measure open diagnostics only.
+The largest measured worker queue delay was 0.112 ms, excluding
+main-loop admission. Cancelling a save allowed the next edit's E0229
+in both runs. Keep contention and rebind costs open in the
+[remediation plan](implementation-roadmap.md#remediation-order-and-exit-conditions).
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

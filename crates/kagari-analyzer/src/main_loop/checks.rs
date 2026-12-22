@@ -30,7 +30,7 @@ use std::{
 
 pub(super) struct Checks {
     capacity: usize,
-    running: usize,
+    pub(super) running: usize,
     next_run: u64,
     progress_supported: bool,
     run: Option<CheckRun>,
@@ -45,6 +45,27 @@ impl Checks {
             progress_supported: false,
             run: None,
         }
+    }
+
+    pub(super) fn available(&self, limit: usize) -> bool {
+        self.running < self.capacity.min(limit)
+    }
+
+    pub(super) fn accepts(&self, worker: &CheckWorker) -> bool {
+        self.run.as_ref().is_some_and(|run| {
+            run.id == worker.run
+                && worker
+                    .target
+                    .as_ref()
+                    .is_none_or(|(key, version)| run.accepts(key, *version))
+        })
+    }
+
+    pub(super) fn active_target(&self, key: &ContextKey, version: ContextVersion) -> Option<RunId> {
+        self.run
+            .as_ref()
+            .filter(|run| run.accepts(key, version))
+            .map(|run| run.id)
     }
 
     pub(super) fn active_run(&self) -> Option<RunId> {
@@ -65,9 +86,13 @@ struct CheckRun {
     cancel: CancellationToken,
     discoveries: BTreeMap<u64, u64>,
     contexts: BTreeMap<ContextKey, ContextVersion>,
+    // Keep even finished versions until the run ends. An edit to an
+    // earlier target must not leave a later "workspace complete" verdict.
+    dispatched: BTreeMap<ContextKey, (ContextVersion, CancellationToken)>,
+    superseded: bool,
     external_roots: VecDeque<PathBuf>,
     progress: ProgressState,
-    submitted: usize,
+    outstanding: usize,
     finished: usize,
     failed: usize,
     complete: bool,
@@ -75,6 +100,12 @@ struct CheckRun {
 }
 
 impl CheckRun {
+    fn accepts(&self, key: &ContextKey, version: ContextVersion) -> bool {
+        self.dispatched
+            .get(key)
+            .is_some_and(|(expected, _)| *expected == version)
+    }
+
     fn token(&self) -> ProgressToken {
         NumberOrString::String(format!("kagari-check-{}", self.id.0))
     }
@@ -84,7 +115,9 @@ impl CheckRun {
     }
 
     fn end_message(&self) -> String {
-        if self.failed > 0 {
+        if self.superseded {
+            "Workspace check superseded".into()
+        } else if self.failed > 0 {
             format!("{} workspace checks could not complete", self.failed)
         } else if self.finished == 0 {
             "No current package contexts to check".into()
@@ -110,6 +143,9 @@ impl CheckRun {
 impl Drop for CheckRun {
     fn drop(&mut self) {
         self.cancel.cancel();
+        for (_, cancel) in self.dispatched.values() {
+            cancel.cancel();
+        }
     }
 }
 
@@ -143,7 +179,9 @@ impl MainLoop<'_> {
             contexts: BTreeMap::new(),
             external_roots: VecDeque::new(),
             progress: ProgressState::Disabled,
-            submitted: 0,
+            outstanding: 0,
+            dispatched: BTreeMap::new(),
+            superseded: false,
             finished: 0,
             failed: 0,
             complete: false,
@@ -242,6 +280,27 @@ impl MainLoop<'_> {
         true
     }
 
+    // Called with diagnostic invalidation, including the transition into
+    // pending discovery. Unrelated roots keep their worker and results.
+    pub(super) fn invalidate_checks(&mut self) {
+        let Some(run) = self.checks.run.as_mut().filter(|run| !run.complete) else {
+            return;
+        };
+        run.dispatched.retain(|key, (version, cancel)| {
+            if self.roots.committed(key.root())
+                && self
+                    .contexts
+                    .get(key)
+                    .is_some_and(|slot| slot.version == *version)
+            {
+                return true;
+            }
+            cancel.cancel();
+            run.superseded = true;
+            false
+        });
+    }
+
     pub(super) fn schedule_checks(&mut self) {
         let Some(run) = &mut self.checks.run else {
             return;
@@ -256,7 +315,7 @@ impl MainLoop<'_> {
                     bind_contexts(&mut run.contexts, &self.contexts, id);
                 }
                 Some(DiscoveryState::Failed(current, _)) if current == discovery => run.failed += 1,
-                _ => {}
+                _ => run.superseded = true,
             }
             false
         });
@@ -268,22 +327,22 @@ impl MainLoop<'_> {
         let dispatch = Dispatch {
             workers: &self.check_workers,
             emit: &self.emit,
+            generation: self.world.generation,
             tracing: run.trace_started.is_some(),
             #[cfg(test)]
             before_publish: self.hooks.publish_check.as_ref(),
         };
         run.contexts.retain(|key, version| {
-            let Some(root) = key.root().and_then(|id| self.roots.entries.get(&id)) else {
-                return false;
-            };
-            if !matches!(root.state, DiscoveryState::Committed(_)) {
-                return false;
-            }
-            let Some(slot) = self
+            let root = key
+                .root()
+                .and_then(|id| self.roots.entries.get(&id))
+                .filter(|root| matches!(root.state, DiscoveryState::Committed(_)));
+            let slot = self
                 .contexts
                 .get(key)
-                .filter(|slot| slot.version == *version)
-            else {
+                .filter(|slot| slot.version == *version);
+            let Some((root, slot)) = root.zip(slot) else {
+                run.superseded = true;
                 return false;
             };
             let analysis = match &slot.outcome {
@@ -299,7 +358,10 @@ impl MainLoop<'_> {
                     run.failed += 1;
                     return false;
                 }
-                Some(ContextOutcome::Superseded) => return false,
+                Some(ContextOutcome::Superseded) => {
+                    run.superseded = true;
+                    return false;
+                }
                 _ => return true,
             };
             let file = |id| {
@@ -320,6 +382,7 @@ impl MainLoop<'_> {
             };
             let context = CheckContext {
                 key: key.clone(),
+                focus: self.publication.focused_file(),
                 version: *version,
                 analysis,
                 files,
@@ -329,9 +392,11 @@ impl MainLoop<'_> {
             } else {
                 CheckJob::InProcess(context)
             };
-            if dispatch.submit(run.id, &run.cancel, job) {
+            let cancel = CancellationToken::default();
+            if dispatch.submit(run.id, &cancel, job) {
+                run.dispatched.insert(key.clone(), (*version, cancel));
                 self.checks.running += 1;
-                run.submitted += 1;
+                run.outstanding += 1;
             } else {
                 run.failed += 1;
             }
@@ -344,7 +409,7 @@ impl MainLoop<'_> {
             let command = run.command.clone().expect("external check command");
             if dispatch.submit(run.id, &run.cancel, CheckJob::External(command, root)) {
                 self.checks.running += 1;
-                run.submitted += 1;
+                run.outstanding += 1;
             } else {
                 run.failed += 1;
             }
@@ -352,9 +417,10 @@ impl MainLoop<'_> {
         if run.discoveries.is_empty()
             && run.contexts.is_empty()
             && run.external_roots.is_empty()
-            && run.submitted == run.finished
+            && run.outstanding == 0
         {
             run.complete = true;
+            run.dispatched.clear();
             if matches!(run.progress, ProgressState::Running)
                 && let Some(end) = run.progress_end(run.end_message())
             {
@@ -362,7 +428,9 @@ impl MainLoop<'_> {
             }
             if let Some(started) = run.trace_started {
                 let id = run.id;
-                let status = if run.failed == 0 {
+                let status = if run.superseded {
+                    "superseded"
+                } else if run.failed == 0 {
                     "completed"
                 } else {
                     "error"
@@ -383,11 +451,17 @@ impl MainLoop<'_> {
         );
     }
 
-    pub(super) fn check_finished(&mut self, id: RunId, result: Result<(), String>) {
+    pub(super) fn check_finished(&mut self, worker: CheckWorker, result: Result<(), String>) {
         self.checks.running -= 1;
-        let Some(run) = self.checks.run.as_mut().filter(|run| run.id == id) else {
+        let Some(run) = self.checks.run.as_mut().filter(|run| run.id == worker.run) else {
             return;
         };
+        run.outstanding -= 1;
+        if let Some((key, version)) = worker.target
+            && !run.accepts(&key, version)
+        {
+            return;
+        }
         run.finished += 1;
         if let Err(error) = result {
             run.failed += 1;
@@ -416,7 +490,15 @@ fn bind_contexts(
     }));
 }
 
+#[derive(Clone)]
+pub(super) struct CheckWorker {
+    pub(super) run: RunId,
+    pub(super) target: Option<(ContextKey, ContextVersion)>,
+    pub(super) generation: u64,
+}
+
 struct Dispatch<'a> {
+    generation: u64,
     workers: &'a Pool,
     emit: &'a Sender<Event>,
     tracing: bool,
@@ -426,16 +508,28 @@ struct Dispatch<'a> {
 
 impl Dispatch<'_> {
     fn submit(&self, run: RunId, cancel: &CancellationToken, job: CheckJob) -> bool {
+        let worker = CheckWorker {
+            run,
+            generation: self.generation,
+            target: match &job {
+                CheckJob::InProcess(context) | CheckJob::Verified(context, ..) => {
+                    Some((context.key.clone(), context.version))
+                }
+                CheckJob::External(..) => None,
+            },
+        };
         let emit = self.emit.clone();
         let cancel = cancel.clone();
         let tracing = self.tracing;
         #[cfg(test)]
         let before_publish = self.before_publish.cloned();
+        let submitted = tracing.then(Instant::now);
         let result = self.workers.submit(move || {
-            let started = tracing.then(Instant::now);
-            if let Some(at) = started {
+            let started = submitted.map(|queued| (Instant::now(), queued));
+            if let Some((at, queued)) = started {
                 let _ = emit.send(Event::CheckWorkerTrace {
-                    run,
+                    worker: worker.clone(),
+                    queued: at.duration_since(queued),
                     status: "started",
                     at,
                     elapsed: Duration::ZERO,
@@ -446,9 +540,9 @@ impl Dispatch<'_> {
                 if let Some(before_publish) = &before_publish {
                     before_publish(&update);
                 }
-                let _ = emit.send(Event::Diagnostics(vec![update]));
+                let _ = emit.send(Event::Diagnostics(vec![update], None));
             });
-            if let Some(started) = started {
+            if let Some((started, queued)) = started {
                 let at = Instant::now();
                 let status = if cancel.check().is_err() {
                     "cancelled"
@@ -458,13 +552,14 @@ impl Dispatch<'_> {
                     "error"
                 };
                 let _ = emit.send(Event::CheckWorkerTrace {
-                    run,
+                    worker: worker.clone(),
+                    queued: started.duration_since(queued),
                     status,
                     at,
                     elapsed: at.duration_since(started),
                 });
             }
-            let _ = emit.send(Event::CheckFinished(run, result));
+            let _ = emit.send(Event::CheckFinished(worker, result));
         });
         if let Err(error) = result {
             eprintln!("kagari-analyzer: {error}");

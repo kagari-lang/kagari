@@ -1477,7 +1477,7 @@ and [operating targets](#proposed-operating-targets). This is the Step 20
 implementation plan. It replaces the open choice about whether a fresh
 process needs reusable output. The 2 s / 5 s requirement makes reuse a
 design obligation. The storage representation still needs measurement.
-No production change, new format, new service or benchmark pass is claimed.
+The original audit preceded implementation. See the [A checkpoint](#remediation-order-and-exit-conditions) for current progress.
 
 **Decision.** Keep the existing semantic engine, scheduler, verifier and
 publication owners. Move the decision about *which owners need work*
@@ -1511,7 +1511,7 @@ recovery, import provenance and physical source identity distinct. Share
 a parse only when text, source binding, parse options, limits and recovery
 semantics agree. Retain discovery's independent input checks.
 
-**Editor and semantic snapshots.** [Overlay projection](../crates/kagari-analyzer/src/main_loop/contexts.rs#L45)
+**Editor and semantic snapshots at the audit baseline.** [Overlay projection](../crates/kagari-analyzer/src/main_loop/contexts.rs#L45)
 already projects the supplied edit onto relevant contexts. The
 [coordinator](../crates/kagari-analyzer/src/coordinator.rs#L87) has a builder
 thread, replaces pending jobs and [retains a SemanticDb per context](../crates/kagari-analyzer/src/coordinator.rs#L228).
@@ -1824,14 +1824,14 @@ source preparation, import graph, declaration finishing, signature access,
 body selection and notification. Expose the completion of the requested
 semantic scope through the existing driver or request owner, including a
 zero-error result. A clean root needs evidence for all previously required
-checks. Exercise [root participation](../crates/kagari-sema/src/db/views/schedule/tests.rs#L162)
+checks. Exercise [root participation](../crates/kagari-sema/src/program/root/tests.rs#L14)
 with an erroneous `admin` outside `server`, then add and remove
 `use admin as _`. Compare the root verdict with a fresh check each time.
 
-Profile one root without concurrent edits first. The [150 ms default](../crates/kagari-analyzer/src/cli.rs#L105)
-[delays dispatch](../crates/kagari-analyzer/src/main_loop/publication.rs#L77)
-past the entire 100 ms first-error goal. Test immediate cancellable
-dispatch for ordinary edits with default lint on. Coalesce superseded
+Profile one root without concurrent edits first. The previous 150 ms
+delay exceeded the entire 100 ms first-error goal. Test [immediate
+dispatch](../crates/kagari-analyzer/src/cli.rs#L105) for ordinary edits
+with cancellation and default lint on. Coalesce superseded
 work and retain explicit debounce settings. Update the [LSP contract](lsp-architecture-design.md)
 with any default change. Time default-client edit bursts through the
 current version's E0229 and repairs through confirmed clean completion.
@@ -1848,6 +1848,58 @@ no global header pass. Grow unrelated modules while holding the edit and
 its contexts fixed. A correct fast error followed by stale clean status
 fails. The tiny leaf must also pass with the feature exercised by the
 ordinary client, with no fixture-specific shortcut.
+
+**A in progress · resident checks.** The [split measurements](performance-baseline.md#resident-edit-checkpoint-a)
+cover one requested game root and a shared dependency. Default open
+diagnostics dispatch immediately. Explicit delays still apply. Main
+replaces pending work, promotes a requested root behind open documents,
+cancels stale owners independently and holds the worker allowance until
+exit. [Root requests](lsp-architecture-design.md) and workspace checks
+share capacity. Queue time in traces starts at worker submission. It
+excludes time waiting for admission on Main. Use the client clock for
+the entire interaction.
+
+- [Preparation](../crates/kagari-sema/src/db/views/preparation.rs)
+  rechecks empty cells after claiming work and publishes a complete
+  batch before waking waiters. Compare Rust 1.85.0
+  [query acquisition](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_query_system/src/query/plumbing.rs#L288-L334)
+  and [completion](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_query_system/src/query/plumbing.rs#L148-L177).
+  Kagari has one view per projection and disjoint sets of module IDs.
+  A cancelled producer releases its claim for retry. No persistent job
+  graph or second worker pool is required.
+- [A resident edit](../crates/kagari-sema/src/db/edits.rs) can reuse a
+  validated signature environment if only one ordinary function block
+  changed, the surrounding source and participation inputs agree, and
+  the projection still has the same members and declaration identities.
+  Leading whitespace may move positions. Rebind against current arenas.
+  Use ordinary preparation for recovery, other input changes, uncertain
+  signatures and unsupported local declarations. Lint and diagnostics
+  select physical and inline owners through the same index.
+- [Root completion](../crates/kagari-sema/src/program/root.rs) retains
+  membership and sparse logical error counts for one root. Cold checking
+  reduces unopened results to counts. Keeping all typed results until
+  the next edit had moved their destruction onto that edit. Filling the
+  resident body cache in that pass also displaced open functions.
+  Coalesced edits accumulate changed members until the next verdict.
+  Import or participation changes require fresh membership.
+- Red review found that independent inline inputs may share a physical
+  origin. Group by actual parse input, reserve supplied IDs, and debit
+  errors by logical member. Test removal and reuse across revisions.
+  A delayed request for a closed consumer must lose its authority on a
+  dependency edit even while its worker is blocked. Check the survivor
+  after either a producer or waiter cancels.
+
+**Remaining A blocker.** Retaining one completed view bounds revision
+history, but [source capture](../crates/kagari-sema/src/db/views.rs),
+[import projection](../crates/kagari-hir/src/imports/project.rs) and
+[signature rebinding](../crates/kagari-sema/src/db/signatures.rs) still
+walk project tables. An edited file with nominal declarations can also
+rebuild aggregate surfaces. Keep the general path until an edit can
+reuse the exact immutable inventory and change only current source
+locations and affected rows. Prove this with fixed-context growth,
+including multiple open files, before broadening eligibility. Recheck
+worker occupancy, retention and memory across sustained saves and edits.
+No 10M or all-layout acceptance claim.
 
 **Early feasibility controls for C and D.** Before adding any persistence,
 repeat the unchanged exact hit, real leaf edit and forced clean build
@@ -1902,9 +1954,13 @@ and [changed demands](../crates/kagari-compiler/src/source/program/changes.rs)
 for C and D. Use [publication and retained callers](../crates/kagari/src/program/reload/patch.rs)
 for E. Include malformed source-free products and cancellation independently.
 Keep the [scale scorecard](#proposed-operating-targets) for final acceptance.
-The audit sampled two traced editor sessions and reexamined earlier CLI
-evidence. No 10M, P95, sustained-memory or full workspace CI result is
-claimed. No compiler behavior changed in this audit.
+The original audit sampled two traced editor sessions and reexamined
+earlier CLI evidence. A sampled the Sema root, recovery, inline input,
+cancellation and overlapping schedule contracts, lint selection and
+Analyzer protocol tests for open, save, shared roots, invalidation and
+TCP. These exercise cross-owner publication and independent cold checks.
+The workspace structure, formatting, Clippy and diff checks are local.
+Full-workspace tests and platform matrices remain CI-only.
 
 ## Value layout and allocation
 

@@ -17,6 +17,7 @@ use lsp_types::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -66,11 +67,17 @@ impl MainLoop<'_> {
                 let source =
                     previous.with_projected_edits(physical.revision(), edited.iter().copied())?;
                 self.trace_projection(started, "ok");
-                Some((key.clone(), slot.files.clone(), source))
+                Some((key.clone(), source))
             })
             .collect();
-        for (key, files, source) in updated {
-            self.submit_context(key, files, Ok(source));
+        let single = match edited.as_slice() {
+            [file] => Some(file.id()),
+            _ => None,
+        };
+        for (key, source) in updated {
+            let slot = self.contexts.get_mut(&key).expect("projected context");
+            let files = mem::take(&mut slot.files);
+            self.submit_context(key, files, Ok(source), single);
         }
         self.refresh_ready_views();
     }
@@ -234,7 +241,7 @@ impl MainLoop<'_> {
 
     fn trace_projection(&self, started: Option<Instant>, status: &str) {
         if let Some(started) = started {
-            self.record_phase("projectionAssembly", started.elapsed(), status, None);
+            self.record_phase("projectionAssembly", started.elapsed(), status);
         }
     }
 
@@ -287,7 +294,7 @@ impl MainLoop<'_> {
             existing.files = files;
             return;
         }
-        self.submit_context(key, files, source);
+        self.submit_context(key, files, source, None);
     }
 
     fn submit_context(
@@ -295,6 +302,7 @@ impl MainLoop<'_> {
         key: ContextKey,
         files: BTreeSet<FileId>,
         input: Result<SourceSnapshot, ProjectionError>,
+        edit: Option<FileId>,
     ) {
         self.next_context += 1;
         let version = ContextVersion(self.next_context);
@@ -310,6 +318,10 @@ impl MainLoop<'_> {
             Ok(source) => self
                 .coordinator
                 .submit(BuildJob {
+                    edit,
+                    submitted: self.trace.is_enabled().then(Instant::now),
+                    generation: self.world.generation,
+                    foreground: !files.is_empty(),
                     key: key.clone(),
                     version,
                     source: source.clone(),

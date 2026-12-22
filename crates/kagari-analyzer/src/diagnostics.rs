@@ -129,6 +129,20 @@ impl Bucket {
 }
 
 impl DiagnosticStore {
+    /// After Main prunes invalid inputs, even an empty open contribution
+    /// proves completion. A workspace bucket cannot substitute for it.
+    pub(crate) fn has_open_diagnostics(
+        &self,
+        file: FileId,
+        context: &ContextKey,
+        lint: bool,
+    ) -> bool {
+        self.buckets.get(&file).is_some_and(|buckets| {
+            buckets.contains_key(&(DiagnosticSource::Sema, context.clone()))
+                && (!lint || buckets.contains_key(&(DiagnosticSource::Lint, context.clone())))
+        })
+    }
+
     pub(crate) fn remove_source(&mut self, source: DiagnosticSource) -> BTreeSet<FileId> {
         let mut affected = BTreeSet::new();
         self.buckets.retain(|&file, buckets| {

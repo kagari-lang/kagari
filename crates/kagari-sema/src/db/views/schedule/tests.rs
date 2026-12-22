@@ -17,13 +17,17 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
+#[cfg(not(target_family = "wasm"))]
+use rstest::rstest;
 use std::collections::BTreeMap;
 #[cfg(not(target_family = "wasm"))]
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::sync_channel,
     },
+    thread,
     time::Duration,
 };
 
@@ -64,6 +68,114 @@ fn diamond(sources: &mut SourceDatabase, combat: &str, loot: &str, server: &str)
             &CancellationToken::default(),
         )
         .unwrap()
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy)]
+enum Stop {
+    Neither,
+    Owner,
+    Waiter,
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[rstest]
+#[case::shared(Stop::Neither)]
+#[case::retry(Stop::Owner)]
+#[case::independent_cancellation(Stop::Waiter)]
+fn overlapping_diagnostics_share_a_cold_module(#[case] stop: Stop) {
+    let snapshot = diamond(&mut SourceDatabase::default(), COMBAT, LOOT, SERVER);
+    let file = snapshot
+        .module(&ModuleIdentity::root("admin"))
+        .unwrap()
+        .id();
+    let project = SemanticDb::default()
+        .snapshot(snapshot, &Default::default())
+        .unwrap();
+    let view = &project;
+    let owner = CancellationToken::default();
+    let waiter = CancellationToken::default();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let deadline = Duration::from_secs(10);
+    thread::scope(|threads| {
+        let (entered, started) = sync_channel(1);
+        let (release, resume) = sync_channel(1);
+        let attempts = starts.clone();
+        let owner_cancel = &owner;
+        let first = threads.spawn(move || {
+            on_checkpoint(Checkpoint::ModuleStart, move || {
+                attempts.fetch_add(1, Ordering::Relaxed);
+                entered.send(()).unwrap();
+                resume.recv_timeout(deadline).unwrap();
+            });
+            view.diagnostics(file, owner_cancel)
+        });
+        started.recv_timeout(deadline).unwrap();
+        let (waiting, attached) = sync_channel(1);
+        let (finished, received) = sync_channel(1);
+        let attempts = starts.clone();
+        let waiter_cancel = &waiter;
+        threads.spawn(move || {
+            on_checkpoint(Checkpoint::ModuleWait, move || {
+                on_checkpoint(Checkpoint::ModuleStart, move || {
+                    attempts.fetch_add(1, Ordering::Relaxed);
+                });
+                waiting.send(()).unwrap();
+            });
+            let result = view
+                .diagnostics_for([file], waiter_cancel)
+                .map(|batch| batch.into_diagnostics().remove(&file).unwrap());
+            finished.send(result).unwrap();
+        });
+        attached.recv_timeout(deadline).unwrap();
+        match stop {
+            Stop::Neither => {
+                // A separate foreground request must finish while the background
+                // owner and its waiter are both parked on the shared module.
+                let server = view
+                    .module_by_identity(&ModuleIdentity::root("server"))
+                    .unwrap();
+                assert!(
+                    view.diagnostics(server.source().id(), &Default::default())
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(server.checked_analysis().is_some());
+                assert!(view.module(file).unwrap().checked_analysis().is_none());
+            }
+            Stop::Owner => owner.cancel(),
+            Stop::Waiter => {
+                waiter.cancel();
+                assert!(matches!(
+                    received.recv_timeout(deadline),
+                    Ok(Err(AnalysisError::Cancelled))
+                ));
+            }
+        }
+        release.send(()).unwrap();
+        let first = first.join().unwrap();
+        let survivor = match stop {
+            Stop::Waiter => first.unwrap(),
+            Stop::Owner => {
+                assert!(matches!(first, Err(AnalysisError::Cancelled)));
+                received.recv_timeout(deadline).unwrap().unwrap()
+            }
+            Stop::Neither => {
+                let first = first.unwrap();
+                assert_eq!(first, received.recv_timeout(deadline).unwrap().unwrap());
+                first
+            }
+        };
+        assert_eq!(survivor.len(), 1);
+        assert!(matches!(
+            survivor[0].kind,
+            DiagnosticKind::ReturnTypeMismatch { .. }
+        ));
+        assert_eq!(
+            starts.load(Ordering::Relaxed),
+            if matches!(stop, Stop::Owner) { 2 } else { 1 }
+        );
+    });
 }
 
 #[cfg(not(target_family = "wasm"))]

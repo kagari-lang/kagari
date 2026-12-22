@@ -177,12 +177,25 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
         .unwrap()
         .replay(&Policy::default(), &cancel)
         .unwrap();
+    assert!(snapshot.module(root).unwrap().checked_analysis().is_none());
+    let inline = lint_files(&snapshot, [root, root], &cancel)
+        .unwrap()
+        .replay(&Policy::default(), &cancel)
+        .unwrap();
     // Ordinary language checking treats tool metadata as opaque.
     snapshot.check_program(root, &Default::default()).unwrap();
     let evidence = lint(&snapshot, root, &cancel).unwrap();
     let records = evidence.replay(&Policy::default(), &cancel).unwrap();
     assert_eq!(codes(&records, "unused_parameter"), 2, "{records:?}");
     assert_eq!(codes(&records, "KG_LINT_POLICY"), 1, "{records:?}");
+    assert_eq!(
+        inline,
+        records
+            .iter()
+            .filter(|item| item.span.is_some_and(|span| span.file == root))
+            .cloned()
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         scoped,
         records

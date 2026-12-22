@@ -2,18 +2,26 @@
 
 use super::harness::{Gate, Scratch, TestLspClient, file_uri};
 use crate::{diagnostics::DiagnosticUpdate, main_loop::Hooks, state::ContextKey};
+use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
     ClientCapabilities, DidChangeWatchedFilesParams, FileChangeType, FileEvent, HoverParams,
     Location, NumberOrString, Position, ProgressParamsValue, ProgressToken, Range,
     TextDocumentIdentifier, TextDocumentPositionParams, Uri, WindowClientCapabilities,
-    WorkDoneProgress, notification::DidChangeWatchedFiles, request::HoverRequest,
+    WorkDoneProgress,
+    notification::DidChangeWatchedFiles,
+    request::{HoverRequest, Request as RequestMethod},
 };
-use std::{fs, path::PathBuf, sync::Arc};
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[cfg(unix)]
 use lsp_types::{DidChangeConfigurationParams, notification::DidChangeConfiguration};
 #[cfg(unix)]
-use serde_json::{Value, from_reader, json};
+use serde_json::{from_reader, json};
 #[cfg(unix)]
 use std::{env::current_exe, io::stdin};
 
@@ -69,9 +77,13 @@ impl Workspace {
     }
 
     fn client(&self, hooks: Hooks) -> TestLspClient {
+        self.client_with_roots(hooks, &[&self.scratch.0])
+    }
+
+    fn client_with_roots(&self, hooks: Hooks, roots: &[&Path]) -> TestLspClient {
         let mut client = TestLspClient::start_with_capabilities(
             &self.scratch.0,
-            &[&self.scratch.0],
+            roots,
             hooks,
             ClientCapabilities {
                 window: Some(WindowClientCapabilities {
@@ -104,6 +116,55 @@ impl Workspace {
             panic!("end progress");
         };
         end.message.unwrap()
+    }
+}
+
+enum CheckRoot {}
+
+impl RequestMethod for CheckRoot {
+    type Params = TextDocumentIdentifier;
+    type Result = Value;
+    const METHOD: &'static str = "kagari/checkRoot";
+}
+
+#[test]
+fn root_verdict_tracks_the_dependency_overlay_even_for_a_closed_consumer() {
+    let ws = Workspace::new();
+    let stale = RequestId::from(9001);
+    let (gate, hold) = Gate::new("previous root captured");
+    let mut client = ws.client(Hooks {
+        request: Some(Arc::new({
+            let stale = stale.clone();
+            move |id, _| {
+                if id == &stale {
+                    hold();
+                }
+            }
+        })),
+        ..Hooks::default()
+    });
+    let root = TextDocumentIdentifier {
+        uri: ws.app_file.clone(),
+    };
+    let broken = client.roundtrip::<CheckRoot>(root.clone()).unwrap();
+    assert_eq!(broken["uri"], ws.app_file.as_str());
+    assert_eq!(broken["errors"], 1);
+    client.request_with_id::<CheckRoot>(stale.clone(), root.clone());
+    gate.wait();
+    client.change(
+        &ws.lib_file,
+        2,
+        &LIB.replace("bool", "i32").replace("true", "43"),
+    );
+    assert_eq!(
+        client.response(&stale).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
+    gate.release();
+    let clean = client.roundtrip::<CheckRoot>(root).unwrap();
+    assert_eq!(clean["errors"], 0);
+    for key in ["revision", "generation"] {
+        assert!(clean[key].as_u64().unwrap() > broken[key].as_u64().unwrap());
     }
 }
 
@@ -212,14 +273,20 @@ fn same_revision_save_preempts_check_without_blocking_hover() {
 fn dependency_and_manifest_changes_invalidate_closed_consumer_checks() {
     let workspace = Workspace::new();
     let (late, hold_late) = Gate::new("old dependent check at publication");
-    let mut client = workspace.client(Hooks {
-        publish_check: Some(Arc::new(move |update| {
-            if update.run.0 == 1 && app_return_error(update) {
-                hold_late();
-            }
-        })),
-        ..Hooks::default()
-    });
+    let other = Scratch::new();
+    let independent = other.package("independent", &APP.replace("dep::value()", "true"));
+    let independent_file = file_uri(&independent.join("root.kgr"));
+    let mut client = workspace.client_with_roots(
+        Hooks {
+            publish_check: Some(Arc::new(move |update| {
+                if update.run.0 == 1 && app_return_error(update) {
+                    hold_late();
+                }
+            })),
+            ..Hooks::default()
+        },
+        &[&workspace.scratch.0, &independent],
+    );
     client.save(&workspace.lib_file);
     let old = begin(&mut client, 1);
     late.wait();
@@ -231,7 +298,17 @@ fn dependency_and_manifest_changes_invalidate_closed_consumer_checks() {
         workspace.lib_file
     );
     late.release();
-    workspace.check_finish(&mut client, old);
+    assert_eq!(
+        workspace.check_finish(&mut client, old),
+        "Workspace check superseded"
+    );
+    let independent_error = client.wait_publication(|publication| {
+        publication.uri == independent_file && !publication.diagnostics.is_empty()
+    });
+    assert_eq!(
+        independent_error.diagnostics[0].code,
+        Some(NumberOrString::String("E0229".into()))
+    );
 
     client.change(&workspace.lib_file, 3, LIB);
     client.save(&workspace.lib_file);
@@ -318,7 +395,7 @@ fn verified_external_check_drops_dirty_input_and_publishes_exact_receipt() {
     late.release();
     assert_eq!(
         workspace.check_finish(&mut client, old),
-        "Workspace check complete"
+        "Workspace check superseded"
     );
 
     client.change(&workspace.app_file, 3, APP);

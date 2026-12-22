@@ -132,6 +132,12 @@ fn prepare_active_sources(
         if let Some(prior) = preparer.prior
             && prior.inputs.parse_limits() == preparer.limits
             && let Some(logical) = prior.documents.get(&source.id())
+            // A synthetic child can itself become a supplied input. Give
+            // its newly discovered counterpart a distinct ID in this case.
+            && logical.iter().all(|item| {
+                let id = item.lowering.lowered.source.id();
+                id == source.id() || sources.file(id).is_none()
+            })
             && logical
                 .iter()
                 .any(|item| Arc::ptr_eq(source, &item.lowering.lowered.source))
@@ -146,7 +152,13 @@ fn prepare_active_sources(
         let (document, stats) = cache.document(source, preparer.limits, cancel)?;
         // Discovery and diagnostic assignment belong to the active request, including
         // its choice to reject or report over-limit inline identities.
-        for logical in discover_modules(source, &document.physical.parse, &mut preparer, cancel)? {
+        for logical in discover_modules(
+            sources,
+            source,
+            &document.physical.parse,
+            &mut preparer,
+            cancel,
+        )? {
             cancel.check()?;
             let file = logical.source.id();
             let location = logical.syntax.location();
@@ -173,6 +185,7 @@ fn prepare_active_sources(
 
 /// Enumerates logical modules from one parse and assigns physical diagnostics.
 fn discover_modules(
+    sources: &SourceSnapshot,
     source: &Arc<SourceFile>,
     parsed: &Parse,
     preparer: &mut SourcePreparer<'_>,
@@ -199,10 +212,14 @@ fn discover_modules(
             if !generated.insert((source.id(), name.clone())) {
                 continue;
             }
-            let id = *preparer
+            let id = preparer
                 .inline_ids
                 .entry((source.id(), name.clone()))
                 .or_insert_with(FileId::fresh);
+            if sources.file(*id).is_some() {
+                *id = FileId::fresh();
+            }
+            let id = *id;
             match SourceFile::inline_module(&source, &name, id, range) {
                 Ok(file) => pending.push_back((Arc::new(file), child)),
                 Err(ModuleIdentityError::PathByteLimit)

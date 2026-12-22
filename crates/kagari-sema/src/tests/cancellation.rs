@@ -32,6 +32,8 @@ pub(crate) enum Checkpoint {
     Publish,
     PublishSignatures,
     SignatureWait,
+    ModuleWait,
+    ModuleStart,
 }
 
 struct Request {

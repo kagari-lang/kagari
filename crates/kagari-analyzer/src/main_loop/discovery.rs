@@ -520,7 +520,7 @@ impl MainLoop<'_> {
             self.workspace_trace("workspaceDiscovery", id, elapsed, status, &edits, None);
         }
         if let Some(started) = started {
-            self.record_phase("discoveryCommit", started.elapsed(), status, None);
+            self.record_phase("discoveryCommit", started.elapsed(), status);
         }
         let affected: Vec<_> = self
             .roots

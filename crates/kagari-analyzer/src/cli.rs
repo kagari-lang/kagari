@@ -102,7 +102,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Laun
     Ok(LaunchConfig {
         transport: transport.unwrap_or(TransportMode::Stdio),
         trace: trace.unwrap_or(TraceTarget::Off),
-        debounce_ms: debounce_ms.unwrap_or(150),
+        debounce_ms: debounce_ms.unwrap_or_default(),
         max_check_threads: max_check_threads.unwrap_or_else(|| {
             thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1))
         }),

@@ -10,6 +10,7 @@ use kagari_hir::{
 };
 
 pub mod exports;
+mod root;
 pub mod update;
 
 use update::{SourceChanges, UpdatePlan};
@@ -27,18 +28,48 @@ use {
 
 use {
     crate::{
-        CheckedAnalysis,
+        AnalysisResult, AnalyzedModule, CheckedAnalysis,
         analysis::error::AnalysisError,
         db::{ProjectView, semantic_cache::Fingerprint},
     },
     kagari_base::cancellation::{CancellationToken, Cancelled},
-    kagari_hir::imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
+    kagari_hir::imports::{ModuleNode, ModuleOrderError, SourceDeclRef, SourceUnit},
     std::{
         num::NonZeroUsize,
         ptr,
         sync::{Arc, OnceLock},
     },
 };
+
+/// Completion of a fixed root's semantic check, before client projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootVerdict {
+    /// Logical root in the queried view.
+    pub root: FileId,
+    /// Revision of the entire source snapshot, including dependencies.
+    pub revision: Revision,
+    /// Error diagnostics in the closure, or blocking import diagnostics if
+    /// the graph rejected participation before body checking.
+    pub errors: usize,
+}
+
+/// Retain evidence for one root per immutable editor view. A body-only
+/// successor can inherit the unaffected total without retaining the view.
+#[derive(Debug, Default)]
+pub(crate) struct RootCheck {
+    completed: OnceLock<RootScope>,
+    pending: Option<(RootScope, HashSet<FileId>)>,
+}
+
+#[derive(Debug, Clone)]
+struct RootScope {
+    root: FileId,
+    members: Arc<HashSet<FileId>>,
+    errors: usize,
+    // Only logical modules with errors. A successor may release their old
+    // lowering arenas before the next edit needs to replace their counts.
+    errors_by_file: Arc<HashMap<FileId, usize>>,
+}
 
 /// An error diagnostic paired with the source file revision that produced it.
 #[derive(Debug, Clone)]
@@ -272,15 +303,11 @@ impl ProjectView {
             .check_candidate(root, NonZeroUsize::MIN, Some(baseline), cancel)
     }
 
-    fn check_candidate(
+    fn program_order(
         &self,
         root: FileId,
-        jobs: NonZeroUsize,
-        baseline: Option<&CheckedProgram>,
         cancel: &CancellationToken,
-    ) -> Result<(CheckedProgram, SourceChanges), ProgramCheckError> {
-        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
-        let _stage = observe::span("sema.program");
+    ) -> Result<Vec<ModuleIdentity>, ProgramCheckError> {
         let root_source = self
             .module(root)
             .ok_or(ProgramCheckError::MissingFile(root))?;
@@ -292,6 +319,70 @@ impl ProjectView {
                 error => ProgramCheckError::Graph(error),
             })?;
         observe::count("sema.reached_modules", order.len());
+        Ok(order)
+    }
+
+    /// Consume a completed batch. A physical parse contributes errors once,
+    /// including ones assigned to a different inline view for display.
+    fn checked_member(
+        &self,
+        node: &ModuleNode,
+        result: &AnalysisResult<AnalyzedModule>,
+        include_source: bool,
+        cancel: &CancellationToken,
+        mut report: impl FnMut(FileId, Revision, &Diagnostic),
+    ) -> Result<(), ProgramCheckError> {
+        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+        let file = self
+            .module(node.file)
+            .ok_or(ProgramCheckError::MissingFile(node.file))?;
+        let facts = result.facts();
+        let unit = facts.names.items.source_unit();
+        if file.source().revision() != node.revision
+            || unit.is_none_or(|unit| {
+                unit.file != node.file
+                    || !unit.matches(&facts.lowered, &self.module_graph().catalog)
+            })
+        {
+            return Err(ProgramCheckError::InvalidSourceUnit(node.file));
+        }
+        let origin = file.source().origin_id();
+        let semantic = file.semantic_diagnostics(result);
+        let source = facts.source_diagnostics.as_slice();
+        let mut visit = |owner, diagnostics: &[Diagnostic]| {
+            for diagnostic in diagnostics {
+                cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+                if diagnostic.severity == Severity::Error {
+                    report(owner, node.revision, diagnostic);
+                }
+            }
+            Ok(())
+        };
+        if include_source {
+            visit(origin, source)?;
+        }
+        visit(node.file, semantic)?;
+        if facts.typed.signatures().has_unresolved_types()
+            && !source
+                .iter()
+                .chain(semantic)
+                .any(|d| d.severity == Severity::Error)
+        {
+            return Err(ProgramCheckError::UnresolvedTypes(node.file));
+        }
+        Ok(())
+    }
+
+    fn check_candidate(
+        &self,
+        root: FileId,
+        jobs: NonZeroUsize,
+        baseline: Option<&CheckedProgram>,
+        cancel: &CancellationToken,
+    ) -> Result<(CheckedProgram, SourceChanges), ProgramCheckError> {
+        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+        let _stage = observe::span("sema.program");
+        let order = self.program_order(root, cancel)?;
         let plan = baseline
             .map(|prior| UpdatePlan::prepare(prior, self, &order, cancel))
             .transpose()?;
@@ -304,67 +395,35 @@ impl ProjectView {
         let mut diagnostic_files = HashSet::default();
         let mut physical_parses = HashSet::default();
         for identity in order {
-            cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
             let node = self
                 .module_graph()
                 .node(&identity)
                 .expect("ordered graph node");
-            let file = self
+            let result = self
                 .module(node.file)
-                .ok_or(ProgramCheckError::MissingFile(node.file))?;
-            let result = file.analyze(cancel).map_err(preparation_error)?;
+                .ok_or(ProgramCheckError::MissingFile(node.file))?
+                .checked_analysis()
+                .expect("analyzed program member");
+            self.checked_member(
+                node,
+                result,
+                physical_parses.insert((result.facts().lowered.source.origin_id(), node.revision)),
+                cancel,
+                |file, revision, diagnostic| {
+                    diagnostics.push(ProgramDiagnostic {
+                        file,
+                        revision,
+                        diagnostic: diagnostic.clone(),
+                    })
+                },
+            )?;
             let facts = result.facts();
-            let unit = facts.names.items.source_unit();
-            if file.source().revision() != node.revision
-                || unit.is_none_or(|unit| {
-                    unit.file != node.file
-                        || !unit.matches(&facts.lowered, &self.module_graph().catalog)
-                })
-            {
-                return Err(ProgramCheckError::InvalidSourceUnit(node.file));
-            }
-            let source_diagnostics = &facts.source_diagnostics;
-            if !source_diagnostics.is_empty() || !result.diagnostics().is_empty() {
+            if !facts.source_diagnostics.is_empty() || !result.diagnostics().is_empty() {
                 diagnostic_files.insert(node.file);
             }
-            if physical_parses.insert((file.source().origin_id(), file.source().revision())) {
-                for diagnostic in source_diagnostics
-                    .iter()
-                    .filter(|d| d.severity == Severity::Error)
-                {
-                    cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
-                    diagnostics.push(ProgramDiagnostic {
-                        file: file.source().origin_id(),
-                        revision: file.source().revision(),
-                        diagnostic: diagnostic.clone(),
-                    });
-                }
-            }
-            for diagnostic in file.semantic_diagnostics(result) {
-                cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
-                if diagnostic.severity == Severity::Error {
-                    diagnostics.push(ProgramDiagnostic {
-                        file: node.file,
-                        revision: file.source().revision(),
-                        diagnostic: diagnostic.clone(),
-                    });
-                }
-            }
-            by_file.insert(node.file, modules.len());
-            dependencies.insert(identity, node.dependencies().to_vec());
-            // Source imports are valid here: every reachable module belongs to this
-            // immutable snapshot and is checked before the program is returned.
-            if !source_diagnostics
-                .iter()
-                .any(|d| d.severity == Severity::Error)
-                && !result
-                    .diagnostics()
-                    .iter()
-                    .any(|diagnostic| diagnostic.severity == Severity::Error)
-            {
-                if facts.typed.signatures().has_unresolved_types() {
-                    return Err(ProgramCheckError::UnresolvedTypes(node.file));
-                }
+            if diagnostics.is_empty() {
+                by_file.insert(node.file, modules.len());
+                dependencies.insert(identity, node.dependencies().to_vec());
                 modules.push(CheckedAnalysis::from_analyzed(facts));
             }
         }

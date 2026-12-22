@@ -24,15 +24,15 @@ use crate::{
 use kagari_analyzer::lexical_index::LexicalIndex;
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
-use kagari_source::source::SourceFile;
+use kagari_source::{identity::FileId, source::SourceFile};
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyItem, CallHierarchyOutgoingCallsParams,
     CallHierarchyPrepareParams, CodeAction, CodeActionParams, CodeLens, CodeLensParams,
     CompletionItem, CompletionParams, DocumentFormattingParams, DocumentHighlightParams,
     DocumentRangeFormattingParams, DocumentSymbolParams, FoldingRangeParams, GotoDefinitionParams,
     HoverParams, InlayHintParams, ReferenceParams, RenameParams, SelectionRangeParams,
-    SignatureHelpParams, TextDocumentPositionParams, TypeHierarchyItem, TypeHierarchyPrepareParams,
-    TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
+    SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyItem,
+    TypeHierarchyPrepareParams, TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
     request::{
         CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
         CodeActionRequest, CodeActionResolveRequest, CodeLensRequest, CodeLensResolve, Completion,
@@ -45,7 +45,7 @@ use lsp_types::{
     },
 };
 use serde::de::DeserializeOwned;
-use serde_json::{Value, from_value, to_value};
+use serde_json::{Value, from_value, json, to_value};
 use std::sync::Arc;
 
 pub(crate) const REFRESH_DECLARATIONS: &str = "kagari/refreshDeclarations";
@@ -56,6 +56,7 @@ pub(crate) fn decode<T: DeserializeOwned>(params: Value) -> Result<T, String> {
 }
 
 pub(crate) enum DocumentRequest {
+    CheckRoot(TextDocumentIdentifier),
     Semantic(SemanticRequest, TextDocumentPositionParams),
     Resolve(Box<ResolveRequest>),
     CodeActions(Box<CodeActionParams>),
@@ -101,11 +102,13 @@ pub(crate) struct RequestInput<'a> {
     pub(crate) completion: CompletionConfig,
     pub(crate) format: Option<&'a formatting::Settings>,
     pub(crate) generation: u64,
+    pub(crate) open_files: &'a [FileId],
 }
 
 impl DocumentRequest {
     pub(crate) fn parse(method: &str, params: Value) -> Option<Result<Self, String>> {
         let request = match method {
+            "kagari/checkRoot" => decode(params).map(Self::CheckRoot),
             GotoDefinition::METHOD => decode::<GotoDefinitionParams>(params).map(|params| {
                 Self::Semantic(
                     SemanticRequest::Definition,
@@ -247,6 +250,7 @@ impl DocumentRequest {
 
     pub(crate) fn uri(&self) -> &Uri {
         match self {
+            Self::CheckRoot(document) => &document.uri,
             Self::Semantic(_, params) => &params.text_document.uri,
             Self::Resolve(request) => request.uri(),
             Self::CodeActions(params) => &params.text_document.uri,
@@ -283,7 +287,8 @@ impl DocumentRequest {
     pub(crate) fn is_text_only(&self) -> bool {
         !matches!(
             self,
-            Self::Semantic(..)
+            Self::CheckRoot(..)
+                | Self::Semantic(..)
                 | Self::Resolve(..)
                 | Self::CodeActions(..)
                 | Self::ResolveAction(..)
@@ -343,6 +348,27 @@ impl DocumentRequest {
     ) -> Result<Value, String> {
         let views = request.views;
         match self {
+            Self::CheckRoot(document) => {
+                let [view] = views else {
+                    return Err("root requires one unambiguous project context".into());
+                };
+                // Publish open cells before claiming a cold root, so the
+                // diagnostic worker can complete without waiting for the root.
+                let open = view
+                    .modules_for_files(request.open_files.iter().copied(), cancel)
+                    .map_err(|e| e.to_string())?;
+                view.analyze_modules(open.iter().map(|module| module.source().id()), cancel)
+                    .map_err(|e| e.to_string())?;
+                let verdict = view
+                    .check_root(input.id(), cancel)
+                    .map_err(|e| format!("root check failed: {e:?}"))?;
+                Ok(json!({
+                    "uri": document.uri,
+                    "revision": verdict.revision,
+                    "generation": request.generation,
+                    "errors": verdict.errors,
+                }))
+            }
             Self::Semantic(method, params) => {
                 let position = params.position;
                 match method {

@@ -5,6 +5,7 @@ use crate::{
     main_loop::Hooks,
     state::{ContextKey, ContextVersion},
 };
+use crossbeam_channel::unbounded;
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
     CancelParams, DidChangeTextDocumentParams, DidSaveTextDocumentParams, Location, NumberOrString,
@@ -113,10 +114,12 @@ fn late_diagnostic_is_rejected_before_a_new_bucket_exists() {
     let after = MarkedSource::new(AFTER);
     let uri = "untitled:late-diagnostics.kgr".parse().unwrap();
     let (old, hold_old) = Gate::new("old diagnostics computed, not yet delivered");
+    let (started, runs) = unbounded();
     let mut client = TestLspClient::start(
         &workspace.0,
         &[],
         Hooks {
+            diagnostic: Some(Arc::new(move |_| started.send(()).unwrap())),
             publish_diagnostics: Some(Arc::new(move |update| {
                 if update.client_version() == Some(1) {
                     assert!(
@@ -135,16 +138,20 @@ fn late_diagnostic_is_rejected_before_a_new_bucket_exists() {
     old.wait();
     client.change(&uri, 2, &after.text);
     assert!(client.definition(&uri, after.caret(0)).is_some());
-    // The single diagnostics worker delivers G1 before it does any G2 work.
+    // The intermediate revision is ready while the old worker still owns its
+    // view. A newer version of the same bytes must replace that pending job.
+    client.change(&uri, 3, &after.text);
+    client.fence();
     old.release();
-    let publication = client.wait_diagnostics(&uri, 2);
+    let publication = client.wait_diagnostics(&uri, 3);
     assert!(
         publication
             .diagnostics
             .iter()
             .any(|item| item.message.contains("missing_after"))
     );
-    assert!(client.shutdown().iter().all(|p| p.version != Some(1)));
+    assert!(client.shutdown().iter().all(|p| p.version == Some(3)));
+    assert_eq!(runs.try_iter().count(), 2);
 }
 
 #[test]
@@ -283,10 +290,18 @@ fn discovery_failure_is_terminal_even_after_an_independent_root_edit() {
     let a_file = file_uri(&a.join("root.kgr"));
     let b_file = file_uri(&b.join("root.kgr"));
     let (failing, hold_failure) = Gate::new("root A discovery before returning an error");
+    let (checked, initial_b) = unbounded();
     let mut client = TestLspClient::start(
         &workspace.0,
         &[&a, &b],
         Hooks {
+            publish_diagnostics: Some(Arc::new(move |update| {
+                if matches!(&update.context, ContextKey::Package(_, selection) if selection.family.name() == "b")
+                    && update.client_version() == Some(1)
+                {
+                    checked.send(()).unwrap();
+                }
+            })),
             discover: Some(Arc::new({
                 let a = a.clone();
                 move |path, id| {
@@ -313,6 +328,7 @@ fn discovery_failure_is_terminal_even_after_an_independent_root_edit() {
         Some(Location::new(b_file.clone(), foo))
     );
 
+    client.wait_diagnostics(&b_file, 1);
     client.change(&a_file, 2, &after.text);
     client.save(&a_file);
     failing.wait();
@@ -333,6 +349,11 @@ fn discovery_failure_is_terminal_even_after_an_independent_root_edit() {
     assert_eq!(next.code, failure.code);
     assert_eq!(next.message, FAILURE);
     client.shutdown();
+    assert_eq!(
+        initial_b.try_iter().count(),
+        1,
+        "root B was already current"
+    );
 }
 
 #[test]

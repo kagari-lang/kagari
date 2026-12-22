@@ -101,7 +101,7 @@ impl MainLoop<'_> {
                 Ok(_) => "superseded",
                 Err(_) => "cancelled",
             };
-            self.record_phase("lexicalIndex", elapsed, status, None);
+            self.record_phase("lexicalIndex", elapsed, status);
         }
         if let Ok(index) = result {
             self.indexing.latest = Some((revision, index));

@@ -28,6 +28,7 @@ pub(crate) struct CheckContext {
     pub(crate) version: ContextVersion,
     pub(crate) analysis: CheckAnalysis,
     pub(crate) files: Vec<CheckFile>,
+    pub(crate) focus: Option<FileId>,
 }
 
 pub(crate) enum CheckAnalysis {
@@ -83,6 +84,13 @@ impl CheckAnalysis {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Batch {
+    Closed,
+    Focus,
+    OtherOpen,
+}
+
 pub(crate) struct CheckFile {
     pub(crate) source: Arc<SourceFile>,
     pub(crate) client_version: Option<i32>,
@@ -119,9 +127,26 @@ impl CheckContext {
         cancel: &CancellationToken,
         emit: impl Fn(DiagnosticUpdate),
     ) -> Result<(), String> {
-        let mut records = self
-            .analysis
-            .diagnostics_for(self.files.iter().map(|file| file.source.as_ref()), cancel)?;
+        // Lane 2 asks for open files independently. Never include them in the
+        // closed batch's publication barrier. The view shares the completed
+        // facts and retries a cancelled foreground computation if necessary.
+        let mut records = BTreeMap::new();
+        let batch = |file: &CheckFile| match file.client_version {
+            None => Batch::Closed,
+            Some(_) if Some(file.source.id()) == self.focus => Batch::Focus,
+            Some(_) => Batch::OtherOpen,
+        };
+        for selected in [Batch::Closed, Batch::Focus, Batch::OtherOpen] {
+            let mut inputs = self
+                .files
+                .iter()
+                .filter(|file| batch(file) == selected)
+                .map(|file| file.source.as_ref())
+                .peekable();
+            if inputs.peek().is_some() {
+                records.append(&mut self.analysis.diagnostics_for(inputs, cancel)?);
+            }
+        }
         for file in &self.files {
             check_cancel(cancel)?;
             let items = records.remove(&file.source.id()).unwrap_or_default();

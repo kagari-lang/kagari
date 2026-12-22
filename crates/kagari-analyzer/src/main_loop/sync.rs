@@ -75,7 +75,7 @@ impl MainLoop<'_> {
                 let changed = decode(params).and_then(|params| self.text.change(params));
                 if let Some(started) = started {
                     let status = if changed.is_ok() { "ok" } else { "error" };
-                    self.record_phase("textIngestion", started.elapsed(), status, None);
+                    self.record_phase("textIngestion", started.elapsed(), status);
                 }
                 let Some(name) = changed? else { return Ok(()) };
                 if before != self.text.snapshot().revision() {
@@ -85,6 +85,7 @@ impl MainLoop<'_> {
                     self.publication.restart(self.config.debounce);
                     self.prune_diagnostics();
                 }
+                self.publication.focus(self.text.sources.file_id(&name));
             }
             DidCloseTextDocument::METHOD => match self.text.close(decode(params)?)? {
                 Document::Editable((name, id, uri)) => {
@@ -102,6 +103,7 @@ impl MainLoop<'_> {
                 let name = source_name(&params.text_document.uri)?;
                 if !library::reserved(&name) {
                     self.refresh_document(&name, Duration::ZERO);
+                    self.publication.focus(self.text.sources.file_id(&name));
                     self.check_on_save();
                 }
             }

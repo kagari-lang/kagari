@@ -184,6 +184,14 @@ zero effect on `MainLoop` or semantic modules:
 - **Observability (`--trace <stderr|path>`):** Lightweight structured line
   logger recording per-request method, `WorldGeneration`, wall-clock latency,
   cache status (hit/miss/firewall), and cancellation outcome.
+  `semanticPreparation`, `openDiagnostics` and context-bound
+  `workspaceCheckWorker` events retain the dispatch generation, root,
+  package name, session-unique `context_version` and worker `queued_ms`.
+  The first two also report `source_revision` for the projected snapshot
+  and physical document respectively. `openDiagnostics` records admission
+  for one file and context with `document_version`, `file_id` and
+  `diagnostic_count` (including lint). Only `ready` counts as current.
+  An empty invalidation notification alone provides no completion evidence.
 
 ### Snapshot Lifecycle, Single-Writer Commit, Lane Scheduling & Cancellation Rules
 
@@ -282,16 +290,38 @@ zero effect on `MainLoop` or semantic modules:
        - `$/cancelRequest` → remove/cancel and reply `RequestCancelled` (`-32800`).
        Main Loop enforces **exactly-once reply** per `RequestId`.
 3. **Lane 2 (Open-File Diagnostics & In-Process Lint):**
-   - Triggered by a debounce timer (default **150 ms** after the last
-     `didChange`, **0 ms** on `didOpen` / `didSave` / `refreshDeclarations`).
+   - Dispatch as soon as inputs are ready by default (**0 ms**). An explicit
+     `--debounce-ms` or `kagari.debounceMs` delays dispatch after the last
+     `didChange`. Open, save and declaration refresh use zero delay.
+     Main retains the current selection while the single worker is busy.
+     Superseding edits replace pending work before it captures another view.
    - **Single-flight by `RunId(u64)`:** Every scheduled Lane 2 run receives a
      fresh monotonic `RunId` and cancels the prior `RunId`'s token. Main Loop
      rejects any `DiagnosticsReady` whose `run_id != active_lane2_run_id` or
      whose `ContextInputStamp` / live open-document `(revision, version)` no
      longer matches—even when no newer bucket has been created yet.
-   - Processes the most recently edited / active open document first, streaming
-     `publishDiagnostics` per file, and runs `kagari-lint::lint_files` on the
-     **same `ProjectView`** produced by Sema.
+   - Process the edited or saved file first in every ready owning context,
+     streaming `publishDiagnostics` per file. Run `kagari-lint::lint_files` on
+     the **same `ProjectView`** produced by Sema. A clean contribution from
+     one context cannot clear another context's errors. For edits and saves,
+     keep the admitted open results of unaffected roots after invalidation
+     when all enabled sources have contributed.
+   - For a fixed semantic scope, send `kagari/checkRoot` with a
+     `TextDocumentIdentifier` for its root module. A successful verdict
+     contains `{uri, revision, generation, errors}`. Revision identifies the
+     captured source snapshot and generation the dispatch world. Only a
+     current verdict with zero errors certifies semantic completion. This
+     includes uncalled bodies and blocking errors without a publishable
+     location. Lint, export checks, MIR and packaging are outside this
+     result. An empty diagnostic notification, null result, cancellation
+     or failed request cannot certify a clean root.
+   - Require one owning project view. Reject ambiguous selection. An edit
+     to that view invalidates the request, including a dependency change
+     while the root document is closed. Other roots can keep running.
+     Root requests use the workspace check allowance below. Prepare open
+     modules first so foreground diagnostics can reuse their completed
+     cells. Unopened modules contribute to the count without retaining
+     their typed bodies for the life of the view.
 4. **Lane 3 (Whole-Workspace Check & External Tool Runner):**
    - **Never triggered on `didChange`.** Triggered only on `didSave`, workspace
      manifest/lock reload, or an explicit `kagari/runCheck` request.
@@ -299,6 +329,15 @@ zero effect on `MainLoop` or semantic modules:
      `didSave` events on the exact same revision receive distinct `RunId`s so
      the newer run cleanly preempts the older one. Concurrency is capped at
      `max(1, available_parallelism / 2)` so Lane 1 always retains CPU headroom.
+   - In-process workers analyze closed files separately from the focused
+     file and the remaining open files. Callers on the same view share
+     completed work. A surviving caller can retry cancelled analysis.
+     A context sweep and a fixed program-root verdict have different scopes.
+   - Main retains the expected context versions until all workers return.
+     Pending discovery or a version change cancels only the affected targets.
+     A late worker releases its capacity on exit but contributes no progress
+     or verdict. Unaffected roots can still publish. A run that lost any
+     target ends with `Workspace check superseded`.
    - **Dependency-closure validation & verifiable external input provenance:**
      - In-process `WorkspaceCheck` stamps every bucket with its exact
        `ContextVersion` (covering `ContextKey`, `PackageEnvironment`—dependency
@@ -394,7 +433,7 @@ pub(crate) enum TransportMode {
 pub(crate) struct LaunchConfig {
     pub(crate) transport: TransportMode,
     pub(crate) trace: TraceTarget, // Off | Stderr | File(PathBuf)
-    pub(crate) debounce_ms: u64,   // Default: 150
+    pub(crate) debounce_ms: u64,   // Default: 0
     pub(crate) max_check_threads: usize, // Default: max(1, cores / 2)
 }
 ```

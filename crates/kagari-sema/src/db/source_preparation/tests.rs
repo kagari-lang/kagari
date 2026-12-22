@@ -523,6 +523,81 @@ fn changing_only_a_supplied_inline_extent_selects_new_syntax_and_lowering() {
 }
 
 #[test]
+fn separately_supplied_extent_keeps_its_own_revision_and_root_error() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    let body = " fn bad() -> i32 { true } ";
+    let root = sources
+        .set("extent.kgr", format!("mod a {{{body}}}"), SourceLayer::Base)
+        .unwrap();
+    let first = sources.snapshot();
+    let parent = first.file(root).unwrap();
+    let start = parent.text().find(body).unwrap();
+    let id = FileId::fresh();
+    let supplied = Arc::new(
+        SourceFile::inline_module(parent, "selected", id, Span::new(start, start + body.len()))
+            .unwrap(),
+    );
+    let joined = first
+        .clone()
+        .include_files([supplied.clone()], &cancel)
+        .unwrap();
+    let view = db.snapshot(joined, &cancel).unwrap();
+    let child = view
+        .modules()
+        .find(|module| {
+            let file = module.source().id();
+            file != root && file != id
+        })
+        .unwrap();
+    let separately_supplied = first
+        .clone()
+        .include_files([Arc::new(child.source().clone())], &cancel)
+        .unwrap();
+    let duplicate = view
+        .source_reuse()
+        .snapshot(&mut db, separately_supplied, &cancel)
+        .unwrap();
+    assert_eq!(duplicate.modules().count(), 3);
+    assert!(
+        duplicate.check_root(root, &cancel).is_err()
+            || duplicate.check_root(root, &cancel).unwrap().errors > 0
+    );
+
+    let without = view
+        .source_reuse()
+        .snapshot(&mut db, first, &cancel)
+        .unwrap();
+    assert!(without.module(id).is_none());
+
+    let mut previous = None;
+    for value in [1, 3] {
+        sources
+            .set(
+                "extent.kgr",
+                format!("fn f() -> i32 {{ {value} }} mod a {{ fn bad() -> i32 {{ 2 }} }}"),
+                SourceLayer::Overlay,
+            )
+            .unwrap();
+        let inputs = sources
+            .snapshot()
+            .include_files([supplied.clone()], &cancel)
+            .unwrap();
+        let fresh = SemanticDb::default()
+            .snapshot(inputs.clone(), &cancel)
+            .unwrap();
+        let view = match previous.as_ref() {
+            Some(old) => db.snapshot_edit(old, inputs, root, &cancel).unwrap(),
+            None => db.snapshot(inputs, &cancel).unwrap(),
+        };
+        assert_eq!(fresh.check_root(root, &cancel).unwrap().errors, 1);
+        assert_eq!(view.check_root(root, &cancel).unwrap().errors, 1);
+        previous = Some(view);
+    }
+}
+
+#[test]
 fn changing_only_package_environment_reuses_source_products_not_imports() {
     let cancel = CancellationToken::default();
     let app = PackageId::new("app");

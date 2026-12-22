@@ -424,7 +424,7 @@ impl SemanticDb {
             documents: Arc::new(documents),
             catalog: Weak::new(),
         };
-        let mut view = self.prepare_snapshot(sources, session, Some(&prior), cancel)?;
+        let mut view = self.prepare_snapshot(sources, session, Some(&prior), None, cancel)?;
         drop(prior);
         let mut counts = HashMap::default();
         for file in view.physical_sources().files() {

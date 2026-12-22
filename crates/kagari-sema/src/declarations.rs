@@ -226,6 +226,12 @@ impl Declarations {
 
     /// Prepares a module snapshot with a new import projection, leaving its header unchanged.
     pub(crate) fn with_imported_types(&self, imported_types: ImportedTypes) -> Self {
+        self.rebind_contracts(self, imported_types)
+    }
+
+    /// Use the new catalog and locations, retaining only the implicit method
+    /// identities of a declaration inventory proven unchanged by the caller.
+    pub(crate) fn rebind_contracts(&self, previous: &Self, imported_types: ImportedTypes) -> Self {
         assert!(
             self.body.records.is_none(),
             "cannot change imports after body binding"
@@ -238,7 +244,7 @@ impl Declarations {
                 names: module.names.clone(),
                 catalog: module.catalog.clone(),
                 source: module.source.clone(),
-                implicit_methods: module.implicit_methods.clone(),
+                implicit_methods: previous.module.implicit_methods.clone(),
             }),
             body: BodyBindings {
                 analysis: self.body.analysis,
