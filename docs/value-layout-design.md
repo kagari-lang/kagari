@@ -6,11 +6,11 @@ cover remaining work on existing values. Step 30 checks the integrated
 product. This plan replaces the deferred enum-only proposal.
 It defines target behavior for the implementation, with current behavior
 identified separately below. VL1–VL4 require no new syntax, public Native
-API or collector. [VL5](#vl5-explicit-value-structs) is the next language
-change. Its proposed syntax is separate from the current contract.
+API or collector. The [VL5 baseline](#vl5-explicit-value-structs) covers
+implemented Script value structs. Use the remaining steps above for
+shared optimization work.
 
-**Resume order.** Start with [VL5 delivery](#delivery-and-validation).
-The [native consolidation plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
+**Current foundations.** The [native consolidation plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
 now owns the checked graph and explicit polls (P0-1), and the
 [layout correction](#layout-consistency-review-2026-12-17) and canonical
 interpreter frames (P0-2). Their independent review is complete.
@@ -3481,130 +3481,14 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 
 ### VL5. Explicit value structs
 
-**Design for implementation before step 20.** VS00 and VS01 have landed locally.
-VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05 executes the VM. VS06 executes machine paths. VS07 covers publication and SDK access. VS08 activates source tools and examples. VS09 remains open. Only Script `value struct` declarations
-with `val` fields are in scope. The examples use the implemented syntax.
-Prioritize compact storage and efficient whole-value replacement. Keep
-the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
-and [scale review](implementation-roadmap.md#large-project-roadmap)
-independent.
-
-#### Immutable fields and replaceable values
-
-```text
-#[derive(Debug, PartialEq, Eq, Hash)]
-pub value struct PlayerId { val value: u64 }
-
-value struct Point { val x: i32, val y: i32 }
-
-impl Point {
-    fn shifted(self, dx: i32) -> Point {
-        Point { x: self.x + dx, ..self }
-    }
-}
-
-struct Player { var position: Point }
-
-fn example() -> (i32, i32) {
-    val player = Player { position: Point { x: 10, y: 3 } };
-    val before = player.position;
-    player.position = before.shifted(2);
-    (before.x, player.position.x) // (10, 12)
-}
-```
-
-Use contextual `value` immediately before a Script `struct`, after
-attributes and visibility. Keep it legal as an identifier. Reject Host
-and Native combinations. Sema diagnoses each `var` field at its modifier,
-including private, unused and generic declarations. Reuse ordinary
-construction, patterns, visibility, bounds and [field access](spec/syntax.md#binding-and-field-writeability).
-An ordinary `struct` keeps shared identity even with only `val` fields.
-A value struct has no object identity. Reject `===` and `!==` regardless of
-representation. Equal layouts grant no implicit conversion.
-
-`player.position.x = 12` is invalid even though `position` is writable.
-A `var` local, writable static, ordinary `var` field, array element or
-supported setter can receive a complete new value. A `val` binding or
-field cannot be replaced. To change a nested value, construct each new
-enclosing value up to a writable destination. No implicit writeback.
-
-#### When values are copied
-
-Use the [ordinary receiver and parameter model](spec/traits.md#receiver-model)
-for `self`, including trait, generic, derived and async methods. A call
-reads the receiver before arguments. If an argument replaces its source,
-the method still sees the earlier value. Returning a new value never
-implicitly replaces the receiver.
-
-| Operation | Observable result |
-| --- | --- |
-| Binding, assignment RHS, argument, return, destructuring, iteration or aggregate construction | Take the value at that point. Later replacement of the source leaves the snapshot intact. Copying runs no user code. |
-| Array subscript, `Vec` index, getter, Buffer or reflection read | Obtain a value. Array and Vec reads agree. An available whole-element store is a separate operation. |
-| Captures and suspension | Keep existing `val` snapshots and shared `var` cells. A closure reading a cell sees later replacements. A Future retains values already evaluated under the ordinary suspension contract. |
-| Interface conversion or supported Host transfer | Preserve the exact value and access rights. Erasure may require boxing. A generic bound alone does not. |
-
-Immutability is shallow. Nested value fields remain fixed, while copied
-references still name the same object. For a field `val data: [i32]`,
-`s.data[0] = 7` updates the shared array. Replacing
-`s.data` is illegal. Methods may have effects through such references.
-Preserve Host permissions, scoped loans and GC roots. Array repetition
-evaluates its initializer once and retains those same reference edges.
-
-#### Whole-value replacement
-
-```text
-var p = Point { x: 10, y: 3 };
-p = p.shifted(2);
-points[i] = points[i].shifted(2); // built-in array
-items.set(i, items[i].shifted(2)); // Vec<Point>
-```
-
-Use [struct update](spec/syntax.md#struct-update-expressions) and
-[ordinary assignment](spec/value-semantics.md#evaluation-and-assignment).
-Keep the exact applied type and all-field access requirement, including
-omitted private fields. An external caller can use a public method that
-constructs a new value in its defining module. It gains no private access.
-
-1. Keep the two index calls in `a[index()] = a[index()].shifted(delta())`
-   distinct. An invalid RHS read skips `delta()`. Check the destination
-   at commit. Preserve [static initialization](spec/value-semantics.md#static-roots)
-   and once-only getter effects.
-2. Evaluate explicit fields in source order, then the base once even
-   when every field is overridden. Read only omitted fields from the
-   resulting base. Start each test with `p` at (10, 3). Let a closure
-   `f` replace the captured `var p` with (40, 7) and return 2.
-   `p = Point { x: f(), ..p }` produces (2, 7).
-   `p = p.shifted(f())` produces (12, 3) from the earlier receiver.
-3. Distinguish a call from an assignment through a value slot. Adapt the
-   [Sequence fixture](../crates/kagari/tests/fixtures/language/collection_interfaces/ordinary/user_containers_implement_the_same_storage_independent_contracts.kgr)
-   to a value wrapper over Vec A. In each run `swap()` rebinds `var s`
-   to a wrapper over Vec B and returns 7. `s.set(0, swap())` calls the
-   earlier receiver and changes A. `s[0] = swap()` resolves the current
-   value slot at commit and changes B, as does `s.items[0] = swap()`.
-   Only the [selected MutableList setter](../crates/kagari-sema/src/typeck/body/places.rs)
-   permits that first subscript store. `Index` alone grants no write.
-   Captured object roots and objects returned by a custom getter stay
-   fixed. A managed representation gives a value slot no such identity.
-4. In `items.set(i, items[i].shifted(f()))`, let `f` grow that same
-   Vec or remove the last element at `i`. Use the old Point but the
-   current guard, length and backing at `set`. Check the grown Vec or
-   the bounds trap and retained removal. Never keep a raw element
-   address across calls. Preserve revision rules.
-5. Publish one complete replacement after the required checks. On
-   overflow, trap or cancellation before that store, preserve completed
-   effects, including an intervening replacement. Never expose partially
-   written fields. Keep pending values rooted across GC and reentry.
-
-Extend the [existing aggregate lowering](../crates/kagari-compiler/src/source/lower/expr/aggregates.rs)
-to accept the new nominal category for `..base`. Reuse ordinary reads,
-construction and [destination stores](../crates/kagari-compiler/src/source/lower/place.rs).
-Reuse the concrete owner for omitted fields. Today each
-[field reference](../crates/kagari-compiler/src/source/lower/support.rs)
-can repeat argument normalization and the update looks up the field
-again. Check a wide generic update for repeated owner work. Keep each
-distinct field's substitution, access and divergence rules.
-Keep the call ABI. Immutable backing may be shared. No receiver
-locations, mutation inference, copy-on-write or field patch instruction.
+The [syntax](spec/syntax.md#value-structs), [snapshot and replacement rules](spec/value-semantics.md#value-struct-snapshots),
+[Compact contract](spec/bytecode/conformance.md#value-products) and
+[architecture](architecture.md#value-struct-layout-and-execution)
+own the implemented feature. Run the [Point example](../examples/syntax/value-struct.kgr)
+for local, array, Vec and shared-field replacement. The evidence below
+uses the [quick policy](implementation-roadmap.md#quick-measurements).
+Keep the [VL1–VL4 controls](#layout-acceptance-criteria) and existing
+scale inputs unchanged.
 
 The [OpenJDK JEP 401 JVM draft, July 2026](https://cr.openjdk.org/~dlsmith/jep401/jep401-20260717/specs/value-objects-jvms.html)
 pairs immutable instance fields with absence of identity so a VM can
@@ -3613,191 +3497,30 @@ semantics, explicit comparison protocols and its own GC and reload
 contracts. As with [Rust 1.90 functional update](https://doc.rust-lang.org/1.90.0/reference/expressions/struct-expr.html#functional-update-syntax),
 the base supplies omitted fields. Kagari leaves the base usable.
 
-#### Type, storage and execution contracts
+[Like rustc 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_ty_utils/src/representability.rs#L63-L115),
+follow only arguments actually stored by each declaration. The
+cancellable postorder walk in db/signatures/containment.rs summarizes
+those parameters once per declaration in signature validation. Scratch
+expires after the walk. Kagari arrays, ordinary objects and recursive
+enum boundaries stop mandatory containment. Use the declaring scope
+for known outputs. The compiler closes deferred outputs at layout application.
+A 65-declaration repeated-child chain passed. Adding a back edge failed.
+The fixture also checks exact `var` sites, a shrinking wrapper, phantom
+and reference breaks, alias growth and an associated output cycle.
 
-**One nominal category.** Give HIR's struct declaration a category and
-source range. Carry a distinct `TyKind::ValueStruct(NominalTy)` in checked
-types so a new type cannot silently satisfy existing reference tests.
-Keep the same declaration namespace, nominal key machinery, field slots
-and generic substitution. Audit wildcard matches in
-[identity](../crates/kagari-exec/src/operations.rs),
-[reference storage](../crates/kagari-exec/src/abi/representation.rs)
-and [direct enum payloads](../crates/kagari-bytecode/src/verify/layout.rs).
-For example, `Option<PlayerId>` cannot assume a non-null object pointer
-just because `PlayerId` has named fields.
+For n written fields, two previous linear searches performed n(n+1)
+name comparisons and cloned all signatures. Sema indexes the written
+names once and borrows the observed signature, preserving first
+duplicate location and inference order. The Structure digest includes
+the category. For n layouts with two fields of the preceding type,
+MIR verification now uses 2(n−1) lookups in the existing uniqueness
+index in place of n(n−1) declaration comparisons. Independent input
+still checks exact nominal types, category, field order and access.
 
-Keep the same declaration ID kind for both struct forms. Encode the
-category once in the type constructor. Preserve it from [decode](../crates/kagari-bytecode/src/wire/decode.rs)
-through field layout application, [type reconstruction](../crates/kagari-bytecode/src/program/contract.rs)
-and rewriting. Today `Layout::ty` reconstructs every structure as
-`Ty::structure`. Neither a bare nominal key nor all-`val` fields
-distinguish the two. Reuse the ordered field schema and nominal inventory.
+#### Transport baseline and current calls
 
-Allow ordinary legal stored fields, including nested values, strings,
-shared objects and arrays, subject to the same transitive storage and
-Host capability checks. For unconstrained parameters defer layout to
-the exact application. Preserve the distinction between an uninhabited
-value and an empty record with one possible value. Reject mandatory
-containment cycles through value fields, aliases and tuples, including
-mutual recursion and constructor growth through a used generic field.
-Follow actual fields. A phantom parameter creates no edge. A field
-of type `Wrap<Wrap<i32>>` can shrink to `i32` without a cycle. A shared
-object or array breaks direct containment. Preserve existing recursive
-enum semantics and an indirect carrier at a recursive enum boundary.
-Separate three decisions.
-
-1. Sema follows required fields and used parameters with a stack-safe,
-   cancellable declaration walk that avoids expanding growing types. Normalize known associated outputs with existing
-   proofs. Defer open projections to the source application's
-   [field substitution](../crates/kagari-compiler/src/source/lower/layouts.rs).
-   Diagnose a remaining cycle there at its use and retain the impl
-   dependency. A visited set alone only deduplicates applications.
-   Adapt [Projected](../crates/kagari-sema/tests/fixtures/analysis/derive_bounds/generic.kgr)
-   to a value with field `S::Output`. If `Node` contains
-   `Projected<Supply<Node>>`, `Output = T` closes a cycle and
-   `Output = [T]` breaks it. `Supply` is only a type argument.
-2. Closing executable types visits all exact arguments, including
-   phantom ones. `Phantom<Node>` can close. For
-   `Grow<T> { val p: Phantom<Grow<[T]>> }` with empty `Phantom`,
-   `Grow<i32>` expands metadata indefinitely. Keep existing
-   [instantiation limits](../crates/kagari-compiler/src/tests/lower.rs)
-   and report expansion separately from mandatory containment.
-3. Independent Compact verification requires an acyclic **type table** (T1), exact
-   closed definitions (L1) and terminating storage derivation (L2).
-   A back edge between layout rows is distinct from a type table cycle.
-   Test a closed self-edge used only in an empty array. Break recursive
-   storage with a managed edge. No operation may synthesize a value
-   without its required live fields. Do not replay source containment
-   or trait proofs in the loader.
-
-Compare a 65-declaration chain ending in `i32` with one returning to
-its head. Only the latter fails source containment. Force a managed
-round trip of a long valid chain in both declaration orders. A cached
-child can hide depth from the builder's active stack, and one scalar
-fits the frame budget even for a deep chain. Keep [charge, pack and gather](../crates/kagari-runtime/src/vm/frame/value.rs)
-stack-safe using the actual physical depth for indirect selection
-or iterative traversal. Check `V0 {}` and
-`Vn { val left: Vprev, val right: Vprev }` for exponential expansion
-even with empty leaves. Share child layouts per application. Measure
-visits, retained edges and peak bytes without enumerating every path.
-Keep checked size, alignment and allocation arithmetic. Use indirect
-storage where inline placement cannot fit. Add no source width limit.
-
-**Protocols.** No implicit equality or hash. Preserve handwritten
-selection, [derive bounds](spec/traits.md#derived-implementations), Eq,
-Hash-only calls, Debug precedence and the mixed-key lint. A callback
-cannot change a scalar field of the copied receiver. It may change
-the contents of a referenced object before its comparison. Preserve
-member order, first failure and cancellation. A map keeps the inserted
-key when the original variable is reassigned. Shared members still
-carry the [key stability obligations](spec/value-semantics.md#hash-containers-and-user-obligations).
-
-**Host and reflection.** Preserve exact categories and declared access
-at binding and reflection. A field read returns a snapshot. No setter
-or object identity follows from a box. The existing
-[DTO derive](../crates/kagari-runtime/src/vm/dto/derive.rs) describes an
-ordinary struct with writable public fields. Keep this contract.
-Keep the [SDK authority case](../crates/kagari/tests/sdk_values.rs)
-for writable `Score` and its readonly rejection. Isolate category
-matching with an authorized empty ordinary DTO and a same-path
-`pub struct Marker {}` used by `echo`. Adding only `value` must fail
-linking with `DtoSchema`. No [field comparison](../crates/kagari-exec/src/layout/definition.rs)
-can distinguish the empty shapes. Exercise a Script-owned value
-through an export taking and returning scalars. No new Rust DTO
-mapping or structural coercion in VL5.
-
-**Layout.** Feed one untagged ordered product per applied type into
-[logical applications](../crates/kagari-exec/src/layout/logical.rs).
-Reuse tuple component ordering and projection where valid. Keep nominal
-access checks on all paths. Derive storage and transport independently.
-
-- Derive the payload start, alignment, stride, occupancy and trace plan
-  once per installed application and storage context. Follow the
-  [storage and reload rules](#storage-lifetime-and-updates). Inline
-  scalar products in arrays, Buffers and containing structs when they
-  fit, including nested fields. [Vec](../library/std/std/collections/sequence/vec.kgr)
-  shares Buffer storage. Call budgets do not dictate stride. Mixed
-  products may retain managed backing with ordinary root scanning.
-  [Heap arrays](../crates/kagari-runtime/src/heap/storage/arrays.rs)
-  currently assume a fixed offset, usually align by width and decode
-  a closed `ArrayKind` from the header. A 56-byte stride needs a
-  separate power-of-two alignment. Keep the header kind valid, avoid narrowing application
-  IDs into it and never hide roots in a [scalar tail](../crates/kagari-runtime/src/heap/storage.rs).
-- Apply [managed vacancy](spec/builtins.md#backing-storage-and-guards)
-  even to empty records and scalar wrappers. `release` restores vacancy.
-  All `PlayerId` bit patterns are live values, so account separately
-  for occupancy. Fixed arrays stay populated. `Empty {}` can be written
-  and read. `Impossible { val x: ! }` has no value. A positive-capacity
-  Buffer of that nominal type can hold only vacancies. Preserve the
-  existing trap for positive `Buffer<!>` capacity. With resources
-  available and no cancellation, a positive array count must reach the first
-  [from_fn callback](../crates/kagari-runtime/src/vm/native/array_access.rs)
-  for an impossible element. Check that it diverges and preserves its
-  effects and cleanup.
-- Admit a [raw range move](../crates/kagari-runtime/src/native/binding/link.rs)
-  only when the existing [address calculation and byte move](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/bulk.rs)
-  cover the entire transfer including occupancy and GC obligations.
-  Otherwise use the checked storage operation. Select once at linking.
-  Likewise restrict [VM fast paths](../crates/kagari-runtime/src/vm/dispatch.rs)
-  and [ARM64](../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s)
-  to layouts they handle. The latter reads fixed site offsets and
-  interprets some small tags as packed enums. Use portable dispatch
-  for other layouts. Preserve scalar and enum controls.
-- Select [VM homes](../crates/kagari-exec/src/layout/frame.rs) and
-  [native transport](../crates/kagari-exec/src/layout/transport.rs)
-  from those logical facts. T3 keeps a constructed value in the logical
-  reference bank. The VM skips zero-width groups and native tuple
-  selection currently accepts two or three scalars. Support one scalar
-  without erasing nominal identity. Reuse group transfer and generalize
-  field traversal if needed. Avoid a separate variant for every nesting.
-  The three-word and one-root native budgets select a path. A larger
-  value can use an admitted indirect result or managed representation.
-  A retained snapshot may share immutable backing. Replacing a slot
-  never modifies backing still visible through another snapshot.
-- Retain the ordinary external signature for Host handles, callbacks and
-  erased calls. At an internal transfer select the actual body and lease
-  first. Transfer components directly when the verified order, active
-  roots, types and physical spans agree or have a proven mapping. Reserve
-  destination capacity before moving roots and account for overlap.
-  Keep the source live until the complete result is validated and
-  committed. A mismatch uses the existing checked managed conversion.
-  Preserve native publication, stack admission, helper polls, precise
-  faults and retained-code ownership. No new frame engine.
-
-**Independent execution.** Before changing the reader, specify the
-new type constructor, its encoding and valid, malformed and boundary
-examples in the [Compact chapters](spec/bytecode.md). Keep unpublished
-identifiers and invalidate affected products. Reuse the existing
-[ordered Struct layout](spec/bytecode/records.md#5-layouts-imports-and-dispatch)
-and aggregate operations where their effects agree.
-
-| Fact | Producer and consumer | Independent validation |
-| --- | --- | --- |
-| Nominal category and exact application | Type writer to verifier, linker, reflection and patch admission | Use the full type for construction, projection and storage. Reject identity tests on values, wrong applications and inconsistent categories across units. |
-| Ordered fields and visibility | Layout writer to construction, reads and storage | Require the existing writable flag to be false on every value field, even in an unused layout. A forged writable field would let code mutate shared immutable backing. Reuse [field and construction checks](../crates/kagari-bytecode/src/verify/structure/aggregates.rs) to reject stores and unauthorized reads. |
-
-Use normal destination checks including static grants, bounds and
-Host authority. No new call operand or replacement opcode. Derive
-layout, roots and transport from the verified program. Enum direct
-storage has no wire flag. Load `Option<PlayerId>` successfully and
-round-trip `None` and `Some` carrying IDs with zero and all bits set
-without interpreting payload bits as pointers.
-
-Include the category in the [HIR header](../crates/kagari-hir/src/hir/item/fingerprint.rs)
-from VS03. Inserting only `value` must invalidate an unchanged client's
-`===` even through [header reuse](../crates/kagari-sema/src/db/semantic_cache.rs).
-Enforce one category per declaration at [catalog construction](../crates/kagari-bytecode/src/catalog/graph.rs)
-and against the [installed declaration family](../crates/kagari-bytecode/src/patch/directory.rs)
-at [patch admission](../crates/kagari-bytecode/src/patch/scope.rs).
-Exact-type freshness misses a stripped P3 patch adding only value
-`Wrap<bool>` to an installed ordinary `Wrap<i32>`. Reject it even
-without references to old applications. Accept a compatible ordinary
-`Wrap<bool>` under the same permissions. Reject an installed category
-switch even with identical fields. Preserve the old actor and
-bindings on failure. Follow [publication rules](spec/module-activation.md#incremental-publication-contract)
-without rescanning unrelated layouts.
-
-#### Evidence before changing transport
+The following two tables describe the **pre-change** tuple controls.
+The current implementation and corresponding times follow them.
 
 On `c51542bfa`, Windows x64 MSVC, i9-12900K, rustc 1.100.1, workspace
 release and default jobs, build `kagari` with `stdlib,jit-entry-counts`,
@@ -3830,44 +3553,7 @@ result transfer on both input shapes.
 | JIT to exported JIT function | One Runtime JIT and one private | 1 × 32 bytes |
 | VM to JIT or JIT to VM | One interpreted and one JIT | 1 × 32 bytes |
 
-[Exporting VM inputs](../crates/kagari-runtime/src/vm/frame/boundary.rs)
-can pack a tuple immediately before [native entry](../crates/kagari-runtime/src/vm/jit/boundary.rs)
-unpacks it. [Native calls](../crates/kagari-runtime/src/vm/jit/call.rs)
-preserve matching groups between native bodies. [External ingress](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
-also protects named handles. Exporting a function and forcing public
-machine entry are different experiments. Repeat the measured argument
-and return cases separately. The table establishes a managed allocation
-on these routes. It does not establish a profitable universal bridge.
-
-For VS02 keep default optimizations and disable only expansion with
-[`KAGARI_JIT_NO_INLINE`](../crates/kagari-codegen/src/compact/graph/inline.rs)
-and `kagari-codegen-cranelift/jit-call-controls`. The unoptimized
-[Cranelift configuration](../crates/kagari-codegen-cranelift/src/jit/compact.rs)
-also changes graph and e-graph optimization. Confirm a surviving call
-and the selected bodies. Compare default expansion separately. Count
-conversions and words moved at the actual handoff for one representative
-edge. [`copied_bytes`](../crates/kagari-runtime/src/compact/jit.rs)
-covers bulk slot and string writes only. Time the same KBC without
-diagnostics. Zero heap allocations alone cannot establish zero copying.
-
-VS02 isolates costs on existing tuples. Reuse its controls for actual
-nominal calls at VS06. Remove proven redundant conversions at the
-shared handoff. Require zero wrappers on compatible typed transfers
-including mixed engines. Record the exact constraint and cost for
-public admission, retained handles or incompatible layouts. Leave
-general external entry and frame redesign to
-[24–26](implementation-roadmap.md#value-layout-and-allocation).
-No tuple-only bypass or new ABI based on export visibility.
-
-The [retained closure test](../crates/kagari/tests/compact_composition/enum_storage.rs)
-currently uses exported `hold(Option<i64>)` to force materialization
-under a 48-byte heap after a patch. Group selection covers enums too.
-If that call becomes direct, prove the new route and success, then
-exercise the same failure-before-commit and recovery with a genuinely
-managed edge and an exact heap budget. Preserve the independent VM,
-previous handle and later successful patch checks.
-
-**VS02 measured transfers.** Repeated the two input shapes above on
+**Optimized baseline.** Repeated the two input shapes above on
 `c51542bfa`, same Windows host, toolchain, release profile and default
 jobs (24 logical CPUs). Cold separate build, reused for diagnostics.
 Use Core, MIR Release, stripped `ArtifactOptions::release()`, reload
@@ -3922,187 +3608,124 @@ materialize_arguments and import_inputs. Results pass from
 reference_result through commit_managed to scratch and the callback
 reply. Forced public JIT → private JIT makes both two-word writes via
 finish_components without a heap tail or commit_managed. An exported native helper receives or returns
-a managed tuple directly because Ingress prevents grouping.
+a managed tuple directly because the earlier ingress rule prevented grouping.
 
-At VS06 reuse verified spans after body and lease selection, preserving
-root activity, ordering and full reply validation. Do not infer a mapping
-from width. Retain external admission and incompatible conversions.
-Temporary instrumentation and the example were removed. Independent
-review matched 80 observations with the timed KBC inputs and confirmed
-the intermediate tail copy above against frame/value.rs.
+**Current transfers.** The verified group covers one through three
+direct scalar fields. Exports alone no longer require a managed
+representation. Select the actual body and lease before moving the
+compatible spans. Public machine admission, live roots, failure before
+publication and retained ABI obligations still apply. The [retained
+closure control](../crates/kagari/tests/compact_composition/enum_storage.rs)
+uses a managed edge under a 48 B heap. Incompatible conversions keep
+the original source live through destination admission.
 
-#### Delivery and validation
+For wider arrays the existing bounded escape pass replaces a private
+read by scalar definitions and forwards constructor operands into the
+checked store. Preserve both fault PCs. A surviving root use keeps its
+managed operation. Compare [rustc 1.90 SROA](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/sroa.rs)
+which excludes escaping locals and splits independent places, and
+[LLVM 20.1 argument promotion](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.0/llvm/lib/Transforms/IPO/ArgumentPromotion.cpp)
+which rewrites eligible internal pointer arguments and limits scalar
+expansion. Kagari has an existing three-word carrier, independently
+bound images, safepoints and rooted references. Only the proven scalar
+accesses lose their heap operations. No user pointer promotion, new
+Compact operation or storage width restriction follows.
 
-VS00–VS08 passed local checks. Continue with VS09.
-Use the VS02 tuple measurements at VS06. Follow
-VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
-build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
-prevent a checked program, so gate incomplete support at the first
-unsupported product boundary. VS03 checks real source, VS04 lowers
-it and verifies independent bytes, VS05 executes the VM. Decline
-unsupported execution and publication explicitly. Remove any remaining
-temporary gates at VS08. No dummy body, bypass, permanent flag or
-parallel compiler entry point.
+**Call measurements.** Same machine, settings and procedure, warm Cargo
+cache. Match stripped bytes, actual routes, ABI and answer 42 across
+340 diagnostic and timed cases. Diagnostic builds used the test/development
+profile with entry counts. Times below use release without counters,
+one warmed 50k typed batch in ns per argument/result call. First four
+routes and public JIT entry use inhibited Script expansion. Code is
+release machine bytes across the image, inhibited/allowed. Each ordinary
+surviving pair has two VM frames, one Runtime and one private JIT entry,
+one VM and one JIT in either crossing, or two public JIT entries respectively.
 
-| Phase | Work and ownership | Exit evidence |
-| --- | --- | --- |
-| VS00 · Static assignment | Initialize before indexes. Capture projected object roots and resolve value slots at getter or commit. | SDK plain and compound updates, MIR order and stripped getter controls below. |
-| VS01 · Contracts | Specify `val`-only declarations, shallow copies, construction, replacement, protocols, collection and Host behavior, reflection and publication. Specify Compact changes before implementation. | Walk `PlayerId`, `Point`, a stored reference and malformed declarations through source and hand-authored Compact. Match each rejection to its clause and invariant. Keep ordinary call rules and wire versions. |
-| VS02 · Existing call boundaries | Identify the first pack and unpack in each direction. Establish which checked mappings are reusable at VS06. Keep external admission and roots intact. | Repeat the table with surviving calls. Document the selected carriers. Preserve both zero paths. Check a declined native target, prior handle, changed lease and incompatible layout. |
-| VS03 · Front end | Track contextual `value`, its span and header fingerprint. Sema enforces `val` declarations, nominal typing, containment and substitution. Reuse existing field, update, call and derive rules. | Check a category-only edit, resolved projections, shrinking wrapper, phantom parameter, reference cycle and generic derived key. Diagnose `var` at declaration even without uses, field assignment through a `var` binding, identity tests, private access, inline growth and overlapping impls. Preserve recovery. |
-| VS04 · Lowering and independent load | Extend ordinary construction, projection, `..base` and whole stores through MIR and Compact. Verify decoding and rewriting without source. | Close deferred projections. Inspect MIR for [replacement order and rebinding](#whole-value-replacement) with optimization off and on. Retain [struct update controls](../crates/kagari/tests/compact_composition/evaluation.rs). Reject writable value layouts, writes to value fields, forged categories, missing phantom layouts and unauthorized construction. Load the closed recursive and enum controls. |
-| VS05 · Storage and VM | Bind applied layouts to fields, frames, arrays and Buffers. Exercise actual Vec indexing, replacement and growth. Execute the VS04 order cases and the storage and replacement controls below on the VM. | Require the stated strides and allocation behavior. Check deep graphs, empty and uninhabited records, multiple roots, vacancy, overlap, failure before commit, alias visibility, GC, cancellation, depth and actor reuse. |
-| VS06 · Machine execution | Reuse component transport and aggregate optimizations in shared Native lowering, Cranelift and LLVM. Apply VS02 findings to measured nominal paths. | Compare stripped VM, actual JIT with and without expansion, forced mixed calls, Cranelift AOT and supported LLVM controls. Check real entries, complete and malformed replies, precise faults, barriers and fallbacks. A VM fallback cannot certify native execution. |
-| VS07 · Products and publication | Preserve nominal contracts, layout dependencies and permissions across incremental builds, libraries, SDK and reload. Check exact DTO authority and reflection. | Instantiate a private generic dependency without supplier source. Compare warm, reopened and forced builds. Check both P3 family cases, changed associated outputs and atomic failure. Publish a changed `shifted` body. Check current calls from a retained closure, a parked snapshot, old Vec storage and a map key. |
-| VS08 · Tools and activation | Enable complete forms together. Update formatter, diagnostics, lint, completion, hover, navigation, public docs, site examples and editor grammars. | Check, format twice and execute examples. Show `val` fields and whole replacement. Keep `value` legal as an identifier, ordinary `self` and ordinary struct identity. |
-| VS09 · Acceptance | Run matched layout, replacement and call controls. Remove temporary probes and superseded conversions. | Record costs, regressions and CI scope. Resolve required local failures. Move lasting contracts to specs and architecture, keep actionable limits on the roadmap and retire this sequence. |
+| Shape | VM | JIT | VM → JIT | JIT → VM | Public entry | JIT allowed | Code |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scalars | 116/120 | 140/135 | 343/286 | 341/341 | 331/335 | 137/142 | 3212/2388 |
+| tuple | 210/183 | 149/155 | 443/369 | 426/386 | 367/396 | 148/147 | 3316/2468 |
+| tuple (i32, bool) | 214/197 | 151/150 | 383/364 | 439/383 | 382/389 | 161/151 | 3324/2512 |
+| AddrRes | 247/193 | 155/149 | 404/365 | 430/389 | 378/387 | 156/148 | 3324/2512 |
+| ordinary AddrRes | 180/216 | 152/153 | 346/316 | 340/399 | 401/444 | 186/166 | 4805/2520 |
+| Point | 197/181 | 170/146 | 386/356 | 417/393 | 372/440 | 188/148 | 3316/2468 |
+| exported Point | 194/183 | 150/147 | 385/352 | 420/381 | 381/387 | 155/154 | 3316/2468 |
+| PlayerId | 187/176 | 153/148 | 396/356 | 431/394 | 385/397 | 157/158 | 3258/2410 |
+| Wrap of i32 | 178/168 | 154/145 | 432/369 | 453/381 | 368/402 | 154/142 | 3260/2404 |
+| ordinary Point | 180/165 | 151/149 | 378/297 | 336/421 | 419/509 | 144/138 | 4731/2437 |
+| Particle | 234/230 | 156/159 | 369/363 | 369/502 | 408/466 | 140/136 | 5561/3270 |
+| erased Score | 386/359 | 231/320 | 427/573 | 669/473 | 885/755 | 209/317 | 7517/7517 |
 
-**VS01 contract.** The [source form](spec/syntax.md#value-structs)
-and [independent vectors](spec/bytecode/conformance.md#value-products)
-are implemented through independent load. The reader accepts tag 18.
-This nominal tag maps to
-the existing struct symbol, avoiding another category field in Layout.
-The T1/L1/I6 and P3 checks protect category, immutable backing, access
-and the installed family respectively. The [three records](spec/bytecode/records.md#3-concrete-types)
-use the existing construction, field and call operands. Reviewed
-the scalar and array cases against wire/types.rs and I6, including
-empty, recursive, mixed-family and inaccessible inputs. Keep wire
-versions and invalidate affected cached products on migration.
-Local document checks cover changed links, grammar and diff. VS04
-exercises executable vectors. Full product and platform tests remain with CI.
-Independent VS01 review isolated the missing phantom dependency from
-other operands and scoped T1 to executable uses. The existing automatic
-Debug fallback in language/semantics.rs and opaque runtime formatter
-also cover value structs. A map retains the first equivalent key under
-ordinary shallow semantics, independent of boxing.
+All small scalar products including i32/bool, private and exported, and
+tuple controls allocated zero across all routes. A retained ordinary
+object costs 32 B and Particle 64 B. Expansion eliminated both in JIT
+(the Particle floats were constants). Erasing Point for Score costs a
+receiver and interface box, 48 B combined with two private entries under
+JIT. Release VCode shows Point and tuple passed in RSI/EDX with a direct
+sum. The callee writes two u64 words to the caller's return area and
+the caller tests status then reads them once. PlayerId writes one word.
+Expanded Point entry bodies are 32 B each with a direct add and no
+result area. A focused repeat gave Point 151/146 vs tuple 150/145 and
+exported PlayerId argument 153 after 229 ns. No small timing win inferred.
 
-**VS03 front end.** Parse a contextual modifier through the existing
-provider lookahead. The common struct header and the source map retain
-the modifier and field binding sites. The header digest includes the
-category. Checked StructSignature and ValueStruct applications preserve
-it through imported aliases, projections, derived and written receivers,
-field and pattern access, inference, portable types and tooling queries.
-Identity and receiver loans retain their original object restrictions.
-Constructors build the generic base template only on an update.
-VS04 replaced the initial source admission gate with checked
-executable applications. The optional persisted body
-dictionary skips unrepresented shapes until VS07.
+Fresh Core session through encoded release Compact, independent decode,
+link including native build, and image table bytes from the same controls
+(no source file I/O, fresh image each, one observation):
 
-[Like rustc 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_ty_utils/src/representability.rs#L63-L115),
-follow only arguments actually stored by each declaration. The
-cancellable postorder walk in db/signatures/containment.rs summarizes
-those parameters once per declaration in signature validation. Scratch
-expires after the walk. Kagari arrays, ordinary objects and recursive
-enum boundaries stop mandatory containment. Use the declaring scope
-for known outputs. VS04 closes deferred outputs at layout application.
-A 65-declaration repeated-child chain passed, its back edge failed.
-The fixture also checks exact var sites, a shrinking wrapper, phantom
-and reference breaks, alias growth and an associated output cycle.
+| Variant | Compile ms | Compact B | Load µs | Link / build µs | Bodies | Tables B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Point | 18.766 | 688 | 90 | 1148 / 1023 | 4 | 1000 |
+| Particle | 17.823 | 1177 | 118 | 1974 / 1840 | 4 | 1072 |
+| Wrap | 17.178 | 636 | 111 | 1016 / 875 | 4 | 1000 |
+| Score | 18.210 | 895 | 122 | 2729 / 2585 | 5 | 1452 |
 
-Local checks used the syntax/HIR declaration, recovery and fingerprint
-filters (15), seven Sema cases (containment, category-only edit through
-an imported alias, assignment, private update, derive predicates and
-overlap), the error-code registry and Exec portable type round trip.
-The initial Sema `binding_and_assignment_values` filter expected a
-generic error on `cells[true]`. The u64 key rule from `55ff83efe`
-already diagnoses the expected and actual types. The corrected exact
-assertion and all seven filters passed. Intermediate cargo checks found
-missing exhaustive category arms and HIR fields during migration.
-The CLI built and checked the Point method, update, array store and
-destructuring. All three affected fixtures passed kg fmt and its check.
-Structure, formatting, workspace Clippy and diff checks passed. Full
-workspace and platform coverage remain CI-only.
+**Captured arguments.** A VM closure factory called by JIT previously
+boxed a Point at MakeClosure and immediately extracted its two words. Frame binding now keeps matching
+captured suffixes staged. The closure constructor reads their banks
+before publishing, checking retention on the final edges, including
+mixed roots. Managed prefix and incompatible conversions remain.
 
-**VS03 independent review.** Both reviewers identified a provider
-category mismatch. With the existing `Good` ID, the forged value
-constructor passed `closed_provider_types_use_the_checked_nominal_environment`
-because both forms use DefinitionKind::Struct. Compare the checked
-category during the existing application shape lookup. The same test
-now admits only the matching application. It passed together with the
-nominal contract, derived bounds and category edit controls, structure,
-format, workspace Clippy and diff checks.
+With the same diagnostics, inhibited expansion and a warmed call, return
+`|extra| p.x + p.y + extra` with (40,1) then call with 1. The identical
+705 B KBC went from 2 allocations / 64 B to just the 32 B callable.
+Capturing an i32 triple, a one-word wrapper and an ordinary scalar
+went from 3 / 96 B to 1 / 48 B. Both returned 42 on all five routes.
+VM-only closure storage still uses declared managed captures (2 / 48
+and 3 / 80 respectively).
 
-Review also found a missing category in the Structure answer digest.
-The workspace header already invalidates the current direct cache, but
-the declaration query itself must describe the full answer. Include
-is_value alongside the generic constraints and fields. Borrow that
-observed signature throughout construction. For a complete n-field
-initializer in order, the old two linear searches performed n(n+1)
-name comparisons plus n catalog queries and cloned all signatures.
-Index the written names once in place of two owned sets. Match the
-declaration once, preserving the first duplicate position and the
-original inference order. The existing structure query observes each
-field, including its ID and visibility. Fourteen Sema controls for
-updates, recovery, initializer diagnostics, type arguments, categories
-and provider validation passed. No runtime speedup is inferred.
+**Nested enum scale.** The initial VM compatibility lookup
+triggered a complete wide child classification per parent alternative.
+For m integer variants of Inner and n single-Inner variants of Outer this
+added m × n visits even to VM-only link. Store the carrier candidate
+or its rejection once alongside the immutable logical value, before
+inserting the postorder row. The frame consumes that row directly.
+The grouping pass and SSA checks use the existing application index.
+Deleted the grouping pass's temporary type map. A row lives with the
+sealed application table. Binding, root capacity, frame budget and
+storage eligibility remain separate.
 
-**VS04 lowering and independent load.** Carry the checked category in
-the executable declaration and its applied layout. Construct the exact
-type at emission and reuse the register type in MIR update evidence.
-At I6 compare the operand with the resolved application using the normal
-local check. T1 compares new applications in their unique defining
-module. P3 also examines one existing application in the installed
-family. Wire versions and aggregate opcodes are unchanged.
+Same diagnostic configuration after the build settled, fresh stripped
+Core image, take B1(A1(40)) in a VM helper returning 42. One matched
+sample per size, equal m and n. For 4,000 the identical 80,966 B
+artifact decoded in 6.31 → 6.46 ms and linked in 40.94 → 3.69 ms.
+For 8,000 the 176,652 B artifact decoded in 12.94 → 13.16 ms and
+linked in 178.47 → 8.57 ms. This checks the first changed stage,
+without making an overall project capacity claim.
 
-After substitution only a deferred associated output can add mandatory
-edges. Walk its reachable value and tuple fields iteratively in the
-newly closed batch. In the projection fixtures, `Output = T` closes a
-cycle at Node and `Output = [T]` preserves the supplier dependency.
-Phantom growth still reaches the existing instantiation bound. A
-temporary 96-field generic update produced 96 reads with one owner
-substitution. Omitted fields and patterns now share member lowering.
+Strict postorder classification can miss a back edge. Inner has an i64 and an impossible
+alternative. The latter points through (Outer, !) back to Outer, whose
+only payload is Inner. Outer can precede Inner despite having a legal
+three-word native carrier. Reproduced 2 allocations / 32 B on the
+inhibited private JIT call where the original had none. Direct candidates
+are now formed in postorder. Only unresolved enums attempt composition
+against the complete direct index in a single cancellable row pass.
+Nested carriers cannot be children. The same 598 B KBC again passed
+the three-word argument without allocation. The two-size scale probe
+retained linear child work.
 
-In [replacement order](../crates/kagari-compiler/tests/fixtures/value-replacement.kgr)
-the closure changes p before the omitted field read. The shifted
-receiver keeps the earlier p. Both unoptimized and release MIR retain
-the two index calls, getter, delta, method and final store, including
-the distinct receiver choices for Sequence. The CLI built and inspected
-the stripped release package and a standalone Point. Runtime linking
-explicitly declines product layouts until VS05.
+#### Compact layout and replacement acceptance
 
-Six compiler lowering controls, two emission controls, two MIR controls,
-four existing SDK update cases, the standalone chapter 14 SDK execution
-and 14 Compact tests passed. These include independent rewriting,
-access, category, new and installed families, phantom closure,
-recursive layout and enum controls. The new first code block in chapter
-14 initially broke the package fixture reader. Anchor the independent
-bytes at their heading. A wrong layout operand now fails the shared
-Word check at the same field instruction. Updated the compiler test to
-assert both the rule and its precise reason. All three new fixtures
-passed formatting and source checks. Structure, format, workspace
-Clippy and diff checks passed. Full matrices stay with CI.
-
-**VS04 independent review.** The runtime gate masked two missing
-category cases. In the storage linker test, a value Entry containing
-`Choice<(Ticket,)>` incorrectly passed the Buffer walk. Follow the same
-stored fields as for ordinary records, continuing to ignore phantom
-arguments. Both the corrected Host rejection and the unrelated guard
-schema control passed, as did the four local checks. Include value
-records in the opaque Debug arm. Exercise the latter after VM activation.
-
-Two reviewers traced a repeated scan in MIR admission. For n layouts
-in ascending order, with two fields of the preceding application on
-each row after the first, closure checked n(n−1) declaration IDs.
-Keep the two uniqueness maps until module verification finishes.
-The same graph takes 2(n−1) exact lookups. Use the template maps for
-unresolved references only. Each MIR field operation borrows the
-exact layout and each enum read borrows its variant. This changes
-lookup work, with no timing claim. The earlier Sema review also found
-the written-name pass could postpone cancellation for a very wide
-initializer. Poll during insertion as during member matching.
-
-The liveness-only test called the previous function verifier directly.
-Running module admission on its synthetic Host input gave
-InvalidHostInterface. Supply the same empty function-level declaration
-indexes as before. Ten focused controls passed across Exec, MIR,
-compiler and Sema, including that suspension case, projections,
-categories and enum aliases. The four local checks passed. Independent follow-up review
-confirmed the Host and index changes.
-A generic field operand still owns a NominalTy argument vector.
-Count that cost in the VS09 width comparison before changing the
-MIR representation.
-
-**VS05 storage and VM.** The logical postorder now includes nominal
+**Storage.** The logical postorder now includes nominal
 applications and retains each declared edge. The existing layout index
 owns enum encodings and shared scalar product recipes. Patch linking
 merges the persistent index before preparing sites. A site's product
@@ -4155,55 +3778,18 @@ with weak marks before and after, physical offsets 65535 and 65536,
 65 nested wrappers in both declaration orders and an empty doubling
 DAG of 4096 rows with 8190 edges. The isolated DAG test process peaked
 at 12,660,736 bytes working set sampled at 1 ms including the harness.
-It retained all edges with zero payload words. Independent Compact
-and logical tests passed. Enabled cancellation exposed an old test
-mixing linked body indices and diagnostic local ordinals. Check the
-defining function and local ordinal, and read the opcode through the
-linked index. Both cancellation controls passed after correction.
-
-The stripped [SDK case](../crates/kagari/tests/compact_composition/products.rs)
-ran the replacement ordering control (42), real Std Vec growth through
-128 and 256 Particles, preserved contents and capacity after a rejected
-reserve under a 4096-byte heap and measured the
-[updates loop](../crates/kagari/tests/fixtures/measurements/value-products.kgr).
-Before adding the separate static and callback controls, a temporary
-`measure_invocation` probe in this test with `stdlib,jit-entry-counts,cancellation,kagari-runtime/jit-dump`
-observed one portable actor in order at 0, 1, 128 and 1024 iterations.
-Every invocation including setup had interpreted entry, 11 managed
-allocations, 336 bytes, two native calls and no collections. The result
-was 125 + 14n across both small shapes in all four locations. This
-shows zero incremental VM allocations, with copies and timing still
-to measure at VS09. Structure, formatting, workspace Clippy and diff
-checks passed. Actual machine execution is VS06. ARM64 execution and
-exhaustive configurations remain CI work.
-
-**VS05 independent review, installed Buffer operations.** The original
-leaf selector admitted New before excluding product storage. The
-callback then mistook the constructor's empty root window for a
-move. Exclude unsupported product operations at installation before
-matching New, and keep the constructor arm distinct from slot moves.
-The checked mover still owns both bits and bytes. Reused the same
-stripped artifacts in the SDK test for VM and JIT. Both passed,
-including growth, failed reserve, callback effects and entry count
-checks. This confirms actual entries, with allocation slopes and
-individual generated operations still to inspect at VS06.
-
-The independent recheck confirmed the constructor selection and
-bitmap move paths. A separate VM review found two exports for a cold
-StoreStaticRef supplied directly by Compact. Ordinary source initializes
-before the RHS. The rewritten standalone store now retains its frame
-snapshot until the cell is ready. The initializer sees 0 live bytes
-instead of 32, with one construction, two store attempts and both words
-rooted after GC. Default and cancellation-enabled static, Host storage
-and JIT failure/poison controls passed.
+It retained all edges with zero payload words. A separate [heap test](../crates/kagari-runtime/src/heap/arrays/tests.rs)
+round-trips integer extremes, signed zero and NaN payloads. Buffer
+overlap tests use holes across bitmap words, reject a hole inside
+the copied prefix and allow one beyond it. Growth and moves retain
+the separate occupancy bits.
 
 The repeated child control with a Unit leaf exposed another resource
 case. At level 20 the zero-byte layout requested 1,048,576 managed
 words. A non-unary parent now keeps an indirect boundary when its
 zero-stride child needs actual VM slots. Unary recipes still alias
 their child and empty records without slots still flatten. This keeps
-the Unit carrier canonical without allocating by path count. The DAG,
-two-length array charges, deep round trip and workspace checks passed.
+the Unit carrier canonical without allocating by path count.
 
 The allocation review also found the patch delta was re-deriving
 installed recipes. Extending the old map after projection preserved
@@ -4213,263 +3799,55 @@ verified predecessor during assembly. Changed layouts still undergo
 independent admission and publication checks. Projection and link see
 the same successor. The post-link remap and the two transient logical
 definition maps are gone. The logical walk uses the verifier's unique
-row lookup and preserves declaration order. The direct verifier test
-now supplies an empty predecessor explicitly. Nineteen focused checks
-passed across access, P3, logical and enum storage, independent Compact,
-heap and VM patching, including shared recipe identity before projection
-and after commit. Structural and workspace acceptance passed.
+row lookup and preserves declaration order.
 
-**VS06 machine execution.** Reused the scalar group for one through
-three direct scalar fields. Export visibility no longer forces managed
-placement. Actual named values, callbacks, entry and retained ABI
-obligations still constrain selection. After selection the VM layout's
-compatible carrier permits an overlapping scalar move and root transfer
-while the caller owns the source. A captured suffix rotates ahead of
-user scalars. A declined machine call can bind the same checked suffix
-after VM reservation. Results stay in components through commit to a
-compatible parent. Keep complete width markers, payload and live root
-checks at native publication, and managed conversion at incompatible
-edges. A P3 caller of installed `hold` still uses declared placement.
-The retained 48-byte test exercises that materialization, failure,
-recovery and later publication with unchanged assertions.
+**Live Std Vecs.** Windows x64, i9-12900K, rustc 1.100.1, optimized
+dev profile with default jobs, warm Cargo cache. A temporary diagnostic
+SDK driver used `stdlib,jit-entry-counts,kagari-runtime/jit-dump,kagari-runtime/gc-stress`.
+Only the existing [GC occupancy check](../crates/kagari-runtime/src/heap.rs)
+printed extra data in an isolated copy, counting occupied addresses,
+individual blocks and attached pages. The mark traversal alone skips
+leaves. Compile once with standard providers and release MIR, reload
+the stripped bytes on VM and Cranelift, one fresh actor per shape and
+capacity. All 65 measured calls per engine entered the selected route.
+Each of 36 diagnostic sweeps published one static Vec root.
 
-Both machine backends consume the same checked array address and
-storage recipe. The small group route preserves element count directly.
-Dividing the number of scalar operands by two used to reject index 0
-for a singleton PlayerId and could admit index 2 for two triples.
-The real literal regression checks both directions. Field and sealed
-Buffer actions consume verified element identity. Buffer continues to
-check occupancy, bounds and barriers at its owner.
+Set the capacity before first access to a lazy static
+`Vec::with_capacity`. Push one prepared sample repeatedly. At full
+capacity and again after `v.push(v[127])` on the 128 run, collect before
+a separate scratch array allocation with `Schedule::Every(1)`. Disable
+forced collections between probes. Read all fields through the index
+operator and check lengths, capacity and sums 5376, 5418 and 10752 for
+128, 129 and 256 samples worth 42 each. The scratch allocation is
+separate from setup, fill, reads and growth. Those phases had no GC.
 
-For wider arrays the existing bounded escape pass replaces a private
-read by scalar definitions and forwards constructor operands into the
-checked store. Preserve both fault PCs. A surviving root use keeps its
-managed operation. Compare [rustc 1.90 SROA](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/sroa.rs)
-which excludes escaping locals and splits independent places, and
-[LLVM 20.1 argument promotion](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.0/llvm/lib/Transforms/IPO/ArgumentPromotion.cpp)
-which rewrites eligible internal pointer arguments and limits scalar
-expansion. Kagari has an existing three-word carrier, independently
-bound images, safepoints and rooted references. Only the proven scalar
-accesses lose their heap operations. No user pointer promotion, new
-Compact operation or storage width restriction follows.
+| Sample | Live Vec bytes 128 / 256 | Growth allocation bytes | Bulk payload copied |
+| --- | ---: | ---: | ---: |
+| PlayerId, Point, f32 pair | 1120 / 2160 | 2096 | 1024 |
+| Two Points | 2144 / 4208 | 4192 | 2048 |
+| Particle | 7264 / 14448 | 14448 | 7168 |
 
-**Call measurements.** VS02 machine, settings and procedure, warm Cargo
-cache. Match stripped bytes, actual routes, ABI and answer 42 across
-340 diagnostic and timed cases. Diagnostic builds used the test/development
-profile with entry counts. Times below use release without counters,
-one warmed 50k typed batch in ns per argument/result call. First four
-routes and public JIT entry use inhibited Script expansion. Code is
-release machine bytes across the image, inhibited/allowed. Each ordinary
-surviving pair has two VM frames, one Runtime and one private JIT entry,
-one VM and one JIT in either crossing, or two public JIT entries respectively.
+Each setup allocated and each sweep retained three objects. Add a
+48-byte Vec slot and 16-byte Guard to the Buffer charges above. Two
+4096-byte pages back these slots in addition to the individual Buffer,
+excluding the shared pool. Growth kept 127 spare slots. The measured
+bulk move includes padding. The [bitmap branch](../crates/kagari-runtime/src/heap/storage/arrays.rs)
+also copies 16 occupancy bytes outside that counter. Small shapes
+allocated nothing during fill or readback. Preparing the nested sample
+once cost 1 allocation / 48 B on both engines after direct staging. Particle cost
+1 / 64 B on each. A surviving wide Index call still materializes one
+48 or 64 B read carrier on both engines, included once in the growth
+column alongside the new Buffer. Point readback at 128 used 644 VM
+entries or one JIT entry with 128 private calls and 128 helpers.
 
-| Shape | VM | JIT | VM → JIT | JIT → VM | Public entry | JIT allowed | Code |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| scalars | 116/120 | 140/135 | 343/286 | 341/341 | 331/335 | 137/142 | 3212/2388 |
-| tuple | 210/183 | 149/155 | 443/369 | 426/386 | 367/396 | 148/147 | 3316/2468 |
-| Point | 197/181 | 170/146 | 386/356 | 417/393 | 372/440 | 188/148 | 3316/2468 |
-| exported Point | 194/183 | 150/147 | 385/352 | 420/381 | 381/387 | 155/154 | 3316/2468 |
-| PlayerId | 187/176 | 153/148 | 396/356 | 431/394 | 385/397 | 157/158 | 3258/2410 |
-| Wrap of i32 | 178/168 | 154/145 | 432/369 | 453/381 | 368/402 | 154/142 | 3260/2404 |
-| ordinary Point | 180/165 | 151/149 | 378/297 | 336/421 | 419/509 | 144/138 | 4731/2437 |
-| Particle | 234/230 | 156/159 | 369/363 | 369/502 | 408/466 | 140/136 | 5561/3270 |
-| erased Score | 386/359 | 231/320 | 427/573 | 669/473 | 885/755 | 209/317 | 7517/7517 |
+A separate mixed sample shared one `(Token, u64)` record across all
+slots. The traced Buffer used 1032 then 2056 bytes. Five objects
+survived, 1144 then 2168 B. Writing 71 through the first token was
+visible through the second after growth and GC. After clear and GC
+both engines retained three objects and 2120 B. The record and token
+released 48 B and the additional 4096-byte page detached.
 
-All small scalar products including i32/bool, private and exported, and
-tuple controls allocated zero across all routes. A retained ordinary
-object costs 32 B and Particle 64 B. Expansion eliminated both in JIT
-(the Particle floats were constants). Erasing Point for Score costs a
-receiver and interface box, 48 B combined with two private entries under
-JIT. Release VCode shows Point and tuple passed in RSI/EDX with a direct
-sum. The callee writes two u64 words to the caller's return area and
-the caller tests status then reads them once. PlayerId writes one word.
-Expanded Point entry bodies are 32 B each with a direct add and no
-result area. A focused repeat gave Point 151/146 vs tuple 150/145 and
-exported PlayerId argument 153 after 229 ns. No small timing win inferred.
-
-Fresh Core session through encoded release Compact, independent decode,
-link including native build, and image table bytes from the same controls
-(no source file I/O, fresh image each, one observation):
-
-| Variant | Compile ms | Compact B | Load µs | Link / build µs | Bodies | Tables B |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Point | 18.766 | 688 | 90 | 1148 / 1023 | 4 | 1000 |
-| Particle | 17.823 | 1177 | 118 | 1974 / 1840 | 4 | 1072 |
-| Wrap | 17.178 | 636 | 111 | 1016 / 875 | 4 | 1000 |
-| Score | 18.210 | 895 | 122 | 2729 / 2585 | 5 | 1452 |
-
-**Replacement observations.** On the same host use the optimized Cargo
-test profile, Std and VS02 diagnostic features around each call of
-[the stripped workload](../crates/kagari/tests/fixtures/measurements/value-products.kgr)
-at 0, 1, 128 and 1024 iterations. For the eight updates together, checksum
-125 + 14n, VM held constant at 11 allocations / 336 B including setup,
-JIT at 9 / 288 B in both modes. For positive n one Runtime JIT entry
-had 13 + 6n private entries with expansion vs 20 + 17n without. Both
-had two general native calls, 11 + 4n helpers including the two real
-Index → Buffer reads and two Vec.set → Buffer writes per iteration.
-For alternating Particle positions (x += vx, checksum 4 + 4n), VM used
-5 + 2n allocations / 384 + 128n B. JIT used 4 / 320 B in both modes,
-one entry, no private calls, two warm helpers (three on first call).
-No collections. Inhibited VCode in the 2000 B body addressed 16 + 56
-times the index, loaded six qwords and a dword, added, and stored six
-qwords and a dword. Thus 52 B read, zero whole-record scratch, 52 B
-written, no padding traffic or loop helper. Some register class moves
-remain. Matched timing and alternate spellings follow at VS09.
-
-**Local checks.** Passed four runtime publication tests including malformed
-one-word boolean replies, the graph escape/fault test, four stripped
-composition routes and five actual JIT regressions covering reload,
-cancellation during reentry, rejected required entries and shared storage.
-On Windows x64 the official LLVM 22.1.8 tools print a banner before the
-version. Fixed that rejection and tested exact tokens. With KAGARI_LLVM_BIN
-and KAGARI_AOT_LINKER pointing to that bin and lld-link, the aot-build
-library tests including ignored LLVM controls passed. Reloadable Cranelift,
-static LLVM, mixed VM → LLVM and VM returned 42, with 2/2/1/0 AOT entries.
-Index 2^32 trapped at the checked PC before child entry, then the actor
-ran again. Metadata, admission and dead-root controls passed. AOT uses
-the managed boundary. No AOT allocation or non-Windows execution claim.
-Fixture formatting, structure, workspace formatting, Clippy and diff
-checks passed. Exhaustive coverage stays in CI.
-
-**VS06 review, captured arguments.** Independent reviews checked the
-machine lowering, aggregate projection and mixed handoff. Reproduced
-a VM closure factory called by JIT boxing a Point at MakeClosure and
-immediately extracting its two words. Frame binding now keeps matching
-captured suffixes staged. The closure constructor reads their banks
-before publishing, checking retention on the final edges, including
-mixed roots. Managed prefix and incompatible conversions remain.
-Corrected the comment on previous named Script values.
-
-With VS06 diagnostics, inhibited expansion and a warmed call, return
-`|extra| p.x + p.y + extra` with (40,1) then call with 1. The identical
-705 B KBC went from 2 allocations / 64 B to just the 32 B callable.
-Capturing an i32 triple, a one-word wrapper and an ordinary scalar
-went from 3 / 96 B to 1 / 48 B. Both returned 42 on all five routes.
-VM-only closure storage still uses declared managed captures (2 / 48
-and 3 / 80 respectively). Six retained, dynamic and tiered closure
-checks plus structure, formatting, Clippy and diff passed. Rechecked
-named values, method entries and three actual AOT controls on the
-stage commit. The remaining review finding concerns repeated child
-enumeration during transport selection.
-
-**VS06 review, nested enum scale.** The new VM compatibility lookup
-triggered a complete wide child classification per parent alternative.
-For m integer variants of Inner and n single-Inner variants of Outer this
-added m × n visits even to VM-only link. Store the carrier candidate
-or its rejection once alongside the immutable logical value, before
-inserting the postorder row. The frame consumes that row directly.
-The grouping pass and SSA checks use the existing application index.
-Deleted the grouping pass's temporary type map. A row lives with the
-sealed application table. Binding, root capacity, frame budget and
-storage eligibility remain separate.
-
-Same diagnostic configuration after the build settled, fresh stripped
-Core image, take B1(A1(40)) in a VM helper returning 42. One matched
-sample per size, equal m and n. For 4,000 the identical 80,966 B
-artifact decoded in 6.31 → 6.46 ms and linked in 40.94 → 3.69 ms.
-For 8,000 the 176,652 B artifact decoded in 12.94 → 13.16 ms and
-linked in 178.47 → 8.57 ms. This checks the first changed stage,
-without making an overall project capacity claim. Five logical and
-storage checks and nine composition/JIT controls passed, along with
-workspace acceptance. Independent capture follow-up also checked
-mixed root ordering and inactive slots on five routes. Two Result
-captures went from 128 to 96 B and aliased tuple captures from 128
-to 64 B on the mixed factory path. Neither probe collected.
-
-**VS06 follow-up.** A second reviewer supplied a counterexample to
-strict postorder classification. Inner has an i64 and an impossible
-alternative. The latter points through (Outer, !) back to Outer, whose
-only payload is Inner. Outer can precede Inner despite having a legal
-three-word native carrier. Reproduced 2 allocations / 32 B on the
-inhibited private JIT call where the original had none. Direct candidates
-are now formed in postorder. Only unresolved enums attempt composition
-against the complete direct index in a single cancellable row pass.
-Nested carriers cannot be children. The same 598 B KBC again passed
-the three-word argument without allocation. The two-size scale probe
-retained linear child work. Added the inhabited and impossible tag
-oracle at Exec. All three logical controls, Point and i32/bool call
-probes and the four repository checks passed.
-
-**VS07 products and publication.** Independent review confirmed the
-two-step enum fix restored private and public JIT placement, including
-the impossible back edge. Updated the compiler fingerprint to invalidate
-disposable compiler generations, unit pairs and Host contracts with
-old semantic records. Runtime ABI and Compact identifiers are unchanged.
-On disk the Sema body dictionary now accepts value applications and
-leaves. It resolves the category through the current catalog after
-query replay, including on its exact save round trip. No per-use flag.
-The trivia-only reopen went from five to six reused bodies with
-preserve(Request<Mode>) on the same input. Warm and reopened artifacts
-matched forced fingerprints and all package bytes across derive,
-field, equality body, category and associated output edits. Checked
-the actual Key category and Request field (i32 → i64). Initial workspace
-Clippy found E0061/E0308 in direct codec tests after the catalog
-change. Narrowed the codec input to the borrowed catalog, migrated
-those tests and exercised a value inside Option. Four Sema cache and
-codec checks, generation, sealed library and Host record controls
-passed on rerun.
-
-In the CLI unit test the supplier and intermediate sources were both
-removed. Only the consumer knew Player. Private Claim<Player>::grant
-produced the public Award with points 42 and equal derived keys.
-Identity on the same imported type failed at the operator. Damaged units,
-relocation and dependency changes kept their previous controls.
-
-The independent P3 family test rejects changing the category for the
-old arguments or fresh arguments and accepts compatible expansion.
-The shared recipe check also passed. On stripped VM and required JIT,
-[the publication test](../crates/kagari/tests/compact_composition/products.rs)
-rejected a category-only patch before the predecessor changed and ran
-the prior handle again. A compatible method patch then preserved the
-old closure and parked code but doubled their inner shifts. The old
-Vec now contained (27,3), lookup by (10,2) still returned 17 after
-source replacement. Under an 8 KiB heap with 16 KiB of disposable
-strings, the old closure and resumed frame returned 118 and 493.
-New instances returned 328 and 813. The JIT closure had no interpreted
-entries. Resuming added native entries.
-
-The dynamic SDK test first failed with Bind(Signature) for Reading.
-Reuse export authorization for both categories, only building a field
-map for the dynamic result. A loaded Reading retained count 40 and
-total 42 after a scalar update returned 49. Private bias, writing count
-and using another actor failed with the respective missing, readonly
-and stale handle errors. Six dynamic and DTO tests plus a shared
-snapshot regression passed. The existing nominal check rejected a
-same-path empty value Marker with DtoSchema even though a writable
-ordinary Marker with no fields passed. No change to the owned DTO
-boundary. Fixture formatting, structure, workspace formatting, Clippy
-and diff checks passed. Broad matrices remain in CI.
-
-**VS08 tooling.** Independent VS07 review of persistent queries, publication
-and SDK boundaries found no additional defects. The analyzer omitted the
-module-level completion and modifier keyword. Both checks failed before
-the fixes. Five query and five LSP cases now cover the two fixes plus field
-navigation, hover and ordinary receiver actions. Formatter and lint tests
-exercise comments, a named `value`, reads from the base and a whole store.
-CLI diagnostics point at the offending `var` (E0230). The registered
-[example](../examples/syntax/value-struct.kgr) passed check, double format,
-format verification and lint with warnings denied. VM and eager JIT each
-returned 42 for 10 → 12 → 14 → 16 with the original and alias still live.
-
-The Web session and worker recognize opaque `value_struct` results.
-The protocol case, 15 site Node cases, language inventory (297 inputs),
-source example load, 18 focused editor cases and generated grammar check
-passed. Tree-sitter regeneration accounts for the generated C diff.
-TextMate recognizes same-line modifiers, including nested comments.
-The parser-backed tools handle intervening line breaks. Intentional
-layout, incomplete completion and cross-line modifier inputs retain their
-authored bytes. Structure, Rust formatting, workspace Clippy and diff
-checks passed. Site build and editor host matrices remain with CI.
-
-**VS08 review.** Applying a multi-word keyword over the modifier in
-`pub value struct Items<T>` produced `value struct struct` in the
-analyzer completion test. Offer the single modifier like `native`.
-The test now applies the edit to the whole fixture. Both affected
-completion tests passed. A CLI variant checking array and Vec identity
-alongside the marker returned 42. The site now identifies all three
-objects. The four local checks passed.
-
-**VS09 constructor work.** The VM prepared two contiguous Point inputs
+**Constructor work.** The VM prepared two contiguous Point inputs
 but exported them to individual heap objects, then unpacked them into
 a new scalar Vec and finally allocated Segment. With a budget for its
 four words alone, the [VM control](../crates/kagari-runtime/src/vm/tests/aggregates.rs)
@@ -4486,176 +3864,371 @@ with entry counts, compare n=0 and n=1024 on Windows x64 as above.
 Constructing a Segment dropped from 3 / 112 B to 1 / 48 B. Array load,
 change of the first x and store dropped from 4 / 160 B to 2 / 96 B per
 iteration. The narrower owner setup went from 3 / 80 B to 1 / 32 B.
-The regression now returns [10, 3, 12, 3] in the exact parent budget.
-Mixed roots, deep nesting, stripped composition with both engines,
-live Vec controls, fixture formatting and the four local checks passed.
 
-**VS09 liveness review.** An earlier Counter providing x was dead at
-the Segment constructor. Its 48 B parent budget failed at that site
-because component preparation published all roots before polling.
-Use the ordinary dispatch mask when a transfer can collect. This
-retains live inputs and the independent outgoing window while debug
-dispatch preserves all locals. The strengthened parent case, five
-related frame and aggregate controls, two debugger controls, fixture
-checks and the four local checks passed.
+The parent budget also admits a Counter used to supply x, because it
+dies before the allocation. The VM publishes the normal input mask
+before component storage operations. Debug dispatch keeps all locals.
+Both grouped consumers borrow the mapping from the selected body,
+removing one Arc increment and decrement per constructor attempt.
 
-**VS09 ownership review.** Only nested enums may redirect constructor
-metadata to the auxiliary storage table. Each grouped MakeStruct lookup
-previously cloned and dropped the mapping Arc, including 1024 pairs of
-atomic operations for the Segment loop. Both VM and JIT now borrow it
-from the selected prepared body. The general aggregate effect retains
-its existing owned site for mixed inputs. Six VM and two stripped
-composition controls and all local checks passed. Independent review
-confirmed the preceding live-root correction across local and staged
-operands and debugger entry.
+The stripped [SDK workload](../crates/kagari/tests/compact_composition/products.rs)
+also preserves every element and capacity after a failed reserve with
+a 4096 B budget. Its combined updates entry returns 125 + 14n. At the
+machine implementation checkpoint, diagnostic probes at 0, 1, 128
+and 1024 iterations showed 11 allocations / 336 B on VM and 9 / 288 B
+on JIT, including setup. Direct staging subsequently removed two VM
+setup objects in the isolated Owner control. The following comparison
+separates the eight locations and both inlining settings.
 
-#### Compact layout and replacement acceptance
+#### Whole-value replacement measurements
 
-These are targets for VS05, VS06 and VS09. Record measured results
-separately. Keep inputs, final checksums, provider set, overflow mode
-and actual capacities matched. Verify the final container contents and
-a retained earlier value. Returning only the computed result can hide a
-missing store.
+Use the Windows x64 host above, cached workspace dependencies, default
+Cargo jobs, Std, release MIR, wrapping arithmetic and a fresh stripped
+image per engine. Extend the [update workload](../crates/kagari/tests/fixtures/measurements/value-products.kgr)
+in a temporary SDK example with separate `fn(n: u64) -> i32` entries
+for each operation. Use a fresh actor per entry, warm at 128, observe
+0 and 1024 updates under the diagnostic features above. Time a separate
+release process without counters at 32768 updates, once per entry.
+Use the same inlining switch as the call experiment. Each time includes
+one invocation, setup, the loop and reading the final and saved values.
+Small differences in these single samples are inconclusive.
 
-**Storage.** Measure two lengths for a fixed array, a populated Buffer
-and a reserved Vec. Record payload stride, alignment, padding, occupancy
-bytes, total charged backing, live roots and object counts. Separate
-container overhead and spare capacity. Check the installed layout and
-the change in bytes with capacity. Pointer-sized slots alone cannot
-prove inline storage.
+Use (5,7), add one to x, keep y. Read the operand once into a local.
+Compare calling `shifted(1)`, spelling the same update with `..old`
+and supplying y explicitly. Keep a saved copy before the loop. Read
+back both fields from the actual target and the saved copy, expecting
+24 + n. Use a one-element literal, a Vec reserved and filled to one
+element or an Owner with writable Point and PlayerId fields. Use
+`next()` on PlayerId starting at 13 (26 + n). For Segment use the
+same Point paired with (11,13), updating the first x in a fixed array
+(72 + n). The local controls use two scalars, a tuple, a freshly
+reconstructed shared object via a method, or `Wrap<Point>` replacing
+its item. The independent storage and snapshot assertions above
+distinguish field order and aliasing beyond these additive checksums.
 
-| Shape | Required result for the scalar controls |
-| --- | --- |
-| `PlayerId(u64)`, `Point(i32, i32)`, two `f32` coordinates | 8-byte payload stride each, no element headers, references or per-element allocations. Compare against raw `u64` and equivalent pairs. Round-trip high bits, signed zero and NaN payloads. |
-| Two nested Points | 16-byte payload stride. No child wrappers. Keep the same payload layout in Buffer and Vec. |
-| Particle with six `f64` fields and one `i32` | Keep 52 bytes of fields inline per element. Report alignment padding separately. No per-element box from exceeding the native call budget. |
+Times are ns per replacement. Triples give method / base / full.
+The last column compares base to full on VM and default JIT.
+Use the affected VM rerun after direct constructor staging and the
+original machine runs. This is the measurement at the optimization
+checkpoint, before the subsequent root publication and borrowing fixes.
 
-Count occupancy bytes separately. Exercise these storage boundaries.
+| Location | VM | JIT expansion allowed | JIT calls kept | Base/full |
+| --- | --- | --- | --- | --- |
+| Point local | 116.68 / 48.56 / 47.87 | 0.220 / 0.211 / 0.211 | 0.937 / 0.211 / 0.211 | 1.014 / 1.000 |
+| Point field | 149.11 / 93.10 / 93.51 | 0.211 / 0.211 / 0.211 | 1.129 / 0.418 / 0.211 | 0.996 / 1.000 |
+| Point array | 184.80 / 115.05 / 119.37 | 0.262 / 0.262 / 0.262 | 0.964 / 0.266 / 0.272 | 0.964 / 1.000 |
+| Point Vec | 568.04 / 471.59 / 466.26 | 483.68 / 489.26 / 491.05 | 492.38 / 507.20 / 498.60 | 1.011 / 0.996 |
+| Two Points | 394.50 / 256.51 / 248.21 | 184.35 / 189.07 / 184.09 | 177.09 / 181.94 / 178.97 | 1.033 / 1.027 |
+| PlayerId local | 96.83 | 0.125 | 0.616 | |
+| PlayerId field | 136.30 | 0.214 | 0.754 | |
+| PlayerId array | 152.41 | 0.195 | 0.751 | |
+| PlayerId Vec | 501.97 | 469.79 | 479.36 | |
+| Local scalars | 13.35 | 0.214 | 0.217 | |
+| Local tuple | 48.76 | 0.211 | 0.211 | |
+| Local ordinary object | 82.59 | 9.268 | 10.110 | |
+| Local Wrap | 180.49 | 2.884 | 3.561 | |
 
-- Extend the [overlap and prefix case](../crates/kagari-runtime/src/vm/native/buffer.rs)
-  with holes and overlapping moves in both directions. Cross occupancy
-  word boundaries at unaligned positions if using a bitmap. Check `swap`,
-  shifts, release and vacant reads. With valid bounds `to_array` must
-  reject a hole inside the prefix and allow one beyond it. Force
-  Vec growth on VM and actual JIT, read back the full prefix and
-  preserve the original on failed growth. Retain a mixed record's
-  reference through GC and release it after the last snapshot is gone.
-- Check physical offsets 65,535 and 65,536 in source-free field reads.
-  With 32,768 two-word fields the next scalar's **ordinal** fits the
-  [field limit](spec/bytecode/encoding.md), yet its bank offset exceeds
-  the [prepared operand](../crates/kagari-runtime/src/code/aggregate.rs).
-  The [existing wide field map](../crates/kagari-bytecode/src/verify/layout.rs)
-  advances by two even before VL5. Check the trailing ordinary field,
-  header counts and loads through each selected path. Use a wider site
-  or indirect storage when needed. Do not truncate, panic or reduce
-  the legal field count.
+Every Point and PlayerId row has zero incremental managed allocations
+on all three routes. VM setup totals for local, field, array and Vec
+are 0, 32, 32 and 96 B. Default JIT removes the private Owner too.
+These tiny inlined local and field loops reduce to counter and x
+increments, with no per-iteration object access. The array loop reads
+and writes two dwords at 16 and 20. A VM field copies two u64 homes
+each way for Point, one for PlayerId. The array and Buffer codecs
+transfer 8 payload bytes each way. VM keeps a separate call frame for
+the method. At n=1024 the Vec method has 6154 interpreted entries,
+or one Runtime JIT entry and 3078 private calls (6153 with expansion
+inhibited). There are 2052 JIT helpers in both cases, four for setup
+and readback plus two per iteration. The [Index and set methods](../library/std/std/collections/sequence/vec.kgr)
+still reach the sealed Buffer operations. The JIT uses group windows
+at that boundary and the VM uses its contiguous scalar spans. The
+helpers retain the bounds and occupancy checks. No JIT case entered
+the interpreter. No diagnostic invocation collected.
 
-**Replacement.** At fixed size and capacity vary the number of updates.
-Separate initial construction, steady replacement and growth. Use the
-same array or Vec API for each pair. Run on the VM and actual native
-code, isolating expanded and surviving calls.
+The shared object and Wrap each add 32 B per iteration. The nominal
+child prevents direct flat group selection for Wrap, even though the
+storage recipe is shared. Segment adds two 48 B carriers on each route.
+The four-word shape exceeds the transfer budget and the nested recipe
+has no flat load/store projection. The array still transfers only
+16 payload bytes each way. Its read decodes into four u64 words in the
+managed tail, and the store borrows that tail. With calls inhibited,
+the two methods add two private entries. Default JIT retains one.
+All base/full pairs have identical optimized VCode, including the
+Vec pair whose call relocations differ. The isolated 0.418 ns field
+sample fell to 0.211 on the targeted repeat with identical machine
+bytes for both spellings. A final focused check after the liveness and
+borrowing changes preserved allocation and entry counts. Segment
+base/full measured 245.72/238.47 ns on VM and 233.58/207.30 ns on JIT.
+The original and final JIT pairs varied despite identical emitted
+code. Wrap took 171.75 ns on VM and 6.86 ns on JIT in that check.
+These observations do not isolate the cost of reference counting.
+The remaining helpers, nested carriers and ROM differences belong to
+the shared [workload owners](implementation-roadmap.md#value-struct-decision).
 
-1. Compare `p = p.shifted(dx)` with explicit reconstruction and a
-   scalar loop. Require zero per-update managed allocations for
-   `PlayerId` and `Point` in a local, writable object field, fixed array
-   and preallocated Vec on VM and optimized JIT. Vary the iteration
-   count, keep an earlier snapshot alive and inspect the full path
-   with and without Script inlining. Include the actual `Index` →
-   `Buffer.read` → method → `Vec.set` → `Buffer.write` route.
-   The [sealed import analysis](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
-   and [VM transfer](../crates/kagari-runtime/src/vm/native/buffer.rs)
-   currently special-case wide enums. Record selected carriers and any
-   conversions at each boundary. A fallback cannot waive this target.
-2. Compare a particle step changing position, velocity and lifetime
-   via `..self` against full reconstruction. Count wrappers, helpers
-   and payload bytes read, staged and written. Both spellings can
-   reach the same `MakeStruct`. For an optimized native array update
-   changing just one field, with no surviving call or escaping result,
-   require zero managed wrappers per update and no intermediate
-   full-record staging round trip. One complete final store is valid.
-   For a nested Point pair (16 bytes, four scalar components) and a
-   surviving wide call, separate VM and call costs. Require no extra
-   wrapper or full-record staging pass for `..base` over reconstruction.
-3. Inspect MIR, VM homes and final machine code for redundant extraction,
-   packing and copies. Forward unchanged components and eliminate
-   intermediate products where existing proofs allow. For example, a
-   store of only `x` is valid only if the destination still holds the
-   required `y` and no observer can see a partial result. An intervening
-   callback replacing the destination invalidates that proof. Keep the
-   full checked store when needed.
+**Particle.** Initialize two slots with (1,2,3,4,5,6,−17). Save slot
+zero. Alternate slots using i % 2. Increment x by vx, vx by 1 and
+decrement code, leaving four fields unchanged. Sum all seven fields
+of both readbacks and the saved value. At even n with k = n/2 expect
+12 + 4n + k(k−1), or 12 + 4n for x alone. Compare a method containing
+`..self` with a method supplying every field in the same evaluation
+order. Also spell both operations directly in the loop.
 
-Report time per update and matched ratios as well as allocation and
-copy counts. Diagnose a clear slowdown against explicit reconstruction
-before acceptance. Locate the first extra cost in lowering, transfer
-or storage. Do not add custom update instructions,
-a new collection API or an extra optimization pass on timing alone.
+| Operation | VM base / full | JIT allowed | JIT calls kept | Ratios VM / allowed / kept |
+| --- | --- | --- | --- | --- |
+| Method, three changes | 237.93 / 236.61 | 1.562 / 1.569 | 166.35 / 170.58 | 1.006 / 0.996 / 0.975 |
+| Direct, three changes | 206.74 / 213.14 | 1.346 / 1.508 | 1.605 / 1.559 | 0.970 / 0.893 / 1.030 |
+| Direct, one change | 216.71 / 210.30 | 1.349 / 1.245 | 1.953 / 1.367 | 1.030 / 1.084 / 1.429 |
 
-**Integration.** Compare `AddrRes(i32, bool)` returns as shared objects,
-tuples and values through real calls. Run the [emulator controls](implementation-roadmap.md#execution-performance-and-integration)
-on matching frames and hashes, separating media transfer. Compare
-the three Retro-NES indexed addressing modes over 60 completed frames
-of the diagnostic ROM and NEON RUNNER. Count completed frames in
-Retro-GB too, since a 120-frame request may be clamped to 60. Keep shared
-audio channels unchanged. Compare `Wrap<T>`, interface calls and derived
-keys against handwritten controls. Count demanded instances, actual
-erasure boxes and temporary Hash tuples independently. Verify lookup
-with the original key after replacing its source variable.
+Release MIR has one indexed read, seven field projections, one
+`MakeStruct` and one indexed write for both direct versions. Even the
+largest relative timing difference above compares byte-identical
+1472 B machine bodies. A focused repeat after the final runtime
+changes measured 1.443/1.346 ns with calls inhibited and 1.443/1.315
+ns with expansion allowed. Both three-change direct bodies and expanded
+methods are 1504 B. Inspection of the hot blocks shows six qword loads
+and stores plus one dword each, at base + 16 + 56i. Unchanged floats
+can move between integer and FP registers. The loop reads 52 B, stages
+zero whole records and writes 52 B, with no helper, padding copy or
+wrapper. Four allocations / 320 B and three helpers include setup
+and readback at both counts. Inhibited methods retain a private call,
+two helpers and two 64 B carriers per iteration, one for the read,
+one for the return. Both VM spellings likewise need two carriers.
+Their scalar banks hold seven words each. Neither spelling adds a
+wrapper or a staging round trip relative to the other.
 
-Use the [quick policy](implementation-roadmap.md#quick-measurements).
-Report toolchain, machine, profile, flags, job count, cache state, shape,
-input size and sample count. Label single observations and leave small
-differences inconclusive. Separate compilation, independent load,
-link, native build and warm execution. Record peak memory, retained bytes,
-KBC and native code size, entries, helper calls, copies, allocations and
-collections. Count with diagnostics separately from timing. Keep the
-existing [measurement gates](#measurement-gates) on their original inputs.
-If a target fails, locate the first extra materialization, copy, scan or
-fallback before proposing another optimization.
+In the timing build the 163-body package took 146.765 ms through
+encoding and occupied 33763 B. Independent load and link took
+2.454 / 1.340 ms on VM. JIT took 1.899 / 106.922 ms, including
+103.842 ms building 163 entries (210687 code and 46548 table bytes).
+Inhibited JIT took 1.931 / 103.469 ms including 100.717 ms codegen
+(223448 and 46172 B). All routes used fingerprint `ee38632e7b9eb155`.
 
-At implementation checkpoints run the [repository checks](../AGENTS.md#validation-and-execution)
-and focused tests at the affected owner. Include independent source-free
-and actual machine execution whenever the boundary changes. Record failed
-commands, first diagnostic, owner and successful rerun here. Leave the
-whole workspace test suite, exhaustive feature, backend and platform
-matrices and site build to CI. Record unsupported local routes explicitly.
+#### Protocol and scale controls
 
-**VS00 evidence.** Before the fix the CLI example in the
-[static assignment rule](spec/value-semantics.md#static-roots) returned
-a sum of 5. The strengthened [SDK scenario](../crates/kagari/tests/fixtures/sdk/static-update.kgr)
-observed `(3, 2)` instead of `(12, 30)` with
-`cargo test --locked -p kagari --features stdlib,jit-entry-counts,cancellation --test sdk -- static_compound_update_reads_after_rhs`.
-The CLI sum became 42 after reading the current tuple at commit.
-The SDK case passed for both `(12, 30)` and
-`(2, 30)` on the interpreter and a loaded JIT artifact. The two compiler
-library filters `static_assignment_initializes_first` and
-`static_roots_are_captured_early` passed. Five Compact integration cases
-also passed for plain, compound and nested targets, removal during the
-RHS and a failing shift.
+Same Windows x64 host, warm Cargo cache,
+default Cargo parallelism and one MIR worker. An SDK example used the
+optimized dev profile with `stdlib,jit`, release MIR, wrapping arithmetic
+and ordinary JIT expansion. Fresh sessions through stripped bytes,
+independent decode from memory and link ran in separate processes per
+input and route. One warmed typed batch per side (8192 invocations for
+protocols, 512 for scale), no time claims from small differences. Separate
+processes added `jit-entry-counts,kagari-runtime/jit-dump` for backend,
+allocation and memory observations. Encoded bytes and answers matched
+the timed builds. All JIT measurements had machine entries and zero
+interpreted entries. All VM runs used only the interpreter.
 
-Review exposed an earlier read before a user getter. Running `kg run`
-on the strengthened [operator fixture](../crates/kagari/tests/fixtures/language/operator_traits/ordinary/operator_operands_and_index_getters_evaluate_once_in_order.kgr)
-trapped with `KG_RUNTIME_INDEX_OUT_OF_BOUNDS`. The index installed a
-nonempty array but the getter receiver still used the original empty
-array. A commit-only reload happened too late. Static and lexical roots
-now distinguish captured objects from slots during preparation. Both
-getter and commit read a slot through the same path. A plain direct
-store skips that read. The second index now clears the array again
-to detect a receiver read delayed past the key. The CLI returned 42.
-The `operator_traits` Compact case passed on the source VM and reloaded
-VM and JIT with order `1234`, old item `42`, replacement `99` and
-final tuple marker `2`. The `compact_jit` test
-`closure_reads_live_cell_and_array_before_its_terminal_commit` passed
-after removing the separate cell root and using the local carrier.
+Two standard sessions used the same `Key(x: i32, y: i32)` and six
+exports (four below plus scalar and tuple hash controls). Compare
+`#[derive(PartialEq, Eq, Hash, Debug)]` with fieldwise short-circuit
+equality, the Eq marker, `(self.x.hash(), self.y.hash()).hash()` and
+named-field Debug interpolation. For (40, 2), both returned hash
+6567658982163368056 and `Key { x: 40, y: 2 }`. Hashing the raw pair
+instead gives −3811183043374568212. Lookup saves the key, inserts it with value
+42, increments x by replacement and checks the saved
+hit, new miss and length one. Times include the typed entry.
 
-Fixture formatting, structure, workspace formatting, workspace Clippy
-and diff checks passed locally. Rebuild
-previously compiled affected code. The fix changes lowering only.
-Full workspace tests and platform matrices remain in CI.
+| Work | VM ns derived / hand | JIT ns derived / hand | Managed allocations / B on either spelling |
+| --- | ---: | ---: | --- |
+| Equal and unequal pair | 576 / 559 | 219 / 274 | 0 |
+| Hash | 644 / 619 | 779 / 776 | 1 / 32 |
+| Debug and text comparison | 964 / 889 | 1386 / 1370 | 4 / 104 |
+| Fresh map and both probes | 6817 / 6766 | 3835 / 3867 | VM 11 / 480, JIT 10 / 448 |
 
-Independent VS00 reviews of `fa4d9a15d` confirmed getter and commit
-order, cell handling and the ready static read without a fresh tuple.
-The emulator reference above now resolves in the committed roadmap
-independently of pending scale work.
+Both graphs have 136 bodies, 28 layouts, one root product and no
+vtables. The hash operation has two scalar hashes, one MIR `MakeTuple`
+and a structural `HashValue`. The scalar control allocates zero, the
+pair one 32 B tuple. [VM hashing](../crates/kagari-runtime/src/vm/hashing.rs)
+reads a rooted tuple and [JIT projection](../crates/kagari-bytecode/src/native/jit.rs)
+uses an effect for this operand. Both hash methods had one private JIT
+entry and two helpers. One insert and two
+[lookups](../library/std/std/collections/hash.kgr) account for three
+temporary tuples (96 B) within the totals. Neither case erases the key.
+The separate Score interface control costs two boxes (48 B).
+
+Core sessions summed `get<T>(v: Wrap<T>) -> T` results via `.x` for
+16 or 128 distinct `IdN { x: 40 }` value types. This demanded 16 / 128
+instances plus the caller, 32 / 256 closed layout rows and as many
+product entries. Unary wrappers share their child recipes. Results
+640 / 5120 took VM 3940 / 29499 ns and JIT 231 / 630 ns. The outer
+product contains a nominal field. Direct scalar grouping covers
+`Wrap<i32>` but stops at this nested edge. With direct staging VM needed one 16 B carrier
+per application, down from two. JIT had 0 / 43 surviving private calls and 0 / 43
+allocations of 16 B. The latter carrier cost is specific to surviving
+nested calls and does not change inline element storage.
+
+| Input | Source through encode µs | KBC B | Load µs | VM link µs | JIT link / included build µs | Machine / table B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Derive | 167282 | 25752 | 2418 | 1477 | 109529 / 106933 | 166582 / 41020 |
+| Hand | 165202 | 25790 | 2432 | 1311 | 108189 / 105803 | 166353 / 41020 |
+| 16 applications | 30751 | 2584 | 665 | 365 | 6888 / 6164 | 13987 / 4640 |
+| 128 applications | 51181 | 19425 | 2363 | 1235 | 58852 / 56198 | 130520 / 36584 |
+| 32 fields, generic | 30783 | 1539 | 491 | 236 | 2283 / 1887 | 1852 / 500 |
+| 256 fields, generic | 39069 | 9584 | 836 | 340 | 5376 / 4772 | 9099 / 524 |
+
+A diagnostic wrapper around the Rust System allocator counted peak live and retained requested
+bytes relative to each stage's entry. These amounts exclude page slack,
+executable mappings and non-Rust allocations. Linking consumes the
+input graph, so retained bytes can decrease. Source strings and encoded
+input buffers were present before their respective stages.
+
+| Input | Session through checking | MIR lowering | Independent load | JIT link |
+| --- | ---: | ---: | ---: | ---: |
+| Derive | 19647958 / 19280324 | 3584727 / 2675725 | 590599 / 463155 | 2019013 / 177872 |
+| Hand | 19689051 / 19321417 | 3587393 / 2678943 | 590295 / 462851 | 2013662 / 178024 |
+| 16 applications | 7849839 / 6336387 | 194454 / 152868 | 104724 / 90480 | 1350490 / 49954 |
+| 128 applications | 8882033 / 7316883 | 1448868 / 1166064 | 783772 / 679376 | 10579730 / 313522 |
+| 32 fields, generic | 7806481 / 6279426 | 148934 / 58965 | 35297 / 28897 | 209913 / 6332 |
+| 256 fields, generic | 8342384 / 6812822 | 1047706 / 361197 | 193225 / 152777 | 835295 / −41868 |
+
+The width control passed one `Wrap<i32>` with 32 / 256 fields set to
+40 to an explicit sum (1280 / 10240). Repeat with the same concrete
+fields on a nongeneric declaration. Both had two bodies, one layout,
+identical machine sizes and JIT times of 190 / 607 versus 189 / 608 ns.
+At 32 fields expansion eliminated the JIT wrapper. At 256 one call
+and one 2056 B carrier survived. Verified MIR showed one 64 B
+`AggregateFieldRef` per read including its 56 B nominal owner. A
+generic read additionally retains one 8 B `Ty` in the argument vector,
+256 / 2048 B of elements. Total lowering retention exceeded the
+nongeneric case by 512 / 2304 B. Independent load retained just 32 B
+more at either width. This bounded sample gives no reason for a new
+MIR interning layer.
+
+#### Emulator controls
+
+With `kagari-demos` 430d09b067e6 (clean adjacent checkout),
+use disposable copies of the 29 Retro-NES and 24 Retro-GB modules.
+In NES `cpu_addr.kgr` change only `pub struct AddrRes` to `pub value struct AddrRes`
+or return `(i32, bool)` from `addr_absx`, `addr_absy` and `addr_indy`
+and destructure at the 35 sites in `cpu_ops.kgr`. Keep shared audio
+channels and the GB program unchanged. In both roots return the actual
+loop counter from `step_frames`, expose CPU/PPU counters and retain the
+breakpoint exit. Both clamp to 1–600 at this revision. Boot ROMs 3 and 0
+on fresh actors, after warming two frames and media on another actor per
+ROM. Time one 60-frame call per case. Separately time one final
+`emit_video_and_audio` including span15 callbacks and a copy from the demo
+Host sink into reserved vectors.
+
+Windows x64 i9-12900K, rustc 1.100.1 MSVC, workspace release, warm Cargo
+cache, default jobs (24 logical CPUs), no default features, `source,std-collections,std-math,std-json,jit`.
+Use the SDK at `1d33b7e97` with those Std modules, demo Host modules, checked overflow
+and 128 MiB heap. Export a single stripped package per variant and load
+the same bytes in fresh processes with JIT off or eager Cranelift.
+Run counters separately with `jit-entry-counts,kagari-runtime/jit-dump`.
+Check full BLAKE3 digests of final RGBA, little-endian i16 PCM and log,
+both diagnostic OK strings and state across engines, builds and NES variants.
+
+| ROM | Steps / PPU | Cycles / instructions | Frame / CPU signature | RGBA / PCM digest prefixes | Samples |
+| --- | --- | --- | --- | --- | ---: |
+| NES diagnostic | 60 / 60 | 1786932 / 590163 | 001fc2cffa75338b / 0081def8e940fda5 | 09a3c424 / 83574287 | 367 |
+| NEON RUNNER | 60 / 60 | 1786950 / 578316 | 002f8d38cc28cdb0 / 0080e100001eff27 | 2dd18836 / e6bdb166 | 368 |
+| GB diagnostic | 60 / 58 | 4213444 / 79894 | d1df15cb6b88c3c7 / 28c00056fe9f3c30 | c557f31b / d40a2bdd | 370 |
+| NEON BREAKOUT | 60 / 58 | 4213444 / 28426 | 14ad8de70af5c0fa / 0070091198df6412 | baf777d6 / d40a2bdd | 370 |
+
+An untimed VM copy counting the three addressing modes gave
+10699/3420/1 and 3896/0/0 calls for the NES ROMs in order. On **each**
+engine the 60-step allocation totals fell from 42373/14917376 B and
+31610/14314240 B to 28253/14465536 B and 27714/14189568 B for both
+tuple and value. Each indexed return accounts for one 32 B object.
+Collections (VM/JIT) changed from 40/41 to 39/39 and stayed at 39/38
+respectively. GB used 33/576 B and 0/0 B with zero collections.
+For each ROM the JIT entered once, with zero interpreter entries and
+10383298, 10361250, 6458257 and 6381222 private transfers. JIT helpers
+for NES changed from 28296 to 28253 and stayed at 27714 for RUNNER.
+VM entries were 17322039, 17263909, 9970731 and 9856157 respectively.
+
+The first unpinned samples overlapped Cargo work. NES object, tuple
+and value JIT ran the two ROMs at 1.046/1.162, 1.690/1.724 and
+1.511/1.650 ms per step. The value VM spiked to 56.791 on RUNNER.
+Even fixed provider setup varied from 17.7 to 41.0 ms. Repeat just
+the NES comparison once with identical KBC, reversed order, no active
+builds and CPU 10 affinity throughout. GB is the initial control only.
+Pairs are diagnostic/game. Media is one final transfer in ms.
+
+| Variant | VM ms/step | JIT ms/step | VM media | JIT media |
+| --- | --- | --- | --- | --- |
+| Ordinary | 29.571/30.777 | 1.027/1.140 | 10.833/9.406 | 0.582/0.587 |
+| Tuple | 32.508/32.395 | 1.323/1.581 | 9.103/10.132 | 0.537/0.542 |
+| Value | 28.682/30.619 | 1.307/1.482 | 9.148/9.058 | 0.533/0.574 |
+| GB | 25.390/30.228 | 0.578/0.404 | 5.440/6.621 | 0.371/0.205 |
+
+First export and matching load/verification, link excluding codegen,
+and Cranelift build (ms). Peak export WS and peak / post-game WS
+in MiB are whole process readings. Image tables exclude shared maps.
+
+| Input | Export | KBC B | Load / link / build | JIT entries | Code / tables B | WS |
+| --- | ---: | ---: | --- | ---: | --- | --- |
+| Ordinary | 490.424 | 194590 | 6.040 / 8.060 / 736.116 | 459 | 1495311 / 271564 | 67.8 / 57.7 / 32.7 |
+| Tuple | 384.360 | 194583 | 6.444 / 9.430 / 821.639 | 459 | 1506268 / 271492 | 68.0 / 59.2 / 31.7 |
+| Value | 374.739 | 194532 | 6.227 / 9.443 / 793.842 | 459 | 1503508 / 271492 | 67.2 / 58.3 / 32.0 |
+| GB | 468.804 | 218194 | 15.225 / 28.861 / 2019.980 | 469 | 1876804 / 303040 | 66.7 / 56.6 / 33.2 |
+
+Value/tuple times were 0.882/0.945 VM and 0.988/0.938 JIT. Relative
+to ordinary objects they were 0.970/0.995 VM and 1.273/1.301 JIT.
+These single observations establish no speedup. The latter JIT gap
+amounts to 16.835/20.554 ms per 60 steps despite **fewer** allocations.
+Release Cranelift dumps from the same bytecode showed size changes in
+only four bodies. The three helper cores shrank from 1080/1080/2480 to
+800/800/2216 bytes with either product. All 16/10/9 static sites retain
+framed calls, using a 16-byte two-word result area for i32/bool.
+The shared `exec_opcode` caller runs once per CPU instruction. Its core
+grew from 170792 to 178880/178840 bytes (tuple/value). The frame grew
+from 144 to 176 bytes, with 7423 vs 7837/7846 static RSP references in
+VCode. These include spill slots and do not measure dynamic copies.
+The shared stack slot grows from 8 to 16 bytes, and the optimized
+caller IR has 321 vs 251 static stack-address operations.
+The 35 surviving sites pass a result pointer and consume returned words
+after the status check. The callees write both words. Final VCode reads
+both at 25 sites, the address alone at nine and the page flag alone at
+one. No per-return object conversion is visible.
+
+For a zero-index control, feed `assemble_and_boot` a mapper 0 ROM with
+reset and both interrupt vectors at `$8000`, containing only `JMP $8000`.
+Keep the same three KBC files, CPU affinity and warmup. A VM counter
+copy confirmed zero indexed calls. The engines agreed on all outputs,
+595620 opcodes and 1786860 cycles over 60 steps. Ordinary/tuple/value
+JIT took 1.366/1.239/1.379 ms per step. The value gap shrank to 0.805 ms
+over all 60 steps. A uniform per-dispatch surcharge cannot explain both
+results. The indexed sites represent 2.39% and 0.67% of instructions on
+the original ROMs. Assigning the entire gap to those returns would imply
+1.19 and 5.28 µs per site respectively. Neither that attribution nor a
+specific spill or alignment cause is established. Keep the real-ROM
+JIT difference visible for the shared dispatch and code layout study.
+
+#### Integration coverage and limits
+
+The [library unit test](../crates/kagari-cli/tests/libraries.rs) removes the source
+of the supplier and intermediate package. Only the consumer knows
+Player. Private Claim<Player>::grant produces the public Award with
+points 42 and equal derived keys. Warm and reopened caches matched
+forced fingerprints and all package bytes across derive, field, equality
+body, category and associated output edits, including i32 → i64.
+
+The [publication test](../crates/kagari/tests/compact_composition/products.rs)
+rejects a category-only patch before changing the predecessor. A
+compatible patch preserves an old closure and parked code but doubles
+their inner shifts. The old Vec contains (27,3), and lookup by (10,2)
+returns 17 after source replacement. Under an 8 KiB heap with 16 KiB
+of disposable strings, the old closure and resumed frame returned 118
+and 493. New instances returned 328 and 813. The JIT closure had no
+interpreted entries. Resuming added native entries. The [SDK tests](../crates/kagari/tests/sdk_values.rs)
+cover private, readonly and stale handle errors, a saved snapshot and
+a same-path empty DTO rejected solely by category.
+
+Windows x64 controls with LLVM 22.1.8 and Cranelift exercised VM,
+reloadable Cranelift, static LLVM and mixed VM → LLVM. Each returned
+42, with 0/2/2/1 actual AOT entries. Index 2^32 trapped at the checked
+PC before child entry. The same actor then ran again. AOT retains
+managed admission. These observations do not measure AOT allocation.
+
+The Point example checked cleanly, formatted identically twice and
+returned 42 on VM and eager JIT. Focused local tests covered language,
+independent Compact, roots, cancellation, execution, publication,
+analysis, formatting, lint, Web results, editor grammars and examples.
+Structure, formatting, workspace Clippy and diff checks passed.
+Full workspace tests, exhaustive feature/backend/platform coverage
+including ARM64 and 32-bit execution, editor hosts and site build
+remain CI scope. The [roadmap](implementation-roadmap.md#value-struct-decision)
+owns remaining shared optimization work.
 
 ## Acceptance and evidence
 

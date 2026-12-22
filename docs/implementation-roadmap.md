@@ -16,7 +16,7 @@ guided [08–10](#deployment-and-runtime-memory) on the same KBC.
 [Shared inputs](#inputs-and-supplier-validation), [parallel work](#1315-bound-parallel-work)
 and [checked reuse](#1619-reuse-work-across-processes) have focused local
 evidence through 19. Full tests and platform coverage remain with CI.
-Take [explicit value structs](#value-struct-decision) next.
+[Explicit value structs](#value-struct-decision) passed local acceptance.
 Keep interleaved library work and later JIT cliffs in their scheduled rows.
 Follow the [quick measurement policy](#quick-measurements) in each step.
 
@@ -99,7 +99,7 @@ key retains its identity.
 | Alongside 13–19 | [Utilities](stdlib/packages.md#utilities) | Add archive and compression tools, digests, decimal, statistics, Unicode and collection algorithms. |
 | 13–15 | [Parallel compilation](#1315-bound-parallel-work) | Schedule ready work within measured memory and job budgets. |
 | 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
-| **VL5 · next** | [Explicit value structs](value-layout-design.md#vl5-explicit-value-structs) | Require immutable fields, compact array and Vec storage, and efficient whole-value replacement before scale integration. |
+| VL5 | [Explicit value structs](value-layout-design.md#vl5-explicit-value-structs) | Preserve the compact array and Vec layouts, snapshot rules and whole-value replacement controls. |
 | Alongside 20–30 | [Official packages](stdlib/packages.md#official-packages) | Verify portable consumption of optional packages and tooling in fresh projects and stripped deployments. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
 | 24–26 · NI08 | [Temporary values, persistent storage, strings and GC](#value-layout-and-allocation) | Eliminate temporary compound results at 24, then measure escaping values and retained storage. |
@@ -141,7 +141,7 @@ They have no relation to the build-speed measurement in step 04.
   correctness fix forward from 07. Retain the failing case and the frozen
   baseline. Do not delay a known correctness fix for a library release.
 * **From 07**, prefer the numbered work when the same owner is needed.
-  Later optional packages cannot block 10M acceptance or VL5.
+  Later optional packages cannot block 10M acceptance.
   An early driver can ship with an explicit local dependency. Registry
   publication remains with [package delivery](#package-acceptance-and-follow-ups).
 
@@ -931,7 +931,7 @@ at the responsible stage. Never relax a safety check to hit a number.
 At 24, [NI08](native-execution-architecture-design.md#later-intrinsic-work)
 uses the existing value layout work for consumed Option, Result and pair
 values. Feed the escaping controls into 25–26. Keep the original
-benchmarks alongside the [VL5 controls](value-layout-design.md#delivery-and-validation).
+benchmarks alongside the [VL5 controls](value-layout-design.md#compact-layout-and-replacement-acceptance).
 
 The [value layout design](#general-value-layout) covers enums, tuples,
 arguments, results and stored elements. Preserve direct payloads, real
@@ -976,11 +976,26 @@ paths. Keep offline AOT build time separate from warm JIT throughput.
 
 ## Value struct decision
 
-**VL5 · Next, before 20.** The [design and implementation sequence](value-layout-design.md#vl5-explicit-value-structs)
-owns this language change. The first version accepts only `val` fields.
-Keep ordinary by-value calls and use construction or `..base` to replace
-a whole value in writable storage. Verify [layout and replacement costs](value-layout-design.md#compact-layout-and-replacement-acceptance)
-on arrays, Buffers and Vec. The proposed syntax remains unavailable.
+The [Script declaration](spec/syntax.md#value-structs) uses only `val`
+fields. Keep [snapshots and replacement](spec/value-semantics.md#value-struct-snapshots)
+consistent with the [installed layouts](architecture.md#value-struct-layout-and-execution).
+The [VL5 measurements](value-layout-design.md#compact-layout-and-replacement-acceptance)
+cover VM, machine execution and the actual Std Vec path.
+
+Use the existing workload owners for the measured limits.
+
+- At 24, compare surviving nested calls and temporary structural Hash
+  tuples with their expanded controls. Keep wide and mixed snapshots live
+  across the same observers. At 25–26 distinguish retained storage and
+  charged pages from temporary carriers.
+- At 27–28, trace the two sealed Buffer calls in a Vec replacement and
+  the larger NES dispatch body. [Matched 60-step runs](value-layout-design.md#emulator-controls)
+  at demo revision `430d09b067e6` supersede the earlier frame-count
+  assumption for these controls. Indexed value results saved 32 B each,
+  with JIT elapsed time 1.27× and 1.30× the ordinary object samples.
+  Separate actual spill traffic, code placement and dispatch before
+  changing the shared handoff. Preserve the GB control and media hashes.
+
 Preserve the existing 20–30 acceptance workloads. Recheck representative
 VL5 cases when changing shared storage, GC and execution paths.
 
@@ -3819,7 +3834,7 @@ Remaining owners and recovery conditions:
 | Type/layout provenance retaining retired whole code | R13 in review.md; physical graph integration does not solve it. |
 | Managed/mutual/async/general tail replacement | Runtime execution follow-up here. Requires checked lowering/verification, safe argument/result/root handoff, current-target fallback, diagnostic/cancellation behavior and measured benefit. First scalar scope is complete; broader work is not activated. |
 | Native public-entry review, broader compiled operations and deoptimization/continuations | Existing deferred native API review, cranelift-expansion-plan.md and review.md native expansion gates. No new optimizing tier or native tail path is activated. |
-| Enum and tuple representation | [General value layout](#general-value-layout) is active. [Value structs](#value-struct-decision) precede 20. |
+| Enum and tuple representation | [General value layout](#general-value-layout) is active. Keep the [value struct controls](#value-struct-decision). |
 | Collector performance/provider ergonomics | GC library redesign below; comparative protocol stays at crates/kagari-gc/BENCHMARKS.md. |
 | Complete acceptance | Verification and open CI acceptance below: full workspace no-fail-fast and exhaustive features/backends/platforms, Windows/wasm and broader Miri/fuzz/sanitizers remain pending. Local samples do not certify them. |
 
