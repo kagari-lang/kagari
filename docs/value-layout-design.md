@@ -3975,8 +3975,11 @@ or storage. Do not add custom update instructions,
 a new collection API or an extra optimization pass on timing alone.
 
 **Integration.** Compare `AddrRes(i32, bool)` returns as shared objects,
-tuples and values through real calls. Run the [emulator controls](implementation-roadmap.md#emulator-workloads-for-steps-2428)
-on matching frames and hashes, separating media transfer. Keep shared
+tuples and values through real calls. Run the [emulator controls](implementation-roadmap.md#execution-performance-and-integration)
+on matching frames and hashes, separating media transfer. Compare
+the three Retro-NES indexed addressing modes over 60 completed frames
+of the diagnostic ROM and NEON RUNNER. Count completed frames in
+Retro-GB too, since a 120-frame request may be clamped to 60. Keep shared
 audio channels unchanged. Compare `Wrap<T>`, interface calls and derived
 keys against handwritten controls. Count demanded instances, actual
 erasure boxes and temporary Hash tuples independently. Verify lookup
@@ -4032,6 +4035,11 @@ Fixture formatting, structure, workspace formatting, workspace Clippy
 and diff checks passed locally. Rebuild
 previously compiled affected code. The fix changes lowering only.
 Full workspace tests and platform matrices remain in CI.
+
+Independent VS00 reviews of `fa4d9a15d` confirmed getter and commit
+order, cell handling and the ready static read without a fresh tuple.
+The emulator reference above now resolves in the committed roadmap
+independently of pending scale work.
 
 ## Acceptance and evidence
 
