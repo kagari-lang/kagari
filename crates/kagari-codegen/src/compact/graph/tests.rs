@@ -1,13 +1,15 @@
 use super::*;
-use crate::diagnostic::BackendDiagnosticKind;
+use crate::{compact::guards::ArrayBounds, diagnostic::BackendDiagnosticKind};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::{SlotType, ValueType},
     jit::{
-        BlockParams, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, DirectCall,
-        FieldLayout, FieldShape, Home, JitSlot, NativeSsa, ScalarCondition, Transfer,
+        BlockParams, BodyLayouts, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind,
+        DirectCall, FieldLayout, FieldShape, Home, JitSlot, NativeSsa, ScalarCondition, Transfer,
     },
+    layout::{StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 #[test]
 fn checked_edits_rebuild_edges_and_keep_the_original_recoverable() {
@@ -596,4 +598,112 @@ fn replacement_charges_all_temporary_definitions_before_publishing() {
     for limit in [0, 2] {
         assert_eq!(optimize(limit).bodies(), source);
     }
+}
+
+#[test]
+fn private_array_copy_keeps_both_fault_sites_and_the_escaping_read() {
+    let cancel = CancellationToken::default();
+    let declaration = DefinitionId::root(ModuleIdentity::single_file("array.kgr"))
+        .unwrap()
+        .child(DefinitionKind::Struct, "Quad", 0)
+        .unwrap();
+    let record = StructLayout {
+        fields: ["x", "y", "z", "w"]
+            .map(|name| StructFieldLayout {
+                visibility: Visibility::Public,
+                declaration: declaration.child(DefinitionKind::Field, name, 0).unwrap(),
+                name: name.into(),
+                ty: Ty::builtin(BuiltinType::F64),
+                mutable: false,
+            })
+            .into(),
+        declaration,
+        arguments: vec![],
+        is_value: true,
+    };
+    let ty = record.application();
+    let values = Applications::derive(
+        [ty.clone()].into_iter(),
+        |_| Some(&record),
+        |_| None,
+        [].into_iter(),
+        &cancel,
+    )
+    .unwrap();
+    let storage = StorageLayouts::default()
+        .with_products(&values, &cancel)
+        .unwrap();
+    let access = |pc, index, transfer| JitInstruction::ProductArray {
+        receiver: 2,
+        pc,
+        index,
+        transfer,
+        layout: storage.shared_product(&ty).unwrap().clone(),
+    };
+    // a[j] = a[i], then return a[j]. A failed read or write must report its
+    // own index, and the caller still receives a complete managed value.
+    let source = [Some(JitBody {
+        overflow: Default::default(),
+        group_result: None,
+        export_leaf: None,
+        scalar_receiver: false,
+        slots: vec![ValueType::U64; 2],
+        param_count: 2,
+        refs: Box::new([
+            SlotType::Value(Ty::array(Box::new(ty.clone()))),
+            SlotType::Value(ty.clone()),
+        ]),
+        ref_count: 1,
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        ssa: NativeSsa {
+            homes: Box::new([
+                Home::Scalar(0),
+                Home::Scalar(1),
+                Home::Root(0),
+                Home::Root(1),
+                Home::Root(1),
+            ]),
+            applications: Some(Arc::new(BodyLayouts {
+                values: Arc::new(values),
+                groups: Box::new([]),
+            })),
+            ..Default::default()
+        },
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![
+                access(1, 0, ProductTransfer::ReadRoot(3)),
+                access(2, 1, ProductTransfer::WriteRoot(3)),
+                access(3, 1, ProductTransfer::ReadRoot(4)),
+            ],
+            terminator: ScalarTerminator::Return {
+                pc: 4,
+                value: JitSlot::Root(4),
+            },
+        }],
+    })];
+    let mut graph =
+        Graph::optimized(&source, OptConfig::default(), Binding::Rebindable, &cancel).unwrap();
+    let body = graph.bodies()[0].as_ref().unwrap();
+    let guards = &graph.analysis(0).unwrap().guards;
+    assert_eq!(guards.bounds(1), ArrayBounds::Dynamic);
+    assert_eq!(guards.bounds(2), ArrayBounds::Dynamic);
+    assert!(matches!(body.blocks[0].instructions.as_slice(),[
+        JitInstruction::ProductArray {pc:1,index:0, transfer:ProductTransfer::Read(a),..},
+        JitInstruction::ClearRoot{dst:3},
+        JitInstruction::ProductArray {pc:2,index:1, transfer:ProductTransfer::Write(b),..},
+        JitInstruction::ProductArray {pc:3,index:1, transfer:ProductTransfer::ReadRoot(4),..},
+    ] if a == b && a.len() == 4));
+    let err = graph
+        .edit(0, EditCost::default(), &cancel, |body, _| {
+            let JitInstruction::ProductArray { index, .. } = &mut body.blocks[0].instructions[0]
+            else {
+                unreachable!()
+            };
+            *index = 1;
+        })
+        .unwrap_err();
+    assert!(err.diagnostics[0].message.contains("signature or origin"));
 }

@@ -48,6 +48,7 @@ pub(in crate::compact::graph) fn relocate(op: &mut Op, base: usize, first: u32) 
     match op {
         Op::Field { pc, .. }
         | Op::Array { pc, .. }
+        | Op::ProductArray { pc, .. }
         | Op::Numeric { pc, .. }
         | Op::Equal { pc, .. }
         | Op::Literal { pc, .. }

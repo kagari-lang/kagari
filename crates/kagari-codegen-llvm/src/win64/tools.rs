@@ -51,8 +51,17 @@ fn run(command: &mut Command, cancel: &CancellationToken) -> Result<Vec<u8>, Bac
 /// Require the tested tool release, including the SDK-selected linker.
 pub fn check_version(path: &Path, cancel: &CancellationToken) -> Result<(), BackendCompileError> {
     let text = run(Command::new(path).arg("--version"), cancel)?;
-    let text = String::from_utf8_lossy(&text);
-    let line = text.lines().next().unwrap_or_default();
+    require_version(path, &String::from_utf8_lossy(&text))
+}
+
+fn require_version(path: &Path, text: &str) -> Result<(), BackendCompileError> {
+    // The official Windows tools print a banner before the release. LLD does not.
+    let mut lines = text.lines();
+    let line = match lines.next() {
+        Some("LLVM (http://llvm.org/):") => lines.next(),
+        first => first,
+    }
+    .unwrap_or_default();
     if !line.split_whitespace().any(|word| word == VERSION) {
         return Err(failure(format!(
             "{} requires {VERSION}, got {line}",
@@ -152,4 +161,24 @@ pub fn compile(
         stack_sizes,
         probe_object,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_must_match_a_whole_token_on_the_version_line() {
+        let tool = Path::new("llc");
+        let banner = "LLVM (http://llvm.org/):\r\n  LLVM version ";
+        require_version(tool, &format!("{banner}{VERSION}\r\n  Optimized build.")).unwrap();
+        require_version(Path::new("lld-link"), &format!("LLD {VERSION} (build)")).unwrap();
+        let wrong = format!("{banner}{VERSION}git\r\nother release {VERSION}");
+        let err = require_version(tool, &wrong).unwrap_err();
+        assert!(
+            err.diagnostics[0]
+                .message
+                .contains(&format!("LLVM version {VERSION}git"))
+        );
+    }
 }

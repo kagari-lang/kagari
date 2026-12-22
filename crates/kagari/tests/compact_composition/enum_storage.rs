@@ -278,7 +278,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         "select(saved[0u64], first, saved[1u64])",
         "if first { saved[1u64] } else { saved[0u64] }",
     );
-    // The exported hold takes and returns managed values even when arrays
+    // The patch calls the installed hold through the declared ABI. Arrays
     // and Tracker store both words directly. Force both select ports and
     // the method input through it. Reverse the choice to observe publication.
     let boxed = SOURCE
@@ -557,7 +557,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(captured.call(write_point, (i64::MAX,)).unwrap(), i64::MIN);
         assert_eq!(captured.call(last_point, (0,)).unwrap(), i64::MAX);
         assert_eq!(captured.call(last_point, (1,)).unwrap(), i64::MIN);
-        // The exported hold has a managed native boundary. The VM
+        // The patch imports hold with a managed native boundary. The VM
         // keeps the same component layout through the new method and
         // transfers the complete value to the field's physical storage.
         let changed = exact.call(tracked, (7,));

@@ -29,7 +29,7 @@ use kagari_types::{
 
 use super::{
     Execution, Fault, FaultOrigin, Returned, RunOutcome,
-    call::{CallHandoff, ScriptCall},
+    call::{CallHandoff, Reply, ScriptCall},
     debug::DebugDispatch,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
@@ -53,7 +53,10 @@ impl Execution<'_> {
         fresh_frame: bool,
     ) -> Result<RunOutcome, Fault> {
         match self.drive_until_boundary(0, fault_origin, debug, fresh_frame, None)? {
-            RunOutcome::Complete(returned) => self.finish(returned).map(RunOutcome::Complete),
+            RunOutcome::Complete(reply) => {
+                let returned = self.managed_reply(reply)?;
+                self.finish(returned).map(RunOutcome::Complete)
+            }
             RunOutcome::Waiting(pending) => Ok(RunOutcome::Waiting(pending)),
         }
     }
@@ -65,6 +68,17 @@ impl Execution<'_> {
         fault_origin: &mut FaultOrigin,
         entry: Option<&PreparedFunc>,
     ) -> Result<Returned, Fault> {
+        let reply = self.run_reply(floor, fault_origin, entry)?;
+        self.managed_reply(reply)
+    }
+
+    #[inline]
+    pub(super) fn run_reply(
+        &mut self,
+        floor: usize,
+        fault_origin: &mut FaultOrigin,
+        entry: Option<&PreparedFunc>,
+    ) -> Result<Reply, Fault> {
         match self.drive_until_boundary(floor, fault_origin, None, true, entry) {
             Ok(RunOutcome::Complete(returned)) => Ok(returned),
             Ok(RunOutcome::Waiting(_)) => Err(Fault::SuspensionUnavailable),
@@ -82,7 +96,7 @@ impl Execution<'_> {
         debug: Option<DebugDispatch<'_, '_>>,
         fresh_frame: bool,
         entry: Option<&PreparedFunc>,
-    ) -> Result<RunOutcome<Returned>, Fault> {
+    ) -> Result<RunOutcome<Reply>, Fault> {
         let native_enabled = debug.is_none() && self.native_enabled(fresh_frame, entry);
         #[cfg(feature = "jit-dump")]
         let _metrics = (!native_enabled && floor == 0).then(jit_metrics::begin);
@@ -102,8 +116,8 @@ impl Execution<'_> {
         native_enabled: bool,
         fault_origin: &mut FaultOrigin,
         entry: Option<&PreparedFunc>,
-    ) -> Result<Option<Returned>, Fault> {
-        if native_enabled && let Some(returned) = self.try_run_native(fault_origin, entry)? {
+    ) -> Result<Option<Reply>, Fault> {
+        if native_enabled && let Some(returned) = self.invoke_machine_entry(fault_origin, entry)? {
             return Ok(Some(returned));
         }
         let frame = *self.scratch.frames.last().expect("admitted VM frame");
@@ -123,7 +137,7 @@ impl Execution<'_> {
         mut debug: Option<DebugDispatch<'_, '_>>,
         native_enabled: bool,
         mut entry: Option<&PreparedFunc>,
-    ) -> Result<RunOutcome<Returned>, Fault> {
+    ) -> Result<RunOutcome<Reply>, Fault> {
         let observing = self.observation.is_some();
         let (call, effect) = if debug.is_some() {
             (RootSite::All, RootSite::All)
@@ -584,12 +598,17 @@ impl Execution<'_> {
                                 self.scratch.scalars[returning.scalar_base as usize + src],
                             ),
                             Word(ReturnRef) => {
+                                if final_frame
+                                    && let Some(parts) = self.vm_reply(returning, body, src)?
+                                {
+                                    return Ok(RunOutcome::Complete(Reply::Components(parts)));
+                                }
                                 Returned::Ref(self.reference_result(returning, body, src)?)
                             }
                             _ => unreachable!("verified return"),
                         };
                         if final_frame {
-                            return Ok(RunOutcome::Complete(returned));
+                            return Ok(RunOutcome::Complete(Reply::Value(returned)));
                         }
                         self.return_to_caller(returning, returned)?;
                         let resumed = current!();
@@ -692,7 +711,7 @@ impl Execution<'_> {
             }
             if let Some(returned) = self.enter_frame(native_enabled, fault_origin, None)? {
                 let frame = *self.scratch.frames.last().expect("returning native callee");
-                self.return_to_caller(frame, returned)?;
+                self.return_reply(frame, returned)?;
             }
         }
     }

@@ -115,6 +115,28 @@ fn check_reply(values: &[i32], valid: [u64; 4], wrong_width: [u64; 4]) {
 }
 
 #[test]
+fn one_word_product_checks_its_marker_and_boolean_before_publication() {
+    let cancel = CancellationToken::default();
+    let product = compile(include_str!(
+        "../../../../tests/fixtures/compact-flag-return.kgr"
+    ));
+    let (_, read) = function(&product, "read");
+    let (wire, flag) = function(&product, "flag");
+    let pc = product
+        .instructions(wire)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::ReturnRef)
+        .unwrap()
+        .start_pc;
+    let staged = link_projected(product, &cancel).unwrap();
+    let [entry, target] = [read, flag].map(|id| staged.function_ref(&id).unwrap());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let invalid = [(pc, [1, 0, 0, 0]), (pc, [1, 1, 2, 0]), (pc, [2, 1, 0, 0])];
+    check_scalar_publication(&mut vm, entry, target, pc, 1, &invalid, [1, 1, 0, 0]);
+}
+
+#[test]
 fn residual_reply_rejects_an_impossible_child_even_with_zero_payload() {
     let cancel = CancellationToken::default();
     let product = compile(include_str!(

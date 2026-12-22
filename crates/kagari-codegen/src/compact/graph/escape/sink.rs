@@ -3,8 +3,8 @@
 //! no other publication, fault or write. The slow path still enters the
 //! original allocation or factory with its evaluated SSA arguments.
 use super::{
-    Analysis, Bank, Budget, Edits, Error, Home, JitBody, Object, Op, Point, Transfer, Values,
-    check_cancel,
+    Analysis, Bank, Budget, Edits, Error, Home, JitBody, Object, Op, Point, Source, Transfer,
+    Values, check_cancel,
 };
 use crate::compact::graph::inline::prefix::total;
 use kagari_base::cancellation::CancellationToken;
@@ -29,8 +29,11 @@ impl Object {
             bypass: None,
             erase: vec![],
         };
-        let Some(scope) = working.scope(self.site.pc as usize) else {
-            return Some((plan, self.site.dst));
+        let Source::Constructor(site) = self.site else {
+            return None;
+        };
+        let Some(scope) = working.scope(site.pc as usize) else {
+            return Some((plan, site.dst));
         };
         // A call that has been cloned is still the sole recovery owner
         // of any physical allocation in that callee.
@@ -73,7 +76,10 @@ impl Object {
         budget: &mut Budget,
         cancel: &CancellationToken,
     ) -> Result<Option<Motion>, Error> {
-        if !self.writes.is_empty() {
+        let Source::Constructor(site) = self.site else {
+            return Ok(None);
+        };
+        if !self.stores.is_empty() || !self.writes.is_empty() {
             return Ok(None);
         }
         let dom = &facts.dominance;
@@ -106,14 +112,13 @@ impl Object {
             if motion.bypass.is_some() {
                 return id == dst;
             }
-            !self
-                .site
+            !site
                 .args
                 .deferred_roots(&body.ssa.operands)
                 .iter()
                 .any(|&arg| body.ssa.homes[arg as usize] == home)
         };
-        if !cleared(self.site.dst) {
+        if !cleared(site.dst) {
             return Ok(None);
         }
         for &(b, i) in &self.copies {
@@ -265,7 +270,7 @@ impl Motion {
             edits.replace.insert((b, i), replacement);
         }
         let (initial, mut create) = object.initial(body, edits)?;
-        create.extend(clear(edits, object.site.dst));
+        create.extend(clear(edits, object.site.dst()));
         edits.replace.insert(object.at, create);
         for (&b, fields) in &object.fields {
             if facts.dominance.dominates(self.at, b) {

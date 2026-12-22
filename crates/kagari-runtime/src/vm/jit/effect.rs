@@ -64,27 +64,40 @@ impl Execution<'_> {
                 }
                 return Ok(());
             }
-            Some(Action::WideField { home, offset }) => {
+            Some(Action::FieldGroup {
+                home,
+                offset,
+                layout,
+            }) => {
                 return self.scratch.registers(frame).wide_field(
                     self.heap,
                     &instruction,
                     home,
                     usize::from(offset),
-                    2,
+                    layout.width(),
                 );
             }
-            Some(Action::WideArray { home }) if instruction.opcode() == Opcode::ArrayRepeatRef => {
-                return self.repeat_split(frame, &instruction, home, Element::Wide);
+            Some(Action::ArrayGroup { home, .. }) => {
+                let repeat = instruction.opcode() == Opcode::ArrayRepeatRef;
+                let storage = if repeat {
+                    body.array_storage(instruction.a())
+                } else {
+                    body.array_transfer(&instruction)
+                };
+                let element = Element::split(&lease.descriptors.storage_layouts, storage)
+                    .ok_or(Fault::InvalidEntry)?;
+                return if repeat {
+                    self.repeat_split(frame, &instruction, home, element)
+                } else {
+                    self.scratch.registers(frame).split_access(
+                        self.heap,
+                        &instruction,
+                        home,
+                        element,
+                    )
+                };
             }
-            Some(Action::WideArray { home }) => {
-                return self.scratch.registers(frame).split_access(
-                    self.heap,
-                    &instruction,
-                    home,
-                    Element::Wide,
-                );
-            }
-            Some(Action::WideLiteral { base }) => {
+            Some(Action::ArrayLiteral { base, .. }) => {
                 return self.make_array(
                     frame,
                     instruction.a(),

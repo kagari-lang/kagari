@@ -1,15 +1,57 @@
 use super::{
-    AotBackend, AotBuild, AotPolicy, BackendCounts, CancellationToken, CompactArtifact,
-    TestDirectory,
+    AotBackend, AotBuild, AotPolicy, BackendCounts, CancellationToken, CompactArtifact, Opcode,
+    TestDirectory, check_handoff, compile, first_word,
 };
 use crate::{Engine, aot::AotBundle};
 use kagari_core_image::PAIR;
 use kagari_runtime::{
-    compact::AotAdmissionError,
+    compact::{AotAdmissionError, Engine as RuntimeEngine},
     error::RuntimeErrorKind,
     native::bundled::{CompactProviders, installation::compact},
 };
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, path::Path};
+
+fn publish(stripped: CompactArtifact, output: &Path, cancel: &CancellationToken) {
+    AotBuild::prepare(
+        stripped,
+        AotBackend::Cranelift {
+            jobs: NonZeroUsize::new(4).unwrap(),
+        },
+        cancel,
+    )
+    .unwrap()
+    .unwrap()
+    .publish(output, cancel)
+    .unwrap();
+}
+
+#[test]
+fn reloadable_package_keeps_cross_module_value_calls_native() {
+    let cancel = CancellationToken::default();
+    let bytes = compile(&cancel).to_bytes(&cancel).unwrap();
+    let stripped = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert!(stripped.source_package().is_none());
+    let allocation = first_word(stripped.program(), "consume", Opcode::ArrayRepeatScalar);
+    let read = first_word(stripped.program(), "advance", Opcode::ArrayGetRef);
+    let dir = TestDirectory::new();
+    let output = dir.0.join("bundle");
+    publish(stripped, &output, &cancel);
+    // SAFETY: the immutable bundle was produced here from the stripped fixture.
+    let bundle = unsafe { AotBundle::load(&output, &cancel) }.unwrap();
+    let program = bundle
+        .link(&RuntimeEngine::default(), AotPolicy::RequireEntry, &cancel)
+        .unwrap()
+        .into_shared();
+    check_handoff(
+        &program,
+        allocation,
+        read,
+        BackendCounts {
+            aot: 2,
+            ..Default::default()
+        },
+    );
+}
 
 #[test]
 fn independent_image_requires_ordinary_calls_before_entry() {
@@ -22,17 +64,7 @@ fn independent_image_requires_ordinary_calls_before_entry() {
     assert!(stripped.source_package().is_none());
     let dir = TestDirectory::new();
     let output = dir.0.join("bundle");
-    AotBuild::prepare(
-        stripped,
-        AotBackend::Cranelift {
-            jobs: NonZeroUsize::new(4).unwrap(),
-        },
-        &cancel,
-    )
-    .unwrap()
-    .unwrap()
-    .publish(&output, &cancel)
-    .unwrap();
+    publish(stripped, &output, &cancel);
     // SAFETY: the freshly published fixture stays immutable across all installations.
     let load = || unsafe { AotBundle::load(&output, &cancel) }.unwrap();
 

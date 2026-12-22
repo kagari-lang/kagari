@@ -1,6 +1,6 @@
 pub use crate::math::answer;
 
-use crate::math::{Input, adjust};
+use crate::math::{Input, Point, adjust};
 
 fn main() -> i32 {
     val input = adjust(Input { value: 37 }, 2);
@@ -20,4 +20,34 @@ pub fn pressure(count: u64) -> i32 {
     val next = consume([expired[0]; 1024], count);
     val after = [kept[0]; 1024];
     next[0] + after[0]
+}
+
+value struct Particle {
+    val x: f64,
+    val y: f64,
+    val z: f64,
+    val vx: f64,
+    val vy: f64,
+    val vz: f64,
+    val code: i32,
+}
+
+pub fn advance(index: u64, steps: u64) -> i32 {
+    val seed = Particle { x: 1.0, y: 2.0, z: 3.0, vx: 4.0, vy: 5.0, vz: 6.0, code: -7 };
+    val particles = [seed; 2];
+    var remaining = steps;
+    while remaining != 0 {
+        val p = particles[index];
+        particles[index] = Particle { x: p.x + p.vx, ..p };
+        remaining -= 1;
+    }
+    val item = particles[index];
+    val total = (item.x + item.y + item.z + item.vx + item.vy + item.vz) as i32 + item.code;
+    val origin = Point { x: total, y: -2 };
+    val moved = origin.shifted(18);
+    if origin.x == total && particles[0].x == seed.x {
+        moved.x + moved.y
+    } else {
+        0
+    }
 }

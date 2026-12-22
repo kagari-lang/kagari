@@ -245,29 +245,7 @@ impl<'drive> Execution<'drive> {
     // Keep the native invocation and its callback context off
     // the interpreter stack until the driver actually tries native code.
     #[inline(never)]
-    pub(super) fn try_run_native(
-        &mut self,
-        fault_origin: &mut FaultOrigin,
-        entry: Option<&PreparedFunc>,
-    ) -> Result<Option<Returned>, Fault> {
-        let Some(reply) = self.invoke_machine_entry(fault_origin, entry)? else {
-            return Ok(None);
-        };
-        let value = match reply {
-            Reply::Value(value) => value,
-            Reply::Components(parts) => {
-                let frame = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-                let shape = self
-                    .body(frame)
-                    .native_result()
-                    .ok_or(Fault::InvalidEntry)?;
-                Returned::Ref(self.materialize(shape, parts)?)
-            }
-        };
-        Ok(Some(value))
-    }
-
-    fn invoke_machine_entry(
+    pub(super) fn invoke_machine_entry(
         &mut self,
         fault_origin: &mut FaultOrigin,
         prepared: Option<&PreparedFunc>,

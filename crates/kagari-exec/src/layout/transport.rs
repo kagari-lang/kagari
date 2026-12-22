@@ -12,7 +12,7 @@ use kagari_types::{
 /// no longer consecutive. Ordinary scalar slots need no group descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarGroup<T> {
-    /// A single scalar is grouped only when accompanied by a root.
+    /// A scalar wrapper or the scalar lane of a mixed tuple.
     One([T; 1]),
     Two([T; 2]),
     Three([T; 3]),
@@ -59,6 +59,8 @@ impl<T> ScalarGroup<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupLayout {
     Tuple(ScalarGroup<BuiltinType>),
+    /// Direct scalar fields of a nominal value, in declaration order.
+    Product(ScalarGroup<BuiltinType>),
     Enum(WideEnum),
     /// One integer and one opaque struct reference in separate banks.
     RootTuple {
@@ -110,7 +112,7 @@ impl Applications {
             return Err(Managed::RootCapacity);
         }
         let shape = match value.kind {
-            Kind::Tuple => GroupLayout::tuple(&value.cases[0].fields),
+            Kind::Tuple | Kind::Product => GroupLayout::fields(&value.cases[0].fields, value.kind),
             Kind::Enum => GroupLayout::mixed_enum(value)
                 .or_else(|| WideEnum::derive(value).map(GroupLayout::Enum))
                 .or_else(|| GroupLayout::nested(value, |ty| WideEnum::derive(self.get(ty)?))),
@@ -153,7 +155,7 @@ impl GroupLayout {
             Self::RootEnum { .. } => true,
             Self::Enum(shape) => shape.tags.count == 2,
             Self::Nested { outer, .. } => outer.count == 2,
-            Self::Tuple(_) | Self::RootTuple { .. } => false,
+            Self::Tuple(_) | Self::Product(_) | Self::RootTuple { .. } => false,
         }
     }
 
@@ -165,24 +167,30 @@ impl GroupLayout {
         self.types().marker(self.has_root())
     }
 
-    /// Tuple members have already passed structural verification.
+    /// Product and tuple members have already passed structural verification.
     /// A cell, reference or nested aggregate needs its own placement proof.
-    fn tuple(fields: &[Component]) -> Option<Self> {
-        if let [a, b] = fields
+    fn fields(fields: &[Component], kind: Kind) -> Option<Self> {
+        if kind == Kind::Tuple
+            && let [a, b] = fields
             && let Some((root_field, scalar)) = split_fields(a, b)
         {
             return Some(Self::RootTuple { root_field, scalar });
         }
-        let scalar = |field: &Component| match field.ty.kind() {
-            TyKind::Builtin(BuiltinType::String | BuiltinType::Never) => None,
-            TyKind::Builtin(ty) => Some(*ty),
+        let scalar = |field: &Component| match field.kind {
+            Kind::Scalar(ty) if ty != BuiltinType::Never => Some(ty),
             _ => None,
         };
-        Some(Self::Tuple(match fields {
+        let words = match fields {
+            [a] if kind == Kind::Product => ScalarGroup::One([scalar(a)?]),
             [a, b] => ScalarGroup::Two([scalar(a)?, scalar(b)?]),
             [a, b, c] => ScalarGroup::Three([scalar(a)?, scalar(b)?, scalar(c)?]),
             _ => return None,
-        }))
+        };
+        Some(if kind == Kind::Product {
+            Self::Product(words)
+        } else {
+            Self::Tuple(words)
+        })
     }
 
     /// Compose exactly one known two-word child below a tag. Every
@@ -214,7 +222,7 @@ impl GroupLayout {
 
     pub fn types(self) -> ScalarGroup<BuiltinType> {
         match self {
-            Self::Tuple(fields) => fields,
+            Self::Tuple(fields) | Self::Product(fields) => fields,
             Self::RootTuple { scalar, .. } => ScalarGroup::One([scalar]),
             Self::RootEnum { scalar, .. } => ScalarGroup::Two([BuiltinType::U64, scalar]),
             Self::Enum(shape) => ScalarGroup::Two([BuiltinType::U64, shape.integer]),

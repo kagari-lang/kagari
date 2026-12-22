@@ -154,7 +154,7 @@ pub const MAX_INLINE_WORDS: usize = {
     count - 2 * (u16::MAX as usize + 1)
 };
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Product {
     layout: Layout,
     words: usize,
@@ -162,7 +162,7 @@ pub struct Product {
     fields: Box<[Field]>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct Field {
     offset: usize,
     part: Part,
@@ -173,6 +173,20 @@ enum Part {
     Scalar(ArrayKind),
     Nested(Arc<Product>),
 }
+
+// Layouts share children. Compare their identity without traversing a
+// possibly exponential expansion of repeated fields.
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Scalar(a), Self::Scalar(b)) => a == b,
+            (Self::Nested(a), Self::Nested(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Part {}
 
 impl StorageLayouts {
     /// Extend the checked predecessor directly so patch bodies and

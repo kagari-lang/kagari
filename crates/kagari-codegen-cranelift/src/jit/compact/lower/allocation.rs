@@ -49,7 +49,7 @@ impl BodyLowering<'_> {
             offset += 8;
         }
         let words = self.arguments(args.scalars)?;
-        if site.kind == ConstructorKind::WideArray {
+        if matches!(site.kind, ConstructorKind::GroupArray { .. }) {
             for tag in words.step_by(2) {
                 let bits = self.argument_bits(tag + 1)?;
                 let ordinal = self.argument_bits(tag)?;

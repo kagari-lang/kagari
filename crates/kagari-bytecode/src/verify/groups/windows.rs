@@ -6,21 +6,17 @@ use super::{Frame, Site};
 use crate::{
     verify::{
         flow::VerifiedFlow,
-        layout::{InlineField, StoredField, StructStorage},
+        layout::{StoredField, StructStorage},
         operands::{Outgoing, Slot},
     },
     word::{DecodedInstruction, Opcode, Operands},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::{
-    abi::representation::SlotBank,
-    layout::transport::{GroupLayout, WideEnum},
-};
+use kagari_exec::abi::representation::SlotBank;
 use std::ops::Range;
 
 pub(super) enum Snapshot<'a> {
     Suffix(u16),
-    Buffer(WideEnum),
     Struct(&'a StructStorage),
 }
 
@@ -110,13 +106,10 @@ impl Frame {
             };
             for (i, field) in order() {
                 cancel.check()?;
-                if let StoredField::Inline { layout, .. } = field {
-                    let InlineField::Enum(layout) = layout else {
-                        return Ok(());
-                    };
-                    if source(i) != Some(GroupLayout::Enum(layout)) {
-                        return Ok(());
-                    }
+                // The staged source has this exact verified field type.
+                // Only scalar products and wide enums can be inline.
+                if matches!(field, StoredField::Inline { .. }) && source(i).is_none() {
+                    return Ok(());
                 }
             }
             for (i, field) in order() {
@@ -141,7 +134,6 @@ impl Frame {
         } else {
             let prefix = match snapshot {
                 Snapshot::Suffix(prefix) => usize::from(prefix),
-                Snapshot::Buffer(_) => 1,
                 Snapshot::Struct(_) => unreachable!(),
             };
             let mut retained = prefix;
@@ -151,11 +143,6 @@ impl Frame {
                 let Some(shape) = source(ordinal) else {
                     return Ok(());
                 };
-                if let Snapshot::Buffer(layout) = snapshot
-                    && shape != GroupLayout::Enum(layout)
-                {
-                    return Ok(());
-                }
                 if shape.has_root() {
                     retained = refs;
                 }

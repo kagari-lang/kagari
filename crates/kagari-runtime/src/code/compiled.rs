@@ -598,10 +598,10 @@ fn allocation(
     let tail = match site.kind {
         ConstructorKind::Struct => NativeTail::Struct,
         ConstructorKind::Variant(tag) => NativeTail::Variant(tag),
-        ConstructorKind::WideArray => {
+        ConstructorKind::GroupArray { count } => {
             let inst = body.instruction(site.pc as usize);
             if body.array_storage(inst.a()).physical() != ArrayKind::Wide
-                || inst.extension().bits() as usize * 2 != scalars
+                || usize::from(count) * 2 != scalars
             {
                 return None;
             }

@@ -1,0 +1,11 @@
+value struct Flag {
+    val bit: bool,
+}
+
+fn flag() -> Flag {
+    Flag { bit: true }
+}
+
+pub fn read() -> bool {
+    flag().bit
+}

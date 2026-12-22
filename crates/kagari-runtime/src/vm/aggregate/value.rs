@@ -51,7 +51,7 @@ impl Components {
                 2 => inner.valid([child, bits]),
                 _ => false,
             },
-            (GroupLayout::Tuple(types), _, None) => types
+            (GroupLayout::Tuple(types) | GroupLayout::Product(types), _, None) => types
                 .as_slice()
                 .iter()
                 .zip(words.as_slice())
@@ -125,6 +125,13 @@ impl Execution<'_> {
                 // original bank. No collection intervenes before publication.
                 Ok(unsafe { self.heap.alloc_edge(tag, root) }?)
             }
+            (GroupLayout::Product(_), _, None) => {
+                self.poll_tail([0, words.words.width()])?;
+                let epoch = self.native_lease().epoch();
+                // SAFETY: the selected supplier owns the nominal layout and
+                // this carrier contains only checked scalar fields.
+                Ok(unsafe { self.heap.alloc_struct(epoch, &[], words.words.as_slice()) }?)
+            }
             (GroupLayout::Tuple(_), _, None) => {
                 self.poll_tail([0, words.words.width()])?;
                 // SAFETY: every member is scalar, with no managed edges.
@@ -177,6 +184,23 @@ impl Execution<'_> {
                     _ => return Err(invalid),
                 };
                 return Components::read(shape, &[u64::from(tag), bits], || root).ok_or(invalid);
+            }
+            GroupLayout::Product(_) => {
+                // SAFETY: the supplying bank keeps the value struct live
+                // until its complete scalar tail has been validated.
+                let fields = unsafe {
+                    self.heap
+                        .struct_tag(value)
+                        .ok_or(Fault::InvalidAggregateLayout)?;
+                    if !self.heap.refs(value)?.is_empty() {
+                        return Err(invalid);
+                    }
+                    self.heap.scalars(value)?
+                };
+                if fields.len() != shape.width() {
+                    return Err(invalid);
+                }
+                return Components::read(shape, fields, || GcSlot::NULL).ok_or(invalid);
             }
             GroupLayout::Tuple(_) | GroupLayout::RootTuple { .. } => {
                 // SAFETY: the managed argument or returning frame keeps the

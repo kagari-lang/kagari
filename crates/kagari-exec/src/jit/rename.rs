@@ -2,8 +2,8 @@
 //! can also carry already evaluated inputs or callee parameter indices.
 
 use super::{
-    CallTarget, DirectCall, EnumOp, InstalledOp, JitInstruction, JitSlot, ScalarCondition,
-    ScalarOperand, ScalarTerminator, Transfer,
+    CallTarget, DirectCall, EnumOp, InstalledOp, JitInstruction, JitSlot, ProductTransfer,
+    ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
 };
 
 pub trait Rename {
@@ -149,6 +149,29 @@ pub fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
         JitInstruction::BindArrayLength { root, length } => {
             names.root(root);
             operand(length, names);
+        }
+        JitInstruction::ProductArray {
+            receiver,
+            index,
+            transfer,
+            ..
+        } => {
+            names.root(receiver);
+            names.read(index);
+            match transfer {
+                ProductTransfer::ReadRoot(dst) => names.write_root(dst),
+                ProductTransfer::WriteRoot(src) => names.root(src),
+                ProductTransfer::Read(dsts) => {
+                    for dst in dsts {
+                        names.write(dst);
+                    }
+                }
+                ProductTransfer::Write(srcs) => {
+                    for src in srcs {
+                        names.read(src);
+                    }
+                }
+            }
         }
         JitInstruction::Array {
             receiver,

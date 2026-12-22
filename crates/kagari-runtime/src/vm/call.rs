@@ -14,8 +14,8 @@ use super::{
     jit::check_native_call_stack, roots::RootSite, scratch::Registers,
 };
 
-/// A completed synchronous handoff. The native recipient may request
-/// checked components. VM and Host recipients use the canonical value.
+/// A completed synchronous handoff. Matching script frames keep checked
+/// components until commit. Host recipients use the canonical value.
 pub(super) enum Reply {
     Value(Returned),
     Components(Components),

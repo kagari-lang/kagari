@@ -62,7 +62,7 @@ impl Execution<'_> {
         if instruction.opcode() == Opcode::CallNative {
             let ext = instruction.extension();
             let linked = self.image.native_call(ext.function_target());
-            if let Some(Action::WideBuffer { base, result }) = site {
+            if let Some(Action::BufferGroup { base, result }) = site {
                 // The caller must have staged the live receiver. A scalar
                 // snapshot cannot represent this operation.
                 if !args.is_null() {
@@ -74,27 +74,33 @@ impl Execution<'_> {
                 let NativeInvoker::Buffer(buffer) = &linked.invoker else {
                     return Err(Fault::InvalidEntry);
                 };
-                let element = result.map_or(source + linked.argument_counts[1], usize::from);
-                if buffer.storage.wide().is_none() {
+                let element = result.map_or(source + linked.argument_counts[1], |home| {
+                    usize::from(home.first)
+                });
+                let layout =
+                    Element::split(&self.image.code.descriptors.storage_layouts, buffer.storage)
+                        .ok_or(Fault::InvalidEntry)?;
+                if result.is_some_and(|home| {
+                    home.layout.has_root() || home.layout.width() != layout.words()
+                }) {
                     return Err(Fault::InvalidEntry);
                 }
                 let transfer = registers.split_buffer(
                     self.heap,
                     buffer.operation,
-                    Element::Wide,
+                    layout,
                     [instruction.a() as usize, source, element],
                     self.cancel,
                 );
                 registers.refs[caller_body.local_refs..].fill(GcSlot::NULL);
                 transfer?;
                 return Ok(Some(match result {
-                    Some(first) => {
-                        let first = usize::from(first);
-                        Reply::Components(Components::pair([
-                            registers.scalars[first],
-                            registers.scalars[first + 1],
-                        ]))
-                    }
+                    Some(home) => Reply::Components(
+                        Components::read(home.layout, &registers.scalars[element..], || {
+                            GcSlot::NULL
+                        })
+                        .ok_or(Fault::InvalidEntry)?,
+                    ),
                     None => Reply::Value(Returned::Unit),
                 }));
             }
@@ -118,7 +124,7 @@ impl Execution<'_> {
                 return Err(Fault::InvalidEntry);
             }
             return self
-                .call_dynamic_from_jit(caller, caller_body, instruction, site, origin)
+                .call_dynamic_from_jit(caller, caller_body, instruction, origin)
                 .map(Some);
         }
         self.check_cancel()?;
@@ -181,28 +187,25 @@ impl Execution<'_> {
             return Ok(None);
         }
         let floor = self.scratch.frames.len();
-        let reuse = !inputs.is_empty()
-            && target
-                .body
-                .boundary
-                .as_deref()
-                .is_some_and(|b| b.parameters() == inputs)
+        let body = target.body;
+        let native = !inputs.is_empty()
             && self
                 .select_native_entry(
                     target.retained.as_ref().unwrap_or(&self.image.code),
                     target.index,
-                    target.body,
+                    body,
                 )
                 .is_some();
-        if !reuse && !inputs.is_empty() {
-            let [refs, scalars] = handoff.argument_bases();
-            self.materialize_arguments(
-                inputs,
-                refs + target.body.ref_param_count - inputs.len(),
-                scalars + target.body.scalar_param_count,
-            )?;
-        }
-        let body = target.body;
+        let reuse = native
+            && body
+                .boundary
+                .as_deref()
+                .is_some_and(|b| b.parameters() == inputs);
+        let vm_inputs = if !reuse && !inputs.is_empty() {
+            self.adapt_arguments(inputs, body, handoff.argument_bases(), native)?
+        } else {
+            None
+        };
         let reserved = handoff.reserve_entry(
             self.scratch,
             target,
@@ -211,8 +214,11 @@ impl Execution<'_> {
             reuse,
         )?;
         self.check_reserved_call_stack(&reserved, body, true)?;
-        reserved.enter(self.scratch, &self.image.code);
-        self.finish_callback(floor, site, origin).map(Some)
+        let child = reserved.enter(self.scratch, &self.image.code);
+        if let Some(inputs) = vm_inputs {
+            inputs.bind(self.scratch, child);
+        }
+        self.finish_jit_child(floor, origin).map(Some)
     }
 
     // Keep callback and receiver selection off direct/exact script admission.
@@ -222,7 +228,6 @@ impl Execution<'_> {
         caller: CallFrame,
         caller_body: &PreparedFunc,
         instruction: PreparedInstruction,
-        site: Option<Action>,
         origin: &mut FaultOrigin,
     ) -> Result<Reply, Fault> {
         match instruction.opcode() {
@@ -230,13 +235,13 @@ impl Execution<'_> {
                 self.check_cancel()?;
                 let floor = self.scratch.frames.len();
                 self.call_closure(caller_body, &instruction, true)?;
-                self.finish_callback(floor, site, origin)
+                self.finish_jit_child(floor, origin)
             }
             Opcode::CallInterface => {
                 let floor = self.scratch.frames.len();
                 match self.call_interface(caller, &instruction, InterfaceMode::Native)? {
                     InterfaceDispatch::CompletedNative(reply) => Ok(reply),
-                    InterfaceDispatch::Script => self.finish_callback(floor, site, origin),
+                    InterfaceDispatch::Script => self.finish_jit_child(floor, origin),
                     InterfaceDispatch::InBatch => {
                         unreachable!("native calls cannot batch VM frames")
                     }
@@ -244,36 +249,6 @@ impl Execution<'_> {
             }
             _ => Err(Fault::InvalidEntry),
         }
-    }
-
-    // Keep a complete physical result when both admissions agree. On
-    // a lease change, a managed consumer or a declined machine entry,
-    // validate the managed return before retiring the supplying frame.
-    fn finish_callback(
-        &mut self,
-        floor: usize,
-        site: Option<Action>,
-        origin: &mut FaultOrigin,
-    ) -> Result<Reply, Fault> {
-        let child = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-        if let Some(Action::Call {
-            result: Some(home), ..
-        }) = site
-            && let body = self.body(child)
-            && body.native_result() == Some(home.layout)
-            && self
-                .select_native_entry(self.frame_lease(child), child.body, body)
-                .is_some()
-            && self.native_enabled(true, Some(body))
-        {
-            let Some(Reply::Components(parts)) = self.invoke_machine_entry(origin, None)? else {
-                return Err(Fault::InvalidEntry);
-            };
-            let completed = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-            self.finish_components(completed, parts)?;
-            return Ok(Reply::Components(parts));
-        }
-        self.finish_jit_child(floor, origin)
     }
 
     /// Transfer only scalar bits from a verified native stack snapshot.
@@ -308,8 +283,8 @@ impl Execution<'_> {
         floor: usize,
         origin: &mut FaultOrigin,
     ) -> Result<Reply, Fault> {
-        let returned = self.run_sync(floor, origin, None)?;
+        let returned = self.run_reply(floor, origin, None)?;
         let frame = *self.scratch.frames.last().expect("completed callee");
-        self.return_to_caller(frame, returned)
+        self.return_reply(frame, returned)
     }
 }

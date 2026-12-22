@@ -217,6 +217,13 @@ impl<'a> Function<'a> {
                 transfer,
                 ..
             } => access::field(self, pc, receiver, layout, transfer)?,
+            JitInstruction::ProductArray {
+                pc,
+                receiver,
+                index,
+                ref layout,
+                ref transfer,
+            } => access::product(self, pc, receiver, index, layout, transfer)?,
             JitInstruction::Array {
                 pc,
                 receiver,

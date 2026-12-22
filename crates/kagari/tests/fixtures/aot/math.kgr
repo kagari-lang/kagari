@@ -17,3 +17,14 @@ pub fn adjust(input: Input, delta: i32) -> Input {
     val next = grow(input, delta);
     grow(next, 1)
 }
+
+pub value struct Point {
+    pub val x: i32,
+    pub val y: i32,
+}
+
+impl Point {
+    pub fn shifted(self, dx: i32) -> Point {
+        Point { x: self.x + dx, ..self }
+    }
+}

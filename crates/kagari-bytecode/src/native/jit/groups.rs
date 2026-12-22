@@ -20,15 +20,16 @@ use kagari_types::scalar::BuiltinType;
 
 pub(super) fn slot(start: u32, layout: GroupLayout, root: Option<u32>) -> JitSlot {
     debug_assert_eq!(layout.has_root(), root.is_some());
+    JitSlot::Group(components(start, layout), root)
+}
+
+pub(super) fn components(start: u32, layout: GroupLayout) -> ScalarGroup<u32> {
     let mut next = start;
-    JitSlot::Group(
-        layout.types().map(|_| {
-            let id = next;
-            next += 1;
-            id
-        }),
-        root,
-    )
+    layout.types().map(|_| {
+        let id = next;
+        next += 1;
+        id
+    })
 }
 
 pub(super) fn slots(
@@ -102,7 +103,7 @@ impl Projection<'_> {
                 mixed: true,
                 payload: 0,
                 ..
-            } | Action::Tuple { mixed: true, .. }
+            } | Action::Fields { mixed: true, .. }
         ) {
             let Some(JitInstruction::StageRoot { src, .. }) = block.pop() else {
                 unreachable!("adjacent staged field")
@@ -114,9 +115,13 @@ impl Projection<'_> {
             block.push(op);
         };
         match action {
-            Action::WideField { home, offset } => {
+            Action::FieldGroup {
+                home,
+                offset,
+                layout,
+            } => {
                 let inst = self.code[index];
-                let words = ScalarGroup::Two([home, home + 1]);
+                let words = components(home, layout);
                 let (receiver, index, field, transfer) = match inst.operands {
                     Operands::AggregateRead {
                         receiver,
@@ -141,16 +146,11 @@ impl Projection<'_> {
                 });
             }
             Action::Cell { home, layout } => {
-                let width = layout.width() as u16;
                 let inst = self.code[index];
                 let Operands::Ab { a: receiver, .. } = inst.operands else {
                     unreachable!("verified cell operation")
                 };
-                let words = match width {
-                    2 => ScalarGroup::Two([home, home + 1]),
-                    3 => ScalarGroup::Three([home, home + 1, home + 2]),
-                    _ => unreachable!("verified scalar group width"),
-                };
+                let words = components(home, layout);
                 if inst.opcode == Opcode::MakeCellRef {
                     emit(JitInstruction::Effect {
                         pc: pc as u32,
@@ -168,7 +168,7 @@ impl Projection<'_> {
                         receiver,
                         layout: FieldLayout {
                             refs: 0,
-                            scalars: width,
+                            scalars: words.width() as u16,
                             ordinal: 0,
                             shape: FieldShape::Cell,
                         },
@@ -201,7 +201,7 @@ impl Projection<'_> {
                     self.project_fields(index, dst + u32::from(offset), payload, block);
                 }
             }
-            Action::Tuple { dst, width, .. } => self.project_fields(index, dst, width, block),
+            Action::Fields { dst, width, .. } => self.project_fields(index, dst, width, block),
             Action::Field { dst, src } => emit(JitInstruction::Copy { dst, src }),
             Action::RootField { src, dst } => emit(JitInstruction::CopyRoot { dst, src }),
             Action::Copy {
@@ -306,11 +306,11 @@ impl Projection<'_> {
             }
             Action::Call { .. }
             | Action::Window { .. }
-            | Action::WideBuffer { .. }
+            | Action::BufferGroup { .. }
             | Action::ReturnEmpty { .. }
             | Action::Return { .. }
-            | Action::WideArray { .. }
-            | Action::WideLiteral { .. } => {
+            | Action::ArrayGroup { .. }
+            | Action::ArrayLiteral { .. } => {
                 unreachable!("handled by call and return projection")
             }
         }

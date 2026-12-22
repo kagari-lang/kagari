@@ -53,10 +53,10 @@ impl Boundary {
                 matches!(
                     action,
                     Action::Call { .. }
-                        | Action::WideArray { .. }
-                        | Action::WideBuffer { .. }
-                        | Action::WideField { .. }
-                        | Action::WideLiteral { .. }
+                        | Action::ArrayGroup { .. }
+                        | Action::BufferGroup { .. }
+                        | Action::FieldGroup { .. }
+                        | Action::ArrayLiteral { .. }
                         | Action::Window { .. }
                         | Action::Payload { .. }
                         | Action::RootPayload { .. }

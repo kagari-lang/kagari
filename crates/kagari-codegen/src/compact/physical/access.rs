@@ -13,9 +13,13 @@ use crate::{
 use kagari_exec::{
     abi::representation::builtin_representation,
     heap::{self, ArrayKind},
-    jit::{CallArgs, FieldLayout, FieldShape, InstalledOp, JitBody, JitSlot, JitTrap, Transfer},
+    jit::{
+        CallArgs, FieldLayout, FieldShape, InstalledOp, JitBody, JitSlot, JitTrap, ProductTransfer,
+        Transfer,
+    },
     layout::{
-        storage::{ArrayStorage, PackedEnum},
+        logical::Kind,
+        storage::{ArrayStorage, PackedEnum, Product},
         transport::{GroupLayout, ScalarGroup},
     },
     numeric_exec::payload::comparison::Comparison,
@@ -156,6 +160,21 @@ pub fn repeat<B: Memory>(
     count: u32,
 ) -> Result<(), BackendCompileError> {
     match value {
+        JitSlot::Group(words, None) if storage.physical() == ArrayKind::Product => {
+            let body = b.body();
+            let fields = body
+                .root_type(dst)
+                .and_then(|ty| ty.array_element())
+                .and_then(|ty| body.ssa.applications.as_ref()?.values.get(ty))
+                .filter(|value| value.kind == Kind::Product)
+                .map(|value| &value.cases[0].fields)
+                .ok_or_else(|| invalid("missing product array repeat layout"))?;
+            if fields.len() != words.width() || fields.iter().zip(words.as_slice()).any(|(f,&id)| {
+                !matches!(f.kind, Kind::Scalar(ty) if body.value_type(id) == Some(builtin_representation(ty)))
+            }) {
+                return Err(invalid("invalid product array repeat input"));
+            }
+        }
         JitSlot::Group(words, None) => check_wide(b.body(), storage, words)?,
         JitSlot::Root(_) => {}
         JitSlot::Scalar(_) if storage.wide().is_none() => {}
@@ -337,19 +356,13 @@ pub fn store_wide<B: Memory>(b: &mut B, base: B::V, offset: i32, tag: B::V, payl
     b.store(base, offset + 8, Area::Elements, byte);
 }
 
-fn indexed<B: Memory>(
+fn checked_index<B: Memory>(
     b: &mut B,
-    access: Index<B::V>,
+    pc: usize,
+    receiver: Receiver,
+    position: u32,
     miss: Option<B::Miss>,
-) -> Result<(), BackendCompileError> {
-    let Index {
-        pc,
-        receiver,
-        position,
-        kind,
-        packed,
-        action,
-    } = access;
+) -> Result<(B::V, B::V), BackendCompileError> {
     let ptr = match receiver {
         Receiver::Local(id) => b.root(id)?,
         Receiver::Window(args) => b.root_arg(args, 0)?,
@@ -367,6 +380,85 @@ fn indexed<B: Memory>(
         let outside = b.cmp(Comparison::Ge, false, position, limit);
         check(b, pc, outside, JitTrap::ArrayIndexOutOfBounds, miss)?;
     }
+    Ok((ptr, position))
+}
+
+/// The complete product lives in SSA. A single checked address serves every
+/// component. A fixed array has no vacancy bitmap or reference barrier.
+pub fn product<B: Memory>(
+    b: &mut B,
+    pc: usize,
+    receiver: u32,
+    index: u32,
+    layout: &Product,
+    transfer: &ProductTransfer,
+) -> Result<(), BackendCompileError> {
+    let ids = match transfer {
+        ProductTransfer::ReadRoot(dst) => {
+            return b.effect_at(
+                Recovery::Always,
+                effect(pc, Some(index), Transfer::ReadRoot(*dst)),
+            );
+        }
+        ProductTransfer::WriteRoot(src) => {
+            return b.effect_at(
+                Recovery::Always,
+                effect(pc, Some(index), Transfer::WriteRoot(*src)),
+            );
+        }
+        ProductTransfer::Read(ids) | ProductTransfer::Write(ids) => ids,
+    };
+    if !b.direct_heap() {
+        return Err(BackendCompileError::unsupported(
+            "direct product array storage",
+        ));
+    }
+    let fields = layout
+        .scalar_fields()
+        .filter(|fields| fields.len() == ids.len())
+        .ok_or_else(|| invalid("invalid scalar product transfer"))?;
+    let (ptr, position) = checked_index(b, pc, Receiver::Local(receiver), index, None)?;
+    let base = b.address(pc, ptr, heap::PRODUCT_DATA, position, layout.stride());
+    for ((offset, kind), &id) in fields.zip(ids) {
+        let offset = i32::try_from(offset).map_err(|_| invalid("product field offset"))?;
+        let width = kind.width() as u32 * 8;
+        if matches!(transfer, ProductTransfer::Read(_)) {
+            let raw = if width == 0 {
+                b.int(1, 0)
+            } else {
+                b.load(
+                    base,
+                    Load {
+                        area: Area::Elements,
+                        bits: width,
+                        offset,
+                    },
+                )
+            };
+            write(b, id, raw, kind.signed())?;
+        } else if width != 0 {
+            let value = b.read_bits(id)?.1;
+            let raw = b.resize(value, width, false);
+            b.store(base, offset, Area::Elements, raw);
+        }
+    }
+    Ok(())
+}
+
+fn indexed<B: Memory>(
+    b: &mut B,
+    access: Index<B::V>,
+    miss: Option<B::Miss>,
+) -> Result<(), BackendCompileError> {
+    let Index {
+        pc,
+        receiver,
+        position,
+        kind,
+        packed,
+        action,
+    } = access;
+    let (ptr, position) = checked_index(b, pc, receiver, position, miss)?;
     // The full-width comparison also guards zero-size accesses.
     if kind == ArrayKind::Unit {
         if let Move::Read(JitSlot::Scalar(dst)) = action {

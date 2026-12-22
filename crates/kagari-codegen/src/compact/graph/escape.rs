@@ -10,9 +10,13 @@ use super::{
 };
 use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{
-    BlockParams, Constructor, ConstructorKind, Home, JitBody, JitInstruction as Op, Join,
-    NativeEffect, Transfer,
+use kagari_exec::{
+    abi::representation::builtin_representation,
+    jit::{
+        BlockParams, Constructor, ConstructorKind, Home, JitBody, JitInstruction as Op, Join,
+        NativeEffect, ProductTransfer, Transfer,
+    },
+    layout::logical::{Component, Kind},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,11 +44,55 @@ pub(super) fn has_candidates(body: &JitBody) -> bool {
     body.blocks
         .iter()
         .flat_map(|b| &b.instructions)
-        .any(|op| constructor(op).is_some())
+        .any(|op| Source::of(op).is_some())
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Constructor(Constructor),
+    Array { dst: u32, scalars: u16 },
+}
+
+impl Source {
+    fn of(op: &Op) -> Option<Self> {
+        if let Op::ProductArray {
+            layout,
+            transfer: ProductTransfer::ReadRoot(dst),
+            ..
+        } = op
+        {
+            return Some(Self::Array {
+                dst: *dst,
+                scalars: layout.words().try_into().ok()?,
+            });
+        }
+        constructor(op).map(Self::Constructor)
+    }
+
+    fn dst(self) -> u32 {
+        match self {
+            Self::Constructor(site) => site.dst,
+            Self::Array { dst, .. } => dst,
+        }
+    }
+
+    fn counts(self) -> (u16, u16) {
+        match self {
+            Self::Constructor(site) => (site.args.roots, site.args.scalars.count),
+            Self::Array { scalars, .. } => (0, scalars),
+        }
+    }
+}
+
+fn product_fields(body: &JitBody, id: u32) -> Option<&[Component]> {
+    let ty = body.root_type(id)?.semantic_type();
+    let value = body.ssa.applications.as_ref()?.values.get(ty)?;
+    (value.kind == Kind::Product).then(|| value.cases[0].fields.as_ref())
 }
 
 struct Object {
-    site: Constructor,
+    site: Source,
+    stores: Vec<Point>,
     at: Point,
     fields: BTreeMap<usize, Vec<(usize, usize, Transfer)>>,
     writes: BTreeSet<usize>,
@@ -73,7 +121,20 @@ impl Object {
         cancel: &CancellationToken,
     ) -> Result<bool, Error> {
         let aliases = &mut self.aliases;
-        let args = self.site.args;
+        let counts = self.site.counts();
+        if let Source::Array { dst, scalars } = self.site {
+            // A one-field wrapper can reuse its child's byte layout. Its
+            // declared field would still require a managed projection.
+            let Some(fields) = product_fields(body, dst) else {
+                return Ok(false);
+            };
+            budget.spend(fields.len(), 0)?;
+            if fields.len() != usize::from(scalars)
+                || fields.iter().any(|f| !matches!(f.kind, Kind::Scalar(_)))
+            {
+                return Ok(false);
+            }
+        }
         for &b in &facts.dominance.order {
             check_cancel(cancel)?;
             let block = &body.blocks[b];
@@ -102,6 +163,26 @@ impl Object {
             for (i, node) in nodes[b].iter().enumerate() {
                 budget.spend(1 + node.reads.len(), 0)?;
                 let op = block.instructions.get(i);
+                if let Some(Op::ProductArray {
+                    layout,
+                    transfer: ProductTransfer::WriteRoot(src),
+                    ..
+                }) = op
+                    && aliases.contains(src)
+                    && counts.0 == 0
+                    && usize::from(counts.1) == layout.words()
+                    && let Some(fields) = product_fields(body, *src)
+                {
+                    budget.spend(fields.len(), fields.len() * 8)?;
+                    if fields.len() == layout.words()
+                        && fields.iter().all(|f| matches!(f.kind, Kind::Scalar(_)))
+                    {
+                        // This use becomes an indivisible checked scalar store.
+                        // It will no longer publish a root or call Runtime.
+                        self.stores.push((b, i));
+                        continue;
+                    }
+                }
                 if op.is_some_and(|op| facts.guards.effect(op) == NativeEffect::Runtime)
                     && let Some(live) = facts.live_roots.get(&(b, i))
                 {
@@ -132,8 +213,7 @@ impl Object {
                 };
                 let (receiver, layout, transfer) = (*receiver, *layout, *transfer);
                 if !aliases.contains(&receiver)
-                    || layout.refs != args.roots
-                    || layout.scalars != args.scalars.count
+                    || (layout.refs, layout.scalars) != counts
                     || matches!(transfer,Transfer::WriteRoot(id) if aliases.contains(&id))
                 {
                     self.escapes.insert((b, i));
@@ -153,11 +233,29 @@ impl Object {
                 self.fields.entry(b).or_default().push((i, start, transfer));
             }
         }
-        Ok(true)
+        Ok(self.stores.is_empty() || self.writes.is_empty())
     }
 
     fn initial(&self, body: &mut JitBody, edits: &mut Edits) -> Result<(Vec<u32>, Vec<Op>), Error> {
-        let args = self.site.args;
+        let args = match self.site {
+            Source::Array { dst, .. } => {
+                let fields = product_fields(body, dst).ok_or_else(exhausted)?;
+                let mut initial = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let Kind::Scalar(ty) = field.kind else {
+                        return Err(exhausted());
+                    };
+                    initial.push(edits.define(Home::Value(builtin_representation(ty))));
+                }
+                let mut read = body.blocks[self.at.0].instructions[self.at.1].clone();
+                let Op::ProductArray { transfer, .. } = &mut read else {
+                    unreachable!()
+                };
+                *transfer = ProductTransfer::Read(initial.clone().into_boxed_slice());
+                return Ok((initial, vec![read]));
+            }
+            Source::Constructor(site) => site.args,
+        };
         let roots = usize::from(args.roots);
         let first = args.scalars.first as usize;
         let scalars = usize::from(args.scalars.count);
@@ -184,12 +282,23 @@ impl Object {
         budget: &mut Budget,
         cancel: &CancellationToken,
     ) -> Result<(), Error> {
-        let roots = usize::from(self.site.args.roots);
+        let roots = usize::from(self.site.counts().0);
         let (initial, mut create) = self.initial(body, edits)?;
         let width = initial.len();
         // Keep the physical root initialized. No heap pointer is published
         // for the private identity, even if its original home is reused.
-        create.push(Op::ClearRoot { dst: self.site.dst });
+        create.push(Op::ClearRoot {
+            dst: self.site.dst(),
+        });
+        for &(b, i) in &self.stores {
+            check_cancel(cancel)?;
+            let mut store = body.blocks[b].instructions[i].clone();
+            let Op::ProductArray { transfer, .. } = &mut store else {
+                unreachable!()
+            };
+            *transfer = ProductTransfer::Write(initial.clone().into_boxed_slice());
+            edits.replace.insert((b, i), vec![store]);
+        }
         edits.replace.insert(self.at, create);
         let mut live = BTreeSet::new();
         let mut work = self.fields.keys().copied().collect::<Vec<_>>();
@@ -327,7 +436,7 @@ pub(super) fn replace(
             if active {
                 continue;
             }
-            let Some(site) = constructor(op) else {
+            let Some(site) = Source::of(op) else {
                 continue;
             };
             let mut object = Object {
@@ -335,12 +444,14 @@ pub(super) fn replace(
                 at: (b, i),
                 fields: BTreeMap::new(),
                 writes: BTreeSet::new(),
-                aliases: BTreeSet::from([site.dst]),
+                aliases: BTreeSet::from([site.dst()]),
+                stores: vec![],
                 copies: vec![],
                 escapes: BTreeSet::new(),
             };
             if object.analyze(body, facts, &nodes, budget, cancel)? {
-                let width = usize::from(site.args.roots) + usize::from(site.args.scalars.count);
+                let (roots, scalars) = site.counts();
+                let width = usize::from(roots) + usize::from(scalars);
                 budget.spend(width, width * 256)?;
                 objects.push(object);
             }

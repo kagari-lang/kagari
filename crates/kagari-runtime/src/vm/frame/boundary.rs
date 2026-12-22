@@ -12,7 +12,7 @@ use kagari_bytecode::{
     word::ResultSlot,
 };
 use kagari_exec::layout::frame::Layout;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 impl Registers<'_> {
     fn receive(
@@ -193,12 +193,13 @@ impl Execution<'_> {
         Ok(())
     }
 
-    /// Do this only after the machine entry was selected. The external
-    /// C window is then the sole owner of the activation's arguments.
+    /// After machine selection, keep matching inputs in their homes until
+    /// every managed conversion has finished. Each pack can collect.
     pub(in crate::vm) fn export_entry(
         &mut self,
         frame: CallFrame,
         body: &PreparedFunc,
+        direct: Range<usize>,
     ) -> Result<(), Fault> {
         let Some(map) = &body.values else {
             return Ok(());
@@ -206,18 +207,12 @@ impl Execution<'_> {
         for &slot in &map.inputs {
             let cell = usize::from(slot);
             let r = frame.ref_base as usize + cell;
-            if self.scratch.refs[r].is_null() {
+            if !direct.contains(&cell) && self.scratch.refs[r].is_null() {
                 let home = map.home(cell).expect("verified input");
                 let value = self.scratch.registers(frame).value(home);
                 self.scratch.refs[r] = self.pack_value(frame, &home.layout, value)?;
             }
         }
-        self.scratch
-            .refs
-            .truncate(frame.ref_base as usize + body.bank_extents[0]);
-        self.scratch
-            .scalars
-            .expose(frame.scalar_base as usize + body.bank_extents[1]);
         Ok(())
     }
 

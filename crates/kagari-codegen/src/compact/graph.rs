@@ -14,7 +14,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
-        JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ScalarTerminator,
+        JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ProductTransfer, ScalarTerminator,
         working::WorkingSet,
     },
 };
@@ -100,6 +100,7 @@ pub fn origin(op: &JitInstruction) -> Option<usize> {
         JitInstruction::Effect { pc, .. } => *pc as usize,
         JitInstruction::Field { pc, .. }
         | JitInstruction::Array { pc, .. }
+        | JitInstruction::ProductArray { pc, .. }
         | JitInstruction::Enum { pc, .. }
         | JitInstruction::Equal { pc, .. }
         | JitInstruction::Literal { pc, .. }
@@ -251,6 +252,13 @@ fn footprint(body: &JitBody) -> (usize, usize) {
             + block.instructions.len() * 64;
         for op in &block.instructions {
             bytes += match op {
+                JitInstruction::ProductArray {
+                    transfer: ProductTransfer::Read(ids) | ProductTransfer::Write(ids),
+                    ..
+                } => {
+                    units += ids.len();
+                    size_of_val(&**ids)
+                }
                 JitInstruction::Allocate(site) => size_of_val(&**site),
                 JitInstruction::Direct(call) => size_of_val(&**call),
                 JitInstruction::Dispatch(group) => {

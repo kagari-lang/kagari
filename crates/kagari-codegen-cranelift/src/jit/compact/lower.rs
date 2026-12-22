@@ -471,6 +471,13 @@ impl<'a> BodyLowering<'a> {
             } => {
                 numeric::emit(self, pc, op, dst, lhs, rhs)?;
             }
+            JitInstruction::ProductArray {
+                pc,
+                receiver,
+                index,
+                ref layout,
+                ref transfer,
+            } => access::product(self, pc, receiver, index, layout, transfer)?,
             JitInstruction::Array {
                 pc,
                 receiver,

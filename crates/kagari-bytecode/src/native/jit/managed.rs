@@ -8,12 +8,18 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout, FieldShape,
-        JitInstruction, JitSlot, TagStorage, Transfer,
+        JitInstruction, JitSlot, ProductTransfer, TagStorage, Transfer,
     },
-    layout::{storage::ArrayStorage, transport::ScalarGroup},
+    layout::{
+        storage::{ArrayStorage, Product},
+        transport::ScalarGroup,
+    },
 };
 use kagari_types::ty::{Ty, TyKind};
-use std::collections::{HashMap, hash_map::Entry};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::Arc,
+};
 
 use super::ProjectionError;
 use crate::{
@@ -168,20 +174,46 @@ impl<'a> Layouts<'a> {
         }))
     }
 
+    fn product(&self, receiver: u32) -> Option<&Arc<Product>> {
+        let element = self.function.refs[receiver as usize].array_element()?;
+        let layout = self.program.storage_layouts().shared_product(element)?;
+        (layout.words() != 0
+            && u16::try_from(layout.words()).is_ok()
+            && layout.scalar_fields().is_some())
+        .then_some(layout)
+    }
+
     /// The verifier matched the element layout and retired just its root.
-    pub(super) fn wide_array(&self, op: DecodedInstruction, home: u32) -> JitInstruction {
+    pub(super) fn group_array(
+        &self,
+        op: DecodedInstruction,
+        words: ScalarGroup<u32>,
+    ) -> JitInstruction {
         let Operands::Abc { a, b, c } = op.operands else {
             unreachable!("verified array lanes")
         };
         let storage = self.array_storage(a);
-        let pair = ScalarGroup::Two([home, home + 1]);
         if op.opcode == Opcode::ArrayRepeatRef {
             return JitInstruction::ArrayRepeat {
                 pc: op.start_pc,
                 dst: a,
                 storage,
-                value: JitSlot::Group(pair, None),
+                value: JitSlot::Group(words, None),
                 count: c,
+            };
+        }
+        if storage.physical() == ArrayKind::Product {
+            let ids = words.as_slice().into();
+            return JitInstruction::ProductArray {
+                pc: op.start_pc,
+                receiver: a,
+                index: b,
+                layout: self.product(a).expect("verified scalar product").clone(),
+                transfer: match op.opcode {
+                    Opcode::ArrayGetRef => ProductTransfer::Read(ids),
+                    Opcode::ArraySetRef => ProductTransfer::Write(ids),
+                    _ => unreachable!("verified product transfer"),
+                },
             };
         }
         JitInstruction::Array {
@@ -190,8 +222,8 @@ impl<'a> Layouts<'a> {
             index: b,
             storage,
             transfer: match op.opcode {
-                Opcode::ArrayGetRef => Transfer::ReadGroup(pair),
-                Opcode::ArraySetRef => Transfer::WriteGroup(pair),
+                Opcode::ArrayGetRef => Transfer::ReadGroup(words),
+                Opcode::ArraySetRef => Transfer::WriteGroup(words),
                 _ => unreachable!("verified wide transfer"),
             },
         }
@@ -202,6 +234,24 @@ impl<'a> Layouts<'a> {
         op: DecodedInstruction,
         cancel: &CancellationToken,
     ) -> Result<Option<JitInstruction>, ProjectionError> {
+        // An ungrouped scalar product still has an exact storage recipe.
+        // Keep its managed semantics until the SSA use chain proves privacy.
+        if matches!(op.opcode, Opcode::ArrayGetRef | Opcode::ArraySetRef)
+            && let Operands::Abc { a, b, c } = op.operands
+            && let Some(layout) = self.product(a)
+        {
+            return Ok(Some(JitInstruction::ProductArray {
+                pc: op.start_pc,
+                receiver: a,
+                index: b,
+                layout: layout.clone(),
+                transfer: if op.opcode == Opcode::ArrayGetRef {
+                    ProductTransfer::ReadRoot(c)
+                } else {
+                    ProductTransfer::WriteRoot(c)
+                },
+            }));
+        }
         let source = match (op.opcode, op.operands) {
             (Opcode::SetStructFieldRef, Operands::StructFieldWrite { src, .. })
             | (Opcode::ArraySetRef, Operands::Abc { c: src, .. }) => Some(src),

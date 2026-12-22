@@ -24,7 +24,7 @@ use crate::{
     ids::FunctionRef,
     layout::{
         logical::Applications,
-        storage::{ArrayStorage, PackedEnum},
+        storage::{ArrayStorage, PackedEnum, Product},
         transport::{GroupLayout, ScalarGroup},
     },
     numeric_exec::{method::NumericMethod, payload::operation::ScalarOperation},
@@ -394,6 +394,15 @@ pub enum JitInstruction {
         root: u32,
         length: ScalarOperand,
     },
+    /// One bounds check covers a complete fixed-array product. Before
+    /// scalar replacement a managed transfer retains its Runtime fallback.
+    ProductArray {
+        pc: usize,
+        receiver: u32,
+        index: u32,
+        layout: Arc<Product>,
+        transfer: ProductTransfer,
+    },
     /// Fixed array access. Storage supplies the physical stride independently
     /// of the transfer bank. Even a packed enum uses a root immediate.
     Array {
@@ -531,7 +540,7 @@ impl JitInstruction {
                 let n = match site.kind {
                     ConstructorKind::RefArray => site.args.roots,
                     ConstructorKind::ScalarArray => site.args.scalars.count,
-                    ConstructorKind::WideArray => site.args.scalars.count / 2,
+                    ConstructorKind::GroupArray { count } => count,
                     _ => return None,
                 };
                 Some((site.dst, ScalarOperand::Immediate(n.into())))
@@ -549,6 +558,13 @@ impl JitInstruction {
     pub fn effect(&self) -> NativeEffect {
         match self {
             Self::Primitive { kind, .. } => kind.effect(),
+            Self::ProductArray { transfer, .. } => match transfer {
+                ProductTransfer::ReadRoot(_) | ProductTransfer::WriteRoot(_) => {
+                    NativeEffect::Runtime
+                }
+                ProductTransfer::Read(_) => NativeEffect::Local,
+                ProductTransfer::Write(_) => NativeEffect::Store,
+            },
             // Boxed construction has a separate allocation operation.
             // Only payload extraction can miss on the actual variant.
             Self::Enum {
@@ -644,8 +660,10 @@ pub enum ConstructorKind {
     /// Runtime retains the selected resume body and checks parkable inputs.
     Future,
     RefArray,
-    /// Each pair of scalar arguments initializes one nine-byte element.
-    WideArray,
+    /// The verified element count is independent of the scalar transport width.
+    GroupArray {
+        count: u16,
+    },
     ScalarArray,
     Tuple,
 }
@@ -944,15 +962,14 @@ impl FieldLayout {
                 FieldShape::Cell
                     if self.refs == 0
                         && self.ordinal == 0
-                        && words.width() >= 2
                         && words.width() == usize::from(self.scalars) =>
                 {
                     Some(0)
                 }
                 FieldShape::Struct { mutable }
                     if (mutable || matches!(transfer, Transfer::ReadGroup(_)))
-                        && words.width() == 2
-                        && usize::from(self.ordinal) + 2 <= usize::from(self.scalars) =>
+                        && usize::from(self.ordinal) + words.width()
+                            <= usize::from(self.scalars) =>
                 {
                     Some(i32::from(self.refs) + i32::from(self.ordinal))
                 }
@@ -1083,6 +1100,16 @@ pub enum TagStorage {
     /// This ordinal alone carries a proven non-null object. Every
     /// other variant of the exact application is an empty immediate.
     Direct(u16),
+}
+
+/// A fixed-array value either crosses the managed boundary or has
+/// individual SSA lanes, independent of the private call ABI's width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProductTransfer {
+    ReadRoot(u32),
+    WriteRoot(u32),
+    Read(Box<[u32]>),
+    Write(Box<[u32]>),
 }
 
 /// Transfers name the scalar components or root of an evaluated definition.

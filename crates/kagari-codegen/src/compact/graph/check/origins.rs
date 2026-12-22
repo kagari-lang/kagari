@@ -5,11 +5,14 @@ use crate::compact::graph::{
     Budget, Poll, check_cancel, inline::splice::relocate, origin, values::snapshot,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::abi::representation::ValueType;
 use kagari_exec::jit::{
-    CallTarget, FieldShape, Home, JitBody, JitCapacity, JitSlot, Transfer,
+    CallTarget, FieldShape, Home, JitBody, JitCapacity, JitSlot, ProductTransfer, Transfer,
     rename::{self, Rename},
     working::{InlineScope, WorkingSet},
+};
+use kagari_exec::{
+    abi::representation::{ValueType, builtin_representation},
+    layout::logical::Kind,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -72,6 +75,61 @@ fn same_types(
         }
     }
     Ok(true)
+}
+
+/// Scalar replacement preserves the original fixed array, index, direction,
+/// layout and fault PC. Only the managed value changes representation.
+fn scalarized_product(
+    body: &JitBody,
+    op: &Op,
+    source: &JitBody,
+    original: &Op,
+    budget: &mut Budget,
+) -> Result<bool> {
+    let (
+        Op::ProductArray {
+            pc,
+            receiver,
+            index,
+            layout,
+            transfer,
+        },
+        Op::ProductArray {
+            pc: old_pc,
+            receiver: old_receiver,
+            index: old_index,
+            layout: old_layout,
+            transfer: old,
+        },
+    ) = (op, original)
+    else {
+        return Ok(false);
+    };
+    if (pc, receiver, index) != (old_pc, old_receiver, old_index)
+        || !ptr::eq(layout.as_ref(), old_layout.as_ref())
+        || ty(body, *receiver)? != ty(source, *old_receiver)?
+        || ty(body, *index)? != ty(source, *old_index)?
+    {
+        return Ok(false);
+    }
+    let (root, ids) = match (old, transfer) {
+        (ProductTransfer::ReadRoot(root), ProductTransfer::Read(ids))
+        | (ProductTransfer::WriteRoot(root), ProductTransfer::Write(ids)) => (*root, ids),
+        _ => return Ok(false),
+    };
+    let Some(value) = source.root_type(root).and_then(|slot| {
+        source
+            .ssa
+            .applications
+            .as_ref()?
+            .values
+            .get(slot.semantic_type())
+    }) else {
+        return Ok(false);
+    };
+    budget.spend(ids.len(), 0)?;
+    Ok(value.kind == Kind::Product && layout.words() == ids.len() && value.cases[0].fields.len() == ids.len()
+        && value.cases[0].fields.iter().zip(ids).all(|(field,&id)| matches!(field.kind, Kind::Scalar(ty) if body.value_type(id) == Some(builtin_representation(ty)))))
 }
 
 fn same_site(actual: &Term, expected: &Term) -> bool {
@@ -405,6 +463,10 @@ pub(super) fn verify(
             let mut matched = false;
             for &(source, original) in ops.get(&pc).into_iter().flatten() {
                 budget.spend(1, 0)?;
+                if scalarized_product(body, op, source, original, budget)? {
+                    matched = true;
+                    break;
+                }
                 let mut expected = identity(original);
                 if let Some(scope) = work.scope(pc) {
                     relocate(&mut expected, pc - WorkingSet::word(pc), scope.operands);

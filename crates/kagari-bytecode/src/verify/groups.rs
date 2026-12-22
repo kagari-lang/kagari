@@ -22,9 +22,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// offset is relative to the outgoing bank. Call bases are absolute.
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
-    /// A scalar pair in a physical struct tail. Keep the receiver rooted.
-    WideField {
+    /// One inline field in a physical struct tail. Keep the receiver rooted.
+    FieldGroup {
         home: u32,
+        layout: GroupLayout,
         offset: u16,
     },
     /// The staging banks already match the physical tail.
@@ -37,18 +38,20 @@ pub enum Action {
         home: u32,
         layout: GroupLayout,
     },
-    /// Use the two contiguous scalar words starting at home for the element.
-    WideArray {
+    /// A complete scalar group starting at home.
+    ArrayGroup {
         home: u32,
+        layout: GroupLayout,
     },
-    /// A sealed read defines both words. A store consumes both after the index.
-    WideBuffer {
+    /// The sealed call stages the element after the index on writes.
+    BufferGroup {
         base: Option<u16>,
-        result: Option<u16>,
+        result: Option<ComponentHome>,
     },
-    /// A contiguous sequence of tag and integer pairs in the scalar bank.
-    WideLiteral {
+    /// A contiguous sequence of complete elements in the scalar bank.
+    ArrayLiteral {
         base: u16,
+        local_words: Option<u16>,
     },
     Make {
         mixed: bool,
@@ -57,7 +60,7 @@ pub enum Action {
         payload: u16,
         width: u16,
     },
-    Tuple {
+    Fields {
         mixed: bool,
         dst: u32,
         width: u16,

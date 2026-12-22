@@ -175,27 +175,38 @@ impl Frame {
                     dst: local,
                     ..
                 }
-                | Operands::StructFieldWrite { src: local, .. } => {
+                | Operands::StructFieldWrite { src: local, .. }
+                    if code[i].opcode != Opcode::GetStructFieldScalar =>
+                {
                     if code[i].opcode == Opcode::SetStructFieldRef {
                         op.reads[1] = None;
                     } else {
                         op.write = None;
                     }
-                    Action::WideField {
+                    Action::FieldGroup {
                         home: home(local),
+                        layout: self.shapes[local as usize].expect("grouped field"),
                         offset: u16::try_from(site.offset).expect("selected field extent"),
                     }
                 }
                 Operands::MakeArray {
                     base: start, count, ..
                 } => {
-                    let base = base.unwrap_or_else(|| {
+                    let (base, local_words) = if let Some(base) = base {
+                        (base, None)
+                    } else {
+                        let width = self.shapes[start as usize]
+                            .expect("grouped literal")
+                            .width() as u32;
                         let base = home(start);
-                        debug_assert_eq!(home(start + count - 1), base + (count - 1) * 2);
+                        debug_assert_eq!(home(start + count - 1), base + (count - 1) * width);
                         op.outgoing = Outgoing::Clean;
-                        base as u16
-                    });
-                    Action::WideLiteral { base }
+                        (
+                            base as u16,
+                            Some(u16::try_from(count * width).expect("budgeted literal")),
+                        )
+                    };
+                    Action::ArrayLiteral { base, local_words }
                 }
                 Operands::Abc { b, c, .. } => {
                     let element = match code[i].opcode {
@@ -213,11 +224,14 @@ impl Frame {
                         }
                         _ => unreachable!("grouped array access"),
                     };
-                    Action::WideArray {
+                    Action::ArrayGroup {
                         home: home(element),
+                        layout: self.shapes[element as usize].expect("grouped element"),
                     }
                 }
-                Operands::MakeClosure { .. } | Operands::Construct { variant: None, .. } => {
+                Operands::MakeClosure { .. } | Operands::Construct { variant: None, .. }
+                    if base.is_some() =>
+                {
                     Action::Window {
                         base: base.expect("physical constructor window"),
                         keep_refs: site.retained_roots != 0,
@@ -227,12 +241,16 @@ impl Frame {
                     let result = match result {
                         ResultSlot::Ref(slot) => {
                             op.write = None;
-                            Some(home(slot) as u16)
+                            Some(ComponentHome {
+                                logical: slot as u16,
+                                first: home(slot) as u16,
+                                layout: self.shapes[slot as usize].expect("grouped Buffer read"),
+                            })
                         }
                         ResultSlot::Unit => None,
                         ResultSlot::Scalar(_) => unreachable!("verified Buffer transfer"),
                     };
-                    Action::WideBuffer { base, result }
+                    Action::BufferGroup { base, result }
                 }
                 Operands::CallDirect { result, .. } | Operands::CallInterface { result, .. } => {
                     let result = if grouped {
@@ -268,7 +286,10 @@ impl Frame {
                     if !slots(op).any(|s| self.shapes[s].is_some_and(GroupLayout::has_root)) {
                         op.reads = [None; 3];
                         op.write = None;
-                        if !matches!(code[i].opcode, Opcode::MakeEnum | Opcode::MakeTuple) {
+                        if !matches!(
+                            code[i].opcode,
+                            Opcode::MakeEnum | Opcode::MakeTuple | Opcode::MakeStruct
+                        ) {
                             op.outgoing = Outgoing::Unchanged;
                         }
                     }
@@ -293,7 +314,10 @@ impl Frame {
     ) -> Action {
         let layout = |slot: u32| self.shapes[slot as usize].expect("grouped local");
         match inst.operands {
-            Operands::MakeTuple { dst, .. } => Action::Tuple {
+            Operands::MakeTuple { dst, .. }
+            | Operands::Construct {
+                dst, variant: None, ..
+            } => Action::Fields {
                 mixed: layout(dst).has_root(),
                 dst: home(dst),
                 width: layout(dst).width() as u16,
@@ -357,6 +381,10 @@ impl Frame {
             } => {
                 let src = home(receiver);
                 match member {
+                    AggregateMember::Field(field) => Action::Field {
+                        src: src + field,
+                        dst,
+                    },
                     AggregateMember::Tag => Action::Tag {
                         binary: layout(receiver).binary_enum(),
                         src,
@@ -399,7 +427,6 @@ impl Frame {
                             width,
                         }
                     }
-                    _ => unreachable!(),
                 }
             }
             Operands::A { a } => Action::Return {

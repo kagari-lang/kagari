@@ -34,7 +34,7 @@ impl StorageLayouts {
         Ok(self)
     }
 
-    fn shared_product(&self, ty: &Ty) -> Option<&Arc<Product>> {
+    pub fn shared_product(&self, ty: &Ty) -> Option<&Arc<Product>> {
         let Encoding::Product(index) = self.resolve(ty).ok()? else {
             return None;
         };
@@ -115,6 +115,19 @@ impl Product {
 
     pub fn stride(&self) -> usize {
         self.layout.size()
+    }
+
+    /// Declaration-ordered offsets for direct native loads and stores.
+    /// A nested recipe does not expose its expanded sequence of leaves.
+    pub fn scalar_fields(&self) -> Option<impl ExactSizeIterator<Item = (usize, ArrayKind)> + '_> {
+        (self.depth == 1).then(|| {
+            self.fields.iter().map(|field| {
+                let Part::Scalar(kind) = field.part else {
+                    unreachable!("flat product layout")
+                };
+                (field.offset, kind)
+            })
+        })
     }
 
     pub fn alignment(&self) -> usize {

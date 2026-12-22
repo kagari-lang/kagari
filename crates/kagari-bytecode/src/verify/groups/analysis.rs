@@ -5,14 +5,11 @@ use super::{
     windows::Snapshot,
 };
 use crate::{
-    program::{
-        CompactProgram, CompactTarget,
-        contract::{BodyRole, ExportTarget},
-    },
+    program::{CompactProgram, CompactTarget, contract::BodyRole},
     verify::{
         VerifiedCompactProgram,
         flow::VerifiedFlow,
-        layout::{InlineField, ModuleLayout, StoredField},
+        layout::{ModuleLayout, StoredField},
         lifetimes,
         operands::{Outgoing, Slot},
         roots,
@@ -21,8 +18,8 @@ use crate::{
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
-    abi::representation::SlotType, declarations::native::BufferMethod, ids::FunctionRef,
-    layout::transport::GroupLayout,
+    abi::representation::SlotType, declarations::native::BufferMethod, heap::ArrayKind,
+    ids::FunctionRef, layout::transport::GroupLayout,
 };
 use kagari_types::ty::Ty;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -42,15 +39,8 @@ impl Ingress {
         ingress.external.extend(program.entry);
         for module in &program.modules {
             cancel.check()?;
-            for export in &module.exports {
-                cancel.check()?;
-                // Member handles enter through the typed receiver adapter,
-                // which uses the current target's exact parameter layout.
-                // A standalone function export admits a plain named entry.
-                if let ExportTarget::Function(id) = export.target {
-                    ingress.external.insert(id);
-                }
-            }
+            // Exported calls enter through ordinary verified admission.
+            // Only a concrete named handle or callback fixes a managed ABI.
             for table in module.vtables.iter().filter_map(|table| table.definition()) {
                 for target in &table.targets {
                     cancel.check()?;
@@ -208,11 +198,17 @@ fn discover(
     // use the declared ABI, with no private placement in this binding pass.
     let signature = |target: u32| signatures.get(target as usize).copied().unwrap_or_default();
     let mut managed_return = false;
+    let split = |ty: &Ty| {
+        matches!(
+            program.storage_layouts().array(ty).physical(),
+            ArrayKind::Wide | ArrayKind::Product
+        )
+    };
     let array = |receiver: u32| {
         let ty = body.refs[receiver as usize]
             .array_element()
             .expect("verified array");
-        program.storage_layouts().array(ty).wide()
+        split(ty)
     };
     for block in 0..flow.len() {
         cancel.check()?;
@@ -242,6 +238,11 @@ fn discover(
                         && !frame.mixed(b as usize) =>
                 {
                     frame.sites.entry(i).or_default().value = graph.node();
+                }
+                Operands::Construct {
+                    dst, variant: None, ..
+                } if frame.eligible(dst) => {
+                    frame.local(flow, i, code[i].opcode, staged == Some(0), graph);
                 }
                 Operands::Construct {
                     layout,
@@ -290,11 +291,7 @@ fn discover(
                         .iter()
                         .all(|&count| u16::try_from(count).is_ok())
                         && let Some(storage) = &tail.storage
-                        && let StoredField::Inline {
-                            offset,
-                            layout: InlineField::Enum(layout),
-                        } = storage.fields[field as usize]
-                        && frame.shapes[local as usize] == Some(GroupLayout::Enum(layout))
+                        && let StoredField::Inline { offset, .. } = storage.fields[field as usize]
                     {
                         frame.sites.insert(
                             i,
@@ -310,7 +307,7 @@ fn discover(
                     if code[i].opcode == Opcode::MakeArrayRef
                         && count != 0
                         && !frame.shapes.is_empty()
-                        && array(dst).is_some() =>
+                        && array(dst) =>
                 {
                     match &op.outgoing {
                         Outgoing::LocalRefs(run) => {
@@ -351,10 +348,7 @@ fn discover(
                     } else {
                         c
                     };
-                    if let Some(Some(GroupLayout::Enum(layout))) =
-                        frame.shapes.get(element as usize)
-                        && array(a) == Some(*layout)
-                    {
+                    if frame.eligible(element) && array(a) {
                         frame.sites.entry(i).or_default().value = graph.node();
                     }
                 }
@@ -368,14 +362,7 @@ fn discover(
                     let native = &module.native_imports[import as usize];
                     match (BufferMethod::for_id(&native.instance.declaration), result) {
                         (Some(BufferMethod::Read), ResultSlot::Ref(dst)) => {
-                            let layout = program
-                                .storage_layouts()
-                                .array(&native.signature.result)
-                                .wide();
-                            if let Some(Some(GroupLayout::Enum(shape))) =
-                                frame.shapes.get(dst as usize)
-                                && layout == Some(*shape)
-                            {
+                            if frame.eligible(dst) && split(&native.signature.result) {
                                 frame.sites.entry(i).or_default().value = graph.node();
                             }
                         }
@@ -384,13 +371,13 @@ fn discover(
                             ResultSlot::Unit,
                         ) if staged == Some(2) => {
                             let item = native.signature.params.last().expect("verified element");
-                            if let Some(layout) = program.storage_layouts().array(item).wide() {
+                            if split(item) {
                                 frame.stage(
                                     flow,
                                     code,
                                     range.start..i,
                                     graph.node(),
-                                    Snapshot::Buffer(layout),
+                                    Snapshot::Suffix(1),
                                     cancel,
                                 )?;
                             }
@@ -667,9 +654,10 @@ impl Frame {
             | Opcode::EnumTag
             | Opcode::GetEnumPayloadRef
             | Opcode::GetEnumPayloadScalar
+            | Opcode::GetStructFieldScalar
             | Opcode::GetTupleFieldScalar
             | Opcode::GetTupleFieldRef => true,
-            Opcode::MakeEnum | Opcode::MakeTuple => can_construct,
+            Opcode::MakeEnum | Opcode::MakeTuple | Opcode::MakeStruct => can_construct,
             Opcode::ReturnRef => self.signature.result != EXTERNAL,
             _ => false,
         };

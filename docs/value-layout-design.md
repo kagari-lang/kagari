@@ -3482,7 +3482,7 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 ### VL5. Explicit value structs
 
 **Design for implementation before step 20.** VS00 and VS01 have landed locally.
-VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05 executes the VM. VS06–VS09 remain open. Only Script `value struct` declarations
+VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05 executes the VM. VS06 executes machine paths. VS07–VS09 remain open. Only Script `value struct` declarations
 with `val` fields are in scope. The examples use proposed syntax.
 Prioritize compact storage and efficient whole-value replacement. Keep
 the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
@@ -3933,7 +3933,7 @@ the intermediate tail copy above against frame/value.rs.
 
 #### Delivery and validation
 
-VS00–VS05 passed local checks. Continue with VS06.
+VS00–VS06 passed local checks. Continue with VS07.
 Use the VS02 tuple measurements at VS06. Follow
 VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
 build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
@@ -4218,6 +4218,118 @@ now supplies an empty predecessor explicitly. Nineteen focused checks
 passed across access, P3, logical and enum storage, independent Compact,
 heap and VM patching, including shared recipe identity before projection
 and after commit. Structural and workspace acceptance passed.
+
+**VS06 machine execution.** Reused the scalar group for one through
+three direct scalar fields. Export visibility no longer forces managed
+placement. Actual named values, callbacks, entry and retained ABI
+obligations still constrain selection. After selection the VM layout's
+compatible carrier permits an overlapping scalar move and root transfer
+while the caller owns the source. A captured suffix rotates ahead of
+user scalars. A declined machine call can bind the same checked suffix
+after VM reservation. Results stay in components through commit to a
+compatible parent. Keep complete width markers, payload and live root
+checks at native publication, and managed conversion at incompatible
+edges. A P3 caller of installed `hold` still uses declared placement.
+The retained 48-byte test exercises that materialization, failure,
+recovery and later publication with unchanged assertions.
+
+Both machine backends consume the same checked array address and
+storage recipe. The small group route preserves element count directly.
+Dividing the number of scalar operands by two used to reject index 0
+for a singleton PlayerId and could admit index 2 for two triples.
+The real literal regression checks both directions. Field and sealed
+Buffer actions consume verified element identity. Buffer continues to
+check occupancy, bounds and barriers at its owner.
+
+For wider arrays the existing bounded escape pass replaces a private
+read by scalar definitions and forwards constructor operands into the
+checked store. Preserve both fault PCs. A surviving root use keeps its
+managed operation. Compare [rustc 1.90 SROA](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/sroa.rs)
+which excludes escaping locals and splits independent places, and
+[LLVM 20.1 argument promotion](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.0/llvm/lib/Transforms/IPO/ArgumentPromotion.cpp)
+which rewrites eligible internal pointer arguments and limits scalar
+expansion. Kagari has an existing three-word carrier, independently
+bound images, safepoints and rooted references. Only the proven scalar
+accesses lose their heap operations. No user pointer promotion, new
+Compact operation or storage width restriction follows.
+
+**Call measurements.** VS02 machine, settings and procedure, warm Cargo
+cache. Match stripped bytes, actual routes, ABI and answer 42 across
+340 diagnostic and timed cases. Diagnostic builds used the test/development
+profile with entry counts. Times below use release without counters,
+one warmed 50k typed batch in ns per argument/result call. First four
+routes and public JIT entry use inhibited Script expansion. Code is
+release machine bytes across the image, inhibited/allowed. Each ordinary
+surviving pair has two VM frames, one Runtime and one private JIT entry,
+one VM and one JIT in either crossing, or two public JIT entries respectively.
+
+| Shape | VM | JIT | VM → JIT | JIT → VM | Public entry | JIT allowed | Code |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scalars | 116/120 | 140/135 | 343/286 | 341/341 | 331/335 | 137/142 | 3212/2388 |
+| tuple | 210/183 | 149/155 | 443/369 | 426/386 | 367/396 | 148/147 | 3316/2468 |
+| Point | 197/181 | 170/146 | 386/356 | 417/393 | 372/440 | 188/148 | 3316/2468 |
+| exported Point | 194/183 | 150/147 | 385/352 | 420/381 | 381/387 | 155/154 | 3316/2468 |
+| PlayerId | 187/176 | 153/148 | 396/356 | 431/394 | 385/397 | 157/158 | 3258/2410 |
+| Wrap of i32 | 178/168 | 154/145 | 432/369 | 453/381 | 368/402 | 154/142 | 3260/2404 |
+| ordinary Point | 180/165 | 151/149 | 378/297 | 336/421 | 419/509 | 144/138 | 4731/2437 |
+| Particle | 234/230 | 156/159 | 369/363 | 369/502 | 408/466 | 140/136 | 5561/3270 |
+| erased Score | 386/359 | 231/320 | 427/573 | 669/473 | 885/755 | 209/317 | 7517/7517 |
+
+All small scalar products including i32/bool, private and exported, and
+tuple controls allocated zero across all routes. A retained ordinary
+object costs 32 B and Particle 64 B. Expansion eliminated both in JIT
+(the Particle floats were constants). Erasing Point for Score costs a
+receiver and interface box, 48 B combined with two private entries under
+JIT. Release VCode shows Point and tuple passed in RSI/EDX with a direct
+sum. The callee writes two u64 words to the caller's return area and
+the caller tests status then reads them once. PlayerId writes one word.
+Expanded Point entry bodies are 32 B each with a direct add and no
+result area. A focused repeat gave Point 151/146 vs tuple 150/145 and
+exported PlayerId argument 153 after 229 ns. No small timing win inferred.
+
+Fresh Core session through encoded release Compact, independent decode,
+link including native build, and image table bytes from the same controls
+(no source file I/O, fresh image each, one observation):
+
+| Variant | Compile ms | Compact B | Load µs | Link / build µs | Bodies | Tables B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Point | 18.766 | 688 | 90 | 1148 / 1023 | 4 | 1000 |
+| Particle | 17.823 | 1177 | 118 | 1974 / 1840 | 4 | 1072 |
+| Wrap | 17.178 | 636 | 111 | 1016 / 875 | 4 | 1000 |
+| Score | 18.210 | 895 | 122 | 2729 / 2585 | 5 | 1452 |
+
+**Replacement observations.** On the same host use the optimized Cargo
+test profile, Std and VS02 diagnostic features around each call of
+[the stripped workload](../crates/kagari/tests/fixtures/measurements/value-products.kgr)
+at 0, 1, 128 and 1024 iterations. For the eight updates together, checksum
+125 + 14n, VM held constant at 11 allocations / 336 B including setup,
+JIT at 9 / 288 B in both modes. For positive n one Runtime JIT entry
+had 13 + 6n private entries with expansion vs 20 + 17n without. Both
+had two general native calls, 11 + 4n helpers including the two real
+Index → Buffer reads and two Vec.set → Buffer writes per iteration.
+For alternating Particle positions (x += vx, checksum 4 + 4n), VM used
+5 + 2n allocations / 384 + 128n B. JIT used 4 / 320 B in both modes,
+one entry, no private calls, two warm helpers (three on first call).
+No collections. Inhibited VCode in the 2000 B body addressed 16 + 56
+times the index, loaded six qwords and a dword, added, and stored six
+qwords and a dword. Thus 52 B read, zero whole-record scratch, 52 B
+written, no padding traffic or loop helper. Some register class moves
+remain. Matched timing and alternate spellings follow at VS09.
+
+**Local checks.** Passed four runtime publication tests including malformed
+one-word boolean replies, the graph escape/fault test, four stripped
+composition routes and five actual JIT regressions covering reload,
+cancellation during reentry, rejected required entries and shared storage.
+On Windows x64 the official LLVM 22.1.8 tools print a banner before the
+version. Fixed that rejection and tested exact tokens. With KAGARI_LLVM_BIN
+and KAGARI_AOT_LINKER pointing to that bin and lld-link, the aot-build
+library tests including ignored LLVM controls passed. Reloadable Cranelift,
+static LLVM, mixed VM → LLVM and VM returned 42, with 2/2/1/0 AOT entries.
+Index 2^32 trapped at the checked PC before child entry, then the actor
+ran again. Metadata, admission and dead-root controls passed. AOT uses
+the managed boundary. No AOT allocation or non-Windows execution claim.
+Fixture formatting, structure, workspace formatting, Clippy and diff
+checks passed. Exhaustive coverage stays in CI.
 
 #### Compact layout and replacement acceptance
 

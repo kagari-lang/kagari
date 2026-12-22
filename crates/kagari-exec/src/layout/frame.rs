@@ -1,7 +1,10 @@
 //! One interpreter representation per application in a sealed environment.
 //! The position of an enum field is relative to the selected alternative.
 //! Tuple fields concatenate. A nested value is copied as a complete span.
-use super::logical::{Applications, Kind, Value};
+use super::{
+    logical::{Applications, Kind, Value},
+    transport::GroupLayout,
+};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
     scalar::BuiltinType,
@@ -109,6 +112,9 @@ pub struct Layout {
     kind: Kind,
     depth: usize,
     pub width: Width,
+    /// A machine group with the same field order and bank coordinates,
+    /// selected from this exact application before either engine runs.
+    pub transport: Option<GroupLayout>,
     pub cases: Box<[Option<Case>]>,
 }
 
@@ -144,7 +150,7 @@ impl Layouts {
         for (ty, value) in &applications.ordered {
             cancel.check()?;
             if !single.contains(ty) {
-                layouts.select(ty, value, single, cancel)?;
+                layouts.select(ty, value, applications, single, cancel)?;
             }
         }
         Ok(layouts)
@@ -158,6 +164,7 @@ impl Layouts {
         &mut self,
         ty: &Ty,
         value: &Value,
+        applications: &Applications,
         single: &HashSet<Ty>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
@@ -244,12 +251,23 @@ impl Layouts {
             }
         }
         if width.words() != 0 {
+            // Both projections use declaration order and right-align
+            // payloads. A nested enum represented by a single VM slot
+            // instead of a scalar group changes the bank widths.
+            let transport = applications
+                .transport(ty, true, WORDS)
+                .ok()
+                .filter(|group| {
+                    group.width() == usize::from(width.scalars)
+                        && u8::from(group.has_root()) == width.roots
+                });
             self.0.insert(
                 ty.clone(),
                 Arc::new(Layout {
                     kind: value.kind,
                     depth,
                     width,
+                    transport,
                     cases: cases.into(),
                 }),
             );

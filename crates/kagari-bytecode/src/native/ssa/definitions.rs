@@ -145,13 +145,12 @@ impl Definitions {
         Ok(args)
     }
 
-    pub(in crate::native) fn local_pairs(
+    pub(in crate::native) fn local_elements(
         &mut self,
         base: u16,
-        elements: u32,
+        count: u16,
         cancel: &CancellationToken,
     ) -> Result<CallArgs, ProjectionError> {
-        let count = u16::try_from(elements * 2).expect("verified scalar bank");
         let first = self.operands.len() as u32;
         for offset in 0..count {
             check(cancel)?;

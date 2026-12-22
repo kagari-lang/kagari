@@ -230,7 +230,13 @@ impl Solver<'_> {
                     self.proofs.access(pc, ArrayBounds::Dynamic);
                 }
             }
-            Op::Array {
+            Op::ProductArray {
+                pc,
+                receiver,
+                index,
+                ..
+            }
+            | Op::Array {
                 pc,
                 receiver,
                 index,

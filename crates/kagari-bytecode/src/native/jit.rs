@@ -43,7 +43,6 @@ use kagari_exec::{
         GroupResult, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap,
         JumpKind, NativeSsa, PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
-    layout::transport::ScalarGroup,
     protocol_exec::hashing::ScalarHash,
     roots::LocalRoots,
 };
@@ -430,20 +429,18 @@ impl Projection<'_> {
                 let group_result = match action {
                     Some(
                         Action::Window { .. }
-                        | Action::WideArray { .. }
-                        | Action::WideLiteral { .. },
+                        | Action::ArrayGroup { .. }
+                        | Action::ArrayLiteral { .. },
                     ) => None,
-                    Some(Action::WideBuffer { result, .. }) => result.map(|home| {
-                        let tag = u32::from(home);
-                        JitSlot::Group(ScalarGroup::Two([tag, tag + 1]), None)
-                    }),
-                    Some(Action::Call { result, .. }) => result.map(|home| {
-                        let root = match self.flow.operands.operations[index].write {
-                            Some(Slot::Root(r)) => Some(u32::from(r)),
-                            _ => None,
-                        };
-                        groups::slot(u32::from(home.first), home.layout, root)
-                    }),
+                    Some(Action::BufferGroup { result, .. } | Action::Call { result, .. }) => {
+                        result.map(|home| {
+                            let root = match self.flow.operands.operations[index].write {
+                                Some(Slot::Root(r)) => Some(u32::from(r)),
+                                _ => None,
+                            };
+                            groups::slot(u32::from(home.first), home.layout, root)
+                        })
+                    }
                     Some(action) => {
                         self.project_group(index, action, &mut instructions);
                         continue;
@@ -476,22 +473,25 @@ impl Projection<'_> {
                     Some(Action::Window { .. }) => {
                         self.managed.constructor(instruction, args, true)
                     }
-                    Some(Action::WideArray { home }) => {
-                        Some(self.managed.wide_array(instruction, home))
-                    }
-                    Some(Action::WideLiteral { base }) => {
-                        let Operands::MakeArray { count, dst, .. } = instruction.operands else {
-                            unreachable!("verified wide literal")
+                    Some(Action::ArrayGroup { home, layout }) => Some(
+                        self.managed
+                            .group_array(instruction, groups::components(home, layout)),
+                    ),
+                    Some(Action::ArrayLiteral { base, local_words }) => {
+                        let Operands::MakeArray { dst, count, .. } = instruction.operands else {
+                            unreachable!("verified grouped literal")
                         };
-                        let args = if matches!(operation.outgoing, Outgoing::Clean) {
-                            self.definitions.local_pairs(base, count, self.cancel)?
+                        let args = if let Some(count) = local_words {
+                            self.definitions.local_elements(base, count, self.cancel)?
                         } else {
                             args
                         };
                         Some(JitInstruction::Construct(Constructor {
                             pc: instruction.start_pc as u32,
                             dst,
-                            kind: ConstructorKind::WideArray,
+                            kind: ConstructorKind::GroupArray {
+                                count: count.try_into().expect("budgeted literal"),
+                            },
                             requires_host_check: false,
                             args,
                         }))

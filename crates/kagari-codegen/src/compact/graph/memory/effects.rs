@@ -61,7 +61,8 @@ fn classify(op: &Op) -> Effect {
             ..
         } => Words::ANY,
         // An array write cannot overwrite a field in a struct or a cell.
-        Op::Array { .. }
+        Op::ProductArray { .. }
+        | Op::Array { .. }
         | Op::Field { .. }
         | Op::CopyRoot { .. }
         | Op::Poll { .. }

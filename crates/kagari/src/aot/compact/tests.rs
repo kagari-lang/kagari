@@ -222,18 +222,18 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
     );
 }
 
-fn child_allocation(product: &VerifiedCompactProgram) -> usize {
-    let consume = product
+fn first_word(product: &VerifiedCompactProgram, name: &str, opcode: Opcode) -> usize {
+    let function = product
         .program()
         .functions
         .iter()
-        .position(|f| f.identity.declaration.name() == Some("consume"))
+        .position(|f| f.identity.declaration.name() == Some(name))
         .unwrap();
     product
-        .instructions(FunctionRef::new(consume))
+        .instructions(FunctionRef::new(function))
         .unwrap()
         .iter()
-        .find(|op| op.opcode == Opcode::ArrayRepeatScalar)
+        .find(|op| op.opcode == opcode)
         .unwrap()
         .start_pc
 }
@@ -242,7 +242,8 @@ fn child_allocation(product: &VerifiedCompactProgram) -> usize {
 fn interpreted_caller_retires_dead_locals_before_child_collection() {
     let cancel = CancellationToken::default();
     let artifact = compile(&cancel);
-    let allocation = child_allocation(artifact.program());
+    let allocation = first_word(artifact.program(), "consume", Opcode::ArrayRepeatScalar);
+    let read = first_word(artifact.program(), "advance", Opcode::ArrayGetRef);
     let vm = Engine::default()
         .link(artifact.into_parts().0, &cancel)
         .unwrap()
@@ -250,6 +251,7 @@ fn interpreted_caller_retires_dead_locals_before_child_collection() {
     check_handoff(
         &vm,
         allocation,
+        read,
         BackendCounts {
             aot: 0,
             interpreted: 2,
@@ -268,8 +270,10 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     let bytes = compile(&cancel).to_bytes(&cancel).unwrap();
     let stripped = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(stripped.source_package().is_none());
-    let allocation = child_allocation(stripped.program());
-    let build = AotBuild::partial_llvm(&stripped, &["main", "grow", "pressure"], &cancel);
+    let allocation = first_word(stripped.program(), "consume", Opcode::ArrayRepeatScalar);
+    let read = first_word(stripped.program(), "advance", Opcode::ArrayGetRef);
+    let build =
+        AotBuild::partial_llvm(&stripped, &["main", "grow", "pressure", "advance"], &cancel);
     let full = AotBuild::prepare(stripped, AotBackend::Llvm, &cancel)
         .unwrap()
         .unwrap();
@@ -278,7 +282,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     full.publish(&complete, &cancel).unwrap();
     let all = verify_deployment(&complete, &cancel).unwrap();
     assert_eq!(all.updates, UpdateMode::Static);
-    assert_eq!(all.bodies.len(), 6);
+    assert_eq!(all.bodies.len(), 8);
     assert_eq!(fs::read(complete.join(BYTECODE_FILE)).unwrap(), bytes);
     assert!(!build.has_normal_entry());
     build.publish(&output, &cancel).unwrap();
@@ -301,7 +305,8 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
             })
             .unwrap()
     };
-    assert_eq!(deployment.bodies.len(), 3);
+    assert_eq!(deployment.bodies.len(), 4);
+    assert!(admitted("shifted").metadata.code_bytes > 0);
     assert!(admitted("consume").local_roots.is_some());
     let body = &admitted("answer").metadata;
     assert!(body.stack_bytes >= 16 && body.code_bytes > 0);
@@ -374,6 +379,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
         check_handoff(
             &mixed,
             allocation,
+            read,
             BackendCounts {
                 aot: 1,
                 interpreted: 1,
@@ -395,6 +401,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
         check_handoff(
             &native,
             allocation,
+            read,
             BackendCounts {
                 aot: 2,
                 interpreted: 0,
@@ -426,7 +433,7 @@ fn run_package(
     program
 }
 
-fn check_handoff(program: &SharedProgram, allocation: usize, expected: BackendCounts) {
+fn check_handoff(program: &SharedProgram, allocation: usize, read: usize, expected: BackendCounts) {
     let pressure = program.bind::<(u64,), i32>("pressure").unwrap();
     // Three 4 KiB payloads fit. The child requires the last-use argument
     // and the suspended caller's kept array, but expired must be dead.
@@ -441,6 +448,28 @@ fn check_handoff(program: &SharedProgram, allocation: usize, expected: BackendCo
     assert_eq!(site.word_pc(), allocation);
     actor.start_backend_observation();
     assert_eq!(actor.call(pressure, (1024,)).unwrap(), 42);
+    assert_eq!(actor.take_backend_observation(), Some(expected));
+
+    // The same caller/callee split applies to advance -> Point.shifted.
+    // Fail before the first write, then reuse the actor for three steps.
+    let advance = program.bind::<(u64, u64), i32>("advance").unwrap();
+    let mut actor = program.runtime(Default::default());
+    actor.start_backend_observation();
+    let err = actor.call(advance, (1 << 32, 3)).unwrap_err();
+    assert_eq!(err.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    let site = err.location().unwrap();
+    assert_eq!(site.function().declaration.name(), Some("advance"));
+    assert_eq!(site.word_pc(), read);
+    assert_eq!(
+        actor.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: u64::from(expected.interpreted > 0),
+            aot: u64::from(expected.interpreted == 0),
+            jit: 0,
+        })
+    );
+    actor.start_backend_observation();
+    assert_eq!(actor.call(advance, (1, 3)).unwrap(), 42);
     assert_eq!(actor.take_backend_observation(), Some(expected));
 }
 

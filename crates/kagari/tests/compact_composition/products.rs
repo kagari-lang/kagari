@@ -40,6 +40,11 @@ fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
             let result = runtime.call_with_cancel(updates, (n,), &cancel).unwrap();
             assert_eq!(result, 125 + 14 * n);
         }
+        let advance = program.bind::<(u64,), i32>("advance").unwrap();
+        for n in [0u64, 1, 128, 1024] {
+            let result = runtime.call(advance, (n,)).unwrap();
+            assert_eq!(result, 4 + 4 * n as i32);
+        }
         for n in [128, 256] {
             let result = runtime.call_with_cancel(storage, (n,), &cancel).unwrap();
             // Swap the last particle with the inserted sentinel before removing it.
@@ -47,6 +52,12 @@ fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
         }
 
         assert_eq!(runtime.jit_entries() > 0, jit);
+        let tail = program.bind::<(u64,), i32>("tail").unwrap();
+        assert_eq!(
+            runtime.call(tail, (2,)).unwrap_err().kind(),
+            RuntimeErrorKind::IndexOutOfBounds
+        );
+        assert_eq!(runtime.call(tail, (1,)).unwrap(), 42);
         let generate = program.bind::<(u64,), u64>("generate").unwrap();
         assert_eq!(runtime.call(generate, (0,)).unwrap(), 0);
         assert_eq!(
