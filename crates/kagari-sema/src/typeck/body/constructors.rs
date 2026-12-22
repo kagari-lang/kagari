@@ -16,7 +16,7 @@ use crate::{
     types::{TyExt, TypeSubstitution},
 };
 use kagari_hir::{
-    collections::HashSet,
+    collections::HashMap,
     hir::{
         expr::{ExprKind, ExprPath, FieldInits},
         ids::ExprId,
@@ -336,7 +336,6 @@ impl<'a> BodyChecker<'a> {
         let Some(struct_def) = self
             .resolve_struct_id(path)
             .and_then(|id| self.queries().struct_signature(&id))
-            .cloned()
         else {
             for field in fields.iter() {
                 self.infer_expr_type(field.value, env);
@@ -414,18 +413,31 @@ impl<'a> BodyChecker<'a> {
                 substitution.entry(parameter.identity()).or_insert(variable);
             }
         }
+        // Index the written names, preserving the first occurrence for
+        // duplicate diagnostics and the source order for inference.
+        let mut explicit = HashMap::default();
+        for (index, field) in fields.iter().enumerate() {
+            explicit.entry(field.name).or_insert((index, None));
+        }
+        for member in &struct_def.fields {
+            if self.interrupted() {
+                return Ty::unknown();
+            }
+            if let Some((_, target @ None)) = explicit.get_mut(member.name.as_str())
+                && member
+                    .visibility
+                    .allows(member.owner.module(), self.lowered.source.module_identity())
+            {
+                *target = Some(member);
+            }
+        }
         let mut field_tys = Vec::with_capacity(fields.len());
         let mut completes = true;
         for field in fields.iter() {
             if self.interrupted() {
                 return Ty::unknown();
             }
-            let parameter = struct_def.fields.iter().find(|member| {
-                member.name == field.name
-                    && member
-                        .visibility
-                        .allows(member.owner.module(), self.lowered.source.module_identity())
-            });
+            let parameter = explicit[field.name].1;
             let expected = parameter.map(|member| {
                 let ty = self.inference.deep_resolve(
                     &member
@@ -544,31 +556,15 @@ impl<'a> BodyChecker<'a> {
         if let (Some(base), Some((actual, true))) = (base, &base_ty) {
             self.check_struct_update_base(path, base, &result, actual);
         }
-        let mut seen = HashSet::default();
         let mut resolved = ResolvedStructInit {
-            structure: struct_def.id,
+            structure: struct_def.id.clone(),
             base_fields: Vec::new(),
-            fields: fields
-                .iter()
-                .map(|init| {
-                    struct_def
-                        .fields
-                        .iter()
-                        .find(|field| {
-                            field.name == init.name
-                                && field.visibility.allows(
-                                    field.owner.module(),
-                                    self.lowered.source.module_identity(),
-                                )
-                        })
-                        .map(|field| field.id.clone())
-                })
-                .collect(),
+            fields: Vec::with_capacity(fields.len()),
         };
-        for ((name, value_expr, value_ty, field_completes), target) in
-            field_tys.iter().zip(&resolved.fields)
-        {
-            if !seen.insert((*name).to_owned()) {
+        for (index, (name, value_expr, value_ty, field_completes)) in field_tys.iter().enumerate() {
+            let (first, target) = explicit[name];
+            resolved.fields.push(target.map(|field| field.id.clone()));
+            if index != first {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
                         struct_name: path.to_string(),
@@ -590,13 +586,7 @@ impl<'a> BodyChecker<'a> {
                 continue;
             };
 
-            let Some(expected) = self
-                .queries()
-                .field(field)
-                .map(|field| self.semantic_type(&field.ty.substitute(&substitution)))
-            else {
-                continue;
-            };
+            let expected = self.semantic_type(&field.ty.substitute(&substitution));
             if *field_completes {
                 self.constrain_types(&expected, value_ty);
             }
@@ -607,12 +597,11 @@ impl<'a> BodyChecker<'a> {
                         found: self.declarations.display_type(value_ty),
                     })
                     .with_span(self.value_span(*value_expr))
-                    .with_member(field.clone()),
+                    .with_member(field.id.clone()),
                 );
             }
         }
 
-        let explicit: HashSet<_> = resolved.fields.iter().flatten().cloned().collect();
         for field in &struct_def.fields {
             if base.is_some() {
                 if !field
@@ -629,10 +618,10 @@ impl<'a> BodyChecker<'a> {
                         })
                         .with_span(self.lowered.module.expr_span(expr_id)),
                     );
-                } else if !explicit.contains(&field.id) {
+                } else if !explicit.contains_key(field.name.as_str()) {
                     resolved.base_fields.push(field.id.clone());
                 }
-            } else if !seen.contains(&field.name) {
+            } else if !explicit.contains_key(field.name.as_str()) {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
                         struct_name: path.to_string(),

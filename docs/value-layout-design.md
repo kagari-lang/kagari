@@ -4023,6 +4023,20 @@ now admits only the matching application. It passed together with the
 nominal contract, derived bounds and category edit controls, structure,
 format, workspace Clippy and diff checks.
 
+Review also found a missing category in the Structure answer digest.
+The workspace header already invalidates the current direct cache, but
+the declaration query itself must describe the full answer. Include
+is_value alongside the generic constraints and fields. Borrow that
+observed signature throughout construction. For a complete n-field
+initializer in order, the old two linear searches performed n(n+1)
+name comparisons plus n catalog queries and cloned all signatures.
+Index the written names once in place of two owned sets. Match the
+declaration once, preserving the first duplicate position and the
+original inference order. The existing structure query observes each
+field, including its ID and visibility. Fourteen Sema controls for
+updates, recovery, initializer diagnostics, type arguments, categories
+and provider validation passed. No runtime speedup is inferred.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

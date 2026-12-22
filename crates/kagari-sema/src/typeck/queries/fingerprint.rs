@@ -131,6 +131,7 @@ impl Digest<'_> {
                 },
             ),
             Kind::Structure => self.found(view.struct_signature(id), |hash, item| {
+                hash.hash.number(item.is_value as usize);
                 hash.generics(&item.generic_params, &item.bounds)?;
                 hash.list(&item.fields, Self::field)
             }),
