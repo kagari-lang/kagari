@@ -101,7 +101,7 @@ param               ::= IDENT ":" type ;
 
 return_type         ::= "->" type ;
 
-struct_decl         ::= "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
+struct_decl         ::= "value"? "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
 
 field_list          ::= field ("," field)* (",")? ;
 

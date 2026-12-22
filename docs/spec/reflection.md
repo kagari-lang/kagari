@@ -188,7 +188,7 @@ The metadata system distinguishes at least:
 - tuple
 - array or list
 - map
-- struct
+- ordinary struct or value struct, preserving the exact category
 - enum
 - function
 - trait or interface
@@ -199,6 +199,11 @@ This does not require exposing an exhaustive user-facing enum.
 The runtime and tooling layers need a clear internal classification.
 
 ## Field Metadata
+
+An authorized read of a value struct returns a shallow snapshot.
+Its own fields have no setters. An enclosing writable slot may still
+accept a complete value under its existing permissions. Boxing exposes
+neither extra metadata nor identity.
 
 Field metadata is useful for validation, tooling, hot reload and direct Host field access.
 

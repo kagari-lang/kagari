@@ -97,6 +97,12 @@ References can point forward, including mutual calls. The T1 order
 within the type table still applies. Repeated uses of one entry
 reuse its ordinal. Resolving a reference never writes that key.
 
+* Apply the T1 category rule to the union with installed declarations.
+  For installed Struct Wrap<I32>, reject a new ValueStruct Wrap<Bool>
+  even if the input mentions no older application. The installed
+  category governs identity, layout and retained callers. An otherwise
+  authorized new Struct Wrap<Bool> is compatible. Switching the category
+  for the same arguments also fails, including for empty layouts.
 * A Function without Edit references an installed ordinary application.
   An Edit without newAccess replaces exactly one installed ordinary
   script application, inheriting access and preserving its full signature

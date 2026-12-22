@@ -840,6 +840,12 @@ The adapter's calls to that cursor's `next` use the supplied interface.
 
 ## Receiver Model
 
+Value structs use ordinary `self` and ordinary parameter passing for
+inherent, trait, derived, generic and async calls. A receiver is a
+[snapshot](value-semantics.md#value-struct-snapshots). Returning a
+replacement never writes it back implicitly. An implementation can
+mutate a shared referent under its existing permissions.
+
 Kagari has a non-Rust reference model, so method receivers are simple and do not imply Rust-style borrowing.
 
 Receiver form:

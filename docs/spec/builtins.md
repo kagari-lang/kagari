@@ -304,6 +304,13 @@ Use `String::from_utf8` for [explicit decoding](#primitive-operations-and-format
 resizable array or a collection. `new(capacity)` fixes the physical extent;
 `capacity()` reports it. The caller tracks which slots belong to the collection.
 Scalar slots initially contain zero; releasing a scalar slot need not erase it.
+Value struct slots follow managed vacancy even for empty or all-scalar
+payloads. A positive-capacity Buffer of a value with a required `!`
+field can contain only vacancies. Positive capacity for `Buffer<!>`
+itself still traps. A fixed array built with `from_fn` and positive length
+must attempt the first initializer even for an uninhabited value type,
+subject to resource checks and cancellation.
+
 Managed slots start vacant. Reading a vacancy traps; vacancy is not `None`.
 `release(start, count)` clears managed edges so unused slots need not retain
 objects. A fixed `[T]` instead contains a value at every valid index.
@@ -804,11 +811,12 @@ the selected method. For a [builtin array](collection-access.md) with a
 concrete element type other than `!`, a `u64` subscript accesses the
 array directly. Other integer widths and signed indices require an explicit
 conversion. Tuple indexing retains its specialized rules. Map and String do not supply indexing here.
-Returned values obey ordinary value semantics. A returned Struct shares its
+Returned values obey ordinary value semantics. A returned ordinary Struct shares its
 object identity: `container[i].field = value` requires a writable field but no
 container setter or writeback. A custom getter runs once during target preparation,
 and its returned object remains the target even if RHS code changes container
 contents. Existing native location revalidation semantics are unchanged.
+A value struct result is a snapshot, including when read from Vec.
 Index does not permit replacing `container[i]` or mutating a returned Tuple value
 in place. Methods may trap, and their completed effects are not rolled back.
 Use an explicit Option-returning get method for recoverable lookup failure.

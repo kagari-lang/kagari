@@ -10,7 +10,7 @@ semantics. Tuple and enum copies preserve the semantics of each member; copying
 a member that refers to a mutable object does not copy that object. Enum payloads
 cannot be reassigned in place.
 
-Structs and arrays have object identity. This includes the Script structs
+Ordinary structs and arrays have object identity. This includes the Script structs
 `Vec`, `VecDeque`, `HashMap`, `HashSet`, `StringBuilder` and `Rng`. Assignment,
 argument passing, and returns share their identity. `val` prevents rebinding a
 slot, not mutation of the referenced object. Container copy operations are
@@ -153,7 +153,7 @@ unresolved `other: Self` dynamically compatible.
 ### Identity requires statically known object operands
 
 `===` and `!==` require both operands to have statically known identity-bearing
-object types: Struct (including Std collections), managed Native object or Array.
+object types: ordinary Struct (including Std collections), managed Native object or Array.
 Different concrete object types may be compared without a common interface,
 boxing or PartialEq selection. The result tests the same underlying object;
 distinct objects compare unequal. `!==` negates that result. Neither operator
@@ -274,7 +274,7 @@ A handwritten implementation is checked under its declared bounds, without an
 automatic requirement that every payload implement the same protocol.
 
 Custom comparison does not change GC ownership, shallow copies or identity
-operators. Struct `===` remains identity comparison even when `==` is customized;
+operators. Ordinary Struct `===` remains identity comparison even when `==` is customized;
 enum values do not gain `===` by implementing comparison.
 
 ### Member composition
@@ -451,6 +451,45 @@ User callbacks follow ordinary linked calls, cooperative cancellation and GC
 safepoints; JIT-ineligible paths use the interpreter.
 
 
+## Value struct snapshots
+
+A [value struct](syntax.md#value-structs) has no identity. Both `===`
+and `!==` are errors, even for a boxed or empty value. An ordinary
+all-`val` struct still has identity. Neither form implicitly supplies
+PartialEq, Eq, Hash or Debug. Existing implementation selection and
+[derive obligations](traits.md#derived-implementations) apply.
+
+Bindings, reads, assignments, arguments, returns, iteration, patterns
+and aggregate construction take shallow snapshots without user code.
+A later replacement cannot change an earlier snapshot. A copied array
+field still refers to the same array, so `view.data[0] = 7` is legal
+even though `view.data = other` is forbidden. Array repeats evaluate
+once and share those edges. Rebinding a key leaves its inserted value
+intact. Referents retain the [key stability obligations](#hash-containers-and-user-obligations).
+Closures capture immutable values or shared mutable cells as usual.
+Suspension preserves evaluated snapshots and the selection of a pending call.
+
+A writable binding, static, ordinary field, array element or authorized
+setter can receive a whole replacement. Even a mutable binding grants
+no field write. For nested changes construct each enclosing value.
+A receiver evaluates before arguments. Start each example with `p`
+at (10, 3), let `f()` replace it with (40, 7) and yield 2, and let
+`shifted(dx)` add dx to x and preserve y.
+
+* `p = p.shifted(f())` produces (12, 3) from the earlier receiver.
+* `p = Point { x: f(), ..p }` produces (2, 7) from the later base.
+
+A projected assignment through a value slot resolves that slot at
+commit. If `swap()` rebinds a value wrapper from Vec A to Vec B,
+`s.set(0, swap())` acts on A and `s.items[0] = swap()` on B.
+With the selected MutableList setter, `s[0] = swap()` also acts on B.
+An Index getter alone cannot replace an element. A getter used to
+obtain an object captures that object during target evaluation.
+In `a[index()] = a[index()].shifted(delta())` each written index runs
+once. A failing RHS read skips delta. Recheck the destination at commit.
+A Vec setter uses its current guard, length and backing after argument
+effects. Failure before publication leaves completed effects intact.
+
 ## Evaluation and assignment
 
 Operands, receivers, arguments, and dynamic indexes evaluate left to right,
@@ -524,13 +563,13 @@ computation or hold a storage borrow across callbacks.
 
 For `Player { health: record(200), ..make_player() }`, evaluate record first, then
 make_player once and in full, then read only omitted members from its result and
-allocate the new Player. The base expression still executes when no member is
+construct the new Player. The base expression still executes when no member is
 inherited. Reads are not hoisted before explicit/base effects: another alias may
 change a member before it is copied. Explicit values remain rooted across base
 calls, collection and synchronous host reentry. Traps, cancellation and early
 returns retain completed effects and release existing temporary/frame roots.
 
-The result has independent outer identity and scalar slots. Referenced fields,
+Only an ordinary struct result has fresh outer identity. Both forms have independent scalar slots. Referenced fields,
 such as an items collection, retain shared identity: changing the new player's
 health does not alter the base's health, while mutating their shared items is
 visible through either alias. The base remains usable. There is no implicit Clone,

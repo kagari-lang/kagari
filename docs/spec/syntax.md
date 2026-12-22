@@ -706,7 +706,7 @@ Notes:
 ### Structs and Enums
 
 ```ebnf
-struct_decl     ::= "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
+struct_decl     ::= "value"? "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
 
 field_list      ::= field ("," field)* (",")? ;
 
@@ -728,6 +728,38 @@ payload_field   ::= IDENT ":" type ;
 
 type_list       ::= type ("," type)* (",")? ;
 ```
+
+#### Value structs
+
+In a Script declaration, contextual `value` can appear immediately before
+`struct`, after attributes and visibility. It remains an identifier in
+other contexts. Neither `native` nor `host` can combine with this modifier.
+The parser retains field bindings for recovery. Reject each `var` at its
+modifier, even in an unused generic declaration.
+
+```text
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub value struct PlayerId { pub val value: u64 }
+value struct Point { val x: i32, val y: i32 }
+value struct View<T> { val data: [T] }
+```
+
+Both struct forms occupy the same declaration namespace. The category
+applies to every instantiation. Aliases preserve it. The same bounds,
+visibility, named construction, update, pattern, method and derive rules
+apply. Field shape grants no conversion. See [snapshots](value-semantics.md#value-struct-snapshots).
+
+Reject mandatory containment cycles through value fields and tuples.
+Follow expanded aliases, resolved associated outputs and parameters
+actually stored on those paths. Check unresolved outputs when applied.
+For `Wrap<T> { val x: T }`, nesting `Wrap<Wrap<i32>>` is finite.
+A required field `next: Grow<[T]>` in value declaration `Grow<T>`
+recurs regardless of argument growth. An empty phantom wrapper,
+ordinary object, array or enum boundary ends this containment walk.
+Recursive enums retain their existing rules. Termination of executable
+specialization, including all phantom arguments, is a separate requirement.
+An empty value has one possible value. A required field of type `!`
+makes the containing value uninhabited.
 
 ### Traits
 
@@ -1544,7 +1576,7 @@ remaining fields from base. `Player { ..base }` is also supported. Exactly one
 base expression may appear at the end, without a trailing comma. Unlike pattern
 rest, update `..` requires an operand; `..=` is not an update marker.
 
-The base must have the same nominal owned struct type and normalized type arguments.
+For either struct form, the base must have the same nominal owned struct type and normalized type arguments.
 No type-changing update, structural conversion, interface adaptation or host/view
 projection is implied. Every field must be accessible, including omitted fields
 and the all-overridden case. Duplicate/unknown fields remain errors. Without a

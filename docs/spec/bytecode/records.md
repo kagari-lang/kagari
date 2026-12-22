@@ -56,6 +56,7 @@ Type      = 00 Bool | 01 I8 | 02 I16 | 03 I32 | 04 I64
           | 13 Struct(key:Key) | 14 Enum(key:Key)
           | 15 Interface(key:Key outputs:[Binding])
           | 16 NativeObject(key:Key) | 17 Host(key:Key)
+          | 18 ValueStruct(key:Key)
 Binding   = member:S actual:T
 Slot      = 00 Value(type:T) | 01 Cell(payload:T)
 ```
@@ -71,6 +72,13 @@ expansion of type bodies is required. Reject a cycle in the type table
 itself. Range kind uses the [endpoint flags](instructions.md#ranges).
 Kind zero denotes the single parameterless RangeFull. Every other
 kind requires an integer element type.
+
+Tags 13 and 18 use the same struct symbol namespace. Across the
+graph every occurrence of a given struct owner and symbol must select
+one category, even with disjoint type arguments. This preserves one
+identity and storage contract for all uses of that declaration. A
+writer emits the category here once. Inferring it from writable bits
+would collapse immutable objects and identity-free values.
 
 **T2.** Concrete arguments distinguish applications such as
 `Box<i32>` and `Box<String>`. They also key installed services and
@@ -247,7 +255,7 @@ HostField = owner:T binding:S type:T rights:b
 
 **L1.** Each nominal type has one definition in its key's owner.
 Interfaces use View. Other nominal types use Layout. Its type selects
-exactly one shape, Struct for tag 13, Enum for 14, Service for 16 or
+exactly one shape, Struct for tags 13 and 18, Enum for 14, Service for 16 or
 17. Each module's `structs` and `enums` lists are operand tables of
 distinct T values of that kind. They can name imported layouts. Aliases
 must resolve to the same definition. Field and variant symbols are
@@ -255,6 +263,11 @@ unique within a definition. A variant shape byte is 0 unit (empty),
 1 positional or 2 named. Its ordinal is its tag. Preserve field and
 payload order. Tuple ordinals come from the type. Only a writable field
 accessible to the current owner can be stored through an instruction.
+
+Every tag 18 field must have writable = 0, including in unused layouts.
+Otherwise a field store could mutate a retained snapshot. Require the
+exact application for every referenced nominal, including phantom
+arguments, so type reconstruction and binding have complete definitions.
 
 **L2.** Layouts describe logical values. Derive tag storage, niche,
 stride, hidden fields, offsets, alignment, roots and frame representation
@@ -264,6 +277,11 @@ storage. Two simultaneously live tuple roots must survive collection.
 Recursive aggregates must terminate layout computation through a managed
 edge. A managed fallback preserves the same logical behavior. No
 producer-supplied pointer map or platform offset is authoritative.
+A ValueStruct is an ordered untagged product. T3 uses the reference
+bank regardless of its physical form. Derive root and niche eligibility
+from the actual product. The tag alone guarantees no non-null pointer.
+A cycle between Layout rows does not violate T1. Operations still
+require all input values. See [vectors](conformance.md#value-products).
 
 **L3.** A Service binds an exact installed type. Role 0 is a Host handle,
 1 traced Native object, 2 backing storage, 3 Future and 4 Task. Only role

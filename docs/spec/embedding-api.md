@@ -202,6 +202,12 @@ and [Serde](../../crates/kagari/examples/serde_interop.rs).
 
 ### Value collections
 
+The writable public-field Rust DTO mapping requires the exact ordinary
+struct category, including for zero fields. A same-path value struct
+does not satisfy it. Report `DtoSchema` on a schema mismatch even for
+an empty Marker. Scripts may use values behind scalar exports. Existing
+Host handle, loan, storage and access checks apply through nested fields.
+
 For direct `KagariValue` fields, owned calls and module callbacks, `Vec<T>`,
 `Box<[T]>`, `VecDeque<T>` and sets convert to packed `[T]`. Maps convert
 to `[(K, V)]`. Both tree and hash containers use their Rust iteration order.

@@ -196,7 +196,12 @@ are legal for immutable fields. A later store requires write access.
 A payload read checks the live tag before access. A cell
 operation requires A of Cell(B's value type). Ordinary payloads cannot
 store a Cell carrier. Moves and capture transfer preserve its identity.
-Identity inputs must each be a struct, Native object or array.
+MakeStruct and both GetStructField forms use the same operands for
+tags 13 and 18. Both SetStructField forms are invalid on tag 18 by
+L1. Whole-slot replacement uses existing stores. No update-base operand
+survives construction. Identity inputs must each be an ordinary struct
+(tag 13), Native object or array. Comparing a tag 18 container address
+would expose a representation choice.
 All writes to heap references require the collector's barrier.
 
 ## Statics

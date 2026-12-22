@@ -149,6 +149,13 @@ if the new helper returns 32. Replacing the containing function with
 
 ## Compatible declaration changes
 
+An installed struct declaration fixes its category across every
+application. A change of only `value` invalidates dependent source
+checks, including identity operators, and is incompatible with live
+publication. A new application must agree even without a reference to
+an older application. A body-only method edit preserves layout and
+existing snapshots under the ordinary call selection rules.
+
 For [reloadable script packages](#reload-scope)
 allow body fixes and compatible additions. Preserve the concrete contracts
 introduced by all successful publications of this installation. Compare

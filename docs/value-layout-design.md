@@ -3481,8 +3481,8 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 
 ### VL5. Explicit value structs
 
-**Design for implementation before step 20.** VS00 fixes existing tuple
-assignment. VS01–VS09 are planned. Only Script `value struct` declarations
+**Design for implementation before step 20.** VS00 and VS01 have landed locally.
+VS02–VS09 remain open. Only Script `value struct` declarations
 with `val` fields are in scope. The examples use proposed syntax.
 Prioritize compact storage and efficient whole-value replacement. Keep
 the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
@@ -3869,7 +3869,7 @@ previous handle and later successful patch checks.
 
 #### Delivery and validation
 
-VS00 passed local acceptance. Start VS01, then VS03 → VS04 → VS05.
+VS00 and VS01 passed local acceptance. Continue VS03 → VS04 → VS05.
 Run VS02 on existing tuples independently and join at VS06. Follow
 VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
 build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
@@ -3892,6 +3892,20 @@ parallel compiler entry point.
 | VS07 · Products and publication | Preserve nominal contracts, layout dependencies and permissions across incremental builds, libraries, SDK and reload. Check exact DTO authority and reflection. | Instantiate a private generic dependency without supplier source. Compare warm, reopened and forced builds. Check both P3 family cases, changed associated outputs and atomic failure. Publish a changed `shifted` body. Check current calls from a retained closure, a parked snapshot, old Vec storage and a map key. |
 | VS08 · Tools and activation | Enable complete forms together. Update formatter, diagnostics, lint, completion, hover, navigation, public docs, site examples and editor grammars. | Check, format twice and execute examples. Show `val` fields and whole replacement. Keep `value` legal as an identifier, ordinary `self` and ordinary struct identity. |
 | VS09 · Acceptance | Run matched layout, replacement and call controls. Remove temporary probes and superseded conversions. | Record costs, regressions and CI scope. Resolve required local failures. Move lasting contracts to specs and architecture, keep actionable limits on the roadmap and retire this sequence. |
+
+**VS01 contract.** The [source form](spec/syntax.md#value-structs)
+and [independent vectors](spec/bytecode/conformance.md#value-products)
+are the agreed target. The current frontend and reader do not yet
+accept the modifier or tag 18. The unused next nominal tag maps to
+the existing struct symbol, avoiding another category field in Layout.
+The T1/L1/I6 and P3 checks protect category, immutable backing, access
+and the installed family respectively. The [three records](spec/bytecode/records.md#3-concrete-types)
+use the existing construction, field and call operands. Reviewed
+the scalar and array cases against wire/types.rs and I6, including
+empty, recursive, mixed-family and inaccessible inputs. Keep wire
+versions and invalidate affected cached products on migration.
+Local document checks cover changed links, grammar and diff. Executable
+vectors belong to VS04. Full product and platform tests remain with CI.
 
 #### Compact layout and replacement acceptance
 

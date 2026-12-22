@@ -7,6 +7,45 @@ and [SDK controls](../../../crates/kagari/tests/artifact_features.rs)
 share the standalone input below. Offsets in the dump are hexadecimal
 **byte** offsets, excluded from the data. PC values count **words**.
 
+## Value products
+
+Independent record fragments use M0 and consecutive S indices for
+PlayerId, Point, View, value, x, y and data. Write the following type
+rows in order (hex bytes, excluding the outer count).
+
+```text
+08             U64
+03             I32
+0f 01          Array(T1)
+18 00 00 00    ValueStruct PlayerId
+18 00 01 00    ValueStruct Point
+18 00 02 00    ValueStruct View
+```
+
+Give M0 the three Struct layouts in T3, T4, T5 order with accessible
+fields (symbol, writable, type) respectively [(3,0,T0)],
+[(4,0,T1),(5,0,T1)] and [(6,0,T2)]. Use those types as the local
+struct operand list. MakeStruct at index 0 consumes one U64 and at
+1 consumes two I32 in declaration order. GetStructFieldScalar at
+(1,1) returns the second I32. MakeStruct at 2 consumes one array.
+GetStructFieldRef at (2,0) after a copy returns that same array.
+Repeat with PlayerId zero and all bits set inside Some. Both are live
+and distinct from None. No call or opcode encoding changes.
+
+* Change any writable bit to 1, even without instructions. L1 rejects
+  mutable backing. Keep 0 and try either field store. I6 rejects the
+  write. Making the data field inaccessible to an importing constructor
+  also fails I6, including when all inputs came from another View.
+* Substitute T3 for T4 in a Point receiver slot or compare two T4
+  identities. I6 rejects wrong layout selection or absent identity.
+  Changing all Point uses to tag 13 permits identity with the same
+  readonly fields. Mixing tags under one declaration fails T1.
+* Add an empty Phantom<T5> and remove the View definition. L1 rejects
+  the incomplete application. In a separate input use a single tag 18
+  type with no arguments whose one readonly field names that type.
+  An empty array of this type is valid under L2 with an indirect edge.
+  A self-index in the type arguments fails T1 before layout derivation.
+
 ## A complete standalone package
 
 A KPKG named `p` has one local module `p`, private ordinary function
