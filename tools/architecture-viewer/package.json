@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "snapshot": "node --experimental-strip-types scripts/snapshot.mjs",
-    "dev": "npm run snapshot && vite",
-    "build": "npm run snapshot && tsc --noEmit && vite build",
+    "extract": "uv run python scripts/extract.py",
+    "dev": "npm run extract && vite",
+    "build": "npm run extract && tsc --noEmit && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
