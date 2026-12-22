@@ -4461,6 +4461,14 @@ layout, incomplete completion and cross-line modifier inputs retain their
 authored bytes. Structure, Rust formatting, workspace Clippy and diff
 checks passed. Site build and editor host matrices remain with CI.
 
+**VS08 review.** Applying a multi-word keyword over the modifier in
+`pub value struct Items<T>` produced `value struct struct` in the
+analyzer completion test. Offer the single modifier like `native`.
+The test now applies the edit to the whole fixture. Both affected
+completion tests passed. A CLI variant checking array and Vec identity
+alongside the marker returned 42. The site now identifies all three
+objects. The four local checks passed.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

@@ -24,6 +24,23 @@ const SCOPES: &str = include_str!("../../../tests/fixtures/lsp/completion-scope-
 fn incomplete_nested_receiver_offers_accessible_fields_and_trait_methods() {
     let (file, view) = analyze(ITEMS);
     let queries = view.queries();
+    let modifier = ITEMS.find("value struct").unwrap() + "value".len();
+    let module = queries
+        .completion(file, modifier, None, &Default::default())
+        .unwrap()
+        .unwrap();
+    let keyword = module
+        .candidates
+        .iter()
+        .find(|item| item.kind == CompletionKind::Keyword && item.label.starts_with("value"))
+        .unwrap();
+    let mut edited = ITEMS.to_owned();
+    edited.replace_range(
+        module.replacement.start..module.replacement.end,
+        keyword.insertion.as_ref().unwrap_or(&keyword.label),
+    );
+    assert_eq!(edited, ITEMS);
+
     let cursor = ITEMS.find("container.items.").unwrap() + "container.items.".len();
     let list = queries
         .completion(file, cursor, None, &Default::default())
@@ -117,13 +134,6 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             .unwrap()
             .unwrap()
     };
-    let module = complete("struct Record", 0);
-    assert!(
-        module
-            .candidates
-            .iter()
-            .any(|item| { item.label == "value struct" && item.kind == CompletionKind::Keyword })
-    );
     let expression = complete("Some(count)", 0);
     let offered = |label, kind| {
         expression
@@ -147,7 +157,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
     ] {
         assert!(offered(name, kind), "missing {name}");
     }
-    assert!(!offered("value struct", CompletionKind::Keyword));
+    assert!(!offered("value", CompletionKind::Keyword));
     assert!(!offered("Double", CompletionKind::Function));
     assert!(!offered("hidden", CompletionKind::Function));
 
