@@ -3887,9 +3887,11 @@ Cargo jobs, Std, release MIR, wrapping arithmetic and a fresh stripped
 image per engine. Extend the [update workload](../crates/kagari/tests/fixtures/measurements/value-products.kgr)
 in a temporary SDK example with separate `fn(n: u64) -> i32` entries
 for each operation. Use a fresh actor per entry, warm at 128, observe
-0 and 1024 updates under the diagnostic features above. Time a separate
-release process without counters at 32768 updates, once per entry.
-Use the same inlining switch as the call experiment. Each time includes
+0 and 1024 updates with `stdlib,jit-entry-counts,kagari-runtime/jit-dump`
+in the optimized dev profile. Time a separate release process with
+`stdlib,jit` at 32768 updates, once per entry. Both builds also enable
+`kagari-codegen-cranelift/jit-call-controls` and use the same inlining
+switch as the call experiment. Each time includes
 one invocation, setup, the loop and reading the final and saved values.
 Small differences in these single samples are inconclusive.
 
@@ -4056,12 +4058,16 @@ per application, down from two. JIT had 0 / 43 surviving private calls and 0 / 4
 allocations of 16 B. The latter carrier cost is specific to surviving
 nested calls and does not change inline element storage.
 
+The load column uses the JIT process. The VM link and execution times
+for the two application counts come from the direct staging rerun.
+The original VM links took 365 and 1235 µs respectively.
+
 | Input | Source through encode µs | KBC B | Load µs | VM link µs | JIT link / included build µs | Machine / table B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Derive | 167282 | 25752 | 2418 | 1477 | 109529 / 106933 | 166582 / 41020 |
 | Hand | 165202 | 25790 | 2432 | 1311 | 108189 / 105803 | 166353 / 41020 |
-| 16 applications | 30751 | 2584 | 665 | 365 | 6888 / 6164 | 13987 / 4640 |
-| 128 applications | 51181 | 19425 | 2363 | 1235 | 58852 / 56198 | 130520 / 36584 |
+| 16 applications | 30751 | 2584 | 665 | 540 | 6888 / 6164 | 13987 / 4640 |
+| 128 applications | 51181 | 19425 | 2363 | 1210 | 58852 / 56198 | 130520 / 36584 |
 | 32 fields, generic | 30783 | 1539 | 491 | 236 | 2283 / 1887 | 1852 / 500 |
 | 256 fields, generic | 39069 | 9584 | 836 | 340 | 5376 / 4772 | 9099 / 524 |
 
@@ -4198,7 +4204,7 @@ JIT difference visible for the shared dispatch and code layout study.
 
 The [library unit test](../crates/kagari-cli/tests/libraries.rs) removes the source
 of the supplier and intermediate package. Only the consumer knows
-Player. Private Claim<Player>::grant produces the public Award with
+`Player`. Private `Claim<Player>::grant` produces the public `Award` with
 points 42 and equal derived keys. Warm and reopened caches matched
 forced fingerprints and all package bytes across derive, field, equality
 body, category and associated output edits, including i32 → i64.
