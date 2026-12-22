@@ -4188,6 +4188,15 @@ including growth, failed reserve, callback effects and entry count
 checks. This confirms actual entries, with allocation slopes and
 individual generated operations still to inspect at VS06.
 
+The independent recheck confirmed the constructor selection and
+bitmap move paths. A separate VM review found two exports for a cold
+StoreStaticRef supplied directly by Compact. Ordinary source initializes
+before the RHS. The rewritten standalone store now retains its frame
+snapshot until the cell is ready. The initializer sees 0 live bytes
+instead of 32, with one construction, two store attempts and both words
+rooted after GC. Default and cancellation-enabled static, Host storage
+and JIT failure/poison controls passed.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

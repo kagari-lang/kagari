@@ -1,0 +1,10 @@
+value struct Pair {
+    val x: i32,
+    val y: i32,
+}
+
+static var SAVED: Pair = Pair { x: 1, y: 2 };
+
+pub fn replace() {
+    SAVED = Pair { x: 3, y: 4 };
+}

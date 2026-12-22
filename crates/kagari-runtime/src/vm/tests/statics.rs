@@ -1,5 +1,6 @@
 use crate::{code::tests::patch, compact::patch::Error};
 use kagari_bytecode::{
+    edit::rewrite,
     patch::Error as PatchError,
     verify::{Rule, VerifyError},
 };
@@ -15,7 +16,7 @@ use crate::{
 use super::{
     CallFrame, CancellationToken, CompactProgram, Execution, ExecutionError, Fault, GcHeap, Opcode,
     RuntimeLimits, Scratch, SharedProgram, StagedProgram, Value, VerifiedCompactProgram, Vm,
-    assert_idle, compile_as, compile_draft,
+    assert_idle, compile_as, compile_draft, verify,
 };
 
 const RELOAD: &str = include_str!("../../../tests/fixtures/compact-kernel-static-reload.kgr");
@@ -308,6 +309,55 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
         Err(ExecutionError { fault: Fault::StaticFailed { failure, .. }, .. })
         if failure.to_string() == "compact execution cancelled")
     );
+}
+
+#[test]
+fn cold_static_store_materializes_the_evaluated_product_only_at_commit() {
+    let cancel = CancellationToken::default();
+    let mut draft = compile_draft(
+        "compact-static-product.kgr",
+        include_str!("../../../tests/fixtures/compact-static-product.kgr"),
+        &cancel,
+    );
+    let entry = identity(&draft, "replace");
+    let body = draft
+        .functions
+        .iter_mut()
+        .find(|body| body.identity == entry)
+        .unwrap();
+    // Source assignment forces initialization before the RHS. Independent
+    // Compact can instead make the store itself the first access.
+    rewrite(body, &cancel, |op| {
+        if op.opcode == Opcode::LoadStaticRef {
+            vec![]
+        } else {
+            vec![(op.opcode, op.operands)]
+        }
+    })
+    .unwrap();
+    let image = StagedProgram::link(verify(draft), &cancel).unwrap();
+    let replace = image.bind_named(&entry).unwrap();
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut constructions = 0;
+    let mut stores = 0;
+    let mut before_init = None;
+    observed(&mut vm, &replace, &cancel, |heap, _, frame, op| {
+        if matches!(frame.destination(), ReturnTo::Static(_)) {
+            before_init.get_or_insert(heap.live_bytes());
+        } else if op == Opcode::MakeStruct {
+            constructions += 1;
+        } else if op == Opcode::StoreStaticRef {
+            stores += 1;
+        }
+    })
+    .unwrap();
+    assert_eq!((constructions, stores), (1, 2));
+    assert_eq!(before_init, Some(0), "the parked input stays in its frame");
+    // SAFETY: the VM is idle and the static bank roots the committed pair.
+    unsafe {
+        vm.heap.collect(&[]).unwrap();
+        assert_eq!(vm.heap.scalars(vm.heap.static_root(0)).unwrap(), [3, 4]);
+    }
 }
 
 #[test]

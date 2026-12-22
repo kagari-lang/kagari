@@ -263,6 +263,7 @@ impl Execution<'_> {
                 }
                 // Script calls and Await commit their results at the receiving
                 // frame. Their logical destinations still protect old roots.
+                // StoreStaticRef exports its input only after initialization.
                 let mut completion = None;
                 if let Some(access) = body.access(pc)
                     && !matches!(
@@ -273,6 +274,7 @@ impl Execution<'_> {
                                 | Opcode::CallInterface
                                 | Opcode::CallHelper
                                 | Opcode::Await
+                                | Opcode::StoreStaticRef
                         )
                     )
                 {

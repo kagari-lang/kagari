@@ -141,17 +141,16 @@ impl Execution<'_> {
             Opcode::LoadString | Opcode::LoadStringWide => {
                 self.scratch.refs[r(instruction.a())] = body.literal_slot(instruction.index());
             }
-            op @ (Opcode::LoadStaticScalar
+            Opcode::LoadStaticScalar
             | Opcode::LoadStaticRef
             | Opcode::StoreStaticScalar
-            | Opcode::StoreStaticRef) => {
+            | Opcode::StoreStaticRef => {
                 let floor = self.scratch.frames.len();
-                let (slot, reg) = (instruction.index(), instruction.a());
-                if !self.access_static(frame, op, slot, reg, true)? {
+                if !self.access_static(frame, &instruction, None)? {
                     self.finish_jit_child(floor, origin)?;
                     // The initializer committed its cell, not the parked access.
                     // Do not replay generated code or rematerialize store inputs.
-                    if !self.access_static(frame, op, slot, reg, true)? {
+                    if !self.access_static(frame, &instruction, None)? {
                         return Err(Fault::InvalidEntry);
                     }
                 }

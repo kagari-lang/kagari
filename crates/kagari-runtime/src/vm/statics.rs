@@ -1,12 +1,12 @@
 use std::{iter, sync::Arc};
 
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use thiserror::Error;
 
 use crate::{
-    code::{BodyIndex, CodeLease},
+    code::{BodyIndex, CodeLease, PreparedFunc},
     heap::GcHeap,
 };
 
@@ -101,15 +101,16 @@ impl Execution<'_> {
     pub(super) fn access_static(
         &mut self,
         frame: CallFrame,
-        op: Opcode,
-        slot: u32,
-        reg: u32,
-        from_native: bool,
+        instruction: &PreparedInstruction,
+        vm_body: Option<&PreparedFunc>,
     ) -> Result<bool, Fault> {
+        let op = instruction.opcode();
+        let slot = instruction.index();
+        let reg = instruction.a() as usize;
         let cell = &mut self.statics.cells[slot as usize];
         match cell {
             Cell::Cold => {
-                self.admit_static(frame, slot, from_native)?;
+                self.admit_static(frame, slot, vm_body.is_none())?;
                 return Ok(false);
             }
             Cell::Initializing => {
@@ -126,7 +127,7 @@ impl Execution<'_> {
                 });
             }
             Cell::ReadyScalar(bits) => {
-                let register = frame.scalar_base as usize + reg as usize;
+                let register = frame.scalar_base as usize + reg;
                 match op {
                     Opcode::LoadStaticScalar => self.scratch.scalars[register] = *bits,
                     Opcode::StoreStaticScalar => *bits = self.scratch.scalars[register],
@@ -134,13 +135,18 @@ impl Execution<'_> {
                 }
             }
             Cell::ReadyRef => {
-                let register = frame.ref_base as usize + reg as usize;
+                let register = frame.ref_base as usize + reg;
                 match op {
                     Opcode::LoadStaticRef => {
                         self.scratch.refs[register] = self.heap.static_root(slot)
                     }
                     Opcode::StoreStaticRef => {
-                        let value = self.scratch.refs[register];
+                        // A parked VM store keeps its input in the caller's
+                        // frame. Generated code already exported a rooted slot.
+                        let value = match vm_body {
+                            Some(body) => self.reference_result(frame, body, reg)?,
+                            None => self.scratch.refs[register],
+                        };
                         if value.is_null() {
                             return Err(Fault::InvalidStaticValue(slot));
                         }
