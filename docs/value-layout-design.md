@@ -4340,6 +4340,86 @@ Structure, formatting, workspace all-target Clippy and diff checks passed.
 VM, AOT and portable record semantics did not change. The full suite and
 other platform and feature combinations remain CI scope.
 
+#### Register return experiment for small scalar groups
+
+At `f5ceddbad`, isolate the return convention from the preceding dispatch
+and placement changes. Keep this as a measurement, with no production
+ABI change. Use the same machine, toolchain, release profile, warm Cargo
+cache, default jobs, CPU 10 and ROM checks as above. Randomize on/off
+order within each process pair using one executable and identical KBC.
+Select the variant before JIT compilation. Time execution separately
+from loading, assembly, verification and media.
+
+Cranelift 0.137.5 [x64 return registers](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/codegen/src/isa/x64/abi.rs)
+let the private Fast convention use RAX for data and RDX for control.
+[Rust 1.90 x86-64 ABI classification](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_target/src/callconv/x86_64.rs)
+also groups small aggregate fields by register capacity. Kagari must
+preserve the failure origin, pending-frame protocol and Runtime's
+canonical words. The isolated backend omitted the reply pointer only
+for framed private cores returning two root-free components each
+fitting a 32-bit lane. It joined the zero-extended low bits and the
+second lane shifted left by 32. The private caller unpacked the word
+on success. The C adapter and published-frame finish path reconstructed
+the two original words, including signed i32 extension. Failure retained
+the original trap payload. Exported leaves and fallback calls kept the
+existing handoff. The cold path still needs stack space.
+
+**Isolate a surviving call.** Generate a checked release value pair.
+For nonnegative `i`, return `((i & 1023) - 512, (i & 1) == 0)`.
+For negative inputs call the same helper on `-i` and negate the low
+field. For the integer pair use `(i & 1) - 1` and test for -1.
+Call with `-(i + 1)` in a loop starting at zero. Subtract the low
+field when the flag is true and add it otherwise. The one-field controls
+subtract the low field unconditionally or subtract one only on true.
+All four sums must equal `-n / 2` for n a multiple of 1024. Check
+signed boundary inputs, the overflow at `i32::MIN`, fault location and
+successful reuse after the trap against the VM. In separate builds with
+`jit-entry-counts`, confirm one outer entry and 4,194,304 private calls
+per batch under normal inlining. Positive inputs alone allowed full
+inlining and gave just one entry, so exclude those timings.
+
+Median of six process medians, each from seven batches after warmup.
+Each of the six paired comparisons improved for each row. Times cover
+the loop and caller as well as the callee.
+
+| Fields consumed | Pointer ns/iteration | Register ns/iteration | Reduction |
+| --- | ---: | ---: | ---: |
+| i32 and bool | 2.3515 | 2.2228 | 5.5% |
+| Two i32s | 2.3828 | 2.2052 | 7.5% |
+| Low i32 only | 2.4904 | 2.3239 | 6.7% |
+| Flag only | 2.3117 | 2.1893 | 5.3% |
+
+**Application check.** Five process pairs with five fresh actors per
+ROM per process gave the following pooled medians. The unchanged
+ordinary and GB controls used two pairs each. Every state and media
+comparison passed. The separate counter build gave 10,383,299 and
+10,361,251 total native entries including the outer call for value and
+tuple in both modes.
+
+| Input | Pointer ms/step | Register ms/step |
+| --- | --- | --- |
+| Value | 0.9235 / 0.9471 | 0.9169 / 0.9406 |
+| Tuple | 0.9143 / 0.9319 | 0.9126 / 0.9351 |
+| Indexed LDA then JMP | 0.7301 | 0.7208 |
+| JMP alone | 0.7434 | 0.7447 |
+| Ordinary | 0.9131 / 0.9420 | 0.9044 / 0.9317 |
+| GB | 0.3424 / 0.3266 | 0.3416 / 0.3239 |
+
+The indexed loop improved in all five pairs. Neither real value ROM
+improved consistently. Paired changes ranged from -3.3% to +2.6% and
+-2.8% to +3.8%. Even the ordinary control moved by about 1% with
+unchanged code sizes. The value image shrank from 1,503,996 to
+1,502,877 B, including a 1,096 B reduction in the dispatch core.
+The diagnostic VCode for `addr_absx` replaced the two reply stores
+with shift and OR. At the measured mixed-loop delta of 0.129 ns, a
+hypothetical 14,120 calls would save about 1.8 µs over 60 steps.
+This scale estimate cannot predict a different caller's register
+pressure or layout. The experiment supports a local benefit for frequent
+surviving calls. It leaves the small residual real-ROM gap unexplained.
+A production change would need the shared handoff owner to select the
+representation and dedicated published-return, reentry and reload
+coverage. Keep the current contract pending broader evidence.
+
 #### Integration coverage and limits
 
 The [library unit test](../crates/kagari-cli/tests/libraries.rs) removes the source
