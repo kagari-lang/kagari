@@ -58,7 +58,6 @@ impl Execution<'_> {
             // A VM constructor supplies one slot per capture. Encode only
             // the immutable tail, leaving every source live until publication.
             let all = &self.scratch.refs[ref_start..ref_start + prefix + layouts.len()];
-            self.check_parkable(all, false)?;
             let mut edges = Vec::new();
             edges
                 .try_reserve_exact(refs)
@@ -68,9 +67,23 @@ impl Execution<'_> {
                 .try_reserve_exact(scalars)
                 .map_err(|_| Fault::AllocationFailure)?;
             words.extend_from_slice(&self.scratch.scalars[scalar_start..scalar_start + at]);
-            for (&layout, &input) in layouts.iter().zip(&all[prefix..]) {
+            for (i, (&layout, &input)) in layouts.iter().zip(&all[prefix..]).enumerate() {
                 self.check_cancel()?;
-                let parts = self.components(layout, input)?;
+                let parts = if input.is_null() {
+                    let map = self
+                        .body(frame)
+                        .values
+                        .as_ref()
+                        .ok_or(Fault::InvalidCallable)?;
+                    let stage = map.stage(bases[0] as usize + prefix + i);
+                    let start = frame.absolute(stage.start);
+                    Components::read(layout, &self.scratch.scalars[start.scalars..], || {
+                        self.scratch.refs[start.roots]
+                    })
+                    .ok_or(Fault::InvalidCallable)?
+                } else {
+                    self.components(layout, input)?
+                };
                 if let Some(root) = parts.root {
                     edges.push(root);
                 }
@@ -79,6 +92,7 @@ impl Execution<'_> {
             if [edges.len(), words.len()] != [refs, scalars] {
                 return Err(Fault::InvalidCallable);
             }
+            self.check_parkable(&edges, false)?;
             // SAFETY: all original inputs still root their component edges,
             // and allocation cannot collect after the poll above.
             let object = unsafe { self.heap.alloc_callable(target, &edges, &words) }?;

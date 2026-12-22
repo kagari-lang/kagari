@@ -278,9 +278,21 @@ impl Frame {
             cancel.check()?;
             let mut inputs = Vec::new();
             if let Outgoing::Consume { id, .. } = role.outgoing {
-                for (slot, layout) in flow.operands.staging_sources(id) {
+                // Exact closure bodies share the creator's selected capture
+                // layout. Leave compatible suffixes in their rooted stages.
+                let captures = match op.operands {
+                    Operands::MakeClosure { target, .. } => product
+                        .groups(FunctionRef::new(target as usize))
+                        .filter(|group| group.capture_at().is_some())
+                        .map_or(&[][..], |group| group.incoming()),
+                    _ => &[],
+                };
+                let prefix = usize::from(flow.operands.window(id).0.counts[0]) - captures.len();
+                for (i, (slot, layout)) in flow.operands.staging_sources(id).enumerate() {
                     cancel.check()?;
-                    if self.home(usize::from(layout)).is_some() {
+                    if let Some(home) = self.home(usize::from(layout))
+                        && (i < prefix || home.layout.transport != Some(captures[i - prefix]))
+                    {
                         inputs.push(Input {
                             cell: (self.homes.len() + usize::from(slot)) as u16,
                             layout,

@@ -622,7 +622,7 @@ impl VerifiedCompactProgram {
     /// provider and only those single-range iterator entries whose complete
     /// direct pull and complete dependency chains match the official image.
     /// For native projection, `named` additionally identifies
-    /// wire bodies accessible through earlier exported handles or function
+    /// wire bodies accessible through earlier named Script function
     /// values. These keep their declared external calling convention.
     /// The borrow cannot return an owned seal with
     /// these installation-specific choices to an artifact writer or a new link.

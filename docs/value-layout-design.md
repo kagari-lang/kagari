@@ -4331,6 +4331,27 @@ the managed boundary. No AOT allocation or non-Windows execution claim.
 Fixture formatting, structure, workspace formatting, Clippy and diff
 checks passed. Exhaustive coverage stays in CI.
 
+**VS06 review, captured arguments.** Independent reviews checked the
+machine lowering, aggregate projection and mixed handoff. Reproduced
+a VM closure factory called by JIT boxing a Point at MakeClosure and
+immediately extracting its two words. Frame binding now keeps matching
+captured suffixes staged. The closure constructor reads their banks
+before publishing, checking retention on the final edges, including
+mixed roots. Managed prefix and incompatible conversions remain.
+Corrected the comment on previous named Script values.
+
+With VS06 diagnostics, inhibited expansion and a warmed call, return
+`|extra| p.x + p.y + extra` with (40,1) then call with 1. The identical
+705 B KBC went from 2 allocations / 64 B to just the 32 B callable.
+Capturing an i32 triple, a one-word wrapper and an ordinary scalar
+went from 3 / 96 B to 1 / 48 B. Both returned 42 on all five routes.
+VM-only closure storage still uses declared managed captures (2 / 48
+and 3 / 80 respectively). Six retained, dynamic and tiered closure
+checks plus structure, formatting, Clippy and diff passed. Rechecked
+named values, method entries and three actual AOT controls on the
+stage commit. The remaining review finding concerns repeated child
+enumeration during transport selection.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results
