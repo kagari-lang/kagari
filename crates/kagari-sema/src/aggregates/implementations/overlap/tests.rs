@@ -1,4 +1,7 @@
-use super::{Candidate, ImplementationSignature, ProviderCandidates, compare, overlap_head};
+use super::{
+    Candidate, ImplementationSignature, ProviderCandidates, compare, local::LocalHeaders,
+    overlap_head,
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -58,6 +61,26 @@ fn overlap_buckets_keep_projection_and_over_budget_conflicts_in_source_order() {
     ];
     let cancel = CancellationToken::default();
     assert!(overlap_head(&left[1], &cancel).unwrap().is_none());
+    // Local admission precedes the provider index. An invalid shape must
+    // still conflict across disjoint receivers, in either declaration order.
+    for (a, b) in [
+        (&left[0], &left[1]),
+        (&left[1], &left[0]),
+        (&right[2], &left[0]),
+        (&left[0], &right[2]),
+    ] {
+        let mut local = LocalHeaders::default();
+        assert!(
+            !local
+                .conflicts(&a.trait_type, &a.for_type, &cancel)
+                .unwrap()
+        );
+        assert!(
+            local
+                .conflicts(&b.trait_type, &b.for_type, &cancel)
+                .unwrap()
+        );
+    }
     let left = provider(&left, &cancel);
     let right = provider(&right, &cancel);
     assert_eq!(

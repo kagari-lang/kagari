@@ -3,16 +3,18 @@
 //! `typeck::interfaces`, independently of local or imported declaration origin.
 
 use crate::{
+    aggregates::implementations::overlap::local::LocalHeaders,
     declarations::Declarations,
     resolver::resolved::ResolvedName,
     typeck::{constraints, table::TypeTable, ty::display_type},
 };
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{hir::item::Item, lower::LoweredModule};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
     ownership::trait_impl_orphan_error,
-    ty::{NominalTy, Ty, TyKind, matching::impl_headers_overlap},
+    ty::{Ty, TyKind},
 };
 use smallvec::SmallVec;
 
@@ -21,9 +23,11 @@ pub(super) fn validate_trait_surface(
     declarations: &Declarations,
     table: &mut TypeTable,
     diagnostics: &mut SmallVec<[Diagnostic; 4]>,
-) {
-    let mut seen_impls: Vec<(NominalTy, Ty)> = Vec::new();
+    cancel: &CancellationToken,
+) -> Result<(), Cancelled> {
+    let mut seen_impls = LocalHeaders::default();
     for impl_block in &lowered.module.headers.impls {
+        cancel.check()?;
         let Some(reference) = &impl_block.trait_ref else {
             continue;
         };
@@ -94,10 +98,7 @@ pub(super) fn validate_trait_surface(
             );
             continue;
         }
-        if seen_impls.iter().any(|(declaration, previous)| {
-            declaration.declaration == id.declaration
-                && impl_headers_overlap(previous, &declaration.arguments, &for_ty, &id.arguments)
-        }) {
+        if seen_impls.conflicts(&id, &for_ty, cancel)? {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
                     trait_name: trait_name.to_string(),
@@ -108,7 +109,6 @@ pub(super) fn validate_trait_surface(
             );
             continue;
         }
-        seen_impls.push((id.clone(), for_ty.clone()));
 
         let standard = Protocol::from_definition(&id.declaration);
         if standard.is_some_and(|kind| {
@@ -180,4 +180,5 @@ pub(super) fn validate_trait_surface(
             methods,
         );
     }
+    Ok(())
 }

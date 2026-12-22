@@ -362,7 +362,13 @@ pub(crate) fn check_signatures(
         &mut diagnostics,
         cancel,
     );
-    validate_trait_surface(lowered, declarations, &mut type_table, &mut diagnostics);
+    validate_trait_surface(
+        lowered,
+        declarations,
+        &mut type_table,
+        &mut diagnostics,
+        cancel,
+    )?;
     for item in &lowered.module.headers.consts {
         cancel.check()?;
         if item.owner.is_none()

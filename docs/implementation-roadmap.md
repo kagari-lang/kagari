@@ -413,13 +413,11 @@ does not change step dependencies. Keep 05–06 separate.
    Keep external syntax, declaration, dependency and stale-pair rejection
    until the new consumer proves equivalent admission.
 4. **Expose independent work before raising jobs (13–15).** The
-   [scheduler](../crates/kagari-sema/src/db/views/schedule.rs) saw
-   zero ready packages with ten jobs at 100k. All 315 file tasks fell
-   into the serial residual. Splitting only ready packages would
-   miss this graph. First isolate the cyclic component and release
-   its consumers when the component completes. Prove equivalence with
-   serial checks on legally cyclic snapshots before changing readiness.
-   Test file tasks after shared signatures and constants. Retain one
+   original package scheduler had zero ready packages with ten jobs
+   at 100k. All 315 files fell into the serial residual. The
+   [prepared file queue](../crates/kagari-sema/src/db/views/schedule.rs)
+   can now run independent bodies after signatures, imports and constants
+   settle, including members of legally cyclic snapshots. Retain one
    concrete-demand owner and distribute independent lowering and MIR
    only after inputs settle. [Go 1.23](https://github.com/golang/go/blob/go1.23.0/src/cmd/compile/internal/gc/compile.go#L86-L186)
    gives longer bodies priority. Compare that ordering against measured
@@ -774,23 +772,18 @@ budgets and graph checks remain. The [19 control](scale-audit/g-libraries.md#ste
 
 [The shared worker and module controls](scale-audit/e-parallel.md#steps-1314--module-workers)
 cover 13–14. Previously the Core/Alloc cycle left 315 modules serial.
-Six components now release their consumers on completion, including
-fully prechecked groups. The caller counts against the job limit and
-nested batches drain on that worker. Four jobs reduced the observed
-dispatch interval from 1.467 s to 0.474 s with identical KAPP bytes.
-Use four as a representative setting on this host. SDK callers keep
-the serial default. The full job sweep is outside quick measurements.
-
-[Project workers](spec/toolchain-tools.md#project-check-workers) release
-independent files after their supplier components finish. The
-[scheduler](../crates/kagari-sema/src/db/views/schedule.rs) uses a serial
-path at one job. Preserve checks for prechecked suppliers, cancellation
-and ordered failure. Retain the wider job sweep and skewed supplier
-controls for the extended study.
+The intermediate component scheduler reduced the observed dispatch
+interval from 1.467 s to 0.474 s at four jobs with identical KAPP bytes.
+[Project workers](spec/toolchain-tools.md#project-check-workers) now
+claim [prepared files](../crates/kagari-sema/src/db/views/schedule.rs)
+directly. The caller counts against the job limit and nested batches
+drain on that worker. SDK callers keep the serial default. Retain the
+wider job sweep for the extended study.
 
 [Step 15](scale-audit/e-parallel.md#step-15--ordered-work-after-instance-admission)
-shares the allowance across MIR and offline code generation.
-Each worker holds at most one unpublished result. Windows serial and
+shares the allowance across MIR and offline code generation. Independent
+functions can now run across modules. Each verification or object worker
+holds at most one unpublished result. Windows serial and
 four-job outputs matched including the DLL. The earlier preparation
 peak remains. See [the object handoff](scale-audit/k-backends.md#step-15--offline-handoff).
 
@@ -1018,6 +1011,36 @@ inputs in the compiler boundary.
    Clippy and diff checks passed. Final correctness probes overlapped
    other builds and supply no timing comparison. Full tests and platform
    matrices remain with CI.
+4. **Simplify scheduling and trait checks · 07, 13–15.**
+   **Locally verified.** The [file queue and MIR controls](scale-audit/e-parallel.md#prepared-files-and-function-distribution)
+   support removing the second package graph after signature, import
+   and constant preparation. In the eight-package chain, 59 prepared
+   files could start immediately, up from 18. Keep semantic dependency
+   resolution, supplier failure, staged publication and ordered diagnostics.
+
+   As in [Go 1.23](https://github.com/golang/go/blob/go1.23.0/src/cmd/compile/internal/gc/compile.go#L108-L186),
+   admit identities before distributing functions. Kagari claims in
+   module and function order so an earlier failure is already in flight.
+   Share immutable layout indexes only while active. Join function passes
+   before ordered module verification under the same job allowance.
+   Adding one unused function in a sibling no longer reduces participation
+   from four workers to two. More active functions can increase concurrent
+   scratch. Keep the job limit and the serial developer trace. No elapsed
+   time or process memory claim.
+
+   [Local trait admission](scale-audit/b-sema.md#authored-implementation-pairs)
+   combines [rustc 1.85's receiver and blanket grouping](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/ty/trait_def.rs#L89-L167)
+   with a first-argument index for closed receivers. The 4,097 disjoint
+   tags added zero local pair comparisons, down from 8,390,656. Keep
+   unknowns, projection uncertainty, shared binder checks and independent
+   external admission. Zero-argument traits omit the unused input bucket.
+
+   Serial and four-job products and supplier diagnostics matched.
+   Focused checks covered cache selection, prechecked cycles, cancellation
+   before publication and retry, worker panic and first error, trait
+   bounds and malformed shapes, Host callbacks and update evidence.
+   Structure, formatting, workspace Clippy and diff checks passed.
+   Full tests, wider job sweeps and platform coverage remain with CI.
 
 ### Scale and sustained operation
 

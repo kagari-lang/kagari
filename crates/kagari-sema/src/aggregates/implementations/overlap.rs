@@ -29,6 +29,7 @@ use kagari_types::ty::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
 
+pub(crate) mod local;
 #[cfg(test)]
 mod tests;
 

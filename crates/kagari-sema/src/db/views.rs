@@ -1,7 +1,7 @@
 mod schedule;
 mod signature_preparation;
 
-use self::{schedule::Schedule, signature_preparation::SignaturePreparation};
+use self::signature_preparation::SignaturePreparation;
 use super::{
     SemanticReuse, SignatureReuse, SourceReuse,
     declarations::{ModuleEntry, finish_declarations},
@@ -170,7 +170,7 @@ impl ProjectData {
     fn analyze_modules(
         &self,
         files: impl IntoIterator<Item = FileId>,
-        schedule: Option<Schedule<'_>>,
+        jobs: NonZeroUsize,
         update: Option<&UpdatePlan<'_>>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
@@ -190,7 +190,7 @@ impl ProjectData {
             return Ok(());
         }
         let signatures = self.signature_facts(cancel)?;
-        let mut environments = signatures.body_environments(
+        let environments = signatures.body_environments(
             &selected,
             self.inputs.const_limits(),
             |id| self.supplied(id),
@@ -213,18 +213,8 @@ impl ProjectData {
         };
         observe::peak("sema.prepared", environments.len());
         let _stage = observe::span("sema.dispatch");
-        let completed = if let Some(schedule) = schedule.filter(|_| selected.len() > 1) {
-            schedule.run(environments, check, cancel)?
-        } else {
-            let mut completed = Vec::with_capacity(selected.len());
-            for id in selected {
-                let environment = environments
-                    .remove(&id)
-                    .expect("requested module environment");
-                completed.push((id, check(id, environment)?));
-            }
-            completed
-        };
+        debug_assert_eq!(environments.len(), selected.len());
+        let completed = schedule::run(jobs, environments, check, cancel)?;
         observe::peak("sema.staged", completed.len());
         #[cfg(test)]
         checkpoint(Checkpoint::Publish);
@@ -506,7 +496,8 @@ impl ProjectView {
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
-        self.0.analyze_modules(files, None, None, cancel)
+        self.0
+            .analyze_modules(files, NonZeroUsize::MIN, None, cancel)
     }
 
     pub(crate) fn analyze_program(
@@ -520,8 +511,7 @@ impl ProjectView {
         let files = order
             .iter()
             .map(|id| graph.node(id).expect("ordered graph node").file);
-        let schedule = Schedule::new(graph, order, jobs);
-        self.0.analyze_modules(files, schedule, update, cancel)
+        self.0.analyze_modules(files, jobs, update, cancel)
     }
 }
 
@@ -547,7 +537,12 @@ impl ProjectData {
             .modules
             .iter()
             .filter(|(_, module)| include(module.source().origin_id()));
-        self.analyze_modules(selected.clone().map(|(id, _)| *id), None, None, cancel)?;
+        self.analyze_modules(
+            selected.clone().map(|(id, _)| *id),
+            NonZeroUsize::MIN,
+            None,
+            cancel,
+        )?;
         for (_, module) in selected {
             cancel.check()?;
             diagnostics
@@ -672,7 +667,7 @@ impl<'a> ModuleView<'a> {
         cancel: &CancellationToken,
     ) -> Result<&'a AnalysisResult<AnalyzedModule>, AnalysisError> {
         self.project
-            .analyze_modules([self.source().id()], None, None, cancel)?;
+            .analyze_modules([self.source().id()], NonZeroUsize::MIN, None, cancel)?;
         Ok(self.entry.checked.get().expect("completed module"))
     }
 

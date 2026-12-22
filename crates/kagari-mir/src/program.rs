@@ -38,7 +38,6 @@ use kagari_base::{
         references::DefinitionReferenceError,
     },
     observe,
-    parallel::try_for_each_ordered,
 };
 use kagari_exec::{
     abi::representation::semantic_representation,
@@ -363,31 +362,8 @@ fn link_program(
         updates::verify(&input_refs, &update_evidence, &listings, cancel)
             .map_err(|cause| error(&root, update_error(cause)))?;
     }
-    // Concrete identities and update evidence are fixed. Workers own
-    // disjoint modules and the linker receives seals in original order.
-    // A single module passes the entire allowance to its function pass.
-    let optimize = |input: OptimizationInput, allowance| {
-        let identity = input.module().identity.clone();
-        input
-            .run(overflow, allowance, cancel, verify_mir)
-            .map(|result| result.module)
-            .map_err(|cause| error(&identity, ProgramErrorKind::Verification(cause)))
-    };
-    if pending.len() == 1 {
-        let input = pending.pop().expect("one module");
-        modules.push(optimize(input, jobs)?);
-    } else {
-        let workers = try_for_each_ordered(
-            jobs,
-            pending.into_iter(),
-            |_: &mut (), input| optimize(input, NonZeroUsize::MIN),
-            |module| {
-                modules.push(module);
-                Ok(())
-            },
-        )?;
-        observe::peak("mir.workers", workers);
-    }
+    OptimizationInput::run_all(pending, overflow, jobs, cancel, &mut modules)
+        .map_err(|(identity, cause)| error(&identity, ProgramErrorKind::Verification(cause)))?;
     let mut layouts = HashMap::new();
     let mut enum_layouts = HashMap::new();
     for (index, module) in modules.iter().enumerate() {

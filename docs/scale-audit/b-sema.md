@@ -23,7 +23,9 @@ combines blanket impls and a simplified receiver. Kagari also has flat
 sets like 4,097 distinct `Marker<Tag>` impls on `i32`. Before the change
 one unique lookup exhausted 4,096 checks. The same frozen catalog now
 indexes first input heads with one additional 8-byte member reference
-per declaration on x64 plus bucket ranges. Select the shorter candidate
+per parameterized implementation on x64 plus bucket ranges. A trait
+without arguments needs no input bucket. A parameterized implementation
+with an open first input still participates in wildcard lookup. Select the shorter candidate
 list, merge wildcards in definition order, poll cancellation and check
 visibility before filtering on the remaining head. A disjoint receiver
 with the same tag costs no proof either. The [charging rule](../sema-engine-redesign-plan.md#3-explicit-search-budget-contract-intentional-contract-update)
@@ -73,6 +75,41 @@ a real cycle and a 4,097th distinct application. Local validation
 passed 34 focused Sema tests including ambiguity, cancellation, projection,
 replay, diagnostic ordering and provider-free controls. Full matrices
 remain with CI.
+
+### Authored implementation pairs
+
+Before the catalog exists, [surface checking](../../crates/kagari-sema/src/typeck/check/trait_surface.rs)
+needs conflicts against earlier accepted headers in the same file.
+[LocalHeaders](../../crates/kagari-sema/src/aggregates/implementations/overlap/local.rs)
+partitions those rows by trait and arity. It searches the smaller of
+the receiver and first argument buckets, merging exact and open entries
+in declaration order. Only closed receivers allow pruning on the first
+argument. A generic receiver can exhaust the comparison budget before
+reaching the argument. An invalid combined shape stays open on both
+axes and conflicts conservatively at equal arity. The [matcher](../../crates/kagari-types/src/ty/matching.rs)
+validates the immutable shape once for this index and creates fresh
+binder state for each surviving pair. Cancellation interrupts shape
+validation and candidate walks. Dropping the file-local index leaves
+provider comparison and independent external admission unchanged.
+
+Use the [worker control setup](e-parallel.md#prepared-files-and-function-distribution)
+and run `kg check markers.kgr` with one local `pub trait Marker<T> {}`,
+N empty public structs `TagI`, one `impl Marker<TagI> for i32 {}` per
+struct and a main returning 1. Instrument the former same-trait matcher
+entry and compare with `sema.local_overlap`. All checks succeeded.
+
+| N | Earlier local comparisons | Indexed local comparisons |
+| ---: | ---: | ---: |
+| 16 | 4,306 | 190 |
+| 64 | 6,202 | 190 |
+| 256 | 36,826 | 190 |
+| 4,097 | 8,394,842 | 190 |
+
+The counts include bundled sources. The control with no user impls
+recorded 4,186 and 190 respectively. The 4,097 tags added 8,390,656
+comparisons before indexing and zero afterward. The separate provider
+counter `sema.pair_probes` stayed at zero. This says nothing about
+arbitrary headers sharing both heads or end-to-end time.
 
 ## Original review
 

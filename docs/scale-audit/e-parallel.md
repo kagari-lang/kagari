@@ -3,7 +3,7 @@
 [Audit index](README.md)
 
 Reviewed `896408c6d` against [roadmap 13–15](../implementation-roadmap.md#1315-bound-parallel-work). Static findings only. The cost examples below are models.
-Start with module tasks inside the existing ready group. Keep a single owner for instance admission and object publication.
+Keep a single owner for instance admission and object publication.
 Measure serial preparation and overlapping lifetimes before increasing concurrency.
 
 ## Steps 13–14 · Module workers
@@ -14,16 +14,13 @@ pending suppliers. A single slow independent supplier could also delay
 an already unblocked consumer until the entire wave joined.
 
 The [project scheduling contract](../spec/toolchain-tools.md#project-check-workers)
-now groups mutually dependent packages using the same iterative SCC
-algorithm as Sema visibility, applied to the package graph. All reached
-modules contribute edges. Only missing modules enter the work queue.
-The last result of a group releases its consumers. A fully prechecked
-group releases them once its own suppliers finish. Every active check
-owns one prepared environment and borrows immutable signatures, imports
-and constant prerequisites. No worker asks for another worker's body.
-Staged results move into snapshot cells after a cancellation check.
-Diagnostics follow reachable module order. A failed worker wakes its
-peers so a missing result cannot leave waiters blocked.
+now lets workers claim any [prepared unchecked file](../../crates/kagari-sema/src/db/views/schedule.rs).
+Each check owns its environment and borrows immutable signatures, imports
+and constant prerequisites. No worker reads another worker's staged body.
+Results move into snapshot cells after the join and cancellation check.
+Diagnostics follow reachable module order. The package SCC scheduler
+measured below was an intermediate implementation. SCCs for declaration
+visibility and other semantic dependencies are unchanged.
 
 [Rust's 2023 parallel compiler](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)
 shares a jobserver limit between processes and compiler threads.
@@ -68,11 +65,11 @@ work and unchanged visibility rows. Timing from cancellation in the
 diamond's loot callback until the two-worker join returned was 70.5 µs
 in one test-profile observation. This excludes long-running body work.
 
-## Original execution and ownership
+## Execution and ownership
 
 [CLI job selection](../../crates/kagari-cli/src/project.rs#L156-L167) reaches [the driver](../../crates/kagari/src/engine/source/driver.rs#L184-L191) for [successive roots](../../crates/kagari-cli/src/project.rs#L201-L212).
 [SDK defaults](../../crates/kagari/src/engine/source/analysis.rs#L63-L80) and [incremental checks](../../crates/kagari-sema/src/program.rs#L241-L268) give different serial controls.
-The [project worker contract](../spec/toolchain-tools.md#L172-L184) explicitly covers ready groups, serial cycles, the 32-package ceiling and selection order.
+The [project worker contract](../spec/toolchain-tools.md#project-check-workers) covers the shared 32-worker ceiling and selection order.
 
 ```mermaid
 flowchart TD
@@ -99,23 +96,20 @@ flowchart TD
     V --> C["Semantic cache"]
     S --> E["Batch owns one BodyEnvironment per selected file"]
     C -->|Owner keys and reusable facts| E
+    G -->|Select missing reachable files| E
     E -->|Move one environment| W["Check borrows signed and parsed file"]
-    G -->|Reachable identities| Q["Schedule borrows topology and groups file IDs"]
-    Q --> W
     W --> R["Batch retains completed analyses"]
     R -->|Publish per file| M
 ```
 
 ## E1 · High, 13–14 — Whole-package tasks waste available workers
 
-[Schedule selection and topology](../../crates/kagari-sema/src/db/views/schedule.rs#L20-L84) disable distribution for one package, one job or wasm. Multiple packages use deduplicated inter-package edges including previously checked files.
-[The loop](../../crates/kagari-sema/src/db/views/schedule.rs#L86-L143) decrements dependencies **before** execution. Only the [scoped join](../../crates/kagari-sema/src/db/views/schedule.rs#L146-L185) prevents premature consumer execution. Each queue item owns all selected files of one package.
-When readiness empties, legal explicit-snapshot cycles and every remaining downstream consumer run serially. Same-package cycles introduce no package edge.
-
-With two workers, independent suppliers A and B costing 1 and 9 units and C costing 9 requiring only A, a root importing B and C waits 18 units. Immediate readiness would cost 10, ignoring overhead. A single long file sees no gain from either scheme.
-First let the same caller and helpers claim individual files of ready packages, preserving the join, caller fallback, serial residual and one admission per package. Include the single-package path. Clarify worker accounting in the spec before extending the CLI limit to file tasks.
-Only revisit the barrier if measured idle time warrants changing that contract. Then release consumers on **last completion**, advancing empty prechecked packages too. Enter serial fallback only once no task is running and no supplier can become ready.
-The [check closure](../../crates/kagari-sema/src/db/views.rs#L151-L209) reads prepared inputs without requesting the supplier's completed analysis. Package order here is a scheduling guarantee. Adding a second body dependency graph needs new evidence.
+The earlier scheduler formed a package graph again after preparing body
+environments. In a chain of one-file packages it admitted one file at a
+time. The [check closure](../../crates/kagari-sema/src/db/views.rs#L170-L230)
+can use every required answer before any of those checks finish. Removing
+the barrier does not change the supplier diagnostics that block a build.
+A dependency on a newly computed body would require revisiting this boundary.
 
 ## E2 · High, 05/07/13 — Job counts do not bound preparation memory
 
@@ -146,12 +140,16 @@ The [instance planner](../../crates/kagari-compiler/src/source/lower/instances.r
 remains the sole owner of recursive growth checks, concrete calls and origins.
 [Linking](../../crates/kagari-mir/src/program.rs) verifies input modules and
 original update evidence before scheduling optimization and fresh verification.
-Each worker consumes a different module. For one module,
-[passes](../../crates/kagari-mir/src/passes.rs) build the layout indexes once,
-share them across disjoint function borrows and merge statistics in ID order.
-The final verifier sees only complete modules. A selected developer trace
-keeps that module's pass order serial. Editable MIR and direct SDK defaults
-remain serial.
+The [function queue](../../crates/kagari-mir/src/passes/batch.rs) traverses
+modules and their functions in input order. It builds one borrowed layout
+index per module on demand. Each worker holds one mutable function and
+shares that module's immutable index. The cursor and active workers release
+their references as they advance. No flattened task vector is required.
+On failure, stop claiming functions, join earlier claims and choose the
+earliest failing position. Recheck complete preceding modules first so
+an earlier verifier error retains precedence. On success recheck every
+module. Both phases use the same allowance with no overlap. A selected
+developer trace keeps the batch serial, as do editable MIR and SDK defaults.
 
 The [ordered queue](../../crates/kagari-base/src/parallel.rs) borrows the
 existing scoped workers. If slot 3 fails before slot 1, its worker waits
@@ -188,8 +186,60 @@ OS cache flush. They demonstrate concurrent work, without establishing a
 speedup or the best job limit. Original verification, layout agreement,
 global edges and final encoding remain serial.
 
+## Prepared files and function distribution
+
+Compare `17ecf07be` with the new [worker contract](../spec/toolchain-tools.md#project-check-workers).
+Windows x64, i9-12900K, 24 logical CPUs, Rust 1.100.1 MSVC.
+Use `cargo build --locked --release -p kagari-cli --bin kg` with default
+features, providers and Cargo parallelism. Warm Cargo products, no OS
+cache flush. Use fresh processes, stores and `KAGARI_OBSERVE` paths,
+one observation per configuration, dev scripts unless noted.
+
+**Prepared files.** Use eight one-file path packages in a chain, each
+with 32 public functions as below and a function calling its predecessor
+and adding 1. The leaf returns 1 and the root uses main. Build with
+`kg build --offline --app --incremental -j N` for N of 1 and 4.
+Including bundled providers, four jobs initially exposed 18 files among
+59 prepared under the package barrier. Count ready files after admitting
+empty groups. All 59 are now runnable. Both checked 264 user bodies.
+The same builds produced identical applications across schedules and
+identical package histories between job counts within each compiler.
+Replacing the leaf result with `false` gave byte-identical KG_BLOCKED
+and E0229 output, including source locations. The [cycle test](../../crates/kagari-sema/src/db/views/schedule/tests.rs)
+leaves four files after prechecking one member. The old queue initially
+released two. Now all four can start. Cancellation before publication
+leaves just the prechecked cell and retry fills the others.
+
+**MIR.** In a single package emit public functions `fI(x: i32) -> i32`
+returning `x + I`, restarting the ordinal in each module. Main calls
+`f0(1)`. Declare unused siblings with `mod`. Build as above with
+`--no-incremental`. Count participating workers with `mir.workers` and
+peak simultaneous entries with a temporary atomic counter around
+`optimize_function`. These are task counts, not CPU utilization.
+All single-job peaks were one. Serial and parallel KAPP matched the
+previous compiler for all four shapes.
+
+| Functions per module excluding main | Workers old → new | Active functions old → new | Peak net bytes old → new |
+| --- | ---: | ---: | ---: |
+| 128 | 4 → 4 | 4 → 4 | 2,368 → 2,591 |
+| 128 + 1 | 2 → 4 | 2 → 4 | 1,212 → 3,828 |
+| 32 + 32 + 32 + 32 | 4 → 4 | 4 → 4 | 2,340 → 4,550 |
+| 125 + 1 + 1 + 1 | 4 → 4 | 2 → 4 | 1,582 → 2,997 |
+
+For the last column switch only the MIR scheduler in one temporary
+binary. Adapt the [benchmark allocator](../../benchmarks/src/diagnostics/allocations.rs)
+to track the peak sum of positive per-thread net requested bytes during
+active function passes, removing each contribution on return. All
+single-job samples peaked at 1,212 bytes. With release scripts the
+four-worker balanced and skewed peaks changed from 1,961 to 2,525 and
+1,434 to 3,242 bytes respectively, again with matching bytes. This
+small-input proxy includes observation and changes to the body itself.
+Freeing older allocations can mask scratch. It excludes stacks, layout
+indexes outside the function, verification and allocator overhead.
+No whole-process memory or speedup claim follows.
+
 ## Falsifiable checks for the roadmap
 
-- Extend the [diamond and ordering controls](../../crates/kagari-sema/src/db/views/schedule/tests.rs#L61-L189) with one wide package, a single huge file, skewed suppliers and a cyclic pair feeding a consumer. Precheck one supplier. Log task start, completion and joins. Require each missing file once and no early consumer under the current spec.
+- Extend the [diamond and ordering controls](../../crates/kagari-sema/src/db/views/schedule/tests.rs#L61-L189) with one wide package, a single huge file, skewed suppliers and a cyclic pair feeding a consumer. Precheck one supplier. Log task start, completion and joins. Require each missing file once and no publication before the join.
 - Compare cold and warm CLI and SDK checks at 1, 2, 4, 8 and 16 jobs with identical sources, then increase K at fixed M. Record preparation time, worker idle time, CPU, whole-process-tree peak, live allocations by owner and cancellation latency. If preparation or one body dominates, reject further queue tuning.
 - Force late failure to arrive first, cancel during preparation and before publication, then retry. Compare ordered diagnostics, selected identities, origins, [sparse symbols](../../crates/kagari-codegen-cranelift/src/object/tests.rs#L21-L49) and artifact bytes against serial runs. Preserve [arena identity](../../crates/kagari-sema/src/compile_input/program/tests.rs#L97-L115) and [cancellation behavior](../../crates/kagari-sema/src/tests/cancellation.rs#L308-L336).

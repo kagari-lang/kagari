@@ -1,11 +1,17 @@
 use super::*;
 #[cfg(not(target_family = "wasm"))]
-use crate::tests::authored_sources;
+use crate::{
+    analysis::error::AnalysisError,
+    tests::{
+        authored_sources,
+        cancellation::{Checkpoint, on_checkpoint},
+    },
+};
 use crate::{
     db::{ProjectView, SemanticDb},
     program::ProgramCheckError,
 };
-use kagari_base::identity::PackageId;
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     package::{PackageEnvironment, PackageScope},
@@ -62,86 +68,17 @@ fn diamond(sources: &mut SourceDatabase, combat: &str, loot: &str, server: &str)
 
 #[cfg(not(target_family = "wasm"))]
 #[test]
-fn shared_provider_finishes_once_before_both_workers_and_cancellation_stops_the_root() {
-    let source = diamond(&mut SourceDatabase::default(), COMBAT, LOOT, SERVER);
-    let cancel = CancellationToken::default();
-    let view = SemanticDb::default().snapshot(source, &cancel).unwrap();
-    let graph = view.module_graph();
-    let order = graph
-        .reachable_order(&ModuleIdentity::root("server"), &cancel)
-        .unwrap();
-    let schedule = || Schedule::new(graph, &order, NonZeroUsize::new(2).unwrap()).unwrap();
-    let inputs = || {
-        order
-            .iter()
-            .map(|module| (graph.node(module).unwrap().file, module.package().as_str()))
-            .collect()
-    };
-    let visits = Mutex::new(Vec::new());
-    let first = AtomicBool::new(true);
-    let (release, wait) = sync_channel(1);
-    let wait = Mutex::new(wait);
-    schedule()
-        .run(
-            inputs(),
-            |_, name| {
-                match name {
-                    "rules" => assert!(visits.lock().unwrap().is_empty()),
-                    "combat" | "loot" => {
-                        assert_eq!(visits.lock().unwrap().first(), Some(&"rules"));
-                        // The first worker cannot advance until the sibling starts.
-                        if first.swap(false, Ordering::SeqCst) {
-                            wait.lock()
-                                .unwrap()
-                                .recv_timeout(Duration::from_secs(10))
-                                .unwrap();
-                        } else {
-                            release.send(()).unwrap();
-                        }
-                    }
-                    "server" => assert_eq!(visits.lock().unwrap().len(), 3),
-                    _ => panic!("unreferenced package entered the schedule"),
-                }
-                visits.lock().unwrap().push(name);
-                Ok(())
-            },
-            &cancel,
-        )
-        .unwrap();
-    let mut visits = visits.into_inner().unwrap();
-    visits[1..3].sort();
-    assert_eq!(visits, ["rules", "combat", "loot", "server"]);
-
-    let stopped = schedule().run(
-        inputs(),
-        |_, name| {
-            assert_ne!(name, "server");
-            if name == "loot" {
-                cancel.cancel();
-            }
-            Ok(())
-        },
-        &cancel,
-    );
-    assert!(matches!(stopped, Err(Cancelled)));
-}
-
-#[cfg(not(target_family = "wasm"))]
-#[test]
-fn one_package_can_run_two_module_checks_together() {
+fn prepared_supplier_and_consumer_can_run_together() {
     let snapshot = authored_sources(
         &mut SourceDatabase::default(),
-        [
-            ("game", "entry", "use crate::rules as _;"),
-            ("game", "rules", ""),
-        ],
-        &[],
+        [("game", "", "use rules as _;"), ("rules", "", "")],
+        &[("game", "rules", "rules")],
     );
     let cancel = CancellationToken::default();
     let view = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
     let graph = view.module_graph();
     let order = graph
-        .reachable_order(&ModuleIdentity::new("game", ["entry"]).unwrap(), &cancel)
+        .reachable_order(&ModuleIdentity::root("game"), &cancel)
         .unwrap();
     let inputs = order
         .iter()
@@ -150,24 +87,23 @@ fn one_package_can_run_two_module_checks_together() {
     let (release, wait) = sync_channel(1);
     let wait = Mutex::new(wait);
     let first = AtomicBool::new(true);
-    let results = Schedule::new(graph, &order, NonZeroUsize::new(2).unwrap())
-        .unwrap()
-        .run(
-            inputs,
-            |id, ()| {
-                if first.swap(false, Ordering::SeqCst) {
-                    wait.lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(10))
-                        .unwrap();
-                } else {
-                    release.send(()).unwrap();
-                }
-                Ok(id)
-            },
-            &cancel,
-        )
-        .unwrap();
+    let results = run(
+        NonZeroUsize::new(2).unwrap(),
+        inputs,
+        |id, ()| {
+            if first.swap(false, Ordering::SeqCst) {
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+            } else {
+                release.send(()).unwrap();
+            }
+            Ok(id)
+        },
+        &cancel,
+    )
+    .unwrap();
     assert_eq!(results.len(), 2);
     assert_ne!(results[0].0, results[1].0);
     assert!(results.iter().all(|(file, result)| file == result));
@@ -175,7 +111,7 @@ fn one_package_can_run_two_module_checks_together() {
 
 #[cfg(not(target_family = "wasm"))]
 #[test]
-fn a_cycle_releases_its_consumer_without_waiting_for_an_unrelated_supplier() {
+fn a_prechecked_cycle_member_survives_cancellation_without_partial_publication() {
     let snapshot = authored_sources(
         &mut SourceDatabase::default(),
         [
@@ -199,42 +135,27 @@ fn a_cycle_releases_its_consumer_without_waiting_for_an_unrelated_supplier() {
     let order = graph
         .reachable_order(&ModuleIdentity::root("app"), &cancel)
         .unwrap();
-    let inputs = order
+    let jobs = NonZeroUsize::new(4).unwrap();
+    let middle = graph.node(&ModuleIdentity::root("middle")).unwrap().file;
+    view.analyze_modules([middle], &cancel).unwrap();
+    let checked = |id| view.0.modules[&id].checked.get().is_some();
+    let files = order
         .iter()
-        .filter(|id| id.package().as_str() != "middle")
-        .map(|id| (graph.node(id).unwrap().file, id.package().as_str()))
-        .collect();
-    let (release, wait) = sync_channel(1);
-    let wait = Mutex::new(wait);
-    let common = AtomicBool::new(false);
-    let slow = AtomicBool::new(false);
-    let results = Schedule::new(graph, &order, NonZeroUsize::new(2).unwrap())
-        .unwrap()
-        .run(
-            inputs,
-            |_, name| {
-                match name {
-                    "slow" => {
-                        wait.lock()
-                            .unwrap()
-                            .recv_timeout(Duration::from_secs(10))
-                            .unwrap();
-                        slow.store(true, Ordering::SeqCst);
-                    }
-                    "common" => common.store(true, Ordering::SeqCst),
-                    "fast" => {
-                        assert!(common.load(Ordering::SeqCst));
-                        release.send(()).unwrap();
-                    }
-                    "app" => assert!(slow.load(Ordering::SeqCst)),
-                    _ => panic!("a prechecked module entered the queue"),
-                }
-                Ok(())
-            },
-            &cancel,
-        )
+        .map(|id| graph.node(id).unwrap().file)
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 5);
+    let stop = cancel.clone();
+    on_checkpoint(Checkpoint::Publish, move || stop.cancel());
+    assert!(matches!(
+        view.analyze_program(&order, jobs, None, &cancel),
+        Err(AnalysisError::Cancelled)
+    ));
+    for &file in &files {
+        assert_eq!(checked(file), file == middle);
+    }
+    view.analyze_program(&order, jobs, None, &CancellationToken::default())
         .unwrap();
-    assert_eq!(results.len(), 4);
+    assert!(files.iter().copied().all(checked));
 }
 
 #[test]

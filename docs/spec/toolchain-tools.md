@@ -184,16 +184,19 @@ For a project build, `kg build -j N` or `--jobs N` sets a positive limit on
 simultaneous compiler workers, including the caller. The default uses available
 parallelism. Each root uses up to 32 workers. Lower the limit to reduce
 the number of worker stacks. A limit of one checks serially.
-After declarations and constant prerequisites settle, workers can check
-independent modules of the same package. Mutually dependent packages in
-an explicit snapshot form one scheduling group. A group can start once
-its supplier groups finish. An already checked file still contributes
-dependencies. Each selected module is checked at most once in the batch.
-Cancellation before publication discards staged results. Packaging,
-publication and reporting retain selection order.
-The same allowance applies to independent MIR optimizations after checking.
-A single module can split work by function. A multi-module program splits
-by module. The limit does not affect the cache key.
+Once declarations, imports and constant prerequisites settle, each
+unchecked file can run independently, including a caller and its supplier
+or members of a cycle. Already checked files contribute their prepared
+facts without another task. Each selected module is checked at most once
+in the batch. Cancellation before publication discards staged results.
+Diagnostics follow reachable module order. Packaging, publication and
+reporting retain selection order.
+
+After instance and update admission the same worker limit applies to
+independent MIR function passes across all modules. Complete modules
+undergo fresh verification. The first error follows module and function
+order even when a later task fails first. The job limit does not affect
+the cache key.
 
 If checking fails only in [participating dependencies](packages.md#graph-resolution-and-locking),
 `KG_BLOCKED` names the blockers. The build omits the affected product even

@@ -242,10 +242,15 @@ impl CandidateBuilder {
             cancel.check()?;
             let trait_id = implementation.trait_type.declaration.clone();
             let head = type_head(&implementation.for_type);
-            let input = input_head(&implementation.trait_type);
+            // A zero-argument trait is never queried by input. An open
+            // argument on a parameterized trait still needs its wildcard.
+            let input = (!implementation.trait_type.arguments.is_empty())
+                .then(|| TraitBucket::FirstInput(input_head(&implementation.trait_type)));
             let member = self.implementations.push(module, id, implementation);
-            self.implementations
-                .bucket((trait_id.clone(), TraitBucket::FirstInput(input)), member);
+            if let Some(input) = input {
+                self.implementations
+                    .bucket((trait_id.clone(), input), member);
+            }
             self.implementations
                 .bucket((trait_id.clone(), TraitBucket::All), member);
             self.implementations

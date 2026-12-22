@@ -6,7 +6,7 @@ use crate::{
     instruction::{Constant, Instruction, MirValue, Terminator},
     passes::optimize,
     program::{
-        ProgramError, ProgramErrorKind, VerifiedMirProgram,
+        ProgramError, ProgramErrorKind, VerifiedMirProgram, link_program, optimize_program,
         records::MirProgram,
         updates::{empty, fixtures::evidence},
         verify_program,
@@ -39,6 +39,8 @@ use kagari_types::{
     ty::{GenericParam, NominalTy, Ty},
     visibility::Visibility,
 };
+
+use std::num::NonZeroUsize;
 
 fn module(name: &str) -> MirModule {
     let identity = ModuleIdentity::single_file(name);
@@ -677,6 +679,28 @@ fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
         update_evidence,
     };
     verify_program(program.clone(), &cancel).unwrap();
+    let options = Default::default();
+    let serial = optimize_program(program.clone(), &options, &cancel).unwrap();
+    let parallel = link_program(
+        MirProgram {
+            overflow: program.overflow,
+            root: program.root.clone(),
+            modules: program.modules.clone(),
+            interface_views: program.interface_views.clone(),
+            exports: program.exports.clone(),
+            update_evidence: program.update_evidence.publication.clone(),
+        },
+        Some(&options),
+        Some(program.update_evidence.listings.clone()),
+        NonZeroUsize::new(4).unwrap(),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(parallel.update_evidence(), serial.update_evidence());
+    assert_eq!(
+        parallel.render(&cancel).unwrap(),
+        serial.render(&cancel).unwrap()
+    );
     let consumer = &program.modules[0];
     let owner = &consumer.external_types[0].declaration;
     let hp = owner.child(DefinitionKind::Field, "hp", 0).unwrap();

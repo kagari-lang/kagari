@@ -38,6 +38,54 @@ pub fn impl_headers_overlap(
             return true;
         }
     }
+    compare_headers(
+        left_receiver,
+        left_arguments,
+        right_receiver,
+        right_arguments,
+    )
+}
+
+/// A shape-checked implementation header for repeated coherence comparisons.
+/// Shared type nodes are immutable. The trait declaration is selected by the caller.
+pub struct OverlapHeader {
+    receiver: Ty,
+    arguments: Vec<Ty>,
+}
+
+impl OverlapHeader {
+    /// Reject invalid or oversized shapes before indexing their constructors.
+    /// Callers must retain inconclusive headers as potential conflicts.
+    pub fn new(
+        receiver: &Ty,
+        arguments: &[Ty],
+        cancel: &CancellationToken,
+    ) -> Result<Self, TypeTransformError> {
+        validate_overlap_header_shape(receiver, arguments, Some(cancel))?;
+        Ok(Self {
+            receiver: receiver.clone(),
+            arguments: arguments.to_vec(),
+        })
+    }
+
+    /// Compare with fresh binder state, conservatively retaining uncertain matches.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.arguments.len() == other.arguments.len()
+            && compare_headers(
+                &self.receiver,
+                &self.arguments,
+                &other.receiver,
+                &other.arguments,
+            )
+    }
+}
+
+fn compare_headers(
+    left_receiver: &Ty,
+    left_arguments: &[Ty],
+    right_receiver: &Ty,
+    right_arguments: &[Ty],
+) -> bool {
     let mut comparison = Comparison::new();
     for (left, right) in
         once((left_receiver, right_receiver)).chain(left_arguments.iter().zip(right_arguments))
