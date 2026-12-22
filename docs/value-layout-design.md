@@ -4177,6 +4177,17 @@ to measure at VS09. Structure, formatting, workspace Clippy and diff
 checks passed. Actual machine execution is VS06. ARM64 execution and
 exhaustive configurations remain CI work.
 
+**VS05 independent review, installed Buffer operations.** The original
+leaf selector admitted New before excluding product storage. The
+callback then mistook the constructor's empty root window for a
+move. Exclude unsupported product operations at installation before
+matching New, and keep the constructor arm distinct from slot moves.
+The checked mover still owns both bits and bytes. Reused the same
+stripped artifacts in the SDK test for VM and JIT. Both passed,
+including growth, failed reserve, callback effects and entry count
+checks. This confirms actual entries, with allocation slopes and
+individual generated operations still to inspect at VS06.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

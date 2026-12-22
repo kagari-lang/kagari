@@ -488,6 +488,14 @@ impl PreparedNativeCall {
         {
             return Some(kind);
         }
+        // The leaf constructor and scalar operations require fixed-width
+        // tails. Only the checked range mover accepts a product bitmap.
+        if let NativeInvoker::Buffer(buffer) = &self.invoker
+            && buffer.storage.physical() == ArrayKind::Product
+            && !buffer.is_move()
+        {
+            return None;
+        }
         Some(match (&self.invoker, result) {
             (
                 NativeInvoker::StringSlice(_)
@@ -541,7 +549,6 @@ impl PreparedNativeCall {
                     {
                         InstalledOp::NativeLeaf { slot, dst: None }
                     }
-                    (_, _, _) if buffer.storage.physical() == ArrayKind::Product => return None,
                     (BufferMethod::Read | BufferMethod::Write, _, _)
                         if buffer.storage.physical() == ArrayKind::Wide =>
                     {
