@@ -3,7 +3,10 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::{KnownReceiver, ParkLiveness, iteration::Action, positions::InstructionStarts},
+    verify::{
+        KnownReceiver, ParkLiveness, iteration::Action, layout::StructStorage,
+        positions::InstructionStarts,
+    },
     word::{
         CompactOp, DecodedInstruction, MAX_FUNCTION_WORDS, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -422,6 +425,16 @@ impl PreparedFunc {
             .map_or(ArrayStorage::plain(ArrayKind::Ref), |site| {
                 self.storage_sites[site as usize].storage
             })
+    }
+
+    /// MakeStruct uses a plain site index. A grouped transfer borrows
+    /// the mapping for the lifetime of the selected body.
+    #[inline]
+    pub(crate) fn mapped_struct(&self, index: u32) -> Option<&StructStorage> {
+        match &self.aggregate_sites[index as usize] {
+            AggregateSite::Mapped(storage) => Some(storage),
+            _ => None,
+        }
     }
 
     /// Metadata for non-field aggregate operations.

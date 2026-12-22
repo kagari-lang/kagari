@@ -5,7 +5,7 @@ use crate::jit_metrics;
 use std::ffi::c_void;
 
 use crate::{
-    code::{ClosureTarget, aggregate::AggregateSite},
+    code::ClosureTarget,
     vm::aggregate::{TailAllocation, require_variant},
 };
 use kagari_bytecode::{verify::groups::Action, word::Opcode};
@@ -111,7 +111,7 @@ impl Execution<'_> {
                 let ext = instruction.extension();
                 match instruction.opcode() {
                     Opcode::MakeStruct => {
-                        let AggregateSite::Mapped(storage) = body.aggregate_site(ext.bits()) else {
+                        let Some(storage) = body.mapped_struct(ext.bits()) else {
                             return Err(Fault::InvalidEntry);
                         };
                         let object = self.construct_tail(

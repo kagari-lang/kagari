@@ -318,8 +318,7 @@ impl Execution<'_> {
         let base = run.start;
         match record.dispatch {
             Dispatch::Word(Opcode::MakeStruct) => {
-                let AggregateSite::Mapped(storage) = body.aggregate_site(record.extension().bits())
-                else {
+                let Some(storage) = body.mapped_struct(record.extension().bits()) else {
                     return Ok(false);
                 };
                 // One staged input per field excludes ordinary scalar arguments.

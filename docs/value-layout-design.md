@@ -4499,6 +4499,16 @@ dispatch preserves all locals. The strengthened parent case, five
 related frame and aggregate controls, two debugger controls, fixture
 checks and the four local checks passed.
 
+**VS09 ownership review.** Only nested enums may redirect constructor
+metadata to the auxiliary storage table. Each grouped MakeStruct lookup
+previously cloned and dropped the mapping Arc, including 1024 pairs of
+atomic operations for the Segment loop. Both VM and JIT now borrow it
+from the selected prepared body. The general aggregate effect retains
+its existing owned site for mixed inputs. Six VM and two stripped
+composition controls and all local checks passed. Independent review
+confirmed the preceding live-root correction across local and staged
+operands and debugger entry.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results
