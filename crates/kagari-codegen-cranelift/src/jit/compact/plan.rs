@@ -16,14 +16,15 @@ use kagari_codegen::{
     },
     diagnostic::BackendCompileError,
 };
-use kagari_exec::jit::{DirectCall, ScalarTerminator};
-use std::collections::BTreeSet;
+use kagari_exec::jit::{BlockParams, DirectCall, JitBody, JitInstruction, ScalarTerminator};
+use std::collections::{BTreeSet, HashSet};
 
 pub(super) struct Call(pub(super) Target, pub(super) Admission);
 
 #[derive(Default)]
 pub(super) struct Plan {
     pub(super) polls: Polls,
+    pub(super) folded_switches: BTreeSet<usize>,
     pub(super) skip_egraph: bool,
     pub(super) direct_heap: bool,
     /// Only a linked current entry can receive a reservation callback.
@@ -111,6 +112,7 @@ pub(super) struct Compilation {
 pub(super) fn prepare(
     module: &mut impl Module,
     graph: &Graph<'_>,
+    optimize: bool,
     cancel: &CancellationToken,
 ) -> Result<Compilation, BackendCompileError> {
     let bodies = graph.bodies();
@@ -119,6 +121,7 @@ pub(super) fn prepare(
     let mut plans: Vec<_> = (0..bodies.len())
         .map(|index| Plan {
             may_reserve: direct_heap,
+            skip_egraph: !optimize,
             ..Plan::new(
                 direct_heap,
                 graph
@@ -128,9 +131,18 @@ pub(super) fn prepare(
             )
         })
         .collect();
-    for body in bodies.iter().flatten() {
-        for block in &body.blocks {
+    for (i, body) in bodies.iter().enumerate() {
+        let Some(body) = body else { continue };
+        let folded = &mut plans[i].folded_switches;
+        for (id, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
+            if optimize
+                && matches!(block.terminator, ScalarTerminator::Switch { .. })
+                && !folded.contains(&id)
+            {
+                let facts = graph.analysis(i).expect("analyzed native body");
+                switch_chain(body, &facts.dominance.predecessors, id, folded, cancel)?;
+            }
             // Only the defining switch owns data. Inline scopes are local
             // to each caller and can repeat across the image.
             if let ScalarTerminator::Select(select) = &block.terminator
@@ -174,4 +186,72 @@ pub(super) fn prepare(
         tables,
         stack_order: schedule.order,
     })
+}
+
+// Only fold forward default chains. The original SSA edges still own
+// their join arguments. No branch may enter a continuation independently,
+// and moving a constant up must not bypass root initialization or effects.
+fn switch_chain(
+    body: &JitBody,
+    predecessors: &[Vec<u32>],
+    head: usize,
+    folded: &mut BTreeSet<usize>,
+    cancel: &CancellationToken,
+) -> Result<(), BackendCompileError> {
+    let mut keys = HashSet::new();
+    let mut from = head;
+    while let ScalarTerminator::Switch {
+        slot,
+        cases,
+        default,
+    } = &body.blocks[from].terminator
+    {
+        let next = *default;
+        if next <= from || predecessors[next] != [from as u32] {
+            break;
+        }
+        let block = &body.blocks[next];
+        let ScalarTerminator::Switch {
+            slot: other,
+            cases: more,
+            ..
+        } = &block.terminator
+        else {
+            break;
+        };
+        if slot != other || block.parameters != BlockParams::default() || block.staged_entry != 0 {
+            break;
+        }
+        for op in &block.instructions {
+            check_cancel(cancel)?;
+            if !matches!(op, JitInstruction::Constant { .. }) {
+                return Ok(());
+            }
+        }
+        for target in block.terminator.successors() {
+            check_cancel(cancel)?;
+            if body.blocks[target].staged_entry != 0 {
+                return Ok(());
+            }
+        }
+        // Predecessors count blocks, not edges. A case can share the default.
+        for &(key, target) in cases {
+            check_cancel(cancel)?;
+            if target == next {
+                return Ok(());
+            }
+            if from == head {
+                keys.insert(key);
+            }
+        }
+        for &(key, _) in more {
+            check_cancel(cancel)?;
+            if !keys.insert(key) {
+                return Ok(());
+            }
+        }
+        folded.insert(next);
+        from = next;
+    }
+    Ok(())
 }

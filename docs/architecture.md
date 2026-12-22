@@ -2239,6 +2239,23 @@ mode before opening the trusted DLL. Both backends share Runtime admission and
 publish the terminal word PC directly without a Return helper. See the
 [JIT ABI](spec/jit.md#runtime-abi-and-safepoints) and [AOT bundle](spec/aot.md).
 
+The Cranelift JIT plans switch chains against the current body's SSA
+predecessors. Only a unique forward default edge to another switch on
+the same definition can absorb an argument-free continuation. Its only
+operations may be scalar constants. Its entry and successors require no
+staged roots. A case sharing that edge, a repeated key or an intervening
+effect ends the chain. Each original source and target pair retains its
+own join inputs. Dense chains may send missing keys to the last default.
+Rebound entries retain the independent lowering of their own body.
+
+[TextMemory](../crates/kagari-codegen-cranelift/src/jit/text.rs) packs
+executable definitions within one JIT image. Only the unsealed tail is
+available to later definitions. Cranelift's system provider owns the
+mappings, data sections, permissions and instruction-cache maintenance.
+Finalization retires the tail before publication. The last code lease
+releases the module and all its mappings together. See the
+[dispatch and placement measurements](value-layout-design.md#jit-dispatch-and-code-placement).
+
 ## Contract and common responsibility cleanup
 
 AC01-AC05 established an earlier partition, refined by CR01-CR02 and LR01-LR03.

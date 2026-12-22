@@ -1,5 +1,6 @@
 //! Per-product JIT finalization and ownership of executable pages.
 pub(crate) mod compact;
+mod text;
 
 use cranelift_jit::JITModule;
 use kagari_exec::abi::native::NativeCodeOwner;

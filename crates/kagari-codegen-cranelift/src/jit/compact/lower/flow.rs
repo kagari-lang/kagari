@@ -320,9 +320,10 @@ impl BodyLowering<'_> {
 }
 
 /// Cranelift's switch accepts bare blocks. Only a target with arguments
-/// needs a forwarding jump. Repeated keys share that jump.
+/// needs a forwarding jump. Only keys from the same predecessor
+/// share a jump, since each source can supply different join inputs.
 #[derive(Default)]
-pub(super) struct SwitchEdges(BTreeMap<usize, (ir::Block, Edge)>);
+pub(super) struct SwitchEdges(BTreeMap<(usize, usize), (ir::Block, Edge)>);
 
 impl SwitchEdges {
     pub(super) fn target(
@@ -331,7 +332,7 @@ impl SwitchEdges {
         from: usize,
         to: usize,
     ) -> Result<ir::Block, BackendCompileError> {
-        if let Some(&(block, _)) = self.0.get(&to) {
+        if let Some(&(block, _)) = self.0.get(&(from, to)) {
             return Ok(block);
         }
         let edge = lower.edge(from, to)?;
@@ -339,7 +340,7 @@ impl SwitchEdges {
             return Ok(edge.block);
         }
         let block = lower.builder.create_block();
-        self.0.insert(to, (block, edge));
+        self.0.insert((from, to), (block, edge));
         Ok(block)
     }
 

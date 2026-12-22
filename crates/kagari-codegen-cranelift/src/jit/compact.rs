@@ -14,7 +14,7 @@ use self::{
     origins::{Maps, Output},
     plan::{Compilation, Plan},
 };
-use super::CodeMemory;
+use super::{CodeMemory, text::TextMemory};
 #[cfg(feature = "jit-dump")]
 use crate::dump::Recording;
 use crate::{CraneliftBackend, internal_error, with_inline_stack_probes};
@@ -56,7 +56,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         };
         let bodies = graph.bodies();
         let isa = compact_isa(&self.isa)?;
-        let jit = JITBuilder::with_isa(isa, default_libcall_names());
+        let mut jit = JITBuilder::with_isa(isa, default_libcall_names());
+        jit.memory_provider(Box::new(TextMemory::new()));
         let mut owner = CodeMemory(Mutex::new(Some(JITModule::new(jit))));
         let module = owner
             .0
@@ -65,16 +66,13 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .as_mut()
             .expect("new owner");
         #[cfg(feature = "jit-dump")]
-        // SAFETY: the default JITModule provider makes finalized pages readable.
+        // SAFETY: TextMemory delegates publication to the readable system provider.
         let module = &mut unsafe { Recording::new(module) }
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
         #[cfg(feature = "jit-call-controls")]
         let planning = started.map(|_| Instant::now());
-        let mut compilation = plan::prepare(module, &graph, cancel)?;
-        for plan in &mut compilation.plans {
-            plan.skip_egraph = !self.optimize_jit;
-        }
+        let compilation = plan::prepare(module, &graph, self.optimize_jit, cancel)?;
         #[cfg(feature = "jit-call-controls")]
         let planned = planning.map(|clock| clock.elapsed());
         let mut maps = Maps::default();

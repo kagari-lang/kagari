@@ -367,6 +367,9 @@ impl<'a> BodyLowering<'a> {
         self.entry()?;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
+            if self.plan.folded_switches.contains(&index) {
+                continue;
+            }
             self.flow
                 .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
             self.staged_end = self.staged_limit(block.staged_entry)?;
@@ -702,7 +705,6 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let mut edges = SwitchEdges::default();
-        let default = edges.target(self, from, default)?;
         let (ty, value) = self.read(slot)?;
         // A verified signed i8/i16/i32 key has the same low word as its
         // I32 register. Keep that width through Cranelift's switch builder.
@@ -713,19 +715,51 @@ impl<'a> BodyLowering<'a> {
             self.pack_scalar(ty, value)
         };
         let mut switch = Switch::new();
-        for &(key, target) in cases {
-            check_cancel(cancel)?;
-            let key = if narrow {
-                let signed = i32::try_from(key as i64)
-                    .map_err(|_| internal_error("invalid Compact JIT signed switch key"))?;
-                u128::from(signed as u32)
-            } else {
-                u128::from(key)
-            };
-            if switch.entries().contains_key(&key) {
-                return Err(internal_error("duplicate Compact JIT switch key"));
+        let mut source = from;
+        let mut choices = cases;
+        let mut miss = default;
+        let mut low = u128::MAX;
+        let mut high = 0;
+        loop {
+            for &(key, target) in choices {
+                check_cancel(cancel)?;
+                let key = if narrow {
+                    let signed = i32::try_from(key as i64)
+                        .map_err(|_| internal_error("invalid Compact JIT signed switch key"))?;
+                    u128::from(signed as u32)
+                } else {
+                    u128::from(key)
+                };
+                if switch.entries().contains_key(&key) {
+                    return Err(internal_error("duplicate Compact JIT switch key"));
+                }
+                low = low.min(key);
+                high = high.max(key);
+                switch.set_entry(key, edges.target(self, source, target)?);
             }
-            switch.set_entry(key, edges.target(self, from, target)?);
+            if !self.plan.folded_switches.contains(&miss) {
+                break;
+            }
+            source = miss;
+            let block = &self.flow.body.blocks[source];
+            self.instructions(&block.instructions, cancel)?;
+            let ScalarTerminator::Switch { cases, default, .. } = &block.terminator else {
+                return Err(internal_error("invalid switch continuation"));
+            };
+            choices = cases;
+            miss = *default;
+        }
+        let default = edges.target(self, source, miss)?;
+        // Cranelift partitions at every hole. Give a dense chain one
+        // contiguous range, adding at most one default entry per real case.
+        let count = switch.entries().len() as u128;
+        if source != from && count >= 4 && high - low < 2 * count && high - low < u32::MAX as u128 {
+            for key in low..=high {
+                check_cancel(cancel)?;
+                if !switch.entries().contains_key(&key) {
+                    switch.set_entry(key, default);
+                }
+            }
         }
         switch.emit(&mut self.builder, bits, default);
         edges.finish(self)

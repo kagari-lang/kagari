@@ -104,3 +104,104 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
         }
     }
 }
+
+#[test]
+fn switch_chain_keeps_each_predecessors_arguments_and_first_match() {
+    // The first two tables share a destination with distinct incoming
+    // constants. The third can only see misses, including holes above 2^32.
+    let low = u64::MAX - 6;
+    let mut joins = Vec::new();
+    let mut result = BlockParams::default();
+    result.push(&mut joins, &[0, 1], 3, [1, 2]);
+    let block = |instructions, terminator| JitBlock {
+        instructions,
+        terminator,
+        parameters: BlockParams::default(),
+        staged_entry: 0,
+    };
+    let body = JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            joins: joins.into_boxed_slice(),
+            ..scalars(&[0, 1, 1, 1])
+        },
+        overflow: Default::default(),
+        slots: vec![U64, U64],
+        param_count: 1,
+        ref_count: 0,
+        refs: Box::new([]),
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        blocks: vec![
+            block(
+                vec![Constant { dst: 1, bits: 11 }],
+                Switch {
+                    slot: 0,
+                    cases: vec![(low, 3), (low + 2, 3)],
+                    default: 1,
+                },
+            ),
+            block(
+                vec![Constant { dst: 2, bits: 22 }],
+                Switch {
+                    slot: 0,
+                    cases: vec![(low + 3, 3), (u64::MAX, 3)],
+                    default: 2,
+                },
+            ),
+            block(
+                vec![],
+                Switch {
+                    slot: 0,
+                    cases: vec![(low, 4), (low + 1, 4)],
+                    default: 5,
+                },
+            ),
+            JitBlock {
+                parameters: result,
+                ..block(
+                    vec![],
+                    Return {
+                        pc: 3,
+                        value: JitSlot::Scalar(3),
+                    },
+                )
+            },
+            block(
+                vec![],
+                Return {
+                    pc: 4,
+                    value: JitSlot::Scalar(0),
+                },
+            ),
+            block(vec![], Trap { pc: 5 }),
+        ],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap().select(true);
+    let trap = JitTrap::Trap.status(5).unwrap();
+    for (key, status, value, pc) in [
+        (low, JIT_STATUS_OK, 11, 3),
+        (low + 1, JIT_STATUS_OK, low + 1, 4),
+        (low + 3, JIT_STATUS_OK, 22, 3),
+        (u64::MAX, JIT_STATUS_OK, 22, 3),
+        (low + 4, trap, UNWRITTEN, usize::MAX),
+        (low & u64::from(u32::MAX), trap, UNWRITTEN, usize::MAX),
+    ] {
+        let mut ctx = JitVmCtx::new(
+            ptr::null_mut(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        let mut out = UNWRITTEN;
+        // SAFETY: the image and both words outlive this scalar-only invocation.
+        let actual = unsafe { entry.invoke(&mut ctx, &key, &mut out) };
+        assert_eq!((actual, out, ctx.return_pc), (status, value, pc));
+    }
+}

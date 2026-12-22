@@ -4197,8 +4197,148 @@ over all 60 steps. A uniform per-dispatch surcharge cannot explain both
 results. The indexed sites represent 2.39% and 0.67% of instructions on
 the original ROMs. Assigning the entire gap to those returns would imply
 1.19 and 5.28 µs per site respectively. Neither that attribution nor a
-specific spill or alignment cause is established. Keep the real-ROM
-JIT difference visible for the shared dispatch and code layout study.
+specific spill or alignment cause is established by those single samples.
+
+#### JIT dispatch and code placement
+
+Recheck the preceding single samples against `9351d12ca` using the
+same machine, release features, four stripped packages and Host setup.
+Pin the process and executing thread to logical CPU 10. Keep Cargo
+idle while timing. Randomize (backend, package) order in each round.
+Warm a separate actor per ROM as above. Use fresh actors for each
+60-step call. Read the monotonic clock and Windows
+`QueryThreadCycleTime` around only that call. Check one JIT entry, 60
+returned steps, CPU and frame signatures, instruction and cycle counts,
+sample count and all three full digests against the original VM/JIT
+records. The cycle counter is thread accounting, not a hardware cache
+counter. Keep diagnostics and machine dumps out of these timings.
+
+The original 27.3% and 30.1% differences did not repeat as steady
+real-ROM costs. In a randomized diagnostic build with four processes
+and four calls per ROM per configuration, unchanged value took
+1.0435/1.0968 versus ordinary 1.0044/1.0681 ms per step. One ordinary
+process alone reached 1.2624/1.2953. The old samples lack the individual
+load, placement and scheduling traces needed to apportion their time.
+Even with affinity, saturating sibling CPU 11 in alternating pairs of
+calls made **both** representations exceed 2.38 ms on the diagnostic.
+This sensitivity check cannot establish interference in the old run.
+
+**Separate the return from its caller.** The single-opcode JMP control
+above never executes the changed helpers. Three randomized fresh processes
+per configuration, four calls each, gave these pooled medians in ms per
+step. Change one factor at a time in the same release probe. For placement
+alone use Cranelift's 8 MiB arena in the probe, leaving all instructions
+and function sizes unchanged apart from relocation. For dispatch alone
+fuse the nine switches in the large caller, first keeping the frontend's
+range splitting, then filling the gaps with the original default.
+
+| JMP only | Ordinary | Value |
+| --- | ---: | ---: |
+| Original | 0.889 | 1.188 |
+| Placement only | 0.761 | 0.765 |
+| Merge only | 0.835 | 1.174 |
+| Merge and fill only | 1.161 | 1.153 |
+| Placement, merge and fill | 0.731 | 0.740 |
+
+The same value image shape yielded process medians from 0.863 to 1.193
+in the original control. Changing placement alone removed a large gap
+even with no product transfers. Changing dispatch alone could slow the
+ordinary control. This identifies sensitivity to generated code layout
+and dispatch. It does not identify a particular cache or predictor event.
+In a separate four-process by four-call real-ROM probe, the value baseline,
+placement only, merged dense dispatch only and both changes took
+1.035/1.085, 0.958/0.972, 0.944/1.000 and 0.884/0.897 respectively.
+The corresponding ordinary pairs were 1.008/1.069, 0.930/0.965,
+1.001/1.070 and 0.890/0.912.
+
+**Ownership and evidence.** Compact emission keeps a test block when its
+literal has other uses. This preserves semantics but divides the same
+selector into nine switches over 184 keys in this case. Cranelift
+0.137.5 [Switch](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/frontend/src/switch.rs)
+splits even a one-key gap. LLVM 20.1.0
+[SimplifyCFG](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.0/llvm/lib/Transforms/Utils/SimplifyCFG.cpp)
+folds same-value comparisons into predecessors and
+[TargetLowering](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.0/llvm/lib/CodeGen/TargetLoweringBase.cpp)
+checks table range against case density. Kagari keeps the verified CFG
+and uses the [existing predecessor proof](architecture.md#baseline-cranelift-native-execution)
+during optimized JIT lowering. It can emit shared constants once and
+remove redundant misses without changing the staged root prefix, poll
+sites or join arguments. Only fused ranges of at least four cases with
+at most one hole per case and a representable CLIF table length get
+filled. Sparse keys retain normal switch lowering. No ROM, type name,
+wire number, opcode size or profile enters the decision.
+
+The Cranelift 0.137.5
+[system provider](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/jit/src/memory/system.rs)
+maps page-rounded requests on overflow. Its
+[arena](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/jit/src/memory/arena.rs)
+requires a fixed reservation committed on Windows. Pack aligned
+executable requests in growing 4–64 KiB chunks from the system provider
+instead. A larger function uses the provider directly. Failure to
+obtain spare capacity retries the exact request. This bounds each chunk
+without imposing an image size limit or retaining executable storage
+across leases.
+
+Compare the value image's `perf.map` from `KAGARI_JIT_DUMP` and the
+private core identified by the projected body. Of 1,006 ranges, starts
+on 64 KiB boundaries fell from 237 to 24 and distinct 4 KiB pages
+intersecting code from 425 to 375. Total code grew 1,503,508 → 1,503,996 B.
+The dispatch core went from 25 to one `br_table`, 178,840 → 179,136 B,
+176 → 160 frame bytes and 7,846 → 8,641 static RSP references.
+The two-word result ABI survives unchanged. Static stack references
+actually increased while elapsed time fell. No dynamic spill count is
+inferred.
+
+**Release comparison.** Pool five shuffled rounds of old/new × four
+packages, five fresh actors per ROM per process (25 observations per
+cell, no outlier filtering). The last two rounds rechecked the optimized
+path after moving the diagnostic opt-out into plan preparation. The
+first three and last two independently reduced value time on both ROMs.
+Load is one `load_bytes` through `into_shared` per process, including
+eager codegen and excluding file I/O. Values are medians. The paired ROM
+order is unchanged from the table above.
+
+| Package | Old ms/step | New ms/step | Time reduction | Old → new load ms |
+| --- | --- | --- | --- | --- |
+| Ordinary | 1.0072 / 1.0553 | 0.9021 / 0.9241 | 10.4% / 12.4% | 736.5 → 733.1 |
+| Value | 1.0328 / 1.1053 | 0.9097 / 0.9346 | 11.9% / 15.4% | 742.6 → 730.5 |
+| Tuple | 1.0307 / 1.0905 | 0.9005 / 0.9209 | 12.6% / 15.6% | 735.5 → 728.0 |
+| GB | 0.3578 / 0.3331 | 0.3437 / 0.3254 | 3.9% / 2.3% | 870.4 → 867.8 |
+
+The matched value premium fell from 2.5% / 4.7% to 0.8% / 1.1%.
+Value thread counts fell from 3.253 / 3.432 to 2.841 / 2.905 million
+per step. All output comparisons passed. With the shipping allocator
+the JMP-only medians over six calls were 0.746 ordinary and 0.738 value.
+Prepend `LDA $8000,X` to the JMP to force 255270 indexed calls. The
+value version took 0.738 versus ordinary 0.751. With `LDA $8000`
+instead, both executed the same 510540 instructions and took 0.720
+versus 0.725. Each comparison checked the full state and output digests
+across old/new and both representations.
+
+**Other paths.** Use checked release KBC, one warm typed call and seven
+batches of 100000 calls per process, four shuffled processes per variant.
+Check 42 from `consume(40)`, the accumulated sum and one native entry
+per call. The [branch loop](../benchmarks/suites/matched/branches.kgr)
+with its result offset to 42 took 274.7 → 269.6 ns/call. For a separate
+dispatch control, sum 40 calls to `pick((i * 17 % 89) * stride, i)`
+for i starting at zero and offset the expected sum to 42. Match on
+`j * stride` for 0 ≤ j < 85 except j % 3 = 2. Add `(17 * j + 7) % 59`
+to the second argument in each arm and add one by default. Strides 1
+and 10007 took 389.3 → 305.2 and 277.9 → 275.1 ns/call respectively.
+Scalar, ordinary address, value address and tuple flag return controls
+took 144.0 → 142.9, 145.6 → 141.6, 158.5 → 153.6 and 158.9 → 152.2.
+Small differences varied in sign on the earlier pass (value address
+155.9 → 157.7). These samples give no stable small-call regression or
+general speedup guarantee.
+
+Focused Cranelift tests cover distinct join inputs on a shared target,
+a repeated key, wide holes, fault PC, page alignment and reuse after
+publication. Existing controls sample sparse low bits, standalone columns
+including Windows object emission, retained entries and polls. SDK
+`compact_jit` tests sample switch exits, root return and caller reload.
+Structure, formatting, workspace all-target Clippy and diff checks passed.
+VM, AOT and portable record semantics did not change. The full suite and
+other platform and feature combinations remain CI scope.
 
 #### Integration coverage and limits
 
