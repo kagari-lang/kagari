@@ -96,6 +96,7 @@ fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
             &references,
             facts,
             vec![code.clone()],
+            Default::default(),
             &cancel,
         )
     };

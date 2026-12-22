@@ -182,12 +182,6 @@ impl StagedProgram {
             cancel,
         )?;
         let base = &self.image.code.descriptors;
-        // Resolve storage sites against stable installed indices, including
-        // sites in new bodies that refer to an existing product.
-        parts.storage_layouts = base
-            .storage_layouts
-            .extended(parts.storage_layouts, cancel)
-            .map_err(|_| LinkError::Cancelled)?;
         let aggregates = base.aggregates.extended(
             &parts.program,
             &parts.layout_definitions,

@@ -16,12 +16,12 @@ use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     jit::{CallSite, CallTarget, ConstructorKind, JitInstruction},
-    layout::StructLayout,
+    layout::{StructFieldLayout, StructLayout},
     roots::Point,
     statics::StaticContract,
 };
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
-use std::{assert_matches, slice};
+use std::{assert_matches, ptr, slice};
 
 pub(super) struct Script(pub(super) bool);
 
@@ -161,6 +161,65 @@ fn new_application_preserves_an_unreferenced_installed_struct_category() {
     base.commit(linked.extension, &cancel).unwrap();
     assert!(base.has_layout(&old.ty()) && base.has_layout(&new.ty()));
     assert!(!base.has_layout(&wrap(BuiltinType::Bool, true).ty()));
+}
+
+#[test]
+fn patch_parent_borrows_the_installed_product_recipe_before_projection() {
+    let cancel = CancellationToken::default();
+    let mut program = wire::decode(&standalone(), &cancel).unwrap();
+    program.reload = Some(Reload::default());
+    let owner = program.modules[0].identity.clone();
+    let root = DefinitionId::root(owner.clone()).unwrap();
+    let wrapper = |name: &str, ty: Ty| {
+        let declaration = root.child(DefinitionKind::Struct, name, 0).unwrap();
+        let field = StructFieldLayout {
+            declaration: declaration.child(DefinitionKind::Field, "item", 0).unwrap(),
+            name: "item".into(),
+            visibility: Visibility::Public,
+            mutable: false,
+            ty,
+        };
+        Layout {
+            access: Visibility::Public,
+            shape: Shape::Structure(StructLayout {
+                declaration,
+                arguments: vec![],
+                is_value: true,
+                fields: vec![field],
+            }),
+        }
+    };
+    let leaf = wrapper("Id", Ty::builtin(BuiltinType::U64));
+    let parent = wrapper("Parent", leaf.ty());
+    program.modules[0].layouts.push(leaf.clone());
+    let initial = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let mut base = Directory::new(&initial, &cancel).unwrap().unwrap();
+    let mut patch = Patch {
+        modules: vec![Part::new(owner)],
+        ..Patch::default()
+    };
+    patch.modules[0].module.layouts.push(parent.clone());
+    let bytes = patch.encode(base.predecessor(), &cancel).unwrap();
+    let next = base
+        .verify_bytes(&bytes, &Script(true), false, &cancel)
+        .unwrap();
+    let original = initial.storage_layouts().product_for(&leaf.ty()).unwrap();
+    let projected = next.bodies.verified.storage_layouts();
+    assert!(ptr::eq(
+        original,
+        projected.product_for(&parent.ty()).unwrap()
+    ));
+    assert!(
+        initial
+            .storage_layouts()
+            .product_for(&parent.ty())
+            .is_none()
+    );
+    base.commit(next.extension, &cancel).unwrap();
+    assert!(ptr::eq(
+        original,
+        base.storage.product_for(&parent.ty()).unwrap()
+    ));
 }
 
 #[test]

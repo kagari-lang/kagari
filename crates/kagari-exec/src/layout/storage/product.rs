@@ -20,6 +20,7 @@ impl StorageLayouts {
         for (ty, value) in &values.ordered {
             cancel.check()?;
             if value.kind == Kind::Product
+                && !self.entries.contains_key(ty)
                 && value.cases[0].inhabited()
                 && value.demand.roots == 0
                 && value.demand.scalars <= MAX_INLINE_WORDS

@@ -4205,6 +4205,20 @@ their child and empty records without slots still flatten. This keeps
 the Unit carrier canonical without allocating by path count. The DAG,
 two-length array charges, deep round trip and workspace checks passed.
 
+The allocation review also found the patch delta was re-deriving
+installed recipes. Extending the old map after projection preserved
+indices but allowed a new parent to retain a private copy of the old
+child graph. P3 now borrows the persistent storage roots of the
+verified predecessor during assembly. Changed layouts still undergo
+independent admission and publication checks. Projection and link see
+the same successor. The post-link remap and the two transient logical
+definition maps are gone. The logical walk uses the verifier's unique
+row lookup and preserves declaration order. The direct verifier test
+now supplies an empty predecessor explicitly. Nineteen focused checks
+passed across access, P3, logical and enum storage, independent Compact,
+heap and VM patching, including shared recipe identity before projection
+and after commit. Structural and workspace acceptance passed.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

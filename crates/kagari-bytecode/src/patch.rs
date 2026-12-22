@@ -27,7 +27,9 @@ use crate::{
     wire::{CompactCodecError, patch as codec},
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
+use kagari_exec::{
+    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, layout::storage::StorageLayouts,
+};
 use kagari_types::{
     arithmetic::OverflowPolicy,
     callable::Signature,
@@ -167,6 +169,7 @@ pub struct Directory {
     overflow: OverflowPolicy,
     owners: Arc<HashMap<ModuleIdentity, Owner>>,
     installed: Records,
+    storage: StorageLayouts,
 }
 
 /// Installation permissions supplied independently of the change set.
@@ -245,6 +248,7 @@ pub struct Extension {
     base: [u8; 32],
     next: [u8; 32],
     records: Records,
+    storage: StorageLayouts,
 }
 
 impl Directory {
@@ -295,6 +299,7 @@ impl Directory {
             overflow: program.overflow,
             owners,
             installed,
+            storage: verified.storage_layouts().clone(),
         }))
     }
 
@@ -338,6 +343,7 @@ impl Directory {
         Rule::Update.require(self.predecessor == extension.base, "stale patch")?;
         check(cancel)?;
         self.installed = extension.records;
+        self.storage = extension.storage;
         self.predecessor = extension.next;
         Ok(())
     }

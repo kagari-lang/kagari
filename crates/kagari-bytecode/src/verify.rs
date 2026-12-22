@@ -32,7 +32,7 @@ use self::{
 use crate::{
     catalog,
     patch::{Operands, Reference},
-    program::contract::{Call, Layout, Native, Row, Shape, Static, Table},
+    program::contract::{Call, Layout, Native, Row, Static, Table},
     program::sections::CheckedSections,
     program::{CompactFunction, CompactProgram, CompactVTable, ModuleRef, Origin, SwitchTable},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
@@ -446,6 +446,7 @@ pub(crate) fn verify_patch(
     references: &[Reference],
     facts: &Operands,
     decoded: Vec<Vec<DecodedInstruction>>,
+    storage: StorageLayouts,
     cancel: &CancellationToken,
 ) -> Result<VerifiedCompactProgram, VerifyError> {
     let catalog = catalog::verify_product(&program, Some((references, facts)), cancel)?;
@@ -455,7 +456,7 @@ pub(crate) fn verify_patch(
     )?;
     let admission = Admission::collect(catalog, Some(decoded), cancel)?;
     Rule::Type.require(admission.sections.reload, "patch evidence")?;
-    VerifiedCompactProgram::assemble(program, admission, cancel)
+    VerifiedCompactProgram::assemble(program, admission, storage, cancel)
 }
 
 impl VerifiedCompactProgram {
@@ -467,12 +468,13 @@ impl VerifiedCompactProgram {
         observe::count("compact.verify_slots", program.functions.len());
         let catalog = catalog::verify_product(&program, None, cancel)?;
         let admission = Admission::collect(catalog, None, cancel)?;
-        Self::assemble(program, admission, cancel)
+        Self::assemble(program, admission, StorageLayouts::default(), cancel)
     }
 
     fn assemble(
         mut program: CompactProgram,
         admission: Admission,
+        storage: StorageLayouts,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
         let Admission {
@@ -516,25 +518,19 @@ impl VerifiedCompactProgram {
             park_liveness.push(verified.park_liveness);
             self_tail_calls.push(verified.self_tail_calls);
         }
-        let enumerations = program
-            .modules
-            .iter()
-            .flat_map(|m| &m.layouts)
-            .filter_map(|item| {
-                if let Shape::Enumeration { layout, .. } = &item.shape {
-                    Some(layout)
-                } else {
-                    None
-                }
-            });
+        let definitions = program.modules.iter().flat_map(|m| &m.layouts);
+        let enumerations = definitions.clone().filter_map(Layout::enumeration);
+        let products = definitions
+            .filter_map(Layout::structure)
+            .filter(|s| s.is_value);
+        let lookup = |ty: &Ty| program.layout_definition(*layout_definitions.get(ty)?);
         let applications = Arc::new(
             Applications::derive(
-                program
-                    .modules
-                    .iter()
-                    .flat_map(|m| &m.layouts)
-                    .filter_map(Layout::structure),
-                enumerations.clone(),
+                products
+                    .map(StructLayout::application)
+                    .chain(enumerations.clone().map(EnumLayout::application)),
+                |ty| lookup(ty)?.structure(),
+                |ty| lookup(ty)?.enumeration(),
                 program.functions.iter().flat_map(|body| {
                     body.refs
                         .iter()
@@ -545,7 +541,8 @@ impl VerifiedCompactProgram {
             )
             .map_err(|_| VerifyError::Cancelled)?,
         );
-        let storage_layouts = StorageLayouts::derive(enumerations, cancel)
+        let storage_layouts = storage
+            .with_enums(enumerations, cancel)
             .and_then(|layouts| layouts.with_products(&applications, cancel))
             .map_err(|_| VerifyError::Cancelled)?;
 

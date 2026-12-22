@@ -136,7 +136,7 @@ impl From<PackedEnum> for ArrayStorage {
 
 /// Physical decisions for exact applications. Recursion through an
 /// unresolved payload stays managed. A work list resolves each unary edge once.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct StorageLayouts {
     entries: HashTrieMapSync<Ty, Result<Encoding, StorageLimit>>,
     products: VectorSync<Arc<Product>>,
@@ -175,38 +175,15 @@ enum Part {
 }
 
 impl StorageLayouts {
-    /// Share installed decisions and add only newly verified applications.
-    /// The verifier owns compatibility of references to installed layouts.
-    pub fn extended(&self, changes: Self, cancel: &CancellationToken) -> Result<Self, Cancelled> {
-        let mut result = Self {
-            entries: self.entries.clone(),
-            products: self.products.clone(),
-        };
-        for (ty, state) in &changes.entries {
-            cancel.check()?;
-            if !self.entries.contains_key(ty) {
-                let installed = if let Ok(Encoding::Product(i)) = *state {
-                    let index = result.products.len();
-                    result
-                        .products
-                        .push_back_mut(Arc::clone(&changes.products[i]));
-                    Ok(Encoding::Product(index))
-                } else {
-                    *state
-                };
-                result.entries.insert_mut(ty.clone(), installed);
-            }
-        }
-        Ok(result)
-    }
-
-    pub fn derive<'a>(
+    /// Extend the checked predecessor directly so patch bodies and
+    /// installed sites agree on indices before any projection runs.
+    pub fn with_enums<'a>(
+        mut self,
         layouts: impl Iterator<Item = &'a EnumLayout>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
-        let mut result = Self::default();
         if !cfg!(target_pointer_width = "64") {
-            return Ok(result);
+            return Ok(self);
         }
         let mut waiting = HashMap::<&Ty, Vec<&EnumLayout>>::new();
         let mut work = Vec::new();
@@ -215,6 +192,9 @@ impl StorageLayouts {
             while let Some(layout) = work.pop() {
                 cancel.check()?;
                 let key = layout.application();
+                if self.entries.contains_key(&key) {
+                    continue;
+                }
                 let state = match inspect(layout, cancel)? {
                     Payload::Empty => packed(layout, None),
                     Payload::Wide(tag, signed) => Ok(Encoding::Wide {
@@ -224,13 +204,12 @@ impl StorageLayouts {
                     }),
                     Payload::One(tag, ty) => {
                         if let TyKind::Enum(_) = ty.kind()
-                            && !result.entries.contains_key(ty)
+                            && !self.entries.contains_key(ty)
                         {
                             waiting.entry(ty).or_default().push(layout);
                             continue;
                         }
-                        result
-                            .domain(ty)
+                        self.domain(ty)
                             .and_then(|domain| packed(layout, Some((tag, domain))))
                     }
                     Payload::Unsupported => Err(StorageLimit::Unsupported),
@@ -238,10 +217,10 @@ impl StorageLayouts {
                 if let Some(users) = waiting.remove(&key) {
                     work.extend(users);
                 }
-                result.entries.insert_mut(key, state);
+                self.entries.insert_mut(key, state);
             }
         }
-        Ok(result)
+        Ok(self)
     }
 
     /// Physical storage of a verified fixed array or sealed Buffer element.
@@ -682,7 +661,9 @@ mod tests {
                     });
                 }
             }
-            StorageLayouts::derive(closed.iter(), &cancel).unwrap()
+            StorageLayouts::default()
+                .with_enums(closed.iter(), &cancel)
+                .unwrap()
         };
         let layouts = derive(&def);
         let signed = Ty::builtin(BuiltinType::I64);
@@ -709,8 +690,9 @@ mod tests {
         assert_eq!(storage.physical(), ArrayKind::Wide);
         assert_eq!(storage.physical().width(), 9);
         let values = Applications::derive(
-            [].into_iter(),
-            [&layout].into_iter(),
+            [layout.application()].into_iter(),
+            |_| None,
+            |ty| (*ty == layout.application()).then_some(&layout),
             [].into_iter(),
             &cancel,
         )

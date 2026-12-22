@@ -11,6 +11,8 @@ use kagari_exec::layout::{
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
+use std::collections::HashMap;
+
 use super::{ArrayInit, ArrayKind, ArrayValue};
 
 fn admit(heap: &mut GcHeap, bytes: usize) -> Result<(), GcError> {
@@ -42,12 +44,22 @@ fn record(name: &str, fields: impl IntoIterator<Item = Ty>) -> StructLayout {
     }
 }
 
+fn applications(records: &[StructLayout], cancel: &CancellationToken) -> Applications {
+    let index: HashMap<_, _> = records.iter().map(|s| (s.application(), s)).collect();
+    Applications::derive(
+        records.iter().map(StructLayout::application),
+        |ty| index.get(ty).copied(),
+        |_| None,
+        [].into_iter(),
+        cancel,
+    )
+    .unwrap()
+}
+
 fn products(records: &[StructLayout]) -> StorageLayouts {
     let cancel = CancellationToken::default();
-    let applications =
-        Applications::derive(records.iter(), [].into_iter(), [].into_iter(), &cancel).unwrap();
-    StorageLayouts::derive([].into_iter(), &cancel)
-        .unwrap()
+    let applications = applications(records, &cancel);
+    StorageLayouts::default()
         .with_products(&applications, &cancel)
         .unwrap()
 }
@@ -126,10 +138,8 @@ fn repeated_empty_products_keep_logical_edges_without_expanding_storage() {
     }
     records.reverse();
     let cancel = CancellationToken::default();
-    let graph =
-        Applications::derive(records.iter(), [].into_iter(), [].into_iter(), &cancel).unwrap();
-    let storage = StorageLayouts::derive([].into_iter(), &cancel)
-        .unwrap()
+    let graph = applications(&records, &cancel);
+    let storage = StorageLayouts::default()
         .with_products(&graph, &cancel)
         .unwrap();
     let mut edges = 0;

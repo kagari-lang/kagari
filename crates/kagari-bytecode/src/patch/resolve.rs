@@ -283,6 +283,7 @@ impl Directory {
             &functions.references,
             &facts,
             functions.decoded,
+            self.storage.clone(),
             cancel,
         )
         .map_err(|mut error| {
@@ -306,6 +307,7 @@ impl Directory {
             .source_manifest
             .as_ref()
             .and(patch.source_text);
+        let storage = verified.storage_layouts().clone();
         Ok(VerifiedPatch {
             bodies: VerifiedPatchBodies {
                 verified,
@@ -316,6 +318,7 @@ impl Directory {
                 base: self.predecessor,
                 next,
                 records,
+                storage,
             },
             source_text,
         })

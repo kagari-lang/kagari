@@ -136,38 +136,25 @@ pub struct Applications {
 }
 
 impl Applications {
+    /// Walk definitions in declaration order using the caller's unique
+    /// application index. Operand-only tuples have no definition row.
     pub fn derive<'a>(
-        structures: impl Iterator<Item = &'a StructLayout>,
-        enums: impl Iterator<Item = &'a EnumLayout>,
+        declarations: impl Iterator<Item = Ty>,
+        product: impl Fn(&Ty) -> Option<&'a StructLayout>,
+        enumeration: impl Fn(&Ty) -> Option<&'a EnumLayout>,
         uses: impl Iterator<Item = &'a Ty>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut builder = Builder {
             layouts: Self::default(),
-            products: HashMap::new(),
-            enums: HashMap::new(),
+            product: &product,
+            enumeration: &enumeration,
             active: HashSet::new(),
             cancel,
         };
-        let mut roots = Vec::new();
-        for layout in structures {
+        for ty in declarations {
             cancel.check()?;
-            if layout.is_value {
-                let ty = layout.application();
-                if builder.products.insert(ty.clone(), layout).is_none() {
-                    roots.push(ty);
-                }
-            }
-        }
-        for layout in enums {
-            cancel.check()?;
-            let ty = layout.application();
-            if builder.enums.insert(ty.clone(), layout).is_none() {
-                roots.push(ty);
-            }
-        }
-        for ty in &roots {
-            builder.visit(ty)?;
+            builder.visit(&ty)?;
         }
         for ty in uses {
             cancel.check()?;
@@ -188,8 +175,8 @@ impl Applications {
 
 struct Builder<'a, 'b> {
     layouts: Applications,
-    products: HashMap<Ty, &'a StructLayout>,
-    enums: HashMap<Ty, &'a EnumLayout>,
+    product: &'b dyn Fn(&Ty) -> Option<&'a StructLayout>,
+    enumeration: &'b dyn Fn(&Ty) -> Option<&'a EnumLayout>,
     active: HashSet<Ty>,
     cancel: &'b CancellationToken,
 }
@@ -226,14 +213,14 @@ impl Builder<'_, '_> {
                         }
                     }
                     TyKind::ValueStruct(_) => {
-                        if let Some(layout) = self.products.get(ty) {
+                        if let Some(layout) = (self.product)(ty) {
                             for field in layout.fields.iter().rev() {
                                 schedule(&field.ty)?;
                             }
                         }
                     }
                     TyKind::Enum(_) => {
-                        if let Some(layout) = self.enums.get(ty) {
+                        if let Some(layout) = (self.enumeration)(ty) {
                             for variant in layout.variants.iter().rev() {
                                 self.cancel.check()?;
                                 for member in variant.payload.iter().rev() {
@@ -254,14 +241,14 @@ impl Builder<'_, '_> {
                     Kind::Tuple
                 }
                 TyKind::ValueStruct(_) => {
-                    let Some(layout) = self.products.get(ty) else {
+                    let Some(layout) = (self.product)(ty) else {
                         continue;
                     };
                     cases.push(self.case(layout.fields.iter().map(|field| &field.ty), 0)?);
                     Kind::Product
                 }
                 TyKind::Enum(_) => {
-                    let Some(layout) = self.enums.get(ty) else {
+                    let Some(layout) = (self.enumeration)(ty) else {
                         continue;
                     };
                     for variant in &layout.variants {
@@ -430,9 +417,11 @@ mod tests {
         let scored = Ty::tuple(vec![player.clone(), int.clone(), int.clone()]);
         let triple = Ty::tuple(vec![int.clone(); 3]);
         let four = Ty::tuple(vec![int; 4]);
+        let definitions = [&shared, &nested, &event];
         let values = Applications::derive(
-            [].into_iter(),
-            [&shared, &nested, &event].into_iter(),
+            definitions.into_iter().map(EnumLayout::application),
+            |_| None,
+            |ty| definitions.into_iter().find(|def| def.application() == *ty),
             [&scored, &triple, &four].into_iter(),
             &CancellationToken::default(),
         )
@@ -509,8 +498,9 @@ mod tests {
         node.variants[0].payload.push(ty.clone());
         let wide = Ty::tuple(vec![Ty::builtin(BuiltinType::U64); 2]);
         let values = Applications::derive(
-            [].into_iter(),
-            [&node].into_iter(),
+            [ty.clone()].into_iter(),
+            |_| None,
+            |key| (key == &ty).then_some(&node),
             [&wide].into_iter(),
             &CancellationToken::default(),
         )
