@@ -167,7 +167,7 @@ impl<'a> BufferElements<'a> {
                         .ok_or_else(|| fault(NativeStorageFault::Mismatch))?;
                     self.pending.push(item);
                 }
-                TyKind::Struct(_) | TyKind::Enum(_) => {
+                TyKind::Struct(_) | TyKind::ValueStruct(_) | TyKind::Enum(_) => {
                     match self.definitions.get(ty).map(|layout| &layout.shape) {
                         Some(Shape::Structure(s)) => {
                             self.pending.extend(s.fields.iter().map(|f| &f.ty))
@@ -544,18 +544,18 @@ mod tests {
         }
     }
 
-    fn structure(id: &DefinitionId, args: Vec<Ty>, name: &str, ty: Ty) -> Layout {
+    fn structure(id: &DefinitionId, args: Vec<Ty>, name: &str, ty: Ty, is_value: bool) -> Layout {
         Layout {
             access: Visibility::Public,
             shape: Shape::Structure(StructLayout {
-                is_value: false,
+                is_value,
                 declaration: id.clone(),
                 arguments: args,
                 fields: vec![StructFieldLayout {
                     declaration: id.child(DefinitionKind::Field, name, 0).unwrap(),
                     name: name.into(),
                     ty,
-                    mutable: true,
+                    mutable: !is_value,
                     visibility: Visibility::Private,
                 }],
             }),
@@ -601,6 +601,7 @@ mod tests {
             vec![],
             "state",
             Ty::builtin(BuiltinType::U64),
+            false,
         ));
         check(&program).unwrap();
         let Shape::Structure(layout) = &mut program.modules[0].layouts[0].shape else {
@@ -650,6 +651,7 @@ mod tests {
             vec![unused],
             "value",
             Ty::builtin(BuiltinType::U32),
+            true,
         );
         let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
         let recursive = |item: Ty| {
@@ -676,7 +678,10 @@ mod tests {
         let safe = recursive(phantom.ty());
         let stored = recursive(Ty::tuple(vec![host.clone()]));
         let row = root.child(DefinitionKind::Struct, "Row", 0).unwrap();
-        let wrapper = structure(&row, vec![], "stored", stored.ty());
+        let wrapper = structure(&row, vec![], "stored", stored.ty(), false);
+        let product = root.child(DefinitionKind::Struct, "Entry", 0).unwrap();
+        let entry = structure(&product, vec![], "stored", stored.ty(), true);
+        let entry_ty = entry.ty();
         module.native_imports.push(new_buffer(safe.ty()));
         module.layouts.extend([
             service(&buffer.declaration, vec![safe.ty()], ServiceRole::Storage),
@@ -684,6 +689,7 @@ mod tests {
             safe,
             stored,
             wrapper,
+            entry,
         ]);
         let installed = Some(bindings.storage());
         link(&program, installed, &cancel).unwrap();
@@ -691,6 +697,7 @@ mod tests {
             host.clone(),
             Ty::tuple(vec![Ty::builtin(BuiltinType::I32), Ty::tuple(vec![host])]),
             Ty::structure(nominal(&row, vec![])),
+            entry_ty,
         ] {
             program.modules[0].native_imports.push(new_buffer(item));
             assert!(matches!(

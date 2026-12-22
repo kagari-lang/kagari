@@ -105,7 +105,7 @@ impl Execution<'_> {
                 variant.payload.as_slice()
             }
             // Object internals and host addresses are not public fields.
-            TyKind::Struct(name) | TyKind::NativeObject(name) => {
+            TyKind::Struct(name) | TyKind::ValueStruct(name) | TyKind::NativeObject(name) => {
                 output.append(
                     name.declaration
                         .name()

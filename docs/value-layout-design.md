@@ -4072,6 +4072,14 @@ assert both the rule and its precise reason. All three new fixtures
 passed formatting and source checks. Structure, format, workspace
 Clippy and diff checks passed. Full matrices stay with CI.
 
+**VS04 independent review.** The runtime gate masked two missing
+category cases. In the storage linker test, a value Entry containing
+`Choice<(Ticket,)>` incorrectly passed the Buffer walk. Follow the same
+stored fields as for ordinary records, continuing to ignore phantom
+arguments. Both the corrected Host rejection and the unrelated guard
+schema control passed, as did the four local checks. Include value
+records in the opaque Debug arm. Exercise the latter after VM activation.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results
