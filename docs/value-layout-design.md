@@ -3912,20 +3912,24 @@ excluding root slots. These are logical copies, not instruction counts.
 VM → VM copies construction, staging and child admission (3 × 2) for
 the argument, construction and local return (2 × 2) for the result,
 plus two single-word projections in either case. VM → private JIT
-repeats the three argument copies. export_entry loads two words and
-packs a two-word heap tail. enter_native_window reads that tail and
-copies the pair into native scratch. Results pass from try_run_native
+repeats the three argument copies. Five further two-word transfers
+follow. Value::load gathers the pair, Value::pack reorders it into a
+local tail, alloc_tuple writes the heap tail, Components::read gathers
+it and the entry copies the pair into native scratch. Entry markers
+themselves count no extra transfers. Results pass from try_run_native
 through materialize to VM unpack_into. JIT → VM arguments cross
 materialize_arguments and import_inputs. Results pass from
 reference_result through commit_managed to scratch and the callback
-reply (two separate two-word writes even on forced public JIT → private
-JIT without a heap tail). An exported native helper receives or returns
+reply. Forced public JIT → private JIT makes both two-word writes via
+finish_components without a heap tail or commit_managed. An exported native helper receives or returns
 a managed tuple directly because Ingress prevents grouping.
 
 At VS06 reuse verified spans after body and lease selection, preserving
 root activity, ordering and full reply validation. Do not infer a mapping
 from width. Retain external admission and incompatible conversions.
-Temporary instrumentation and the example were removed.
+Temporary instrumentation and the example were removed. Independent
+review matched 80 observations with the timed KBC inputs and confirmed
+the intermediate tail copy above against frame/value.rs.
 
 #### Delivery and validation
 
