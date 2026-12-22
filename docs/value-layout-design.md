@@ -4197,6 +4197,14 @@ instead of 32, with one construction, two store attempts and both words
 rooted after GC. Default and cancellation-enabled static, Host storage
 and JIT failure/poison controls passed.
 
+The repeated child control with a Unit leaf exposed another resource
+case. At level 20 the zero-byte layout requested 1,048,576 managed
+words. A non-unary parent now keeps an indirect boundary when its
+zero-stride child needs actual VM slots. Unary recipes still alias
+their child and empty records without slots still flatten. This keeps
+the Unit carrier canonical without allocating by path count. The DAG,
+two-length array charges, deep round trip and workspace checks passed.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

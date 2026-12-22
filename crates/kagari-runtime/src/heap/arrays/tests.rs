@@ -143,6 +143,29 @@ fn repeated_empty_products_keep_logical_edges_without_expanding_storage() {
         plan.read(&[], &mut []);
     }
     assert_eq!(edges, 8190);
+
+    // A unit field has a logical scalar slot but no payload bytes.
+    // The two edges must not turn one empty value into a million words.
+    let mut units = vec![record("U0", [Ty::builtin(BuiltinType::Unit)])];
+    for i in 1..=20 {
+        let ty = units.last().unwrap().application();
+        units.push(record(&format!("U{i}"), [ty.clone(), ty]));
+    }
+    let layouts = products(&units);
+    assert_eq!(
+        layouts
+            .product_for(&units[0].application())
+            .unwrap()
+            .stride(),
+        0
+    );
+    if let Some(plan) = layouts.product_for(&units[20].application()) {
+        assert!(
+            plan.words() <= 1,
+            "{} words for an empty value",
+            plan.words()
+        );
+    }
 }
 
 #[test]

@@ -76,6 +76,12 @@ impl StorageLayouts {
                     if child.words == 0 {
                         continue;
                     }
+                    // Unit needs a scalar slot in a managed child, but
+                    // contributes no bytes. Repeating such children would
+                    // expand empty snapshots into an exponential word bank.
+                    if child.stride() == 0 {
+                        return Ok(None);
+                    }
                     // Bound actual recursive codec and drop depth, independent of
                     // layout row ordering. A deeper edge stays managed.
                     if child.depth >= MAX_TYPE_DEPTH {
