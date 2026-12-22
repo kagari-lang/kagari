@@ -1111,7 +1111,7 @@ impl Transfer {
         if let Self::ReadGroup(words) | Self::WriteGroup(words) = self {
             return words.width() == 2 && storage.physical() == ArrayKind::Wide;
         }
-        if storage.physical() == ArrayKind::Wide {
+        if matches!(storage.physical(), ArrayKind::Wide | ArrayKind::Product) {
             return false;
         }
         let kind = storage.logical();

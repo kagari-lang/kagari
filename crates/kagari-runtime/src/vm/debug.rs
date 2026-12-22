@@ -152,7 +152,11 @@ impl DebugPoint<'_, '_> {
                         &scratch.refs[frame.ref_base as usize..],
                         &scratch.scalars[frame.scalar_base as usize..],
                     );
-                    words.pack(self.execution.heap, &layout)?
+                    words.pack(
+                        self.execution.heap,
+                        &layout,
+                        self.execution.frame_lease(frame).epoch(),
+                    )?
                 } else {
                     self.execution.scratch.refs[frame.ref_base as usize + slot]
                 };

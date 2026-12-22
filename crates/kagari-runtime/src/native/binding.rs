@@ -24,7 +24,7 @@ use kagari_exec::{
     },
     heap::ArrayKind,
     jit::text::{CharQuery, TextQuery},
-    layout::storage::PackedEnums,
+    layout::storage::StorageLayouts,
     numeric_exec::method::NumericMethod,
 };
 use kagari_types::{
@@ -688,7 +688,7 @@ impl Adapter {
         provider_result: &Ty,
         has_host_policy: bool,
         storage: &ManagedStorage,
-        packed_enums: &PackedEnums,
+        storage_layouts: &StorageLayouts,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         match self {
             Self::Exact {
@@ -715,7 +715,7 @@ impl Adapter {
                         &import.signature.params,
                         provider_result,
                         &import.callbacks,
-                        packed_enums,
+                        storage_layouts,
                     )
                     .ok_or(NativeLinkFault::Mismatch)?;
                 let invoker = if matches!(prepared.operation, ArrayOperation::Length)
@@ -741,7 +741,7 @@ impl Adapter {
                     && import.callbacks.is_empty()
                     && import.result_adapter.is_none() =>
             {
-                let prepared = PreparedBuffer::new(*operation, import, packed_enums)
+                let prepared = PreparedBuffer::new(*operation, import, storage_layouts)
                     .ok_or(NativeLinkFault::Mismatch)?;
                 let encoding = if provider_result.is_never() {
                     ResultEncoding::Never

@@ -13,7 +13,8 @@ use kagari_exec::abi::native_call::JIT_STATUS_OK;
 use kagari_exec::abi::representation::SlotBank;
 
 use crate::vm::{
-    Execution, Fault, FaultOrigin, dispatch::FrameEffect, jit::Invocation, roots::RootSite,
+    Execution, Fault, FaultOrigin, arrays::Element, dispatch::FrameEffect, jit::Invocation,
+    roots::RootSite,
 };
 
 pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -> i32 {
@@ -69,16 +70,19 @@ impl Execution<'_> {
                     &instruction,
                     home,
                     usize::from(offset),
+                    2,
                 );
             }
             Some(Action::WideArray { home }) if instruction.opcode() == Opcode::ArrayRepeatRef => {
-                return self.repeat_wide(frame, &instruction, home);
+                return self.repeat_split(frame, &instruction, home, Element::Wide);
             }
             Some(Action::WideArray { home }) => {
-                return self
-                    .scratch
-                    .registers(frame)
-                    .wide_access(self.heap, &instruction, home);
+                return self.scratch.registers(frame).split_access(
+                    self.heap,
+                    &instruction,
+                    home,
+                    Element::Wide,
+                );
             }
             Some(Action::WideLiteral { base }) => {
                 return self.make_array(

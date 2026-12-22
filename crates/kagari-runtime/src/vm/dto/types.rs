@@ -176,7 +176,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             Ty::tuple(fields.to_vec()),
             FieldTag::Tuple,
             fields.into_iter(),
-            &self.descriptors.packed_enums,
+            &self.descriptors.storage_layouts,
             self.execution.cancel,
         )
     }
@@ -194,7 +194,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             ty,
             FieldTag::Enum(ordinal),
             variant.payload.iter().cloned(),
-            &self.descriptors.packed_enums,
+            &self.descriptors.storage_layouts,
             self.execution.cancel,
         )
     }

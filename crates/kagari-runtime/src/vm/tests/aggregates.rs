@@ -1,16 +1,23 @@
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::{
     patch::{Part, Patch},
-    program::{CompactFunction, Origin, contract::Shape},
+    program::{
+        CompactFunction, Origin,
+        contract::{Layout, Shape},
+    },
     verify::{Rule, VerifyError},
     word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode},
 };
-use kagari_exec::abi::representation::SlotType;
+use kagari_exec::{
+    abi::representation::SlotType,
+    layout::{StructFieldLayout, StructLayout},
+};
 use std::assert_matches;
 
 use crate::{
     code::{
         aggregate::AggregateSite,
-        tests::{patch, rejected, with_operands},
+        tests::{empty_product, patch, rejected, with_operands},
     },
     vm::{Returned, scratch::Registers},
 };
@@ -350,6 +357,160 @@ fn wide_field_update_does_not_alias_the_first_scalar() {
         vm.run(update, &[Argument::Ref(&wide)], &cancel).unwrap(),
         Value::Scalar(257)
     ));
+}
+
+#[test]
+fn mixed_snapshots_trace_both_neighbors_of_an_inline_product() {
+    let cancel = CancellationToken::default();
+    let program = compile(include_str!(
+        "../../../tests/fixtures/compact-product-fields.kgr"
+    ));
+    let [make, replace, read] = ["make", "replace", "read"].map(|name| wire_body(&program, name));
+    let image = StagedProgram::link(program, &cancel).unwrap().image;
+    let mut vm = Vm::dedicated(image, RuntimeLimits::default());
+    let Value::Ref(owner) = vm.run(make, &[], &cancel).unwrap() else {
+        panic!()
+    };
+    let Value::Ref(old) = vm.run(replace, &[Argument::Ref(&owner)], &cancel).unwrap() else {
+        panic!()
+    };
+    let parent = vm.heap.root_slot(owner.root()).unwrap();
+    let before = vm.heap.root_slot(old.root()).unwrap();
+    // SAFETY: both roots remain live through these non-collecting reads.
+    let [left, right] = unsafe {
+        // The trailing empty field consumes neither an edge nor a word.
+        let &[after] = vm.heap.refs(parent).unwrap() else {
+            panic!()
+        };
+        assert!(vm.heap.scalars(parent).unwrap().is_empty());
+        assert_eq!(vm.heap.scalars(before).unwrap(), [2, 3]);
+        assert_eq!(vm.heap.scalars(after).unwrap(), [8, 3]);
+        let &[left, right] = vm.heap.refs(after).unwrap() else {
+            panic!()
+        };
+        assert_eq!(vm.heap.refs(before).unwrap(), [left, right]);
+        [left, right]
+    };
+    drop(owner);
+    // SAFETY: only the returned snapshot can now retain either counter.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    assert!(matches!(
+        vm.run(read, &[Argument::Ref(&old)], &cancel),
+        Ok(Value::Scalar(11_254))
+    ));
+    drop(old);
+    // SAFETY: observe the weak keys before sweeping their slots.
+    unsafe {
+        vm.heap.collect_with_weak(&[], |marked| {
+            assert!(!marked.is_marked(left));
+            assert!(!marked.is_marked(right));
+        })
+    }
+    .unwrap();
+}
+
+#[test]
+fn compact_field_ordinals_span_both_sides_of_the_u16_physical_boundary() {
+    let cancel = CancellationToken::default();
+    let mut program = empty_product("field-offsets");
+    let module = &mut program.modules[0];
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let scalar = Ty::builtin(BuiltinType::U32);
+    let mut add = |name: &str, is_value: bool, fields: Vec<Ty>| {
+        let declaration = root.child(DefinitionKind::Struct, name, 0).unwrap();
+        let fields = fields
+            .into_iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                let name = format!("f{i}");
+                StructFieldLayout {
+                    declaration: declaration.child(DefinitionKind::Field, &name, 0).unwrap(),
+                    name,
+                    ty,
+                    mutable: !is_value,
+                    visibility: Visibility::Public,
+                }
+            })
+            .collect();
+        let layout = StructLayout {
+            declaration,
+            arguments: vec![],
+            is_value,
+            fields,
+        };
+        let ty = layout.application();
+        module.layouts.push(Layout {
+            access: Visibility::Public,
+            shape: Shape::Structure(layout),
+        });
+        ty
+    };
+    let pair = add("Pair", true, vec![scalar.clone(), scalar.clone()]);
+    let mut fields = vec![pair; 32_767];
+    fields.extend([scalar.clone(), scalar.clone(), scalar.clone()]);
+    let owner = add("Wide", false, fields);
+    module.structures.push(owner.clone());
+
+    // Exchange the final two physical words independently. The second
+    // coordinate would alias the first word if prepared as a u16.
+    for field in [32_768, 32_769] {
+        let entry = add_body(&mut program, &format!("edit{field}"), scalar.clone());
+        parameter(&mut program, entry, &owner);
+        parameter(&mut program, entry, &scalar);
+        let body = &mut program.functions[entry];
+        body.scalars.push(SlotType::Value(scalar.clone()));
+        emit(
+            body,
+            Opcode::GetStructFieldScalar,
+            Operands::AggregateRead {
+                receiver: 0,
+                dst: 1,
+                layout: 0,
+                member: AggregateMember::Field(field),
+            },
+        );
+        emit(
+            body,
+            Opcode::SetStructFieldScalar,
+            Operands::StructFieldWrite {
+                receiver: 0,
+                src: 0,
+                layout: 0,
+                field,
+            },
+        );
+        emit(body, Opcode::ReturnScalar, Operands::A { a: 1 });
+    }
+    let product = verify(program);
+    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let mut vm = Vm::dedicated(image, RuntimeLimits::default());
+    let mut data = vec![0; 65_537];
+    data[0] = 42;
+    data[65_535..].copy_from_slice(&[11, 22]);
+    // SAFETY: every scalar is a valid u32, and the extended header
+    // carries the exact tail extent. Root before the next allocation.
+    let root = unsafe {
+        let slot = vm.heap.alloc_struct(vm.active.epoch(), &[], &data).unwrap();
+        vm.heap.root(slot).unwrap()
+    };
+    let wide = TypedRoot { ty: owner, root };
+    for (i, expected) in [11, 22, 33, 44].into_iter().enumerate() {
+        let new = expected + 22;
+        let result = vm
+            .run(
+                FunctionRef::new(i % 2),
+                &[Argument::Ref(&wide), Argument::Scalar(new)],
+                &cancel,
+            )
+            .unwrap();
+        assert!(matches!(result, Value::Scalar(old) if old == expected));
+    }
+    let slot = vm.heap.root_slot(wide.root()).unwrap();
+    // SAFETY: the typed root stays live throughout this scalar observation.
+    let tail = unsafe { vm.heap.scalars(slot) }.unwrap();
+    assert_eq!(tail.len(), 65_537);
+    assert_eq!(tail[0], 42);
+    assert_eq!(&tail[65_535..], [55, 66]);
 }
 
 #[test]

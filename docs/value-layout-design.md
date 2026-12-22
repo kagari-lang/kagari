@@ -794,7 +794,7 @@ full-result validation and inactive-root clearing at their boundaries.
 Do not add a new fixed variant for each row of the table.
 
 **VL4 correction.** A logical domain, an immediate and a stored element
-need different bounds. [PackedEnums](../crates/kagari-exec/src/layout/storage.rs)
+need different bounds. [StorageLayouts](../crates/kagari-exec/src/layout/storage.rs)
 combines a restricted leaf set with a `u32` rank limit. On arm64,
 applying a generic single-payload enum with one empty case twice selects
 a byte for bool and reference storage for u8, u32 and u64. The u8 case
@@ -819,7 +819,7 @@ decisions on verified and linked records. No new KBC hints or general
 runtime layout interpreter are required by this finding.
 
 Before P0-2 the [struct field mapper](../crates/kagari-bytecode/src/verify/layout.rs)
-called `PackedEnums::wide` through the array recipe. A 256-case enum with one full-width payload misses that recipe
+called `StorageLayouts::wide` through the array recipe. A 256-case enum with one full-width payload misses that recipe
 because a byte cannot hold every tag plus vacancy. A struct field with
 a whole scalar tag word has no such byte limit. Keep that decision with
 the field owner even if measurement favors the existing fallback.
@@ -3412,7 +3412,7 @@ none. Kagari also needs a vacant Buffer element distinct from every case.
 **Retained bytes.** Repeat the original 1,024-element measurement
 (`48d79b2a2`, EL00) on the [same script](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
 with fresh libraries and the current quota. In a separate build keep
-`PackedEnums::array` on plain reference storage for every wide recipe.
+`StorageLayouts::array` on plain reference storage for every wide recipe.
 Both use the same stripped KBC. Warm each actor with three complete
 build/len/collect/drop/collect cycles, then measure four repetitions with
 the [allocator](../benchmarks/src/diagnostics/allocations.rs) around
@@ -3482,7 +3482,7 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 ### VL5. Explicit value structs
 
 **Design for implementation before step 20.** VS00 and VS01 have landed locally.
-VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05–VS09 remain open. Only Script `value struct` declarations
+VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05 executes the VM. VS06–VS09 remain open. Only Script `value struct` declarations
 with `val` fields are in scope. The examples use proposed syntax.
 Prioritize compact storage and efficient whole-value replacement. Keep
 the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
@@ -3933,7 +3933,7 @@ the intermediate tail copy above against frame/value.rs.
 
 #### Delivery and validation
 
-VS00–VS04 passed local checks. Continue with VS05.
+VS00–VS05 passed local checks. Continue with VS06.
 Use the VS02 tuple measurements at VS06. Follow
 VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
 build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
@@ -4101,6 +4101,81 @@ confirmed the Host and index changes.
 A generic field operand still owns a NominalTy argument vector.
 Count that cost in the VS09 width comparison before changing the
 MIR representation.
+
+**VS05 storage and VM.** The logical postorder now includes nominal
+applications and retains each declared edge. The existing layout index
+owns enum encodings and shared scalar product recipes. Patch linking
+merges the persistent index before preparing sites. A site's product
+index belongs to that lineage. The collector needs only the physical
+header, never a source or type lookup. For example, two Points share
+one child recipe and occupy 16 bytes in an array. A VM frame can keep
+one Point in two scalar homes and an object can place those two words
+directly in its scalar bank. A wider value can cross a managed
+boundary as ordinary struct storage with flat words. Mixed records
+use the existing traced representation, including shared edges.
+Empty children contribute no copy work. Unary products reuse their
+child recipe. Recursion, computed bank overflow and excessive recursive
+codec depth keep indirect storage at the affected edge. No source
+depth, module or application quota was added.
+
+[CoreCLR 9.0.0 array creation](https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/vm/array.cpp)
+uses the element type to establish component size in the array method
+table. Kagari prepares a recipe per applied layout and keeps the stride
+and Buffer flag in one additional heap word. It has no CLR method table,
+16-bit component limit or native pointers in these payloads.
+[Rust 1.90.0 Layout](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/alloc/layout.rs)
+supplies checked field extension and final padding. Kagari defines the
+field order and little-endian scalar encoding. Buffer alone appends a
+vacancy bitmap. Allocation, charging, copy, swap, shift and release
+share that layout. Raw moves, fixed-width array access and native
+allocation shortcuts that cannot maintain it decline. Field bank
+offsets now have 32 bits, including the ARM64 load. The verified
+logical ordinal still fits 16 bits.
+
+On Windows x64 MSVC, i9-12900K, rustc 1.100.1, default parallelism,
+warm workspace, optimized test profile with debug info, the
+[heap controls](../crates/kagari-runtime/src/heap/arrays/tests.rs)
+assert these live and admission bytes for **one** allocation without
+child roots. Each pair is fixed array / Buffer, full capacity.
+The 16-byte header is included. Occupancy costs 16 and 32 bytes at
+128 and 256 slots respectively. Raw u64 and adjacent i32 pairs take
+1032 and 2056 bytes for the corresponding fixed arrays.
+
+| Fields | Payload / alignment / stride | 128 | 256 |
+| --- | --- | --- | --- |
+| PlayerId | 8 / 8 / 8 | 1040 / 1056 | 2064 / 2096 |
+| Point and f32 coordinates | 8 / 4 / 8 | 1040 / 1056 | 2064 / 2096 |
+| Two Points | 16 / 4 / 16 | 2064 / 2080 | 4112 / 4144 |
+| Particle | 52 / 8 / 56 | 7184 / 7200 | 14352 / 14384 |
+
+The 137-slot hole model crossed bitmap boundaries both ways. Tests
+also covered bit extremes, empty and impossible elements, a diverging first callback with its prior effect retained, prefix
+vacancies, preflight quota failure, two forced-GC snapshot replacements
+with weak marks before and after, physical offsets 65535 and 65536,
+65 nested wrappers in both declaration orders and an empty doubling
+DAG of 4096 rows with 8190 edges. The isolated DAG test process peaked
+at 12,660,736 bytes working set sampled at 1 ms including the harness.
+It retained all edges with zero payload words. Independent Compact
+and logical tests passed. Enabled cancellation exposed an old test
+mixing linked body indices and diagnostic local ordinals. Check the
+defining function and local ordinal, and read the opcode through the
+linked index. Both cancellation controls passed after correction.
+
+The stripped [SDK case](../crates/kagari/tests/compact_composition/products.rs)
+ran the replacement ordering control (42), real Std Vec growth through
+128 and 256 Particles, preserved contents and capacity after a rejected
+reserve under a 4096-byte heap and measured the
+[updates loop](../crates/kagari/tests/fixtures/measurements/value-products.kgr).
+Before adding the separate static and callback controls, a temporary
+`measure_invocation` probe in this test with `stdlib,jit-entry-counts,cancellation,kagari-runtime/jit-dump`
+observed one portable actor in order at 0, 1, 128 and 1024 iterations.
+Every invocation including setup had interpreted entry, 11 managed
+allocations, 336 bytes, two native calls and no collections. The result
+was 125 + 14n across both small shapes in all four locations. This
+shows zero incremental VM allocations, with copies and timing still
+to measure at VS09. Structure, formatting, workspace Clippy and diff
+checks passed. Actual machine execution is VS06. ARM64 execution and
+exhaustive configurations remain CI work.
 
 #### Compact layout and replacement acceptance
 

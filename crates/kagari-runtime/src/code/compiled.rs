@@ -541,6 +541,7 @@ impl PreparedNativeCall {
                     {
                         InstalledOp::NativeLeaf { slot, dst: None }
                     }
+                    (_, _, _) if buffer.storage.physical() == ArrayKind::Product => return None,
                     (BufferMethod::Read | BufferMethod::Write, _, _)
                         if buffer.storage.physical() == ArrayKind::Wide =>
                     {

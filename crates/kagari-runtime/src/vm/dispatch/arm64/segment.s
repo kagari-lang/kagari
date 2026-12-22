@@ -518,12 +518,13 @@ Lkg_packed_write:
 // Structs carry the allocation epoch instead. Check their semantic flag.
 .macro kg_field scalar, write, variant
     kg_header \variant
-    ldrh w17, [x1]
 .if \variant
+    ldrh w17, [x1]
     ldrh w16, [x1, #2]
     cmp w16, w14
     b.ne Lkg_stop
 .else
+    ldr w17, [x1]
     tst w14, #{structure}
     b.eq Lkg_stop
 .endif

@@ -157,6 +157,26 @@ impl<'call> NativeCtx<'call, '_> {
                     NativeValue::Ref(self.execution.heap.root(element)?)
                 }
             }
+            ArrayOperation::Fill if storage.physical() == ArrayKind::Product => {
+                let exec = self.execution;
+                let plan = exec
+                    .image
+                    .code
+                    .descriptors
+                    .storage_layouts
+                    .product(storage)
+                    .ok_or(Fault::InvalidAggregateLayout)?;
+                let array = exec.scratch.refs[refs];
+                let child = exec.scratch.refs[refs + 1];
+                // SAFETY: these exact arguments are disjoint. No edges are
+                // retained by the initialized scalar-only array.
+                unsafe {
+                    exec.heap.with_product(child, plan.words(), |heap, words| {
+                        heap.array_fill_product(array, plan, words)
+                    })
+                }?;
+                NativeValue::Scalar(0)
+            }
             ArrayOperation::Fill => {
                 let exec = self.execution;
                 let input = if storage.logical() == ArrayKind::Ref {
@@ -175,7 +195,7 @@ impl<'call> NativeCtx<'call, '_> {
                 let count = self.array_length_at(refs)? as u32;
                 let exec = self.execution;
                 let source = exec.scratch.refs[refs];
-                let target = exec.allocate_array_storage(storage.physical(), count)?;
+                let target = exec.allocate_array_storage(storage, count, false)?;
                 // SAFETY: the source is a complete array rooted across the poll.
                 // Copy and register the fresh allocation without a safepoint.
                 unsafe {
@@ -213,7 +233,7 @@ impl<'call> NativeCtx<'call, '_> {
         // A Never callback can only terminate by diverging or trapping.
         // Admit an empty tail so the first invocation owns that behavior.
         let capacity = if kind == ArrayKind::Never { 0 } else { count };
-        let array = exec.allocate_array_storage(storage.physical(), capacity)?;
+        let array = exec.allocate_array_storage(storage, capacity, false)?;
         // SAFETY: root the private array before the first callback. GC skips
         // vacant edges and traces the initialized prefix. On any exit the root
         // is dropped without exposing the partially filled array to Script.
@@ -229,7 +249,9 @@ impl<'call> NativeCtx<'call, '_> {
                 Value::Ref(child) if kind == ArrayKind::Ref => {
                     let edge = exec.heap.root_slot(child.root())?;
                     exec.reject_host_storage(&[edge])?;
-                    unsafe { exec.write_array_ref(array, i as usize, edge, storage) }?;
+                    unsafe {
+                        exec.insert_array_ref(array, i as usize, 0, edge, storage, array_fault)
+                    }?;
                 }
                 Value::Scalar(bits) if !matches!(kind, ArrayKind::Ref | ArrayKind::Never) => {
                     unsafe { exec.heap.array_set_scalar(array, i as usize, bits) }?;

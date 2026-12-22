@@ -31,7 +31,7 @@ use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     declarations::collection::CollectionDemand,
     ids::FunctionRef,
-    layout::storage::PackedEnums,
+    layout::storage::StorageLayouts,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
     statics::{StaticContract, StaticDescriptor},
@@ -108,9 +108,6 @@ static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LinkError {
-    #[error("value struct execution requires installed product storage")]
-    UnsupportedValueLayout,
-
     #[error("compact linking cancelled")]
     Cancelled,
 
@@ -270,7 +267,7 @@ pub(super) struct Descriptors {
     lineage_id: u64,
     epoch: u64,
     pub(super) aggregates: AggregateContracts,
-    pub(super) packed_enums: PackedEnums,
+    pub(super) storage_layouts: StorageLayouts,
     pub(super) dto_schemas: Arc<DtoSchemas>,
     pub(super) collections: Arc<CollectionBindings>,
 }
@@ -536,7 +533,7 @@ impl StagedProgram {
                 &slots.wire_to_stable,
                 &interface_link,
                 &aggregates,
-                &parts.packed_enums,
+                &parts.storage_layouts,
                 cancel,
             )?,
             cancel,
@@ -560,7 +557,7 @@ impl StagedProgram {
             edges,
             mut projected,
         } = prepared;
-        let packed_enums = parts.packed_enums;
+        let storage_layouts = parts.storage_layouts;
         let known_receivers = parts.known_receivers;
         let closure_tags = ClosureTags::link(None, &projected, &mut bodies, cancel)?;
         let mut addresses = code.native().then(Addresses::default);
@@ -593,7 +590,7 @@ impl StagedProgram {
             lineage_id,
             epoch: 0,
             aggregates,
-            packed_enums,
+            storage_layouts,
             dto_schemas: Arc::new(dto_schemas),
             collections: Arc::new(collections),
         });
@@ -711,7 +708,7 @@ struct BodyLink<'a> {
     statics: &'a StaticSlots,
     module: &'a CompactModule,
     linked: &'a mut LinkModule,
-    packed_enums: &'a PackedEnums,
+    storage_layouts: &'a StorageLayouts,
     owner: usize,
     interfaces: &'a mut InterfaceLink,
     natives: &'a mut AdmittedNatives,
@@ -867,7 +864,7 @@ impl PreparedFunc {
                         let element = body.refs[dst as usize]
                             .array_element()
                             .expect("verified array");
-                        link.packed_enums.array(element)
+                        link.storage_layouts.array(element)
                     });
                 }
                 Operands::CallClosure { receiver, .. } => {

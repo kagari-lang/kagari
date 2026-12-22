@@ -57,7 +57,7 @@ pub struct Access {
     pub output: Option<u16>,
     pub case: u16,
     pub consumes: bool,
-    /// Pre-resolved static coordinates for `GetEnumPayload*` and `GetTupleField*`.
+    /// Pre-resolved static coordinates for an aggregate projection.
     pub projection: Option<Projection>,
     /// The untraced operand or result occupies this contiguous run.
     /// Only a compatible physical store may use the run directly.
@@ -343,7 +343,11 @@ impl Frame {
                     member: AggregateMember::Payload { variant, field },
                     ..
                 } => (variant, Some(field)),
-                Operands::TupleField { field, .. } => (0, Some(field)),
+                Operands::TupleField { field, .. }
+                | Operands::AggregateRead {
+                    member: AggregateMember::Field(field),
+                    ..
+                } => (0, Some(field)),
                 _ => (0, None),
             };
             let projection = field.and_then(|index| {

@@ -22,6 +22,7 @@ mod numeric;
 mod patch;
 #[cfg(not(debug_assertions))]
 mod probes;
+mod products;
 mod ranges;
 mod result;
 mod statics;

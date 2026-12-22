@@ -2,11 +2,219 @@ use crate::{
     heap::{GcError, GcHeap, GcSlot},
     vm::{Fault, poll_heap},
 };
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::layout::{
+    StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts,
+};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use super::{ArrayInit, ArrayKind, ArrayValue};
 
 fn admit(heap: &mut GcHeap, bytes: usize) -> Result<(), GcError> {
     heap.check_allocation(bytes)
+}
+
+fn record(name: &str, fields: impl IntoIterator<Item = Ty>) -> StructLayout {
+    let root = DefinitionId::root(ModuleIdentity::single_file("records.kgr")).unwrap();
+    let declaration = root.child(DefinitionKind::Struct, name, 0).unwrap();
+    let fields = fields
+        .into_iter()
+        .enumerate()
+        .map(|(i, ty)| {
+            let name = format!("v{i}");
+            StructFieldLayout {
+                declaration: declaration.child(DefinitionKind::Field, &name, 0).unwrap(),
+                name,
+                ty,
+                mutable: false,
+                visibility: Visibility::Private,
+            }
+        })
+        .collect();
+    StructLayout {
+        is_value: true,
+        declaration,
+        arguments: vec![],
+        fields,
+    }
+}
+
+fn products(records: &[StructLayout]) -> StorageLayouts {
+    let cancel = CancellationToken::default();
+    let applications =
+        Applications::derive(records.iter(), [].into_iter(), [].into_iter(), &cancel).unwrap();
+    StorageLayouts::derive([].into_iter(), &cancel)
+        .unwrap()
+        .with_products(&applications, &cancel)
+        .unwrap()
+}
+
+#[test]
+fn inline_products_charge_one_backing_including_padding_and_buffer_occupancy() {
+    let int = Ty::builtin(BuiltinType::I32);
+    let float = Ty::builtin(BuiltinType::F32);
+    let point = record("Point", [int.clone(), int.clone()]);
+    let pair = record("Pair", [point.application(), point.application()]);
+    let mut particle = vec![Ty::builtin(BuiltinType::F64); 6];
+    particle.push(int);
+    let records = [
+        record("PlayerId", [Ty::builtin(BuiltinType::U64)]),
+        point,
+        record("Coordinates", [float.clone(), float]),
+        pair,
+        record("Particle", particle),
+    ];
+    let storage = products(&records);
+    let controls: [(usize, usize, &[u64]); 5] = [
+        (8, 8, &[u64::MAX]),
+        (8, 4, &[i32::MIN as u64, i32::MAX as u64]),
+        (8, 4, &[0x8000_0000, 0xffc0_1234]),
+        (16, 4, &[1, u64::MAX, 3, 4]),
+        (56, 8, &[0, 1, 2, 3, 4, 0x7ff8_0000_0000_1234, u64::MAX]),
+    ];
+    // Raw u64 and a pair of adjacent i32 words share the same payload
+    // size as the first three examples but have just the base header.
+    for len in [128, 256] {
+        for (kind, count) in [(ArrayKind::U64, len), (ArrayKind::I32, 2 * len)] {
+            let mut heap = GcHeap::new();
+            heap.alloc_array(kind, count, admit).unwrap();
+            assert_eq!(heap.live_bytes(), 8 + 8 * len as usize);
+        }
+    }
+    for (record, (stride, alignment, words)) in records.iter().zip(controls) {
+        let plan = storage.product_for(&record.application()).unwrap();
+        assert_eq!((plan.stride(), plan.alignment()), (stride, alignment));
+        assert_eq!(plan.words(), words.len());
+        for len in [128, 256] {
+            for buffer in [false, true] {
+                let charge = 16 + len * stride + if buffer { len / 8 } else { 0 };
+                let mut heap = GcHeap::with_limit(charge);
+                let slot = heap
+                    .alloc_product_array(plan, len as u32, buffer, |heap, bytes| {
+                        assert_eq!(bytes, charge);
+                        admit(heap, bytes)
+                    })
+                    .unwrap();
+                // SAFETY: the fresh array stays private through fill, and
+                // is the only live root during the explicit collection.
+                unsafe {
+                    heap.array_fill_product(slot, plan, words).unwrap();
+                    heap.collect(&[slot]).unwrap();
+                    assert_eq!(heap.live_bytes(), charge);
+                    assert_eq!(heap.individual.len(), 1);
+                    assert!(heap.refs(slot).unwrap().is_empty());
+                    let mut actual = vec![0; words.len()];
+                    heap.array_occupied(slot, len - 1).unwrap();
+                    heap.array_product(slot, len - 1, plan, &mut actual)
+                        .unwrap();
+                    assert_eq!(actual, words);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_empty_products_keep_logical_edges_without_expanding_storage() {
+    let mut records = vec![record("V0", [])];
+    for i in 1..4096 {
+        let ty = records.last().unwrap().application();
+        records.push(record(&format!("V{i}"), [ty.clone(), ty]));
+    }
+    records.reverse();
+    let cancel = CancellationToken::default();
+    let graph =
+        Applications::derive(records.iter(), [].into_iter(), [].into_iter(), &cancel).unwrap();
+    let storage = StorageLayouts::derive([].into_iter(), &cancel)
+        .unwrap()
+        .with_products(&graph, &cancel)
+        .unwrap();
+    let mut edges = 0;
+    for layout in &records {
+        let ty = layout.application();
+        let logical = graph.get(&ty).unwrap();
+        edges += logical.cases[0].fields.len();
+        let plan = storage.product_for(&ty).unwrap();
+        assert_eq!((plan.words(), plan.stride()), (0, 0));
+        plan.write(&mut [], &[]);
+        plan.read(&[], &mut []);
+    }
+    assert_eq!(edges, 8190);
+}
+
+#[test]
+fn product_bitmap_follows_overlapping_payloads_and_keeps_boundary_neighbors() {
+    let record = record("PlayerId", [Ty::builtin(BuiltinType::U64)]);
+    let ty = record.application();
+    let storage = products(&[record]);
+    let plan = storage.product_for(&ty).unwrap();
+    // Only the occupied bits push the 62-element Buffer beyond a page slot.
+    let mut limited = GcHeap::with_limit(512);
+    assert_eq!(
+        limited.alloc_product_array(plan, 62, true, admit),
+        Err(GcError::LimitExceeded)
+    );
+    assert_eq!(limited.live_bytes(), 0);
+    limited.alloc_product_array(plan, 62, false, admit).unwrap();
+    assert_eq!(limited.live_bytes(), 512);
+    let mut heap = GcHeap::new();
+    let slot = heap.alloc_product_array(plan, 137, true, admit).unwrap();
+    let mut expected = [None; 137];
+    // SAFETY: these arrays contain only u64 products, and admit never collects.
+    unsafe {
+        let check = |heap: &GcHeap, slot, expected: &[Option<u64>]| {
+            for (index, &item) in expected.iter().enumerate() {
+                let mut value = [99];
+                let result = heap.array_product(slot, index, plan, &mut value);
+                assert_eq!(result, heap.array_occupied(slot, index));
+                assert_eq!(result, item.map(|_| ()).ok_or(GcError::InvalidSlot));
+                assert_eq!(value, [item.unwrap_or(99)], "index {index}");
+            }
+        };
+        check(&heap, slot, &expected);
+        for (i, cell) in expected.iter_mut().enumerate() {
+            if i % 5 != 2 {
+                let word = if i == 64 { u64::MAX } else { i as u64 };
+                heap.array_insert_product(slot, i, 0, plan, &[word])
+                    .unwrap();
+                *cell = Some(word);
+            }
+        }
+        for (from, to, count) in [(3, 12, 122), (18, 1, 117), (8, 0, 127)] {
+            heap.array_copy(slot, from, slot, to, count).unwrap();
+            expected.copy_within(from..from + count, to);
+            check(&heap, slot, &expected);
+        }
+        assert_eq!(
+            heap.array_insert_product(slot, 63, 74, plan, &[0]),
+            Err(GcError::InvalidIndex)
+        );
+        check(&heap, slot, &expected);
+        heap.array_insert_product(slot, 63, 73, plan, &[u64::MAX])
+            .unwrap();
+        expected.copy_within(63..136, 64);
+        expected[63] = Some(u64::MAX);
+        heap.array_release(slot, 118, 14, false).unwrap();
+        expected[118..132].fill(None);
+        heap.array_swap(slot, 63, 128).unwrap();
+        expected.swap(63, 128);
+        check(&heap, slot, &expected);
+        heap.array_shift_left(slot, 61, 74, false).unwrap();
+        expected.copy_within(62..136, 61);
+        expected[135] = None;
+        check(&heap, slot, &expected);
+        let grown = heap.alloc_product_array(plan, 200, true, admit).unwrap();
+        heap.array_fill_product(grown, plan, &[0]).unwrap();
+        heap.array_copy(slot, 0, grown, 0, expected.len()).unwrap();
+        check(&heap, grown, &expected);
+        assert_eq!(heap.array_occupied(grown, expected.len()), Ok(()));
+        let prefix = heap.alloc_product_array(plan, 63, false, admit).unwrap();
+        heap.array_copy(grown, 137, prefix, 0, 63).unwrap();
+        check(&heap, prefix, &[Some(0); 63]);
+    }
 }
 
 #[test]
@@ -138,6 +346,22 @@ fn zero_width_is_not_an_uninhabited_value() {
             heap.array_scalar(units, last + 1),
             Err(GcError::InvalidIndex)
         );
+        let record = record("Empty", []);
+        let ty = record.application();
+        let storage = products(&[record]);
+        let plan = storage.product_for(&ty).unwrap();
+        let mut heap = GcHeap::with_limit(32);
+        let buffer = heap.alloc_product_array(plan, 65, true, admit).unwrap();
+        heap.array_insert_product(buffer, 64, 0, plan, &[]).unwrap();
+        heap.array_swap(buffer, 64, 0).unwrap();
+        heap.array_product(buffer, 0, plan, &mut []).unwrap();
+        assert_eq!(heap.array_occupied(buffer, 64), Err(GcError::InvalidSlot));
+        heap.array_release(buffer, 0, 1, false).unwrap();
+        assert_eq!(
+            heap.array_product(buffer, 0, plan, &mut []),
+            Err(GcError::InvalidSlot)
+        );
+        assert_eq!(heap.array_occupied(buffer, 65), Err(GcError::InvalidIndex));
     }
 }
 

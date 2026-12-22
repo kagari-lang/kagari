@@ -242,7 +242,11 @@ pub fn buffer<B: Memory>(
         InstalledOp::ReadScalar(kind, dst)
             if !matches!(
                 kind,
-                ArrayKind::Ref | ArrayKind::Never | ArrayKind::Unit | ArrayKind::Wide
+                ArrayKind::Ref
+                    | ArrayKind::Never
+                    | ArrayKind::Unit
+                    | ArrayKind::Wide
+                    | ArrayKind::Product
             ) =>
         {
             (kind, None, Move::Read(JitSlot::Scalar(dst)))
@@ -273,7 +277,12 @@ pub fn buffer<B: Memory>(
             admit(b, miss.ok_or_else(|| invalid("unguarded reference store"))?);
             (ArrayKind::Ref, None, Move::Write(b.root_arg(args, 1)?))
         }
-        InstalledOp::Write(kind) if !matches!(kind, ArrayKind::Wide | ArrayKind::Never) => {
+        InstalledOp::Write(kind)
+            if !matches!(
+                kind,
+                ArrayKind::Wide | ArrayKind::Never | ArrayKind::Product
+            ) =>
+        {
             (kind, None, Move::Write(b.read_bits(arg(b, 1)?)?.1))
         }
         _ => return Err(invalid("invalid installed indexed operation")),

@@ -12,7 +12,7 @@ use crate::{
     verify::{
         VerifiedCompactProgram,
         flow::VerifiedFlow,
-        layout::{ModuleLayout, StoredField},
+        layout::{InlineField, ModuleLayout, StoredField},
         lifetimes,
         operands::{Outgoing, Slot},
         roots,
@@ -212,7 +212,7 @@ fn discover(
         let ty = body.refs[receiver as usize]
             .array_element()
             .expect("verified array");
-        program.packed_enums().array(ty).wide()
+        program.storage_layouts().array(ty).wide()
     };
     for block in 0..flow.len() {
         cancel.check()?;
@@ -249,7 +249,11 @@ fn discover(
                     ..
                 } if !frame.shapes.is_empty() => {
                     let tail = &module.structures[layout as usize];
-                    if let Some(storage) = &tail.storage
+                    if tail
+                        .counts
+                        .iter()
+                        .all(|&count| u16::try_from(count).is_ok())
+                        && let Some(storage) = &tail.storage
                         && let Outgoing::Consume { id, .. } = op.outgoing
                         && staged == Some(usize::from(flow.operands.window(id).0.counts[0]))
                     {
@@ -281,8 +285,15 @@ fn discover(
                     ) =>
                 {
                     let tail = &module.structures[layout as usize];
-                    if let Some(storage) = &tail.storage
-                        && let StoredField::Wide { offset, layout } = storage.fields[field as usize]
+                    if tail
+                        .counts
+                        .iter()
+                        .all(|&count| u16::try_from(count).is_ok())
+                        && let Some(storage) = &tail.storage
+                        && let StoredField::Inline {
+                            offset,
+                            layout: InlineField::Enum(layout),
+                        } = storage.fields[field as usize]
                         && frame.shapes[local as usize] == Some(GroupLayout::Enum(layout))
                     {
                         frame.sites.insert(
@@ -358,7 +369,7 @@ fn discover(
                     match (BufferMethod::for_id(&native.instance.declaration), result) {
                         (Some(BufferMethod::Read), ResultSlot::Ref(dst)) => {
                             let layout = program
-                                .packed_enums()
+                                .storage_layouts()
                                 .array(&native.signature.result)
                                 .wide();
                             if let Some(Some(GroupLayout::Enum(shape))) =
@@ -373,7 +384,7 @@ fn discover(
                             ResultSlot::Unit,
                         ) if staged == Some(2) => {
                             let item = native.signature.params.last().expect("verified element");
-                            if let Some(layout) = program.packed_enums().array(item).wide() {
+                            if let Some(layout) = program.storage_layouts().array(item).wide() {
                                 frame.stage(
                                     flow,
                                     code,

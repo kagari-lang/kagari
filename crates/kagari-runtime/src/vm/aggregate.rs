@@ -150,10 +150,10 @@ impl Vm {
                     self.reflect_value(&field.ty, value, cancel)
                 }
             }
-            StoredField::Wide { offset, layout } => {
+            StoredField::Inline { offset, layout } => {
                 self.with_execution([0, 0], cancel, |execution| {
                     // SAFETY: the receiver is externally rooted and this exact
-                    // public field occupies a complete scalar pair.
+                    // public field occupies a complete scalar span.
                     let slot = unsafe { execution.box_wide_field(receiver, offset, layout) }?;
                     execution.check_cancel()?;
                     // SAFETY: the scalar leaf has no edges. Register it before
@@ -195,7 +195,7 @@ impl Vm {
                     StoredField::Bank(_, offset) => {
                         execution.store_struct_field(receiver, offset, value)?
                     }
-                    StoredField::Wide { offset, layout } => {
+                    StoredField::Inline { offset, layout } => {
                         let Returned::Ref(slot) = value else {
                             return Err(ReflectionAccessError::Type);
                         };

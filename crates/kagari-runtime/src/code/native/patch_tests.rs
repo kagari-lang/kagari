@@ -156,7 +156,7 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
     let slots = [Some(FunctionRef::new(1)), Some(FunctionRef::new(0))];
     let prepare = |patch: &CompactProgram| {
         let interfaces = InterfaceLink::patch(&patch.modules, &[vec![]], &base, &slots, &cancel)?;
-        let packed = PackedEnums::default();
+        let packed = StorageLayouts::default();
         let targets = NativeTargets::new(
             patch,
             &slots,

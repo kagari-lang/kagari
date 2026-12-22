@@ -120,7 +120,7 @@ impl StagedProgram {
     /// Follow public module edges only. A public closed alias also authorizes
     /// its exact target, without granting access to other instantiations.
     pub(crate) fn exported_layout(&self, ty: &Ty) -> Option<ReflectedStruct> {
-        let TyKind::Struct(application) = ty.kind() else {
+        let (TyKind::Struct(application) | TyKind::ValueStruct(application)) = ty.kind() else {
             return None;
         };
         if !self.reload.catalog.exports().exposes(ty) {
@@ -144,7 +144,7 @@ impl StagedProgram {
                 let storage = stored_field(
                     &mut counts,
                     &field.ty,
-                    &self.image.code.descriptors.packed_enums,
+                    &self.image.code.descriptors.storage_layouts,
                 );
                 (field.visibility == Visibility::Public).then(|| ReflectedField {
                     name: field.name.clone(),
@@ -190,7 +190,7 @@ impl StagedProgram {
             .get(arguments)
             .ok_or(TypeMetadataError::MissingApplication)?
             .clone();
-        let TyKind::Struct(application) = ty.kind() else {
+        let (TyKind::Struct(application) | TyKind::ValueStruct(application)) = ty.kind() else {
             return Err(TypeMetadataError::NotStruct);
         };
         let fields = self

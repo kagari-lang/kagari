@@ -7,7 +7,7 @@ use kagari_exec::{
     declarations::native::is_buffer_declaration,
     layout::{
         logical::Applications,
-        storage::{PackedEnum, PackedEnums},
+        storage::{MAX_INLINE_WORDS, PackedEnum, StorageLayouts},
         transport::WideEnum,
     },
 };
@@ -44,14 +44,14 @@ pub enum EnumStorage {
 
 impl EnumStorage {
     /// Select a carrier from verified fields and declaration evidence.
-    pub fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>, packed: &PackedEnums) -> Self {
+    pub fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>, packed: &StorageLayouts) -> Self {
         Self::candidate(variants, packed).0
     }
 
     /// Select an installed carrier when no instruction operand already carries a plan.
     fn for_installation<'a>(
         variants: impl Iterator<Item = &'a [Ty]>,
-        packed: &PackedEnums,
+        packed: &StorageLayouts,
         has_buffer: bool,
     ) -> Self {
         let (storage, buffer) = Self::candidate(variants, packed);
@@ -69,7 +69,7 @@ impl EnumStorage {
     // that the installation owns the exact non-null storage carrier.
     fn candidate<'a>(
         variants: impl Iterator<Item = impl IntoIterator<Item = &'a Ty>>,
-        packed: &PackedEnums,
+        packed: &StorageLayouts,
     ) -> (Self, Option<u8>) {
         let mut storage = None;
         let mut buffer = None;
@@ -174,21 +174,48 @@ pub fn field_position(counts: &mut [usize; 2], ty: &Ty) -> (SlotBank, usize) {
     (bank, offset)
 }
 
-/// Physical coordinates of one struct field. A wide field has a tag
-/// and one full-width integer in adjacent scalar words.
+/// Scalar span carried as one logical reference in a Compact field operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineField {
+    Enum(WideEnum),
+    Product(usize),
+}
+
+impl InlineField {
+    fn select(ty: &Ty, packed: &StorageLayouts, offset: usize) -> Option<Self> {
+        match ty.kind() {
+            TyKind::Enum(_) => packed.wide(ty).map(InlineField::Enum),
+            TyKind::ValueStruct(_) => packed
+                .product_for(ty)
+                .filter(|product| product.words() <= MAX_INLINE_WORDS.saturating_sub(offset))
+                .map(|product| InlineField::Product(product.words())),
+            _ => None,
+        }
+    }
+
+    pub fn words(self) -> usize {
+        match self {
+            Self::Enum(_) => 2,
+            Self::Product(words) => words,
+        }
+    }
+}
+
+/// Physical coordinates in the traced and scalar tails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoredField {
     Bank(SlotBank, usize),
-    Wide { offset: usize, layout: WideEnum },
+    Inline { offset: usize, layout: InlineField },
 }
 
 /// Advance the physical cursors even for hidden or uninitialized fields.
-/// Only declaration evidence can select a persistent representation.
-pub fn stored_field(counts: &mut [usize; 2], ty: &Ty, packed: &PackedEnums) -> StoredField {
-    if let Some(layout) = packed.wide(ty) {
-        let offset = counts[1];
-        counts[1] += 2;
-        StoredField::Wide { offset, layout }
+/// The extra room above MAX_INLINE_WORDS accommodates all remaining ordinary
+/// and wide fields, even if every subsequent product must use a managed edge.
+pub fn stored_field(counts: &mut [usize; 2], ty: &Ty, packed: &StorageLayouts) -> StoredField {
+    let offset = counts[1];
+    if let Some(layout) = InlineField::select(ty, packed, offset) {
+        counts[1] += layout.words();
+        StoredField::Inline { offset, layout }
     } else {
         let (bank, offset) = field_position(counts, ty);
         StoredField::Bank(bank, offset)
@@ -241,13 +268,13 @@ impl TailPlan {
 
     fn structure<'a>(
         types: impl ExactSizeIterator<Item = &'a Ty> + Clone,
-        packed: &PackedEnums,
+        packed: &StorageLayouts,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut mapped = false;
         for ty in types.clone() {
             cancel.check()?;
-            if packed.wide(ty).is_some() {
+            if InlineField::select(ty, packed, 0).is_some() {
                 mapped = true;
                 break;
             }
@@ -282,7 +309,7 @@ impl TailPlan {
         if let Some(storage) = &self.storage {
             return match storage.fields.get(ordinal as usize)? {
                 StoredField::Bank(bank, offset) => Some((*bank, *offset)),
-                StoredField::Wide { .. } => None,
+                StoredField::Inline { .. } => None,
             };
         }
         self.fields
@@ -323,7 +350,7 @@ impl ModuleLayout {
         plans: &mut [Self],
         program: &CompactProgram,
         definitions: &HashMap<Ty, Row>,
-        packed: &PackedEnums,
+        packed: &StorageLayouts,
         has_buffer: bool,
         cancel: &CancellationToken,
     ) -> Result<HashMap<Ty, EnumStorage>, Cancelled> {
@@ -363,7 +390,7 @@ impl ModuleLayout {
         program: &CompactProgram,
         definitions: &HashMap<Ty, Row>,
         applications: &Applications,
-        packed: &PackedEnums,
+        packed: &StorageLayouts,
         cancel: &CancellationToken,
     ) -> Result<Vec<Self>, Cancelled> {
         let mut struct_plans = HashMap::new();
@@ -412,7 +439,7 @@ impl ModuleLayout {
 fn enum_plan(
     ty: &Ty,
     applications: &Applications,
-    packed: &PackedEnums,
+    packed: &StorageLayouts,
     cancel: &CancellationToken,
 ) -> Result<EnumPlan, Cancelled> {
     let value = applications.get(ty).expect("verified enum application");

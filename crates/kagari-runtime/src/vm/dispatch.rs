@@ -646,7 +646,10 @@ impl Execution<'_> {
                         | Opcode::ArraySetRef),
                     ) if (op != Opcode::ArraySetRef || !needs_host_checks)
                         && (!matches!(op, Opcode::ArrayGetRef | Opcode::ArraySetRef)
-                            || body.array_transfer(instruction).physical() != ArrayKind::Wide) =>
+                            || !matches!(
+                                body.array_transfer(instruction).physical(),
+                                ArrayKind::Wide | ArrayKind::Product
+                            )) =>
                     {
                         if let Err(fault) = registers.array_access(self.heap, body, instruction) {
                             self.publish_pc(pc);

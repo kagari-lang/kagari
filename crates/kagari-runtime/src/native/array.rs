@@ -3,7 +3,7 @@
 use kagari_bytecode::program::{CompactTarget, contract::Native};
 use kagari_exec::{
     declarations::native::{BufferMethod, is_buffer_declaration},
-    layout::storage::{ArrayStorage, PackedEnums},
+    layout::storage::{ArrayStorage, StorageLayouts},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -46,7 +46,7 @@ impl ArrayOperation {
         params: &[Ty],
         result: &Ty,
         selected: &[CompactTarget],
-        packed_enums: &PackedEnums,
+        storage_layouts: &StorageLayouts,
     ) -> Option<(PreparedArray, ResultEncoding)> {
         if !selected.is_empty() {
             return None;
@@ -78,7 +78,7 @@ impl ArrayOperation {
         }
         let prepared = PreparedArray {
             operation: self,
-            storage: packed_enums.array(element),
+            storage: storage_layouts.array(element),
         };
         // An array of Never can exist, but its checked index can only fail.
         // Length still returns an ordinary scalar value.
@@ -114,7 +114,7 @@ impl PreparedBuffer {
     pub(crate) fn new(
         operation: BufferMethod,
         import: &Native,
-        packed_enums: &PackedEnums,
+        storage_layouts: &StorageLayouts,
     ) -> Option<Self> {
         if BufferMethod::for_id(&import.instance.declaration)? != operation {
             return None;
@@ -133,7 +133,7 @@ impl PreparedBuffer {
         let item = buffer.single_argument()?;
         Some(Self {
             operation,
-            storage: packed_enums.array(item),
+            storage: storage_layouts.array(item),
         })
     }
 }

@@ -37,6 +37,7 @@ use kagari_exec::{
         representation::SlotBank,
     },
     declarations::native::BufferMethod,
+    heap::ArrayKind,
     jit::{
         COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitTrap, JitTrapOrigin,
         JitVmCtx, PollSite,
@@ -873,7 +874,10 @@ unsafe extern "C" fn native_leaf(
             }
         };
         match &linked.invoker {
-            NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
+            NativeInvoker::Buffer(buffer)
+                if buffer.operation == BufferMethod::New
+                    && buffer.storage.physical() != ArrayKind::Product =>
+            {
                 // SAFETY: the constructor takes a single staged u64.
                 e.heap
                     .try_new_buffer(buffer.storage.physical(), unsafe { args.read() })

@@ -557,8 +557,26 @@ impl GcPtr {
         scalars: &[u64],
         large: bool,
     ) {
-        debug_assert_eq!(layout.ref_count as usize, refs.len());
         debug_assert_eq!(layout.scalar_count as usize, scalars.len());
+        // SAFETY: the caller supplies a disjoint source and a matching layout.
+        unsafe {
+            let dst = self.initialize_prefix(layout, tag, refs, large);
+            if !scalars.is_empty() {
+                ptr::copy_nonoverlapping(scalars.as_ptr(), dst, scalars.len());
+            }
+        }
+    }
+
+    /// Initialize the header and traced tail of an exclusive reservation.
+    /// The caller initializes every scalar word before publishing the object.
+    pub(super) unsafe fn initialize_prefix(
+        self,
+        layout: ObjectLayout,
+        tag: u16,
+        refs: &[GcSlot],
+        large: bool,
+    ) -> *mut u64 {
+        debug_assert_eq!(layout.ref_count as usize, refs.len());
         // SAFETY: the caller owns a block sufficient for this exact layout.
         // Offsets come from Layout, and the initializer slices don't alias it.
         unsafe {
@@ -571,13 +589,7 @@ impl GcPtr {
             if !refs.is_empty() {
                 ptr::copy_nonoverlapping(refs.as_ptr(), self.at(layout.refs_offset), refs.len());
             }
-            if !scalars.is_empty() {
-                ptr::copy_nonoverlapping(
-                    scalars.as_ptr(),
-                    self.at(layout.scalars_offset),
-                    scalars.len(),
-                );
-            }
+            self.at(layout.scalars_offset)
         }
     }
 
@@ -783,20 +795,14 @@ impl GcPtr {
         // SAFETY: the initialized header is live, including for shared literals.
         let header = unsafe { &*self.0.as_ptr() };
         if header.gc_color & (GC_IMMORTAL | TUPLE_VALUE) != 0
-            || matches!(
-                header.kind,
-                ObjKind::Array
-                    | ObjKind::Future
-                    | ObjKind::HostHandle
-                    | ObjKind::Native
-                    | ObjKind::RetiredNative
-            )
+            || !matches!(header.kind, ObjKind::Fields | ObjKind::WithTailHeader)
         {
             return Err(GcError::InvalidSlot);
         }
         // SAFETY: for remaining objects the caller owns the live scalar tail.
         let (offset, count) = unsafe { self.scalar_shape() };
-        if index >= count || words.len() > count - index {
+        // An empty product at the end of a mutable owner is a valid span.
+        if index > count || words.len() > count - index {
             return Err(GcError::InvalidIndex);
         }
         // SAFETY: the complete range lies inside the aligned scalar tail.

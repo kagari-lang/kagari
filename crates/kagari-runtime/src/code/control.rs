@@ -58,8 +58,9 @@ impl StorageSites {
         site: AggregateSite,
         sites: &mut Vec<AggregateSite>,
     ) -> CompactOp {
-        // Ordinary struct field operands are u16 offsets. Use the free
-        // high bit only until the prepared dispatch has been selected.
+        // Ordinary reference fields occupy at most one slot per u16
+        // ordinal. The high bit on Ref operations marks an inline span
+        // until dispatch selection. Scalar offsets use all 32 bits.
         if matches!(site, AggregateSite::WideField { .. }) {
             return CompactOp(site.prepare(sites).0 | NESTED);
         }

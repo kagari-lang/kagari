@@ -4,7 +4,10 @@
 //! No operation lends a tail or roots a returned slot across a safepoint.
 
 use crate::scalar::Scalar;
-use kagari_exec::{heap::ArrayKind, layout::storage::PackedEnum};
+use kagari_exec::{
+    heap::ArrayKind,
+    layout::storage::{PackedEnum, Product},
+};
 
 use super::{
     GcError, GcHeap, GcSlot,
@@ -17,7 +20,7 @@ mod tests;
 
 pub(super) fn admits(kind: ArrayKind, bits: u64) -> bool {
     match kind {
-        ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide => false,
+        ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide | ArrayKind::Product => false,
         ArrayKind::Unit => <()>::decode(bits).is_some(),
         ArrayKind::Bool => bool::decode(bits).is_some(),
         ArrayKind::Char => char::decode(bits).is_some(),
@@ -132,7 +135,20 @@ impl GcHeap {
         poll: impl FnOnce(&mut Self, usize) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
         // SAFETY: zero initialization introduces no edges.
-        unsafe { self.allocate_array(kind, count, None, poll) }
+        unsafe { self.allocate_array(ArrayLayout::new(kind, count), None, poll) }
+    }
+
+    /// Buffers start vacant. A fixed array stays private until all its
+    /// scalar products have been written. Neither layout contains GC edges.
+    pub(crate) fn alloc_product_array<E: From<GcError>>(
+        &mut self,
+        plan: &Product,
+        count: u32,
+        buffer: bool,
+        poll: impl FnOnce(&mut Self, usize) -> Result<(), E>,
+    ) -> Result<GcSlot, E> {
+        // SAFETY: initialize the entire tail, including any occupancy bits.
+        unsafe { self.allocate_array(ArrayLayout::product(plan, count, buffer), None, poll) }
     }
 
     /// # Safety
@@ -146,7 +162,7 @@ impl GcHeap {
     ) -> Result<GcSlot, E> {
         let (kind, count) = match init {
             ArrayInit::Scalars(kind, values)
-                if !matches!(kind, ArrayKind::Ref | ArrayKind::Wide)
+                if !matches!(kind, ArrayKind::Ref | ArrayKind::Wide | ArrayKind::Product)
                     && values.iter().all(|&bits| admits(kind, bits)) =>
             {
                 (kind, values.len())
@@ -170,7 +186,7 @@ impl GcHeap {
         };
         let count = u32::try_from(count).map_err(|_| GcError::LayoutOverflow)?;
         // SAFETY: the shape was derived from these exact, rooted inputs.
-        unsafe { self.allocate_array(kind, count, Some(init), poll) }
+        unsafe { self.allocate_array(ArrayLayout::new(kind, count), Some(init), poll) }
     }
 
     /// A reference window must be polled before borrowing its elements for
@@ -196,12 +212,10 @@ impl GcHeap {
     // The initializer must match the layout and retain its inputs through poll.
     unsafe fn allocate_array<E: From<GcError>>(
         &mut self,
-        kind: ArrayKind,
-        count: u32,
+        layout: Result<ArrayLayout, GcError>,
         init: Option<ArrayInit<'_>>,
         poll: impl FnOnce(&mut Self, usize) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
-        let layout = ArrayLayout::new(kind, count);
         // Preserve the pre-allocation safepoint even on target layout overflow.
         let upcoming = layout
             .as_ref()
@@ -219,6 +233,52 @@ impl GcHeap {
     /// `slot` must be live in this actor for the duration of the access.
     pub(crate) unsafe fn array_len(&self, slot: GcSlot) -> Result<usize, GcError> {
         Ok(unsafe { slot.array() }?.len)
+    }
+
+    /// Check an element before polling for a managed result or prefix copy.
+    /// # Safety
+    /// The verified product array or Buffer must be live in this actor.
+    pub(crate) unsafe fn array_occupied(&self, slot: GcSlot, index: usize) -> Result<(), GcError> {
+        unsafe { slot.array()?.occupied(index) }
+    }
+
+    /// # Safety
+    /// The rooted product array or Buffer must have this exact element type.
+    /// The output is disjoint scratch, never a loan of the payload.
+    pub(crate) unsafe fn array_product(
+        &self,
+        slot: GcSlot,
+        index: usize,
+        plan: &Product,
+        words: &mut [u64],
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()?.product(index, plan, words) }
+    }
+
+    /// Shift right and insert a complete element, or replace when count is zero.
+    /// # Safety
+    /// The live array or Buffer must be writable and have this exact layout.
+    /// The disjoint input must be an admitted value of the element type.
+    pub(crate) unsafe fn array_insert_product(
+        &mut self,
+        slot: GcSlot,
+        start: usize,
+        count: usize,
+        plan: &Product,
+        words: &[u64],
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()?.insert_product(start, count, plan, words) }
+    }
+
+    /// # Safety
+    /// As for `array_insert_product`, for every element of the live target.
+    pub(crate) unsafe fn array_fill_product(
+        &mut self,
+        slot: GcSlot,
+        plan: &Product,
+        words: &[u64],
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()?.fill_product(plan, words) }
     }
 
     /// # Safety
@@ -403,7 +463,7 @@ impl GcHeap {
     }
 
     /// Remove `start`, shifting `count` successors left and vacating the last
-    /// slot for managed or inline enum elements.
+    /// slot for managed, product or inline enum elements.
     /// # Safety
     /// `slot` must be a live, writable Buffer in this actor.
     pub(crate) unsafe fn array_shift_left(
@@ -416,7 +476,7 @@ impl GcHeap {
         unsafe { slot.array()?.remove(start, count, packed_enum) }
     }
 
-    /// Vacate managed slots and inline enums. Ordinary scalars retain their bits.
+    /// Vacate managed slots, products and inline enums. Ordinary scalars retain their bits.
     /// # Safety
     /// `slot` must be a live, writable Buffer in this actor, not a fixed array.
     pub(crate) unsafe fn array_release(

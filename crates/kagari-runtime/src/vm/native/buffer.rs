@@ -2,15 +2,17 @@
 //! window and must publish the returned carrier before another safepoint.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
-use std::ops::Range;
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    declarations::native::BufferMethod as BufferOperation, heap::ArrayKind, layout::frame::WORDS,
+};
 
 use crate::{
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
     native::array::PreparedBuffer,
     vm::{
         Execution, Fault, Returned,
-        arrays::{array_fault, tail_index},
+        arrays::{Element, array_fault, tail_index},
         check_execution_cancel,
         scratch::Registers,
     },
@@ -19,50 +21,48 @@ use crate::{
 impl Registers<'_> {
     /// Read or write the element at its verified scalar home. A VM home
     /// need not follow the ordinary scalar arguments of the sealed method.
+    /// The caller owns the entry poll and retires the window on every exit.
     #[inline]
-    pub(in crate::vm) fn wide_buffer(
+    pub(in crate::vm) fn split_buffer(
         &mut self,
         heap: &mut GcHeap,
-        buffer: PreparedBuffer,
+        operation: BufferOperation,
+        layout: Element<'_>,
         [receiver, source, element]: [usize; 3],
-        outgoing: Range<usize>,
         cancel: &CancellationToken,
     ) -> Result<(), Fault> {
-        if buffer.storage.physical() != ArrayKind::Wide {
-            return Err(Fault::InvalidEntry);
-        }
-        check_execution_cancel(cancel)?;
+        let width = layout.words();
         let receiver = self.refs[receiver];
         // SAFETY: the linked call roots the receiver and establishes the
         // element layout. No operation can collect or call script. The heap
         // validates bounds and vacancies before committing the transfer.
-        let transfer = (|| {
-            let at = tail_index(self.scalars[source])?;
-            match buffer.operation {
-                BufferOperation::Read => {
-                    let pair = unsafe { heap.array_wide(receiver, at) }.map_err(buffer_fault)?;
-                    check_execution_cancel(cancel)?;
-                    self.scalars[element..element + pair.len()].copy_from_slice(&pair);
-                    Ok(())
+        let at = tail_index(self.scalars[source])?;
+        match operation {
+            BufferOperation::Read => {
+                let dst = &mut self.scalars[element..element + width];
+                if !EXECUTION_CANCELLATION {
+                    return unsafe { layout.read(heap, receiver, at, dst) }.map_err(buffer_fault);
                 }
-                BufferOperation::Write => {
-                    let pair = [self.scalars[element], self.scalars[element + 1]];
-                    unsafe { heap.array_set_wide(receiver, at, pair) }.map_err(buffer_fault)
-                }
-                BufferOperation::ShiftRight => {
-                    let count = tail_index(self.scalars[source + 1])?;
-                    let value =
-                        ArrayValue::wide([self.scalars[element], self.scalars[element + 1]])
-                            .map_err(buffer_fault)?;
-                    unsafe { heap.array_shift_right(receiver, at, count, value) }
-                        .map_err(buffer_fault)
-                }
-                _ => Err(Fault::InvalidEntry),
+                // A cancellation before publication preserves the old
+                // destination, including when it aliases an input.
+                let mut staging = [0; WORDS];
+                let words = staging.get_mut(..width).ok_or(Fault::InvalidEntry)?;
+                unsafe { layout.read(heap, receiver, at, words) }.map_err(buffer_fault)?;
+                check_execution_cancel(cancel)?;
+                dst.copy_from_slice(words);
+                Ok(())
             }
-        })();
-        // No exit poll after a destructive transfer.
-        self.refs[outgoing].fill(GcSlot::NULL);
-        transfer
+            BufferOperation::Write | BufferOperation::ShiftRight => {
+                let count = if operation == BufferOperation::ShiftRight {
+                    tail_index(self.scalars[source + 1])?
+                } else {
+                    0
+                };
+                let words = &self.scalars[element..element + width];
+                unsafe { layout.insert(heap, receiver, at, count, words) }.map_err(buffer_fault)
+            }
+            _ => Err(Fault::InvalidEntry),
+        }
     }
 }
 
@@ -73,10 +73,14 @@ impl PreparedBuffer {
     pub(super) fn is_transfer(self) -> bool {
         match self.operation {
             BufferOperation::Capacity => true,
-            BufferOperation::Read => self.storage.physical() != ArrayKind::Wide,
-            BufferOperation::Write => {
-                !matches!(self.storage.physical(), ArrayKind::Ref | ArrayKind::Wide)
-            }
+            BufferOperation::Read => !matches!(
+                self.storage.physical(),
+                ArrayKind::Wide | ArrayKind::Product
+            ),
+            BufferOperation::Write => !matches!(
+                self.storage.physical(),
+                ArrayKind::Ref | ArrayKind::Wide | ArrayKind::Product
+            ),
             _ => self.is_move(),
         }
     }
@@ -157,7 +161,7 @@ impl Execution<'_> {
                     return Err(Fault::Trap);
                 }
                 return self
-                    .allocate_array_storage(prepared.storage.physical(), count)
+                    .allocate_array_storage(prepared.storage, count, true)
                     .map(Returned::Ref);
             }
             BufferOperation::ToArray => {
@@ -180,7 +184,7 @@ impl Execution<'_> {
                     BufferOperation::Write => (0, 1),
                     _ => (index(1)?, 2),
                 };
-                let value = if kind == ArrayKind::Ref {
+                if kind == ArrayKind::Ref {
                     let child = self.scratch.refs[refs + 1];
                     // Only physical edges can retain a Host capability.
                     if prepared.storage.physical() == ArrayKind::Ref {
@@ -189,10 +193,21 @@ impl Execution<'_> {
                         self.reject_host_storage(&[child])?;
                         self.check_parkable(&[child], false)?;
                     }
-                    self.array_ref_input(child, prepared.storage, buffer_fault)?
-                } else {
-                    ArrayValue::Scalar(self.scratch.scalars[scalars + value_offset])
-                };
+                    // SAFETY: the linked receiver and complete input stay
+                    // rooted through the single checked store or insertion.
+                    unsafe {
+                        self.insert_array_ref(
+                            receiver(),
+                            start,
+                            count,
+                            child,
+                            prepared.storage,
+                            buffer_fault,
+                        )
+                    }?;
+                    return Ok(Returned::Unit);
+                }
+                let value = ArrayValue::Scalar(self.scratch.scalars[scalars + value_offset]);
                 // SAFETY: both operands remain rooted. The heap checks the
                 // whole span and the incoming encoding before moving any slot.
                 unsafe { self.heap.array_shift_right(receiver(), start, count, value) }
@@ -228,7 +243,9 @@ impl Execution<'_> {
                     // Check vacancies before allocating. Only sealed writes
                     // introduce nonzero codes. The copy preserves them verbatim.
                     // SAFETY: the linked layout fixes the rooted source bank.
-                    if prepared.storage.physical() == ArrayKind::Wide {
+                    if prepared.storage.physical() == ArrayKind::Product {
+                        unsafe { self.heap.array_occupied(source, index) }.map_err(buffer_fault)?;
+                    } else if prepared.storage.physical() == ArrayKind::Wide {
                         unsafe { self.heap.array_wide(source, index) }.map_err(buffer_fault)?;
                     } else if prepared.storage.packed().is_some() {
                         if unsafe { self.heap.array_scalar(source, index) }.map_err(buffer_fault)?
@@ -243,7 +260,7 @@ impl Execution<'_> {
             }
         }
         let count = u32::try_from(count).map_err(|_| Fault::ArrayIndexOutOfBounds)?;
-        let target = self.allocate_array_storage(prepared.storage.physical(), count)?;
+        let target = self.allocate_array_storage(prepared.storage, count, false)?;
         if kind != ArrayKind::Unit {
             for start in (0..count as usize).step_by(CHUNK) {
                 self.check_cancel()?;
@@ -305,10 +322,18 @@ fn buffer_fault(error: GcError) -> Fault {
 
 #[cfg(test)]
 mod tests {
-    use kagari_base::cancellation::CancellationToken;
-    use kagari_exec::layout::storage::ArrayStorage;
+    use kagari_base::{
+        cancellation::CancellationToken,
+        identity::{DefinitionKind, definition::DefinitionId},
+    };
+    use kagari_bytecode::program::{
+        CompactProgram,
+        contract::{Layout, Shape},
+    };
     #[cfg(target_pointer_width = "64")]
     use kagari_exec::layout::storage::{Domain, PackedEnum};
+    use kagari_exec::layout::{StructFieldLayout, StructLayout, storage::ArrayStorage};
+    use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
     use crate::{
         code::{
@@ -335,21 +360,33 @@ mod tests {
     }
 
     fn with_buffer(buffer: PreparedBuffer, capacity: u64, run: impl FnOnce(&mut Execution<'_>)) {
+        with_vm(empty_product("buffer"), |exec| {
+            new_buffer(exec, buffer, capacity);
+            run(exec);
+        });
+    }
+
+    fn with_vm(program: CompactProgram, run: impl FnOnce(&mut Execution<'_>)) {
         let cancel = CancellationToken::default();
-        let program = StagedProgram::link(verify(empty_product("buffer")), &cancel).unwrap();
+        let program = StagedProgram::link(verify(program), &cancel).unwrap();
         let mut vm = Vm::dedicated(program.image, RuntimeLimits::default());
         vm.with_execution([0, 0], &cancel, |exec| {
             exec.scratch.refs.push(GcSlot::NULL);
             exec.scratch.scalars.reserve_for_test(1);
             exec.scratch.scalars.expose(1);
             exec.scratch.scalars[0] = u64::MAX;
-            let Returned::Ref(slot) = call(exec, buffer, BufferOperation::New, &[capacity]).unwrap() else {
-                panic!("expected a managed Buffer");
-            };
-            exec.scratch.refs.push(slot);
-            assert!(matches!(call(exec, buffer, BufferOperation::Capacity, &[]), Ok(Returned::Scalar(n)) if n == capacity));
             run(exec);
         });
+    }
+
+    fn new_buffer(exec: &mut Execution<'_>, buffer: PreparedBuffer, capacity: u64) {
+        let Returned::Ref(slot) = call(exec, buffer, New, &[capacity]).unwrap() else {
+            panic!("expected a managed Buffer");
+        };
+        exec.scratch.refs.push(slot);
+        assert!(
+            matches!(call(exec, buffer, BufferOperation::Capacity, &[]), Ok(Returned::Scalar(n)) if n == capacity)
+        );
     }
 
     fn call(
@@ -548,6 +585,114 @@ mod tests {
                         assert!(!marked.is_marked(first));
                     })
                     .unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn product_prefix_checks_vacancy_before_boxing_or_copying() {
+        let mut program = empty_product("buffer");
+        let module = &mut program.modules[0];
+        let owner = DefinitionId::root(module.identity.clone()).unwrap();
+        let mut declare = |name, field: Option<BuiltinType>| {
+            let declaration = owner.child(DefinitionKind::Struct, name, 0).unwrap();
+            let fields = field
+                .map(|ty| StructFieldLayout {
+                    declaration: declaration.child(DefinitionKind::Field, "bits", 0).unwrap(),
+                    name: "bits".into(),
+                    ty: Ty::builtin(ty),
+                    mutable: false,
+                    visibility: Visibility::Private,
+                })
+                .into_iter()
+                .collect();
+            let layout = StructLayout {
+                is_value: true,
+                declaration,
+                arguments: vec![],
+                fields,
+            };
+            let ty = layout.application();
+            module.layouts.push(Layout {
+                access: Visibility::Private,
+                shape: Shape::Structure(layout),
+            });
+            ty
+        };
+        let empty = declare("Empty", None);
+        let impossible = declare("Impossible", Some(BuiltinType::Never));
+        let id = declare("Id", Some(BuiltinType::U64));
+        with_vm(program, |exec| {
+            assert!(matches!(
+                call(exec, plain(ArrayKind::Never), New, &[1]),
+                Err(Fault::Trap)
+            ));
+            let controls: [(Ty, &[&[u64]]); 3] = [
+                (impossible, &[]),
+                (empty, &[&[]]),
+                (id, &[&[0], &[u64::MAX]]),
+            ];
+            for (ty, values) in controls {
+                let storage = exec.image.code.descriptors.storage_layouts.array(&ty);
+                let buffer = PreparedBuffer {
+                    storage,
+                    operation: New,
+                };
+                let hole = values.len() as u64;
+                new_buffer(exec, buffer, hole + 1);
+                exec.scratch.refs.push(GcSlot::NULL);
+                for (index, words) in values.iter().enumerate() {
+                    // SAFETY: these admitted scalar products have no edges.
+                    exec.scratch.refs[2] = unsafe {
+                        exec.heap
+                            .alloc_struct(exec.native_lease().epoch(), &[], words)
+                    }
+                    .unwrap();
+                    call(exec, buffer, Write, &[index as u64]).unwrap();
+                }
+                let before = exec.heap.live_bytes();
+                assert!(matches!(
+                    call(exec, buffer, Read, &[hole]),
+                    Err(Fault::Trap)
+                ));
+                assert!(matches!(
+                    call(exec, buffer, Read, &[hole + 1]),
+                    Err(Fault::ArrayIndexOutOfBounds)
+                ));
+                assert!(matches!(
+                    call(exec, buffer, ToArray, &[hole + 1]),
+                    Err(Fault::Trap)
+                ));
+                assert_eq!(exec.heap.live_bytes(), before);
+                let Returned::Ref(array) = call(exec, buffer, ToArray, &[hole]).unwrap() else {
+                    panic!("complete prefix")
+                };
+                exec.scratch.refs[2] = array;
+                for (index, expected) in values.iter().enumerate() {
+                    let Returned::Ref(child) = call(exec, buffer, Read, &[index as u64]).unwrap()
+                    else {
+                        panic!("occupied product")
+                    };
+                    // SAFETY: the new child is live until the next poll. The
+                    // snapshot is rooted even after releasing the original.
+                    assert_eq!(unsafe { exec.heap.scalars(child) }.unwrap(), *expected);
+                    call(exec, buffer, Release, &[index as u64, 1]).unwrap();
+                    assert!(matches!(
+                        call(exec, buffer, Read, &[index as u64]),
+                        Err(Fault::Trap)
+                    ));
+                    let plan = exec
+                        .image
+                        .code
+                        .descriptors
+                        .storage_layouts
+                        .product(storage)
+                        .unwrap();
+                    let mut actual = vec![0; expected.len()];
+                    unsafe { exec.heap.array_product(array, index, plan, &mut actual) }.unwrap();
+                    assert_eq!(actual, *expected);
+                }
+                exec.scratch.refs.truncate(1);
             }
         });
     }

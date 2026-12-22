@@ -1,0 +1,45 @@
+value struct Empty {}
+
+value struct Pair {
+    val x: i32,
+    val y: i32,
+}
+
+struct Counter {
+    var count: i32,
+}
+
+value struct Snapshot {
+    val left: Counter,
+    val pair: Pair,
+    val right: Counter,
+}
+
+struct Owner {
+    var current: Snapshot,
+    var marker: Empty,
+}
+
+pub fn make() -> Owner {
+    Owner {
+        current: Snapshot {
+            left: Counter { count: 1 },
+            pair: Pair { x: 2, y: 3 },
+            right: Counter { count: 4 },
+        },
+        marker: Empty {},
+    }
+}
+
+pub fn replace(owner: Owner) -> Snapshot {
+    val old = owner.current;
+    owner.current = Snapshot { pair: Pair { x: 8, ..old.pair }, ..old };
+    owner.marker = Empty { ..owner.marker };
+    owner.current.left.count += 10;
+    owner.current.right.count += 20;
+    old
+}
+
+pub fn read(entry: Snapshot) -> i32 {
+    entry.left.count * 1000 + entry.pair.x * 100 + entry.pair.y * 10 + entry.right.count
+}

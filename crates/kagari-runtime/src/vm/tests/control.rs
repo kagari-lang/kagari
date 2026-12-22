@@ -114,7 +114,13 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
     let location = error.location.unwrap();
     assert_eq!(
         (location.body, location.pc),
-        (image.image.body_index(entry).unwrap(), back_edge_pc)
+        (
+            image
+                .image
+                .code
+                .local_index(image.image.body_index(entry).unwrap()),
+            back_edge_pc
+        )
     );
     assert_idle(&scratch);
 }
@@ -204,8 +210,9 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
                 };
                 assert!(matches!(error.fault, Fault::Cancelled));
                 let location = error.location.unwrap();
-                assert_eq!(location.body, entry_body);
-                let body = image.image.code.body(location.body).unwrap();
+                assert_eq!(location.body, image.image.code.local_index(entry_body));
+                assert_eq!(*location.function, identities[index]);
+                let body = image.image.code.body(entry_body).unwrap();
                 assert_eq!(body.instruction(location.pc).opcode(), boundary);
             } else {
                 match result {

@@ -1,0 +1,151 @@
+use core::array::from_fn;
+use core::fmt::Debug;
+
+value struct PlayerId {
+    val bits: u64,
+}
+
+impl PlayerId {
+    fn next(self) -> PlayerId {
+        PlayerId { bits: self.bits + 1 }
+    }
+}
+
+value struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+impl Point {
+    fn shifted(self, dx: i32) -> Point {
+        Point { x: self.x + dx, ..self }
+    }
+}
+
+struct Owner {
+    var point: Point,
+    var id: PlayerId,
+}
+
+pub fn updates(n: u64) -> u64 {
+    var p = Point { x: 5, y: 7 };
+    var id = PlayerId { bits: 13 };
+    val owner = Owner { point: p, id };
+    val a = [p];
+    val ids = [id];
+    val items: Vec<Point> = Vec::with_capacity(1);
+    val keys: Vec<PlayerId> = Vec::with_capacity(1);
+    items.push(p);
+    keys.push(id);
+    val before = items[0];
+    val key = keys[0];
+    var i = 0u64;
+    while i < n {
+        p = p.shifted(1);
+        owner.point = Point { x: owner.point.x + 2, ..owner.point };
+        a[0] = a[0].shifted(3);
+        items.set(0, items[0].shifted(4));
+        id = id.next();
+        owner.id = owner.id.next();
+        ids[0] = ids[0].next();
+        keys.set(0, keys[0].next());
+        i += 1;
+    }
+    val x = p.x + owner.point.x + a[0].x + items[0].x + before.x;
+    val y = p.y + owner.point.y + a[0].y + items[0].y + before.y;
+    (x + y) as u64 + id.bits + owner.id.bits + ids[0].bits + keys[0].bits + key.bits
+}
+
+value struct Wrap<T> {
+    val item: T,
+}
+
+value struct Segment {
+    val a: Point,
+    val b: Point,
+}
+
+value struct Particle {
+    val x: f64,
+    val y: f64,
+    val z: f64,
+    val vx: f64,
+    val vy: f64,
+    val vz: f64,
+    val code: i32,
+}
+
+pub fn storage(n: u64) -> u64 {
+    val p = Point { x: -10, y: 7 };
+    val q = Point { x: 11, y: 6 };
+    val lines = [Segment { a: p, b: q }; 2];
+    val old = lines[1];
+    lines[1] = Segment { a: old.a.shifted(5), ..old };
+    val line = Wrap { item: lines[1] };
+    val samples: Vec<Particle> = Vec::with_capacity(1);
+    val origin = Particle { x: 1.0, y: 2.0, z: 3.0, vx: 4.0, vy: 5.0, vz: 6.0, code: -1 };
+    var i = 0u64;
+    while i < n {
+        samples.push(Particle { code: i as i32, ..origin });
+        i += 1;
+    }
+    samples.insert(0, origin);
+    samples.swap(0, n);
+    val first = samples[0];
+    samples.remove(0);
+    var sum = 0u64;
+    i = 0u64;
+    while i < n {
+        val sample = samples[i];
+        sum += (sample.x + sample.y + sample.z + sample.vx + sample.vy + sample.vz) as u64;
+        sum += (sample.code + 1) as u64;
+        i += 1;
+    }
+    val zero = Some(PlayerId { bits: 0 });
+    val full = Some(PlayerId { bits: 18446744073709551615u64 });
+    val none: Option<PlayerId> = None;
+    if zero.unwrap().bits == 0 &&
+        full.unwrap().bits == 18446744073709551615u64 &&
+        none.is_none() &&
+        first.code == (n as i32) - 1 &&
+        line.item.a.x == -5 &&
+        line.item.b.y == 6 &&
+        old.a.x == -10 &&
+        lines[0].b.x == 11 {
+        sum
+    } else {
+        0
+    }
+}
+
+static val SAVED: Vec<Point> = Vec::from([Point { x: 40, y: 2 }]);
+
+pub fn reserve(extra: u64) -> u64 {
+    SAVED.reserve(extra);
+    SAVED.capacity()
+}
+
+pub fn saved() -> i32 {
+    val p = SAVED[0];
+    if SAVED.len() == 1 && p.debug() == "Point {{ .. }}" {
+        p.x + p.y
+    } else {
+        0
+    }
+}
+
+value struct Impossible {
+    val x: !,
+}
+
+static var ATTEMPTS: u64 = 0;
+
+pub fn generate(count: u64) -> u64 {
+    val empty: [Impossible] = [];
+    val values: [Impossible] =
+        from_fn(count, |i| {
+            ATTEMPTS += 1;
+            empty[i]
+        });
+    ATTEMPTS + values.len()
+}

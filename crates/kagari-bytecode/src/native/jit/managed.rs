@@ -60,7 +60,7 @@ impl<'a> Layouts<'a> {
         let element = self.function.refs[receiver as usize]
             .array_element()
             .expect("verified array");
-        self.program.packed_enums().array(element)
+        self.program.storage_layouts().array(element)
     }
 
     pub(super) fn new(
@@ -344,7 +344,9 @@ impl<'a> Layouts<'a> {
                 },
             ) => {
                 let storage = self.array_storage(receiver);
-                if storage.logical() == ArrayKind::Never || storage.physical() == ArrayKind::Wide {
+                if storage.logical() == ArrayKind::Never
+                    || matches!(storage.physical(), ArrayKind::Wide | ArrayKind::Product)
+                {
                     return Ok(None);
                 }
                 let transfer = match opcode {

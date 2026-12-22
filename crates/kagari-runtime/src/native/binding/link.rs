@@ -21,7 +21,7 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{InstalledOp, Intrinsic, JitSlot},
-    layout::storage::PackedEnums,
+    layout::storage::StorageLayouts,
 };
 use kagari_types::{
     callable::Signature,
@@ -56,7 +56,7 @@ impl NativeInvoker {
             _ => return None,
         };
         let element = storage.physical();
-        (element != ArrayKind::Ref && element.width() != 0)
+        (!matches!(element, ArrayKind::Ref | ArrayKind::Product) && element.width() != 0)
             .then_some(InstalledOp::CopyRange { element, within })
     }
 
@@ -88,7 +88,7 @@ impl NativeBindings {
     pub(crate) fn offline_op(
         &self,
         import: &Native,
-        layouts: &PackedEnums,
+        layouts: &StorageLayouts,
         result: JitSlot,
     ) -> Option<InstalledOp> {
         if !import.callbacks.is_empty() || import.result_adapter.is_some() {
@@ -149,7 +149,7 @@ impl NativeBindings {
         program: &CompactProgram,
         import: &Native,
         storage: &ManagedStorage,
-        packed_enums: &PackedEnums,
+        storage_layouts: &StorageLayouts,
         installed: impl Fn(FunctionRef, &ConcreteFunctionIdentity, &Signature) -> bool,
         cancel: &CancellationToken,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
@@ -226,7 +226,7 @@ impl NativeBindings {
             result,
             function.host_policy.is_some(),
             storage,
-            packed_enums,
+            storage_layouts,
         )
     }
 }

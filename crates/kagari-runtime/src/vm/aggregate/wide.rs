@@ -1,13 +1,10 @@
 //! Materialize a scalar-only field at a managed boundary.
 
 use kagari_bytecode::{
-    verify::layout::{StoredField, StructStorage},
+    verify::layout::{InlineField, StoredField, StructStorage},
     word::{Opcode, read::PreparedInstruction},
 };
-use kagari_exec::{
-    abi::representation::SlotBank,
-    layout::transport::{GroupLayout, WideEnum},
-};
+use kagari_exec::{abi::representation::SlotBank, layout::transport::GroupLayout};
 
 use super::{Registers, check_field_tag};
 use crate::{
@@ -23,21 +20,22 @@ impl Registers<'_> {
         inst: &PreparedInstruction,
         home: u32,
         offset: usize,
+        words: usize,
     ) -> Result<(), Fault> {
         let receiver = self.refs[inst.a() as usize];
         let first = home as usize;
-        let pair = &mut self.scalars[first..first + 2];
+        let field = &mut self.scalars[first..first + words];
         // SAFETY: typed ingress and verification prove a live exact
         // receiver and a mutable field on writes. Copy without a poll.
         unsafe {
             if inst.opcode() == Opcode::GetStructFieldRef {
                 let tail = heap.scalars(receiver)?;
-                pair.copy_from_slice(
-                    tail.get(offset..offset + 2)
+                field.copy_from_slice(
+                    tail.get(offset..offset + words)
                         .ok_or(Fault::InvalidAggregateLayout)?,
                 );
             } else {
-                heap.set_scalars(receiver, offset, pair)?;
+                heap.set_scalars(receiver, offset, field)?;
             }
         }
         Ok(())
@@ -74,10 +72,9 @@ impl Execution<'_> {
                     roots.push(self.scratch.refs[root]);
                     root += 1;
                 }
-                StoredField::Wide { layout, .. } => {
-                    let words =
-                        self.components(GroupLayout::Enum(layout), self.scratch.refs[root])?;
-                    scalars.extend_from_slice(words.words.as_slice());
+                StoredField::Inline { layout, .. } => {
+                    // SAFETY: the published inputs remain rooted until publication.
+                    unsafe { self.append_inline(layout, self.scratch.refs[root], &mut scalars) }?;
                     root += 1;
                 }
             }
@@ -88,7 +85,32 @@ impl Execution<'_> {
         Ok(unsafe { self.heap.alloc_struct(epoch, &roots, &scalars) }?)
     }
 
-    /// Copy and validate the complete pair before a potentially collecting box.
+    /// # Safety
+    /// The exact managed input stays live until the end of this copy.
+    pub(in crate::vm) unsafe fn append_inline(
+        &self,
+        layout: InlineField,
+        input: GcSlot,
+        scalars: &mut Vec<u64>,
+    ) -> Result<(), Fault> {
+        match layout {
+            InlineField::Enum(layout) => {
+                let words = self.components(GroupLayout::Enum(layout), input)?;
+                scalars.extend_from_slice(words.words.as_slice());
+            }
+            InlineField::Product(words) => {
+                // SAFETY: the source is a live value struct with a scalar-only tail.
+                let field = unsafe { self.heap.scalars(input) }?;
+                if field.len() != words {
+                    return Err(Fault::InvalidAggregateLayout);
+                }
+                scalars.extend_from_slice(field);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy a complete scalar field into an independent managed value.
     ///
     /// # Safety
     /// The caller roots the receiver and proves the field coordinates and type.
@@ -97,11 +119,21 @@ impl Execution<'_> {
         &mut self,
         receiver: GcSlot,
         offset: usize,
-        layout: WideEnum,
+        layout: InlineField,
     ) -> Result<GcSlot, Fault> {
-        let shape = GroupLayout::Enum(layout);
-        // SAFETY: the rooted receiver remains live until both words are copied.
+        // SAFETY: the rooted receiver remains live through any allocation.
         unsafe { check_field_tag(self.heap, receiver, FieldTag::Struct) }?;
+        let shape = match layout {
+            InlineField::Product(words) => {
+                self.poll_tail([0, words])?;
+                let epoch = self.native_lease().epoch();
+                // SAFETY: the immutable source span stays rooted across the poll.
+                return Ok(unsafe {
+                    self.heap.alloc_struct_field(epoch, receiver, offset, words)
+                }?);
+            }
+            InlineField::Enum(layout) => GroupLayout::Enum(layout),
+        };
         let words = unsafe { self.heap.scalars(receiver) }?
             .get(offset..)
             .and_then(|tail| Components::read(shape, tail, || GcSlot::NULL))
@@ -117,17 +149,30 @@ impl Execution<'_> {
         &mut self,
         receiver: GcSlot,
         offset: usize,
-        layout: WideEnum,
+        layout: InlineField,
         value: GcSlot,
     ) -> Result<(), Fault> {
         // SAFETY: the receiver remains live under the caller's field proof.
         unsafe { check_field_tag(self.heap, receiver, FieldTag::Struct) }?;
         self.reject_host_storage(&[value])?;
-        let words = self.components(GroupLayout::Enum(layout), value)?;
-        // SAFETY: the checked words are disjoint from this live scalar tail.
-        unsafe {
-            self.heap
-                .set_scalars(receiver, offset, words.words.as_slice())
+        match layout {
+            InlineField::Enum(layout) => {
+                let words = self.components(GroupLayout::Enum(layout), value)?;
+                // SAFETY: the local pair is disjoint from this live scalar tail.
+                unsafe {
+                    self.heap
+                        .set_scalars(receiver, offset, words.words.as_slice())
+                }
+            }
+            InlineField::Product(words) => {
+                // SAFETY: only ordinary structs have writable fields. The live
+                // immutable input cannot alias that owner. No GC can intervene.
+                unsafe {
+                    self.heap.with_product(value, words, |heap, field| {
+                        heap.set_scalars(receiver, offset, field)
+                    })
+                }
+            }
         }
         .map_err(|err| {
             if matches!(err, GcError::InvalidIndex) {

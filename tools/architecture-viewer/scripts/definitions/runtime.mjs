@@ -15,9 +15,9 @@ export const runtime = {
         'Contracts describing aggregate values owned by this version.',
         '描述本版本聚合值的契约。',
       ],
-      packed_enums: [
-        'Enum domains used to interpret packed elements.',
-        '解释紧凑存储元素所需的枚举取值域。',
+      storage_layouts: [
+        'Packed enum domains and scalar product layouts.',
+        '紧凑枚举取值域和标量值记录的布局。',
       ],
       dto_schemas: [
         'Shared schemas used to convert values across the DTO boundary.',

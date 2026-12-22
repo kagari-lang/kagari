@@ -89,7 +89,7 @@ impl Value {
     }
 
     fn selected(self, layout: &Layout) -> Result<(u16, &Case), Fault> {
-        let tag = if layout.tagged {
+        let tag = if layout.tagged() {
             u16::try_from(self.scalars[0]).map_err(|_| Fault::InvalidAggregateLayout)?
         } else {
             0
@@ -101,7 +101,7 @@ impl Value {
     /// Allocation itself never collects, including nested tail allocation.
     pub(super) fn charge(self, heap: &GcHeap, layout: &Layout) -> Result<usize, Fault> {
         let (_, case) = self.selected(layout)?;
-        if layout.tagged && case.fields.is_empty() && usize::BITS == 64 {
+        if layout.tagged() && case.fields.is_empty() && usize::BITS == 64 {
             return Ok(0);
         }
         let mut bytes =
@@ -118,9 +118,14 @@ impl Value {
 
     /// The outer owner remains rooted until the result reaches its new
     /// owner. Do not insert a poll between recursive allocations.
-    pub(in crate::vm) fn pack(self, heap: &mut GcHeap, layout: &Layout) -> Result<GcSlot, Fault> {
+    pub(in crate::vm) fn pack(
+        self,
+        heap: &mut GcHeap,
+        layout: &Layout,
+        epoch: u64,
+    ) -> Result<GcSlot, Fault> {
         let (tag, case) = self.selected(layout)?;
-        if layout.tagged
+        if layout.tagged()
             && case.fields.is_empty()
             && let Some(immediate) = GcSlot::inline_enum(tag, None)
         {
@@ -142,7 +147,9 @@ impl Value {
                     tail.roots[r] = value;
                 }
                 Part::Value(child) => {
-                    tail.roots[r] = self.field(field.first, child.width).pack(heap, child)?;
+                    tail.roots[r] = self
+                        .field(field.first, child.width)
+                        .pack(heap, child, epoch)?;
                 }
             }
         }
@@ -151,8 +158,10 @@ impl Value {
         // SAFETY: original edges are live in the supplying bank or debugger
         // root. No collection has intervened since producing any child.
         Ok(unsafe {
-            if layout.tagged {
+            if layout.tagged() {
                 heap.alloc(tag, refs, scalars)
+            } else if layout.product() {
+                heap.alloc_struct(epoch, refs, scalars)
             } else {
                 heap.alloc_tuple(refs, scalars)
             }
@@ -179,8 +188,11 @@ impl<'a> Tail<'a> {
         // SAFETY: the input stays live in its owner throughout these
         // non-collecting reads, including every recursive descent.
         let (tag, roots, scalars) = unsafe {
-            let (tag, refs) = if layout.tagged {
+            let (tag, refs) = if layout.tagged() {
                 (heap.layout_tag(root)?, heap.refs(root)?)
+            } else if layout.product() {
+                heap.struct_tag(root).ok_or(Fault::InvalidAggregateLayout)?;
+                (0, heap.refs(root)?)
             } else {
                 (
                     0,
@@ -219,7 +231,7 @@ impl<'a> Tail<'a> {
 
     fn gather(self, heap: &GcHeap, layout: &Layout) -> Result<Value, Fault> {
         let mut value = Value::EMPTY;
-        if layout.tagged {
+        if layout.tagged() {
             value.scalars[0] = u64::from(self.tag);
         }
         for field in &self.case.fields {

@@ -6,7 +6,7 @@ use kagari_exec::{
     abi::representation::SlotBank,
     heap::ArrayKind,
     layout::{
-        storage::ArrayStorage,
+        storage::{ArrayStorage, Product, StorageLayouts},
         transport::{GroupLayout, ScalarGroup, WideEnum},
     },
 };
@@ -43,8 +43,8 @@ impl Vm {
         let value = match root.ty().kind() {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
-                let storage = self.active.code.descriptors.packed_enums.array(element);
-                if storage.physical() == ArrayKind::Wide {
+                let storage = self.active.code.descriptors.storage_layouts.array(element);
+                if matches!(storage.physical(), ArrayKind::Wide | ArrayKind::Product) {
                     return self.with_execution([0, 0], cancel, |execution| {
                         // SAFETY: the external receiver stays rooted across the
                         // conversion. A fresh scalar leaf retains no other edges.
@@ -96,7 +96,7 @@ impl Vm {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
                 let value = self.reflect_argument(ty, value)?;
-                let storage = self.active.code.descriptors.packed_enums.array(element);
+                let storage = self.active.code.descriptors.storage_layouts.array(element);
                 self.with_execution([0, 0], cancel, |execution| {
                     execution.check_reflected_store(value)?;
                     // SAFETY: checked operands stay rooted. Bounds and ordinary
@@ -205,18 +205,20 @@ impl Execution<'_> {
     /// until all its reference slots have been initialized.
     pub(super) fn allocate_array_storage(
         &mut self,
-        kind: ArrayKind,
+        storage: ArrayStorage,
         count: u32,
+        buffer: bool,
     ) -> Result<GcSlot, Fault> {
-        self.heap
-            .alloc_array(kind, count, |heap, bytes| {
-                // SAFETY: the complete outgoing window is live until publication.
-                unsafe { self.scratch.poll_heap(heap, &self.image.code, bytes) }
-            })
-            .map_err(|error| match error {
-                Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
-                error => error,
-            })
+        let poll = |heap: &mut GcHeap, bytes| {
+            // SAFETY: the complete outgoing window is live until publication.
+            unsafe { self.scratch.poll_heap(heap, &self.image.code, bytes) }
+        };
+        if let Some(plan) = self.image.code.descriptors.storage_layouts.product(storage) {
+            self.heap.alloc_product_array(plan, count, buffer, poll)
+        } else {
+            self.heap.alloc_array(storage.physical(), count, poll)
+        }
+        .map_err(allocation_fault)
     }
 
     pub(super) fn make_array(
@@ -229,6 +231,9 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         let storage = self.body(frame).array_storage(dst);
         let object = match bank {
+            _ if storage.physical() == ArrayKind::Product => {
+                self.product_literal(frame, storage, base, count, bank)?
+            }
             SlotBank::Ref => {
                 // Poll for the physical stride before borrowing the input
                 // window. Quota faults still precede Host checks.
@@ -251,7 +256,9 @@ impl Execution<'_> {
                         // SAFETY: the private tail and admitted input are both
                         // live. No safepoint precedes publication.
                         let child = self.scratch.refs[start + index];
-                        unsafe { self.write_array_ref(array, index, child, storage) }?;
+                        unsafe {
+                            self.insert_array_ref(array, index, 0, child, storage, array_fault)
+                        }?;
                     }
                     array
                 } else {
@@ -285,6 +292,53 @@ impl Execution<'_> {
         Ok(())
     }
 
+    fn product_literal(
+        &mut self,
+        frame: CallFrame,
+        storage: ArrayStorage,
+        base: u32,
+        count: u32,
+        bank: SlotBank,
+    ) -> Result<GcSlot, Fault> {
+        let plan = self
+            .image
+            .code
+            .descriptors
+            .storage_layouts
+            .product(storage)
+            .expect("linked product array");
+        let array = self.allocate_array_storage(storage, count, false)?;
+        let first = frame.scalar_base as usize + base as usize;
+        let refs = frame.ref_base as usize + base as usize;
+        // Product layouts have no edges. The allocation poll above ran
+        // before borrowing the rooted input bank. All following checks are
+        // non-collecting until the complete private array is published.
+        for index in 0..count as usize {
+            if index.is_multiple_of(1024) {
+                self.check_cancel()?;
+            }
+            // SAFETY: each input is either a disjoint nominal value or an
+            // entire scalar span established by the linked frame.
+            unsafe {
+                match bank {
+                    SlotBank::Ref => {
+                        let child = self.scratch.refs[refs + index];
+                        self.heap.with_product(child, plan.words(), |heap, words| {
+                            heap.array_insert_product(array, index, 0, plan, words)
+                        })?;
+                    }
+                    SlotBank::Scalar => {
+                        let at = first + index * plan.words();
+                        let words = &self.scratch.scalars[at..at + plan.words()];
+                        self.heap
+                            .array_insert_product(array, index, 0, plan, words)?;
+                    }
+                }
+            }
+        }
+        Ok(array)
+    }
+
     pub(super) fn repeat_array(
         &mut self,
         frame: CallFrame,
@@ -299,6 +353,18 @@ impl Execution<'_> {
         let value = match instruction.opcode() {
             Opcode::ArrayRepeatRef => {
                 let value = self.scratch.refs[refs + src as usize];
+                if let Some(plan) = self.image.code.descriptors.storage_layouts.product(storage) {
+                    let array = self.allocate_array_storage(storage, count, false)?;
+                    // SAFETY: the exact immutable operand remains rooted through
+                    // allocation and is separate from the new scalar-only tail.
+                    unsafe {
+                        self.heap.with_product(value, plan.words(), |heap, words| {
+                            heap.array_fill_product(array, plan, words)
+                        })?;
+                    }
+                    self.scratch.refs[refs + dst as usize] = array;
+                    return Ok(());
+                }
                 self.reject_host_storage(&[value])?;
                 match self.array_ref_input(value, storage, Fault::from)? {
                     ArrayValue::Wide(tag, bits) => {
@@ -320,16 +386,26 @@ impl Execution<'_> {
         self.repeat(frame, dst, value)
     }
 
-    pub(super) fn repeat_wide(
+    pub(super) fn repeat_split(
         &mut self,
         frame: CallFrame,
         instruction: &PreparedInstruction,
         home: u32,
+        layout: Element<'_>,
     ) -> Result<(), Fault> {
         let scalars = frame.scalar_base as usize;
         let first = scalars + home as usize;
         let count = u32::try_from(self.scratch.scalars[scalars + instruction.c() as usize])
             .map_err(|_| Fault::ArrayTooLong)?;
+        if let Element::Product(plan) = layout {
+            let storage = self.body(frame).array_storage(instruction.a());
+            let array = self.allocate_array_storage(storage, count, false)?;
+            let words = &self.scratch.scalars[first..first + plan.words()];
+            // SAFETY: the full verified range is disjoint from the new array.
+            unsafe { self.heap.array_fill_product(array, plan, words) }?;
+            self.scratch.refs[frame.ref_base as usize + instruction.a() as usize] = array;
+            return Ok(());
+        }
         let pair = [self.scratch.scalars[first], self.scratch.scalars[first + 1]];
         self.repeat(frame, instruction.a(), ArrayInit::RepeatWide(pair, count))
     }
@@ -344,10 +420,7 @@ impl Execution<'_> {
                 self.scratch.poll_heap(heap, &self.image.code, bytes)
             })
         }
-        .map_err(|fault| match fault {
-            Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
-            fault => fault,
-        })?;
+        .map_err(allocation_fault)?;
         // ArrayRepeat does not consume a call window. Commit only the finished
         // array, without a safepoint between heap registration and this store.
         self.scratch.refs[refs + dst as usize] = object;
@@ -383,6 +456,16 @@ impl Execution<'_> {
         storage: ArrayStorage,
         fault: fn(GcError) -> Fault,
     ) -> Result<GcSlot, Fault> {
+        if let Some(plan) = self.image.code.descriptors.storage_layouts.product(storage) {
+            // Bounds and vacancy traps precede quota admission. The caller's
+            // receiver stays rooted. A poll cannot run Script or move a slot.
+            unsafe { self.heap.array_occupied(array, index) }.map_err(fault)?;
+            self.poll_tail([0, plan.words()])?;
+            let epoch = self.native_lease().epoch();
+            // SAFETY: decode the complete, occupied element directly into
+            // the fresh scalar tail. No borrowed slice crosses the poll.
+            return Ok(unsafe { self.heap.alloc_array_product(epoch, array, index, plan) }?);
+        }
         if let Some(layout) = storage.wide() {
             let pair = unsafe { self.heap.array_wide(array, index) }.map_err(fault)?;
             return self.box_array_pair(layout, pair);
@@ -421,16 +504,28 @@ impl Execution<'_> {
 
     /// # Safety
     /// The receiver and admitted input must be live. The caller checks
-    /// retention policy before supplying a physical reference.
-    pub(super) unsafe fn write_array_ref(
+    /// retention policy before supplying a physical reference. Only
+    /// a private Buffer can shift successors when committing the store.
+    pub(super) unsafe fn insert_array_ref(
         &mut self,
         array: GcSlot,
         index: usize,
+        count: usize,
         child: GcSlot,
         storage: ArrayStorage,
+        fault: fn(GcError) -> Fault,
     ) -> Result<(), Fault> {
-        let input = self.array_ref_input(child, storage, Fault::from)?;
-        unsafe { self.heap.array_set_value(array, index, input) }.map_err(array_fault)
+        if let Some(plan) = self.image.code.descriptors.storage_layouts.product(storage) {
+            // SAFETY: the rooted product cannot alias its destination array.
+            return unsafe {
+                self.heap.with_product(child, plan.words(), |heap, words| {
+                    heap.array_insert_product(array, index, count, plan, words)
+                })
+            }
+            .map_err(fault);
+        }
+        let input = self.array_ref_input(child, storage, fault)?;
+        unsafe { self.heap.array_shift_right(array, index, count, input) }.map_err(fault)
     }
 
     /// Reference stores can reject Host capabilities before the write.
@@ -467,7 +562,9 @@ impl Execution<'_> {
         match value {
             Returned::Ref(edge) => {
                 self.reject_host_storage(slice::from_ref(&edge))?;
-                return unsafe { self.write_array_ref(array, index, edge, storage) };
+                return unsafe {
+                    self.insert_array_ref(array, index, 0, edge, storage, array_fault)
+                };
             }
             Returned::Scalar(bits) => unsafe { self.heap.array_set_scalar(array, index, bits) },
             Returned::Unit => unreachable!("Unit occupies a zero scalar slot"),
@@ -476,32 +573,101 @@ impl Execution<'_> {
     }
 }
 
+/// Element codecs accepting a complete scalar span, selected only for
+/// matching homes. Arrays and sealed Buffer methods share this transfer.
+#[derive(Clone, Copy)]
+pub(super) enum Element<'a> {
+    Wide,
+    Product(&'a Product),
+}
+
+impl<'a> Element<'a> {
+    pub(super) fn split(layouts: &'a StorageLayouts, storage: ArrayStorage) -> Option<Self> {
+        match storage.physical() {
+            ArrayKind::Wide => Some(Self::Wide),
+            ArrayKind::Product => layouts.product(storage).map(Self::Product),
+            _ => None,
+        }
+    }
+
+    pub(super) fn words(self) -> usize {
+        match self {
+            Self::Wide => 2,
+            Self::Product(plan) => plan.words(),
+        }
+    }
+
+    /// # Safety
+    /// The live receiver has the linked element layout. The checked
+    /// destination is disjoint and spans all components.
+    #[inline]
+    pub(super) unsafe fn read(
+        self,
+        heap: &GcHeap,
+        slot: GcSlot,
+        index: usize,
+        words: &mut [u64],
+    ) -> Result<(), GcError> {
+        match self {
+            Self::Wide => {
+                words.copy_from_slice(&unsafe { heap.array_wide(slot, index) }?);
+                Ok(())
+            }
+            Self::Product(plan) => unsafe { heap.array_product(slot, index, plan, words) },
+        }
+    }
+
+    /// # Safety
+    /// The live, writable receiver has the linked element layout. Only a
+    /// Buffer may shift. The complete disjoint span holds an admitted input.
+    #[inline]
+    pub(super) unsafe fn insert(
+        self,
+        heap: &mut GcHeap,
+        slot: GcSlot,
+        index: usize,
+        count: usize,
+        words: &[u64],
+    ) -> Result<(), GcError> {
+        match self {
+            Self::Wide => {
+                let pair = [words[0], words[1]];
+                if count == 0 {
+                    unsafe { heap.array_set_wide(slot, index, pair) }
+                } else {
+                    unsafe { heap.array_shift_right(slot, index, count, ArrayValue::wide(pair)?) }
+                }
+            }
+            Self::Product(plan) => unsafe {
+                heap.array_insert_product(slot, index, count, plan, words)
+            },
+        }
+    }
+}
+
 impl Registers<'_> {
     /// An initialized fixed array has no vacant elements. The verifier
-    /// matched its declaration to the exact two-word transport layout.
+    /// matched its declaration to the exact component layout.
     #[inline]
-    pub(super) fn wide_access(
+    pub(super) fn split_access(
         &mut self,
         heap: &mut GcHeap,
         instruction: &PreparedInstruction,
         home: u32,
+        layout: Element<'_>,
     ) -> Result<(), Fault> {
         let array = self.refs[instruction.a() as usize];
         let index = tail_index(self.scalars[instruction.b() as usize])?;
         let first = home as usize;
-        let pair = &mut self.scalars[first..first + 2];
+        let words = &mut self.scalars[first..first + layout.words()];
         // SAFETY: the verified receiver is live. Both operations check bounds
         // before commit and neither can collect or retain a payload address.
         match instruction.opcode() {
-            Opcode::ArrayGetRef => {
-                let words = unsafe { heap.array_wide(array, index) }.map_err(array_fault)?;
-                pair.copy_from_slice(&words);
-                Ok(())
-            }
-            Opcode::ArraySetRef => unsafe { heap.array_set_wide(array, index, [pair[0], pair[1]]) }
-                .map_err(array_fault),
+            Opcode::ArrayGetRef => unsafe { layout.read(heap, array, index, words) },
+            Opcode::ArraySetRef => unsafe { layout.insert(heap, array, index, 0, words) },
             _ => unreachable!("verified grouped array transfer"),
         }
+        .map_err(array_fault)
     }
 
     /// The interpreter and projected effects consume the same linked operand.
@@ -585,6 +751,13 @@ unsafe fn load_array_element(
         _ => unsafe { heap.array_scalar(array, index) }.map(Returned::Scalar),
     }
     .map_err(array_fault)
+}
+
+fn allocation_fault(error: Fault) -> Fault {
+    match error {
+        Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
+        error => error,
+    }
 }
 
 pub(super) fn array_fault(error: GcError) -> Fault {

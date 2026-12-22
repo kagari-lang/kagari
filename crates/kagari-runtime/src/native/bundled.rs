@@ -311,7 +311,7 @@ impl CompactProviders {
                     && let CallTarget::Native(index) = site.target
                     && let Some(kind) = self.0.offline_op(
                         &imports[index as usize],
-                        program.packed_enums(),
+                        program.storage_layouts(),
                         site.result,
                     )
                 {

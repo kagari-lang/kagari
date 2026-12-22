@@ -8,7 +8,7 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     heap::{GcError, GcSlot, arrays::ArrayInit, roots::Root},
-    vm::{Fault, Returned, TypedRoot},
+    vm::{Fault, Returned, TypedRoot, arrays::array_fault},
 };
 
 use super::{DtoAncestor, DtoMember, DtoValue, at_member, types::Conversion};
@@ -45,7 +45,7 @@ impl Conversion<'_, '_> {
         self.check_count(count as usize, depth + 1)?;
         // The conversion may belong to a retained call. Its declaration
         // determines the element layout even without a Script constructor.
-        let storage = self.descriptors.packed_enums.array(&item);
+        let storage = self.descriptors.storage_layouts.array(&item);
         let mut next = |scope: &mut Self| -> Result<DtoValue, Fault> {
             scope.execution.check_cancel()?;
             let value = values.next().ok_or(Fault::InvalidAggregateLayout)?;
@@ -69,7 +69,7 @@ impl Conversion<'_, '_> {
             // enums. No wider per-element staging buffer is required.
             let slot = self
                 .execution
-                .allocate_array_storage(storage.physical(), count)?;
+                .allocate_array_storage(storage, count, false)?;
             // SAFETY: no safepoint separates allocation from rooting.
             let root = unsafe { self.execution.heap.root(slot) }?;
             for index in 0..count as usize {
@@ -89,7 +89,16 @@ impl Conversion<'_, '_> {
                                 .root_slot(child.root())
                                 .map_err(Fault::from),
                         )?;
-                        unsafe { self.execution.write_array_ref(slot, index, edge, storage) }
+                        unsafe {
+                            self.execution.insert_array_ref(
+                                slot,
+                                index,
+                                0,
+                                edge,
+                                storage,
+                                array_fault,
+                            )
+                        }
                     }
                     _ => Err(Fault::Heap(GcError::InvalidSlot)),
                 };
@@ -156,7 +165,7 @@ impl Conversion<'_, '_> {
         self.check_count(len, depth + 1)?;
         self.execution.check_parkable(&[slot], false)?;
         let mut output = reserve(len)?;
-        let storage = self.descriptors.packed_enums.array(&item);
+        let storage = self.descriptors.storage_layouts.array(&item);
         if storage.physical() == ArrayKind::Ref {
             let parent = Arc::new(DtoAncestor { root, parent });
             let mut children = reserve(len)?;

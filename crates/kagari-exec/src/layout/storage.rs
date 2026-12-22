@@ -1,4 +1,4 @@
-//! Physical storage for closed enum applications. Reserve zero for
+//! Physical storage for closed applications. Enum layouts reserve zero for
 //! vacancy. Immediate enums expand a single tag into a scalar interval.
 //! A full-width integer instead keeps every payload bit beside its tag.
 //! No object address or product-local type number participates in encoding.
@@ -9,8 +9,10 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use rpds::HashTrieMapSync;
-use std::{collections::HashMap, mem::offset_of};
+use rpds::{HashTrieMapSync, VectorSync};
+use std::{alloc::Layout, collections::HashMap, mem::offset_of, sync::Arc};
+
+mod product;
 
 /// Number of surrogate code points excluded by a dense char ordinal.
 pub const SURROGATE_COUNT: u32 = 0x800;
@@ -83,7 +85,7 @@ const _: () = {
 impl ArrayStorage {
     /// Scalar or ordinary managed tail without an enum recipe.
     pub const fn plain(kind: ArrayKind) -> Self {
-        assert!(!matches!(kind, ArrayKind::Wide));
+        assert!(!matches!(kind, ArrayKind::Wide | ArrayKind::Product));
         Self {
             kind,
             last: 0,
@@ -94,7 +96,7 @@ impl ArrayStorage {
 
     #[inline]
     pub fn logical(self) -> ArrayKind {
-        if self.payload == PLAIN {
+        if self.payload == PLAIN && self.kind != ArrayKind::Product {
             self.kind
         } else {
             ArrayKind::Ref
@@ -108,7 +110,8 @@ impl ArrayStorage {
 
     #[inline]
     pub fn packed(self) -> Option<PackedEnum> {
-        (self.payload != PLAIN && self.kind != ArrayKind::Wide).then_some(PackedEnum(self))
+        (self.payload != PLAIN && !matches!(self.kind, ArrayKind::Wide | ArrayKind::Product))
+            .then_some(PackedEnum(self))
     }
 
     /// The transport shape of a wide element, including signedness.
@@ -134,17 +137,64 @@ impl From<PackedEnum> for ArrayStorage {
 /// Physical decisions for exact applications. Recursion through an
 /// unresolved payload stays managed. A work list resolves each unary edge once.
 #[derive(Debug, Default)]
-pub struct PackedEnums(HashTrieMapSync<Ty, Result<Encoding, StorageLimit>>);
+pub struct StorageLayouts {
+    entries: HashTrieMapSync<Ty, Result<Encoding, StorageLimit>>,
+    products: VectorSync<Arc<Product>>,
+}
 
-impl PackedEnums {
+/// The managed scalar tail has a u32 count. Reserve space in containing
+/// objects for all remaining ordinary fields, including two-word enums.
+pub const MAX_INLINE_WORDS: usize = {
+    let limit = (isize::MAX as usize) / size_of::<u64>();
+    let count = if limit < u32::MAX as usize {
+        limit
+    } else {
+        u32::MAX as usize
+    };
+    count - 2 * (u16::MAX as usize + 1)
+};
+
+#[derive(Debug)]
+pub struct Product {
+    layout: Layout,
+    words: usize,
+    depth: usize,
+    fields: Box<[Field]>,
+}
+
+#[derive(Debug)]
+struct Field {
+    offset: usize,
+    part: Part,
+}
+
+#[derive(Debug)]
+enum Part {
+    Scalar(ArrayKind),
+    Nested(Arc<Product>),
+}
+
+impl StorageLayouts {
     /// Share installed decisions and add only newly verified applications.
     /// The verifier owns compatibility of references to installed layouts.
     pub fn extended(&self, changes: Self, cancel: &CancellationToken) -> Result<Self, Cancelled> {
-        let mut result = Self(self.0.clone());
-        for (ty, state) in &changes.0 {
+        let mut result = Self {
+            entries: self.entries.clone(),
+            products: self.products.clone(),
+        };
+        for (ty, state) in &changes.entries {
             cancel.check()?;
-            if !self.0.contains_key(ty) {
-                result.0.insert_mut(ty.clone(), *state);
+            if !self.entries.contains_key(ty) {
+                let installed = if let Ok(Encoding::Product(i)) = *state {
+                    let index = result.products.len();
+                    result
+                        .products
+                        .push_back_mut(Arc::clone(&changes.products[i]));
+                    Ok(Encoding::Product(index))
+                } else {
+                    *state
+                };
+                result.entries.insert_mut(ty.clone(), installed);
             }
         }
         Ok(result)
@@ -174,7 +224,7 @@ impl PackedEnums {
                     }),
                     Payload::One(tag, ty) => {
                         if let TyKind::Enum(_) = ty.kind()
-                            && !result.0.contains_key(ty)
+                            && !result.entries.contains_key(ty)
                         {
                             waiting.entry(ty).or_default().push(layout);
                             continue;
@@ -188,7 +238,7 @@ impl PackedEnums {
                 if let Some(users) = waiting.remove(&key) {
                     work.extend(users);
                 }
-                result.0.insert_mut(key, state);
+                result.entries.insert_mut(key, state);
             }
         }
         Ok(result)
@@ -200,11 +250,26 @@ impl PackedEnums {
             .unwrap_or_else(|_| ArrayStorage::plain(ArrayKind::for_element(element)))
     }
 
+    /// Resolve only in the image that bound the site or a compatible successor.
+    pub fn product(&self, storage: ArrayStorage) -> Option<&Product> {
+        if storage.kind != ArrayKind::Product {
+            return None;
+        }
+        let index = (u64::from(storage.extra) << 32) | u64::from(storage.payload);
+        self.products.get(index as usize).map(Arc::as_ref)
+    }
+
     /// The tail needs an unused zero code. A wide tail has only one byte
     /// per occupied tag even when the corresponding field uses a full word.
     pub fn element(&self, ty: &Ty) -> Result<ArrayStorage, StorageLimit> {
         match self.resolve(ty)? {
             Encoding::Packed(packed) => Ok(packed.into()),
+            Encoding::Product(index) => Ok(ArrayStorage {
+                kind: ArrayKind::Product,
+                last: 0,
+                payload: index as u32,
+                extra: ((index as u64) >> 32) as u32,
+            }),
             Encoding::Wide {
                 variants,
                 payload,
@@ -242,12 +307,12 @@ impl PackedEnums {
     pub fn layout(&self, ty: &Ty) -> Option<PackedEnum> {
         match self.resolve(ty).ok()? {
             Encoding::Packed(packed) => Some(packed),
-            Encoding::Wide { .. } => None,
+            Encoding::Wide { .. } | Encoding::Product(_) => None,
         }
     }
 
     fn resolve(&self, ty: &Ty) -> Result<Encoding, StorageLimit> {
-        self.0
+        self.entries
             .get(ty)
             .copied()
             .unwrap_or(Err(StorageLimit::Unsupported))
@@ -292,6 +357,7 @@ pub enum StorageLimit {
 
 #[derive(Debug, Clone, Copy)]
 enum Encoding {
+    Product(usize),
     Packed(PackedEnum),
     Wide {
         variants: u32,
@@ -477,7 +543,7 @@ impl PackedEnum {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArrayKind, Domain, PackedEnum, PackedEnums, StorageLimit, WideEnum};
+    use super::{ArrayKind, Domain, PackedEnum, StorageLayouts, StorageLimit, WideEnum};
     use crate::declarations::{TypeDef, TypeDefKind};
     use crate::layout::{
         EnumLayout, EnumVariantLayout,
@@ -616,7 +682,7 @@ mod tests {
                     });
                 }
             }
-            PackedEnums::derive(closed.iter(), &cancel).unwrap()
+            StorageLayouts::derive(closed.iter(), &cancel).unwrap()
         };
         let layouts = derive(&def);
         let signed = Ty::builtin(BuiltinType::I64);
@@ -642,7 +708,13 @@ mod tests {
         };
         assert_eq!(storage.physical(), ArrayKind::Wide);
         assert_eq!(storage.physical().width(), 9);
-        let values = Applications::derive([&layout].into_iter(), [].into_iter(), &cancel).unwrap();
+        let values = Applications::derive(
+            [].into_iter(),
+            [&layout].into_iter(),
+            [].into_iter(),
+            &cancel,
+        )
+        .unwrap();
         assert_eq!(
             storage.wide(),
             WideEnum::derive(values.get(&layout.application()).unwrap())

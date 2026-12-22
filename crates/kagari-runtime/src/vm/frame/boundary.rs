@@ -122,12 +122,17 @@ impl Scratch {
 impl Execution<'_> {
     /// Source edges stay in the mapped frame until all checks, the single
     /// poll and all allocations have completed. Never publish a partial tail.
-    fn pack_value(&mut self, layout: &Layout, value: Value) -> Result<GcSlot, Fault> {
+    fn pack_value(
+        &mut self,
+        frame: CallFrame,
+        layout: &Layout,
+        value: Value,
+    ) -> Result<GcSlot, Fault> {
         let charge = value.charge(self.heap, layout)?;
         // SAFETY: before calling, the VM has published the operand or
         // the intact whole frame. Allocation after this poll cannot collect.
         unsafe { self.poll_heap(charge)? };
-        value.pack(self.heap, layout)
+        value.pack(self.heap, layout, self.frame_lease(frame).epoch())
     }
 
     /// A retained closure may take an application that was absent in
@@ -165,7 +170,7 @@ impl Execution<'_> {
             self.publish_pc(caller.pc);
             let registers = self.scratch.registers(caller);
             let value = Value::load(start, layout.width, registers.refs, registers.scalars);
-            let root = self.pack_value(layout, value)?;
+            let root = self.pack_value(caller, layout, value)?;
             self.scratch.refs[caller.ref_base as usize + cell] = root;
         }
         Ok(())
@@ -182,7 +187,7 @@ impl Execution<'_> {
             let (start, layout) = map.source(input);
             let registers = self.scratch.registers(frame);
             let value = Value::load(start, layout.width, registers.refs, registers.scalars);
-            let root = self.pack_value(layout, value)?;
+            let root = self.pack_value(frame, layout, value)?;
             self.scratch.refs[frame.ref_base as usize + usize::from(input.cell)] = root;
         }
         Ok(())
@@ -204,7 +209,7 @@ impl Execution<'_> {
             if self.scratch.refs[r].is_null() {
                 let home = map.home(cell).expect("verified input");
                 let value = self.scratch.registers(frame).value(home);
-                self.scratch.refs[r] = self.pack_value(&home.layout, value)?;
+                self.scratch.refs[r] = self.pack_value(frame, &home.layout, value)?;
             }
         }
         self.scratch
@@ -224,7 +229,7 @@ impl Execution<'_> {
     ) -> Result<GcSlot, Fault> {
         if let Some(home) = body.values.as_ref().and_then(|map| map.home(src)) {
             let value = self.scratch.registers(frame).value(home);
-            return self.pack_value(&home.layout, value);
+            return self.pack_value(frame, &home.layout, value);
         }
         Ok(self.scratch.refs[frame.ref_base as usize + src])
     }

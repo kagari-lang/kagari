@@ -293,7 +293,7 @@ impl Members {
             self.owner.clone(),
             self.tag,
             self.types.iter().cloned(),
-            &scope.descriptors.packed_enums,
+            &scope.descriptors.storage_layouts,
             scope.execution.cancel,
         )
     }

@@ -6,7 +6,7 @@ use super::{Frame, Site};
 use crate::{
     verify::{
         flow::VerifiedFlow,
-        layout::{StoredField, StructStorage},
+        layout::{InlineField, StoredField, StructStorage},
         operands::{Outgoing, Slot},
     },
     word::{DecodedInstruction, Opcode, Operands},
@@ -110,16 +110,19 @@ impl Frame {
             };
             for (i, field) in order() {
                 cancel.check()?;
-                if let StoredField::Wide { layout, .. } = field
-                    && source(i) != Some(GroupLayout::Enum(layout))
-                {
-                    return Ok(());
+                if let StoredField::Inline { layout, .. } = field {
+                    let InlineField::Enum(layout) = layout else {
+                        return Ok(());
+                    };
+                    if source(i) != Some(GroupLayout::Enum(layout)) {
+                        return Ok(());
+                    }
                 }
             }
             for (i, field) in order() {
                 cancel.check()?;
                 let site = match field {
-                    StoredField::Wide { offset: word, .. } => grouped(offset + word),
+                    StoredField::Inline { offset: word, .. } => grouped(offset + word),
                     StoredField::Bank(bank, word) => {
                         let start = match bank {
                             SlotBank::Ref => root_start,

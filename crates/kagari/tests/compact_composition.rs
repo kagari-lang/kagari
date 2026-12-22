@@ -32,6 +32,10 @@ mod language;
 mod enum_storage;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/products.rs"]
+mod products;
+
+#[cfg(feature = "stdlib")]
 use kagari::engine::source::standard;
 use kagari::{
     Engine as SdkEngine, Error, Executable, Runtime,

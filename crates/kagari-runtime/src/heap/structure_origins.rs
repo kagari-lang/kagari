@@ -1,7 +1,8 @@
 //! Immutable allocation epochs in struct headers. Only overflow needs a
 //! weak side table. A struct never uses its tag to select a variant.
 
-use std::collections::HashMap;
+use kagari_exec::layout::storage::Product;
+use std::{collections::HashMap, slice};
 
 use super::{GcError, GcHeap, GcSlot, ObjectLayout};
 
@@ -46,6 +47,18 @@ impl GcHeap {
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
+        let layout = ObjectLayout::structure(refs.len(), scalars.len())?;
+        self.allocate_struct(epoch, |heap, tag| {
+            // SAFETY: the layout matches the caller's verified live edges.
+            unsafe { heap.allocate_tails(layout, tag, refs, scalars) }
+        })
+    }
+
+    fn allocate_struct(
+        &mut self,
+        epoch: u64,
+        allocate: impl FnOnce(&mut Self, u16) -> Result<GcSlot, GcError>,
+    ) -> Result<GcSlot, GcError> {
         let tag = inline_epoch(epoch).unwrap_or(OVERFLOW);
         if tag == OVERFLOW {
             self.structure_origins
@@ -54,15 +67,80 @@ impl GcHeap {
                 .try_reserve(1)
                 .map_err(|_| GcError::AllocationFailure)?;
         }
-        let layout = ObjectLayout::structure(refs.len(), scalars.len())?;
-        // SAFETY: the layout matches the caller's verified live edges.
-        let slot = unsafe { self.allocate_tails(layout, tag, refs, scalars) }?;
+        let slot = allocate(self, tag)?;
         if tag == OVERFLOW {
             let origins = self.structure_origins.0.as_mut().expect("reserved origins");
             let previous = origins.insert(slot, epoch);
             debug_assert!(previous.is_none(), "reused struct retained an origin");
         }
         Ok(slot)
+    }
+
+    /// Copy an inline field directly from a stable owner into new backing.
+    ///
+    /// # Safety
+    /// The exact source struct is rooted. No allocation below can collect.
+    pub(crate) unsafe fn alloc_struct_field(
+        &mut self,
+        epoch: u64,
+        receiver: GcSlot,
+        offset: usize,
+        words: usize,
+    ) -> Result<GcSlot, GcError> {
+        let ptr = receiver.ptr().ok_or(GcError::InvalidSlot)?;
+        // SAFETY: the loan covers the non-collecting copy into disjoint storage.
+        let field = unsafe { ptr.scalars() }
+            .get(offset..)
+            .and_then(|tail| tail.get(..words))
+            .ok_or(GcError::InvalidIndex)?;
+        unsafe { self.alloc_struct(epoch, &[], field) }
+    }
+
+    /// Decode directly into the new scalar tail after the allocation poll.
+    ///
+    /// # Safety
+    /// The caller roots an exact product array and checks bounds and vacancy
+    /// before polling. Keep the result live until publication.
+    pub(crate) unsafe fn alloc_array_product(
+        &mut self,
+        epoch: u64,
+        slot: GcSlot,
+        index: usize,
+        plan: &Product,
+    ) -> Result<GcSlot, GcError> {
+        let layout = ObjectLayout::structure(0, plan.words())?;
+        self.allocate_struct(epoch, |heap, tag| {
+            let (ptr, large) = heap.reserve_object_storage(layout.complete())?;
+            // SAFETY: this exclusive reservation has no edges. Even an
+            // interrupted conversion leaves complete, sweepable storage.
+            unsafe {
+                let start = ptr.initialize_prefix(layout, tag, &[], large);
+                start.write_bytes(0, plan.words());
+                let words = slice::from_raw_parts_mut(start, plan.words());
+                heap.array_product(slot, index, plan, words)?;
+            }
+            Ok(GcSlot::from_ptr(ptr))
+        })
+    }
+
+    /// Transfer a complete managed product without temporary staging.
+    ///
+    /// # Safety
+    /// The exact source is a live immutable scalar record. The callback
+    /// must not collect, modify this allocation or expose its loan.
+    pub(crate) unsafe fn with_product<R>(
+        &mut self,
+        slot: GcSlot,
+        words: usize,
+        f: impl FnOnce(&mut GcHeap, &[u64]) -> Result<R, GcError>,
+    ) -> Result<R, GcError> {
+        let ptr = slot.ptr().ok_or(GcError::InvalidSlot)?;
+        // SAFETY: the borrowed tail survives the disjoint, non-collecting transfer.
+        let scalars = unsafe { ptr.scalars() };
+        if scalars.len() != words {
+            return Err(GcError::InvalidSlot);
+        }
+        f(self, scalars)
     }
 
     /// # Safety

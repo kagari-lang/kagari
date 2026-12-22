@@ -4,10 +4,7 @@ use std::{fmt, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::layout::{EnumStorage, StoredField, field_position, stored_field};
-use kagari_exec::{
-    abi::representation::SlotBank,
-    layout::{storage::PackedEnums, transport::GroupLayout},
-};
+use kagari_exec::{abi::representation::SlotBank, layout::storage::StorageLayouts};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -153,7 +150,7 @@ fn enum_storage(descriptors: &Descriptors, ty: &Ty) -> Result<EnumStorage, Fault
                 .ok_or(Fault::InvalidAggregateLayout)?;
             Ok(EnumStorage::classify(
                 schema.variants.iter().map(|v| v.payload.as_slice()),
-                &descriptors.packed_enums,
+                &descriptors.storage_layouts,
             )
             .for_root_bits(usize::BITS))
         }
@@ -173,7 +170,7 @@ impl DtoLayout {
         ty: Ty,
         tag: FieldTag,
         fields: impl ExactSizeIterator<Item = Ty>,
-        packed: &PackedEnums,
+        packed: &StorageLayouts,
         cancel: &CancellationToken,
     ) -> Result<Self, Fault> {
         let mut counts = [0; 2];
@@ -300,7 +297,7 @@ impl Execution<'_> {
                         .ok_or(Fault::InvalidAggregateLayout)?;
                     children.push(unsafe { self.dto_child(&field.ty, value) }?);
                 }
-                StoredField::Wide { offset, layout } => {
+                StoredField::Inline { offset, layout } => {
                     // SAFETY: the parent stays externally rooted and all earlier
                     // children own independent roots across materialization.
                     let child = unsafe { self.box_wide_field(slot, offset, layout) }?;
@@ -370,12 +367,12 @@ impl Execution<'_> {
                 (StoredField::Bank(SlotBank::Scalar, _), DtoValue::Scalar { bits, .. }) => {
                     scalars.push(*bits);
                 }
-                (StoredField::Wide { layout, .. }, DtoValue::Ref(value, _)) => {
+                (StoredField::Inline { layout, .. }, DtoValue::Ref(value, _)) => {
                     let slot = self.heap.root_slot(value.root())?;
                     self.check_parkable(&[slot], false)?;
                     self.reject_host_storage(&[slot])?;
-                    let words = self.components(GroupLayout::Enum(layout), slot)?;
-                    scalars.extend_from_slice(words.words.as_slice());
+                    // SAFETY: the exact source root belongs to the conversion scope.
+                    unsafe { self.append_inline(layout, slot, &mut scalars) }?;
                 }
                 _ => return Err(Fault::InvalidAggregateLayout),
             }

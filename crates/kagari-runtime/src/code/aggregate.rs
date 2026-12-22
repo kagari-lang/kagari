@@ -11,12 +11,14 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     program::{CompactProgram, contract::Row},
-    verify::layout::{EnumPlan, EnumStorage, ModuleLayout, StoredField, StructStorage, TailPlan},
+    verify::layout::{
+        EnumPlan, EnumStorage, InlineField, ModuleLayout, StoredField, StructStorage, TailPlan,
+    },
     word::{AggregateMember, CompactOp, Opcode, Operands, read::PreparedInstruction},
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    layout::{EnumVariantLayout, StructFieldLayout, storage::PackedEnum, transport::WideEnum},
+    layout::{EnumVariantLayout, StructFieldLayout, storage::PackedEnum},
 };
 use kagari_types::{
     language::binding,
@@ -34,7 +36,7 @@ pub(crate) enum AggregateSite {
     Mapped(Arc<StructStorage>),
     WideField {
         offset: usize,
-        layout: WideEnum,
+        layout: InlineField,
     },
     RangeBound {
         kind: RangeKind,
@@ -86,20 +88,30 @@ pub(crate) const NESTED_PAYLOAD: u8 = 2;
 #[inline]
 pub(crate) fn field_operand(instruction: &PreparedInstruction) -> (u16, usize) {
     let bits = instruction.extension().bits();
-    ((bits >> 16) as u16, bits as u16 as usize)
+    if matches!(
+        instruction.opcode(),
+        Opcode::GetEnumPayloadRef | Opcode::GetEnumPayloadScalar
+    ) {
+        ((bits >> 16) as u16, bits as u16 as usize)
+    } else {
+        (0, bits as usize)
+    }
 }
 
 impl AggregateSite {
     pub(super) fn prepare(self, sites: &mut Vec<Self>) -> CompactOp {
         if let Self::Field { tag, offset, .. } = self {
-            // Even two words per declared struct field fit the u16 lane.
-            // The opcode already distinguishes the bank and nominal/tuple kind.
-            let offset = u16::try_from(offset).expect("verified field position");
-            let expected = match tag {
-                FieldTag::Enum(variant) => variant,
-                FieldTag::Struct | FieldTag::Tuple => 0,
-            };
-            return CompactOp(u32::from(offset) | (u32::from(expected) << 16));
+            // Only an enum needs the high half for its variant. A mapped
+            // struct's physical index can exceed the logical u16 ordinal.
+            return CompactOp(match tag {
+                FieldTag::Enum(variant) => {
+                    let index = u16::try_from(offset).expect("verified enum field position");
+                    u32::from(index) | (u32::from(variant) << 16)
+                }
+                FieldTag::Struct | FieldTag::Tuple => {
+                    u32::try_from(offset).expect("physical index fits heap count")
+                }
+            });
         }
         if let Self::TestVariant { variants, expected } = self {
             // A verified member proves a nonempty layout. All live ordinals
@@ -234,11 +246,12 @@ impl AggregateContracts {
                 .layout_definition(*row)
                 .expect("verified layout definition");
             let key = match ty.kind() {
-                TyKind::ValueStruct(_) => return Err(LinkError::UnsupportedValueLayout),
-                TyKind::Struct(nominal) | TyKind::Enum(nominal) => LayoutKey {
-                    declaration: nominal.declaration.clone(),
-                    arguments: nominal.arguments.clone(),
-                },
+                TyKind::Struct(nominal) | TyKind::ValueStruct(nominal) | TyKind::Enum(nominal) => {
+                    LayoutKey {
+                        declaration: nominal.declaration.clone(),
+                        arguments: nominal.arguments.clone(),
+                    }
+                }
                 _ => continue,
             };
             if records.contains_key(&key) {
@@ -594,7 +607,7 @@ impl TupleSites {
 
 fn field_site(tail: &TailPlan, field: u32, tag: FieldTag) -> AggregateSite {
     if let Some(storage) = &tail.storage
-        && let StoredField::Wide { offset, layout } = storage.fields[field as usize]
+        && let StoredField::Inline { offset, layout } = storage.fields[field as usize]
     {
         return AggregateSite::WideField { offset, layout };
     }

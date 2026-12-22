@@ -12,9 +12,18 @@ use crate::heap::{
     GcError, GcHeap, GcSlot,
     arrays::{ArrayInit, ArrayValue, admits},
 };
-use kagari_exec::heap::ArrayKind;
+use kagari_exec::{
+    heap::{ArrayKind, PRODUCT_DATA},
+    layout::storage::Product,
+};
 
 use super::{GC_LARGE, GcPtr, HEADER_SIZE, ObjHeader, ObjKind};
+
+// A product array stores the stride, never an installation or application
+// index. Layout bounds the stride by isize::MAX, leaving the high bit for
+// Buffer occupancy. The bitmap immediately follows the payload.
+const BUFFER: u64 = 1 << 63;
+const _: () = assert!(HEADER_SIZE + size_of::<u64>() == PRODUCT_DATA as usize);
 
 // Every payload bit is significant. Byte alignment keeps the stride
 // at nine even across odd addresses, without forming unaligned u64s.
@@ -46,12 +55,13 @@ pub(in crate::heap) struct ArrayLayout {
     pub(in crate::heap) complete: Layout,
     kind: ArrayKind,
     count: u32,
+    product: u64,
 }
 
 impl ArrayLayout {
     #[inline]
     pub(in crate::heap) fn new(kind: ArrayKind, count: u32) -> Result<Self, GcError> {
-        if kind == ArrayKind::Never && count != 0 {
+        if kind == ArrayKind::Product || (kind == ArrayKind::Never && count != 0) {
             return Err(GcError::InvalidSlot);
         }
         let width = kind.width();
@@ -73,6 +83,36 @@ impl ArrayLayout {
             complete: layout.pad_to_align(),
             kind,
             count,
+            product: 0,
+        })
+    }
+
+    pub(in crate::heap) fn product(
+        plan: &Product,
+        count: u32,
+        buffer: bool,
+    ) -> Result<Self, GcError> {
+        let len = count as usize;
+        let occupancy = if buffer { len.div_ceil(8) } else { 0 };
+        let bytes = plan
+            .stride()
+            .checked_mul(len)
+            .and_then(|n| n.checked_add(occupancy))
+            .ok_or(GcError::LayoutOverflow)?;
+        let payload = Layout::from_size_align(bytes, plan.alignment())
+            .map_err(|_| GcError::LayoutOverflow)?;
+        let (layout, offset) = Layout::new::<ObjHeader>()
+            .extend(Layout::new::<u64>())
+            .and_then(|(prefix, _)| prefix.extend(payload))
+            .map_err(|_| GcError::LayoutOverflow)?;
+        if offset != PRODUCT_DATA as usize {
+            return Err(GcError::LayoutOverflow);
+        }
+        Ok(Self {
+            complete: layout.pad_to_align(),
+            kind: ArrayKind::Product,
+            count,
+            product: plan.stride() as u64 | if buffer { BUFFER } else { 0 },
         })
     }
 
@@ -101,6 +141,12 @@ impl ArrayLayout {
             ptr.0.as_ptr().write(self.header(large));
             match init {
                 None if self.kind == ArrayKind::Ref => fill(data, len, GcSlot::NULL),
+                None if self.kind == ArrayKind::Product => {
+                    data.cast::<u64>().write(self.product);
+                    let start = PRODUCT_DATA as usize;
+                    ptr.at::<u8>(start)
+                        .write_bytes(0, self.complete.size() - start);
+                }
                 None => data.write_bytes(0, len * self.kind.width()),
                 Some(ArrayInit::Refs(values)) => {
                     ptr::copy_nonoverlapping(values.as_ptr(), data.cast(), len)
@@ -172,6 +218,93 @@ pub(in crate::heap) struct Array {
     pub(in crate::heap) len: usize,
 }
 
+// Resolve the payload only when doing a range operation or product access.
+// Scalar, enum and managed single-slot transfers keep their fixed offsets.
+struct Slots {
+    data: *mut u8,
+    stride: usize,
+    bitmap: *mut u8,
+}
+
+impl Slots {
+    // All bit operations use a previously admitted range in the live tail.
+    // A fixed array is always complete when available as a copy source.
+    unsafe fn present(&self, index: usize) -> bool {
+        self.bitmap.is_null()
+            || unsafe { self.bitmap.add(index / 8).read() & (1 << (index % 8)) != 0 }
+    }
+
+    unsafe fn set(&self, index: usize, present: bool) {
+        if !self.bitmap.is_null() {
+            let mask = 1 << (index % 8);
+            // SAFETY: the caller owns this in-bounds initialized bitmap byte.
+            unsafe {
+                let byte = self.bitmap.add(index / 8);
+                let old = byte.read();
+                byte.write(if present { old | mask } else { old & !mask });
+            }
+        }
+    }
+
+    unsafe fn clear(&self, mut start: usize, end: usize) {
+        if self.bitmap.is_null() {
+            return;
+        }
+        // Only the partial boundary bytes require a read-modify-write.
+        // SAFETY: start..end lies in the exclusively owned Buffer.
+        unsafe {
+            while start < end && !start.is_multiple_of(8) {
+                self.set(start, false);
+                start += 1;
+            }
+            let bytes = (end - start) / 8;
+            self.bitmap.add(start / 8).write_bytes(0, bytes);
+            for i in start + bytes * 8..end {
+                self.set(i, false);
+            }
+        }
+    }
+
+    // Both ranges must fit, with identical strides and exclusive tail access.
+    #[inline]
+    unsafe fn move_slots(&self, from: usize, dst: &Self, to: usize, count: usize) {
+        let width = self.stride;
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::record(|c| c.copied_bytes += count * width);
+        // SAFETY: both byte ranges fit their checked layouts. Untyped memmove
+        // preserves provenance even for overlapping GcSlots.
+        unsafe {
+            ptr::copy(
+                self.data.add(from * width),
+                dst.data.add(to * width),
+                count * width,
+            )
+        };
+        if dst.bitmap.is_null() {
+            return;
+        }
+        // Preserve unrelated bits in each boundary byte. Move backwards
+        // for overlapping right shifts, even when both bits share a byte.
+        let copy_bit = |i| unsafe { dst.set(to + i, self.present(from + i)) };
+        if self.bitmap == dst.bitmap && from < to {
+            for i in (0..count).rev() {
+                copy_bit(i);
+            }
+        } else {
+            let mut next = 0;
+            if !self.bitmap.is_null() && (from | to).is_multiple_of(8) {
+                // SAFETY: whole bytes of a left move or disjoint copy do
+                // not overwrite the source of the remaining partial byte.
+                next = count / 8 * 8;
+                unsafe { ptr::copy(self.bitmap.add(from / 8), dst.bitmap.add(to / 8), count / 8) };
+            }
+            for i in next..count {
+                copy_bit(i);
+            }
+        }
+    }
+}
+
 impl GcSlot {
     // The caller keeps the allocation live and controls access to its tail.
     #[inline]
@@ -208,6 +341,123 @@ impl GcHeap {
 }
 
 impl Array {
+    #[inline]
+    unsafe fn slots(&self) -> Slots {
+        if self.kind != ArrayKind::Product {
+            return Slots {
+                data: self.data,
+                stride: self.kind.width(),
+                bitmap: ptr::null_mut(),
+            };
+        }
+        // SAFETY: the immutable prefix belongs to this live product tail.
+        // Construction checked both byte ranges, including zero-width slots.
+        unsafe {
+            let header = self.data.cast::<u64>().read();
+            let stride = (header & !BUFFER) as usize;
+            let data = self.data.add(size_of::<u64>());
+            let bitmap = if header & BUFFER != 0 {
+                data.add(self.len * stride)
+            } else {
+                ptr::null_mut()
+            };
+            Slots {
+                data,
+                stride,
+                bitmap,
+            }
+        }
+    }
+
+    unsafe fn product_slots(&self, plan: &Product, words: usize) -> Result<Slots, GcError> {
+        let slots = unsafe { self.slots() };
+        if self.kind != ArrayKind::Product || plan.stride() != slots.stride || plan.words() != words
+        {
+            return Err(GcError::InvalidSlot);
+        }
+        Ok(slots)
+    }
+
+    pub(in crate::heap) unsafe fn occupied(&self, index: usize) -> Result<(), GcError> {
+        self.range(index, 1)?;
+        if self.kind != ArrayKind::Product || !unsafe { self.slots().present(index) } {
+            return Err(GcError::InvalidSlot);
+        }
+        Ok(())
+    }
+
+    pub(in crate::heap) unsafe fn product(
+        self,
+        index: usize,
+        plan: &Product,
+        words: &mut [u64],
+    ) -> Result<(), GcError> {
+        self.range(index, 1)?;
+        let slots = unsafe { self.product_slots(plan, words.len()) }?;
+        if !unsafe { slots.present(index) } {
+            return Err(GcError::InvalidSlot);
+        }
+        // SAFETY: all bytes, including padding, are initialized and the
+        // caller's disjoint destination spans this exact logical value.
+        let bytes =
+            unsafe { slice::from_raw_parts(slots.data.add(index * slots.stride), slots.stride) };
+        plan.read(bytes, words);
+        Ok(())
+    }
+
+    pub(in crate::heap) unsafe fn insert_product(
+        self,
+        start: usize,
+        count: usize,
+        plan: &Product,
+        words: &[u64],
+    ) -> Result<(), GcError> {
+        self.shift_range(start, count)?;
+        let slots = unsafe { self.product_slots(plan, words.len()) }?;
+        // SAFETY: the entire edit and incoming span are admitted. Encoding
+        // the disjoint, checked input cannot fail, collect or reenter.
+        unsafe {
+            if count != 0 {
+                slots.move_slots(start, &slots, start + 1, count);
+            }
+            let bytes =
+                slice::from_raw_parts_mut(slots.data.add(start * slots.stride), slots.stride);
+            plan.write(bytes, words);
+            slots.set(start, true);
+        }
+        Ok(())
+    }
+
+    pub(in crate::heap) unsafe fn fill_product(
+        self,
+        plan: &Product,
+        words: &[u64],
+    ) -> Result<(), GcError> {
+        let slots = unsafe { self.product_slots(plan, words.len()) }?;
+        // SAFETY: the complete, initialized tail is exclusively writable.
+        // Encode once and duplicate the finished bytes, including padding.
+        unsafe {
+            if self.len != 0 && slots.stride != 0 {
+                let first = slice::from_raw_parts_mut(slots.data, slots.stride);
+                plan.write(first, words);
+                let mut filled = 1;
+                while filled < self.len {
+                    let n = filled.min(self.len - filled);
+                    ptr::copy_nonoverlapping(
+                        slots.data,
+                        slots.data.add(filled * slots.stride),
+                        n * slots.stride,
+                    );
+                    filled += n;
+                }
+            }
+            if !slots.bitmap.is_null() {
+                slots.bitmap.write_bytes(u8::MAX, self.len.div_ceil(8));
+            }
+        }
+        Ok(())
+    }
+
     // The caller owns the live tail exclusively. The input is immutable
     // text or stack storage, disjoint from this array.
     pub(in crate::heap) unsafe fn write_bytes(
@@ -264,7 +514,7 @@ impl Array {
         // scalar projection. Signed narrow values must recover their high bits.
         unsafe {
             Ok(match self.kind {
-                ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide => {
+                ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide | ArrayKind::Product => {
                     return Err(GcError::InvalidSlot);
                 }
                 ArrayKind::Unit => 0,
@@ -342,7 +592,8 @@ impl Array {
         // caller keeps any child rooted. A replacement has no move to perform.
         unsafe {
             if count != 0 {
-                self.move_slots(start, &self, start + 1, count);
+                let slots = self.slots();
+                slots.move_slots(start, &slots, start + 1, count);
             }
             match value {
                 ArrayValue::Scalar(bits) => write_bits(self.data, self.kind.width(), start, bits),
@@ -368,7 +619,8 @@ impl Array {
         // before any other execution can observe the shifted range.
         unsafe {
             if count != 0 {
-                self.move_slots(start + 1, &self, start, count);
+                let slots = self.slots();
+                slots.move_slots(start + 1, &slots, start, count);
             }
             self.retire(start + count, 1, packed_enum);
         }
@@ -378,16 +630,22 @@ impl Array {
     pub(in crate::heap) unsafe fn swap(self, left: usize, right: usize) -> Result<(), GcError> {
         self.range(left, 1)?;
         self.range(right, 1)?;
-        let width = self.kind.width();
-        if left != right && width != 0 {
+        if left != right {
+            let slots = unsafe { self.slots() };
+            let width = slots.stride;
             // SAFETY: distinct in-bounds physical slots do not overlap. Untyped
             // swapping retains provenance and does not interpret NULL as a value.
             unsafe {
                 ptr::swap_nonoverlapping(
-                    self.data.add(left * width),
-                    self.data.add(right * width),
+                    slots.data.add(left * width),
+                    slots.data.add(right * width),
                     width,
                 );
+                if !slots.bitmap.is_null() {
+                    let saved = slots.present(left);
+                    slots.set(left, slots.present(right));
+                    slots.set(right, saved);
+                }
             }
         }
         Ok(())
@@ -400,31 +658,16 @@ impl Array {
         to: usize,
         count: usize,
     ) -> Result<(), GcError> {
-        if self.kind != dst.kind {
+        let source = unsafe { self.slots() };
+        let target = unsafe { dst.slots() };
+        if self.kind != dst.kind || source.stride != target.stride {
             return Err(GcError::InvalidSlot);
         }
         self.range(from, count)?;
         dst.range(to, count)?;
         // SAFETY: both ranges and identical physical layout were checked above.
-        unsafe { self.move_slots(from, &dst, to, count) };
+        unsafe { source.move_slots(from, &target, to, count) };
         Ok(())
-    }
-
-    // Both ranges must fit, with identical kinds and exclusive tail access.
-    #[inline]
-    unsafe fn move_slots(&self, from: usize, dst: &Self, to: usize, count: usize) {
-        let width = self.kind.width();
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::record(|c| c.copied_bytes += count * width);
-        // SAFETY: both byte ranges fit their checked layouts. `copy` is an
-        // untyped memmove, preserving provenance even for overlapping GcSlots.
-        unsafe {
-            ptr::copy(
-                self.data.add(from * width),
-                dst.data.add(to * width),
-                count * width,
-            )
-        };
     }
 
     pub(in crate::heap) unsafe fn release(
@@ -452,6 +695,9 @@ impl Array {
                     GcSlot::NULL,
                 )
             };
+        } else if self.kind == ArrayKind::Product {
+            // SAFETY: these records have no edges and the range is in bounds.
+            unsafe { self.slots().clear(start, start + count) };
         } else if packed_enum || self.kind == ArrayKind::Wide {
             let width = self.kind.width();
             // SAFETY: the checked layout fits both byte products. Zero

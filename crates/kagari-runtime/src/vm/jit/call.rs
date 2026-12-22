@@ -11,10 +11,12 @@ use kagari_exec::ids::FunctionRef;
 
 use crate::{
     code::{BodyIndex, PreparedFunc},
+    heap::GcSlot,
     native::binding::NativeInvoker,
     vm::{
         CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned,
         aggregate::value::Components,
+        arrays::Element,
         call::{CallHandoff, CallPrefix, Reply, ScriptCall},
         interfaces::{InterfaceDispatch, InterfaceMode},
         roots::RootSite,
@@ -66,19 +68,25 @@ impl Execution<'_> {
                 if !args.is_null() {
                     return Err(Fault::InvalidEntry);
                 }
+                self.check_cancel()?;
                 let mut registers = self.scratch.registers(caller);
                 let source = base.map_or(instruction.b() as usize, usize::from);
                 let NativeInvoker::Buffer(buffer) = &linked.invoker else {
                     return Err(Fault::InvalidEntry);
                 };
                 let element = result.map_or(source + linked.argument_counts[1], usize::from);
-                registers.wide_buffer(
+                if buffer.storage.wide().is_none() {
+                    return Err(Fault::InvalidEntry);
+                }
+                let transfer = registers.split_buffer(
                     self.heap,
-                    *buffer,
+                    buffer.operation,
+                    Element::Wide,
                     [instruction.a() as usize, source, element],
-                    caller_body.local_refs..registers.refs.len(),
                     self.cancel,
-                )?;
+                );
+                registers.refs[caller_body.local_refs..].fill(GcSlot::NULL);
+                transfer?;
                 return Ok(Some(match result {
                     Some(first) => {
                         let first = usize::from(first);

@@ -9,9 +9,9 @@ const handoff = {
     'VM slot placements. Functions without a plan use the Compact banks directly.',
     'VM 槽位布局。没有专用方案时直接使用 Compact 的槽位组。',
   ],
-  packed_enums: [
-    'Admitted enum element domains for packed storage.',
-    '允许使用紧凑存储的枚举元素取值域。',
+  storage_layouts: [
+    'Packed enum domains and scalar product layouts.',
+    '紧凑枚举取值域和标量值记录的布局。',
   ],
   layouts: ['Physical type layouts indexed by module.', '按模块索引的类型物理布局。'],
   layout_definitions: [

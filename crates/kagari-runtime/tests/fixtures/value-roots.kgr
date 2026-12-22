@@ -1,0 +1,24 @@
+struct Cell {
+    var n: i32,
+}
+
+value struct Pair {
+    val a: Cell,
+    val b: [i32],
+    val key: i32,
+}
+
+pub fn keep() -> [Pair] {
+    val old = Pair { a: Cell { n: 10 }, b: [2; 257], key: 1 };
+    val next = Pair { key: 2, ..old };
+    val result = [old, next];
+    next.a.n = 40;
+    old.b[256] = 7;
+    result
+}
+
+pub fn replace(items: [Pair], index: u64) -> i32 {
+    val before = items[index];
+    items[index] = Pair { a: Cell { n: 0 }, b: [0], key: 0 };
+    before.a.n + before.b[256] + before.key
+}

@@ -187,7 +187,7 @@ impl ParkedChain {
             for (i, pos) in (start.roots..end.roots).enumerate() {
                 snapshot.roots[i] = edge(frame.ref_base as usize + pos).unwrap_or(GcSlot::NULL);
             }
-            match snapshot.pack(heap, &home.layout) {
+            match snapshot.pack(heap, &home.layout, saved.lease.epoch()) {
                 Ok(value) => value,
                 Err(Fault::InvalidAggregateLayout) => return Ok(unavailable),
                 Err(fault) => return Err(fault),

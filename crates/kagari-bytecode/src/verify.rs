@@ -44,7 +44,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::SlotType,
     ids::FunctionRef,
-    layout::{EnumLayout, StructLayout, logical::Applications, storage::PackedEnums},
+    layout::{EnumLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
 use kagari_types::ty::Ty;
 use std::{
@@ -260,7 +260,7 @@ pub struct VerifiedCompactProgram {
     native_inputs: HashMap<FunctionRef, NativeInput>,
     frames: HashMap<FunctionRef, Box<frame::Frame>>,
     pub(crate) applications: Arc<Applications>,
-    pub(crate) packed_enums: PackedEnums,
+    pub(crate) storage_layouts: StorageLayouts,
     layouts: Vec<ModuleLayout>,
     layout_definitions: HashMap<Ty, Row>,
     enum_storage: HashMap<Ty, EnumStorage>,
@@ -291,7 +291,7 @@ pub struct VerifiedCompactParts {
     /// Type-driven VM placements. Missing entries use the Compact banks directly.
     pub frames: HashMap<FunctionRef, Box<frame::Frame>>,
     /// Admitted element domains, retained by the owning code lease.
-    pub packed_enums: PackedEnums,
+    pub storage_layouts: StorageLayouts,
     pub layouts: Vec<ModuleLayout>,
     /// Canonical definition row for each nominal layout in `program`.
     pub layout_definitions: HashMap<Ty, Row>,
@@ -529,6 +529,11 @@ impl VerifiedCompactProgram {
             });
         let applications = Arc::new(
             Applications::derive(
+                program
+                    .modules
+                    .iter()
+                    .flat_map(|m| &m.layouts)
+                    .filter_map(Layout::structure),
                 enumerations.clone(),
                 program.functions.iter().flat_map(|body| {
                     body.refs
@@ -540,14 +545,15 @@ impl VerifiedCompactProgram {
             )
             .map_err(|_| VerifyError::Cancelled)?,
         );
-        let packed_enums =
-            PackedEnums::derive(enumerations, cancel).map_err(|_| VerifyError::Cancelled)?;
+        let storage_layouts = StorageLayouts::derive(enumerations, cancel)
+            .and_then(|layouts| layouts.with_products(&applications, cancel))
+            .map_err(|_| VerifyError::Cancelled)?;
 
         let layouts = ModuleLayout::derive(
             &program,
             &layout_definitions,
             &applications,
-            &packed_enums,
+            &storage_layouts,
             cancel,
         )
         .map_err(|_| VerifyError::Cancelled)?;
@@ -558,7 +564,7 @@ impl VerifiedCompactProgram {
             native_inputs: HashMap::new(),
             frames: HashMap::new(),
             applications,
-            packed_enums,
+            storage_layouts,
             layouts,
             layout_definitions,
             enum_storage: HashMap::new(),
@@ -578,8 +584,8 @@ impl VerifiedCompactProgram {
     }
 
     /// Array and Buffer layouts for this exact verified product.
-    pub fn packed_enums(&self) -> &PackedEnums {
-        &self.packed_enums
+    pub fn storage_layouts(&self) -> &StorageLayouts {
+        &self.storage_layouts
     }
 
     /// Each original declaration owns exactly one execution body.
@@ -636,7 +642,7 @@ impl VerifiedCompactProgram {
             &mut self.layouts,
             &self.program,
             &self.layout_definitions,
-            &self.packed_enums,
+            &self.storage_layouts,
             has_buffer,
             cancel,
         )?;
@@ -671,7 +677,7 @@ impl VerifiedCompactProgram {
             iterations: self.iterations,
             groups: self.groups,
             frames: self.frames,
-            packed_enums: self.packed_enums,
+            storage_layouts: self.storage_layouts,
             layouts: self.layouts,
             layout_definitions: self.layout_definitions,
             enum_storage: self.enum_storage,

@@ -1,11 +1,11 @@
 //! Logical values in a sealed image. Paths descend through a case and
 //! field ordinal at each level. Only the selected case contributes edges.
 //! Counts are independent of any call convention or owner's vacancy code.
-use super::EnumLayout;
+use super::{EnumLayout, StructLayout};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty, TyKind, substitution::MAX_TYPE_DEPTH},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -68,8 +68,9 @@ pub enum Kind {
     Scalar(BuiltinType),
     Reference,
     Tuple,
+    Product,
     Enum,
-    /// Recursive, opaque or beyond the bounded expansion. The exact type
+    /// Recursive or opaque. The exact type
     /// still supplies the checked managed conversion at this boundary.
     Indirect,
 }
@@ -95,7 +96,7 @@ impl Case {
     }
 }
 
-/// A tuple has one case and no discriminator. Enum cases are indexed
+/// A tuple or value struct has one case and no discriminator. Enum cases are indexed
 /// by their original ordinal, including impossible alternatives.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Value {
@@ -136,17 +137,28 @@ pub struct Applications {
 
 impl Applications {
     pub fn derive<'a>(
+        structures: impl Iterator<Item = &'a StructLayout>,
         enums: impl Iterator<Item = &'a EnumLayout>,
         uses: impl Iterator<Item = &'a Ty>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut builder = Builder {
             layouts: Self::default(),
+            products: HashMap::new(),
             enums: HashMap::new(),
             active: HashSet::new(),
             cancel,
         };
         let mut roots = Vec::new();
+        for layout in structures {
+            cancel.check()?;
+            if layout.is_value {
+                let ty = layout.application();
+                if builder.products.insert(ty.clone(), layout).is_none() {
+                    roots.push(ty);
+                }
+            }
+        }
         for layout in enums {
             cancel.check()?;
             let ty = layout.application();
@@ -154,10 +166,16 @@ impl Applications {
                 roots.push(ty);
             }
         }
-        for ty in roots.into_iter().chain(uses.cloned()) {
+        for ty in &roots {
+            builder.visit(ty)?;
+        }
+        for ty in uses {
             cancel.check()?;
-            if matches!(ty.kind(), TyKind::Tuple(_) | TyKind::Enum(_)) {
-                builder.visit(&ty)?;
+            if matches!(
+                ty.kind(),
+                TyKind::Tuple(_) | TyKind::ValueStruct(_) | TyKind::Enum(_)
+            ) {
+                builder.visit(ty)?;
             }
         }
         Ok(builder.layouts)
@@ -170,13 +188,116 @@ impl Applications {
 
 struct Builder<'a, 'b> {
     layouts: Applications,
+    products: HashMap<Ty, &'a StructLayout>,
     enums: HashMap<Ty, &'a EnumLayout>,
     active: HashSet<Ty>,
     cancel: &'b CancellationToken,
 }
 
 impl Builder<'_, '_> {
-    fn visit(&mut self, ty: &Ty) -> Result<(Kind, Demand, States), Cancelled> {
+    // Nominal edges can be much deeper than any individual type record.
+    // Complete each application once and leave active back edges indirect.
+    fn visit<'a>(&'a mut self, root: &'a Ty) -> Result<(), Cancelled> {
+        if self.layouts.get(root).is_some() {
+            return Ok(());
+        }
+        let mut stack = vec![(root, false)];
+        while let Some((ty, finish)) = stack.pop() {
+            self.cancel.check()?;
+            if !finish {
+                if self.layouts.get(ty).is_some() || !self.active.insert(ty.clone()) {
+                    continue;
+                }
+                stack.push((ty, true));
+                let mut schedule = |child: &'a Ty| {
+                    self.cancel.check()?;
+                    if matches!(
+                        child.kind(),
+                        TyKind::Tuple(_) | TyKind::ValueStruct(_) | TyKind::Enum(_)
+                    ) {
+                        stack.push((child, false));
+                    }
+                    Ok::<_, Cancelled>(())
+                };
+                match ty.kind() {
+                    TyKind::Tuple(fields) => {
+                        for child in fields.iter().rev() {
+                            schedule(child)?;
+                        }
+                    }
+                    TyKind::ValueStruct(_) => {
+                        if let Some(layout) = self.products.get(ty) {
+                            for field in layout.fields.iter().rev() {
+                                schedule(&field.ty)?;
+                            }
+                        }
+                    }
+                    TyKind::Enum(_) => {
+                        if let Some(layout) = self.enums.get(ty) {
+                            for variant in layout.variants.iter().rev() {
+                                self.cancel.check()?;
+                                for member in variant.payload.iter().rev() {
+                                    schedule(member)?;
+                                }
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                continue;
+            }
+            self.active.remove(ty);
+            let mut cases = Vec::new();
+            let kind = match ty.kind() {
+                TyKind::Tuple(fields) => {
+                    cases.push(self.case(fields.iter(), 0)?);
+                    Kind::Tuple
+                }
+                TyKind::ValueStruct(_) => {
+                    let Some(layout) = self.products.get(ty) else {
+                        continue;
+                    };
+                    cases.push(self.case(layout.fields.iter().map(|field| &field.ty), 0)?);
+                    Kind::Product
+                }
+                TyKind::Enum(_) => {
+                    let Some(layout) = self.enums.get(ty) else {
+                        continue;
+                    };
+                    for variant in &layout.variants {
+                        self.cancel.check()?;
+                        cases.push(self.case(variant.payload.iter(), 1)?);
+                    }
+                    Kind::Enum
+                }
+                _ => unreachable!(),
+            };
+            let mut demand = Demand::default();
+            let mut states = States::Exact(0);
+            for case in &cases {
+                if case.inhabited() {
+                    demand.scalars = demand.scalars.max(case.demand.scalars);
+                    demand.roots = demand.roots.max(case.demand.roots);
+                    states = states.combine(case.states, u128::checked_add);
+                }
+            }
+            self.layouts
+                .index
+                .insert(ty.clone(), self.layouts.ordered.len());
+            self.layouts.ordered.push((
+                ty.clone(),
+                Value {
+                    kind,
+                    cases: cases.into(),
+                    demand,
+                    states,
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    fn component(&self, ty: &Ty) -> (Kind, Demand, States) {
         let edge = |kind| {
             (
                 kind,
@@ -187,70 +308,29 @@ impl Builder<'_, '_> {
                 States::Indirect,
             )
         };
-        let kind = match ty.kind() {
-            TyKind::Builtin(BuiltinType::String) => return Ok(edge(Kind::Reference)),
-            TyKind::Builtin(b) => {
-                return Ok((
-                    Kind::Scalar(*b),
-                    Demand {
-                        scalars: usize::from(!ty.is_never()),
-                        roots: 0,
-                    },
-                    States::scalar(*b),
-                ));
-            }
-            TyKind::Enum(_) => Kind::Enum,
-            TyKind::Tuple(_) => Kind::Tuple,
-            _ => return Ok(edge(Kind::Reference)),
-        };
-        if let Some(v) = self.layouts.get(ty) {
-            return Ok((v.kind, v.demand, v.states));
-        }
-        if self.active.len() >= MAX_TYPE_DEPTH || !self.active.insert(ty.clone()) {
-            return Ok(edge(Kind::Indirect));
-        }
-        let mut cases = Vec::new();
         match ty.kind() {
-            TyKind::Tuple(fields) => cases.push(self.case(fields, 0)?),
-            TyKind::Enum(_) => {
-                if let Some(&layout) = self.enums.get(ty) {
-                    for variant in &layout.variants {
-                        self.cancel.check()?;
-                        cases.push(self.case(&variant.payload, 1)?);
-                    }
-                } else {
-                    self.active.remove(ty);
-                    return Ok(edge(Kind::Indirect));
-                }
-            }
-            _ => unreachable!(),
+            TyKind::Builtin(BuiltinType::String) => edge(Kind::Reference),
+            TyKind::Builtin(b) => (
+                Kind::Scalar(*b),
+                Demand {
+                    scalars: usize::from(!ty.is_never()),
+                    roots: 0,
+                },
+                States::scalar(*b),
+            ),
+            TyKind::Enum(_) | TyKind::Tuple(_) | TyKind::ValueStruct(_) => self
+                .layouts
+                .get(ty)
+                .map_or_else(|| edge(Kind::Indirect), |v| (v.kind, v.demand, v.states)),
+            _ => edge(Kind::Reference),
         }
-        self.active.remove(ty);
-        let mut demand = Demand::default();
-        let mut states = States::Exact(0);
-        for case in &cases {
-            if case.inhabited() {
-                demand.scalars = demand.scalars.max(case.demand.scalars);
-                demand.roots = demand.roots.max(case.demand.roots);
-                states = states.combine(case.states, u128::checked_add);
-            }
-        }
-        self.layouts
-            .index
-            .insert(ty.clone(), self.layouts.ordered.len());
-        self.layouts.ordered.push((
-            ty.clone(),
-            Value {
-                kind,
-                cases: cases.into(),
-                demand,
-                states,
-            },
-        ));
-        Ok((kind, demand, states))
     }
 
-    fn case(&mut self, fields: &[Ty], tag: usize) -> Result<Case, Cancelled> {
+    fn case<'a>(
+        &self,
+        fields: impl ExactSizeIterator<Item = &'a Ty>,
+        tag: usize,
+    ) -> Result<Case, Cancelled> {
         let mut demand = Demand {
             scalars: tag,
             roots: 0,
@@ -259,7 +339,7 @@ impl Builder<'_, '_> {
         let mut components = Vec::with_capacity(fields.len());
         for ty in fields {
             self.cancel.check()?;
-            let (kind, width, domain) = self.visit(ty)?;
+            let (kind, width, domain) = self.component(ty);
             components.push(Component {
                 ty: ty.clone(),
                 kind,
@@ -351,6 +431,7 @@ mod tests {
         let triple = Ty::tuple(vec![int.clone(); 3]);
         let four = Ty::tuple(vec![int; 4]);
         let values = Applications::derive(
+            [].into_iter(),
             [&shared, &nested, &event].into_iter(),
             [&scored, &triple, &four].into_iter(),
             &CancellationToken::default(),
@@ -428,6 +509,7 @@ mod tests {
         node.variants[0].payload.push(ty.clone());
         let wide = Ty::tuple(vec![Ty::builtin(BuiltinType::U64); 2]);
         let values = Applications::derive(
+            [].into_iter(),
             [&node].into_iter(),
             [&wide].into_iter(),
             &CancellationToken::default(),

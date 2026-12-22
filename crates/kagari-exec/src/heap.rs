@@ -9,6 +9,8 @@ use kagari_types::{
 
 /// Common header on the supported little-endian 64-bit native targets.
 pub const HEADER: i32 = 8;
+/// Scalar product arrays add one word for stride and vacancy policy.
+pub const PRODUCT_DATA: i32 = HEADER + 8;
 pub const FLAGS: usize = 0;
 pub const KIND: usize = 1;
 pub const TAG: usize = 2;
@@ -51,6 +53,8 @@ pub enum ArrayKind {
     Ref,
     /// Eight unaligned payload bytes and one occupied tag byte. No roots.
     Wide,
+    /// Per-application stride and optional occupancy data in the array tail.
+    Product,
 }
 
 impl ArrayKind {
@@ -86,6 +90,7 @@ impl ArrayKind {
             Self::I64 | Self::U64 | Self::F64 => 8,
             Self::Ref => size_of::<usize>(),
             Self::Wide => 9,
+            Self::Product => panic!("product width requires the installed stride"),
         }
     }
 

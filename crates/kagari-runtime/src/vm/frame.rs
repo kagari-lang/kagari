@@ -5,7 +5,9 @@ mod boundary;
 pub(super) mod value;
 
 use self::value::Value;
-use super::{CallFrame, Execution, Fault, aggregate::require_variant, scratch::Registers};
+use super::{
+    CallFrame, Execution, Fault, aggregate::require_variant, arrays::Element, scratch::Registers,
+};
 use crate::{
     code::{ExecPc, PreparedFunc, aggregate::AggregateSite},
     heap::GcSlot,
@@ -20,10 +22,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::SlotBank},
-    layout::{
-        frame::{Case, Offset, Part, Width},
-        transport::GroupLayout,
-    },
+    layout::frame::{Case, Offset, Part, Width},
 };
 
 impl CallFrame {
@@ -59,7 +58,7 @@ impl Registers<'_> {
     fn prepare_copy(&mut self, home: &Home, tag: u16, first: Width, tail: Width) -> Offset {
         let start = home.start;
         let payload = start.plus(first);
-        if home.layout.tagged {
+        if home.layout.tagged() {
             let end = start.plus(home.layout.width);
             self.scalars[start.scalars] = u64::from(tag);
             self.scalars[start.scalars + 1..payload.scalars].fill(0);
@@ -116,7 +115,7 @@ impl Registers<'_> {
         args: [usize; 2],
     ) -> Value {
         let mut value = Value::EMPTY;
-        if home.layout.tagged {
+        if home.layout.tagged() {
             value.scalars[0] = u64::from(ordinal);
         }
         for field in &case.fields {
@@ -148,7 +147,7 @@ impl Registers<'_> {
         dst: usize,
     ) -> Result<(), Fault> {
         let layout = &home.layout;
-        if layout.tagged {
+        if layout.tagged() {
             require_variant(access.case, self.scalars[home.start.scalars] as u16)?;
         }
         let field = access.projection.ok_or(Fault::InvalidAggregateLayout)?;
@@ -180,7 +179,7 @@ impl Registers<'_> {
         let b = record.b() as usize;
         let op = record.opcode();
         match op {
-            Opcode::MakeEnum | Opcode::MakeTuple => {
+            Opcode::MakeEnum | Opcode::MakeTuple | Opcode::MakeStruct => {
                 let Some(home) = frame.home(record.c() as usize) else {
                     return Ok(false);
                 };
@@ -194,14 +193,14 @@ impl Registers<'_> {
                         roots: a,
                         scalars: b,
                     };
-                    if home.layout.tagged && case.tail.roots != 0 {
+                    if home.layout.tagged() && case.tail.roots != 0 {
                         check_storage(&self.refs[a..src.plus(case.tail).roots])?;
                     }
                     let dst = self.prepare_copy(home, access.case, first, case.tail);
                     self.copy_value(src, dst, case.tail);
                 } else {
                     let value = self.construct_nested(frame, home, case, access.case, [a, b]);
-                    if home.layout.tagged && home.layout.width.roots != 0 {
+                    if home.layout.tagged() && home.layout.width.roots != 0 {
                         check_storage(&value.roots[..usize::from(home.layout.width.roots)])?;
                     }
                     value.store(home.start, home.layout.width, self);
@@ -219,7 +218,9 @@ impl Registers<'_> {
                     tag
                 };
             }
-            Opcode::GetTupleFieldRef
+            Opcode::GetStructFieldRef
+            | Opcode::GetStructFieldScalar
+            | Opcode::GetTupleFieldRef
             | Opcode::GetTupleFieldScalar
             | Opcode::GetEnumPayloadRef
             | Opcode::GetEnumPayloadScalar => {
@@ -272,14 +273,20 @@ impl Execution<'_> {
         {
             return Err(Fault::Cancelled);
         }
-        if self.transfer_storage(current, body, record, access)? {
-            if access.consumes {
-                clear_arguments(self.scratch.registers(current).refs, body);
+        match self.transfer_storage(current, body, record, access) {
+            Ok(false) => {
+                self.export_inputs(current, body, access)?;
+                Ok(false)
             }
-            return Ok(true);
+            result => {
+                // A completed or faulting transfer no longer needs its
+                // window. Preserve the frame's locals for fault reporting.
+                if access.consumes {
+                    clear_arguments(self.scratch.registers(current).refs, body);
+                }
+                result
+            }
         }
-        self.export_inputs(current, body, access)?;
-        Ok(false)
     }
 
     /// Pass a complete, untraced operand to the installed storage codec.
@@ -296,7 +303,10 @@ impl Execution<'_> {
         let Some(run) = &access.scalars else {
             return Ok(false);
         };
-        let matches = |layout, count: usize| run.len() == GroupLayout::Enum(layout).width() * count;
+        let element = |storage, count: usize| {
+            Element::split(&self.image.code.descriptors.storage_layouts, storage)
+                .filter(|layout| layout.words().checked_mul(count) == Some(run.len()))
+        };
         let base = run.start;
         match record.dispatch {
             Dispatch::WideField => {
@@ -305,24 +315,24 @@ impl Execution<'_> {
                 else {
                     return Err(Fault::InvalidAggregateLayout);
                 };
-                if !matches(layout, 1) {
+                if run.len() != layout.words() {
                     return Ok(false);
                 }
-                self.scratch
-                    .registers(current)
-                    .wide_field(self.heap, record, base, offset)?;
+                self.scratch.registers(current).wide_field(
+                    self.heap,
+                    record,
+                    base,
+                    offset,
+                    layout.words(),
+                )?;
             }
             Dispatch::Word(Opcode::ArrayGetRef | Opcode::ArraySetRef) => {
-                if !body
-                    .array_transfer(record)
-                    .wide()
-                    .is_some_and(|layout| matches(layout, 1))
-                {
+                let Some(layout) = element(body.array_transfer(record), 1) else {
                     return Ok(false);
-                }
+                };
                 self.scratch
                     .registers(current)
-                    .wide_access(self.heap, record, base)?;
+                    .split_access(self.heap, record, base, layout)?;
             }
             Dispatch::Word(Opcode::MakeArrayRef | Opcode::ArrayRepeatRef) => {
                 let literal = record.opcode() == Opcode::MakeArrayRef;
@@ -331,17 +341,13 @@ impl Execution<'_> {
                 } else {
                     1
                 };
-                if !body
-                    .array_storage(record.a())
-                    .wide()
-                    .is_some_and(|layout| matches(layout, count as usize))
-                {
+                let Some(layout) = element(body.array_storage(record.a()), count as usize) else {
                     return Ok(false);
-                }
+                };
                 if literal {
                     self.make_array(current, record.a(), base, count, SlotBank::Scalar)?;
                 } else {
-                    self.repeat_wide(current, record, base)?;
+                    self.repeat_split(current, record, base, layout)?;
                 }
             }
             Dispatch::Word(Opcode::CallNative) => {
@@ -349,18 +355,14 @@ impl Execution<'_> {
                 let NativeInvoker::Buffer(buffer) = &call.invoker else {
                     return Ok(false);
                 };
-                if !buffer
-                    .storage
-                    .wide()
-                    .is_some_and(|layout| matches(layout, 1))
-                {
+                let Some(layout) = element(buffer.storage, 1) else {
                     return Ok(false);
-                }
-                self.scratch.registers(current).wide_buffer(
+                };
+                self.scratch.registers(current).split_buffer(
                     self.heap,
-                    *buffer,
+                    buffer.operation,
+                    layout,
                     [record.a() as usize, record.b() as usize, base as usize],
-                    body.local_refs..body.bank_extents[0],
                     self.cancel,
                 )?;
             }

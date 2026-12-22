@@ -3,7 +3,10 @@
 //! Tuple fields concatenate. A nested value is copied as a complete span.
 use super::logical::{Applications, Kind, Value};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, substitution::MAX_TYPE_DEPTH},
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -103,12 +106,21 @@ pub struct Case {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Layout {
-    pub tagged: bool,
+    kind: Kind,
+    depth: usize,
     pub width: Width,
     pub cases: Box<[Option<Case>]>,
 }
 
 impl Layout {
+    pub fn tagged(&self) -> bool {
+        self.kind == Kind::Enum
+    }
+
+    pub fn product(&self) -> bool {
+        self.kind == Kind::Product
+    }
+
     pub fn case(&self, ordinal: u16) -> Option<&Case> {
         self.cases.get(usize::from(ordinal))?.as_ref()
     }
@@ -149,6 +161,7 @@ impl Layouts {
         single: &HashSet<Ty>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
+        let mut depth = 1;
         let tagged = value.kind == Kind::Enum;
         let mut width = Width::default();
         let mut cases = Vec::with_capacity(value.cases.len());
@@ -168,14 +181,23 @@ impl Layouts {
             let mut tail = Width::default();
             let mut fields = Vec::with_capacity(variant.fields.len());
             for component in &variant.fields {
+                // The ordinary frame conversion boxes nested fields. A
+                // product's managed storage can flatten them instead.
+                if value.kind == Kind::Product && !matches!(component.kind, Kind::Scalar(_)) {
+                    return Ok(());
+                }
                 let part = match component.kind {
                     Kind::Scalar(ty) => Part::Scalar(ty),
                     Kind::Reference => Part::Root,
                     Kind::Enum if single.contains(&component.ty) => Part::Root,
-                    Kind::Tuple | Kind::Enum => {
+                    Kind::Tuple | Kind::Enum | Kind::Product => {
                         let Some(child) = self.get(&component.ty) else {
                             return Ok(());
                         };
+                        if child.depth >= MAX_TYPE_DEPTH {
+                            return Ok(());
+                        }
+                        depth = depth.max(child.depth + 1);
                         Part::Value(Arc::clone(child))
                     }
                     Kind::Indirect => return Ok(()),
@@ -225,7 +247,8 @@ impl Layouts {
             self.0.insert(
                 ty.clone(),
                 Arc::new(Layout {
-                    tagged,
+                    kind: value.kind,
+                    depth,
                     width,
                     cases: cases.into(),
                 }),

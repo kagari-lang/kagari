@@ -183,7 +183,7 @@ impl Frame {
                     }
                     Action::WideField {
                         home: home(local),
-                        offset: site.offset as u16,
+                        offset: u16::try_from(site.offset).expect("selected field extent"),
                     }
                 }
                 Operands::MakeArray {

@@ -23,7 +23,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::{
     abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
-    layout::storage::PackedEnums, native_import::foundation::FoundationNative,
+    layout::storage::StorageLayouts, native_import::foundation::FoundationNative,
 };
 use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::TyKind};
 use rpds::{HashTrieMapSync, HashTrieSetSync, VectorSync};
@@ -367,7 +367,7 @@ pub(super) struct NativeTargets<'a> {
     program: &'a CompactProgram,
     functions: &'a WireSlots,
     aggregates: &'a AggregateContracts,
-    packed_enums: &'a PackedEnums,
+    storage_layouts: &'a StorageLayouts,
     tables: &'a InterfaceLink,
     bases: Vec<usize>,
     task_layouts: Option<&'a [Layout]>,
@@ -379,7 +379,7 @@ impl<'a> NativeTargets<'a> {
         functions: &'a WireSlots,
         interfaces: &'a InterfaceLink,
         aggregates: &'a AggregateContracts,
-        packed_enums: &'a PackedEnums,
+        storage_layouts: &'a StorageLayouts,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let mut bases = Vec::new();
@@ -402,7 +402,7 @@ impl<'a> NativeTargets<'a> {
             program,
             functions,
             aggregates,
-            packed_enums,
+            storage_layouts,
             tables: interfaces,
             bases,
             task_layouts,
@@ -422,7 +422,7 @@ impl<'a> NativeTargets<'a> {
             self.program,
             import,
             storage,
-            self.packed_enums,
+            self.storage_layouts,
             |id, expected, signature| {
                 let Some(base) = providers.patch else {
                     return false;
