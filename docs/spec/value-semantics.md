@@ -456,7 +456,9 @@ safepoints; JIT-ineligible paths use the interpreter.
 A [value struct](syntax.md#value-structs) has no identity. Both `===`
 and `!==` are errors, even for a boxed or empty value. An ordinary
 all-`val` struct still has identity. Neither form implicitly supplies
-PartialEq, Eq, Hash or Debug. Existing implementation selection and
+PartialEq, Eq or Hash. Both support opaque automatic Debug (`Name { .. }`)
+when no applicable handwritten or derived method takes precedence.
+Existing implementation selection and
 [derive obligations](traits.md#derived-implementations) apply.
 
 Bindings, reads, assignments, arguments, returns, iteration, patterns

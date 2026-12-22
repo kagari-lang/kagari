@@ -208,7 +208,7 @@ Map remove returns the previous value or None; Set remove returns a boolean.
 Concrete and interface operations agree. List push, insert and set,
 deque pushes and every clear return unit. Map insert returns the old
 value in Some on replacement and None on insertion. Set insert returns
-true only for a new member. An equivalent key retains its original identity.
+true only for a new member. An equivalent key leaves the first stored key in place.
 
 ## Concrete Std surface
 
@@ -232,8 +232,8 @@ independent cursor, while iterating an existing cursor shares its progress.
 inserts pairs in array order. Repeated equal keys keep the first stored key
 and the last value. `map.to_entries()` returns a fresh `[(K, V)]` in
 unspecified order. Replacing array entries or clearing the map leaves the
-other container unchanged. The keys and values retain their ordinary shared
-object identities.
+other container unchanged. Keys and values use ordinary shallow copies.
+Referenced objects retain their identity.
 
 All four provide `Default` (fresh empty storage), `with_capacity(capacity)`,
 `capacity() -> u64` and `reserve(additional)`. Construction requires no

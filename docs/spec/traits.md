@@ -682,8 +682,8 @@ the two occurrences of `T` must denote the same type. The same proof works in
 generic code given `T: Marker`. This rule is for trait impls, not inherent impls;
 it neither relaxes standard-protocol ownership nor creates an interface value.
 
-Blanket methods use ordinary value passing. Passing a managed `self` preserves
-its identity and aliases; it neither clones the object nor lends a Rust reference.
+Blanket methods use ordinary value passing. Passing an object as `self` preserves
+its identity and aliases. A boxed value still passes a shallow snapshot.
 Frame rooting, cancellation and trap cleanup are unchanged. A bare-receiver
 blanket must be present at initial publication: [compatible reload](module-activation.md#compatible-declaration-changes)
 cannot add an impl for existing types. A retained caller keeps its selected body

@@ -40,8 +40,11 @@ and distinct from None. No call or opcode encoding changes.
   identities. I6 rejects wrong layout selection or absent identity.
   Changing all Point uses to tag 13 permits identity with the same
   readonly fields. Mixing tags under one declaration fails T1.
-* Add an empty Phantom<T5> and remove the View definition. L1 rejects
-  the incomplete application. In a separate input use a single tag 18
+* Separately, make an empty Phantom<T5> the only struct operand.
+  Include both definitions and use T5 only as the Phantom argument
+  outside its definition. Omit all other operands, exports, optional
+  evidence and bodies referring to View. This passes. Remove just
+  the View definition. L1 rejects the incomplete application. In a separate input use a single tag 18
   type with no arguments whose one readonly field names that type.
   An empty array of this type is valid under L2 with an indirect edge.
   A self-index in the type arguments fails T1 before layout derivation.

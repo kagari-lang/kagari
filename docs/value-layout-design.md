@@ -3906,6 +3906,11 @@ empty, recursive, mixed-family and inaccessible inputs. Keep wire
 versions and invalidate affected cached products on migration.
 Local document checks cover changed links, grammar and diff. Executable
 vectors belong to VS04. Full product and platform tests remain with CI.
+Independent VS01 review isolated the missing phantom dependency from
+other operands and scoped T1 to executable uses. The existing automatic
+Debug fallback in language/semantics.rs and opaque runtime formatter
+also cover value structs. A map retains the first equivalent key under
+ordinary shallow semantics, independent of boxing.
 
 #### Compact layout and replacement acceptance
 

@@ -74,11 +74,14 @@ Kind zero denotes the single parameterless RangeFull. Every other
 kind requires an integer element type.
 
 Tags 13 and 18 use the same struct symbol namespace. Across the
-graph every occurrence of a given struct owner and symbol must select
+executable graph every occurrence of a given struct owner and symbol must select
 one category, even with disjoint type arguments. This preserves one
 identity and storage contract for all uses of that declaration. A
 writer emits the category here once. Inferring it from writable bits
 would collapse immutable objects and identity-free values.
+Include definitions and their dependencies without instruction uses.
+A dictionary entry used only by an optional feature needs exact binding
+for that feature. Failure does not invalidate independent execution.
 
 **T2.** Concrete arguments distinguish applications such as
 `Box<i32>` and `Box<String>`. They also key installed services and
