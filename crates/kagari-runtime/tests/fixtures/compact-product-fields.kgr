@@ -11,7 +11,8 @@ value struct Segment {
 }
 
 pub fn segment() -> Segment {
-    val point = Pair { x: 10, y: 3 };
+    val counter = Counter { count: 10 };
+    val point = Pair { x: counter.count, y: 3 };
     Segment { start: point, end: Pair { x: 12, ..point } }
 }
 

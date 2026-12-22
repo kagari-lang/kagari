@@ -293,7 +293,7 @@ impl Execution<'_> {
                     )
                 {
                     let completed =
-                        self.prepare_frame_access(pc, body, access, needs_host_checks)?;
+                        self.prepare_frame_access(pc, body, access, needs_host_checks, effect)?;
                     registers = self.scratch.registers(frame);
                     if completed {
                         suffix = remaining;

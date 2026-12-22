@@ -4490,6 +4490,15 @@ The regression now returns [10, 3, 12, 3] in the exact parent budget.
 Mixed roots, deep nesting, stripped composition with both engines,
 live Vec controls, fixture formatting and the four local checks passed.
 
+**VS09 liveness review.** An earlier Counter providing x was dead at
+the Segment constructor. Its 48 B parent budget failed at that site
+because component preparation published all roots before polling.
+Use the ordinary dispatch mask when a transfer can collect. This
+retains live inputs and the independent outgoing window while debug
+dispatch preserves all locals. The strengthened parent case, five
+related frame and aggregate controls, two debugger controls, fixture
+checks and the four local checks passed.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

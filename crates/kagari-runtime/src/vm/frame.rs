@@ -9,6 +9,7 @@ use super::{
     CallFrame, Execution, Fault,
     aggregate::{TailAllocation, require_variant},
     arrays::Element,
+    roots::RootSite,
     scratch::Registers,
 };
 use crate::{
@@ -249,6 +250,7 @@ impl Execution<'_> {
         body: &PreparedFunc,
         access: &Access,
         needs_host_checks: bool,
+        effect: RootSite,
     ) -> Result<bool, Fault> {
         let frame = *self.scratch.frames.last().expect("active compact frame");
         let record = body.record(pc);
@@ -266,7 +268,10 @@ impl Execution<'_> {
             }
             Ok(false) => {}
         }
-        let current = self.publish_pc(pc);
+        // A direct storage operation can collect before ordinary dispatch.
+        // The input mask retains live locals, and staged roots have their
+        // own window. Debugger entry keeps the full frame visible.
+        let current = self.publish_site(pc, effect);
         if EXECUTION_CANCELLATION
             && matches!(
                 record.dispatch,
