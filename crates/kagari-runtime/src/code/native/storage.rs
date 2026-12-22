@@ -548,6 +548,7 @@ mod tests {
         Layout {
             access: Visibility::Public,
             shape: Shape::Structure(StructLayout {
+                is_value: false,
                 declaration: id.clone(),
                 arguments: args,
                 fields: vec![StructFieldLayout {

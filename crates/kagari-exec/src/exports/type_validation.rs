@@ -172,13 +172,18 @@ impl<'a> TypeExportValidator<'a> {
                 if let Some(record) = self.public_nominals.get(id).copied() {
                     self.binders(id.clone(), &record.generic_params, &record.bounds)?;
                     self.layout_candidates(id.clone(), record)?;
-                    if record.kind == TypeDefKind::Struct && record.generic_params.is_empty() {
+                    if matches!(record.kind, TypeDefKind::Struct | TypeDefKind::ValueStruct)
+                        && record.generic_params.is_empty()
+                    {
                         self.concrete(
-                            &Ty::structure(NominalTy {
-                                declaration: id.clone(),
-                                arguments: vec![],
-                                associated_types: Default::default(),
-                            }),
+                            &Ty::script_struct(
+                                NominalTy {
+                                    declaration: id.clone(),
+                                    arguments: vec![],
+                                    associated_types: Default::default(),
+                                },
+                                record.kind == TypeDefKind::ValueStruct,
+                            ),
                             true,
                         )?;
                     }
@@ -334,8 +339,7 @@ impl<'a> TypeExportValidator<'a> {
         for layout in self.layouts.get(&id).into_iter().flatten() {
             self.check_cancel()?;
             require(
-                record.kind == TypeDefKind::Struct
-                    && layout.arguments.len() == template.len()
+                layout.arguments.len() == template.len()
                     && (layout.arguments == template
                         || layout.arguments.iter().all(Ty::is_concrete)),
             )?;
@@ -347,15 +351,10 @@ impl<'a> TypeExportValidator<'a> {
                 self.cancel,
             )?)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
-                let applied = NominalTy {
-                    declaration: id.clone(),
-                    arguments: layout.arguments.clone(),
-                    associated_types: Default::default(),
-                };
                 // Walk every nested nominal obligation without demanding layouts
                 // recursively. Module verification already admits executable fields;
                 // a dependency proof must not export a private declaration.
-                self.concrete(&Ty::structure(applied), false)?;
+                self.concrete(&layout.application(), false)?;
             }
         }
         self.layouts_checked.borrow_mut().insert(id);

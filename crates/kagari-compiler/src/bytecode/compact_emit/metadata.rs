@@ -20,7 +20,7 @@ use kagari_bytecode::{
     program::{
         CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef, Origin,
         TypedConstant,
-        contract::{BodyRole, HostField, Native, Row, Static, nominal},
+        contract::{BodyRole, HostField, Native, Row, Static},
         sections::{Diagnostics, Document},
     },
     word::EncodeError,
@@ -680,7 +680,7 @@ impl<'a> ModuleTables<'a> {
         self.structures.intern(
             &layout.declaration,
             &layout.arguments,
-            Ty::structure,
+            || layout.application(),
             "compact module struct operands",
         )
     }
@@ -692,7 +692,7 @@ impl<'a> ModuleTables<'a> {
         self.enumerations.intern(
             &layout.declaration,
             &layout.arguments,
-            Ty::enumeration,
+            || layout.application(),
             "compact module enum operands",
         )
     }
@@ -730,7 +730,7 @@ impl<'a> LayoutOperands<'a> {
         &mut self,
         declaration: &'a DefinitionId,
         arguments: &'a [Ty],
-        construct: fn(NominalTy) -> Ty,
+        construct: impl FnOnce() -> Ty,
         resource: &'static str,
     ) -> Result<u32, EncodeError> {
         if let Some(&index) = self.indices.get(&(declaration, arguments)) {
@@ -738,7 +738,7 @@ impl<'a> LayoutOperands<'a> {
         }
         let index = self.values.len();
         check_limit(index + 1, u16::MAX as usize, resource)?;
-        self.values.push(construct(nominal(declaration, arguments)));
+        self.values.push(construct());
         self.indices.insert((declaration, arguments), index);
         Ok(index as u32)
     }

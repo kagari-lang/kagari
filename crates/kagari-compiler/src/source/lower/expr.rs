@@ -370,11 +370,10 @@ impl FunctionLowerer<'_, '_> {
             } => return self.lower_index(expr_id, receiver, index, operation, demand),
             CheckedExprKind::HostRead(field) => self.lower_host_field_read(expr_id, field),
             CheckedExprKind::Struct {
-                declaration,
                 fields,
                 base,
                 base_fields,
-            } => self.lower_struct_init(expr_id, declaration, fields, base, base_fields),
+            } => self.lower_struct_init(expr_id, fields, base, base_fields),
             CheckedExprKind::Enum {
                 field_slots,
                 declaration,

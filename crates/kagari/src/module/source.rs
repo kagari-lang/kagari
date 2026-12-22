@@ -193,6 +193,7 @@ impl Writer<'_> {
                 return Ok(());
             }
             TypeDefKind::Struct => "struct",
+            TypeDefKind::ValueStruct => "value struct",
             TypeDefKind::Host(_) => "host struct",
             TypeDefKind::Enum => "enum",
         };

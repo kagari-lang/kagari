@@ -190,7 +190,7 @@ impl Layout {
 
     pub fn ty(&self) -> Ty {
         match &self.shape {
-            Shape::Structure(item) => Ty::structure(nominal(&item.declaration, &item.arguments)),
+            Shape::Structure(item) => item.application(),
             Shape::Enumeration { layout, .. } => {
                 Ty::enumeration(nominal(&layout.declaration, &layout.arguments))
             }

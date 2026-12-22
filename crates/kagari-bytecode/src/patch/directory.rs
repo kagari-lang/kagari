@@ -220,9 +220,11 @@ impl Records {
 
     pub(super) fn layout(&self, ty: &Ty) -> Option<&Layout> {
         let declaration = match ty.kind() {
-            TyKind::Struct(id) | TyKind::Enum(id) | TyKind::Host(id) | TyKind::NativeObject(id) => {
-                &id.declaration
-            }
+            TyKind::Struct(id)
+            | TyKind::ValueStruct(id)
+            | TyKind::Enum(id)
+            | TyKind::Host(id)
+            | TyKind::NativeObject(id) => &id.declaration,
             _ => return None,
         };
         self.layouts.get(declaration)?.get(ty)

@@ -232,7 +232,7 @@ pub fn trait_valid(ty: &TraitDef, owner: &DefinitionId, cancel: &CancellationTok
 pub fn aggregate_shape_valid(ty: &TypeDef, cancel: &CancellationToken) -> bool {
     if ty.name.is_empty()
         || match ty.kind {
-            TypeDefKind::Struct => !ty.variants.is_empty(),
+            TypeDefKind::Struct | TypeDefKind::ValueStruct => !ty.variants.is_empty(),
             TypeDefKind::Enum => !ty.fields.is_empty(),
             TypeDefKind::Host(_) => {
                 !ty.variants.is_empty()
@@ -246,6 +246,7 @@ pub fn aggregate_shape_valid(ty: &TypeDef, cancel: &CancellationToken) -> bool {
         }
         || ty.fields.iter().any(|field| match ty.kind {
             TypeDefKind::Host(_) => field.host_policy.is_none(),
+            TypeDefKind::ValueStruct => field.mutable || field.host_policy.is_some(),
             _ => field.host_policy.is_some(),
         })
     {

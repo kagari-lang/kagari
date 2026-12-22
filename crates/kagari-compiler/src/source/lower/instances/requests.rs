@@ -42,7 +42,7 @@ impl InstancePlanner<'_> {
             self.check()?;
             // Exported types may have no constructor to discharge their bounds.
             let (parameters, bounds, arguments) = match ty.kind() {
-                TyKind::Struct(view) => self
+                TyKind::Struct(view) | TyKind::ValueStruct(view) => self
                     .catalog
                     .structure(&view.declaration)
                     .map(|record| (&record.generic_params, &record.bounds, &view.arguments)),

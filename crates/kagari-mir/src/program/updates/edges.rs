@@ -175,17 +175,20 @@ fn selection(
                 },
             }))
         }
-        Instruction::MakeStruct { structure, .. } => {
-            CallRequirement::Layout(Ty::structure(structure.clone()))
-        }
+        Instruction::MakeStruct { dst: base, .. }
+        | Instruction::ReadAggregateField { base, .. }
+        | Instruction::WriteAggregateField { base, .. } => CallRequirement::Layout(
+            function
+                .semantic
+                .registers
+                .get(&base.temp.index())
+                .ok_or(UpdateError::InvalidEvidence)?
+                .clone(),
+        ),
         Instruction::MakeEnum { enumeration, .. }
         | Instruction::TestEnumVariant { enumeration, .. }
         | Instruction::ReadEnumPayload { enumeration, .. } => {
             CallRequirement::Layout(Ty::enumeration(enumeration.clone()))
-        }
-        Instruction::ReadAggregateField { field, .. }
-        | Instruction::WriteAggregateField { field, .. } => {
-            CallRequirement::Layout(Ty::structure(field.owner.clone()))
         }
         _ => return Ok(None),
     };

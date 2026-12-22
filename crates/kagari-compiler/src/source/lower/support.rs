@@ -24,7 +24,6 @@ use kagari_types::{
     scalar::{BuiltinType, IntegerType},
     ty::{NominalTy, Ty, TyKind},
 };
-use std::slice;
 
 // A tuple requires a value for every element. A type argument alone
 // says nothing about inhabitation, e.g. Option<!> still has None.
@@ -161,19 +160,21 @@ impl FunctionLowerer<'_, '_> {
     }
 
     pub(crate) fn nominal_instance(&self, ty: &Ty) -> Result<NominalTy, MirLoweringError> {
-        let types = self.planner.arguments(
-            slice::from_ref(ty),
+        let ty = self.planner.argument(
+            ty,
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
-        let ty = &types[0];
         if !ty.is_concrete() {
             return Err(MirLoweringError::MissingBinding(
                 "concrete nominal instance",
             ));
         }
-        let (TyKind::NativeObject(ty) | TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::Trait(ty)) =
-            ty.kind()
+        let (TyKind::NativeObject(ty)
+        | TyKind::Struct(ty)
+        | TyKind::ValueStruct(ty)
+        | TyKind::Enum(ty)
+        | TyKind::Trait(ty)) = ty.kind()
         else {
             return Err(MirLoweringError::MissingBinding("nominal instance"));
         };

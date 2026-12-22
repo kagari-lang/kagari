@@ -3482,7 +3482,7 @@ Clippy and diff checks passed. CI retains full and 32-bit coverage.
 ### VL5. Explicit value structs
 
 **Design for implementation before step 20.** VS00 and VS01 have landed locally.
-VS02 measured existing transfers. VS03 checks source. VS04–VS09 remain open. Only Script `value struct` declarations
+VS02 measured existing transfers. VS04 lowers and verifies source-free products. VS05–VS09 remain open. Only Script `value struct` declarations
 with `val` fields are in scope. The examples use proposed syntax.
 Prioritize compact storage and efficient whole-value replacement. Keep
 the [VL1–VL4 controls](#layout-acceptance-criteria), official AWFY programs
@@ -3933,7 +3933,7 @@ the intermediate tail copy above against frame/value.rs.
 
 #### Delivery and validation
 
-VS00–VS03 passed local checks. Continue VS04 → VS05.
+VS00–VS04 passed local checks. Continue with VS05.
 Use the VS02 tuple measurements at VS06. Follow
 VS06 → VS07 → VS08 → VS09. Keep existing programs working. Land
 build-dependent migrations together. [Sema errors](../crates/kagari-sema/src/program.rs)
@@ -3959,8 +3959,8 @@ parallel compiler entry point.
 
 **VS01 contract.** The [source form](spec/syntax.md#value-structs)
 and [independent vectors](spec/bytecode/conformance.md#value-products)
-are the agreed target. The VS03 frontend accepts the modifier. The reader does not yet
-accept tag 18. The unused next nominal tag maps to
+are implemented through independent load. The reader accepts tag 18.
+This nominal tag maps to
 the existing struct symbol, avoiding another category field in Layout.
 The T1/L1/I6 and P3 checks protect category, immutable backing, access
 and the installed family respectively. The [three records](spec/bytecode/records.md#3-concrete-types)
@@ -3968,8 +3968,8 @@ use the existing construction, field and call operands. Reviewed
 the scalar and array cases against wire/types.rs and I6, including
 empty, recursive, mixed-family and inaccessible inputs. Keep wire
 versions and invalidate affected cached products on migration.
-Local document checks cover changed links, grammar and diff. Executable
-vectors belong to VS04. Full product and platform tests remain with CI.
+Local document checks cover changed links, grammar and diff. VS04
+exercises executable vectors. Full product and platform tests remain with CI.
 Independent VS01 review isolated the missing phantom dependency from
 other operands and scoped T1 to executable uses. The existing automatic
 Debug fallback in language/semantics.rs and opaque runtime formatter
@@ -3984,9 +3984,8 @@ it through imported aliases, projections, derived and written receivers,
 field and pattern access, inference, portable types and tooling queries.
 Identity and receiver loans retain their original object restrictions.
 Constructors build the generic base template only on an update.
-Checked source is available. Until VS04, executable admission explicitly
-declines value declarations and the executable application validator
-has no corresponding definition kind. The optional persisted body
+VS04 replaced the initial source admission gate with checked
+executable applications. The optional persisted body
 dictionary skips unrepresented shapes until VS07.
 
 [Like rustc 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_ty_utils/src/representability.rs#L63-L115),
@@ -3995,7 +3994,7 @@ cancellable postorder walk in db/signatures/containment.rs summarizes
 those parameters once per declaration in signature validation. Scratch
 expires after the walk. Kagari arrays, ordinary objects and recursive
 enum boundaries stop mandatory containment. Use the declaring scope
-for known outputs. VS04 must close deferred outputs at layout application.
+for known outputs. VS04 closes deferred outputs at layout application.
 A 65-declaration repeated-child chain passed, its back edge failed.
 The fixture also checks exact var sites, a shrinking wrapper, phantom
 and reference breaks, alias growth and an associated output cycle.
@@ -4036,6 +4035,42 @@ original inference order. The existing structure query observes each
 field, including its ID and visibility. Fourteen Sema controls for
 updates, recovery, initializer diagnostics, type arguments, categories
 and provider validation passed. No runtime speedup is inferred.
+
+**VS04 lowering and independent load.** Carry the checked category in
+the executable declaration and its applied layout. Construct the exact
+type at emission and reuse the register type in MIR update evidence.
+At I6 compare the operand with the resolved application using the normal
+local check. T1 compares new applications in their unique defining
+module. P3 also examines one existing application in the installed
+family. Wire versions and aggregate opcodes are unchanged.
+
+After substitution only a deferred associated output can add mandatory
+edges. Walk its reachable value and tuple fields iteratively in the
+newly closed batch. In the projection fixtures, `Output = T` closes a
+cycle at Node and `Output = [T]` preserves the supplier dependency.
+Phantom growth still reaches the existing instantiation bound. A
+temporary 96-field generic update produced 96 reads with one owner
+substitution. Omitted fields and patterns now share member lowering.
+
+In [replacement order](../crates/kagari-compiler/tests/fixtures/value-replacement.kgr)
+the closure changes p before the omitted field read. The shifted
+receiver keeps the earlier p. Both unoptimized and release MIR retain
+the two index calls, getter, delta, method and final store, including
+the distinct receiver choices for Sequence. The CLI built and inspected
+the stripped release package and a standalone Point. Runtime linking
+explicitly declines product layouts until VS05.
+
+Six compiler lowering controls, two emission controls, two MIR controls,
+four existing SDK update cases, the standalone chapter 14 SDK execution
+and 14 Compact tests passed. These include independent rewriting,
+access, category, new and installed families, phantom closure,
+recursive layout and enum controls. The new first code block in chapter
+14 initially broke the package fixture reader. Anchor the independent
+bytes at their heading. A wrong layout operand now fails the shared
+Word check at the same field instruction. Updated the compiler test to
+assert both the rule and its precise reason. All three new fixtures
+passed formatting and source checks. Structure, format, workspace
+Clippy and diff checks passed. Full matrices stay with CI.
 
 #### Compact layout and replacement acceptance
 

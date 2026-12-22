@@ -1,0 +1,19 @@
+trait Source {
+    type Output;
+}
+
+struct Supply<T> {}
+
+impl<T> Source for Supply<T> {
+    type Output = T;
+}
+
+value struct Projected<S: Source> {
+    val data: S::Output,
+}
+
+value struct Node {
+    val next: Projected<Supply<Node>>,
+}
+
+fn main() {}

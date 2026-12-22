@@ -71,7 +71,12 @@ pub fn struct_matches(
     proof: FieldProof,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
-    if ty.kind != TypeDefKind::Struct
+    let expected = if layout.is_value {
+        TypeDefKind::ValueStruct
+    } else {
+        TypeDefKind::Struct
+    };
+    if ty.kind != expected
         || !arguments_match(ty, &layout.arguments)
         || layout.fields.len() != ty.fields.len()
     {

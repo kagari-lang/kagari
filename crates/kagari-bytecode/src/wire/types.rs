@@ -153,11 +153,13 @@ impl Pool {
             }
             TyKind::Host(item)
             | TyKind::Struct(item)
+            | TyKind::ValueStruct(item)
             | TyKind::Enum(item)
             | TyKind::Trait(item)
             | TyKind::NativeObject(item) => {
                 let tag = match ty.kind() {
                     TyKind::Struct(_) => 0x13,
+                    TyKind::ValueStruct(_) => 0x18,
                     TyKind::Enum(_) => 0x14,
                     TyKind::Trait(_) => 0x15,
                     TyKind::Host(_) => 0x17,
@@ -221,7 +223,7 @@ pub(super) fn signature(sig: &Signature) -> Ty {
 
 fn kind(tag: u8) -> DefinitionKind {
     match tag {
-        0x13 => DefinitionKind::Struct,
+        0x13 | 0x18 => DefinitionKind::Struct,
         0x14 => DefinitionKind::Enum,
         0x15 => DefinitionKind::Trait,
         0x16 => DefinitionKind::NativeType,
@@ -361,7 +363,7 @@ impl Record {
                     .ok_or(Error::Invalid("range kind"))?;
                 Self::Range(kind, if bits == 0 { None } else { Some(input.u()?) })
             }
-            0x13..=0x17 => Self::Nominal {
+            0x13..=0x18 => Self::Nominal {
                 tag,
                 owner: input.u()?,
                 symbol: input.u()?,
@@ -464,6 +466,7 @@ impl RawTypes {
                     }
                     match tag {
                         0x13 => Ty::structure(item),
+                        0x18 => Ty::value_struct(item),
                         0x14 => Ty::enumeration(item),
                         0x15 => Ty::interface(item),
                         0x16 => Ty::native_object(item),

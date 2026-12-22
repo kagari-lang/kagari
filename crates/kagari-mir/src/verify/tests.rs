@@ -333,6 +333,7 @@ fn aggregate_projections_check_exact_field_element_and_tuple_component() {
     };
     let small = Ty::builtin(BuiltinType::I8);
     good.structures.push(StructLayout {
+        is_value: false,
         declaration: owner.clone(),
         arguments: vec![],
         fields: vec![StructFieldLayout {
@@ -353,7 +354,7 @@ fn aggregate_projections_check_exact_field_element_and_tuple_component() {
         },
     );
     let object = temp(f, Ty::structure(structure.clone()));
-    append(
+    let make = append(
         f,
         Instruction::MakeStruct {
             dst: object,
@@ -395,7 +396,7 @@ fn aggregate_projections_check_exact_field_element_and_tuple_component() {
             dst: field_dst,
             base: object,
             field: AggregateFieldRef {
-                owner: structure,
+                owner: structure.clone(),
                 slot: 0,
             },
         },
@@ -429,6 +430,36 @@ fn aggregate_projections_check_exact_field_element_and_tuple_component() {
             .insert(dst.temp.index(), Ty::builtin(BuiltinType::I32));
         assert_exact_error(edited, op, reason);
     }
+    let mut product = good.clone();
+    product.structures[0].is_value = true;
+    assert_eq!(
+        verify_mir(product.clone(), &Default::default())
+            .unwrap_err()
+            .kind,
+        Error::InvalidStructLayout
+    );
+    product.structures[0].fields[0].mutable = false;
+    assert_exact_error(product.clone(), make, "struct destination");
+    product.functions[0]
+        .semantic
+        .registers
+        .insert(object.temp.index(), Ty::value_struct(structure.clone()));
+    verify_mir(product.clone(), &Default::default()).unwrap();
+    let write = append(
+        &mut product.functions[0],
+        Instruction::WriteAggregateField {
+            base: object,
+            field: AggregateFieldRef {
+                owner: structure,
+                slot: 0,
+            },
+            value: item,
+        },
+    );
+    let error = verify_mir(product, &Default::default()).unwrap_err();
+    assert_eq!(error.instruction, Some(write));
+    assert_eq!(error.kind, Error::ReadOnlyField);
+
     let mut in_place_update = good;
     let update = append(
         &mut in_place_update.functions[0],

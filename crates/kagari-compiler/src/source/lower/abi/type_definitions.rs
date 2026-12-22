@@ -38,7 +38,11 @@ pub(super) fn lower(
                 item.visibility,
                 TypeDef {
                     name: item.name.clone(),
-                    kind: TypeDefKind::Struct,
+                    kind: if signature.is_value {
+                        TypeDefKind::ValueStruct
+                    } else {
+                        TypeDefKind::Struct
+                    },
                     generic_params: abi_parameters(&signature.generic_params),
                     bounds: checked_bounds(catalog, &signature.bounds),
                     fields: signature

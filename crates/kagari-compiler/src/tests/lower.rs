@@ -114,25 +114,67 @@ fn aggregate_and_function_instances_are_concrete_and_deduplicated() {
 
 #[test]
 fn growing_recursive_aggregate_layouts_are_bounded() {
-    let checked = common::bare_program(
+    for source in [
         "struct Grow<T> { val next: [Grow<[T]>] } fn accept(x: Grow<i32>) {} fn main() {}",
-    );
-    let Err(MirLoweringError::Diagnostic(d)) = lower_local_root(
-        &checked,
-        &MirLoweringOptions {
-            max_type_depth: 16,
-            ..Default::default()
-        },
-    ) else {
-        panic!("growing layout graph must stop")
+        "value struct Phantom<T> {} value struct Grow<T> { val next: Phantom<Grow<[T]>> } fn accept(x: Grow<i32>) {} fn main() {}",
+    ] {
+        let checked = common::bare_program(source);
+        let Err(MirLoweringError::Diagnostic(d)) = lower_local_root(
+            &checked,
+            &MirLoweringOptions {
+                max_type_depth: 16,
+                ..Default::default()
+            },
+        ) else {
+            panic!("growing layout graph must stop")
+        };
+        assert!(matches!(
+            d.kind,
+            DiagnosticKind::CompileLimitExceeded {
+                resource: "instantiated type depth",
+                limit: 16
+            }
+        ));
+    }
+}
+
+#[test]
+fn value_projection_closes_at_layout_use() {
+    let invalid = include_str!("../../tests/fixtures/value-projection-cycle.kgr");
+    let checked = common::bare_program(invalid);
+    let Err(MirLoweringError::Diagnostic(error)) = lower_local_root(&checked, &Default::default())
+    else {
+        panic!("an open output became a mandatory value cycle")
     };
-    assert!(matches!(
-        d.kind,
-        DiagnosticKind::CompileLimitExceeded {
-            resource: "instantiated type depth",
-            limit: 16
-        }
-    ));
+    assert!(
+        matches!(&error.kind, DiagnosticKind::InvalidValueStruct { name, reason: "required fields form a value containment cycle" } if name == "Projected")
+    );
+    let site = error.span.unwrap();
+    assert!(invalid[site.start..site.end].contains("Node"));
+
+    let checked = common::bare_program(include_str!("../../tests/fixtures/value-projection.kgr"));
+    let ir = lower_root(&checked, &Default::default()).unwrap();
+    let layout = |name| {
+        ir.structures
+            .iter()
+            .find(|row| row.name() == Some(name))
+            .unwrap()
+    };
+    let node = layout("Node");
+    let projected = layout("Projected");
+    assert!(node.is_value && projected.is_value && !layout("Supply").is_value);
+    assert_eq!(node.fields[0].ty, projected.application());
+    assert_eq!(
+        projected.fields[0].ty,
+        Ty::array(Box::new(node.application()))
+    );
+    assert!(
+        ir.dependencies
+            .iter()
+            .any(|owner| owner.last_segment() == Some("supplier")),
+        "{:?}",
+        ir.dependencies
+    );
 }
 
 #[test]

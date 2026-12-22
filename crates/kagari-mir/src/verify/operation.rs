@@ -21,7 +21,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{Ty, TyKind, matching::matches_except_projections, validation::types_in_scope},
+    ty::{NominalTy, Ty, TyKind, matching::matches_except_projections, validation::types_in_scope},
 };
 use std::collections::HashSet;
 
@@ -36,6 +36,25 @@ pub(super) fn verify(
     let value_ty = |value: MirValue| match function.temp_type(value.temp) {
         Some(MirTy::Value(ty)) => Ok(ty),
         _ => Err(invalid_type(context, "expected an ordinary MIR value")),
+    };
+    // The instruction names a declaration and arguments. Its checked
+    // layout supplies the category. Compare the existing register type
+    // without allocating a second application for every field access.
+    let struct_operand = |value: MirValue, owner: &NominalTy, reason, error| {
+        let layout = module
+            .structure(owner)
+            .ok_or_else(|| context.error(error))?;
+        let actual = value_ty(value)?;
+        context.expect(value.ty, semantic_representation(actual), reason)?;
+        let valid = match actual.kind() {
+            TyKind::Struct(item) => !layout.is_value && item == owner,
+            TyKind::ValueStruct(item) => layout.is_value && item == owner,
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid_type(context, reason));
+        }
+        Ok(layout)
     };
     let call_dst =
         |dst, result: &Ty| exact_result(function, dst, result, "call destination", context);
@@ -712,14 +731,12 @@ pub(super) fn verify(
             structure,
             fields,
         } => {
-            exact(
+            let layout = struct_operand(
                 *dst,
-                &Ty::structure(structure.clone()),
+                structure,
                 "struct destination",
+                Error::InvalidStructInitializer,
             )?;
-            let layout = module
-                .structure(structure)
-                .ok_or_else(|| context.error(Error::InvalidStructInitializer))?;
             if fields.len() != layout.fields.len() {
                 return Err(context.error(Error::InvalidStructInitializer));
             }
@@ -737,25 +754,19 @@ pub(super) fn verify(
             }
         }
         Instruction::ReadAggregateField { dst, base, field } => {
-            let layout = module
-                .structure(&field.owner)
-                .ok_or_else(|| context.error(Error::InvalidField))?;
+            let layout = struct_operand(*base, &field.owner, "field base", Error::InvalidField)?;
             let target = layout
                 .fields
                 .get(field.slot)
                 .ok_or_else(|| context.error(Error::InvalidField))?;
-            exact(*base, &Ty::structure(field.owner.clone()), "field base")?;
             exact(*dst, &target.ty, "field read")?;
         }
         Instruction::WriteAggregateField { base, field, value } => {
-            let layout = module
-                .structure(&field.owner)
-                .ok_or_else(|| context.error(Error::InvalidField))?;
+            let layout = struct_operand(*base, &field.owner, "field base", Error::InvalidField)?;
             let target = layout
                 .fields
                 .get(field.slot)
                 .ok_or_else(|| context.error(Error::InvalidField))?;
-            exact(*base, &Ty::structure(field.owner.clone()), "field base")?;
             if !target.mutable {
                 return Err(context.error(Error::ReadOnlyField));
             }

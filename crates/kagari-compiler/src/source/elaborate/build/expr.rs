@@ -300,7 +300,6 @@ impl Builder<'_, '_> {
                     self.expression(base)?;
                 }
                 CheckedExprKind::Struct {
-                    declaration: selection.structure.clone(),
                     fields: selected,
                     base,
                     base_fields: selection.base_fields.clone(),

@@ -147,6 +147,7 @@ fn type_owners(
             TyKind::Host(n)
             | TyKind::NativeObject(n)
             | TyKind::Struct(n)
+            | TyKind::ValueStruct(n)
             | TyKind::Enum(n)
             | TyKind::Trait(n) => {
                 owners.insert(n.declaration.module().clone());

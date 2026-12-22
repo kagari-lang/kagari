@@ -114,6 +114,7 @@ impl NormalizeDefinitions for StructLayout {
     ) -> Result<Self, DefinitionReferenceError> {
         mapper.check()?;
         Ok(StructLayout {
+            is_value: self.is_value,
             declaration: mapper.reference(&self.declaration)?,
             arguments: map_sequence(&self.arguments, |value| {
                 (value).normalize_definitions(mapper)

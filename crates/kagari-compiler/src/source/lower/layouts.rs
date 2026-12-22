@@ -20,7 +20,7 @@ use kagari_sema::{
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::{
-    collections::{BTreeSet, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     mem, slice,
 };
 
@@ -125,11 +125,14 @@ impl Layouts {
             {
                 planner.check()?;
                 pending.push_back((
-                    Ty::structure(NominalTy {
-                        associated_types: Default::default(),
-                        declaration: structure.id.clone(),
-                        arguments: Vec::new(),
-                    }),
+                    Ty::script_struct(
+                        NominalTy {
+                            associated_types: Default::default(),
+                            declaration: structure.id.clone(),
+                            arguments: Vec::new(),
+                        },
+                        structure.is_value,
+                    ),
                     structure
                         .declaration
                         .source_location()
@@ -248,6 +251,8 @@ impl Layouts {
         self.bridges = bridges.functions.len();
         self.native_targets = planner.native_targets.len();
         self.interface_instances = planner.interface_instances.len();
+        let first = self.structures.len();
+        let mut projected = Vec::new();
         // Reuse a defining scope across adjacent layouts without pinning a row
         // for every module visited by the worklist.
         let mut defining_scope = None;
@@ -263,8 +268,11 @@ impl Layouts {
                     .with_span(span),
                 ));
             }
+            if !self.seen.insert(ty.clone()) {
+                continue;
+            }
             let catalog = match ty.kind() {
-                TyKind::Struct(nominal) | TyKind::Enum(nominal) => {
+                TyKind::Struct(nominal) | TyKind::ValueStruct(nominal) | TyKind::Enum(nominal) => {
                     let owner = nominal.declaration.module();
                     if defining_scope
                         .as_ref()
@@ -280,9 +288,6 @@ impl Layouts {
                 }
                 _ => None,
             };
-            if !self.seen.insert(ty.clone()) {
-                continue;
-            }
             planner.catalog.application_proof_owners(
                 &ty,
                 &mut self.proof_owners,
@@ -293,7 +298,7 @@ impl Layouts {
                 TyKind::Host(id) => {
                     planner.host_types.insert(id.declaration);
                 }
-                TyKind::Struct(nominal) => {
+                TyKind::Struct(nominal) | TyKind::ValueStruct(nominal) => {
                     let template = catalog
                         .and_then(|view| view.structure(&nominal.declaration))
                         .ok_or(MirLoweringError::MissingBinding("struct layout template"))?;
@@ -308,10 +313,15 @@ impl Layouts {
                         .cloned()
                         .zip(nominal.arguments.iter().cloned())
                         .collect();
+                    let mut deferred = false;
                     let mut fields = Vec::new();
                     for field in &template.fields {
                         let ty = planner.argument(&field.ty, &substitution, span)?;
-                        planner.value_type(&ty, &substitution, span)?;
+                        if field.ty.contains_projection() {
+                            // A normalized output can expand beyond the substituted input.
+                            planner.value_type(&ty, &substitution, span)?;
+                            deferred |= template.is_value;
+                        }
                         fields.push(StructFieldLayout {
                             visibility: field.visibility,
                             declaration: field.id.clone(),
@@ -321,8 +331,12 @@ impl Layouts {
                         });
                         pending.push_back((ty, site.clone()));
                     }
+                    if deferred {
+                        projected.push((self.structures.len() - first, site.clone()));
+                    }
                     let identity = planner.encode_nominal(&nominal);
                     self.structures.push(StructLayout {
+                        is_value: template.is_value,
                         declaration: identity.declaration,
                         arguments: identity.arguments,
                         fields,
@@ -360,9 +374,90 @@ impl Layouts {
                 _ => {}
             }
         }
+        if !projected.is_empty() {
+            check_projected_fields(&self.structures[first..], projected, planner)?;
+        }
         planner.span_origin = None;
         Ok(())
     }
+}
+
+// Sema already checked declaration edges. Only a normalized projection can
+// introduce a new cycle, and earlier batches are closed over all their edges.
+// Traverse just the required fields reachable from the affected applications.
+fn check_projected_fields(
+    rows: &[StructLayout],
+    roots: Vec<(usize, Site)>,
+    planner: &mut InstancePlanner<'_>,
+) -> Result<(), MirLoweringError> {
+    #[derive(Clone, Copy)]
+    enum State {
+        Unseen,
+        Visiting,
+        Done,
+    }
+
+    enum Step<'a> {
+        Enter(usize),
+        Field(&'a Ty),
+        Leave(usize),
+    }
+
+    let mut index = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        planner.check()?;
+        if row.is_value {
+            index.insert((&row.declaration, row.arguments.as_slice()), i);
+        }
+    }
+    let mut state = vec![State::Unseen; rows.len()];
+    let mut stack = Vec::new();
+    for (root, site) in roots {
+        stack.push(Step::Enter(root));
+        while let Some(step) = stack.pop() {
+            planner.check()?;
+            match step {
+                Step::Enter(i) => match state[i] {
+                    State::Done => continue,
+                    State::Visiting => {
+                        planner.span_origin = site.as_ref().map(|(origin, _)| origin.clone());
+                        let span = site.map(|(_, span)| span).unwrap_or_default();
+                        return Err(MirLoweringError::diagnostic(
+                            Diagnostic::error(DiagnosticKind::InvalidValueStruct {
+                                name: rows[i].name().unwrap_or_default().to_owned(),
+                                reason: "required fields form a value containment cycle",
+                            })
+                            .with_span(span),
+                        ));
+                    }
+                    State::Unseen => {
+                        state[i] = State::Visiting;
+                        stack.push(Step::Leave(i));
+                        stack.extend(
+                            rows[i]
+                                .fields
+                                .iter()
+                                .rev()
+                                .map(|field| Step::Field(&field.ty)),
+                        );
+                    }
+                },
+                Step::Field(ty) => match ty.kind() {
+                    TyKind::Tuple(items) => stack.extend(items.iter().rev().map(Step::Field)),
+                    TyKind::ValueStruct(owner) => {
+                        if let Some(&i) =
+                            index.get(&(&owner.declaration, owner.arguments.as_slice()))
+                        {
+                            stack.push(Step::Enter(i));
+                        }
+                    }
+                    _ => {}
+                },
+                Step::Leave(i) => state[i] = State::Done,
+            }
+        }
+    }
+    Ok(())
 }
 
 fn enum_layout(

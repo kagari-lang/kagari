@@ -49,12 +49,25 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
             .patch
             .map_or(module.vtables.len(), |patch| patch.table_count(owner));
         operands(module, tables, cancel)?;
+        // T1. Every use resolves an exact layout in its unique owner. Check
+        // categories across new applications here. P3 covers installed ones.
+        let mut categories = HashMap::new();
         for layout in &module.layouts {
             check(cancel)?;
             if !graph
                 .patch
                 .is_some_and(|patch| patch.layouts.contains(&layout.ty()))
             {
+                if let Some(item) = layout.structure() {
+                    categories
+                        .try_reserve(1)
+                        .map_err(|_| VerifyError::Limit("struct categories"))?;
+                    Rule::Type.require(
+                        *categories.entry(&item.declaration).or_insert(item.is_value)
+                            == item.is_value,
+                        "inconsistent struct category",
+                    )?;
+                }
                 definition(graph, owner, layout, cancel)?;
             }
         }
@@ -218,7 +231,7 @@ fn operands(
     for ty in &module.structures {
         check(cancel)?;
         Rule::Link.require(
-            matches!(ty.kind(), TyKind::Struct(_)) && seen.insert(ty),
+            matches!(ty.kind(), TyKind::Struct(_) | TyKind::ValueStruct(_)) && seen.insert(ty),
             "duplicate or inconsistent struct operand",
         )?;
     }
@@ -241,11 +254,19 @@ fn definition(
     let mut seen = HashSet::new();
     match &item.shape {
         Shape::Structure(layout) => {
+            Rule::Type.require(
+                layout.declaration.kind() == Some(DefinitionKind::Struct),
+                "struct declaration",
+            )?;
             if layout.fields.len() > u16::MAX as usize {
                 return Err(VerifyError::Limit("struct fields"));
             }
             for field in &layout.fields {
                 check(cancel)?;
+                Rule::Type.require(
+                    !layout.is_value || !field.mutable,
+                    "writable value struct field",
+                )?;
                 Rule::Type.require(
                     field.declaration.parent() == Some(&layout.declaration)
                         && field.declaration.kind() == Some(DefinitionKind::Field)
@@ -258,6 +279,10 @@ fn definition(
             }
         }
         Shape::Enumeration { layout, units } => {
+            Rule::Type.require(
+                layout.declaration.kind() == Some(DefinitionKind::Enum),
+                "enum declaration",
+            )?;
             if layout.variants.len() > u16::MAX as usize {
                 return Err(VerifyError::Limit("enum variants"));
             }

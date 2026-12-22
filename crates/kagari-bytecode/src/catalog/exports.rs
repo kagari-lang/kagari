@@ -30,7 +30,11 @@ fn public_type(graph: &Graph<'_>, ty: &Ty) -> bool {
             .views
             .get(view)
             .is_some_and(|item| item.access == Visibility::Public),
-        TyKind::Enum(_) | TyKind::Struct(_) | TyKind::Host(_) | TyKind::NativeObject(_) => graph
+        TyKind::Enum(_)
+        | TyKind::Struct(_)
+        | TyKind::ValueStruct(_)
+        | TyKind::Host(_)
+        | TyKind::NativeObject(_) => graph
             .layout(ty)
             .is_some_and(|item| item.access == Visibility::Public),
         _ => true,

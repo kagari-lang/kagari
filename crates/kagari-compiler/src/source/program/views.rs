@@ -120,7 +120,10 @@ impl Views {
                         .check()
                         .map_err(|_| MirLoweringError::Cancelled)?;
                     item.for_each_child(|nested| stack.push(nested.clone()));
-                    if matches!(item.kind(), TyKind::Struct(_) | TyKind::Enum(_)) {
+                    if matches!(
+                        item.kind(),
+                        TyKind::Struct(_) | TyKind::ValueStruct(_) | TyKind::Enum(_)
+                    ) {
                         requests.layout(item)?;
                     }
                 }

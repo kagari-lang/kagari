@@ -1,0 +1,147 @@
+use core::cmp::Ordering;
+
+use std::collections::{List, MutableList};
+
+mod storage {
+    use std::ops::Index;
+
+    pub value struct Sequence {
+        pub val items: Vec<i32>,
+    }
+
+    impl Index<u64> for Sequence {
+        type Output = i32;
+
+        fn index(self, index: u64) -> i32 {
+            self.items[index]
+        }
+    }
+
+    impl Iterable for Sequence {
+        type Item = i32;
+        type Iter = std::collections::VecIter<i32>;
+
+        fn iter(self) -> std::collections::VecIter<i32> {
+            self.items.iter()
+        }
+    }
+}
+
+use self::storage::Sequence;
+
+impl List<i32> for Sequence {
+    fn dyn_iter(self) -> Iterator<Item = i32> {
+        self.iter()
+    }
+
+    fn len(self) -> u64 {
+        self.items.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn get(self, index: u64) -> Option<i32> {
+        self.items.get(index)
+    }
+}
+
+impl MutableList<i32> for Sequence {
+    fn push(self, value: i32) {
+        self.items.push(value);
+    }
+
+    fn pop(self) -> Option<i32> {
+        self.items.pop()
+    }
+
+    fn insert(self, index: u64, value: i32) {
+        self.items.insert(index, value);
+    }
+
+    fn remove(self, index: u64) -> Option<i32> {
+        self.items.remove(index)
+    }
+
+    fn clear(self) {
+        self.items.clear();
+    }
+
+    fn set(self, index: u64, value: i32) {
+        self.items[index] = value;
+    }
+
+    fn sort_by(self, compare: fn(i32, i32) -> Ordering) {
+        self.items.sort_by(compare);
+    }
+}
+
+#[derive(PartialEq)]
+value struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+impl Point {
+    fn shifted(self, dx: i32) -> Point {
+        Point { x: self.x + dx, ..self }
+    }
+}
+
+fn captured() -> bool {
+    var p = Point { x: 10, y: 3 };
+    val f = || {
+        p = Point { x: 40, y: 7 };
+        2
+    };
+    p = Point { x: f(), ..p };
+    val updated = p;
+    p = Point { x: 10, y: 3 };
+    p = p.shifted(f());
+    updated == Point { x: 2, y: 7 } && p == Point { x: 12, y: 3 }
+}
+
+fn indexed() -> bool {
+    val points = [Point { x: 10, y: 3 }, Point { x: 20, y: 7 }];
+    var n = 0u64;
+    val index = || {
+        val i = n;
+        n += 1u64;
+        i
+    };
+    val delta = || {
+        n as i32
+    };
+    points[index()] = points[index()].shifted(delta());
+    val Point { x, y } = points[0];
+    x == 22 && y == 7
+}
+
+fn rebound() -> bool {
+    val a = Vec::from([1]);
+    val b = Vec::from([2]);
+    var s = Sequence { items: a };
+    val swap = || {
+        s = Sequence { items: b };
+        7
+    };
+    s.set(0, swap());
+    val first = a[0] * 10 + b[0];
+    a[0] = 1;
+    s = Sequence { items: a };
+    s[0] = swap();
+    val second = a[0] * 10 + b[0];
+    b[0] = 2;
+    s = Sequence { items: a };
+    s.items[0] = swap();
+    first == 72 && second == 17 && a[0] == 1 && b[0] == 7
+}
+
+pub fn main() -> i32 {
+    if captured() && indexed() && rebound() {
+        42
+    } else {
+        0
+    }
+}

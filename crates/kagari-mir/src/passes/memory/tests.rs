@@ -221,6 +221,7 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
     let mut module = module(blocks, types, dependency);
     let names = ["count", "next"];
     module.structures.push(StructLayout {
+        is_value: false,
         declaration: owner.declaration.clone(),
         arguments: vec![],
         fields: names
@@ -417,6 +418,7 @@ fn struct_module() -> MirModule {
     types[3] = Ty::structure(owner.clone());
     let mut module = module(vec![entry], types, dependency);
     module.structures.push(StructLayout {
+        is_value: false,
         declaration: owner.declaration.clone(),
         arguments: owner.arguments,
         fields: ["left", "right"]

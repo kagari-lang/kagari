@@ -106,7 +106,7 @@ impl FunctionLowerer<'_, '_> {
         self.planner
             .record_concrete_layout(receiver.clone(), method.request.site);
         match receiver.kind() {
-            TyKind::Struct(nominal) => {
+            TyKind::Struct(nominal) | TyKind::ValueStruct(nominal) => {
                 let contract = self
                     .catalog
                     .structure(&nominal.declaration)

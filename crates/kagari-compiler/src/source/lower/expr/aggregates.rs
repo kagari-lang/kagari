@@ -8,11 +8,10 @@ use crate::source::lower::{
     state::FunctionLowerer,
 };
 use kagari_base::identity::definition::DefinitionId;
-
 use kagari_hir::hir::ids::ExprId;
-use kagari_mir::instruction::{Instruction, MirValue, StructFieldInit};
-use kagari_sema::{callable::AppliedCallSignature, types::TyExt};
-use kagari_types::ty::TyKind;
+use kagari_mir::instruction::{AggregateFieldRef, Instruction, MirValue, StructFieldInit};
+use kagari_sema::{callable::AppliedCallSignature, types::TypeSubstitution};
+use kagari_types::ty::{NominalTy, TyKind};
 use smallvec::SmallVec;
 
 impl FunctionLowerer<'_, '_> {
@@ -69,7 +68,6 @@ impl FunctionLowerer<'_, '_> {
     pub(super) fn lower_struct_init(
         &mut self,
         expr_id: ExprId,
-        declaration: DefinitionId,
         fields: Vec<(DefinitionId, ExprId)>,
         base: Option<ExprId>,
         base_fields: Vec<DefinitionId>,
@@ -89,65 +87,90 @@ impl FunctionLowerer<'_, '_> {
                 value,
             });
         }
-        if let Some(base_id) = base {
-            let Normal(base) = self.lower_expr(base_id)? else {
+        // Evaluate even a fully overridden base, after every explicit initializer.
+        let base = if let Some(id) = base {
+            let Normal(value) = self.lower_expr(id)? else {
                 return Ok(Diverged);
             };
-            let receiver = self
-                .expression_type(base_id)
-                .ok_or(MirLoweringError::MissingExprType(base_id))?;
-            let receiver = self
-                .planner
-                .arguments(
-                    &[receiver],
-                    &self.instance.substitution,
-                    self.expression_span(base_id),
-                )?
-                .remove(0);
-            let TyKind::Struct(owner) = receiver.kind() else {
-                return Err(MirLoweringError::MissingBinding(
-                    "checked struct update base",
-                ));
-            };
-            let structure = self.planner.catalog.structure(&declaration).ok_or(
-                MirLoweringError::MissingBinding("checked struct update layout"),
-            )?;
-            let substitution = structure
-                .generic_params
-                .iter()
-                .cloned()
-                .zip(owner.arguments.iter().cloned())
-                .collect();
+            Some(value)
+        } else {
+            None
+        };
+        let ty = self.expr_semantic_type(expr_id)?;
+        let (TyKind::Struct(owner) | TyKind::ValueStruct(owner)) = ty.kind() else {
+            return Err(MirLoweringError::MissingBinding(
+                "checked struct constructor",
+            ));
+        };
+        if let Some(base) = base
+            && !base_fields.is_empty()
+        {
+            let substitution = self.struct_substitution(owner)?;
             for declaration in base_fields {
-                let field = self.aggregate_field_ref(&declaration, &receiver)?;
-                let signature =
-                    self.catalog
-                        .field(&declaration)
-                        .ok_or(MirLoweringError::MissingBinding(
-                            "checked struct update field",
-                        ))?;
-                let ty = signature.ty.substitute(&substitution);
-                let ty = self.semantic_type(&ty)?;
-                if ty.is_never() {
-                    return Ok(self.diverge());
-                }
-                let value = self.alloc_temp(ty);
-                let slot = field.slot;
-                self.emit(Instruction::ReadAggregateField {
-                    dst: value,
-                    base,
-                    field,
-                });
-                lowered_fields.push(StructFieldInit { slot, value });
+                let Normal(field) =
+                    self.read_struct_member(base, owner, &substitution, &declaration)?
+                else {
+                    return Ok(Diverged);
+                };
+                lowered_fields.push(field);
             }
         }
-        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+        let structure = owner.clone();
+        let dst = self.alloc_temp(ty);
         self.emit(Instruction::MakeStruct {
             dst,
-            structure: self.expr_nominal_instance(expr_id)?,
+            structure,
             fields: lowered_fields,
         });
         Ok(Normal(dst))
+    }
+
+    pub(super) fn struct_substitution(
+        &self,
+        owner: &NominalTy,
+    ) -> Result<TypeSubstitution, MirLoweringError> {
+        let structure = self
+            .planner
+            .catalog
+            .structure(&owner.declaration)
+            .ok_or(MirLoweringError::MissingBinding("checked struct layout"))?;
+        Ok(structure
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(owner.arguments.iter().cloned())
+            .collect())
+    }
+
+    // Both an omitted initializer and a pattern project from one applied owner.
+    pub(super) fn read_struct_member(
+        &mut self,
+        base: MirValue,
+        owner: &NominalTy,
+        substitution: &TypeSubstitution,
+        declaration: &DefinitionId,
+    ) -> Lowered<StructFieldInit> {
+        let signature = self
+            .catalog
+            .field(declaration)
+            .ok_or(MirLoweringError::MissingBinding("checked struct member"))?;
+        let ty =
+            self.planner
+                .argument(&signature.ty, substitution, self.function.debug.source_span)?;
+        if ty.is_never() {
+            return Ok(self.diverge());
+        }
+        let value = self.alloc_temp(self.planner.encode_type(&ty));
+        let slot = signature.slot;
+        self.emit(Instruction::ReadAggregateField {
+            dst: value,
+            base,
+            field: AggregateFieldRef {
+                owner: owner.clone(),
+                slot,
+            },
+        });
+        Ok(Normal(StructFieldInit { slot, value }))
     }
 
     pub(super) fn lower_host_field_read(

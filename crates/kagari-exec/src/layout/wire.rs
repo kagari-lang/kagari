@@ -126,6 +126,7 @@ impl EnumVariantLayoutRecord {
 /// File-local StructLayout facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub struct StructLayoutRecord {
+    is_value: bool,
     declaration: PortableDefinitionRef,
     #[serde(deserialize_with = "crate::decode_limits::nested")]
     arguments: Vec<WireType>,
@@ -143,6 +144,7 @@ impl StructLayoutRecord {
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
+            is_value: value.is_value,
             declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             arguments: value
                 .arguments
@@ -168,6 +170,7 @@ impl StructLayoutRecord {
     ) -> Result<StructLayout, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(StructLayout {
+            is_value: self.is_value,
             declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             arguments: self
                 .arguments

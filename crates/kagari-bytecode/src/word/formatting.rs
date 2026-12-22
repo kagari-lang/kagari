@@ -23,6 +23,7 @@ impl BuiltinFormat {
         match ty.kind() {
             TyKind::Builtin(ty) => Some(Self::Builtin { ty: *ty, debug }),
             TyKind::Struct(_)
+            | TyKind::ValueStruct(_)
             | TyKind::Enum(_)
             | TyKind::Tuple(_)
             | TyKind::Array(_)

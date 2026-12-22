@@ -9,7 +9,6 @@ use crate::{
     },
     word::{AggregateMember, Opcode},
 };
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     layout::{EnumLayout, StructFieldLayout, StructLayout},
@@ -29,18 +28,17 @@ impl<'a> Checker<'a, '_> {
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
         let (local, inputs) = if let Some(variant) = variant {
-            let enumeration = self.enum_layout(index)?;
+            let (application, enumeration) = self.enum_layout(index)?;
             let member = enumeration
                 .variants
                 .get(variant as usize)
                 .ok_or(Rule::Word.invalid("enum variant index"))?;
             (
-                self.layout
-                    .aggregate(dst, &enumeration.declaration, &enumeration.arguments)?,
+                self.layout.value(SlotBank::Ref, dst, application)?,
                 self.window_inputs(member.payload.iter(), bases, budget)?,
             )
         } else {
-            let structure = self.struct_layout(index)?;
+            let (application, structure) = self.struct_layout(index)?;
             budget.work(structure.fields.len())?;
 
             Rule::Link.require(
@@ -54,8 +52,7 @@ impl<'a> Checker<'a, '_> {
                 "struct field construction access",
             )?;
             (
-                self.layout
-                    .aggregate(dst, &structure.declaration, &structure.arguments)?,
+                self.layout.value(SlotBank::Ref, dst, application)?,
                 self.window_inputs(
                     structure.fields.iter().map(|field| &field.ty),
                     bases,
@@ -127,7 +124,7 @@ impl<'a> Checker<'a, '_> {
                 (receiver, field.ty.clone())
             }
             _ => {
-                let enumeration = self.enum_layout(index)?;
+                let (application, enumeration) = self.enum_layout(index)?;
                 let variant = |index: u32| {
                     enumeration
                         .variants
@@ -152,10 +149,7 @@ impl<'a> Checker<'a, '_> {
                         return Err(Rule::Word.invalid("enum member kind"));
                     }
                 };
-                (
-                    layout.aggregate(receiver, &enumeration.declaration, &enumeration.arguments)?,
-                    ty,
-                )
+                (layout.value(SlotBank::Ref, receiver, application)?, ty)
             }
         };
         let bank = if matches!(
@@ -184,7 +178,7 @@ impl<'a> Checker<'a, '_> {
         field: u32,
         write: bool,
     ) -> Result<(u32, &StructFieldLayout), VerifyError> {
-        let structure = self.struct_layout(index)?;
+        let (application, structure) = self.struct_layout(index)?;
         let field = structure
             .fields
             .get(field as usize)
@@ -201,13 +195,11 @@ impl<'a> Checker<'a, '_> {
                 "struct field read access"
             },
         )?;
-        let local =
-            self.layout
-                .aggregate(receiver, &structure.declaration, &structure.arguments)?;
+        let local = self.layout.value(SlotBank::Ref, receiver, application)?;
         Ok((local, field))
     }
 
-    fn struct_layout(&self, index: u32) -> Result<&'a StructLayout, VerifyError> {
+    fn struct_layout(&self, index: u32) -> Result<(&'a Ty, &'a StructLayout), VerifyError> {
         let ty = self
             .product
             .module(self.owner)
@@ -218,10 +210,11 @@ impl<'a> Checker<'a, '_> {
             .graph()
             .visible_layout(ty, self.owner)
             .and_then(LayoutDefinition::structure)
+            .map(|layout| (ty, layout))
             .ok_or(Rule::Link.invalid("private aggregate access"))
     }
 
-    fn enum_layout(&self, index: u32) -> Result<&'a EnumLayout, VerifyError> {
+    fn enum_layout(&self, index: u32) -> Result<(&'a Ty, &'a EnumLayout), VerifyError> {
         let ty = self
             .product
             .module(self.owner)
@@ -232,6 +225,7 @@ impl<'a> Checker<'a, '_> {
             .graph()
             .visible_layout(ty, self.owner)
             .and_then(LayoutDefinition::enumeration)
+            .map(|layout| (ty, layout))
             .ok_or(Rule::Link.invalid("private aggregate access"))
     }
 
@@ -274,29 +268,5 @@ impl<'a> Layout<'a> {
             return Ok((local, fields));
         }
         Err(Rule::Word.invalid("exact tuple value required"))
-    }
-
-    fn aggregate(
-        self,
-        register: u32,
-        declaration: &DefinitionId,
-        arguments: &[Ty],
-    ) -> Result<u32, VerifyError> {
-        let (local, slot) = self.local(SlotBank::Ref, register)?;
-        let matches = if let SlotType::Value(ty) = slot {
-            match (ty.kind(), declaration.kind()) {
-                (TyKind::Struct(nominal), Some(DefinitionKind::Struct))
-                | (TyKind::Enum(nominal), Some(DefinitionKind::Enum)) => {
-                    &nominal.declaration == declaration
-                        && nominal.arguments == arguments
-                        && nominal.associated_types.is_empty()
-                }
-                _ => false,
-            }
-        } else {
-            false
-        };
-        Rule::Word.require(matches, "aggregate operand exact layout type")?;
-        Ok(local)
     }
 }

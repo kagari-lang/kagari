@@ -1,6 +1,6 @@
 //! Nominal aggregate layouts used to verify field operands before bytecode emission.
 
-use crate::declarations::{TypeDef, TypeDefKind, verify::DeclarationValidationError};
+use crate::declarations::{TypeDef, verify::DeclarationValidationError};
 use crate::exec_types::PublicItem;
 use crate::exec_types::identity::last_segment;
 use crate::layout::definition::{FieldProof, enum_matches, struct_matches};
@@ -10,7 +10,7 @@ use kagari_base::{
 };
 use kagari_types::{
     language::binding,
-    ty::{Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
     variant::VariantShape,
     visibility::Visibility,
 };
@@ -46,7 +46,7 @@ pub fn local_struct_abi_matches(
     items: &[PublicItem],
     cancel: &CancellationToken,
 ) -> Result<bool, Cancelled> {
-    let templates = public_templates(items, TypeDefKind::Struct, cancel)?;
+    let templates = public_templates(items, DefinitionKind::Struct, cancel)?;
     for layout in layouts {
         cancel.check()?;
         let declaration = &layout.declaration;
@@ -73,7 +73,7 @@ pub fn local_enum_abi_matches(
     items: &[PublicItem],
     cancel: &CancellationToken,
 ) -> Result<bool, Cancelled> {
-    let templates = public_templates(items, TypeDefKind::Enum, cancel)?;
+    let templates = public_templates(items, DefinitionKind::Enum, cancel)?;
     let mut instantiated = HashSet::new();
     for layout in layouts {
         cancel.check()?;
@@ -107,7 +107,7 @@ pub fn local_enum_abi_matches(
 
 fn public_templates<'a>(
     items: &'a [PublicItem],
-    kind: TypeDefKind,
+    kind: DefinitionKind,
     cancel: &CancellationToken,
 ) -> Result<HashMap<&'a str, &'a TypeDef>, Cancelled> {
     cancel.check()?;
@@ -115,7 +115,7 @@ fn public_templates<'a>(
     for item in items {
         cancel.check()?;
         if let PublicItem::Type(ty) = item
-            && ty.kind == kind
+            && ty.kind.definition_kind() == kind
         {
             templates.insert(ty.name.as_str(), ty);
         }
@@ -303,6 +303,7 @@ pub fn validate_enum_layouts(
                 if (kind == DefinitionKind::Struct
                     && !structures.iter().any(|layout| {
                         &layout.declaration == id
+                            && layout.is_value == matches!(ty.kind(), TyKind::ValueStruct(_))
                             && (layout.arguments == instance.arguments
                                 || (!concrete && layout.accepts(&instance.arguments)))
                     }))
@@ -323,12 +324,25 @@ pub fn validate_enum_layouts(
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StructLayout {
+    /// Reconstruct the exact type constructor even for a fieldless product.
+    pub is_value: bool,
     pub declaration: DefinitionId,
     pub arguments: Vec<Ty>,
     pub fields: Vec<StructFieldLayout>,
 }
 
 impl StructLayout {
+    pub fn application(&self) -> Ty {
+        Ty::script_struct(
+            NominalTy {
+                declaration: self.declaration.clone(),
+                arguments: self.arguments.clone(),
+                associated_types: Default::default(),
+            },
+            self.is_value,
+        )
+    }
+
     pub fn name(&self) -> Option<&str> {
         self.declaration.name()
     }
@@ -393,7 +407,8 @@ pub fn validate_layouts(
                 .check()
                 .map_err(|_| LayoutValidationError::Cancelled)?;
             let field_id = &field.declaration;
-            if (field_id).parent() != Some(id)
+            if (structure.is_value && field.mutable)
+                || (field_id).parent() != Some(id)
                 || !last_segment(field_id).is_some_and(|part| {
                     part.kind == DefinitionKind::Field
                         && part.occurrence == 0

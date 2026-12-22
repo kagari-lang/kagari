@@ -471,14 +471,14 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
 
     fn layout(&mut self) -> Result<Layout, Error> {
         let ty = self.borrowed_ty()?;
-        if let TyKind::Struct(item) | TyKind::Enum(item) = ty.kind() {
+        if let TyKind::Struct(item) | TyKind::ValueStruct(item) | TyKind::Enum(item) = ty.kind() {
             self.input
                 .budget
                 .owned(size_of_val(item.arguments.as_slice()))?;
         }
         let access = self.access()?;
         let shape = match ty.kind() {
-            TyKind::Struct(item) => {
+            TyKind::Struct(item) | TyKind::ValueStruct(item) => {
                 let fields = self.list(SHORT, |r| {
                     let name = r.text()?;
                     r.input.budget.owned(name.len())?;
@@ -491,6 +491,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                     })
                 })?;
                 Shape::Structure(StructLayout {
+                    is_value: matches!(ty.kind(), TyKind::ValueStruct(_)),
                     declaration: item.declaration.clone(),
                     arguments: item.arguments.clone(),
                     fields,

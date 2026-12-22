@@ -39,7 +39,7 @@ mod source {
         evidence::code,
         program::ConstantOperand,
         program::{CompactFunction, Origin},
-        verify::{VerifiedCompactProgram, VerifyError},
+        verify::{Rule, VerifiedCompactProgram, VerifyError},
         wire,
         word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
     };
@@ -269,7 +269,8 @@ mod source {
         assert_matches!(
             VerifiedCompactProgram::new(wrong_owner, &cancel).unwrap_err(),
             VerifyError::InvalidProduct {
-                reason: "aggregate operand exact layout type",
+                rule: Rule::Word,
+                reason: "local operand exact type",
                 ..
             }
         );

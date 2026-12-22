@@ -310,6 +310,15 @@ pub(super) fn types(
         check(cancel)?;
         for layout in &part.module.layouts {
             check(cancel)?;
+            // T1 makes any one installed application a category witness.
+            if let Some(structure) = layout.structure()
+                && let Some(previous) = base.types(&structure.declaration).next()
+            {
+                Rule::Update.require(
+                    structure.is_value == matches!(previous.kind(), TyKind::ValueStruct(_)),
+                    "installed struct category change",
+                )?;
+            }
             Rule::Update.require(
                 old.layout(&layout.ty()).is_none() && permits_layout(old, layout, has_buffer),
                 "installed layout or new service",

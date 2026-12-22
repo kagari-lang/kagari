@@ -4,9 +4,9 @@ use super::{
     decode,
     decode::{Reader, Tables},
     encode,
-    io::{Budget, Input, reserve},
+    io::{Budget, Input, Output, reserve},
     relocation::Relocation,
-    types::RawTypes,
+    types::{Pool, RawTypes},
 };
 use crate::{
     artifact::{CompactArtifact, CompactArtifactError},
@@ -33,6 +33,7 @@ use proptest::{
     prelude::{ProptestConfig, any},
     prop_assert_eq, proptest,
 };
+use std::slice;
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
@@ -279,6 +280,53 @@ fn invalid_debug_cannot_spend_reflections_dictionary_allowance() {
     assert!(program.source_manifest.is_none());
     let rows = program.reflection.unwrap();
     assert_eq!(rows[0].name.as_str(), tables.strings[0].as_ref());
+}
+
+#[test]
+fn value_product_type_rows_follow_chapter_14() {
+    let bytes = [
+        6, 8, 3, 0x0f, 1, 0x18, 0, 0, 0, 0x18, 0, 1, 0, 0x18, 0, 2, 0,
+    ];
+    let cancel = CancellationToken::default();
+    let budget = Budget::new(bytes.len());
+    let owner = ModuleIdentity::root("game");
+    let root = DefinitionId::root(owner.clone()).unwrap();
+    let names = ["PlayerId", "Point", "View"];
+    let mut input = Input::new(&bytes, &cancel, &budget);
+    let types = RawTypes::read(&mut input)
+        .unwrap()
+        .resolve(
+            slice::from_ref(&owner),
+            &names.map(Into::into),
+            &budget,
+            &cancel,
+        )
+        .unwrap();
+    input.finish().unwrap();
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let mut expected = vec![
+        Ty::builtin(BuiltinType::U64),
+        i32_ty.clone(),
+        Ty::array(Box::new(i32_ty)),
+    ];
+    for name in names {
+        let id = root.child(DefinitionKind::Struct, name, 0).unwrap();
+        expected.push(Ty::value_struct(nominal(&id, &[])));
+    }
+    assert_eq!(types, expected);
+    let mut pool = Pool::default();
+    pool.modules.insert(owner, 0);
+    for ty in &expected {
+        pool.ty(ty, &cancel).unwrap();
+    }
+    let mut out = Output::new(&cancel);
+    pool.write_types(&mut out).unwrap();
+    assert_eq!(out.bytes, bytes);
+    let mut cycle = Input::new(&[1, 0x18, 0, 0, 1, 0], &cancel, &budget);
+    assert!(matches!(
+        RawTypes::read(&mut cycle),
+        Err(Error::Invalid("non-backward type edge"))
+    ));
 }
 
 #[test]

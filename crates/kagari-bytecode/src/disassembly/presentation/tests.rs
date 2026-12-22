@@ -98,6 +98,10 @@ fn nominal_categories_and_host_identity_remain_explicit() {
             "struct game::model::Item",
         ),
         (
+            Ty::value_struct(nominal(DefinitionKind::Struct)),
+            "value struct game::model::Item",
+        ),
+        (
             Ty::native_object(nominal(DefinitionKind::NativeType)),
             "native_object game::model::Item",
         ),

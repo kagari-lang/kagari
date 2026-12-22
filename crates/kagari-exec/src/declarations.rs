@@ -143,6 +143,7 @@ pub enum TypeDefKind {
     NativeStorage(NativeStorageLayout),
     /// Address-free external object identity with ownership and reflection policy.
     Host(HostTypePolicy),
+    ValueStruct,
 }
 
 impl TypeDefKind {
@@ -154,6 +155,7 @@ impl TypeDefKind {
     fn semantic(self) -> TypeKind {
         match self {
             Self::Struct => TypeKind::Struct,
+            Self::ValueStruct => TypeKind::ValueStruct,
             Self::Enum => TypeKind::Enum,
             Self::Native(constructor) => TypeKind::Native(constructor),
             Self::NativeStorage(_) => TypeKind::NativeStorage,

@@ -49,6 +49,7 @@ pub(super) fn declaration(ty: &Ty) -> Option<(&DefinitionId, &[Ty])> {
     match ty.kind() {
         TyKind::Host(item)
         | TyKind::Struct(item)
+        | TyKind::ValueStruct(item)
         | TyKind::Enum(item)
         | TyKind::NativeObject(item)
         | TyKind::Trait(item) => Some((&item.declaration, &item.arguments)),
@@ -137,6 +138,7 @@ impl Links<'_> {
                     .map_err(|_| invalid(cancel, "type identity"))?;
                 let ty = match def.kind {
                     TypeDefKind::Struct => Ty::structure(nominal(&id, &[])),
+                    TypeDefKind::ValueStruct => Ty::value_struct(nominal(&id, &[])),
                     TypeDefKind::Enum => Ty::enumeration(nominal(&id, &[])),
                     TypeDefKind::Host(_) => Ty::host(id),
                     TypeDefKind::NativeStorage(_) => Ty::native_object(nominal(&id, &[])),
@@ -197,7 +199,7 @@ impl Links<'_> {
             let local = &self.layouts[owner];
             for &item in &local.closed_structs {
                 check_cancel(cancel)?;
-                let ty = Ty::structure(nominal(&item.declaration, &item.arguments));
+                let ty = item.application();
                 types.add(&ty);
                 exact.entry(ty).or_insert(ClosedLayout::Structure(item));
             }
@@ -365,7 +367,7 @@ impl Links<'_> {
         let apply = |ty: &Ty| substitution.apply(ty, cancel).map_err(|_| invalid_shape());
         let child = |kind, name: &str| id.child(kind, name, 0).map_err(|_| invalid_shape());
         match def.kind {
-            TypeDefKind::Struct => {
+            TypeDefKind::Struct | TypeDefKind::ValueStruct => {
                 let fields = def
                     .fields
                     .iter()
@@ -380,6 +382,7 @@ impl Links<'_> {
                     })
                     .collect::<Result<_, EmitError>>()?;
                 Ok(Shape::Structure(StructLayout {
+                    is_value: def.kind == TypeDefKind::ValueStruct,
                     declaration: id.clone(),
                     arguments: args.to_vec(),
                     fields,

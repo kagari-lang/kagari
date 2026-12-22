@@ -1,0 +1,21 @@
+pub trait Source {
+    type Output;
+}
+
+pub struct Supply<T> {}
+
+mod supplier {
+    impl<T> crate::Source for crate::Supply<T> {
+        type Output = [T];
+    }
+}
+
+value struct Projected<S: Source> {
+    val data: S::Output,
+}
+
+value struct Node {
+    val next: Projected<Supply<Node>>,
+}
+
+fn main() {}

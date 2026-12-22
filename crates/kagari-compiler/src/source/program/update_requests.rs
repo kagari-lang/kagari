@@ -170,7 +170,9 @@ impl<'a> RequestQueue<'a> {
     }
 
     pub fn layout(&mut self, ty: Ty) -> Result<bool, MirLoweringError> {
-        let (TyKind::Struct(nominal) | TyKind::Enum(nominal)) = ty.kind() else {
+        let (TyKind::Struct(nominal) | TyKind::ValueStruct(nominal) | TyKind::Enum(nominal)) =
+            ty.kind()
+        else {
             return Err(MirLoweringError::MissingBinding(
                 "requested aggregate layout",
             ));

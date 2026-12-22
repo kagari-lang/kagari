@@ -108,6 +108,9 @@ static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LinkError {
+    #[error("value struct execution requires installed product storage")]
+    UnsupportedValueLayout,
+
     #[error("compact linking cancelled")]
     Cancelled,
 

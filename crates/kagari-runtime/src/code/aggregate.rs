@@ -234,6 +234,7 @@ impl AggregateContracts {
                 .layout_definition(*row)
                 .expect("verified layout definition");
             let key = match ty.kind() {
+                TyKind::ValueStruct(_) => return Err(LinkError::UnsupportedValueLayout),
                 TyKind::Struct(nominal) | TyKind::Enum(nominal) => LayoutKey {
                     declaration: nominal.declaration.clone(),
                     arguments: nominal.arguments.clone(),

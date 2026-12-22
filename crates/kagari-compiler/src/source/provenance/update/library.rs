@@ -136,7 +136,7 @@ fn derived_facts(
     };
     let invalid = DefinitionReferenceError::InvalidContract;
     match implementation.for_type.kind() {
-        TyKind::Struct(receiver) => {
+        TyKind::Struct(receiver) | TyKind::ValueStruct(receiver) => {
             let item = catalog.structure(&receiver.declaration).ok_or(invalid)?;
             let substitution = bind(&item.generic_params, &receiver.arguments);
             for field in &item.fields {

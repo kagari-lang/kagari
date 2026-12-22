@@ -3,6 +3,7 @@ mod async_cases;
 mod numeric_cases;
 mod park_cases;
 mod tail_cases;
+mod value_products;
 
 use super::{
     Budget, Site, VerifiedCompactProgram, VerifyError,
@@ -278,6 +279,7 @@ fn expanded_layout_keys_are_bounded_before_comparing_duplicate_definitions() {
         module.layouts.push(Layout {
             access: Visibility::Public,
             shape: Shape::Structure(StructLayout {
+                is_value: false,
                 declaration: declaration.clone(),
                 arguments: vec![ty],
                 fields: vec![],

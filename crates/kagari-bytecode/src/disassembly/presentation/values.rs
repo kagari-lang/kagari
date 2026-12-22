@@ -40,12 +40,14 @@ pub(in crate::disassembly) fn structure(
 ) -> io::Result<()> {
     let StructLayout {
         declaration,
+        is_value,
         arguments: types,
         fields,
     } = layout;
     writeln!(
         writer,
-        "  @{owner}:struct#{slot} {} arguments={}",
+        "  @{owner}:struct#{slot} {}{} arguments={}",
+        if *is_value { "value " } else { "" },
         context.definition(declaration),
         context.arguments(types)
     )?;

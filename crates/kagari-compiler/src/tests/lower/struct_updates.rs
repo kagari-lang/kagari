@@ -1,7 +1,12 @@
-use crate::tests::common;
-use crate::tests::common::lower_root;
+use crate::{
+    source::lower::instances::MirLoweringOptions,
+    tests::common::{self, lower_root},
+};
 use kagari_exec::abi::representation::ValueType;
-use kagari_mir::instruction::{CallTarget, Instruction, OperationResult, Terminator};
+use kagari_mir::{
+    instruction::{CallTarget, Instruction, OperationResult, Terminator},
+    passes::OptLevel,
+};
 
 #[test]
 fn struct_update_initializers_use_checked_projections_and_complete_typed_slots() {
@@ -131,5 +136,159 @@ fn main() -> P<i32> {{ {expression} }}
 
     common::compact_ok(
         "struct Cell<T> { val value: T } fn duplicate<T>(base: Cell<T>) -> Cell<T> { Cell { ..base } } fn main() -> i32 { duplicate(Cell { value: 42 }).value }",
+    );
+}
+
+#[test]
+fn value_replacement_order() {
+    let program = common::program_ok(include_str!(
+        "../../../tests/fixtures/value-replacement.kgr"
+    ));
+    let mut options = MirLoweringOptions::default();
+    for level in [OptLevel::None, OptLevel::Release] {
+        options.optimization.level = level;
+        let ir = lower_root(&program, &options).unwrap();
+        // The only branches are in the final result checks.
+        let entry = |name| {
+            let function = ir.functions.iter().find(|f| f.name == name).unwrap();
+            &function.blocks[function.entry.index()].instructions
+        };
+        captured_point(entry("captured"));
+        array_update(entry("indexed"));
+        rebound_sequence(entry("rebound"));
+    }
+}
+
+fn captured_point(instructions: &[Instruction]) {
+    let mut callbacks = Vec::new();
+    let mut snapshot = None;
+    let mut omitted = None;
+    let mut replacement = None;
+    let mut stores = Vec::new();
+    for instruction in instructions {
+        match instruction {
+            Instruction::Call {
+                callee: CallTarget::Closure { .. },
+                dst,
+                ..
+            } => {
+                callbacks.push(dst.value().unwrap());
+            }
+            Instruction::ReadCell { dst, .. } => {
+                assert_eq!(callbacks.len(), 1);
+                snapshot = Some(*dst);
+            }
+            Instruction::ReadAggregateField { dst, base, field } => {
+                assert_eq!(Some(*base), snapshot);
+                assert_eq!(field.slot, 1);
+                assert!(omitted.replace(*dst).is_none());
+            }
+            Instruction::MakeStruct { dst, fields, .. } if callbacks.len() == 1 => {
+                if stores.is_empty() {
+                    assert_eq!(fields[0].value, callbacks[0]);
+                    assert_eq!(Some(fields[1].value), omitted);
+                }
+                replacement = Some(*dst);
+            }
+            Instruction::Call {
+                callee: CallTarget::Function(_),
+                dst,
+                args,
+            } if stores.len() < 3 => {
+                assert_eq!(callbacks.len(), 2);
+                assert_eq!(Some(args[0]), snapshot);
+                assert_eq!(args[1], callbacks[1]);
+                replacement = dst.value();
+            }
+            Instruction::WriteCell { value, .. } => {
+                assert_eq!(Some(*value), replacement.take());
+                // Release can reuse the stored value instead of reading the cell.
+                snapshot = Some(*value);
+                stores.push(callbacks.len());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(stores, [1, 1, 2]);
+    assert_eq!(callbacks.len(), 2);
+}
+
+fn array_update(instructions: &[Instruction]) {
+    let mut operands = Vec::new();
+    let mut receiver = None;
+    let mut shifted = None;
+    let mut stores = 0;
+    for instruction in instructions {
+        match instruction {
+            Instruction::Call {
+                callee: CallTarget::Closure { .. },
+                dst,
+                ..
+            } => {
+                operands.push(dst.value().unwrap());
+            }
+            Instruction::ReadAggregateIndex { dst, index, .. } if stores == 0 => {
+                assert_eq!(operands.len(), 2);
+                assert_eq!(*index, operands[1]);
+                assert!(receiver.replace(*dst).is_none());
+            }
+            Instruction::Call {
+                callee: CallTarget::Function(_),
+                dst,
+                args,
+            } => {
+                assert_eq!(operands.len(), 3);
+                assert_eq!(args.as_slice(), [receiver.unwrap(), operands[2]]);
+                shifted = dst.value();
+            }
+            Instruction::WriteAggregateIndex { index, value, .. } => {
+                assert_eq!(*index, operands[0]);
+                assert_eq!(Some(*value), shifted);
+                stores += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(operands.len(), 3);
+    assert_eq!(stores, 1);
+}
+
+fn rebound_sequence(instructions: &[Instruction]) {
+    let mut events = Vec::new();
+    let mut receiver = None;
+    let mut rhs = None;
+    for instruction in instructions {
+        match instruction {
+            Instruction::ReadCell { dst, .. } => {
+                receiver = Some(*dst);
+                events.push("receiver");
+            }
+            Instruction::Call {
+                callee: CallTarget::Closure { .. },
+                dst,
+                ..
+            } => {
+                rhs = dst.value();
+                events.push("swap");
+            }
+            Instruction::ReadAggregateField { dst, base, .. } => {
+                assert_eq!(Some(*base), receiver);
+                receiver = Some(*dst);
+                events.push("items");
+            }
+            Instruction::Call { args, .. } if rhs.is_some() => {
+                assert_eq!(Some(args[0]), receiver.take());
+                assert_eq!(Some(args[2]), rhs.take());
+                events.push("set");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        events,
+        [
+            "receiver", "swap", "set", "swap", "receiver", "set", "swap", "receiver", "items",
+            "set"
+        ]
     );
 }

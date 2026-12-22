@@ -99,7 +99,7 @@ pub(super) fn resolve(
                 "installed or duplicate dispatch definition",
             )?;
             let new = match def.receiver.kind() {
-                TyKind::Struct(item) | TyKind::Enum(item) => {
+                TyKind::Struct(item) | TyKind::ValueStruct(item) | TyKind::Enum(item) => {
                     fresh.contains(&item.declaration)
                         && item.declaration.module() == &module.identity
                 }

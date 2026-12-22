@@ -159,7 +159,11 @@ fn valid_type(
         }
         match item.kind() {
             // The executable catalog validates definition contents once.
-            TyKind::Host(_) | TyKind::Enum(_) | TyKind::Struct(_) | TyKind::NativeObject(_) => {
+            TyKind::Host(_)
+            | TyKind::Enum(_)
+            | TyKind::Struct(_)
+            | TyKind::ValueStruct(_)
+            | TyKind::NativeObject(_) => {
                 if graph.layout(&item).is_none() {
                     return Ok(false);
                 }

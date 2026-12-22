@@ -173,7 +173,6 @@ pub enum CheckedExprKind {
     },
     HostRead(HostField<ExprId>),
     Struct {
-        declaration: DefinitionId,
         fields: Vec<(DefinitionId, ExprId)>,
         base: Option<ExprId>,
         base_fields: Vec<DefinitionId>,

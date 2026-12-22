@@ -373,43 +373,25 @@ impl FunctionLowerer<'_, '_> {
                 }
             }
             CheckedPatternKind::Struct(fields) => {
+                let applied = self.register_type(value)?.clone();
+                let (TyKind::Struct(owner) | TyKind::ValueStruct(owner)) = applied.kind() else {
+                    return Err(MirLoweringError::MissingBinding(
+                        "checked struct pattern type",
+                    ));
+                };
+                let substitution = self.struct_substitution(owner)?;
                 for (declaration, pattern) in fields {
                     if !self.pattern_requires_value(pattern) {
                         continue;
                     }
-                    let field_ref = self.aggregate_field_ref(&declaration, expected)?;
-                    let signature = self.catalog.field(&declaration).ok_or(
-                        MirLoweringError::MissingBinding("struct pattern field signature"),
-                    )?;
-                    let TyKind::Struct(owner) = expected.kind() else {
-                        return Err(MirLoweringError::MissingBinding(
-                            "checked struct pattern type",
-                        ));
+                    let Normal(member) =
+                        self.read_struct_member(value, owner, &substitution, &declaration)?
+                    else {
+                        return Ok(Diverged);
                     };
-                    let structure = self
-                        .planner
-                        .catalog
-                        .structure(&owner.declaration)
-                        .ok_or(MirLoweringError::MissingBinding("struct pattern layout"))?;
-                    let substitution = structure
-                        .generic_params
-                        .iter()
-                        .cloned()
-                        .zip(owner.arguments.iter().cloned())
-                        .collect();
-                    let ty = signature.ty.substitute(&substitution);
-                    let ty_concrete = self.semantic_type(&ty)?;
-                    if ty_concrete.is_never() {
-                        return Ok(self.diverge());
-                    }
-                    let member = self.alloc_temp(ty_concrete);
-                    self.emit(Instruction::ReadAggregateField {
-                        dst: member,
-                        base: value,
-                        field: field_ref,
-                    });
+                    let ty = self.register_type(member.value)?.clone();
                     let Normal(()) =
-                        self.lower_pattern_decision(pattern, member, &ty, fail, bindings)?
+                        self.lower_pattern_decision(pattern, member.value, &ty, fail, bindings)?
                     else {
                         return Ok(Diverged);
                     };

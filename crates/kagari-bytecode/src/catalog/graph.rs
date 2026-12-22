@@ -413,6 +413,7 @@ impl<'a> Graph<'a> {
             TyKind::Host(item)
             | TyKind::Enum(item)
             | TyKind::Struct(item)
+            | TyKind::ValueStruct(item)
             | TyKind::NativeObject(item) => {
                 Rule::Type.require(
                     item.associated_types.is_empty() && self.layouts.contains_key(ty),

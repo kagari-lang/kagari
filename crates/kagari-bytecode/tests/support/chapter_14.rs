@@ -2,7 +2,8 @@
 /// any encoder, assembler and source compiler.
 pub(crate) fn standalone() -> Vec<u8> {
     let doc = include_str!("../../../../docs/spec/bytecode/conformance.md");
-    let mut lines = doc.lines();
+    let (_, package) = doc.split_once("## A complete standalone package").unwrap();
+    let mut lines = package.lines();
     assert_eq!(lines.find(|line| *line == "```text"), Some("```text"));
     let mut bytes = Vec::new();
     for line in lines.take_while(|line| *line != "```") {

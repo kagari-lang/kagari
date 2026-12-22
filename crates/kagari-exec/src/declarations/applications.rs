@@ -68,7 +68,7 @@ where
             }
             remaining -= 1;
             match ty.kind() {
-                TyKind::ValueStruct(_) | TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                     return Err(TypeTransformError::InvalidContract);
                 }
                 TyKind::Projection {
@@ -113,13 +113,13 @@ where
                     }
                     pending.extend(&applied.arguments);
                 }
-                TyKind::Struct(applied) | TyKind::Enum(applied) => {
+                TyKind::Struct(applied) | TyKind::ValueStruct(applied) | TyKind::Enum(applied) => {
                     let (kind, arity) = (self.nominal)(&applied.declaration)
                         .ok_or(TypeTransformError::InvalidContract)?;
-                    let expected = if matches!(ty.kind(), TyKind::Enum(_)) {
-                        TypeDefKind::Enum
-                    } else {
-                        TypeDefKind::Struct
+                    let expected = match ty.kind() {
+                        TyKind::Enum(_) => TypeDefKind::Enum,
+                        TyKind::ValueStruct(_) => TypeDefKind::ValueStruct,
+                        _ => TypeDefKind::Struct,
                     };
                     if kind != expected
                         || arity != applied.arguments.len()

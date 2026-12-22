@@ -64,6 +64,7 @@ fn type_exports_mir_require_declaration_and_layout_authority() {
         },
         modules: vec![MirModule {
             structures: vec![StructLayout {
+                is_value: false,
                 declaration: id.clone(),
                 arguments: vec![],
                 fields: vec![],
@@ -134,6 +135,7 @@ fn type_exports_mir_require_declaration_and_layout_authority() {
             associated_types: Default::default(),
         }));
     specialized.modules[0].structures.push(StructLayout {
+        is_value: false,
         declaration: hidden.clone(),
         arguments: vec![],
         fields: vec![],

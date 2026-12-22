@@ -98,11 +98,6 @@ impl<'a> CheckedModule<'a> {
         evidence: Option<&ExecutableModule>,
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
-        if source.headers().structs.iter().any(|item| item.is_value) {
-            return Err(AdmissionError::InvalidModule(
-                "value struct execution requires product layouts",
-            ));
-        }
         let analysis = source.checked_analysis();
         for declaration in &source.headers().native_types {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;

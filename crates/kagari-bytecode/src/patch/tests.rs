@@ -115,6 +115,55 @@ fn structural_layout_vector_changes_eligibility_and_publication_identity_only() 
 }
 
 #[test]
+fn new_application_preserves_an_unreferenced_installed_struct_category() {
+    let cancel = CancellationToken::default();
+    let mut program = wire::decode(&standalone(), &cancel).unwrap();
+    program.reload = Some(Reload::default());
+    let owner = program.modules[0].identity.clone();
+    let declaration = DefinitionId::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::Struct, "Wrap", 0)
+        .unwrap();
+    let wrap = |argument, is_value| Layout {
+        access: Visibility::Public,
+        shape: Shape::Structure(StructLayout {
+            declaration: declaration.clone(),
+            arguments: vec![Ty::builtin(argument)],
+            is_value,
+            fields: vec![],
+        }),
+    };
+    let old = wrap(BuiltinType::I32, false);
+    program.modules[0].layouts.push(old.clone());
+    let initial = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let mut base = Directory::new(&initial, &cancel).unwrap().unwrap();
+    let mut patch = Patch {
+        modules: vec![Part::new(owner)],
+        ..Patch::default()
+    };
+    let encode = |patch: &Patch| patch.encode(base.predecessor(), &cancel).unwrap();
+    for argument in [BuiltinType::Bool, BuiltinType::I32] {
+        patch.modules[0].module.layouts = vec![wrap(argument, true)];
+        assert_matches!(
+            base.verify_bytes(&encode(&patch), &Script(true), false, &cancel),
+            Err(Error::Verify(VerifyError::InvalidProduct {
+                rule: Rule::Update,
+                reason: "installed struct category change",
+                ..
+            }))
+        );
+    }
+    let new = wrap(BuiltinType::Bool, false);
+    patch.modules[0].module.layouts = vec![new.clone()];
+    let linked = base
+        .verify_bytes(&encode(&patch), &Script(true), false, &cancel)
+        .unwrap();
+    base.commit(linked.extension, &cancel).unwrap();
+    assert!(base.has_layout(&old.ty()) && base.has_layout(&new.ty()));
+    assert!(!base.has_layout(&wrap(BuiltinType::Bool, true).ty()));
+}
+
+#[test]
 fn a_pruned_provider_needs_selection_even_for_a_writable_importer() {
     let cancel = CancellationToken::default();
     let mut program = wire::decode(&standalone(), &cancel).unwrap();
@@ -291,6 +340,7 @@ fn approved_first_view_checks_its_substitution_without_granting_a_module_edge() 
     let cell = Layout {
         access: Visibility::Public,
         shape: Shape::Structure(StructLayout {
+            is_value: false,
             declaration: DefinitionId::root(script.module.identity.clone())
                 .unwrap()
                 .child(DefinitionKind::Struct, "Cell", 0)
