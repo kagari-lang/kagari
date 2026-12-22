@@ -2,6 +2,7 @@
 //! These describe transient results and arguments. Heap storage is separate.
 
 use super::logical::{Applications, Component, Kind, Value};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -112,7 +113,7 @@ impl Applications {
         Ok(shape)
     }
 
-    pub(super) fn carrier(&self, value: &Value) -> Result<GroupLayout, Managed> {
+    pub(super) fn direct_carrier(value: &Value) -> Result<GroupLayout, Managed> {
         if value.demand.words() > 3 {
             return Err(Managed::WordBudget);
         }
@@ -122,16 +123,31 @@ impl Applications {
         match value.kind {
             Kind::Tuple | Kind::Product => GroupLayout::fields(&value.cases[0].fields, value.kind),
             Kind::Enum => GroupLayout::mixed_enum(value)
-                .or_else(|| WideEnum::derive(value).map(GroupLayout::Enum))
-                .or_else(|| {
-                    GroupLayout::nested(value, |ty| match self.row(ty)?.carrier {
-                        Ok(GroupLayout::Enum(inner)) => Some(inner),
-                        _ => None,
-                    })
-                }),
+                .or_else(|| WideEnum::derive(value).map(GroupLayout::Enum)),
             _ => None,
         }
         .ok_or(Managed::NoCarrier)
+    }
+
+    // A back edge through an impossible alternative can leave a legal
+    // integer child later in postorder. Only direct carriers can be
+    // children, so one pass over the complete index suffices.
+    pub(super) fn bind_nested(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        for i in 0..self.ordered.len() {
+            cancel.check()?;
+            let row = &self.ordered[i];
+            if row.value.kind == Kind::Enum
+                && row.carrier == Err(Managed::NoCarrier)
+                && let Some(group) =
+                    GroupLayout::nested(&row.value, |ty| match self.row(ty)?.carrier {
+                        Ok(GroupLayout::Enum(inner)) => Some(inner),
+                        _ => None,
+                    })
+            {
+                self.ordered[i].carrier = Ok(group);
+            }
+        }
+        Ok(())
     }
 }
 

@@ -4376,6 +4376,20 @@ mixed root ordering and inactive slots on five routes. Two Result
 captures went from 128 to 96 B and aliased tuple captures from 128
 to 64 B on the mixed factory path. Neither probe collected.
 
+**VS06 follow-up.** A second reviewer supplied a counterexample to
+strict postorder classification. Inner has an i64 and an impossible
+alternative. The latter points through (Outer, !) back to Outer, whose
+only payload is Inner. Outer can precede Inner despite having a legal
+three-word native carrier. Reproduced 2 allocations / 32 B on the
+inhibited private JIT call where the original had none. Direct candidates
+are now formed in postorder. Only unresolved enums attempt composition
+against the complete direct index in a single cancellable row pass.
+Nested carriers cannot be children. The same 598 B KBC again passed
+the three-word argument without allocation. The two-size scale probe
+retained linear child work. Added the inhabited and impossible tag
+oracle at Exec. All three logical controls, Point and i32/bool call
+probes and the four repository checks passed.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

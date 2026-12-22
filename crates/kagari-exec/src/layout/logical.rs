@@ -177,6 +177,7 @@ impl Applications {
                 builder.visit(ty)?;
             }
         }
+        builder.layouts.bind_nested(cancel)?;
         Ok(builder.layouts)
     }
 
@@ -290,7 +291,7 @@ impl Builder<'_, '_> {
                 demand,
                 states,
             };
-            let carrier = self.layouts.carrier(&value);
+            let carrier = Applications::direct_carrier(&value);
             self.layouts
                 .index
                 .insert(ty.clone(), self.layouts.ordered.len());
@@ -373,7 +374,7 @@ mod tests {
     use crate::layout::{
         EnumVariantLayout,
         frame::{Layouts, Width},
-        transport::Managed,
+        transport::{GroupLayout, Managed},
     };
     use kagari_base::{
         cancellation::CancellationToken,
@@ -507,6 +508,38 @@ mod tests {
             values.transport(&triple, true, 2),
             Err(Managed::FrameBudget)
         );
+    }
+
+    #[test]
+    fn impossible_back_edge_does_not_hide_a_wide_payload() {
+        let root = DefinitionId::root(ModuleIdentity::single_file("nested.kgr")).unwrap();
+        let mut inner = layout(
+            &root,
+            "Inner",
+            vec![vec![Ty::builtin(BuiltinType::I64)], vec![]],
+        );
+        let outer = layout(&root, "Outer", vec![vec![inner.application()]]);
+        let void = layout(
+            &root,
+            "Void",
+            vec![vec![outer.application(), Ty::builtin(BuiltinType::Never)]],
+        );
+        inner.variants[1].payload.push(void.application());
+        let key = outer.application();
+        let rows = [&inner, &outer, &void];
+        let values = Applications::derive(
+            rows.iter().map(|row| row.application()),
+            |_| None,
+            |ty| rows.into_iter().find(|row| &row.application() == ty),
+            [].into_iter(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let GroupLayout::Nested { inner, .. } = values.transport(&key, true, 3).unwrap() else {
+            panic!("the only inhabited payload is an integer");
+        };
+        assert!(inner.valid([0, 42]));
+        assert!(!inner.valid([1, 0]));
     }
 
     #[test]
