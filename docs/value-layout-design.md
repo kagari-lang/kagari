@@ -4352,6 +4352,30 @@ named values, method entries and three actual AOT controls on the
 stage commit. The remaining review finding concerns repeated child
 enumeration during transport selection.
 
+**VS06 review, nested enum scale.** The new VM compatibility lookup
+triggered a complete wide child classification per parent alternative.
+For m integer variants of Inner and n single-Inner variants of Outer this
+added m × n visits even to VM-only link. Store the carrier candidate
+or its rejection once alongside the immutable logical value, before
+inserting the postorder row. The frame consumes that row directly.
+The grouping pass and SSA checks use the existing application index.
+Deleted the grouping pass's temporary type map. A row lives with the
+sealed application table. Binding, root capacity, frame budget and
+storage eligibility remain separate.
+
+Same diagnostic configuration after the build settled, fresh stripped
+Core image, take B1(A1(40)) in a VM helper returning 42. One matched
+sample per size, equal m and n. For 4,000 the identical 80,966 B
+artifact decoded in 6.31 → 6.46 ms and linked in 40.94 → 3.69 ms.
+For 8,000 the 176,652 B artifact decoded in 12.94 → 13.16 ms and
+linked in 178.47 → 8.57 ms. This checks the first changed stage,
+without making an overall project capacity claim. Five logical and
+storage checks and nine composition/JIT controls passed, along with
+workspace acceptance. Independent capture follow-up also checked
+mixed root ordering and inactive slots on five routes. Two Result
+captures went from 128 to 96 B and aliased tuple captures from 128
+to 64 B on the mixed factory path. Neither probe collected.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

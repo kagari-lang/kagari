@@ -17,8 +17,9 @@ impl StorageLayouts {
         values: &Applications,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
-        for (ty, value) in &values.ordered {
+        for row in &values.ordered {
             cancel.check()?;
+            let (ty, value) = (&row.ty, &row.value);
             if value.kind == Kind::Product
                 && !self.entries.contains_key(ty)
                 && value.cases[0].inhabited()

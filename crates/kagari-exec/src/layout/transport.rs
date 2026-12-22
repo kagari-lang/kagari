@@ -101,28 +101,37 @@ impl Applications {
         bound: bool,
         available: usize,
     ) -> Result<GroupLayout, Managed> {
-        let value = self.get(ty).ok_or(Managed::NoLayout)?;
+        let row = self.row(ty).ok_or(Managed::NoLayout)?;
         if !bound {
             return Err(Managed::NoBinding);
         }
+        let shape = row.carrier?;
+        if shape.width() > available {
+            return Err(Managed::FrameBudget);
+        }
+        Ok(shape)
+    }
+
+    pub(super) fn carrier(&self, value: &Value) -> Result<GroupLayout, Managed> {
         if value.demand.words() > 3 {
             return Err(Managed::WordBudget);
         }
         if value.demand.roots > 1 {
             return Err(Managed::RootCapacity);
         }
-        let shape = match value.kind {
+        match value.kind {
             Kind::Tuple | Kind::Product => GroupLayout::fields(&value.cases[0].fields, value.kind),
             Kind::Enum => GroupLayout::mixed_enum(value)
                 .or_else(|| WideEnum::derive(value).map(GroupLayout::Enum))
-                .or_else(|| GroupLayout::nested(value, |ty| WideEnum::derive(self.get(ty)?))),
+                .or_else(|| {
+                    GroupLayout::nested(value, |ty| match self.row(ty)?.carrier {
+                        Ok(GroupLayout::Enum(inner)) => Some(inner),
+                        _ => None,
+                    })
+                }),
             _ => None,
         }
-        .ok_or(Managed::NoCarrier)?;
-        if shape.width() > available {
-            return Err(Managed::FrameBudget);
-        }
-        Ok(shape)
+        .ok_or(Managed::NoCarrier)
     }
 }
 

@@ -22,7 +22,7 @@ use kagari_exec::{
     ids::FunctionRef, layout::transport::GroupLayout,
 };
 use kagari_types::ty::Ty;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 /// Dynamic script suppliers keep their argument ABI and can expose a
 /// grouped result. Named handles and Native callbacks require managed
@@ -81,15 +81,7 @@ pub(super) fn analyze(
 ) -> Result<BTreeMap<usize, Frame>, Cancelled> {
     let mut frames = BTreeMap::new();
     let mut shared = Captures::default();
-    // Resolve each distinct application once for this binding pass. The
-    // component graph below decides whether an ingress and its complete
-    // use chain fit their actual frame and publication constraints.
-    let mut carriers = HashMap::new();
-    let mut shape = |ty: &Ty| {
-        *carriers
-            .entry(ty.clone())
-            .or_insert_with(|| program.applications.transport(ty, true, usize::MAX).ok())
-    };
+    let shape = |ty: &Ty| program.applications.transport(ty, true, usize::MAX).ok();
     let ingress = Ingress::collect(&program.program, cancel)?;
     let mut signatures = vec![Signature::default(); program.program.functions.len()];
     for (index, body) in program.program.functions.iter().enumerate() {

@@ -1,7 +1,10 @@
 //! Logical values in a sealed image. Paths descend through a case and
 //! field ordinal at each level. Only the selected case contributes edges.
 //! Counts are independent of any call convention or owner's vacancy code.
-use super::{EnumLayout, StructLayout};
+use super::{
+    EnumLayout, StructLayout,
+    transport::{GroupLayout, Managed},
+};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
     scalar::BuiltinType,
@@ -126,13 +129,22 @@ impl EnumLayout {
     }
 }
 
+/// The logical value and its candidate carrier share one postorder row.
+/// Binding and per-site frame capacity still belong to the consumer.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Application {
+    pub ty: Ty,
+    pub value: Value,
+    pub carrier: Result<GroupLayout, Managed>,
+}
+
 /// The verifier owns this table. Projected bodies share it for the
 /// lifetime of native compilation, including managed-only applications.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Applications {
     index: HashMap<Ty, usize>,
     // Children precede parents. Cycles and unknown edges are Indirect.
-    pub(super) ordered: Vec<(Ty, Value)>,
+    pub(super) ordered: Vec<Application>,
 }
 
 impl Applications {
@@ -169,7 +181,11 @@ impl Applications {
     }
 
     pub fn get(&self, ty: &Ty) -> Option<&Value> {
-        self.index.get(ty).map(|&i| &self.ordered[i].1)
+        self.row(ty).map(|row| &row.value)
+    }
+
+    pub(super) fn row(&self, ty: &Ty) -> Option<&Application> {
+        self.index.get(ty).map(|&i| &self.ordered[i])
     }
 }
 
@@ -268,18 +284,21 @@ impl Builder<'_, '_> {
                     states = states.combine(case.states, u128::checked_add);
                 }
             }
+            let value = Value {
+                kind,
+                cases: cases.into(),
+                demand,
+                states,
+            };
+            let carrier = self.layouts.carrier(&value);
             self.layouts
                 .index
                 .insert(ty.clone(), self.layouts.ordered.len());
-            self.layouts.ordered.push((
-                ty.clone(),
-                Value {
-                    kind,
-                    cases: cases.into(),
-                    demand,
-                    states,
-                },
-            ));
+            self.layouts.ordered.push(Application {
+                ty: ty.clone(),
+                value,
+                carrier,
+            });
         }
         Ok(())
     }

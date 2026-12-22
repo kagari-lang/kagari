@@ -147,10 +147,10 @@ impl Layouts {
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut layouts = Self::default();
-        for (ty, value) in &applications.ordered {
+        for row in &applications.ordered {
             cancel.check()?;
-            if !single.contains(ty) {
-                layouts.select(ty, value, applications, single, cancel)?;
+            if !single.contains(&row.ty) {
+                layouts.select(&row.ty, &row.value, row.carrier.ok(), single, cancel)?;
             }
         }
         Ok(layouts)
@@ -164,7 +164,7 @@ impl Layouts {
         &mut self,
         ty: &Ty,
         value: &Value,
-        applications: &Applications,
+        carrier: Option<GroupLayout>,
         single: &HashSet<Ty>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
@@ -254,13 +254,10 @@ impl Layouts {
             // Both projections use declaration order and right-align
             // payloads. A nested enum represented by a single VM slot
             // instead of a scalar group changes the bank widths.
-            let transport = applications
-                .transport(ty, true, WORDS)
-                .ok()
-                .filter(|group| {
-                    group.width() == usize::from(width.scalars)
-                        && u8::from(group.has_root()) == width.roots
-                });
+            let transport = carrier.filter(|group| {
+                group.width() == usize::from(width.scalars)
+                    && u8::from(group.has_root()) == width.roots
+            });
             self.0.insert(
                 ty.clone(),
                 Arc::new(Layout {
