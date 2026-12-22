@@ -4469,6 +4469,27 @@ completion tests passed. A CLI variant checking array and Vec identity
 alongside the marker returned 42. The site now identifies all three
 objects. The four local checks passed.
 
+**VS09 constructor work.** The VM prepared two contiguous Point inputs
+but exported them to individual heap objects, then unpacked them into
+a new scalar Vec and finally allocated Segment. With a budget for its
+four words alone, the [VM control](../crates/kagari-runtime/src/vm/tests/aggregates.rs)
+failed at the parent constructor (Heap LimitExceeded, PC 18). The
+existing frame analysis already proves ordered, untraced, contiguous
+staging. A mapped constructor with one such input per declared field,
+zero stored references and matching total width has the final tail.
+Pass it directly to the normal allocator, keeping epoch, quota, poll,
+root cleanup and the general conversion for other mappings. This also
+covers a mixed Point and PlayerId owner with inline fields.
+
+With Std, release MIR and wrapping arithmetic, diagnostic dev profile
+with entry counts, compare n=0 and n=1024 on Windows x64 as above.
+Constructing a Segment dropped from 3 / 112 B to 1 / 48 B. Array load,
+change of the first x and store dropped from 4 / 160 B to 2 / 96 B per
+iteration. The narrower owner setup went from 3 / 80 B to 1 / 32 B.
+The regression now returns [10, 3, 12, 3] in the exact parent budget.
+Mixed roots, deep nesting, stripped composition with both engines,
+live Vec controls, fixture formatting and the four local checks passed.
+
 #### Compact layout and replacement acceptance
 
 These are targets for VS05, VS06 and VS09. Record measured results

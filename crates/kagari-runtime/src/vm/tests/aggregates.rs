@@ -360,6 +360,32 @@ fn wide_field_update_does_not_alias_the_first_scalar() {
 }
 
 #[test]
+fn staged_products_fit_the_parent_allocation() {
+    let cancel = CancellationToken::default();
+    let program = compile(include_str!(
+        "../../../tests/fixtures/compact-product-fields.kgr"
+    ));
+    let segment = wire_body(&program, "segment");
+    let image = StagedProgram::link(program, &cancel).unwrap().image;
+    let bytes = GcHeap::with_limit(1024).upcoming_tail_bytes(0, 4).unwrap();
+    let mut vm = Vm::dedicated(
+        image,
+        RuntimeLimits {
+            max_heap_bytes: bytes,
+            ..RuntimeLimits::default()
+        },
+    );
+    let Value::Ref(result) = vm.run(segment, &[], &cancel).unwrap() else {
+        panic!()
+    };
+    let slot = vm.heap.root_slot(result.root()).unwrap();
+    // SAFETY: the returned segment stays rooted through this read.
+    assert_eq!(unsafe { vm.heap.scalars(slot) }.unwrap(), [10, 3, 12, 3]);
+    assert_eq!(vm.heap.live_bytes(), bytes);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+}
+
+#[test]
 fn mixed_snapshots_trace_both_neighbors_of_an_inline_product() {
     let cancel = CancellationToken::default();
     let program = compile(include_str!(

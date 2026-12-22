@@ -6,7 +6,10 @@ pub(super) mod value;
 
 use self::value::Value;
 use super::{
-    CallFrame, Execution, Fault, aggregate::require_variant, arrays::Element, scratch::Registers,
+    CallFrame, Execution, Fault,
+    aggregate::{TailAllocation, require_variant},
+    arrays::Element,
+    scratch::Registers,
 };
 use crate::{
     code::{ExecPc, PreparedFunc, aggregate::AggregateSite},
@@ -309,6 +312,25 @@ impl Execution<'_> {
         };
         let base = run.start;
         match record.dispatch {
+            Dispatch::Word(Opcode::MakeStruct) => {
+                let AggregateSite::Mapped(storage) = body.aggregate_site(record.extension().bits())
+                else {
+                    return Ok(false);
+                };
+                // One staged input per field excludes ordinary scalar arguments.
+                // With no stored edges these are all inline fields, already in
+                // declaration order in one contiguous scalar run.
+                if access.inputs.len() != storage.fields.len() || storage.counts != [0, run.len()] {
+                    return Ok(false);
+                }
+                let slot = self.construct_tail(
+                    current,
+                    [record.a(), base],
+                    TailAllocation::Struct(self.frame_lease(current).epoch()),
+                    storage.counts,
+                )?;
+                self.scratch.registers(current).refs[record.c() as usize] = slot;
+            }
             Dispatch::WideField => {
                 let AggregateSite::WideField { offset, layout } =
                     body.aggregate_site(record.extension().bits())

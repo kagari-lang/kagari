@@ -5,6 +5,16 @@ value struct Pair {
     val y: i32,
 }
 
+value struct Segment {
+    val start: Pair,
+    val end: Pair,
+}
+
+pub fn segment() -> Segment {
+    val point = Pair { x: 10, y: 3 };
+    Segment { start: point, end: Pair { x: 12, ..point } }
+}
+
 struct Counter {
     var count: i32,
 }
