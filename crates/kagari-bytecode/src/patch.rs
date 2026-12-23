@@ -38,6 +38,7 @@ use kagari_types::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    ops::Deref,
     panic,
     sync::Arc,
     thread::{self, Builder},
@@ -167,9 +168,16 @@ pub enum Error {
 pub struct Directory {
     predecessor: [u8; 32],
     overflow: OverflowPolicy,
+    contracts: Contracts,
+    storage: StorageLayouts,
+}
+
+/// Immutable slot and declaration lookup shared by rewrites and live updates.
+/// This index alone cannot verify or publish a patch.
+#[derive(Debug, Clone)]
+pub struct Contracts {
     owners: Arc<HashMap<ModuleIdentity, Owner>>,
     installed: Records,
-    storage: StorageLayouts,
 }
 
 /// Installation permissions supplied independently of the change set.
@@ -251,6 +259,43 @@ pub struct Extension {
     storage: StorageLayouts,
 }
 
+impl Deref for Directory {
+    type Target = Contracts;
+
+    fn deref(&self) -> &Contracts {
+        &self.contracts
+    }
+}
+
+impl Contracts {
+    /// Capture just the verified declarations needed for an offline rewrite.
+    pub fn for_rebuild(
+        verified: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, Error> {
+        let program = verified.program();
+        if program.reload.is_none() {
+            return Ok(None);
+        }
+        Self::capture(program, None, cancel).map(Some)
+    }
+
+    fn capture(
+        program: &CompactProgram,
+        libraries: Option<&HashSet<ModuleIdentity>>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            owners: Arc::new(directory::owners(program, libraries, cancel)?),
+            installed: Records::initial(program, cancel)?,
+        })
+    }
+
+    pub fn slot(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
+        Some(self.installed.contract(identity)?.slot)
+    }
+}
+
 impl Directory {
     /// Capture once, after independent graph admission and F6 filtering.
     pub fn new(
@@ -273,14 +318,11 @@ impl Directory {
             return Ok(None);
         }
         let digest = || codec::base(verified, cancel);
-        let records = || {
-            let owners = Arc::new(directory::owners(program, libraries, cancel)?);
-            Ok::<_, Error>((owners, Records::initial(program, cancel)?))
-        };
+        let records = || Contracts::capture(program, libraries, cancel);
         // Both passes borrow the same immutable product. Amortize an
         // optional thread only on large directories. A single large body
         // mostly costs encoding and has very few contracts to overlap.
-        let (predecessor, (owners, installed)) = if program.functions.len() >= 4096 {
+        let (predecessor, contracts) = if program.functions.len() >= 4096 {
             thread::scope(|scope| -> Result<_, Error> {
                 let Ok(worker) = Builder::new().spawn_scoped(scope, digest) else {
                     return Ok((digest()?, records()?));
@@ -297,18 +339,13 @@ impl Directory {
         Ok(Some(Self {
             predecessor,
             overflow: program.overflow,
-            owners,
-            installed,
+            contracts,
             storage: verified.storage_layouts().clone(),
         }))
     }
 
     pub fn predecessor(&self) -> [u8; 32] {
         self.predecessor
-    }
-
-    pub fn slot(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
-        Some(self.installed.contract(identity)?.slot)
     }
 
     pub fn verify_bytes(
@@ -342,7 +379,7 @@ impl Directory {
     ) -> Result<(), Error> {
         Rule::Update.require(self.predecessor == extension.base, "stale patch")?;
         check(cancel)?;
-        self.installed = extension.records;
+        self.contracts.installed = extension.records;
         self.storage = extension.storage;
         self.predecessor = extension.next;
         Ok(())

@@ -18,7 +18,7 @@ mod tests;
 
 use self::{
     CompactCodecError as Error,
-    archive::{Delivery, emit},
+    archive::{Delivery, Input, emit},
 };
 use crate::{artifact::framing, program::CompactProgram, verify::VerifiedCompactProgram};
 use kagari_base::cancellation::CancellationToken;
@@ -54,7 +54,12 @@ pub enum CompactCodecError {
 /// Encode one editable standalone package without verification. Project
 /// closures with companions use the artifact package API.
 pub fn encode(program: &CompactProgram, cancel: &CancellationToken) -> Result<Vec<u8>, Error> {
-    let mut files = archive::encode(program, Delivery::Package, archive::installed(), cancel)?;
+    let mut files = archive::encode(
+        Input::Raw(program),
+        Delivery::Package,
+        archive::installed(),
+        cancel,
+    )?;
     require(
         files.len() == 1,
         "standalone encoding requires a single delivery",

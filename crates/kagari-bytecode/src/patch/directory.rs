@@ -2,7 +2,7 @@
 //! producer-owned ordinal tables.
 
 use super::{
-    Directory, Error, Operands, Reference,
+    Contracts, Directory, Error, Operands, Reference,
     exports::Exports,
     grants::{Installed, Witness},
 };
@@ -371,7 +371,7 @@ impl Records {
     }
 }
 
-impl Directory {
+impl Contracts {
     /// Installed ordinary applications, including specializations whose
     /// last source caller disappeared. Iteration order is unspecified.
     pub fn applications(
@@ -438,7 +438,9 @@ impl Directory {
             .imports
             .contains_key(&(owner.clone(), id.clone()))
     }
+}
 
+impl Directory {
     /// Encode a checked static declaration in the same namespace as P3.
     pub fn cell_key(declaration: &DefinitionId, arguments: &[Ty]) -> Result<Key, Error> {
         Ok(Key {
@@ -476,7 +478,7 @@ mod tests {
             ..Patch::default()
         };
         // Model the preceding slots without allocating their unrelated contracts.
-        directory.installed.slots = u32::MAX as usize;
+        directory.contracts.installed.slots = u32::MAX as usize;
         let last = body("last");
         let add = patch(Function::Add(last.clone()));
         let verified = directory

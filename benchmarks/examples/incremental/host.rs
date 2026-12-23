@@ -37,7 +37,7 @@ pub(super) fn run(source: &SourceSession, cancel: &CancellationToken, samples: u
         .bind_host_contract("api", narrow.host_contract().unwrap().clone(), cancel)
         .unwrap();
     let valid = queries(&original, inputs, &[]).unwrap();
-    let bytes = valid.artifact.to_bytes(cancel).unwrap();
+    let bytes = valid.artifact().to_bytes(cancel).unwrap();
     let program = narrow.load_bytes(&bytes).unwrap();
     let entry = program.bind::<(), i32>("main").unwrap();
     assert_eq!(program.actor().call(entry, ()).unwrap(), 42);

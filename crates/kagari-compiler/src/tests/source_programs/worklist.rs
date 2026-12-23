@@ -14,11 +14,11 @@ use crate::bytecode::compact_emit::emit_with_jobs;
 use crate::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
-    program::{SourceProgramError, lower_program, prepare_program},
-    reuse::{self, Previous},
+    program::{lower_program, prepare_program},
+    reuse::{self, Previous, Record},
     work_metrics::{self, Snapshot},
 };
-use crate::tests::common::{bare_compilation, compilation};
+use crate::tests::common::{bare_compilation, body_session, compilation};
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem},
@@ -276,16 +276,18 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     // cancels at the optimization boundary. Retry with the same checked input.
     let stop = MirLoweringOptions::default();
     assert!(matches!(
-        prepare_program(&input, &stop, jobs, Some(&|| stop.cancel.cancel())),
-        Err(SourceProgramError::Verification(ProgramError {
+        prepare_program(&input, &stop, jobs)
+            .unwrap()
+            .verify(Some(&|| stop.cancel.cancel())),
+        Err(ProgramError {
             kind: ProgramErrorKind::Cancelled,
             ..
-        }))
+        })
     ));
     work_metrics::reset();
-    let candidate = prepare_program(&input, &options, jobs, None)
+    let candidate = prepare_program(&input, &options, jobs)
         .unwrap()
-        .verify(jobs, cancel)
+        .verify(None)
         .unwrap();
     let counts = work_metrics::snapshot();
     let emitted = emit_with_jobs(&candidate, OptLevel::None, jobs, cancel).unwrap();
@@ -425,24 +427,17 @@ fn closed_edits_rebuild_pools_and_leave_demand_changes_to_the_scheduler() {
         let checked = checked(&sources, root);
         let mut program = compilation(&checked);
         let fresh = artifact_bytes(&lower_program(&program, &options).unwrap(), cancel);
-        let previous = Previous {
-            inputs: &inputs,
-            root: &bytes,
-            ..Default::default()
-        };
+        let previous = Previous::new(&inputs, &bytes, &[], None, cancel);
+        let session = body_session(&program, cancel);
         if hit && literal == "111i64" {
             for (data, image) in [
                 (&inputs[..], fresh.as_slice()),
                 (&inputs[..inputs.len() - 1], bytes.as_slice()),
                 (&inputs[..], &bytes[..bytes.len() - 1]),
             ] {
-                let invalid = Previous {
-                    inputs: data,
-                    root: image,
-                    ..Default::default()
-                };
+                let invalid = Previous::new(data, image, &[], None, cancel);
                 assert!(
-                    reuse::rebuild(&mut program, &options, &[1; 32], invalid, || {}, || {})
+                    reuse::rebuild(&mut program, &options, &session, invalid, || {}, || {})
                         .unwrap()
                         .1
                         .is_none()
@@ -451,7 +446,7 @@ fn closed_edits_rebuild_pools_and_leave_demand_changes_to_the_scheduler() {
         }
         work_metrics::reset();
         let (next, result) =
-            reuse::rebuild(&mut program, &options, &[1; 32], previous, || {}, || {}).unwrap();
+            reuse::rebuild(&mut program, &options, &session, previous, || {}, || {}).unwrap();
         assert_eq!(result.is_some(), hit, "{literal}, {formula}");
         if let Some(output) = result {
             assert_eq!(work_metrics::snapshot().bodies, 2);
@@ -465,11 +460,9 @@ fn closed_edits_rebuild_pools_and_leave_demand_changes_to_the_scheduler() {
             );
         }
         (inputs, bytes) = (
-            next.bind(
-                &CompactArtifact::from_bytes(&fresh, cancel).unwrap(),
-                cancel,
-            )
-            .unwrap(),
+            Record::bind(&mut Some(next), &fresh, &[], cancel)
+                .unwrap()
+                .unwrap(),
             fresh,
         );
     }

@@ -2,13 +2,24 @@
 
 use crate::source::{
     admission::CheckedCompilation,
-    lower::{MirLoweringError, instances::MirLoweringOptions},
+    lower::{BoxingProofs, MirLoweringError, instances::MirLoweringOptions},
     program::{scheduler::Scheduler, update_requests::RequestQueue},
 };
-use kagari_base::{identity::ModuleIdentity, observe};
-use kagari_bytecode::patch::Directory;
-use kagari_exec::updates::UpdateError;
-use kagari_mir::program::{MirChanges, PreparedProgram, ProgramError, VerifiedMirProgram};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+    observe,
+};
+use kagari_bytecode::patch::Contracts;
+use kagari_exec::{
+    exec_types::ConcreteFunctionIdentity, source::manifest::SourceManifest, updates::UpdateError,
+};
+use kagari_mir::{
+    passes::PassOptions,
+    program::{
+        MirChanges, ProgramError, VerifiedMirProgram, records::MirProgram, updates::EvidenceInputs,
+    },
+};
 use kagari_sema::program::update::SourceChanges;
 
 use std::num::NonZeroUsize;
@@ -54,7 +65,7 @@ impl From<ProgramError> for SourceProgramError {
 pub fn lower_changes(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    base: &Directory,
+    base: &Contracts,
     changes: &SourceChanges,
 ) -> Result<MirChanges, SourceProgramError> {
     changes::lower(program, options, base, changes)
@@ -65,13 +76,25 @@ pub fn lower_program(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
-    let prepared = prepare_program(program, options, NonZeroUsize::MIN, None)?;
+    let prepared = prepare_program(program, options, NonZeroUsize::MIN)?;
     #[cfg(test)]
     let started = Instant::now();
-    let result = prepared.verify(NonZeroUsize::MIN, &options.cancel)?;
+    let result = prepared.verify(None)?;
     #[cfg(test)]
     crate::source::work_metrics::candidate_work(started.elapsed());
     Ok(result)
+}
+
+/// Owned lowering results. The caller may release checked inputs before
+/// building update evidence and verifying the executable.
+pub struct PreparedProgram {
+    input: MirProgram<EvidenceInputs>,
+    manifest: SourceManifest,
+    source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
+    boxing_proofs: Vec<BoxingProofs>,
+    optimization: PassOptions,
+    cancel: CancellationToken,
+    jobs: NonZeroUsize,
 }
 
 /// Finish all source-dependent work before verifying and linking owned MIR.
@@ -79,7 +102,6 @@ pub fn prepare_program(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
     jobs: NonZeroUsize,
-    before_optimization: Option<&dyn Fn()>,
 ) -> Result<PreparedProgram, SourceProgramError> {
     let _stage = observe::span("instances.plan");
     let root = program.root().clone();
@@ -115,7 +137,7 @@ pub fn prepare_program(
     let frozen = scheduler.finish()?;
     drop(_stage);
     let _candidate = observe::span("mir.candidate");
-    let candidate = candidate::build(frozen, inputs, before_optimization)?;
+    let candidate = candidate::build(frozen, inputs, jobs)?;
     #[cfg(test)]
     crate::source::work_metrics::candidate_work(candidate_start.elapsed());
     Ok(candidate)

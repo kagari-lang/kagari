@@ -97,7 +97,7 @@ impl Benchmark {
         println!("setup,source_ns={source_ns},engine_ns={engine_ns}");
         let baseline = capture(&Edit::Unchanged.tree(&cancel), &cancel);
         let initial = queries(&source.new_session(), input(&baseline), &[]).unwrap();
-        let application = initial.artifact.to_application_bytes(&cancel).unwrap();
+        let application = initial.artifact().to_application_bytes(&cancel).unwrap();
         let previous = [initial.generation.unwrap().bytes];
         Self {
             source,
@@ -186,7 +186,7 @@ impl Benchmark {
             });
             assert_eq!(product.fingerprint, fingerprint);
             assert!(
-                product.artifact.to_application_bytes(cancel).unwrap() == expected,
+                product.artifact().to_application_bytes(cancel).unwrap() == expected,
                 "query result diverged from fresh build"
             );
             let generation = product.generation.unwrap();

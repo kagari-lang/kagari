@@ -1,9 +1,11 @@
 //! Encode and admit a root and its exact ordered suppliers before publication.
 
 use crate::{CliError, embedding_error};
-use kagari::error::EmbeddingError;
+use kagari::{engine::source::driver::incremental::PackageProduct, error::EmbeddingError};
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
-use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact, verify_delivery};
+use kagari_bytecode::artifact::{
+    ArtifactKind, CompactArtifact, CompactArtifactError, verify_delivery,
+};
 use kagari_package::snapshot::ProgramInputs;
 use std::{collections::BTreeMap, num::NonZeroUsize};
 
@@ -27,10 +29,10 @@ impl Encoded {
 impl Delivery {
     pub fn project(
         inputs: &ProgramInputs,
-        artifact: &CompactArtifact,
+        product: &mut PackageProduct,
         kind: ArtifactKind,
         cancel: &CancellationToken,
-    ) -> Result<Encoded, CliError> {
+    ) -> Result<(Encoded, Option<Vec<u8>>), CliError> {
         let captured: BTreeMap<_, _> = inputs
             .packages()
             .keys()
@@ -42,14 +44,16 @@ impl Delivery {
             })
             .collect();
         let delivery = Self::encode(
-            artifact,
+            product.artifact(),
             kind,
             &inputs.root().family.package_id(),
             &captured,
             cancel,
         )?;
-        delivery.verify(kind, Some(artifact), NonZeroUsize::MIN, cancel)?;
-        Ok(Encoded(kind, delivery))
+        let record = delivery.admit(kind, cancel, |deps| {
+            product.verify_export(&delivery.root, deps, cancel)
+        })?;
+        Ok((Encoded(kind, delivery), record))
     }
 
     pub fn encode(
@@ -104,22 +108,32 @@ impl Delivery {
         jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Result<(), CliError> {
+        self.admit(kind, cancel, |deps| match original {
+            Some(original) => original
+                .verify_export(&self.root, deps, cancel)
+                .map(|(kind, _)| (kind, ())),
+            None => verify_delivery(&self.root, deps, jobs, cancel).map(|(kind, _)| (kind, ())),
+        })
+    }
+
+    fn admit<T>(
+        &self,
+        kind: ArtifactKind,
+        cancel: &CancellationToken,
+        verify: impl FnOnce(&[&[u8]]) -> Result<(ArtifactKind, T), CompactArtifactError>,
+    ) -> Result<T, CliError> {
         let _stage = observe::span("delivery.verify");
         let deps: Vec<_> = self
             .dependencies
             .iter()
             .map(|(_, bytes)| bytes.as_slice())
             .collect();
-        let actual = if let Some(original) = original {
-            original.verify_export(&self.root, &deps, cancel)
-        } else {
-            verify_delivery(&self.root, &deps, jobs, cancel).map(|(kind, _)| kind)
-        }
-        .map_err(|error| failure(cancel, format!("invalid build delivery: {error}")))?;
+        let (actual, result) = verify(&deps)
+            .map_err(|error| failure(cancel, format!("invalid build delivery: {error}")))?;
         if actual != kind {
             return Err(CliError::message(1, "unexpected build delivery kind"));
         }
-        Ok(())
+        Ok(result)
     }
 
     /// Replay bytecode only after admitting the entire supplier pool. Recover

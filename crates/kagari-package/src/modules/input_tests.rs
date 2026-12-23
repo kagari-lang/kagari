@@ -18,6 +18,47 @@ use rstest::rstest;
 use std::{fs, num::NonZeroUsize, sync::Arc};
 use support::{link_directory, scratch};
 
+// One helper must still serve the earlier subtree after a later read panics.
+#[test]
+#[should_panic(expected = "failed sibling read")]
+fn pending_sibling_panic_does_not_strand_a_nested_reader() {
+    struct Reader;
+
+    impl SourceInput for Reader {
+        fn concurrent(&self) -> Option<(&(dyn SourceInput + Sync), NonZeroUsize)> {
+            Some((self, NonZeroUsize::new(2).unwrap()))
+        }
+
+        fn read(
+            &self,
+            path: &str,
+            _: usize,
+            _: &CancellationToken,
+        ) -> Result<Option<SourceText>, PackageError> {
+            if path == "bad.kgr" {
+                panic!("failed sibling read");
+            }
+            Ok((path == "lib.kgr").then(|| SourceText {
+                key: path.to_owned(),
+                origin: path.to_owned(),
+                text: format!(
+                    "mod a {{ {} }} mod bad; {}",
+                    (0..8).map(|i| format!("mod c{i};")).collect::<String>(),
+                    (0..6).map(|i| format!("mod b{i};")).collect::<String>()
+                )
+                .into(),
+            }))
+        }
+    }
+
+    let _ = ModuleDiscovery::load(
+        &Reader,
+        "lib.kgr",
+        ModuleLimits::default(),
+        &CancellationToken::default(),
+    );
+}
+
 #[test]
 fn declared_module_tree_retains_physical_bindings_and_counts_inline_modules() {
     let input = support::sources(&[

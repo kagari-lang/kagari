@@ -8,7 +8,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, check_cancel},
     },
 };
-use kagari_bytecode::patch::Directory;
+use kagari_bytecode::patch::Contracts;
 use kagari_exec::exports::{ExportNamespace, ProgramExports, TypeExport};
 use kagari_sema::program::{
     exports::{ExportNamespace as SourceNamespace, TypeExport as SourceTypeExport},
@@ -36,7 +36,7 @@ pub(super) fn lower(
 pub(super) fn for_changes<'a>(
     program: &CheckedCompilation<'_>,
     products: impl Iterator<Item = ModuleLoweringProducts<'a>>,
-    base: &Directory,
+    base: &Contracts,
     changes: &SourceChanges,
     cancel: &CancellationToken,
 ) -> Result<ProgramExports, DefinitionReferenceError> {

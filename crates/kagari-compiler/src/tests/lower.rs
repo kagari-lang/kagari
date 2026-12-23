@@ -10,7 +10,7 @@ use crate::{
             optimize_module,
         },
         program::{SourceProgramError, lower_program, prepare_program},
-        reuse::{self, Previous},
+        reuse::{self, Previous, Record},
     },
     tests::{common, standard},
 };
@@ -607,15 +607,12 @@ fn foreign_fork_charges_shared_scope_in_order_after_deduplication() {
             let mut program = compilation(&analyzed);
             // Adding a generic demand to the tail invalidates the entire
             // archived prefix before the scheduler charges any ancestry.
+            let session = common::body_session(&program, &cancel);
             let (record, output) = reuse::rebuild(
                 &mut program,
                 &Default::default(),
-                &[0; 32],
-                Previous {
-                    inputs: &previous,
-                    root: &image,
-                    ..Default::default()
-                },
+                &session,
+                Previous::new(&previous, &image, &[], None, &cancel),
                 || {},
                 || {},
             )
@@ -627,17 +624,17 @@ fn foreign_fork_charges_shared_scope_in_order_after_deduplication() {
                     &program,
                     &Default::default(),
                     NonZeroUsize::new(jobs).unwrap(),
-                    None,
                 );
                 if !overflow {
-                    let ready = result.unwrap();
+                    let mir = result.unwrap().verify(None).unwrap();
                     if jobs == 1 {
-                        let mir = ready.verify(NonZeroUsize::MIN, &cancel).unwrap();
                         let compact = compact_emit::emit(&mir, &cancel).unwrap();
                         let verified = VerifiedCompactProgram::new(compact, &cancel).unwrap();
                         let artifact = CompactArtifact::from_verified(verified, &cancel).unwrap();
-                        previous = record.take().unwrap().bind(&artifact, &cancel).unwrap();
                         image = artifact.to_application_bytes(&cancel).unwrap();
+                        previous = Record::bind(&mut record, &image, &[], &cancel)
+                            .unwrap()
+                            .unwrap();
                     }
                     continue;
                 }
@@ -680,7 +677,7 @@ fn independent_lowering_failures_select_the_first_module() {
         let Err(SourceProgramError::Lowering {
             module,
             error: MirLoweringError::Diagnostic(diagnostic),
-        }) = prepare_program(&program, &options, NonZeroUsize::new(jobs).unwrap(), None)
+        }) = prepare_program(&program, &options, NonZeroUsize::new(jobs).unwrap())
         else {
             panic!("both modules exceed the type node limit")
         };

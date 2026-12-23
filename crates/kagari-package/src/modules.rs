@@ -5,7 +5,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentityError},
     observe,
-    parallel::{run_workers, worker_count},
+    parallel::with_helpers,
 };
 use kagari_source::{
     diagnostic::Diagnostic,
@@ -16,10 +16,15 @@ use kagari_syntax::{
     parser::{Parse, ParseOptions, parse},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     num::NonZeroUsize,
     ops::Range,
-    sync::{Arc, Mutex},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
 };
 
 /// One immutable source acquired from an approved input root.
@@ -38,7 +43,7 @@ pub struct SourceText {
 /// allocating the complete file. Absence is `None`; access and decoding errors must
 /// not be reported as absence. Reading has no script-visible execution side effects.
 pub trait SourceInput {
-    /// Opt in to concurrent reads of declared siblings. The returned reader
+    /// Permit reads to overlap child discovery and parse handoff. The reader
     /// must enforce the same path, size and identity rules as this input.
     fn concurrent(&self) -> Option<(&(dyn SourceInput + Sync), NonZeroUsize)> {
         None
@@ -367,7 +372,7 @@ impl ModuleDiscovery {
             .and_then(|source| {
                 let source =
                     source.ok_or_else(|| PackageError::input(&root, "missing root module"))?;
-                loader.file(Vec::new(), &root, path::parent(&root), source, None)
+                loader.file(Vec::new(), &root, path::parent(&root), source, None, None)
             });
         loader.retain(result)?;
         loader.discovery.logical_count = loader.seen.len();
@@ -407,15 +412,24 @@ struct Siblings<'a> {
     cancel: &'a CancellationToken,
 }
 
-struct Child<'a> {
-    name: &'a str,
+type External = Result<(String, SourceText, Option<Parse>), PackageError>;
+
+struct Readers {
+    send: Sender<Request>,
+    width: usize,
+}
+
+struct Request {
+    file: String,
+    name: String,
     directory: String,
-    content: ChildContent<'a>,
+    reply: Sender<thread::Result<External>>,
 }
 
 enum ChildContent<'a> {
     Inline(&'a ModuleDeclarations),
-    External(String, SourceText, Option<Parse>),
+    External(External),
+    Pending(Receiver<thread::Result<External>>),
 }
 
 impl Loader<'_> {
@@ -447,6 +461,7 @@ impl Loader<'_> {
         directory: &str,
         source: SourceText,
         prepared: Option<Parse>,
+        readers: Option<&Readers>,
     ) -> Result<(), PackageError> {
         self.reserve(&module, file)?;
         Arc::make_mut(&mut self.discovery.tree)
@@ -475,7 +490,7 @@ impl Loader<'_> {
         Arc::make_mut(&mut self.discovery.tree)
             .files
             .insert(file.into(), source);
-        self.items(&outline.declarations, &module, file, directory)?;
+        self.items(&outline.declarations, &module, file, directory, readers)?;
         if self.retain_declarations {
             self.discovery.outlines.insert(file.into(), outline);
         }
@@ -528,6 +543,7 @@ impl Loader<'_> {
         parent: &[String],
         file: &str,
         directory: &str,
+        readers: Option<&Readers>,
     ) -> Result<(), PackageError> {
         if items.0.is_empty() {
             return Ok(());
@@ -536,6 +552,45 @@ impl Loader<'_> {
         let parent_bytes = parent.iter().map(String::len).sum::<usize>();
         let cancel = self.cancel;
         let limit = self.max_file_bytes();
+        // Start only for a wide frontier. The caller publishes in DFS
+        // order while the same helpers read this list and its descendants.
+        if readers.is_none()
+            && items.0.len() >= 8
+            && let Some((reader, jobs)) = input.concurrent()
+        {
+            let (send, queue) = mpsc::channel::<Request>();
+            let queue = Mutex::new(queue);
+            return with_helpers(
+                jobs,
+                jobs.get(),
+                || loop {
+                    let next = queue.lock().unwrap().recv();
+                    let Ok(request) = next else { break };
+                    // The next DFS child may still need this helper before
+                    // the caller reaches a panicking sibling.
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        external(
+                            reader,
+                            &request.file,
+                            &request.name,
+                            &request.directory,
+                            limit,
+                            cancel,
+                            true,
+                        )
+                    }));
+                    let _ = request.reply.send(result);
+                },
+                move |count| {
+                    let readers = Readers {
+                        send,
+                        width: count + 1,
+                    };
+                    self.items(items, parent, file, directory, Some(&readers))
+                },
+            )
+            .0;
+        }
         let origin = self.discovery.tree.files[file].origin.clone();
         let siblings = Siblings {
             parent_bytes,
@@ -545,49 +600,37 @@ impl Loader<'_> {
             limit,
             cancel,
         };
-        let mut publish = |result: Result<Child<'_>, PackageError>| {
-            let result = result.and_then(|child| {
+        let active = readers.filter(|_| items.0.len() >= 8);
+        let width = active.map_or(1, |r| r.width);
+        let sender = active.filter(|r| r.width > 1).map(|r| &r.send);
+        let mut children = items
+            .0
+            .iter()
+            .map(|decl| siblings.child(input, decl, sender));
+        // Bound outstanding reads and unpublished parses by the same
+        // frontier width even for repeated or aliased module declarations.
+        let mut ready = VecDeque::from_iter(children.by_ref().take(width));
+        while let Some(child) = ready.pop_front() {
+            cancel.check()?;
+            let result = child.and_then(|(name, directory, content)| {
                 let mut module = parent.to_vec();
-                module.push(child.name.to_owned());
-                match child.content {
+                module.push(name.to_owned());
+                let external = match content {
                     ChildContent::Inline(block) => {
                         self.reserve(&module, file)?;
-                        self.items(block, &module, file, &child.directory)
+                        return self.items(block, &module, file, &directory, readers);
                     }
-                    ChildContent::External(path, source, parsed) => {
-                        self.file(module, &path, &child.directory, source, parsed)
-                    }
-                }
+                    ChildContent::External(result) => result,
+                    ChildContent::Pending(receiver) => receiver
+                        .recv()
+                        .expect("source reader stopped")
+                        .unwrap_or_else(|panic| resume_unwind(panic)),
+                };
+                let (path, source, parsed) = external?;
+                self.file(module, &path, &directory, source, parsed, readers)
             });
-            self.retain(result)
-        };
-        // Stage at most one parse per worker. Join before DFS so child
-        // frontiers can use the same budget. Publish syntax only after the
-        // logical and physical duplicate checks in file().
-        if items.0.len() >= 8
-            && let Some((reader, jobs)) = input.concurrent()
-        {
-            let width = worker_count(jobs, items.0.len());
-            for group in items.0.chunks(width) {
-                let mut ready = Vec::from_iter(group.iter().map(|_| None));
-                let queue = Mutex::new(group.iter().zip(&mut ready));
-                run_workers(jobs, group.len(), || {
-                    loop {
-                        let Some((decl, out)) = queue.lock().unwrap().next() else {
-                            break;
-                        };
-                        *out = Some(siblings.child(reader, decl, true));
-                    }
-                });
-                for child in ready {
-                    cancel.check()?;
-                    publish(child.expect("sibling read"))?;
-                }
-            }
-        } else {
-            for declaration in &items.0 {
-                publish(siblings.child(input, declaration, false))?;
-            }
+            self.retain(result)?;
+            ready.extend(children.next());
         }
         Ok(())
     }
@@ -609,8 +652,8 @@ impl Siblings<'_> {
         &self,
         input: &dyn SourceInput,
         declaration: &'a Declaration,
-        prepare: bool,
-    ) -> Result<Child<'a>, PackageError> {
+        helper: Option<&Sender<Request>>,
+    ) -> Result<(&'a str, String, ChildContent<'a>), PackageError> {
         let Self {
             parent_bytes,
             file,
@@ -634,39 +677,61 @@ impl Siblings<'_> {
         let directory = path::join(directory, name, file)?;
         let content = if let Some(block) = &declaration.inline {
             ChildContent::Inline(block)
+        } else if let Some(sender) = helper {
+            let (reply, pending) = mpsc::channel();
+            sender
+                .send(Request {
+                    file: file.to_owned(),
+                    name: name.to_owned(),
+                    directory: directory.clone(),
+                    reply,
+                })
+                .expect("source readers stopped");
+            ChildContent::Pending(pending)
         } else {
-            let flat = format!("{directory}.kgr");
-            let nested = format!("{directory}/mod.kgr");
-            let (file, source) = match (
-                input.read(&flat, limit, cancel)?,
-                input.read(&nested, limit, cancel)?,
-            ) {
-                (Some(source), None) => (flat, source),
-                (None, Some(source)) => (nested, source),
-                (Some(_), Some(_)) => {
-                    return Err(PackageError::input(
-                        file,
-                        format!("ambiguous module {name}: both {flat} and {nested} exist"),
-                    ));
-                }
-                (None, None) => {
-                    return Err(PackageError::input(
-                        file,
-                        format!("missing module {name}: expected {flat} or {nested}"),
-                    ));
-                }
-            };
-            let parsed = (prepare && source.text.len() <= limit)
-                .then(|| inspect_parse(&source, cancel))
-                .transpose()?;
-            ChildContent::External(file, source, parsed)
+            ChildContent::External(external(
+                input, file, name, &directory, limit, cancel, false,
+            ))
         };
-        Ok(Child {
-            name,
-            directory,
-            content,
-        })
+        Ok((name, directory, content))
     }
+}
+
+fn external(
+    input: &dyn SourceInput,
+    file: &str,
+    name: &str,
+    directory: &str,
+    limit: usize,
+    cancel: &CancellationToken,
+    prepare: bool,
+) -> External {
+    cancel.check()?;
+    let flat = format!("{directory}.kgr");
+    let nested = format!("{directory}/mod.kgr");
+    let (file, source) = match (
+        input.read(&flat, limit, cancel)?,
+        input.read(&nested, limit, cancel)?,
+    ) {
+        (Some(source), None) => (flat, source),
+        (None, Some(source)) => (nested, source),
+        (Some(_), Some(_)) => {
+            return Err(PackageError::input(
+                file,
+                format!("ambiguous module {name}: both {flat} and {nested} exist"),
+            ));
+        }
+        (None, None) => {
+            return Err(PackageError::input(
+                file,
+                format!("missing module {name}: expected {flat} or {nested}"),
+            ));
+        }
+    };
+    let parsed = (prepare && source.text.len() <= limit)
+        .then(|| inspect_parse(&source, cancel))
+        .transpose()?;
+    Ok((file, source, parsed))
 }
 
 fn inspect_parse(source: &SourceText, cancel: &CancellationToken) -> Result<Parse, PackageError> {

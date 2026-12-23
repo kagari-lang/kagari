@@ -13,7 +13,7 @@ use crate::{
     verify::{VerifiedCompactProgram, VerifyError},
     wire::{
         CompactCodecError,
-        archive::{self, Catalog, Delivery},
+        archive::{self, Catalog, Delivery, Input},
     },
     word::{Opcode, Operands, decode_at, encode},
 };
@@ -271,7 +271,8 @@ fn platform_checks_never_cover_a_changed_realization_under_the_same_contract() {
     let supplier = || Catalog::new(&[("core", &image)]);
     let warm = supplier();
     let encode = |graph: &CompactProgram| {
-        let mut files = archive::encode(graph, Delivery::Package, &warm, &cancel).unwrap();
+        let mut files =
+            archive::encode(Input::Raw(graph), Delivery::Package, &warm, &cancel).unwrap();
         framing::encode(files.remove(0).bytes, None, &cancel).unwrap()
     };
     let original = encode(&program);

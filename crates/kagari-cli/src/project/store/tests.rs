@@ -2,7 +2,7 @@ use super::{MANIFEST, OWNER, Owner, Sessions, Target, clean, digest, sessions};
 use crate::{
     args::{ProjectArgs, ScriptBuild},
     checking,
-    compact::{export_artifact, source_session},
+    compact::source_session,
     delivery::Delivery,
     progress::Request,
     project::{Acquisition, tests::fixture},
@@ -20,11 +20,16 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let acquired = Acquisition::load(&Default::default(), &workspace, &request, true).unwrap();
     let inputs = acquired.project.roots["app"].program.as_ref().unwrap();
     let session = source_session(cancel).unwrap();
-    let checked = session.compile_package(inputs, cancel).unwrap();
     let script = ScriptBuild::default();
-    let artifact = export_artifact(Driver::default(), &checked, script, cancel).unwrap();
+    let mut product = Driver::default()
+        .build_package(&session, inputs, script.options(cancel), None)
+        .unwrap();
     let kind = ArtifactKind::Package;
-    let encode = || Delivery::project(inputs, &artifact, kind, cancel).unwrap();
+    let mut encode = || {
+        Delivery::project(inputs, &mut product, kind, cancel)
+            .unwrap()
+            .0
+    };
     let target = Target::open(&workspace, None, script).unwrap();
     let begin = || {
         target

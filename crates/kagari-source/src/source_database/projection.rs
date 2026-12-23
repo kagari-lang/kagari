@@ -13,6 +13,11 @@ use std::{
 };
 
 impl SourceSnapshot {
+    /// Whether both snapshots retain the same physical documents and bindings.
+    pub fn same_projection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.packages, &other.packages)
+    }
+
     /// Compare successive projections from the same physical database.
     /// Return no update for identical inputs. A single text change with
     /// unchanged bindings and package scopes keeps the same edit lineage

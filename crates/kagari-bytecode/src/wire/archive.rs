@@ -20,6 +20,7 @@ use crate::{
         CompactProgram,
         contract::{ServiceRole, Shape},
     },
+    verify::VerifiedCompactProgram,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -196,13 +197,29 @@ pub(crate) fn installed() -> &'static Catalog<'static> {
     CATALOG.get_or_init(|| Catalog::new(IMAGES))
 }
 
+/// Only an immutable verified graph can supply predecoded relocations.
+#[derive(Clone, Copy)]
+pub(crate) enum Input<'a> {
+    Raw(&'a CompactProgram),
+    Verified(&'a VerifiedCompactProgram),
+}
+
+impl<'a> Input<'a> {
+    fn program(self) -> &'a CompactProgram {
+        match self {
+            Self::Raw(program) => program,
+            Self::Verified(verified) => verified.program(),
+        }
+    }
+}
+
 pub(crate) fn encode(
-    program: &CompactProgram,
+    input: Input<'_>,
     delivery: Delivery<'_>,
     catalog: &Catalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<OutputFile>, Error> {
-    emit::encode(program, delivery, catalog, cancel)
+    emit::encode(input, delivery, catalog, cancel)
 }
 
 pub(crate) struct Linked {

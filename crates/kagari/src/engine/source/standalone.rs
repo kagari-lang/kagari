@@ -302,10 +302,10 @@ impl StandaloneCapture<'_> {
             .prepared
             .include_files(documents.iter().cloned(), cancel)?;
         let suppliers = self.libraries.suppliers();
-        let snapshot =
-            self.driver
-                .with_suppliers(&suppliers)
-                .snapshot(self.session, prepared, cancel)?;
+        let snapshot = self
+            .driver
+            .with_suppliers(&suppliers)
+            .snapshots(self.session, cancel)(prepared)?;
         let analysis = SourceAnalysis::capture(
             snapshot,
             self.root,

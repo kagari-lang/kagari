@@ -56,7 +56,7 @@ fn borrow_entry(
     platform: &Platform<'_>,
     cancel: &CancellationToken,
 ) -> Vec<u8> {
-    let mut graph = Graph::build(program, Delivery::Package, cancel).unwrap();
+    let mut graph = Graph::build(Input::Raw(program), Delivery::Package, cancel).unwrap();
     let (entry, _) = graph.records.remove(1);
     let pools = graph
         .partition(Delivery::Package, &Catalog::new(&[]))
@@ -120,7 +120,7 @@ fn installed_caller_checks_relocated_operands_and_transitive_local_tables() {
     ] {
         let malicious = borrow_entry(&edited, platform, &cancel);
         assert!(matches!(read(&malicious), Err(Error::Invalid(label)) if label == reason));
-        let mut files = encode(&edited, Delivery::Package, &catalog, &cancel).unwrap();
+        let mut files = encode(Input::Raw(&edited), Delivery::Package, &catalog, &cancel).unwrap();
         let emitted = framing::encode(files.remove(0).bytes, None, &cancel).unwrap();
         let (delivery, _) = framing::decode(&emitted).unwrap();
         let decoded = read(delivery).unwrap().program;
@@ -166,7 +166,7 @@ fn publication_reuses_first_use_ordinals_across_short_and_long_maps() {
     caller.words.push(end);
     let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let program = verified.program();
-    let mut graph = Graph::build(program, Delivery::Application, &cancel).unwrap();
+    let mut graph = Graph::build(Input::Raw(program), Delivery::Application, &cancel).unwrap();
     let pools = graph
         .partition(Delivery::Application, &Catalog::new(&[]))
         .unwrap();
@@ -174,7 +174,16 @@ fn publication_reuses_first_use_ordinals_across_short_and_long_maps() {
         graph.header.functions[0].location.maps.functions,
         [10, 3, 4, 5, 6, 7, 8, 9, 1, 2]
     );
+    let mut emitted =
+        Graph::build(Input::Verified(&verified), Delivery::Application, &cancel).unwrap();
+    assert_eq!(
+        emitted
+            .partition(Delivery::Application, &Catalog::new(&[]))
+            .unwrap(),
+        pools
+    );
     let manifest = graph.manifest(program).unwrap();
+    assert_eq!(emitted.manifest(program).unwrap(), manifest);
     let material = [b"KBC2\x02\0".as_slice(), &manifest, &pools[0]].concat();
     assert_eq!(
         canonical(Canonical::Publication(&verified), &cancel).unwrap(),
@@ -201,7 +210,7 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     program.modules[0].dependencies.push(ModuleRef::new(1));
     program.modules.push(sibling);
     let catalog = Catalog::new(&[]);
-    let mut graph = Graph::build(&program, Delivery::Package, &cancel).unwrap();
+    let mut graph = Graph::build(Input::Raw(&program), Delivery::Package, &cancel).unwrap();
     let pools = graph.partition(Delivery::Package, &catalog).unwrap();
     let mut manifest = graph.manifest(&program).unwrap();
     // With one local package and no tools, the uncompressed delivery is
@@ -244,7 +253,7 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     );
     let mut separate = decoded;
     separate.modules[1].realization_of = None;
-    let files = encode(&separate, Delivery::Package, &catalog, &cancel).unwrap();
+    let files = encode(Input::Raw(&separate), Delivery::Package, &catalog, &cancel).unwrap();
     assert_eq!(files[1].id, "q");
     let different = wire::archive::decode(&files[0].bytes, &[&files[1].bytes], &catalog, &cancel)
         .unwrap()

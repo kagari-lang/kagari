@@ -15,7 +15,7 @@ use crate::source::{
     source_package::manifest,
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_bytecode::patch::Directory;
+use kagari_bytecode::patch::Contracts;
 use kagari_exec::updates::{CallRequirement, UpdateEvidence};
 use kagari_mir::program::{MirChanges, records::MirProgram};
 use kagari_sema::program::{exports::TypeExport, update::SourceChanges};
@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 pub(super) fn lower(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    base: &Directory,
+    base: &Contracts,
     changes: &SourceChanges,
 ) -> Result<MirChanges, SourceProgramError> {
     let root = program.root();

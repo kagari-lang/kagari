@@ -7,7 +7,7 @@ use kagari_syntax::parser::ParseLimits;
 /// Immutable source root and query limits.
 /// Restoring starts with a fresh identity context. Authored request documents and
 /// their package bindings are supplied separately in a `SourceSnapshot`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisInputs {
     source_root: String,
     const_limits: ConstLimits,

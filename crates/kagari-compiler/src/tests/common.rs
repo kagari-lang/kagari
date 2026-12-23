@@ -22,9 +22,31 @@ use kagari_mir::{
     program::{VerifiedMirProgram, updates as mir_updates, verify_program},
     verify::{MirVerificationError, VerifiedMirModule, verify_mir},
 };
-use kagari_sema::{db::SemanticDb, program::CheckedProgram};
+use kagari_sema::{
+    db::{SemanticDb, persistence::BodySession},
+    program::CheckedProgram,
+};
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 use std::convert::identity;
+
+pub(crate) fn body_session(
+    program: &CheckedCompilation<'_>,
+    cancel: &CancellationToken,
+) -> BodySession {
+    BodySession::new(
+        [1; 32],
+        program.root().package().clone(),
+        program
+            .modules()
+            .iter()
+            .map(|m| m.source().module_identity().package().clone())
+            .collect(),
+        [],
+        Default::default(),
+        cancel,
+    )
+    .unwrap()
+}
 
 pub fn program_ok(text: &str) -> CheckedProgram {
     checked_source(text, standard::capture)

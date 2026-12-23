@@ -8,8 +8,9 @@ use kagari_package::{
     project::{ProjectInputs, ProjectOptions},
     workspace::MemberSelection,
 };
+use kagari_syntax::parser::ParseLimits;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::slice;
+use std::{slice, sync::Mutex};
 
 const COMBAT: &str = include_str!("../../../../../tests/fixtures/sdk/graph/combat/src/lib.kgr");
 const RULES: &str = include_str!("../../../../../tests/fixtures/sdk/graph/rules/src/lib.kgr");
@@ -567,15 +568,19 @@ fn checked_dependency_reuses_only_the_matching_consumer_verdict() -> CompileResu
     let build = |input: &ProgramInputs, record: &[u8], bytes: &[u8]| {
         driver.build_package(
             &fresh()?,
-            PackageRequest::from(input).with_previous_output(record, bytes, &[], None),
+            PackageRequest::from(input).with_previous_output(record, bytes, &[], None, &cancel),
             ArtifactOptions::default(),
             queries(vec![]),
         )
     };
-    let old = build(&initial, &[], &[])?;
+    let mut old = build(&initial, &[], &[])?;
     let bytes = old.artifact.to_application_bytes(&cancel).unwrap();
-    let record = old.output_inputs.as_deref().unwrap();
     let forced = driver.build_package(&fresh()?, &current, ArtifactOptions::default(), None)?;
+    let other = forced.artifact.to_application_bytes(&cancel).unwrap();
+    assert!(old.verify_export(&other, &[], &cancel).unwrap().1.is_none());
+    let bound = old.verify_export(&bytes, &[], &cancel).unwrap().1.unwrap();
+    assert!(old.verify_export(&bytes, &[], &cancel).unwrap().1.is_none());
+    let record = bound.as_slice();
     let rebuilt = build(&current, record, &bytes)?;
     equivalent(&rebuilt, &forced);
     assert_eq!(rebuilt.generation.unwrap().bodies.checked, 2);
@@ -585,5 +590,50 @@ fn checked_dependency_reuses_only_the_matching_consumer_verdict() -> CompileResu
         fallback.generation.unwrap().bodies.checked,
         first.bodies.checked
     );
+
+    // A change outside the eligible block forces the full retry after the
+    // callback has changed the same session's limits.
+    let wider = inputs(&edited.replace("pub fn base()", "pub fn base( )"), ENTRY)?;
+    let full = driver.build_package(&fresh()?, &wider, ArtifactOptions::default(), None)?;
+    thread_local! {
+        static SESSION: SourceSession =
+            SourceSession::core(Some("/"), &CancellationToken::default()).unwrap();
+    }
+    struct Trace(Mutex<Vec<CompileStage>>);
+
+    impl CompileObserver for Trace {
+        fn observe(&self, stage: CompileStage) {
+            self.0.lock().unwrap().push(stage);
+            if stage == CompileStage::HirLowering {
+                SESSION.with(|session| {
+                    session.set_parse_limits(ParseLimits {
+                        max_nesting: 1,
+                        ..Default::default()
+                    })
+                });
+            }
+        }
+    }
+
+    let trace = Trace(Mutex::default());
+    let fallback = SESSION.with(|session| {
+        Driver::new(Some(&trace)).build_package(
+            session,
+            PackageRequest::from(&wider).with_previous_output(record, &bytes, &[], None, &cancel),
+            ArtifactOptions::default(),
+            queries(vec![]),
+        )
+    })?;
+    assert_eq!(
+        *trace.0.lock().unwrap(),
+        [
+            CompileStage::Parsing,
+            CompileStage::HirLowering,
+            CompileStage::TypeChecking,
+            CompileStage::MirOptimization,
+            CompileStage::BytecodeEmission
+        ]
+    );
+    equivalent(&fallback, &full);
     Ok(())
 }

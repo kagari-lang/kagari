@@ -186,13 +186,14 @@ fn run_from(
                         &delivery.root,
                         &dependencies,
                         Some(Ticket::OUTPUT_LIMIT),
+                        cancel,
                     )
                 } else if reuse {
-                    selected.with_previous_output(&[], &[], &[], Some(Ticket::OUTPUT_LIMIT))
+                    selected.with_previous_output(&[], &[], &[], Some(Ticket::OUTPUT_LIMIT), cancel)
                 } else {
                     selected
                 };
-                let product = driver
+                let mut product = driver
                     .build_package(&session, selected, options, queries)
                     .map_err(embedding_error)?;
                 if product.fingerprint != package {
@@ -201,8 +202,8 @@ fn run_from(
                         "compiler inputs changed during project build",
                     ));
                 }
-                ticket.output_inputs = product.output_inputs;
-                let delivery = Delivery::project(inputs, &product.artifact, kind, cancel)?;
+                let (delivery, record) = Delivery::project(inputs, &mut product, kind, cancel)?;
+                ticket.output_inputs = record;
                 Ok((
                     delivery,
                     product.generation.map(|generation| generation.suppliers),

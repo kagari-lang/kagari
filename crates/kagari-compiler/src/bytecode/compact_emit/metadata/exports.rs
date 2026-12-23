@@ -7,7 +7,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    patch::Directory,
+    patch::Contracts,
     program::{
         CompactProgram, CompactTarget, ConstantOperand, ModuleRef, TypedConstant,
         contract::{Export, ExportTarget, Row},
@@ -88,7 +88,7 @@ pub(super) fn access(
 }
 
 struct Members<'a> {
-    base: Option<&'a Directory>,
+    base: Option<&'a Contracts>,
     declarations: HashMap<&'a DefinitionId, &'a InherentTable>,
     emitted: HashSet<(Ty, String, Vec<Ty>)>,
 }
@@ -457,7 +457,7 @@ impl Links<'_> {
     // projection below also adds any applications defined by this edit.
     fn installed_alias(
         &self,
-        base: &Directory,
+        base: &Contracts,
         owner: &ModuleIdentity,
         name: &str,
         key: &DefinitionId,
@@ -491,7 +491,7 @@ impl Links<'_> {
 }
 
 fn installed_types(
-    base: &Directory,
+    base: &Contracts,
     owner: &ModuleIdentity,
     name: &str,
     id: &DefinitionId,

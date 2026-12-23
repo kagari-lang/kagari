@@ -1960,6 +1960,119 @@ while the median moved from 3.741 to 3.719 s (-0.6%). The mean did
 increase in both comparisons. The isolated medians and ranges do not
 establish a consistent slowdown. All eight reports matched.
 
+### Physical inputs and delivery
+
+Repeat the [split 1M sequence](#cross-process-semantic-reuse) with
+`564d9a5e8` as the control. Windows x64, i9-12900K, 24 logical CPUs,
+64 GiB, rustc 1.100.1 MSVC, default Cargo release kg with mimalloc,
+dev scripts, 24 jobs, offline JSON, warm filesystem, new process per
+request. Use a new target for each sequence. Run `build --app` and
+`check` with `--incremental` except for forced rows (`--no-incremental`).
+The table gives means of two untraced sequences per executable. The
+final runs followed the controls. Use these small samples for comparison
+only. Wall time covers launch through exit, CPU adds process kernel
+and user time and peak is the process working set.
+
+| Operation | Before / after wall s | Before / after CPU s | Before / after peak MiB |
+| --- | ---: | ---: | ---: |
+| Empty target build | 12.557 / 12.336 | 115.66 / 113.39 | 4,084 / 4,014 |
+| Exact build hit | 1.005 / 0.911 | 3.98 / 4.27 | 853 / 856 |
+| Dependency edit | 3.322 / 1.939 | 9.54 / 7.05 | 2,173 / 1,289 |
+| Forced build | 12.252 / 11.816 | 112.36 / 111.09 | 4,085 / 4,006 |
+| Forced check | 3.633 / 3.638 | 49.80 / 50.80 | 1,394 / 1,392 |
+| First incremental check after build | 3.783 / 3.609 | 49.84 / 43.56 | 1,417 / 1,408 |
+| Failing dependency | 1.580 / 0.721 | 4.58 / 2.56 | 1,346 / 574 |
+| Valid repair | 1.636 / 0.740 | 4.39 / 2.86 | 1,349 / 591 |
+| Repeat clean check | 1.442 / 0.567 | 3.73 / 2.53 | 1,315 / 535 |
+
+A separate traced edit took 3.314 / 1.911 s and 10.391 / 7.766 CPU s.
+Source acquisition fell from 438 to 283 ms. The 768 ms snapshot became
+19 ms for physical inputs and 62 ms for analysis, including 26 ms of
+import work instead of 601 ms. Only 389 of 2,495 physical lowerings
+ran. Selection took 7 ms. The first projection checked all 1,301
+bodies instead of restoring 45 and checking 1,256. Conservative records
+can require the same workspace, which changes when projecting inputs.
+Changing the literal width to `1919i64` in the same scope restored
+345 and checked 956. Keep the guard for incomplete reads. Both versions
+lowered one executable function and reused 71,508 on the first edit.
+
+Old image admission took 612 / 391 ms with 17 ms now accounted
+separately for contracts. Binding the input record to delivery bytes
+cost 17 ms total across both directions. Assembly including verification
+rose from 167 to 191 ms in this sample. Encoding fell from 289 to
+234 ms and independent reopening including comparison took 254 / 264 ms.
+The image and output costs still scale with the whole application.
+Neither the whole-image verifier nor the independent delivery check
+can be removed on the strength of a source comparison.
+
+In a separate traced check-only target the empty, failing, repaired,
+reversed and repeated checks took 3.881 / 3.764, 1.619 / 0.610,
+1.616 / 0.637, 1.637 / 0.626 and 1.440 / 0.524 s respectively.
+The final repeat read current sources in 294 ms, captured them in
+18 ms and did no HIR or body work. With only a previous build the
+error took 3.468 s. A build cannot establish a clean check verdict.
+
+For the untraced latency series, start a new target with a build at
+`11i64`, then alternate `19i64` and `11i64` for 20 builds. Prime a clean
+check at 11. Run 20 cycles replacing the literal with `true` and repairing
+to 19 and 11 alternately, retaining the actual failed state. P95 is
+rank 19. Sum each pair before sorting. No unexpected failures.
+
+| Operation | Median s | P95 s | Max s | Median CPU s | Max peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Build after edit | 1.910 | 1.957 | 1.967 | 6.80 | 1,324.3 |
+| Failing check | 0.613 | 0.635 | 0.636 | 2.34 | 585.1 |
+| Repair check | 0.635 | 0.659 | 0.715 | 2.39 | 588.4 |
+| Error and repair | 1.248 | 1.287 | 1.324 | 4.67 | 588.4 |
+
+The first five empty-target builds before moving the release point
+peaked at 4,099.4 MiB. To isolate it, poll the process working set
+at approximately 20 ms intervals and align the samples with the traced
+stages. With and without incremental products the high water marks
+were 4,090 and 4,071 MiB. In the first case planning ended at about
+4,008 MiB. Completing update evidence while holding checked source
+raised it back from 3,987 to 4,086 MiB just before release. Keep only
+owned lowering results for that step. Repeating both traced cases
+peaked at 4,017 and 4,006 MiB, around the end of planning. This changes
+the live inputs to evidence capture, without changing the checks on
+either side of optimization.
+
+Run five independent empty-target builds (the initial priming build,
+the two comparison builds and two additional runs) and five independent
+empty-target checks. No unexpected failures. In each final sequence
+a Windows job containing the launcher counted exactly one new process
+per kg invocation and no surviving workers. Peak working set for kg
+therefore covers its process tree.
+
+Cold build median was 12.228 s, maximum 12.655 s and maximum peak
+4,019.1 MiB. Cold check median was 3.827 s, maximum 3.916 s and
+maximum peak 1,402.8 MiB. This split workload meets the CLI targets
+for the measured edit. Build P95 has only 43 ms of headroom and cold
+peak only 77 MiB. Do not extrapolate to other layouts or sizes.
+
+The forced check mean rose by 5 ms in the two runs and process CPU
+increased for exact hits and forced checks. The samples are too small
+to resolve a trend. The two initial errors took 0.815 and 0.627 s and
+their repairs 0.807 and 0.673 s. Keep these comparison sequences
+separate from the consecutive 20-cycle series.
+
+The first Python comparison stopped at an assertion after the initial
+traced build. The exact hit names the same file as that build in each
+target. Rechecking the original files twice in Python and independently
+with `fc.exe /b` confirmed all six pairs. The initial failure could not
+be reproduced. The untraced comparisons passed on their first run.
+
+All measured KAPP controls matched byte for byte, including a changed
+pool, width growth and reversal. Forced checks independently reproduced
+the E0229 report and clean repair. With sources absent, the release
+`mega_scale artifact FILE --broad` VM control returned checksum
+1,526,563,063 in both cases and broad results 563,366,227,646 and
+563,366,227,662. Execution is outside the build timer. In the smaller
+six-edit sequence, all 24 comparisons against forced dev and release
+KAPP and split KBC (root plus three suppliers) matched. Reuse counts
+were 0, 5, 5, 0, 0 and 5 in each sequence, including fallback for a
+change in control flow.
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

@@ -25,7 +25,7 @@ use super::{
     ArtifactOptions, CheckedModule, SourceSession,
     analysis::SourceAnalysis,
     analysis_error,
-    compilation::{prepare_mir, verification_error},
+    compilation::{prepare_mir, verify_mir},
     exports::{artifact, compact_error, source_documents},
     inputs::{self, CheckedInputs},
     observer::{CompileObserver, CompileStage},
@@ -101,34 +101,58 @@ impl<'a> Driver<'a> {
         Ok(())
     }
 
-    pub(super) fn snapshot(
+    // A speculative dependency and its full retry form one operation.
+    // Progress callbacks can reenter the session and change analysis limits.
+    pub(super) fn snapshots(
         self,
         session: &SourceSession,
-        source: SourceSnapshot,
         cancel: &CancellationToken,
-    ) -> CompileResult<ProjectView> {
-        let mut db = session.analysis.borrow_mut();
-        let before = self.observer.map(|_| db.source_cache_stats());
-        let snapshot = match self.prior {
-            Some(prior) => prior.source_reuse.snapshot(&mut db, source, cancel),
-            None if !self.suppliers.is_empty() => {
-                db.snapshot_with_suppliers(source, self.suppliers, self.bodies, cancel)
+    ) -> impl FnMut(SourceSnapshot) -> CompileResult<ProjectView> {
+        let mut parsed = self.discovery_parsed;
+        let mut lowered = false;
+        let mut original = None;
+        move |source| {
+            let _stage = observe::span("driver.analyze");
+            let mut state = session.analysis.borrow_mut();
+            let mut isolated;
+            let db = if self.observer.is_some() {
+                let current = state.inputs();
+                let captured = original.get_or_insert_with(|| current.clone());
+                if *captured != current {
+                    isolated = captured
+                        .database()
+                        .map_err(|err| inputs::source_error(err.to_string()))?;
+                    &mut isolated
+                } else {
+                    &mut *state
+                }
+            } else {
+                &mut *state
+            };
+            let before = self.observer.map(|_| db.source_cache_stats());
+            let snapshot = match self.prior {
+                Some(prior) => prior.source_reuse.snapshot(db, source, cancel),
+                None if !self.suppliers.is_empty() => {
+                    db.snapshot_with_suppliers(source, self.suppliers, self.bodies, cancel)
+                }
+                None => db.snapshot_with_session(source, self.bodies, cancel),
+            };
+            // Per-document parsing and HIR lowering interleave during preparation.
+            // Only report actual work, after giving up the session's exclusive borrow.
+            if let Some(before) = before {
+                let after = db.source_cache_stats();
+                drop(state);
+                if !parsed && after.misses != before.misses {
+                    parsed = true;
+                    self.stage(CompileStage::Parsing, cancel)?;
+                }
+                if !lowered && after.lowerings != before.lowerings {
+                    lowered = true;
+                    self.stage(CompileStage::HirLowering, cancel)?;
+                }
             }
-            None => db.snapshot_with_session(source, self.bodies, cancel),
-        };
-        // Per-document parsing and HIR lowering interleave during preparation.
-        // Only report actual work, after giving up the session's exclusive borrow.
-        if let Some(before) = before {
-            let after = db.source_cache_stats();
-            drop(db);
-            if !self.discovery_parsed && after.misses != before.misses {
-                self.stage(CompileStage::Parsing, cancel)?;
-            }
-            if after.lowerings != before.lowerings {
-                self.stage(CompileStage::HirLowering, cancel)?;
-            }
+            snapshot.map_err(analysis_error)
         }
-        snapshot.map_err(analysis_error)
     }
 
     /// Retain an in-memory document's analysis for checking and optional tools.
@@ -170,7 +194,17 @@ impl<'a> Driver<'a> {
         inputs: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<(ProjectView, FileId)> {
-        let _stage = observe::span("driver.analyze");
+        let (source, file) = self.package_sources(session, inputs, cancel)?;
+        Ok((self.snapshots(session, cancel)(source)?, file))
+    }
+
+    fn package_sources(
+        self,
+        session: &SourceSession,
+        inputs: &ProgramInputs,
+        cancel: &CancellationToken,
+    ) -> CompileResult<(SourceSnapshot, FileId)> {
+        let _stage = observe::span("driver.sources");
         let files = self
             .prior
             .into_iter()
@@ -194,7 +228,7 @@ impl<'a> Driver<'a> {
             .id();
         let recipients = inputs.default_import_recipients();
         let source = session.prepare_for_root(source, &recipients, Some(root.package()), cancel)?;
-        Ok((session.analyze_inputs(source, true, self, cancel)?, file))
+        Ok((session.assemble_source(source, true, cancel)?, file))
     }
 
     /// Require a fully checked graph before lowering or exporting the package.
@@ -277,10 +311,8 @@ impl<'a> Lowered<'a> {
     ) -> CompileResult<Self> {
         let jobs = driver.jobs.unwrap_or(NonZeroUsize::MIN);
         let compilation = checked.compilation_input(jobs, &options.cancel)?;
-        let prepared = prepare_mir(checked, &compilation, options, jobs, driver.observer)?;
-        let mir = prepared
-            .verify(jobs, &options.cancel)
-            .map_err(verification_error)?;
+        let prepared = prepare_mir(checked, &compilation, options, jobs)?;
+        let mir = verify_mir(prepared, driver.observer)?;
         Ok(Self {
             compilation,
             mir,

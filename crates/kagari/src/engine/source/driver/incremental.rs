@@ -4,29 +4,37 @@
 use super::{Driver, emit};
 use crate::{
     CompileResult,
-    engine::source::{
-        ArtifactOptions, CheckedModule, SourceSession,
-        analysis::{SourceAnalysis, program_error},
-        analysis_error,
-        compilation::{prepare_mir, verification_error},
-        exports::artifact,
-        inputs::{diagnostic_source, source_error},
-        observer::{CompileObserver, CompileStage},
+    engine::{
+        packages::PackageBuildInput,
+        source::{
+            ArtifactOptions, CheckedModule, SourceSession,
+            analysis::{SourceAnalysis, program_error},
+            analysis_error,
+            compilation::{prepare_mir, verify_mir},
+            exports::artifact,
+            inputs::{diagnostic_source, source_error},
+            observer::{CompileObserver, CompileStage},
+        },
     },
     error::EmbeddingError,
 };
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    artifact::{ArtifactKind, CompactArtifact, CompactArtifactError},
+    verify::VerifiedCompactProgram,
+    wire::CompactCodecError,
+};
 use kagari_compiler::source::{
     COMPILER_FINGERPRINT,
-    reuse::{self, Previous},
+    reuse::{self, Previous, Record},
 };
 use kagari_package::{
     identity::PackageSelection,
     snapshot::{CapturedPackage, ProgramInputs},
 };
 use kagari_sema::db::{
+    ProjectView,
     persistence::{BodySession, BodyStats},
     supplier::CheckedSupplier,
 };
@@ -121,14 +129,9 @@ impl<'a> PackageRequest<'a> {
         root: &'a [u8],
         dependencies: &'a [&'a [u8]],
         limit: Option<usize>,
+        cancel: &CancellationToken,
     ) -> Self {
-        self.previous = Some(Previous {
-            jobs: None,
-            limit,
-            inputs,
-            root,
-            dependencies,
-        });
+        self.previous = Some(Previous::new(inputs, root, dependencies, limit, cancel));
         self
     }
 }
@@ -185,26 +188,41 @@ impl PackageRequest<'_> {
         }
         let driver = driver.with_suppliers(&suppliers);
         if !retain && pending.is_empty() {
-            let (snapshot, root) = driver.package_snapshot(session, self.inputs, cancel)?;
-            let _stage = observe::span("driver.check");
+            let (source, root) = driver.package_sources(session, self.inputs, cancel)?;
             let jobs = driver.jobs.unwrap_or(NonZeroUsize::MIN);
-            match driver.bodies {
-                Some(session) => reuse::check(&snapshot, root, jobs, session, cancel, || {
-                    if let Some(sink) = driver.observer {
-                        sink.observe(CompileStage::TypeChecking);
-                    }
-                }),
-                None => {
-                    driver.stage(CompileStage::TypeChecking, cancel)?;
-                    snapshot.check_diagnostics(root, jobs, cancel)
-                }
-            }
-            .map_err(|error| {
+            let report = |snapshot: &ProjectView, error| {
                 let package = self.inputs.root().family.package_id();
-                program_error(&snapshot, error, |file| {
+                program_error(snapshot, error, |file| {
                     diagnostic_source(file, &package, &session.source_providers, None)
                 })
-            })?;
+            };
+            let mut snapshots = driver.snapshots(session, cancel);
+            let mut observer = driver.observer;
+            if let Some(bodies) = driver.bodies
+                && suppliers.is_empty()
+                && let Some(result) = reuse::check(
+                    &source,
+                    root,
+                    bodies,
+                    cancel,
+                    |part| snapshots(part).ok(),
+                    jobs,
+                    || notify(&mut observer, CompileStage::TypeChecking),
+                )
+            {
+                return result
+                    .map(|()| None)
+                    .map_err(|(view, error)| report(&view, error));
+            }
+            let snapshot = snapshots(source)?;
+            let _stage = observe::span("driver.check");
+            notify(&mut observer, CompileStage::TypeChecking);
+            snapshot
+                .check_diagnostics(root, jobs, cancel)
+                .map_err(|error| report(&snapshot, error))?;
+            if let Some(bodies) = driver.bodies {
+                reuse::save_check(&snapshot, root, bodies, cancel);
+            }
             return Ok(None);
         }
         let analysis = driver.analyze_package(session, self.inputs, cancel)?;
@@ -259,28 +277,48 @@ pub struct Generation {
 
 /// The artifact, exact checked package fingerprint and optional reusable facts.
 pub struct PackageProduct {
-    pub artifact: CompactArtifact,
+    artifact: CompactArtifact,
     pub fingerprint: String,
     pub generation: Option<Generation>,
-    /// Private compressed source comparison data for this exact output.
-    pub output_inputs: Option<Vec<u8>>,
+    record: Option<Record>,
 }
 
 impl PackageProduct {
+    pub fn artifact(&self) -> &CompactArtifact {
+        &self.artifact
+    }
+
+    /// Independently link this delivery. Only an exact graph match can
+    /// consume the pending local record, once, bound to these bytes.
+    pub fn verify_export(
+        &mut self,
+        root: &[u8],
+        dependencies: &[&[u8]],
+        cancel: &CancellationToken,
+    ) -> Result<(ArtifactKind, Option<Vec<u8>>), CompactArtifactError> {
+        let (kind, same) = self.artifact.verify_export(root, dependencies, cancel)?;
+        let record = if same && self.artifact.program().diagnostics_preserved() {
+            Record::bind(&mut self.record, root, dependencies, cancel)
+                .map_err(|_| CompactCodecError::Cancelled)?
+        } else {
+            None
+        };
+        Ok((kind, record))
+    }
+
     fn finish(
         fingerprint: Option<String>,
         artifact: CompactArtifact,
-        record: Option<reuse::Record>,
+        record: Option<Record>,
         bodies: Option<BodySession>,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         let fingerprint = fingerprint.ok_or_else(|| source_error("missing package fingerprint"))?;
-        let output_inputs = record.and_then(|record| record.bind(&artifact, cancel));
         Ok(Self {
             artifact,
             fingerprint,
             generation: Generation::finish(bodies, cancel)?,
-            output_inputs,
+            record,
         })
     }
 }
@@ -304,7 +342,7 @@ impl QueryInputs<'_> {
             .borrow()
             .environment_fingerprint(cancel)
             .map_err(analysis_error)?;
-        let mut hash = Hasher::new_derive_key("kagari package body domain v1");
+        let mut hash = Hasher::new_derive_key("kagari physical package inputs and checked bodies");
         hash.update(&self.toolchain);
         hash.update(session.source_providers.fingerprint());
         hash.update(environment.as_bytes());
@@ -379,10 +417,10 @@ impl Driver<'_> {
         let _stage = observe::span("driver.build");
         let cancel = &options.lowering.cancel;
         let mut request = inputs.into();
-        let previous = request.previous.take().map(|p| Previous {
-            jobs: self.jobs,
-            ..p
-        });
+        let mut previous = request.previous.take();
+        if let Some(previous) = &mut previous {
+            previous.jobs = self.jobs;
+        }
         let bodies = queries
             .map(|q| q.start(session, request.inputs, cancel))
             .transpose()?;
@@ -394,42 +432,49 @@ impl Driver<'_> {
         let mut output_inputs = None;
         let mut optimizer = self.observer;
         let mut exporter = self;
-        let checked = if let Some((previous, queries)) = prior
-            && !previous.inputs.is_empty()
+        let checked = if let Some((previous, queries)) = &mut prior
+            && previous.has_record()
             && !options.retain_source
             && request.batch.as_ref().is_none_or(|b| b.shared.is_empty())
         {
-            let analysis = driver.analyze_package(session, request.inputs, cancel)?;
-            driver.stage(CompileStage::TypeChecking, cancel)?;
+            let provenance = PackageBuildInput::capture(session, request.inputs, cancel)?;
+            let (source, root) = driver.package_sources(session, request.inputs, cancel)?;
             let jobs = self.jobs.unwrap_or(NonZeroUsize::MIN);
-            if let Some(projection) = previous.project(
-                &analysis.snapshot,
-                analysis.root,
-                &options.lowering,
-                queries,
-            ) {
-                if let Some((record, verified)) =
-                    exporter.check_dependency(&analysis, projection, &mut optimizer, cancel)
-                {
+            let mut snapshots = driver.snapshots(session, cancel);
+            let mut observer = self.observer;
+            if let Some((projection, snapshot)) =
+                previous.project(&source, root, &options.lowering, queries, |part| {
+                    snapshots(part).ok()
+                })
+            {
+                notify(&mut observer, CompileStage::TypeChecking);
+                if let Some((record, verified)) = exporter.check_dependency(
+                    session,
+                    &snapshot,
+                    projection,
+                    &mut optimizer,
+                    cancel,
+                ) {
+                    drop(snapshots);
                     return PackageProduct::finish(
-                        analysis.inputs.package_fingerprint().map(str::to_owned),
+                        Some(provenance.fingerprint().to_owned()),
                         artifact(verified, None, cancel)?,
                         Some(record),
                         bodies,
                         cancel,
                     );
                 }
-                // The snapshot still owns all successfully checked members.
-                // Complete the original root without reattempting the image.
                 cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-                prior = Some((
-                    Previous {
-                        inputs: &[],
-                        ..previous
-                    },
-                    queries,
-                ));
             }
+            let snapshot = snapshots(source)?;
+            let analysis = SourceAnalysis::capture(
+                snapshot,
+                root,
+                Some(provenance),
+                session.source_providers.clone(),
+                None,
+            )?;
+            notify(&mut observer, CompileStage::TypeChecking);
             let _stage = observe::span("driver.check");
             analysis.check_with_jobs(jobs, cancel)?
         } else {
@@ -445,21 +490,20 @@ impl Driver<'_> {
 
     fn check_dependency(
         &mut self,
-        analysis: &SourceAnalysis,
+        session: &SourceSession,
+        snapshot: &ProjectView,
         projection: reuse::Projection<'_>,
         optimizer: &mut Option<&dyn CompileObserver>,
         cancel: &CancellationToken,
-    ) -> Option<(reuse::Record, VerifiedCompactProgram)> {
+    ) -> Option<(Record, VerifiedCompactProgram)> {
         let jobs = self.jobs.unwrap_or(NonZeroUsize::MIN);
         let program = {
             let _stage = observe::span("driver.check_dependency");
-            analysis
-                .snapshot
+            snapshot
                 .check_program_with_jobs(projection.root(), jobs, cancel)
                 .ok()?
         };
-        let mut compilation = analysis
-            .inputs
+        let mut compilation = session
             .source_providers
             .admit(&program, jobs, cancel)
             .ok()?;
@@ -498,7 +542,7 @@ impl Driver<'_> {
         checked: CheckedModule,
         options: &ArtifactOptions,
         prior: Option<(Previous<'_>, &BodySession)>,
-        output_inputs: &mut Option<reuse::Record>,
+        output_inputs: &mut Option<Record>,
         mut optimizer: Option<&dyn CompileObserver>,
     ) -> CompileResult<CompactArtifact> {
         if options.retain_source {
@@ -513,7 +557,7 @@ impl Driver<'_> {
             && let Some((record, result)) = reuse::rebuild(
                 &mut compilation,
                 &options.lowering,
-                &queries.domain(),
+                queries,
                 previous,
                 || notify(&mut optimizer, CompileStage::MirOptimization),
                 || notify(&mut driver.observer, CompileStage::BytecodeEmission),
@@ -524,15 +568,13 @@ impl Driver<'_> {
                 return artifact(verified, None, &options.lowering.cancel);
             }
         }
-        let prepared = prepare_mir(&checked, &compilation, &options.lowering, jobs, optimizer)?;
+        let prepared = prepare_mir(&checked, &compilation, &options.lowering, jobs)?;
         {
             let _release = observe::span("driver.release_checked");
             drop(compilation);
             drop(checked);
         }
-        let mir = prepared
-            .verify(jobs, &options.lowering.cancel)
-            .map_err(verification_error)?;
+        let mir = verify_mir(prepared, optimizer)?;
         drop(_stage);
         let verified = emit(mir, &options.lowering, driver)?;
         artifact(verified, None, &options.lowering.cancel)

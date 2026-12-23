@@ -13,7 +13,7 @@ use crate::{
     verify::{VerifiedCompactProgram, VerifyError},
     wire::{
         self, CompactCodecError,
-        archive::{self, Catalog, Delivery},
+        archive::{self, Catalog, Delivery, Input},
         io::reserve,
     },
 };
@@ -70,7 +70,12 @@ pub fn encode_unverified(
     program: &CompactProgram,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, CompactArtifactError> {
-    let mut files = archive::encode(program, Delivery::Package, archive::installed(), cancel)?;
+    let mut files = archive::encode(
+        Input::Raw(program),
+        Delivery::Package,
+        archive::installed(),
+        cancel,
+    )?;
     Ok(framing::encode(files.remove(0).bytes, None, cancel)?)
 }
 
@@ -311,7 +316,7 @@ impl CompactArtifact {
         catalog: &Catalog<'_>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageBytes>, CompactArtifactError> {
-        let files = archive::encode(self.program.program(), delivery, catalog, cancel)?;
+        let files = archive::encode(Input::Verified(&self.program), delivery, catalog, cancel)?;
         files
             .into_iter()
             .enumerate()
@@ -332,14 +337,15 @@ impl CompactArtifact {
     /// Decode and link the entire supplier set independently. Only structural
     /// equality can carry verification across that round trip. A different
     /// placement or metadata projection needs its own complete verification.
-    /// Success establishes validity, not identity. No source attachment or
-    /// execution handle is returned.
+    /// Returns the kind and whether the linked graph matched exactly.
+    /// Successful independent verification of a different graph does not
+    /// establish its association with the compiler input.
     pub fn verify_export(
         &self,
         bytes: &[u8],
         deps: &[&[u8]],
         cancel: &CancellationToken,
-    ) -> Result<ArtifactKind, CompactArtifactError> {
+    ) -> Result<(ArtifactKind, bool), CompactArtifactError> {
         let (linked, _) = read_delivery(bytes, deps, archive::installed(), cancel)?;
         let expected = self.program.program();
         let same = {
@@ -351,7 +357,7 @@ impl CompactArtifact {
             observe::count("delivery.recheck", 1);
             VerifiedCompactProgram::new(linked.program, cancel)?;
         }
-        Ok(linked.kind)
+        Ok((linked.kind, same))
     }
 
     /// Verify and link a product without external project packages.

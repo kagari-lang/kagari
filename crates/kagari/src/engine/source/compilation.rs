@@ -10,10 +10,10 @@ use crate::{
 use kagari_compiler::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
-    program::{SourceProgramError, prepare_program},
+    program::{PreparedProgram, SourceProgramError, prepare_program},
 };
 use kagari_exec::updates::UpdateError;
-use kagari_mir::program::{PreparedProgram, ProgramError, ProgramErrorKind};
+use kagari_mir::program::{ProgramError, ProgramErrorKind, VerifiedMirProgram};
 use std::num::NonZeroUsize;
 
 pub(super) fn prepare_mir(
@@ -21,7 +21,6 @@ pub(super) fn prepare_mir(
     compilation: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
     jobs: NonZeroUsize,
-    observer: Option<&dyn CompileObserver>,
 ) -> CompileResult<PreparedProgram> {
     options
         .cancel
@@ -30,10 +29,16 @@ pub(super) fn prepare_mir(
     if let Some(libraries) = &checked.inputs().libraries {
         libraries.check_policy(options.overflow)?;
     }
+    prepare_program(compilation, options, jobs).map_err(|error| lowering_error(checked, error))
+}
+
+pub(super) fn verify_mir(
+    prepared: PreparedProgram,
+    observer: Option<&dyn CompileObserver>,
+) -> CompileResult<VerifiedMirProgram> {
     let notify = observer.map(|sink| move || sink.observe(CompileStage::MirOptimization));
     let hook = notify.as_ref().map(|f| f as &dyn Fn());
-    prepare_program(compilation, options, jobs, hook)
-        .map_err(|error| lowering_error(checked, error))
+    prepared.verify(hook).map_err(verification_error)
 }
 
 pub(super) fn lowering_error(checked: &CheckedModule, error: SourceProgramError) -> EmbeddingError {
@@ -58,7 +63,7 @@ pub(super) fn lowering_error(checked: &CheckedModule, error: SourceProgramError)
     }
 }
 
-pub(super) fn verification_error(error: ProgramError) -> EmbeddingError {
+fn verification_error(error: ProgramError) -> EmbeddingError {
     match error.kind {
         ProgramErrorKind::Cancelled => EmbeddingError::Cancelled,
         kind => EmbeddingError::Compilation {

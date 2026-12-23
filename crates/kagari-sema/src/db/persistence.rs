@@ -212,7 +212,8 @@ impl BodySession {
         }
     }
 
-    pub(crate) fn contains(&self, package: &PackageId) -> bool {
+    /// Whether the package is a captured script input in this session.
+    pub fn contains(&self, package: &PackageId) -> bool {
         self.0.owners.contains(package)
     }
 

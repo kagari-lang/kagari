@@ -16,7 +16,7 @@ use kagari_base::{
     observe,
     parallel::try_for_each_ordered,
 };
-use kagari_bytecode::patch::Directory;
+use kagari_bytecode::patch::Contracts;
 use kagari_exec::{
     exec_types::ConcreteFunctionIdentity, exports::ProgramExports, updates::BodyClassification,
 };
@@ -88,7 +88,7 @@ impl<'a> Scheduler<'a> {
 
     pub fn close_changes(
         &mut self,
-        base: &'a Directory,
+        base: &'a Contracts,
         changes: &'a SourceChanges,
     ) -> Result<ProgramExports, SourceProgramError> {
         self.discovery

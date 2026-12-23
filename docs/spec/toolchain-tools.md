@@ -257,6 +257,9 @@ successful root verdict with its package records. **Check sessions can
 contain complete compressed source text, including dependencies.** This
 also applies to SDK query generations. Only a matching environment, root,
 module graph and exact document comparison can carry a verdict forward.
+The compiler can establish these facts before rebuilding the analysis
+snapshot. Each invocation still discovers the current module tree, including
+missing or ambiguous files, and reads the current text.
 A change confined to ordinary function blocks in one dependency can
 require checking only that package and its dependencies. A declaration
 or participation change requires checking the original root. No check
@@ -271,15 +274,19 @@ contain complete compressed source text**, including dependency sources,
 even when the executable contains no source. Keep the target private.
 Only distribute the requested artifacts. Use `--no-incremental` to skip
 session reads and writes and `kg clean` to remove owned sessions.
-The compiler checks the previous output independently. It may reuse the
-other bodies if all edits are confined to ordinary functions whose old
-and new bodies cannot alter demand discovery. A missing record, changed
+The private record binds the actual application bytes or the root package
+and its ordered companions. Only an exact match to the generated graph
+when reopening a new delivery can seed this record. The next build still
+independently verifies the previous output. It may reuse the other
+bodies if all edits are confined to ordinary functions whose old and new
+bodies cannot alter demand discovery. A missing record, changed
 environment or an inconclusive comparison causes normal compilation.
 
 For example, editing the value returned by a helper can leave the caller's
 checked body valid. Changing the helper signature can invalidate all bodies
-in the capture. The build still acquires current sources, binds declarations,
-checks unsupported bodies, establishes the concrete demands and verifies the result.
+in the capture. The build still acquires current sources, binds the affected
+declarations, checks unsupported bodies, establishes the concrete demands
+and verifies the result.
 Partial reuse reports a built root. Only a complete verified hit is fresh.
 
 ## Native execution options

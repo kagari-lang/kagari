@@ -1,6 +1,6 @@
 //! The checked namespace is also the installation's collision index.
 //! No body, debug label or previous publication is reachable from a name.
-use super::{Directory, Reference, directory::CAPACITY};
+use super::{Contracts, Reference, directory::CAPACITY};
 use crate::{
     catalog::check,
     evidence::Target,
@@ -59,7 +59,7 @@ pub struct Member {
     pub has_receiver: bool,
 }
 
-impl Directory {
+impl Contracts {
     pub fn exports(&self) -> &Exports {
         &self.installed.exports
     }

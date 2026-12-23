@@ -57,20 +57,36 @@ pub fn run_workers<T: Send>(
     if tasks == 0 {
         return Vec::new();
     }
+    let (first, mut rest) = with_helpers(jobs, tasks, &work, |_| work());
+    rest.insert(0, first);
+    rest
+}
+
+/// Keep a bounded set of helpers for a traversal driven by the caller.
+/// The caller receives the number of available helpers and must release
+/// any waiting helpers before it returns, including on cancellation.
+pub fn with_helpers<T: Send, R>(
+    jobs: NonZeroUsize,
+    tasks: usize,
+    work: impl Fn() -> T + Sync,
+    caller: impl FnOnce(usize) -> R,
+) -> (R, Vec<T>) {
     let workers = worker_count(jobs, tasks);
-    if workers == 1 {
-        return vec![enter(&work)];
+    if workers <= 1 {
+        return (enter(|| caller(0)), Vec::new());
     }
     scope(|scope| {
         let helpers = (1..workers)
             .map_while(|_| Builder::new().spawn_scoped(scope, || enter(&work)).ok())
             .collect::<Vec<_>>();
+        let first = enter(|| caller(helpers.len()));
         let mut results = Vec::with_capacity(helpers.len() + 1);
-        results.push(enter(&work));
-        for helper in helpers {
-            results.push(helper.join().expect("compiler worker panicked"));
-        }
-        results
+        results.extend(
+            helpers
+                .into_iter()
+                .map(|helper| helper.join().expect("compiler worker panicked")),
+        );
+        (first, results)
     })
 }
 

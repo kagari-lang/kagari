@@ -6,7 +6,7 @@ use super::{Links, interfaces::Entry, invalid};
 use crate::bytecode::compact_emit::{EmitError, EmittedPatch, check_cancel, check_limit};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::{
-    patch::{Directory, Function, Grant, Part, Patch},
+    patch::{Contracts, Directory, Function, Grant, Part, Patch},
     program::{
         CompactProgram, ModuleRef,
         contract::{BodyRole, Row},
@@ -24,7 +24,7 @@ use std::{
 };
 
 pub(super) struct Delta<'a> {
-    base: &'a Directory,
+    base: &'a Contracts,
     pub(super) parts: Vec<Part>,
     cells: Vec<Vec<usize>>,
     supplied: usize,
@@ -35,7 +35,7 @@ pub(super) struct Delta<'a> {
 }
 
 impl<'a> Delta<'a> {
-    pub(super) fn new(base: &'a Directory, mir: &MirChanges, supplied: usize) -> Self {
+    pub(super) fn new(base: &'a Contracts, mir: &MirChanges, supplied: usize) -> Self {
         Self {
             base,
             parts: mir
@@ -75,7 +75,7 @@ pub(super) fn import_key(import: &NativeImport) -> ConcreteFunctionIdentity {
 }
 
 impl<'a> Links<'a> {
-    pub(super) fn base(&self) -> Option<&'a Directory> {
+    pub(super) fn base(&self) -> Option<&'a Contracts> {
         self.delta.as_ref().map(|d| d.base)
     }
 

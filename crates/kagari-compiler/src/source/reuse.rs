@@ -11,21 +11,22 @@ use crate::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_changes,
     },
 };
-use blake3::{Hasher, hash};
+use blake3::Hasher;
 use inputs::Layout;
-use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    observe,
+};
 use kagari_bytecode::{
-    artifact::{CompactArtifact, verify_delivery},
-    patch::Directory,
-    verify::VerifiedCompactProgram,
+    artifact::verify_delivery, patch::Contracts, verify::VerifiedCompactProgram,
 };
 use kagari_hir::imports::SourceUnit;
 use kagari_sema::{
     db::{ProjectView, persistence::BodySession},
     program::ProgramCheckError,
 };
-use kagari_source::identity::FileId;
-use std::num::NonZeroUsize;
+use kagari_source::{identity::FileId, source_database::SourceSnapshot};
+use std::{collections::BTreeSet, num::NonZeroUsize};
 
 /// A previously committed, exact delivery and its matching private input record.
 /// No field may come from an untrusted supplier.
@@ -34,9 +35,9 @@ pub struct Previous<'a> {
     /// Storage budget for the next private record, including its binding.
     pub limit: Option<usize>,
     pub jobs: Option<NonZeroUsize>,
-    pub inputs: &'a [u8],
-    pub root: &'a [u8],
-    pub dependencies: &'a [&'a [u8]],
+    record: Option<&'a [u8]>,
+    root: &'a [u8],
+    dependencies: &'a [&'a [u8]],
 }
 
 /// A dirty package is only a scheduling hint until both checked block
@@ -44,49 +45,101 @@ pub struct Previous<'a> {
 pub struct Projection<'a> {
     layout: Layout<'a>,
     root: SourceUnit,
-    previous: Previous<'a>,
     record: &'a [u8],
-    seal: &'a [u8; 32],
+    admitted: (VerifiedCompactProgram, NonZeroUsize),
     options: &'a MirLoweringOptions,
 }
 
 impl<'a> Previous<'a> {
-    fn open(self) -> Option<(&'a [u8], &'a [u8; 32])> {
-        let (record, digest) = self.inputs.split_last_chunk::<32>()?;
-        if hash(record).as_bytes() != digest {
-            return None;
+    /// Bind the ordered delivery once. A corrupt or unrelated generation
+    /// supplies no candidate for either a projection or full-root lowering.
+    pub fn new(
+        inputs: &'a [u8],
+        root: &'a [u8],
+        dependencies: &'a [&'a [u8]],
+        limit: Option<usize>,
+        cancel: &CancellationToken,
+    ) -> Self {
+        let record = inputs
+            .split_last_chunk::<32>()
+            .and_then(|(record, digest)| {
+                (binding(record, root, dependencies, cancel).ok()? == *digest).then_some(record)
+            });
+        Self {
+            record,
+            root,
+            dependencies,
+            limit,
+            jobs: None,
         }
-        record.split_last_chunk::<32>()
+    }
+
+    pub fn has_record(&self) -> bool {
+        self.record.is_some()
     }
 
     fn budget(self) -> Option<usize> {
-        self.limit.unwrap_or(usize::MAX).checked_sub(64)
+        self.limit.unwrap_or(usize::MAX).checked_sub(32)
     }
 
-    /// Locate a changed dependency before opening every consumer body.
-    /// Only the original root can supply the ordered comparison domain.
-    pub fn project(
-        self,
-        view: &'a ProjectView,
+    fn admit(self, options: &MirLoweringOptions) -> Option<(VerifiedCompactProgram, NonZeroUsize)> {
+        let cancel = &options.cancel;
+        let _stage = observe::span("reuse.admit");
+        let jobs = self.jobs.unwrap_or(NonZeroUsize::MIN);
+        let (_, verified) = verify_delivery(self.root, self.dependencies, jobs, cancel).ok()?;
+        // Fresh emission can restore stripped watches. Never promote a
+        // graph which lost optional evidence during independent admission.
+        if !verified.diagnostics_preserved()
+            || verified.program().source_manifest.is_none()
+            || verified.program().overflow != options.overflow
+        {
+            return None;
+        }
+        Some((verified, jobs))
+    }
+
+    /// Schedule a dependency only after comparing the current physical inputs.
+    pub fn project<'view>(
+        &mut self,
+        source: &'view SourceSnapshot,
         root: FileId,
-        options: &'a MirLoweringOptions,
+        options: &'view MirLoweringOptions,
         session: &BodySession,
-    ) -> Option<Projection<'a>> {
-        let _stage = observe::span("reuse.select");
-        let (record, seal) = self.open()?;
-        let (layout, root) = Layout::select(view, root, options, session, self.budget()?, record)?;
+        analyze: impl FnOnce(SourceSnapshot) -> Option<ProjectView>,
+    ) -> Option<(Projection<'view>, ProjectView)>
+    where
+        'a: 'view,
+    {
+        let stage = observe::span("reuse.select");
+        let cancel = &options.cancel;
+        let record = self.record?;
+        let mut layout = Layout::new(
+            source.files().map(AsRef::as_ref),
+            source.file(root)?.module_identity(),
+            Some(options),
+            session,
+            self.budget()?,
+            cancel,
+        )?;
+        let selected = layout.select(record, cancel)??;
+        drop(stage);
+        let view = dependency(source, root, selected, session, cancel, analyze)?;
+        // Never reopen the same image on a full retry.
+        self.record = None;
         let root = view
             .module_graph()
             .catalog
-            .source_unit(view.module(root)?.identity())?;
-        Some(Projection {
-            layout,
-            root,
-            previous: self,
-            record,
-            seal,
-            options,
-        })
+            .source_unit(view.module(selected)?.identity())?;
+        Some((
+            Projection {
+                layout,
+                root,
+                record,
+                admitted: self.admit(options)?,
+                options,
+            },
+            view,
+        ))
     }
 }
 
@@ -114,8 +167,7 @@ impl Projection<'_> {
             program,
             self.options,
             edits?,
-            self.previous,
-            self.seal,
+            self.admitted,
             before_mir,
             before_emit,
         )?;
@@ -127,33 +179,42 @@ impl Projection<'_> {
 pub struct Record(Vec<u8>);
 
 impl Record {
+    /// Bind the private comparison to the exact checked delivery, in
+    /// supplier order. Only the publisher of that delivery may pair them.
     pub fn bind(
-        mut self,
-        artifact: &CompactArtifact,
+        slot: &mut Option<Self>,
+        root: &[u8],
+        dependencies: &[&[u8]],
         cancel: &CancellationToken,
-    ) -> Option<Vec<u8>> {
-        self.0.extend(binding(artifact, cancel)?);
-        self.0.extend(*hash(&self.0).as_bytes());
-        Some(self.0)
+    ) -> Result<Option<Vec<u8>>, Cancelled> {
+        let Some(record) = slot else { return Ok(None) };
+        let digest = binding(&record.0, root, dependencies, cancel)?;
+        record.0.extend(digest);
+        Ok(slot.take().map(|record| record.0))
     }
 }
 
-fn binding(artifact: &CompactArtifact, cancel: &CancellationToken) -> Option<[u8; 32]> {
-    let image = artifact.program().program();
-    // A fresh emission could restore previously stripped local watches.
-    if !artifact.program().diagnostics_preserved() {
-        return None;
+fn binding(
+    record: &[u8],
+    root: &[u8],
+    dependencies: &[&[u8]],
+    cancel: &CancellationToken,
+) -> Result<[u8; 32], Cancelled> {
+    let _stage = observe::span("reuse.binding");
+    let mut key = Hasher::new_derive_key("kagari local sources and ordered delivery");
+    for bytes in [record, root]
+        .into_iter()
+        .chain(dependencies.iter().copied())
+    {
+        cancel.check()?;
+        key.update(&(bytes.len() as u64).to_le_bytes());
+        for chunk in bytes.chunks(64 * 1024) {
+            cancel.check()?;
+            key.update(chunk);
+        }
     }
-    let mut key = Hasher::new();
-    key.update(&artifact.executable_fingerprint().to_le_bytes());
-    for doc in &image.source_manifest.as_ref()?.documents {
-        cancel.check().ok()?;
-        key.update(&doc.byte_length.to_le_bytes());
-        key.update(&doc.fingerprint);
-        key.update(&(doc.uri.len() as u64).to_le_bytes());
-        key.update(doc.uri.as_bytes());
-    }
-    Some(*key.finalize().as_bytes())
+    cancel.check()?;
+    Ok(*key.finalize().as_bytes())
 }
 
 /// Produce the next local record and try to rebuild independent edits.
@@ -162,22 +223,20 @@ fn binding(artifact: &CompactArtifact, cancel: &CancellationToken) -> Option<[u8
 pub fn rebuild(
     program: &mut CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    domain: &[u8; 32],
+    session: &BodySession,
     previous: Previous<'_>,
     before_mir: impl FnOnce(),
     before_emit: impl FnOnce(),
 ) -> Option<(Record, Option<VerifiedCompactProgram>)> {
     let _stage = observe::span("reuse.inputs");
-    let (record, seal) = previous
-        .open()
-        .map(|(r, s)| (r, Some(s)))
-        .unwrap_or_default();
+    let record = previous.record.unwrap_or_default();
     let layout = Layout::new(
         program.modules().iter().map(|m| m.source()),
         program.root(),
-        options,
-        domain,
+        Some(options),
+        session,
         previous.budget()?,
+        &options.cancel,
     )?;
     let (next, edits) = layout.capture(program, record, &options.cancel, false)?;
     drop(_stage);
@@ -186,8 +245,7 @@ pub fn rebuild(
             program,
             options,
             edits,
-            previous,
-            seal?,
+            previous.admit(options)?,
             before_mir,
             before_emit,
         )
@@ -199,26 +257,16 @@ fn try_edit(
     program: &mut CheckedCompilation<'_>,
     options: &MirLoweringOptions,
     edits: inputs::Edits,
-    previous: Previous<'_>,
-    seal: &[u8; 32],
+    admitted: (VerifiedCompactProgram, NonZeroUsize),
     before_mir: impl FnOnce(),
     before_emit: impl FnOnce(),
 ) -> Option<VerifiedCompactProgram> {
     let cancel = &options.cancel;
     observe::count("reuse.changed", edits.changes.changed.len());
-    let _stage = observe::span("reuse.admit");
-    let jobs = previous.jobs.unwrap_or(NonZeroUsize::MIN);
-    let (_, product) = verify_delivery(previous.root, previous.dependencies, jobs, cancel).ok()?;
-    let artifact = CompactArtifact::from_verified(product, cancel).ok()?;
-    if &binding(&artifact, cancel)? != seal {
-        return None;
-    }
-    let (verified, _) = artifact.into_parts();
-    if verified.program().overflow != options.overflow {
-        return None;
-    }
-    let base = Directory::new(&verified, cancel).ok()??;
-    drop(_stage);
+    let (verified, jobs) = admitted;
+    let contracts = observe::span("reuse.contracts");
+    let base = Contracts::for_rebuild(&verified, cancel).ok()??;
+    drop(contracts);
     let _stage = observe::span("reuse.lower");
     program.pin_current(cancel).ok()?;
     before_mir();
@@ -254,32 +302,112 @@ fn try_edit(
     Some(result)
 }
 
-/// Check diagnostics with the same source comparison as executable rebuilds.
-/// A changed dependency remains a complete check root. Its consumers have
-/// identical declarations, participation, and previously successful bodies.
-pub fn check(
-    view: &ProjectView,
+// Use the existing immutable physical projection. Follow every alias, even
+// if currently unused, and keep the assembled provider environment unchanged.
+fn dependency(
+    source: &SourceSnapshot,
     root: FileId,
-    jobs: NonZeroUsize,
+    selected: FileId,
     session: &BodySession,
     cancel: &CancellationToken,
-    before_check: impl FnOnce(),
-) -> Result<(), ProgramCheckError> {
-    let Some((record, selected)) = inputs::verdict(view, root, session, cancel) else {
-        before_check();
-        return view.check_diagnostics(root, jobs, cancel);
-    };
-    if let Some(selected) = selected {
-        before_check();
-        match view.check_diagnostics(selected, jobs, cancel) {
-            Err(ProgramCheckError::Exports(_)) if selected != root => {
-                view.check_diagnostics(root, jobs, cancel)?
-            }
-            result => result?,
+    analyze: impl FnOnce(SourceSnapshot) -> Option<ProjectView>,
+) -> Option<ProjectView> {
+    let owner = source.file(selected)?.module_identity().package();
+    let mut keep = BTreeSet::new();
+    let mut pending = vec![owner];
+    while let Some(id) = pending.pop() {
+        cancel.check().ok()?;
+        if session.contains(id) && keep.insert(id) {
+            let scope = source.packages().scope(id)?;
+            pending.extend(scope.dependency_aliases.values());
+            pending.extend(scope.prelude.iter().map(|key| key.package()));
         }
-    } else {
-        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
     }
+    if keep.contains(source.file(root)?.module_identity().package()) {
+        return None;
+    }
+    let projected = source
+        .project_modules(
+            |file| {
+                let key = file.module_identity();
+                (!session.contains(key.package()) || keep.contains(key.package()))
+                    .then(|| key.clone())
+            },
+            source.packages().clone(),
+            cancel,
+        )
+        .ok()?;
+    let view = analyze(projected.clone())?;
+    projected
+        .same_projection(view.physical_sources())
+        .then_some(view)
+}
+
+/// Try the previous successful verdict before requesting a full analysis.
+/// A miss leaves the caller's complete, immutable input available for retry.
+pub fn check(
+    source: &SourceSnapshot,
+    root: FileId,
+    session: &BodySession,
+    cancel: &CancellationToken,
+    analyze: impl FnOnce(SourceSnapshot) -> Option<ProjectView>,
+    jobs: NonZeroUsize,
+    before_check: impl FnOnce(),
+) -> Option<Result<(), (ProjectView, ProgramCheckError)>> {
+    let (previous, limit) = session.verdict();
+    if previous.is_empty() {
+        return None;
+    }
+    let stage = observe::span("session.compare");
+    let mut layout = Layout::new(
+        source.files().map(AsRef::as_ref),
+        source.file(root)?.module_identity(),
+        None,
+        session,
+        limit,
+        cancel,
+    )?;
+    let Some(selected) = layout.select(previous, cancel)? else {
+        session.save_verdict(layout.bytes);
+        return Some(Ok(()));
+    };
+    drop(stage);
+    let view = dependency(source, root, selected, session, cancel, analyze)?;
+    let (record, selected) = layout.check(&view, session, cancel, true)?;
+    let selected = selected?;
+    let _stage = observe::span("driver.check");
+    before_check();
+    match view.check_diagnostics(selected, jobs, cancel) {
+        Ok(()) => {
+            session.save_verdict(record);
+            Some(Ok(()))
+        }
+        // Export collection depends on the requested root, not just its
+        // dependency closure. Only report an error from the original root.
+        Err(ProgramCheckError::Exports(_)) => None,
+        Err(error) => Some(Err((view, error))),
+    }
+}
+
+/// Only a successful complete root can establish a new check witness.
+pub fn save_check(
+    view: &ProjectView,
+    root: FileId,
+    session: &BodySession,
+    cancel: &CancellationToken,
+) -> Option<()> {
+    let _stage = observe::span("session.compare");
+    let key = view.module(root)?.identity();
+    session.root_order(view, key, cancel)?;
+    let layout = Layout::new(
+        view.physical_sources().files().map(AsRef::as_ref),
+        key,
+        None,
+        session,
+        session.verdict().1,
+        cancel,
+    )?;
+    let (record, _) = layout.check(view, session, cancel, false)?;
     session.save_verdict(record);
-    Ok(())
+    Some(())
 }

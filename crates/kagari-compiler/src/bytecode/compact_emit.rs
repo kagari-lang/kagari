@@ -22,7 +22,7 @@ use kagari_base::{
     cancellation::CancellationToken, observe, parallel::try_for_each_ordered, span::Span,
 };
 use kagari_bytecode::{
-    patch::{Directory, Patch},
+    patch::{Contracts, Patch},
     program::{CompactProgram, ModuleRef},
     word::EncodeError,
 };
@@ -122,7 +122,7 @@ pub struct EmittedPatch {
 /// Returns the same errors as [`emit`] and rejects unresolved installed references.
 pub fn emit_patch(
     mir: &MirChanges,
-    base: &Directory,
+    base: &Contracts,
     level: OptLevel,
     cancel: &CancellationToken,
 ) -> Result<EmittedPatch, EmitError> {

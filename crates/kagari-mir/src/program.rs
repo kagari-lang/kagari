@@ -194,32 +194,16 @@ pub fn optimize_program(
     )
 }
 
-/// Owned source evidence and its matching pass policy. No checked source
-/// borrows survive this boundary. Only verification can admit the result.
-pub struct PreparedProgram {
-    input: MirProgram<UpdateEvidence>,
-    optimization: Option<PassOptions>,
-}
-
-impl PreparedProgram {
-    /// Verify the original bodies, apply the selected passes and link.
-    pub fn verify(
-        self,
-        jobs: NonZeroUsize,
-        cancel: &CancellationToken,
-    ) -> Result<VerifiedMirProgram, ProgramError> {
-        link_program(self.input, self.optimization.as_ref(), None, jobs, cancel)
-    }
-}
-
-/// Capture requirements from the same owned bodies that will be optimized.
-pub fn prepare_program(
+/// Capture requirements from the original bodies, verify, optimize and link.
+/// Consume the associations before checking the resulting executable graph.
+pub fn link_source_program(
     input: MirProgram<updates::EvidenceInputs>,
     options: &PassOptions,
-    associations: &[(DefinitionId, ConcreteFunctionIdentity)],
+    associations: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
     complete: impl FnOnce(&mut updates::Completion<'_>) -> Result<(), UpdateError>,
+    jobs: NonZeroUsize,
     cancel: &CancellationToken,
-) -> Result<PreparedProgram, ProgramError> {
+) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
         overflow,
         root,
@@ -236,14 +220,16 @@ pub fn prepare_program(
     let update_evidence = updates::capture_before_optimization(
         &modules,
         update_evidence,
-        associations,
+        &associations,
         options.level != OptLevel::None,
         complete,
         cancel,
     )
     .map_err(evidence_error)?;
-    Ok(PreparedProgram {
-        input: MirProgram {
+    drop(associations);
+    drop(_stage);
+    link_program(
+        MirProgram {
             overflow,
             root,
             modules,
@@ -251,8 +237,11 @@ pub fn prepare_program(
             exports,
             update_evidence,
         },
-        optimization: (options.level != OptLevel::None).then(|| options.clone()),
-    })
+        (options.level != OptLevel::None).then_some(options),
+        None,
+        jobs,
+        cancel,
+    )
 }
 
 fn update_error(cause: UpdateError) -> ProgramErrorKind {

@@ -5,7 +5,7 @@
 mod tests;
 
 use super::{
-    Catalog, Delivery, OutputFile, Platform,
+    Catalog, Delivery, Input, OutputFile, Platform,
     approval::Records,
     check_application,
     directory::{self, Role, digest},
@@ -148,10 +148,11 @@ fn validate(location: &Location, pool: &Pool, program: &CompactProgram) -> Resul
 
 impl<'c> Graph<'c> {
     fn build(
-        program: &CompactProgram,
+        input: Input<'_>,
         delivery: Delivery<'_>,
         cancel: &'c CancellationToken,
     ) -> Result<Self, Error> {
+        let program = input.program();
         let Modules {
             mut pool,
             modules,
@@ -170,7 +171,15 @@ impl<'c> Graph<'c> {
             function_keys.push(key.out.bytes);
             let mut location = Location::default();
             let bytes = Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel)
-                .body(body, None)?
+                .body(
+                    body,
+                    match input {
+                        Input::Raw(_) => None,
+                        Input::Verified(verified) => {
+                            Some(verified.relocation_candidates(FunctionRef::new(i)))
+                        }
+                    },
+                )?
                 .bytes;
             validate(&location, &pool, program)?;
             functions.push(FunctionEntry {
@@ -586,11 +595,12 @@ struct BodyParts {
 }
 
 pub(super) fn encode(
-    program: &CompactProgram,
+    input: Input<'_>,
     delivery: Delivery<'_>,
     catalog: &Catalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<OutputFile>, Error> {
+    let program = input.program();
     let role = match delivery {
         Delivery::Package => Role::Root,
         Delivery::Application => {
@@ -599,7 +609,7 @@ pub(super) fn encode(
         }
         Delivery::Platform(_) => Role::Platform,
     };
-    let mut graph = Graph::build(program, delivery, cancel)?;
+    let mut graph = Graph::build(input, delivery, cancel)?;
     let pools = graph.partition(delivery, catalog)?;
     let bytes = graph.manifest(program)?;
     let manifest = manifest::pack(&bytes, cancel)?;

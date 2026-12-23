@@ -438,7 +438,7 @@ impl SourceSession {
         cancel: &CancellationToken,
     ) -> CompileResult<ProjectView> {
         let source = self.assemble_source(source, strict, cancel)?;
-        driver.snapshot(self, source, cancel)
+        driver.snapshots(self, cancel)(source)
     }
 
     /// Analyze all logical modules after assembling foundation and selected providers.

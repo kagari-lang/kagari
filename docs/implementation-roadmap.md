@@ -2336,8 +2336,9 @@ the earliest module even if the later expansion fails in fewer steps.
   indexes the exact checked keys in the export walk and still checks
   owner visibility, instantiation, retained demands and operands.
 - Move source-independent MIR and matching pass options across the
-  [prepared boundary](../crates/kagari-mir/src/program.rs). An output
-  without source documents releases checked inputs before verification.
+  [prepared boundary](../crates/kagari-compiler/src/source/program.rs). An
+  output without source documents releases checked inputs before capturing
+  MIR evidence and verifying the executable.
   Parallel original validation publishes in order and finishes before
   any pass. Preserve both original and transformed checks. The optimizer
   can delete invalid instructions or introduce new ones. Suspension
@@ -2422,8 +2423,8 @@ a complete reusable set of semantic decisions. Keep the following owners.
 
 - The package reader opts into concurrent sibling reads. Read both file
   candidates, check representation bounds and prepare independent parses.
-  Join before descending, then publish files, identities, diagnostics and
-  callbacks in the original depth-first order. Keeping a worker occupied
+  Publish files, identities, diagnostics and callbacks in the original
+  depth-first order. Keeping a worker occupied
   for a whole subtree left acquisition near 1.04 s. Staging all siblings
   reached 0.31 s but could retain every duplicate parse. Limit each active
   sibling batch to the effective worker count and defer syntax transfer
@@ -2483,8 +2484,9 @@ persistent dependency scheduler or increase to history or entry budgets.
   Bind the selected compiler input to its current catalog and original
   root. Never turn that dependency program into a complete application.
   On an inconclusive comparison or failed rewrite finish the application
-  using the same snapshot. Keep shared batch supplier handoff, retained
-  sources, library pairs and whole-program verification at their owners.
+  using the same immutable physical capture. Keep shared batch supplier
+  handoff, retained sources, library pairs and whole-program verification
+  at their owners.
 - For an incremental diagnostics-only check, retain the successful root
   verdict inside its existing query frame, after reserving room for the
   selected body records. Bind the full package environment, requested
@@ -2519,16 +2521,102 @@ two-function dependency test passes with a separate fresh session for
 each request. The frame boundary test checks exact fit and one byte over
 the available space while retaining an existing body record.
 
-The edit now checks 389 of 2,495 modules and still emits just one function.
-The 1 s check and 2 s build P95 objectives are open. Even a repeat check
-that opens zero bodies pays for discovery and reconstruction of the
-whole snapshot. A build also decodes its predecessor and reopens its
-delivery. Next measure which current input facts can survive acquisition
-and projection without losing detection of added or ambiguous files.
-Keep the independent byte oracle. No changes to publishing, the Compact
-wire format, live reload, or the scale targets follow from this result.
+**D · Physical inputs and delivery.** See the
+[split measurement](performance-baseline.md#physical-inputs-and-delivery).
+Even a clean check still built 2,495 lowerings and a complete import graph
+before it could discover that no bodies needed checking. The old image
+also paid for an installation predecessor and delivery rediscovered
+relocations already identified by verification.
 
-**D local validation.** The semantic reuse checkpoint passed eight
+- Keep discovery authoritative. Go 1.24.0
+  [bounds concurrent package preloading and drains it before leaving the operation](https://github.com/golang/go/blob/go1.24.0/src/cmd/go/internal/load/pkg.go#L975-L1013).
+  Kagari discovers inline and external declarations throughout the file,
+  so it still parses the complete current text. Reuse helpers across a
+  wide subtree instead of creating threads for each batch. The caller
+  keeps one bounded window per wide list, serializes narrow lists and
+  publishes in DFS order. Read both candidate paths. Keep byte limits,
+  containment, physical identity, duplicate checks and parse diagnostics.
+  Never retain all sibling parses before duplicate detection.
+- Apply the [rustc distinction between proving a result and materializing it](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+  (online guide) to the existing check and build witnesses. Move comparison
+  ahead of HIR. An unchanged check needs no analysis graph. On an edit,
+  project the current capture with the ordinary source projection and
+  package scopes. Retain providers and all dependency aliases and preludes.
+  Replace whole-graph ordinals with ordered physical bindings and logical
+  members per document, including direct participation by identity.
+  Require all differences to pass the existing block comparison in the
+  checked closure. Discard stale private data through the environment
+  domain. No new persistence, disk scheduler or portable format.
+- Verify an old image before checking the candidate dependency. Reuse
+  the slot and contract index for offline rewrites. Only live directories
+  need publication identity, storage history and extension admission.
+  Use the existing verified relocation candidates for delivery. Editable
+  input still decodes its words. Preserve independent whole-image
+  verification after assembly, supplier linking, export comparison and
+  fallback verification, as well as exact-hit verification.
+
+Three focused reviews covered discovery, semantic projection and delivery.
+A panicking reader could strand a nested request behind a failed sibling.
+Transfer its panic to the ordered publisher and keep the helper available.
+Bound shape growth while writing each identity and edge. Check projection
+identity before using the returned view. A full retry must neither replay
+progress notifications nor pick up new limits from a reentrant observer.
+A damaged old application exposed eight checks for six bodies. Moving old
+admission before candidate type checking restored six. A declaration or
+demand change can still discard a speculative projection. The complete
+root owns final errors and output.
+
+With only the publication pass removed, 20 fresh-process edits still
+cost 2.035 s P95. Reconstructing the old executable fingerprint solely
+to match the source record cost 101 ms. Bind the existing private record
+at the point where the linked delivery is compared to the live verified
+graph. Hash the length-delimited record, root and ordered companions once
+per side. Reject a bad association before preparing a dependency view.
+Do not issue a record for a different but independently valid graph.
+Keep the executable fingerprint for its ordinary SDK consumers. Update
+the CLI and benchmark users of the unpublished package product API.
+Cancellation during binding must preserve the pending record. The SDK
+test submits a different valid image before the matching one, requests
+the record twice and verifies one successful transfer. A separate
+non-block edit exercises the reentrant retry even after a damaged
+delivery can be rejected earlier.
+
+The first five cold builds peaked at 4,099.4 MiB. Sampling located the
+overlap between checked source and evidence capture in both incremental
+and forced compilation. Move the existing prepared boundary to the last
+source read. The compiler owns the unverified inputs, pass options, worker
+budget and cancellation token. MIR consumes the body associations and
+captures the original evidence immediately before linking. Keep the
+optimizer notification after evidence capture, including cancellation,
+and retain source when attachment or inspection needs it. A further
+review caught that the four-worker success case would have stopped at
+preparation after the move. Verify both schedules and export once.
+
+The split 1M CLI sample meets the latency objectives for this edit.
+With 20 fresh processes per case, P95 was 1.957 s through a verified
+KAPP, 0.635 s to E0229 and 0.659 s to a confirmed repair. The maximum build took
+1.967 s. Five empty-target builds peaked at 4,019.1 MiB after the move.
+The mean of two first edits moved from 3.322 to 1.939 s.
+Only 389 of 2,495 physical lowerings ran and the compiler replaced one
+of 71,509 executable functions. On the first edit the narrower workspace
+lost 45 body hits. Keep conservative invalidation. The next width edit
+restored 345. Checking after only a build still needs a full check.
+Whole-image admission, assembly and delivery now dominate this edit.
+Other layouts, 10M and sustained operation remain in the scale
+scorecard. Live operation belongs to E.
+
+**D local validation.** For discovery and delivery, 59 selected cases
+passed across package discovery (13), worker ordering and cleanup (3),
+Sema persistence, roots and settings (9), compiler scheduling and demands
+(8), MIR evidence (5), SDK generations and observation (7), bytecode (8), CLI
+integration (5) and concurrent publication (1). The ignored worklist benchmark is
+separate. The smaller 24 deliveries matched forced builds. The split
+1M run matched the byte, diagnostic and source-free execution controls.
+Both small split profiles also rejected a truncated supplier with V-FILE.
+Structure, formatting, workspace all-targets Clippy with warnings denied
+and diff checks passed. Full tests and platform matrices stay with CI.
+
+The semantic reuse checkpoint passed eight
 Sema persistence and root tests, eight compiler cases for closed edits,
 demands and worklists, seven SDK generation and observer tests, five
 CLI project cases and competing publication. The ignored worklist
@@ -2553,7 +2641,7 @@ three KBC suppliers. All 24 sets matched independent forced builds
 byte for byte, including the fallback and return to reuse. The structure
 check, formatting, workspace all-targets Clippy with warnings denied and
 diff check passed. Full tests and platform coverage remain with CI.
-The 1M check and build P95 targets and 10M acceptance remain open.
+That run did not sample either CLI P95 or 10M acceptance.
 
 The cross-build checkpoint passed 10 selected
 compiler cases (including the expanded fork, static and changed-demand

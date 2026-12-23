@@ -16,7 +16,7 @@ use kagari_base::{
     span::Span,
 };
 use kagari_bytecode::{
-    patch::Directory,
+    patch::Contracts,
     program::{
         CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef, Origin,
         TypedConstant,
@@ -112,7 +112,7 @@ pub(super) struct Links<'a> {
 impl<'a> Links<'a> {
     pub(super) fn new(
         mir: &'a MirChanges,
-        base: Option<&'a Directory>,
+        base: Option<&'a Contracts>,
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
         check_limit(

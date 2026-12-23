@@ -16,7 +16,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_bytecode::patch::Directory;
+use kagari_bytecode::patch::Contracts;
 use kagari_exec::exec_types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract};
 use kagari_hir::hir::item::function::FunctionKind;
 use kagari_sema::{
@@ -28,7 +28,7 @@ use rpds::HashTrieMapSync;
 use std::collections::{BTreeSet, HashMap};
 
 pub(super) struct Applications<'a> {
-    base: &'a Directory,
+    base: &'a Contracts,
     symbols: &'a HashTrieMapSync<ModuleIdentity, Symbols>,
     aliases: HashMap<&'a ModuleIdentity, Vec<&'a DefinitionId>>,
     roots: HashMap<ModuleIdentity, Vec<DefinitionId>>,
@@ -37,7 +37,7 @@ pub(super) struct Applications<'a> {
 impl<'a> ModuleLoweringInputs<'a> {
     pub(in crate::source) fn select(
         &mut self,
-        base: &'a Directory,
+        base: &'a Contracts,
         changes: &'a SourceChanges,
         mut activate: impl FnMut(&ModuleIdentity),
         cancel: &CancellationToken,

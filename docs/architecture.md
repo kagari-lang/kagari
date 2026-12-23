@@ -748,35 +748,49 @@ once if it is exclusively owned and the complete text and parser options
 agree. Rebind the source before lowering. Inline identities and diagnostics
 belong to the receiving snapshot. Workers lower physical roots independently.
 The coordinator assigns logical identities in source order. A concurrent
-filesystem reader can read and parse sibling candidates in batches bounded
-by the current job budget. Commit results in depth-first order and admit
-only unique physical files before transferring syntax. Suppliers without
-concurrent read semantics retain the serial path. Commands guaranteed
-to enter analysis transfer discovery parses. Builds eligible for an exact
+filesystem reader can overlap sibling reads with traversal. The first wide
+sibling list scopes helpers to that subtree. Keep a bounded window per wide
+list. Narrow lists stay serial. Publish in depth-first order and admit only
+unique physical files before transferring syntax. A panicking reader returns
+its failure to the caller in order, leaving the helper available to earlier
+subtrees. Suppliers without concurrent read semantics retain the serial path.
+Checks and forced builds transfer discovery parses. Builds eligible for an exact
 delivery drop discovery syntax immediately. A miss parses the captured
 bytes alongside parallel lowering.
 
 A committed root can supply [previous output](../crates/kagari-compiler/src/source/reuse.rs)
 to a new build after current source discovery. The private record binds the
-environment and exact input comparison to the successful artifact. The
-CLI additionally binds the delivery manifest under its publication ticket.
+environment and exact input comparison to the ordered delivery bytes.
+Use `PackageProduct::artifact()` to encode and `PackageProduct::verify_export`
+to reopen the root and all companions. Only an exact graph match can return
+the private record, once. A different valid graph remains exportable without
+that record. A mismatch or cancellation leaves the pending association
+unconsumed. The lower-level compiler binder assumes its caller established
+this pairing. It hashes length-delimited inputs, root and each companion.
+The CLI additionally binds the manifest under its publication ticket.
 The record can contain compressed source. It shares the local session
 store's trust and clean boundary. Nothing in this record grants executable
 authority or accompanies a distribution.
 
 The [comparison](../crates/kagari-compiler/src/source/reuse/inputs.rs)
-treats every demand-producing input as one unit. It compares the ordered
-module identities and actual source bytes, allowing differences only
-between paired block boundaries with positive evidence on both sides.
-The first different document can schedule the dependency containing it
-as a check root in the current full snapshot. Sema checks that package
-and its dependencies with the ordinary program gate. The selected root
-must match the exact catalog, revision and lowering in the source view.
-The original root and full ordered membership remain in the comparison.
-Account for every acquired script module. Extra platform modules outside
-the reachable graph are bound by the provider environment.
-Every changed block must belong to an admitted owner. On failure, finish
-the original root using the same snapshot and already completed modules.
+starts with the assembled physical documents, before lowering. Match the
+selected root, package identities, aliases, settings, providers and exact
+ordered script document bindings. Compare actual bytes against the private
+record. An identical document under this domain also preserves its inline
+modules. Provider sources belong to the installed environment.
+
+The first different document can schedule its package as a candidate.
+Project the current immutable files through all transitive dependency aliases
+and preludes, retaining the assembled providers and original package scopes.
+Never confer the caller's Host aliases on the dependency. Sema checks the
+ordinary reachable program. The view must use the exact projection and its
+selected root must match the checked catalog. Every changed document must
+have the same ordered logical members and direct participation edges. Use
+module identities and document-local ordinals so missing consumer modules
+cannot shift a binding. Require byte equality outside paired blocks with
+positive evidence on both sides. An uncovered change, failed projection or
+failed admission falls back to the original physical snapshot. Reuse the
+request's captured analysis settings even if a progress observer reenters.
 A dependency program never becomes the checked application.
 
 Unchanged documents retain their classifications only after the complete
@@ -787,8 +801,13 @@ result can change local scalar calculations without changing any request.
 Calls, user operators, local items, additional layouts and generated bodies
 are outside that proof. A change outside the boundary uses full planning.
 
-Read the previous artifact through ordinary admission. Lower the selected
-roots using the existing change planner and emitter. Consume the old image,
+Read the previous artifact through ordinary admission. Capture its read-only
+[contracts](../crates/kagari-bytecode/src/patch.rs) without constructing an
+installation or hashing a publication predecessor. Only a live directory can
+accept an extension. Encode a verified delivery with its original relocation
+candidates. Editable graphs still decode the word stream independently.
+Lower the selected roots using the existing change planner and emitter.
+Consume the old image,
 [rebuild affected constant pools](../crates/kagari-compiler/src/bytecode/compact_emit/replace.rs)
 in canonical order and relocate exports and document positions. Changes
 in instruction width require full assembly. If an admission discarded
@@ -820,10 +839,11 @@ A successful incremental diagnostics-only check can retain a clean
 verdict with the selected root's body records. This uses the same exact
 document comparison as a build. It also binds every ordered participation
 edge and the complete package environment. An exact comparison needs no
-new body checks. When one package changes only ordinary function blocks,
-check its full dependency closure. A declaration, participation or
-multi-package change requires the original root. Check results confer no
-typed body, export, delivery or installation authority. An executable
+new analysis snapshot or body checks. When one package changes only
+ordinary function blocks, check its full dependency closure. A declaration,
+participation or multi-package change requires the original root. Check
+results confer no typed body, export, delivery or installation authority.
+An executable
 rebuild additionally requires the stronger independent-body evidence
 above and the corresponding committed output. The two lifetimes allow
 checks and failed edits to intervene without displacing the build proof.
@@ -1025,12 +1045,16 @@ independent of construction discovery.
 
 [Candidate assembly](../crates/kagari-compiler/src/source/program/candidate.rs)
 takes ownership of unoptimized products after demand closure. It completes
-dependencies and private traits, captures checked call commitments and
-original static recipes, then releases checked source when a package needs
-no document attachment. The [prepared input](../crates/kagari-mir/src/program.rs)
-binds the matching pass policy. It carries no verification seal. All original
-modules must pass verification before optimization starts. Transformed
-bodies need fresh seals.
+dependencies and private traits. The compiler's
+[prepared input](../crates/kagari-compiler/src/source/program.rs) owns the
+source manifest, body associations, boxing proofs and unoptimized MIR
+with its pass policy, job budget and cancellation token. It carries no
+verification seal. A package without document attachment releases checked
+source here. [MIR linking](../crates/kagari-mir/src/program.rs) then
+captures the commitments and static recipes from the original bodies.
+Drop the associations before verification. All original modules must pass
+verification before optimization starts. Transformed bodies need fresh
+seals.
 [Frame records](../crates/kagari-mir/src/program/updates/canonical/frame.rs)
 describe the entry and result, parameter bindings, local and temporary slots
 with ordered typed operands. Compiler-local comparisons can use the

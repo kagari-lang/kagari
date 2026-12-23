@@ -168,115 +168,105 @@ fn take_field<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(field)
 }
 
-type DocumentModules<'a> = Vec<(usize, &'a SourceFile)>;
+type Documents<'a> = BTreeMap<&'a str, &'a SourceFile>;
 
 pub(super) struct Layout<'a> {
-    bytes: Vec<u8>,
-    docs: BTreeMap<&'a str, DocumentModules<'a>>,
+    pub(super) bytes: Vec<u8>,
+    docs: Documents<'a>,
     limit: usize,
+}
+
+fn identity(out: &mut Vec<u8>, key: &ModuleIdentity) -> Option<()> {
+    field(out, key.package().as_str().as_bytes())?;
+    number(out, key.path_len())?;
+    for segment in key.segments() {
+        field(out, segment.as_bytes())?;
+    }
+    Some(())
 }
 
 impl<'a> Layout<'a> {
     pub fn new(
-        sources: impl ExactSizeIterator<Item = &'a SourceFile>,
+        sources: impl Iterator<Item = &'a SourceFile>,
         root: &ModuleIdentity,
-        options: &MirLoweringOptions,
-        domain: &[u8; 32],
-        limit: usize,
-    ) -> Option<Self> {
-        let cancel = &options.cancel;
-        let mut bytes = domain.to_vec();
-        bytes.extend([
-            options.optimization.level as u8,
-            options.overflow.is_checked() as u8,
-        ]);
-        bytes.extend(options.max_type_nodes.to_le_bytes());
-        bytes.extend(options.max_type_depth.to_le_bytes());
-        Self::from_sources(sources, root, bytes, limit, cancel)
-    }
-
-    fn from_sources(
-        sources: impl ExactSizeIterator<Item = &'a SourceFile>,
-        root: &ModuleIdentity,
-        mut bytes: Vec<u8>,
+        options: Option<&MirLoweringOptions>,
+        session: &BodySession,
         limit: usize,
         cancel: &CancellationToken,
     ) -> Option<Self> {
-        number(&mut bytes, sources.len())?;
+        let mut bytes = session.domain().to_vec();
+        identity(&mut bytes, root)?;
+        if let Some(options) = options {
+            bytes.extend([
+                options.optimization.level as u8,
+                options.overflow.is_checked() as u8,
+            ]);
+            bytes.extend(options.max_type_nodes.to_le_bytes());
+            bytes.extend(options.max_type_depth.to_le_bytes());
+        }
         let mut docs = BTreeMap::new();
-        for (index, source) in sources.enumerate() {
+        for source in sources {
             cancel.check().ok()?;
-            let key = source.module_identity();
-            field(&mut bytes, key.package().as_str().as_bytes())?;
-            number(&mut bytes, key.path_len())?;
-            for segment in key.segments() {
-                field(&mut bytes, segment.as_bytes())?;
+            if source.id() == source.origin_id()
+                && session.contains(source.module_identity().package())
+                && docs.insert(source.name(), source).is_some()
+            {
+                return None;
             }
-            field(&mut bytes, source.name().as_bytes())?;
-            bytes.push(u8::from(key == root));
+        }
+        number(&mut bytes, docs.len())?;
+        for (name, file) in &docs {
+            cancel.check().ok()?;
+            field(&mut bytes, name.as_bytes())?;
+            identity(&mut bytes, file.module_identity())?;
             if bytes.len() > limit {
                 return None;
             }
-
-            docs.entry(source.name())
-                .or_insert_with(Vec::new)
-                .push((index, source));
         }
-        if bytes.len() > limit {
-            return None;
-        }
-
         Some(Self { bytes, docs, limit })
     }
 
+    // An exact match needs no catalog. Otherwise the first changed physical
+    // file schedules a candidate. Only compare() may accept its new blocks.
     pub fn select(
-        view: &'a ProjectView,
-        root: FileId,
-        options: &MirLoweringOptions,
-        session: &BodySession,
-        limit: usize,
+        &mut self,
         previous: &[u8],
-    ) -> Option<(Self, FileId)> {
-        let cancel = &options.cancel;
-        let root = view.module(root)?.source().module_identity();
-        let order = session.root_order(view, root, cancel)?;
-        let files = order
-            .iter()
-            .map(|id| {
-                view.module_by_identity(id)
-                    .map(|m| m.lowered().source.as_ref())
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let mut layout = Self::new(files.into_iter(), root, options, &session.domain(), limit)?;
-        let mut prior = previous.strip_prefix(layout.bytes.as_slice())?;
-        // Keep the exact prefix already compared. The first unequal document
-        // selects a candidate closure. Every remaining difference must then
-        // belong to an actually checked module of that closure.
-        while let Some((_, modules)) = layout.docs.first_key_value() {
+        cancel: &CancellationToken,
+    ) -> Option<Option<FileId>> {
+        let mut prior = previous.strip_prefix(self.bytes.as_slice())?;
+        while let Some((_, source)) = self.docs.first_key_value() {
             cancel.check().ok()?;
-            let source = modules.first()?.1;
             let row = prior;
             let compressed = take_field(&mut prior)?;
-            let positions = take_field(&mut prior)?;
+            take_field(&mut prior)?;
             if restore(compressed, source.text().as_bytes())? != source.text().as_bytes() {
-                if source.module_identity().package() == root.package() || positions.is_empty() {
-                    return None;
-                }
-                return Some((layout, source.id()));
+                return Some(Some(source.id()));
             }
             let len = row.len() - prior.len();
-            if len > limit - layout.bytes.len() {
+            if len > self.limit.checked_sub(self.bytes.len())? {
                 return None;
             }
-            layout.bytes.extend_from_slice(&row[..len]);
-            layout.docs.pop_first();
+            self.bytes.extend_from_slice(&row[..len]);
+            self.docs.pop_first();
         }
-        None
+        prior.is_empty().then_some(None)
+    }
+
+    pub fn check(
+        self,
+        view: &ProjectView,
+        session: &BodySession,
+        cancel: &CancellationToken,
+        projected: bool,
+    ) -> Option<(Vec<u8>, Option<FileId>)> {
+        let (record, changes) =
+            self.compare(Mode::Check(view), session.verdict().0, cancel, projected)?;
+        Some((record, changes.and_then(|edits| edits.selected)))
     }
 
     pub fn capture(
         self,
-        program: &CheckedCompilation<'_>,
+        program: &'a CheckedCompilation<'a>,
         previous: &[u8],
         cancel: &CancellationToken,
         projected: bool,
@@ -286,7 +276,7 @@ impl<'a> Layout<'a> {
 
     fn compare(
         self,
-        mode: Mode<'_>,
+        mode: Mode<'a>,
         previous: &[u8],
         cancel: &CancellationToken,
         projected: bool,
@@ -296,16 +286,41 @@ impl<'a> Layout<'a> {
             docs,
             limit,
         } = self;
+        let mut logical = BTreeMap::<_, Vec<_>>::new();
+        let mut add = |source: &'a SourceFile| {
+            if docs.contains_key(source.name()) {
+                logical.entry(source.name()).or_default().push(source);
+            }
+        };
+        match mode {
+            Mode::Output(program) => {
+                for module in program.modules() {
+                    cancel.check().ok()?;
+                    add(module.source());
+                }
+            }
+            Mode::Check(view) => {
+                for module in view.modules() {
+                    cancel.check().ok()?;
+                    add(module.source());
+                }
+            }
+        }
+        for modules in logical.values_mut() {
+            cancel.check().ok()?;
+            modules.sort_unstable_by_key(|m| m.module_identity());
+        }
         let header = bytes.len();
         let mut prior = previous.strip_prefix(bytes.as_slice()).unwrap_or_default();
         let mut edits = Edits::default();
         if !prior.is_empty()
-            && docs.values().all(|modules| {
+            && docs.values().all(|source| {
                 record(
                     mode,
-                    modules,
+                    source,
+                    logical.get(source.name()).map(Vec::as_slice),
                     Some(&mut prior),
-                    &mut bytes,
+                    (&mut bytes, limit),
                     &mut edits,
                     cancel,
                 )
@@ -323,8 +338,16 @@ impl<'a> Layout<'a> {
             return None;
         }
         bytes.truncate(header);
-        for modules in docs.values() {
-            record(mode, modules, None, &mut bytes, &mut edits, cancel)?;
+        for source in docs.values() {
+            record(
+                mode,
+                source,
+                logical.get(source.name()).map(Vec::as_slice),
+                None,
+                (&mut bytes, limit),
+                &mut edits,
+                cancel,
+            )?;
             if bytes.len() > limit {
                 return None;
             }
@@ -419,20 +442,14 @@ impl<'a> Mode<'a> {
 
 fn record(
     mode: Mode<'_>,
-    modules: &[(usize, &SourceFile)],
+    source: &SourceFile,
+    modules: Option<&[&SourceFile]>,
     previous: Option<&mut &[u8]>,
-    out: &mut Vec<u8>,
+    (out, limit): (&mut Vec<u8>, usize),
     edits: &mut Edits,
     cancel: &CancellationToken,
 ) -> Option<()> {
     cancel.check().ok()?;
-    let source = modules.first()?.1;
-    if modules
-        .iter()
-        .any(|(_, module)| source.origin_id() != module.origin_id())
-    {
-        return None;
-    }
     let text = source.text().as_bytes();
     let mut prior_text = Vec::new();
     let mut prior_blocks = None;
@@ -449,14 +466,41 @@ fn record(
     }
     observe::count("reuse.inspect_documents", 1);
     let mut blocks = Vec::new();
-    for &(index, source) in modules {
-        mode.collect(index, source, &mut blocks, cancel)?;
+    let mut positions = Vec::new();
+    let remaining = limit.checked_sub(out.len())?;
+    let modules = modules?;
+    number(&mut positions, modules.len())?;
+    for (index, &module) in modules.iter().enumerate() {
+        cancel.check().ok()?;
+        if source.id() != module.origin_id() || source.revision() != module.revision() {
+            return None;
+        }
+        let key = module.module_identity();
+        identity(&mut positions, key)?;
+        let edges = match mode {
+            Mode::Check(view) => view.module_graph().node(key)?.dependencies(),
+            Mode::Output(program) => program.dependencies(key)?,
+        };
+        number(&mut positions, edges.len())?;
+        if positions.len() > remaining {
+            return None;
+        }
+        for edge in edges {
+            cancel.check().ok()?;
+            identity(&mut positions, edge)?;
+            if positions.len() > remaining {
+                return None;
+            }
+        }
+        mode.collect(index, module, &mut blocks, cancel)?;
     }
-
+    if let Some(prior) = prior_blocks {
+        prior_blocks = Some(prior.strip_prefix(positions.as_slice())?);
+    }
     blocks.sort_unstable_by_key(|(_, leaf)| leaf.block.start);
     u32::try_from(text.len()).ok()?;
     field(out, &compress_prepend_size(text))?;
-    let mut positions = Vec::new();
+    let remaining = limit.checked_sub(out.len())?;
     let mut ends = Vec::new();
     let (mut from, mut to) = (0, 0);
     for (index, leaf) in blocks {
@@ -464,6 +508,9 @@ fn record(
         let Span { start, end } = leaf.block;
         for n in [index, start, end] {
             number(&mut positions, n)?;
+        }
+        if positions.len() > remaining {
+            return None;
         }
         if let Some(ref mut prior) = prior_blocks {
             if take_number(prior)? != index {
@@ -506,42 +553,4 @@ fn record(
         );
     }
     field(out, &positions)
-}
-
-// A check has no demand graph. Only ordinary function blocks may vary, and
-// their paths must not change package participation for any module.
-pub(super) fn verdict(
-    view: &ProjectView,
-    root: FileId,
-    session: &BodySession,
-    cancel: &CancellationToken,
-) -> Option<(Vec<u8>, Option<FileId>)> {
-    let _stage = observe::span("session.compare");
-    let (previous, limit) = session.verdict();
-    let identity = view.module(root)?.identity();
-    let graph = view.module_graph();
-    let order = session.root_order(view, identity, cancel)?;
-    let mut header = session.domain().to_vec();
-    number(&mut header, order.len())?;
-    let mut files = Vec::with_capacity(order.len());
-    for id in &order {
-        cancel.check().ok()?;
-        let node = graph.node(id)?;
-        number(&mut header, node.dependencies().len())?;
-        for dependency in node.dependencies() {
-            cancel.check().ok()?;
-            number(&mut header, order.binary_search(dependency).ok()?)?;
-            if header.len() > limit {
-                return None;
-            }
-        }
-        if header.len() > limit {
-            return None;
-        }
-        files.push(view.module(node.file)?.lowered().source.as_ref());
-    }
-    let layout = Layout::from_sources(files.into_iter(), identity, header, limit, cancel)?;
-    let (record, changes) = layout.compare(Mode::Check(view), previous, cancel, false)?;
-    let selected = changes.map_or(Some(root), |edits| edits.selected);
-    Some((record, selected))
 }

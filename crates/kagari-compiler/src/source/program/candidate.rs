@@ -4,15 +4,17 @@ use crate::source::{
     admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{
-        SourceProgramError, boxing_evidence, dependencies, scheduler::FrozenProgram,
-        update_records::SourceInputs,
+        PreparedProgram, SourceProgramError, boxing_evidence, dependencies,
+        scheduler::FrozenProgram, update_records::SourceInputs,
     },
     source_package::build_source_manifest,
 };
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::exports::ProgramExports;
-use kagari_mir::program::{PreparedProgram, prepare_program, records::MirProgram, updates};
-use std::collections::HashSet;
+use kagari_mir::program::{
+    ProgramError, VerifiedMirProgram, link_source_program, records::MirProgram, updates,
+};
+use std::{collections::HashSet, num::NonZeroUsize};
 
 pub(super) struct CandidateInputs<'a> {
     pub root: &'a ModuleIdentity,
@@ -25,7 +27,7 @@ pub(super) struct CandidateInputs<'a> {
 pub(super) fn build(
     mut frozen: FrozenProgram,
     inputs: CandidateInputs<'_>,
-    before_optimization: Option<&dyn Fn()>,
+    jobs: NonZeroUsize,
 ) -> Result<PreparedProgram, SourceProgramError> {
     #[cfg(test)]
     crate::source::work_metrics::candidate();
@@ -65,8 +67,8 @@ pub(super) fn build(
         .into_iter()
         .filter(|record| owners.contains(record.declaration.module()))
         .collect();
-    prepare_program(
-        MirProgram {
+    Ok(PreparedProgram {
+        input: MirProgram {
             overflow: options.overflow,
             root: root.clone(),
             modules,
@@ -79,19 +81,40 @@ pub(super) fn build(
                 classifications: classifications.into_iter().collect(),
             },
         },
-        &options.optimization,
-        &source_bodies,
-        |evidence| {
-            boxing_evidence::attach(evidence, &boxing_proofs, cancel)?;
-            evidence.manifest(manifest);
-            if let Some(notify) = before_optimization {
-                cancel.check()?;
-                notify();
-                cancel.check()?;
-            }
-            Ok(())
-        },
-        cancel,
-    )
-    .map_err(SourceProgramError::Verification)
+        source_bodies,
+        boxing_proofs,
+        manifest,
+        jobs,
+        optimization: options.optimization.clone(),
+        cancel: cancel.clone(),
+    })
+}
+
+impl PreparedProgram {
+    /// Capture evidence before any pass, then verify and link the owned bodies.
+    pub fn verify(
+        self,
+        before_optimization: Option<&dyn Fn()>,
+    ) -> Result<VerifiedMirProgram, ProgramError> {
+        let cancel = &self.cancel;
+        let boxing_proofs = self.boxing_proofs;
+        let manifest = self.manifest;
+        link_source_program(
+            self.input,
+            &self.optimization,
+            self.source_bodies,
+            move |evidence| {
+                boxing_evidence::attach(evidence, &boxing_proofs, cancel)?;
+                evidence.manifest(manifest);
+                if let Some(notify) = before_optimization {
+                    cancel.check()?;
+                    notify();
+                    cancel.check()?;
+                }
+                Ok(())
+            },
+            self.jobs,
+            cancel,
+        )
+    }
 }

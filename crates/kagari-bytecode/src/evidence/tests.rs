@@ -10,7 +10,7 @@ use crate::{
         sections::{Diagnostics, Document},
     },
     verify::{VerifiedCompactProgram, VerifyError},
-    wire,
+    wire::archive::{self, Delivery, Input},
     word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::{
@@ -331,14 +331,13 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     // The hand-built Future module matches the installed core image, so a
     // standalone delivery borrows its record and emits the platform file
     // separately. Roundtrip the root with that dependency.
-    let catalog = wire::archive::installed();
-    let files = wire::archive::encode(&program, wire::archive::Delivery::Package, catalog, &cancel)
-        .unwrap();
+    let catalog = archive::installed();
+    let files = archive::encode(Input::Raw(&program), Delivery::Package, catalog, &cancel).unwrap();
     let payloads: Vec<&[u8]> = files[1..]
         .iter()
         .map(|file| file.bytes.as_slice())
         .collect();
-    let decoded = wire::archive::decode(&files[0].bytes, &payloads, catalog, &cancel).unwrap();
+    let decoded = archive::decode(&files[0].bytes, &payloads, catalog, &cancel).unwrap();
     let verified = VerifiedCompactProgram::new(decoded.program, &cancel).unwrap();
     let resume_id = FunctionRef::new(1);
     assert_eq!(
@@ -377,18 +376,13 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     let extra = anchored.functions.last_mut().unwrap();
     emit(extra, Opcode::ReturnUnit, Operands::None);
     extra.debug.origins.clear();
-    let files = wire::archive::encode(
-        &anchored,
-        wire::archive::Delivery::Package,
-        catalog,
-        &cancel,
-    )
-    .unwrap();
+    let files =
+        archive::encode(Input::Raw(&anchored), Delivery::Package, catalog, &cancel).unwrap();
     let payloads: Vec<&[u8]> = files[1..]
         .iter()
         .map(|file| file.bytes.as_slice())
         .collect();
-    let decoded = wire::archive::decode(&files[0].bytes, &payloads, catalog, &cancel).unwrap();
+    let decoded = archive::decode(&files[0].bytes, &payloads, catalog, &cancel).unwrap();
     VerifiedCompactProgram::new(decoded.program, &cancel).unwrap();
     let artifact = CompactArtifact::from_verified(
         VerifiedCompactProgram::new(anchored.clone(), &cancel).unwrap(),
