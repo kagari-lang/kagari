@@ -148,48 +148,15 @@ fn main() -> kagari::Result<()> {
 
 ## Performance
 
-Across all 14 [Are We Fast Yet (AWFY)](benchmarks/suites/awfy/README.md)
-benchmarks, Kagari's eager Cranelift JIT took **2.70× as long as Java HotSpot**
-after 30 warmups. The table compares execution time after warmup, excluding
-startup, compilation of Kagari bytecode, JIT preparation and frame probes.
-Ratios below 1.00× favor Kagari.
+[AWFY](benchmarks/suites/awfy/README.md) execution times after 30 warmups on
+Windows 11 x64 (Core i9-12900K), comparing Kagari's eager Cranelift JIT
+with OpenJDK 17.0.7 HotSpot.
 
-| Kagari JIT time / HotSpot time | 2 warmups, 3 samples | 30 warmups, 11 samples |
-| --- | ---: | ---: |
-| Micro (9 cases) | 1.53× | 1.65× |
-| Macro (5 cases) | 4.04× | 6.55× |
-| **All 14 cases** | **2.17×** | **2.70×** |
-
-With 30 warmups, Kagari was faster on Richards and Mandelbrot (both 0.81×).
-The largest gaps were JSON (28.42×) and CD collision detection (18.52×).
-Both took substantially longer in Kagari than in the
-[earlier Windows runs](docs/native-runtime-workloads-plan.md#three-way-windows-controls).
-The cause is still open.
-
-Measured on 2026-12-23 at `9a884c329` on Windows 11 x64, Core i9-12900K,
-Rust 1.100.1 MSVC release with integer overflow checks enabled in Kagari,
-and Zulu OpenJDK 17.0.7+7 with `-Xss16m` and default compilation. All
-Kagari probes observed only native script frames. JVM compilation tiers
-were not traced. Other machine activity was uncontrolled.
-
-Each case ran in two rounds with fresh processes and rotating engine order.
-For each case, take the median of the two within-round ratios of process
-medians. Each group reports the equally weighted geometric mean of its cases.
-
-```sh
-uv run python scripts/bench.py run awfy --full --engines jit,java-jit --runs 2 --warmups 2 --samples 3 --overflow-checks on
-uv run python scripts/bench.py run awfy --full --engines jit,java-jit --runs 2 --warmups 30 --samples 11 --overflow-checks on
-```
-
-**Historical VM and Lua comparison.** In the separate
-[2026-12-14 M1 Max baseline](docs/performance-baseline.md#managed-jit-on-m1-max-2026-12-14),
-the JIT beat Kagari's VM on 14 of 14 cases (3.10× geometric mean speedup)
-and PUC Lua 5.4.9 on 13 of 14 (3.39×). The VM averaged 1.09× the speed
-of Lua. These comparisons have not been rerun on the Windows build above.
-
-See the [benchmark guide](benchmarks/README.md) and
-[performance baselines](docs/performance-baseline.md) for additional
-measurements, including incremental reload and 10M-line builds.
+| Benchmarks | Kagari JIT time / HotSpot time (geometric mean) |
+| --- | ---: |
+| Micro (9) | 1.65× |
+| Macro (5) | 6.55× |
+| **All 14** | **2.70×** |
 
 ---
 
