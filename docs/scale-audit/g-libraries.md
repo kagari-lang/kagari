@@ -36,7 +36,7 @@ still fails independently. Cancellation and supplier order are preserved.
 release CLI, default jobs, features, providers and dev script policy.
 Compare `58013acc6` and the 11 + 12 reader with fresh standalone stores
 and one immediate replay. OS cache uncontrolled. Use four single-file
-`kgc --kind lib` suppliers and a fifth `--kind app` root. Each function
+`kg compile --kind lib` suppliers and a fifth `--kind app` root. Each function
 returns 3 or sums direct calls. Pass other reachable pairs by
 `--dep-unit`. Count the app process with `KAGARI_OBSERVE`. In the star
 the app calls all four. In the diamond two middle suppliers use one leaf,
@@ -310,7 +310,7 @@ pub fn main() {
 Run `kg build --app --offline --no-incremental -j 4 -p game -p viewer`
 on the same input locations as each separate selection, starting without
 a lockfile. For [external units](evidence.md#two-applications-sharing-a-diamond)
-stage only one package at a time. Use `kgc src/lib.kgr --name NAME`
+stage only one package at a time. Use `kg compile src/lib.kgr --name NAME`
 with the same direct and transitive edges, `--no-incremental` and
 `--strip-debug` on applications. The standalone driver uses one worker.
 These are different product routes and job settings. Compare execution

@@ -6,6 +6,7 @@ mod tests;
 use crate::{
     contracts::Contracts,
     report::{Color, MessageFormat, terminal::Progress},
+    standalone::Compiler,
 };
 use clap::{
     ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand, ValueEnum,
@@ -44,7 +45,7 @@ pub(crate) struct Cli {
 #[group(id = "diagnostics", multiple = true)]
 #[command(next_help_heading = "Diagnostic output")]
 pub(crate) struct OutputOptions {
-    /// Select the diagnostic format. Check, lint and build support newline-delimited JSON.
+    /// Select the diagnostic format. Check, lint, build and compile support newline-delimited JSON.
     #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
     pub message_format: MessageFormat,
 
@@ -66,7 +67,7 @@ pub(crate) struct OutputOptions {
 }
 
 impl OutputOptions {
-    pub(crate) fn validate(self) -> Result<Self, Error> {
+    fn validate(self) -> Result<Self, Error> {
         if self.message_format == MessageFormat::Json && self.error_limit.is_some() {
             return Err(Error::raw(
                 ErrorKind::ArgumentConflict,
@@ -76,7 +77,7 @@ impl OutputOptions {
         Ok(self)
     }
 
-    pub(crate) fn text_only(self, command: &str) -> Result<Self, Error> {
+    fn text_only(self, command: &str) -> Result<Self, Error> {
         if self.message_format == MessageFormat::Json {
             return Err(Error::raw(
                 ErrorKind::InvalidValue,
@@ -132,12 +133,7 @@ pub(crate) enum Command {
         project: ProjectArgs,
         release: bool,
     },
-    BuildSource {
-        source: PathBuf,
-        script: ScriptBuild,
-        output: PathBuf,
-        kind: ArtifactKind,
-    },
+    Compile(Compiler),
     RunSource {
         source: PathBuf,
         script: ScriptBuild,
@@ -216,6 +212,7 @@ const TOP_HELP: &str = "\
 Core:
   run      Run a project, source file, package or application
   build    Compile to a .kbc package or a .kapp application
+  compile  Compile an explicit root without project discovery
   check    Check source without building or running it
   clean    Remove managed project build outputs
 
@@ -245,6 +242,13 @@ enum Operation {
     Run(RunArgs),
     /// Compile to a linkable bytecode package or a runnable application.
     Build(BuildArgs),
+    /// Compile one explicit root without workspace or lockfile discovery.
+    Compile {
+        #[command(flatten)]
+        compiler: Compiler,
+        #[command(flatten)]
+        diagnostics: OutputOptions,
+    },
     /// Check source without building or running it.
     Check(CheckArgs),
     /// Remove managed project build outputs.
@@ -608,6 +612,10 @@ impl Cli {
         let (output, command) = match options.command {
             Operation::Run(args) => return args.into_cli(),
             Operation::Build(args) => (args.diagnostics, args.into_command()?),
+            Operation::Compile {
+                compiler,
+                diagnostics,
+            } => (diagnostics, Command::Compile(compiler)),
             Operation::Check(args) => (args.diagnostics, args.into_command()?),
             Operation::Clean {
                 selection,
@@ -746,14 +754,12 @@ impl BuildArgs {
                     "--jobs requires a project or --aot",
                 ));
             }
-            Ok(Command::BuildSource {
-                script: self.script,
-                output: self
-                    .output
-                    .unwrap_or_else(|| source.with_extension(kind.extension())),
+            Ok(Command::Compile(Compiler::single_file(
                 source,
+                self.output,
                 kind,
-            })
+                self.script,
+            )))
         }
     }
 }

@@ -429,7 +429,7 @@ benchmark or speed claim. The probes ran under ignored target directories.
   capacity only. No whole-revision historical build or
   full Runtime memory measurement was performed.
 - **CLI.** Rebuild at `345e23c87` with
-  `cargo build --locked --release -p kagari-cli --bin kg --bin kgc`,
+  `cargo build --locked --release -p kagari-cli --bin kg`,
   default features, providers, workspace parallelism and dev script policy.
   The rebuilt tools confirmed the initial local binary observations. Set
   `KAGARI_OBSERVE` to a fresh file per invocation. OS cache uncontrolled.
@@ -453,7 +453,7 @@ kg build --offline --app -j 4 --no-incremental --target-dir forced -p viewer
 ```
 
 - **External units.** Follow the [standalone star and chain](g-libraries.md#L35)
-  with 1, 4 and 8 libraries, `kgc --no-incremental`, one worker.
+  with 1, 4 and 8 libraries, `kg compile --no-incremental`, one worker.
   In the star each score returns 1 and main sums them. In the chain
   each non-leaf score returns its predecessor's score plus 1. Main
   calls the last. Supply every other transitive unit via `--dep-unit`.

@@ -93,8 +93,8 @@ Explore more in the [runnable examples](examples/README.md), the
 
 ### CLI (`kg`)
 
-Build the CLI with `cargo build --release -p kagari-cli --bin kg`, or invoke it
-through Cargo:
+Build the CLI with `cargo build --release -p kagari-cli --bin kg`. It includes
+Cranelift JIT by default. Add `--no-default-features` for a VM-only binary.
 
 ```sh
 # Check, format, and lint source files
@@ -104,7 +104,10 @@ cargo run -p kagari-cli -- lint examples/syntax/value-struct.kgr -D warnings
 
 # Run directly (interpreter by default, or with Cranelift JIT)
 cargo run -p kagari-cli -- run examples/syntax/value-struct.kgr
-cargo run -p kagari-cli --features jit -- run --jit=tiered examples/syntax/value-struct.kgr
+cargo run -p kagari-cli -- run --jit=tiered examples/syntax/value-struct.kgr
+
+# Compile a module tree without project discovery
+cargo run -p kagari-cli -- compile examples/syntax/value-struct.kgr --emit kbc,dep-info --out-dir out
 
 # Pack into a self-contained source-free .kapp application and run it
 cargo run -p kagari-cli -- build --app -o app.kapp path/to/main.kgr

@@ -37,7 +37,7 @@ memoizing pairs. Earlier provider order and both original spans remain.
 
 **Single observations.** Windows x64 i9-12900K, Rust 1.100.1 MSVC,
 `be6d400a6` and the isolated Sema change, default Cargo parallelism,
-`cargo build --locked -p kagari-cli --bin kg --bin kgc`, dev profile,
+`cargo build --locked -p kagari-cli --bin kg`, dev profile,
 default providers. Fresh process per case, one check job, uncontrolled OS
 cache, other builds possible. Set `KAGARI_OBSERVE` to a new path each time.
 Use [scale04_inputs.generate](../../scripts/scale04_inputs.py) with
@@ -56,7 +56,7 @@ control with a different body count.
 | Function check wall sum, seconds | 8.73 | 2.42 |
 
 Timing includes observation overhead. The change in work is the evidence.
-In a separate `kgc --no-incremental` input, give 128 inline modules
+In a separate `kg compile --no-incremental` input, give 128 inline modules
 their own `Tag` and implement one shared marker, importing each module
 as in the generator. Provider visits remained 37,260. Pair probes fell
 from 1,071,156 to zero, removing 8,265 stored results including 137

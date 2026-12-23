@@ -29,6 +29,7 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
     }
     let build = ["build", BINDING, "--message-format=json"];
     let compile = [
+        "compile",
         "src/lib.kgr",
         BINDING,
         "--name=rules",
@@ -55,7 +56,7 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
         "{error}"
     );
 
-    let standalone = project.kgc(&compile);
+    let standalone = project.run(&compile);
     wire::report(&standalone, "build", [1, 0, 0]);
     let rule = fs::read_to_string(project.0.join("dist/rules.d"))?;
     assert!(
@@ -67,8 +68,8 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
     // must still name the inputs supplied by this invocation.
     fs::write(project.0.join("moved.contract"), bytes)?;
     let mut moved = compile;
-    moved[1] = "--host-contract=api=moved.contract";
-    let reused = project.kgc(&moved);
+    moved[2] = "--host-contract=api=moved.contract";
+    let reused = project.run(&moved);
     wire::report(&reused, "build", [1, 0, 0]);
     let rule = fs::read_to_string(project.0.join("dist/rules.d"))?;
     assert!(
@@ -78,10 +79,17 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
 
     // A library records its own Host inputs. The consumer must supply
     // compatible evidence even with a fully populated executable cache.
-    let library = project.kgc(&["src/lib.kgr", BINDING, "--kind=lib", "--out-dir=lib"]);
+    let library = project.run(&[
+        "compile",
+        "src/lib.kgr",
+        BINDING,
+        "--kind=lib",
+        "--out-dir=lib",
+    ]);
     assert!(library.status.success(), "{library:?}");
     project.write("caller.kgr", include_str!("fixtures/units/caller.kgr"));
     let caller = [
+        "compile",
         "caller.kgr",
         "--extern=rules=lib",
         BINDING,
@@ -89,7 +97,7 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
         "--incremental=cache",
         "--message-format=json",
     ];
-    let linked = wire::report(&project.kgc(&caller), "build", [1, 0, 0]);
+    let linked = wire::report(&project.run(&caller), "build", [1, 0, 0]);
     let [root] = linked.artifacts.as_slice() else {
         panic!("{linked:?}")
     };
@@ -109,14 +117,14 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
         .module("game", |m| m.func("score", |_: i64| 0i32))?
         .build()?;
     fs::write(&contract, wide.host_contract().unwrap().to_bytes(&cancel)?)?;
-    let stale = project.kgc(&caller);
+    let stale = project.run(&caller);
     assert_eq!(stale.status.code(), Some(1), "{stale:?}");
     assert!(
         String::from_utf8_lossy(&stale.stdout)
             .contains("incompatible compiler options or providers"),
         "{stale:?}"
     );
-    for output in [project.run(&build), project.kgc(&compile)] {
+    for output in [project.run(&build), project.run(&compile)] {
         let failed = wire::report(&output, "build", [0, 1, 0]);
         assert!(failed.artifacts.is_empty());
         let [error] = failed.diagnostics.as_slice() else {

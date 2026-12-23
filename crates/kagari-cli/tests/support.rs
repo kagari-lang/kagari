@@ -50,23 +50,15 @@ impl Project {
     }
 
     pub(super) fn run(&self, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_kg"), args)
-    }
-
-    pub(super) fn kgc(&self, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_kgc"), args)
-    }
-
-    fn command(&self, binary: &str, args: &[&str]) -> Output {
         run(
-            Command::new(binary)
+            Command::new(env!("CARGO_BIN_EXE_kg"))
                 .current_dir(&self.0)
                 .env_remove("CLICOLOR_FORCE")
                 .args(args),
             TIMEOUT,
             STREAM_BYTES,
         )
-        .unwrap_or_else(|error| panic!("{binary} {args:?}: {error}"))
+        .unwrap_or_else(|error| panic!("kg {args:?}: {error}"))
     }
 }
 

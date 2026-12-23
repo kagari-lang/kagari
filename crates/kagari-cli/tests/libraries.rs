@@ -8,13 +8,13 @@ use std::{
 };
 
 fn compile(project: &Project, args: &[&str]) -> Vec<wire::Artifact> {
-    let result = project.kgc(&[args, &["--message-format=json"]].concat());
+    let result = project.run(&[&["compile"][..], args, &["--message-format=json"]].concat());
     assert!(result.status.success(), "{args:?} {result:?}");
     wire::report(&result, "build", [1, 0, 0]).artifacts
 }
 
 fn reject(project: &Project, args: &[&str], reason: &str) {
-    let result = project.kgc(args);
+    let result = project.run(&[&["compile"][..], args].concat());
     assert_eq!(result.status.code(), Some(1), "{args:?} {result:?}");
     assert!(
         String::from_utf8_lossy(&result.stderr).contains(reason),

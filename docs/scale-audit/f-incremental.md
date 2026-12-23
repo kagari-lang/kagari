@@ -19,7 +19,7 @@ flowchart TD
     E -->|"delivery verification failed"| B
     B --> C["Rebind or check bodies, plan demands, lower MIR, emit Compact"]
     C --> D["Check package fingerprint and writer ticket, commit products, swap history and export"]
-    S["kgc with incremental directory"] --> L["Capture source and external libraries"]
+    S["kg compile with incremental directory"] --> L["Capture source and external libraries"]
     L --> O["Look up exact cacheable products"]
     O -->|"hit"| R["Decode and replay products"]
     O -->|"miss"| V["Compile supplied units and consumer"]

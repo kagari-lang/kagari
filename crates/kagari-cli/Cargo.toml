@@ -2,7 +2,6 @@
 # Test helpers use named modules; only the targets below are standalone tests.
 autotests = false
 name = "kagari-cli"
-default-run = "kg"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,11 +10,8 @@ license.workspace = true
 name = "kg"
 path = "src/main.rs"
 
-[[bin]]
-name = "kgc"
-path = "src/bin/kgc.rs"
-
 [dependencies]
+mimalloc = "0.1.48"
 anstyle-query = "1"
 terminal_size = "0.4"
 unicode-segmentation = "1"
@@ -40,14 +36,13 @@ kagari-syntax.workspace = true
 kagari-runtime.workspace = true
 
 [features]
-default = []
+default = ["jit"]
 full-stdlib = ["kagari/std-log"]
 cancellation = ["kagari/cancellation", "kagari-runtime/cancellation", "kagari-stdlib/cancellation"]
 aot = ["kagari/aot-build"]
 jit = ["kagari/jit"]
 
 [target.'cfg(windows)'.dependencies]
-mimalloc = "0.1.48"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console"] }
 
 [dev-dependencies]

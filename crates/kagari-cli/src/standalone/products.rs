@@ -21,7 +21,7 @@ use std::{
     slice,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 pub(super) enum Emit {
     Unit,
     Metadata,
@@ -246,7 +246,7 @@ impl Products {
         context: &str,
         report: &mut Report,
     ) -> Result<(), CliError> {
-        let _stage = observe::span("kgc.publish");
+        let _stage = observe::span("standalone.publish");
         let check = || {
             cancel
                 .check()

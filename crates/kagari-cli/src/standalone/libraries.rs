@@ -23,7 +23,7 @@ use std::{
 pub(super) const METADATA: &str = "unit.kmeta";
 pub(super) const IMPLEMENTATION: &str = "unit.kimpl";
 
-#[derive(Args, Default)]
+#[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
 #[group(id = "libraries", multiple = true)]
 pub(super) struct Libraries {
     /// Bind a complete library unit to a direct import alias (repeatable).

@@ -33,7 +33,7 @@ for n in (1365, 1366, 2000, 2048, 2049):
             leaves + "trait Shared {}\ntrait A1: Shared + "
             + " + ".join(tags) + " {}\ntrait Z: Shared {}\ntrait A0: "
             + parents + " {}\nfn main() {}\n", encoding="utf8")
-        result = subprocess.run(["kgc", "app.kgr", "--out-dir=out", "--no-incremental"])
+        result = subprocess.run(["kg", "compile", "app.kgr", "--out-dir=out", "--no-incremental"])
         print(n, parents, result.returncode)
 ```
 
@@ -80,9 +80,9 @@ and inventory, then game and viewer. Substitute X in each command.
 | `game.kgr`, `viewer.kgr` | `use std::io::println;` then `fn main() { val v = combat::score() + inventory::score(); println("score={v}"); }` |
 
 ```text
-kgc rules.kgr --kind=lib --out-dir=rules --incremental=cacherules
-kgc X.kgr --kind=lib --out-dir=X --incremental=cacheX --extern=rules=rules
-kgc X.kgr --kind=app --out-dir=out --extern=combat=combat --extern=inventory=inventory --dep-unit=rules --incremental=rootcache
+kg compile rules.kgr --kind=lib --out-dir=rules --incremental=cacherules
+kg compile X.kgr --kind=lib --out-dir=X --incremental=cacheX --extern=rules=rules
+kg compile X.kgr --kind=app --out-dir=out --extern=combat=combat --extern=inventory=inventory --dep-unit=rules --incremental=rootcache
 kg run out/X.kapp
 ```
 

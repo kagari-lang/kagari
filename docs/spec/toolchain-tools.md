@@ -1,7 +1,7 @@
 # Toolchain tools
 
-Run `kg` with an explicit subcommand such as `run`, `build`, `check`, `fmt`,
-`lint`, `explain` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list.
+Run `kg` with an explicit subcommand such as `run`, `build`, `compile`, `check`,
+`fmt`, `lint`, `explain` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list.
 `kg help <COMMAND>` and `kg <COMMAND> --help` (or `-h`) print command-specific
 help. Help goes to stdout and exits 0. With no arguments, `kg` prints usage to
 stderr and exits 2. Unknown subcommands and bare file paths are usage errors.
@@ -16,7 +16,7 @@ resolution, filesystem boundaries, output defaults and execution commands.
 
 ## Explicit root compiler
 
-`kgc` compiles one explicit root without searching for projects, locks or
+`kg compile` compiles one explicit root without searching for projects, locks or
 implicit libraries. It follows declared modules within the parent directory
 of the input. `--single-file` reads only the named source. Without an explicit
 `--name`, this mode has the same identity and stripped output as `kg build FILE`.
@@ -25,9 +25,9 @@ compiler derives identity from the physical source origin and the logical
 name, defaulting to the input stem.
 
 ```sh
-kgc main.kgr --kind app --std io --emit kapp,mir,dep-info --out-dir build
-kgc rules.kgr --name combat --kind pkg --strip-debug -o combat.kbc
-kgc standalone.kgr --single-file --profile release --overflow-checks on
+kg compile main.kgr --kind app --std io --emit kapp,mir,dep-info --out-dir build
+kg compile rules.kgr --name combat --kind pkg --strip-debug -o combat.kbc
+kg compile standalone.kgr --single-file --profile release --overflow-checks on
 ```
 
 - `--kind pkg` (default) emits a package. `--kind app` requires a runnable
@@ -60,9 +60,9 @@ without the upstream source tree. For example, after the first two commands
 the server needs only its own sources and the two unit directories.
 
 ```sh
-kgc rules/src/lib.kgr --name rules --kind lib --emit unit,dep-info --out-dir build/rules
-kgc combat/src/lib.kgr --name combat --kind lib --extern formula=build/rules --out-dir build/combat
-kgc server.kgr --extern combat=build/combat --dep-unit build/rules --out-dir build/server
+kg compile rules/src/lib.kgr --name rules --kind lib --emit unit,dep-info --out-dir build/rules
+kg compile combat/src/lib.kgr --name combat --kind lib --extern formula=build/rules --out-dir build/combat
+kg compile server.kgr --extern combat=build/combat --dep-unit build/rules --out-dir build/server
 ```
 
 - `--kind lib` writes `unit.kmeta` and `unit.kimpl` in `--out-dir`, defaulting
@@ -87,7 +87,7 @@ kgc server.kgr --extern combat=build/combat --dep-unit build/rules --out-dir bui
 
 ## Script integer overflow
 
-`kgc`, `kg build` and `kg run` on source files or projects default to
+`kg compile`, `kg build` and `kg run` on source files or projects default to
 `--profile dev` with checked arithmetic. Use `--profile release` or its
 shortcut `--release` for the wrapping script profile.
 `--overflow-checks on|off` overrides the profile in either argument order.
@@ -222,7 +222,7 @@ Lint still consumes the analysis it checked.
 For a project, `kg build` reuses a verified generation by default in dev.
 Use `--incremental` to opt in for release or `--no-incremental` to force
 compilation. Both paths publish managed outputs. For explicit files use
-`kgc --incremental DIR` to cache successful products under
+`kg compile --incremental DIR` to cache successful products under
 `DIR/kagari/standalone/`. The default `--no-incremental` bypasses that store.
 Hits recheck complete library pairs or executable graphs and regenerate
 dep-info for the current inputs and destinations. Metadata and dep-info
@@ -302,8 +302,10 @@ Partial reuse reports a built root. Only a complete verified hit is fresh.
 
 Choose `kg run --jit=off|eager|tiered` for source, bytecode with its
 required `--dep` files, or a precompiled application. The default
-`off` uses the interpreter. The other two modes require the CLI `jit`
-feature. For example, `kg run --jit=eager main.kgr` requires a compiled
+`off` uses the interpreter. The CLI enables the `jit` Cargo feature by default.
+Build with `cargo build -p kagari-cli --no-default-features` to omit Cranelift.
+Both compiling modes require that feature.
+For example, `kg run --jit=eager main.kgr` requires a compiled
 entry before execution. Other bodies may still interpret. With
 `kg run --jit=tiered game.kapp` execution can begin before the worker
 compiles hot bodies. All modes verify the executable and check providers
@@ -323,14 +325,14 @@ contracts describe preparation and deployment limits.
 
 Supply [SDK contracts](embedding-api.md#compile-only-host-contracts) to a
 single project root selected by `kg check`, `kg lint` or `kg build`. Use
-`kgc` for a source file. For example, to expose the exported game package
+`kg compile` for a source file. For example, to expose the exported game package
 as `api` to the caller, use
 
 ```sh
 kg check -p rules --host-contract api=game.contract
 kg lint -p rules --host-contract api=game.contract
 kg build -p rules --host-contract api=game.contract
-kgc rules.kgr --host-contract api=game.contract --emit kbc,dep-info --out-dir out
+kg compile rules.kgr --host-contract api=game.contract --emit kbc,dep-info --out-dir out
 ```
 
 Repeat the option for independent providers. Paths resolve from the current
@@ -412,9 +414,10 @@ before semantic checking. CLI source commands analyze Native registrations direc
 check and lint do not publish generated declaration files or emit executables.
 
 Only fmt supports stdin (`--stdin` or `-`). It writes formatted text to stdout
-and diagnostics to stderr. It rejects `--check` with stdin. Check, lint, build
-and `kgc` support `--message-format human|short|json`. Run accepts human and
-short diagnostics during compilation. These commands accept `--color auto|always|never`,
+and diagnostics to stderr. It rejects `--check` with stdin. The `check`, `lint`,
+`build` and `compile` commands support `--message-format human|short|json`.
+Run accepts human and short diagnostics during compilation. These commands
+accept `--color auto|always|never`,
 `--progress auto|always|never` and `--quiet` (also `-q`).
 For human or short diagnostics, `--error-limit N` defaults to 30. Zero shows
 every collected error. An explicit limit conflicts with JSON, which always
@@ -712,10 +715,11 @@ boolean `truncated` means a producer exceeded its diagnostic collection
 budget. In that case the totals cover the collected records only. A display
 limit never sets this flag.
 
-The summary counts selected roots for check, lint and build. A single
-standalone compilation counts once even with several outputs. Formatting
-counts captured files. Incomplete formatting operations and discovery are separate,
-not a census of unknown children. Configuration failures may have no selected root.
+The summary counts selected roots for check, lint and build. Both `kg compile`
+and `kg build FILE` report `"command":"build"`. One compilation counts once
+even with several outputs. Formatting counts captured files. Incomplete
+formatting operations and discovery have separate counts. Configuration
+failures may have no selected root.
 Messages and excerpts are human text; codes and structured positions identify the
 machine-readable finding. For a successful standalone check:
 

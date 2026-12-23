@@ -10,7 +10,7 @@ import signal
 import sys
 import time
 
-from scale04_build import Build, JIT, KG, KGC, VM
+from scale04_build import Build, JIT, KG, VM
 from scale04_cases import PROBES, matrix
 from scale04_journal import Journal, environment, fingerprint, health
 
@@ -79,7 +79,7 @@ def main():
         return
     signal.signal(signal.SIGTERM, interrupt)
     with exclusive() as directory:
-        env = environment([KG, KGC, VM] + ([JIT] if args.jit else []),
+        env = environment([KG, VM] + ([JIT] if args.jit else []),
                           dict(jit=args.jit, cpus=cpus, features="CLI default, worker stdlib",
                                providers="Core Alloc collections math json random debug io",
                                profile="release / dev", seed=42, execution_seed=1234567))

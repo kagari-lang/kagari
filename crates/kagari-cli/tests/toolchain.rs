@@ -26,7 +26,7 @@ use support::Project;
 use ui::wire;
 
 #[test]
-fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
+fn compile_emits_one_explicit_module_tree_without_workspace_discovery() {
     let project = Project::new();
     project.write("Kagari.toml", "[broken");
     project.write("Kagari.lock", "[broken");
@@ -35,7 +35,8 @@ fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
     project.write("bonus.kgr", include_str!("fixtures/standalone/bonus.kgr"));
 
     let compile = |providers: &str, dir: &str, format: &str| {
-        project.kgc(&[
+        project.run(&[
+            "compile",
             "main.kgr",
             "--name",
             "rules",
@@ -134,7 +135,8 @@ fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
     };
     let original = load("out/rules.kapp");
     assert!(original.source_package().is_some());
-    let stripped = project.kgc(&[
+    let stripped = project.run(&[
+        "compile",
         "main.kgr",
         "--name",
         "rules",
@@ -183,7 +185,7 @@ fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
 }
 
 #[test]
-fn kgc_rejects_conflicting_outputs_before_writing() {
+fn compile_rejects_conflicting_outputs_before_writing() {
     let project = Project::new();
     project.write("main.kgr", include_str!("fixtures/scalar-main.kgr"));
     project.write("chosen.kbc", "original");
@@ -199,7 +201,7 @@ fn kgc_rejects_conflicting_outputs_before_writing() {
             "--host-contract",
         ),
     ] {
-        let rejected = project.kgc(&args);
+        let rejected = project.run(&[&["compile"][..], &args].concat());
         assert_eq!(rejected.status.code(), Some(2), "{args:?}: {rejected:?}");
         assert!(rejected.stdout.is_empty(), "{rejected:?}");
         assert!(
@@ -253,7 +255,8 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
 
     let built = project.run(&["build", "single/output.kgr"]);
     assert!(built.status.success(), "{built:?}");
-    let standalone = project.kgc(&[
+    let standalone = project.run(&[
+        "compile",
         "single/output.kgr",
         "--single-file",
         "--profile",
@@ -272,7 +275,7 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     let bytes = fs::read(project.0.join("single/output.kbc")).unwrap();
     assert!(
         bytes == fs::read(project.0.join("standalone.kbc")).unwrap(),
-        "kg build and kgc --single-file produced different packages"
+        "kg build and kg compile --single-file produced different packages"
     );
     let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(decoded.source_package().is_none());
@@ -519,9 +522,10 @@ fn help_is_discoverable_and_does_not_require_a_target() {
         assert!(top.contains(heading), "{top}");
     }
     assert!(top.contains("explain"), "{top}");
+    assert!(top.contains("compile"), "{top}");
     assert!(top.contains("clean"), "{top}");
     for command in [
-        "run", "build", "clean", "check", "fmt", "lint", "explain", "inspect",
+        "run", "build", "compile", "clean", "check", "fmt", "lint", "explain", "inspect",
     ] {
         let command_help = help(&["help", command]);
         assert_eq!(help(&[command, "--help"]), command_help);
@@ -539,6 +543,11 @@ fn help_is_discoverable_and_does_not_require_a_target() {
                     "immutable paths",
                 ] {
                     assert!(command_help.contains(phrase), "{command_help}");
+                }
+            }
+            "compile" => {
+                for flag in ["--kind", "--extern", "--emit", "--single-file"] {
+                    assert!(command_help.contains(flag), "{command_help}");
                 }
             }
             "clean" => {
@@ -700,7 +709,8 @@ fn syntax_only_reports_parse_errors_without_semantic_checking() {
     assert_eq!(line.lines().count(), 1, "{line}");
     for output in [
         project.run(&["build", "ill-typed.kgr", "--message-format", "short"]),
-        project.kgc(&[
+        project.run(&[
+            "compile",
             "ill-typed.kgr",
             "--single-file",
             "--message-format",

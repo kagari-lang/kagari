@@ -1,4 +1,4 @@
-//! Explicit compilation requests shared by kgc and the kg build FILE shortcut.
+//! Explicit compilation requests for kg compile and kg build FILE.
 mod cache;
 mod dep_info;
 mod libraries;
@@ -11,12 +11,11 @@ use self::{
 };
 use std::{
     collections::BTreeMap,
-    env,
     num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
-use clap::{Parser, ValueEnum};
+use clap::{Args, ValueEnum};
 use kagari::engine::source::{
     ArtifactOptions, SourceSession,
     driver::Driver,
@@ -37,12 +36,8 @@ use crate::{
     report::{MessageFormat, Report},
 };
 
-#[derive(Parser)]
-#[command(
-    name = "kgc",
-    about = "Compile one explicit root without workspace or lockfile discovery"
-)]
-struct Compiler {
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Compiler {
     /// Follow declared modules within the directory containing this root.
     #[arg(value_name = "FILE.kgr", value_parser = file_path())]
     source: PathBuf,
@@ -98,12 +93,9 @@ struct Compiler {
 
     #[command(flatten)]
     script: ScriptBuild,
-
-    #[command(flatten)]
-    diagnostics: OutputOptions,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Kind {
     Lib,
     Pkg,
@@ -144,49 +136,37 @@ fn groups(value: &str) -> Result<Selection, String> {
     }
 }
 
-pub(super) fn compiler() -> (Result<(), CliError>, OutputOptions) {
-    let request = Compiler::try_parse_from(env::args_os()).unwrap_or_else(|error| error.exit());
-    request
-        .diagnostics
-        .validate()
-        .unwrap_or_else(|error| error.exit());
-    (request.run(), request.diagnostics)
-}
-
-pub(super) fn single_file(
-    source: PathBuf,
-    output: PathBuf,
-    kind: ArtifactKind,
-    script: ScriptBuild,
-    diagnostics: OutputOptions,
-) -> Result<(), CliError> {
-    Compiler {
-        source,
-        kind: match kind {
-            ArtifactKind::Package => Kind::Pkg,
-            ArtifactKind::Application => Kind::App,
-        },
-        single_file: true,
-        name: None,
-        providers: compact::groups(),
-        contracts: Contracts::default(),
-        libraries: Libraries::default(),
-        emit: Vec::new(),
-        output: Some(output),
-        out_dir: None,
-        strip_debug: true,
-        incremental: None,
-        no_incremental: true,
-        script,
-        diagnostics,
-    }
-    .run()
-}
-
 impl Compiler {
-    fn run(&self) -> Result<(), CliError> {
+    pub(crate) fn single_file(
+        source: PathBuf,
+        output: Option<PathBuf>,
+        kind: ArtifactKind,
+        script: ScriptBuild,
+    ) -> Self {
+        Self {
+            source,
+            kind: match kind {
+                ArtifactKind::Package => Kind::Pkg,
+                ArtifactKind::Application => Kind::App,
+            },
+            single_file: true,
+            name: None,
+            providers: compact::groups(),
+            contracts: Contracts::default(),
+            libraries: Libraries::default(),
+            emit: Vec::new(),
+            output,
+            out_dir: None,
+            strip_debug: true,
+            incremental: None,
+            no_incremental: true,
+            script,
+        }
+    }
+
+    pub(crate) fn run(&self, diagnostics: OutputOptions) -> Result<(), CliError> {
         let paths = self.outputs()?;
-        let request = Request::new("Building", self.diagnostics);
+        let request = Request::new("Building", diagnostics);
         let context = self
             .name
             .clone()
@@ -205,7 +185,7 @@ impl Compiler {
             unit.finish(result.is_ok());
         }
         let diagnostic_context =
-            if self.name.is_some() || self.diagnostics.message_format == MessageFormat::Json {
+            if self.name.is_some() || diagnostics.message_format == MessageFormat::Json {
                 context.as_str()
             } else {
                 ""
@@ -220,7 +200,7 @@ impl Compiler {
         paths: &BTreeMap<Emit, PathBuf>,
         cancel: &CancellationToken,
     ) -> Result<Products, CliError> {
-        let _stage = observe::span("kgc.compile");
+        let _stage = observe::span("standalone.compile");
         let mode = if self.single_file {
             SourceMode::SingleFile
         } else {
@@ -298,7 +278,7 @@ impl Compiler {
         names: &BTreeMap<String, String>,
         options: &ArtifactOptions,
     ) -> Result<Products, CliError> {
-        let _stage = observe::span("kgc.encode");
+        let _stage = observe::span("standalone.encode");
         let mut products = Products::default();
         if paths.keys().any(|output| *output != Emit::DepInfo) {
             let cancel = &options.lowering.cancel;

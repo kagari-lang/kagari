@@ -19,7 +19,6 @@ def binary(stem):
 
 
 KG = binary("kg")
-KGC = binary("kgc")
 VM = binary("examples/scale04_vm")
 JIT = binary("examples/scale04_jit")
 DIAMOND = Path("crates/kagari/tests/fixtures/sdk/graph")
@@ -239,7 +238,7 @@ class Build:
                 shutil.rmtree(self.tree / name)
                 continue
             out = self.output / "apps" / name if app else units / name
-            args = [KGC, self.tree / name / "src/lib.kgr", "--name", name, "--kind",
+            args = [KG, "compile", self.tree / name / "src/lib.kgr", "--name", name, "--kind",
                     "app" if app else "lib", "--profile", "dev", "--message-format=json",
                     "--out-dir", out]
             if app:

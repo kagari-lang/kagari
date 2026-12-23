@@ -150,8 +150,8 @@ jobs:
       - name: Check standalone SDK feature consumers
         run: uv run python scripts/check_features.py
 
-      - name: Test CLI native feature
-        run: cargo test -p kagari-cli --features jit
+      - name: Test the VM-only CLI without default features
+        run: cargo test --locked -p kagari-cli --no-default-features --no-fail-fast
 
   gc-safety:
     runs-on: ubuntu-latest
@@ -375,7 +375,7 @@ jobs:
           New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
 
       - name: Test Windows formatter replacement and link contracts
-        run: 'cargo test --locked -p kagari-cli --lib formatting:: --no-fail-fast'
+        run: 'cargo test --locked -p kagari-cli --bin kg formatting:: --no-fail-fast'
 
       - name: Test Windows toolchain command contracts
         run: cargo test --locked -p kagari-cli --test toolchain --no-fail-fast
@@ -396,7 +396,7 @@ jobs:
           uv run python scripts/test_declaration_export.py
 
       - name: Test CLI AOT and JIT arguments
-        run: cargo test --locked -p kagari-cli --features aot,jit -- tests::parses tests::rejects_jit_for_aot_bundle
+        run: cargo test --locked -p kagari-cli --features aot -- tests::parses tests::rejects_jit_for_aot_bundle
 
       - name: Prove independent compiler-free deployment
         run: uv run --locked python scripts/check_aot.py

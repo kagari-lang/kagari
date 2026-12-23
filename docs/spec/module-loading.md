@@ -122,10 +122,9 @@ and continue executable validation.
 
 The CLI uses the same loader model as embedded hosts.
 
-The `kagari-cli` package provides `kg` and the
-[explicit root compiler](toolchain-tools.md#explicit-root-compiler) `kgc`.
-Only `kg` discovers projects and runs scripts. It requires a subcommand. See [CLI help and source tools](toolchain-tools.md)
-for help, formatting, linting and offline inspection.
+The `kagari-cli` package provides one executable, `kg`. It requires a
+subcommand. See [CLI help and source tools](toolchain-tools.md) for help,
+formatting, linting and offline inspection.
 
 - `kg check [FILE.kgr]` checks a file or the selected package closures;
   `kg check --syntax-only <FILE.kgr>` parses just that file.
@@ -139,6 +138,9 @@ for help, formatting, linting and offline inspection.
 - `kg build [--app] <FILE.kgr>` compiles a standalone source. The default output
   is `<stem>.kbc` next to the source, or `<stem>.kapp` with `--app`. Explicit
   bytecode output paths must have the extension for the selected kind.
+- [`kg compile <FILE.kgr>`](toolchain-tools.md#explicit-root-compiler)
+  follows declared modules without project discovery. Use `--single-file`
+  to read only the named file.
 - `kg run` compiles and invokes the selected project's separate `main` entry;
   `kg run <FILE.kgr>` compiles and runs a standalone source file.
 - `kg run <ROOT.kbc> [--dep <PACKAGE.kbc>]...` and `kg run <APP.kapp>` validate

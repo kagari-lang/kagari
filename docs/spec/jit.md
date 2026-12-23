@@ -16,7 +16,8 @@ link or replacement of that entry. `kg run --jit=eager` requires this entry.
 `--jit=off` (default) uses the interpreter and `--jit=tiered` starts in
 the interpreter without requiring an upfront native entry. Select one
 mode for a project, source, KBC or KAPP run. The two compiling modes
-require the `jit` feature. An explicit mode conflicts with `--aot`.
+require the `jit` feature, enabled by default for the CLI and opt-in for
+the SDK. An explicit mode conflicts with `--aot`.
 The SDK builder exposes `with_jit()` and `with_tiered_jit()` and
 defaults to the interpreter. [Windows AOT](aot.md) shares the same projection, lowering and
 Runtime ingress; it supplies a precompiled image instead of compiling at link.

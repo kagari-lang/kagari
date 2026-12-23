@@ -43,7 +43,7 @@ image used LF. Keep application source bytes fixed for these comparisons.
 Only [packaged documents](spec/standard-declarations.md#core-image-and-bindings)
 normalize physical CRLF at ingestion. On Windows the mixed checkout and
 isolated all-LF and all-CRLF library inputs reproduced all eight image/map
-pairs. Both `kg check` and `kgc` accepted the same CRLF application file.
+pairs. Both `kg check` and the explicit compiler accepted the same CRLF application file.
 Keep the cross-platform CI checks for actual platform coverage.
 
 The [pre-04 Compact JIT audit](native-execution-architecture-design.md#compact-jit-coverage-before-04)
@@ -383,7 +383,7 @@ fresh 04 series nor completion of the old journal gates later work.
 against forced builds on the [four-package control](../benchmarks/README.md#incremental-builds-and-source-reload)
 or the relevant mixed project. After an exact miss, `kg build` can recover
 selected checked functions from local sessions.
-`kgc --incremental DIR` only reuses exact products today. Track hits,
+`kg compile --incremental DIR` only reuses exact products today. Track hits,
 unsupported records, evictions, validation, IO and avoided work by stage.
 Identify which consumers force full upstream replay.
 
@@ -537,7 +537,7 @@ seed `1234567` and all six business archetypes.
   Python, uv, features, profiles, provider selection and actual worker counts.
   Keep the machine on AC and awake for the run when possible. Use only
   process-scoped sleep prevention. No persistent system changes.
-- Start with `cargo build --locked --release -p kagari-cli --bin kg --bin kgc`.
+- Start with `cargo build --locked --release -p kagari-cli --bin kg`.
   Use the repository release binaries, default CLI features, dev script
   profile and explicit incremental policy for the main series. Record any
   alternate configuration as a separate series. Keep Rust builds and
@@ -713,7 +713,7 @@ bodies. Count shared sources once.
 | --- | --- | --- |
 | Single package | Build all sources together with `kg build --app`. | Cost of one large compilation. |
 | Split source workspace | Build the same logic with package dependencies through `kg build --app`. | Cost of boundaries and available package parallelism. |
-| Explicit library units | Produce each `kgc --kind lib` pair, then build downstream libraries and `kgc --kind app` roots with [`--extern` and `--dep-unit`](spec/toolchain-tools.md#library-units) and upstream source trees unavailable. | Current reconstruction and rechecking cost. Repeat after 17–19 with the same topology and compiler options. |
+| Explicit library units | Produce each `kg compile --kind lib` pair, then build downstream libraries and `kg compile --kind app` roots with [`--extern` and `--dep-unit`](spec/toolchain-tools.md#library-units) and upstream source trees unavailable. | Current reconstruction and rechecking cost. Repeat after 17–19 with the same topology and compiler options. |
 
 Run each scenario in a fresh process with the same effective options,
 providers and job budget. Report per-root and combined totals.
@@ -721,7 +721,7 @@ providers and job budget. Report per-root and combined totals.
 - **Clean build.** Time the full graph through verified KAPP output.
   Charge all library producer invocations, serialization, IO, downstream
   work and final linking to the total. Break out process startup and
-  frontend and provider setup costs for `kg` and `kgc`.
+  frontend and provider setup costs for `kg build` and `kg compile`.
 - **Prebuilt libraries.** Start with the upstream pairs and empty local
   caches. Time each consumer, isolating pair reads, syntax reconstruction
   and upstream checks. Repeat with primed caches on identical inputs.
@@ -1054,7 +1054,7 @@ reason for retaining a design here before starting 1M integration.
    checks the current B1 package mismatch and edits the pinned specialization.
 
    Single diagnostic comparisons on Windows x64, i9-12900K, Rust 1.100.1
-   MSVC, default Cargo jobs and features, workspace dev tools, one kgc
+   MSVC, default Cargo jobs and features, workspace dev tools, one compiler
    worker, warm compiler builds and uncontrolled OS cache. No elapsed-time,
    total allocation or large-project claim. Full tests and platform
    coverage remain with CI.
@@ -1652,7 +1652,7 @@ queries for the verified revision. No second dataflow framework is needed.
    | `--release` or `--profile release` | `with_profile(Profile::Release)` or `ArtifactOptions::release()` | Release, no local watches | Wrapping |
 
    * [ScriptBuild](../crates/kagari-cli/src/args.rs) already serves `kg run`,
-     `kg build` and `kgc`. Add only `with_profile` to the source-enabled
+     `kg build` and `kg compile`. Add only `with_profile` to the source-enabled
      [EngineBuilder](../crates/kagari/src/engine/builder.rs). Defer resolution
      of the optional check override until build. `--overflow-checks` and
      `with_overflow_checks` change only arithmetic in either argument order.
@@ -2734,10 +2734,28 @@ for independent jobs and deterministic placement. The
 also separates reachability from codegen partitioning. Kagari additionally
 charges recursive expansion in first-demand order, including inherited
 methods. The [mimalloc design](https://github.com/microsoft/mimalloc#readme)
-uses per-page free lists for remote frees. The Windows kg binary selects
-it via mimalloc 0.1.52 and libmimalloc-sys 0.1.49. No SDK, allocator ABI,
-VM or GC policy depends on that choice. Check-only and exact-hit peak
-working sets increased. Keep those controls visible.
+uses per-page free lists for remote frees. The single `kg` executable uses
+mimalloc 0.1.52 (libmimalloc-sys 0.1.49) on all platforms. `kg compile`
+and `kg build FILE` share one explicit compilation path. The default CLI
+build includes [Cranelift JIT](spec/toolchain-tools.md#native-execution-options).
+`kg run` defaults to the VM. Embedding hosts retain allocator control and
+opt into JIT separately.
+
+On Windows, the merged CLI and the standalone compiler produced identical
+artifacts and JSON for [value-struct](../examples/syntax/value-struct.kgr)
+as a single file, module tree, application and library using the same release
+compiler. Local tests covered CLI parsing, formatting, explicit inputs,
+host contracts, VM-only builds and execution mode selection. Full workspace
+tests and platform coverage remain with CI.
+
+**Pending allocator measurements.** Compare release `kg` with a system
+allocator control on Windows, Linux and macOS. Within each platform, fix
+revision, toolchain, inputs and cache state. Interleave cold project builds,
+private edits, exact hits, checks and explicit `kg compile` runs. Test one
+worker and default parallelism where applicable. Verify identical outputs
+and report wall time, CPU time and peak resident memory. Earlier Windows
+measurements showed higher peaks for checks and exact hits. Other platforms
+remain unmeasured.
 
 **Implemented boundary.** Only independent initial owners of a complete
 application use scoped workers. The scheduler moves existing states, gives

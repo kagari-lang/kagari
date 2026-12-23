@@ -86,7 +86,14 @@ fn json_rejects_an_explicit_display_limit_even_when_unlimited() {
             "--message-format",
             "json",
         ]),
-        project.kgc(&["main.kgr", "--message-format", "json", "--error-limit", "2"]),
+        project.run(&[
+            "compile",
+            "main.kgr",
+            "--message-format",
+            "json",
+            "--error-limit",
+            "2",
+        ]),
     ] {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");

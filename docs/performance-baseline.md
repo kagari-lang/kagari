@@ -1031,7 +1031,7 @@ after each edit to forced leaf and cumulative patches 2–5, then patches
 Use the same [mixed workload and machine](#step-20-on-windows) and
 hash-checked release CLI and VM binaries as the first sample. Test two
 source roots with one job each in game then viewer order. The split
-workspace uses `kg build --app`. The explicit route runs `kgc` on
+workspace uses `kg build --app`. The explicit route runs `kg compile` on
 rules, combat, inventory and both applications. Each consumer sees
 only the required upstream pairs. The [driver](../scripts/scale04_build.py)
 removes each producer's sources immediately and removes application
@@ -1300,7 +1300,7 @@ They do not count reusable MIR results.
 **22 December 2026.** Same Windows machine, release profile, default
 features, Rust toolchain and [private edit](#what-changes-after-a-private-edit)
 as above. Use the 1M split graph, game only, workspace CLI built with
-`cargo build --release --locked -p kagari-cli --bin kg --bin kgc`.
+`cargo build --release --locked -p kagari-cli --bin kg`.
 Keep the same absolute source and target paths across revisions. Build
 with `kg build --offline --incremental --app -j 1` at the game manifest,
 save the clean target and restore it before each edit. Retain
@@ -3551,7 +3551,7 @@ executable suffix when copying on Windows. `caffeinate -i` is optional
 and applies only to the child command on macOS.
 
 ```sh
-cargo build --locked --release -p kagari-cli --bin kg --bin kgc
+cargo build --locked --release -p kagari-cli --bin kg
 cargo build --locked --release -p kagari --example mega_scale --features stdlib
 cp target/release/examples/mega_scale target/release/examples/scale04_vm
 cargo build --locked --release -p kagari --example mega_scale --features stdlib,jit
@@ -20067,7 +20067,7 @@ Repeat uses `Vec::[42; N]`. In every program assert length and check
 each `get` against `Some(expected)` in a final loop. Measurements include
 these checks. Keep the official benchmark workloads unchanged.
 
-Build with `kgc probe.kgr --single-file --profile release --std collections`.
+Build with `kg compile probe.kgr --single-file --profile release --std collections`.
 Read main with `kg inspect probe.kbc --list-functions` and run the KBC.
 DLL bytes cover the complete Windows Cranelift bundle library built separately
 with `kg build --aot --release` and the Rust toolchain's lld-link. Confirm

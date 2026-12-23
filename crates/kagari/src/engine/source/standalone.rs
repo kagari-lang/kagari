@@ -138,7 +138,7 @@ impl<'a> Driver<'a> {
     where
         'a: 'input,
     {
-        let _stage = observe::span("kgc.capture");
+        let _stage = observe::span("standalone.capture");
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let path = Path::new(session.sources.borrow().root()).join(path);
         let capture = match mode {
@@ -264,7 +264,7 @@ impl StandaloneCapture<'_> {
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> CompileResult<LibraryUnit> {
-        let _stage = observe::span("kgc.library");
+        let _stage = observe::span("standalone.library");
         self.validate(cancel)?;
         let selection = self
             .selection
@@ -293,7 +293,7 @@ impl StandaloneCapture<'_> {
     }
 
     fn analyze(self, cancel: &CancellationToken) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
-        let _stage = observe::span("kgc.analyze");
+        let _stage = observe::span("standalone.analyze");
         self.validate(cancel)?;
         let documents = self
             .libraries

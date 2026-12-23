@@ -84,7 +84,7 @@ below; the public Pages site has not been activated by this work.
 - [Toolchain, frontend, LSP & bytecode loading review](toolchain-and-frontend-architecture-review.md):
   read-only architectural review at `e6f933387` covering `.kbc`/`.kapp` size
   and loading latency (platform image dissection & 12-pass load breakdown),
-  incremental builds and `kgc` (`sessions.bin`, `LibraryUnit`, cache order),
+  incremental builds and `kg compile` (`sessions.bin`, `LibraryUnit`, cache order),
   compiler frontend bottlenecks (`kagari-hir`/`kagari-sema`/`elaborate`),
   `kagari-analyzer` LSP reactivity (100k–300k LOC keystroke trace), and a
   prioritized P0/P1 remediation roadmap.

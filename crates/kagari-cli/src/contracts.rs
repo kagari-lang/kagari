@@ -1,4 +1,4 @@
-//! Explicit provider inputs and bounded reads shared by project commands and kgc.
+//! Explicit provider inputs and bounded reads shared by project commands and kg compile.
 
 use crate::{CliError, embedding_error};
 use clap::Args;

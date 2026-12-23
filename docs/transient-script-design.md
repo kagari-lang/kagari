@@ -5,7 +5,7 @@ The [roadmap](implementation-roadmap.md#transient-live-ops-scripts) owns activat
 Phase 1 (`TS01`–`TS04`, Option A) delivers source-compiled and precompiled
 **Transient Overlay KBC** execution against live `SharedProgram` installations
 without waiting on incremental compilation. Phase 2 (`TS05`, Option B) adds a
-`.kmeta` compiler symbol source once incremental build / `kgc` metadata lands,
+`.kmeta` compiler symbol source once incremental build / `kg compile` metadata lands,
 with zero changes to the runtime overlay contract.
 
 ## 1. Motivation and Operational Context
@@ -62,7 +62,7 @@ Instead:
    bytes. Compilation reuses the existing `SemanticDb` against the matching
    source revision (in-process on source-backed intranet servers, or in the
    GM/ops service / `kg patch build` CLI for production `.kapp` servers).
-2. **Phase 2 (Option B, `TS05`):** When incremental compilation and `kgc`
+2. **Phase 2 (Option B, `TS05`):** When incremental compilation and `kg compile`
    produce `.kmeta` artifacts
    ([toolchain-and-frontend-architecture-review.md](toolchain-and-frontend-architecture-review.md)),
    the transient compiler gains a `.kmeta` symbol-provider input. The overlay
@@ -75,7 +75,7 @@ Instead:
 flowchart TD
     Source["Transient .kgr snippet<br/>(optional bypass_visibility)"]
     BaseSrc["Phase 1: Base SourceSnapshot / SemanticDb<br/>(Intranet server or GM/CI node)"]
-    BaseMeta["Phase 2 (deferred): Base .kmeta<br/>(From incremental build / kgc)"]
+    BaseMeta["Phase 2 (deferred): Base .kmeta<br/>(From incremental build / kg compile)"]
     Compiler["kagari-compiler + kagari-sema<br/>Type-check, enforce transient rules,<br/>monomorphize new generic uses -> Overlay KBC"]
     Wire["Transient Overlay KBC (.kpatch bytes)<br/>Existing Compact v2 opcodes + base contract"]
     Verify["kagari-bytecode<br/>Independent VerifiedTransientOverlay"]
