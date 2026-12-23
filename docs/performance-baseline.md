@@ -112,6 +112,358 @@ over the 71,509 program slots. The trace does not split their costs.
 Any attempt to defer general versions must preserve the selection
 and lifetime of already admitted callers across updates.
 
+### Windows split build through 10M lines
+
+Exploratory sizing for [Steps 21 and 22](implementation-roadmap.md#scale-and-sustained-operation)
+after `9912349a9` with the eager JIT changes below. Windows x64, i9-12900K,
+24 logical CPUs, 64 GiB RAM, rustc 1.100.1 MSVC. Release tools, default
+Cargo jobs, dev script profile, 8 compiler jobs, serial fresh processes,
+standard providers and no JIT. The filesystem cache was uncontrolled.
+Each cell is one observation. The [targets](implementation-roadmap.md#proposed-operating-targets)
+require repeated trials and more layouts.
+
+Build the tools with `cargo build --release -p kagari-cli --bin kg -p kagari --example mega_scale --features kagari/stdlib,kagari/jit-entry-counts`.
+From the repository root, use `uv run python` with the following generator
+inputs in fresh directories. Count physical newlines in the `.kgr` files
+of game, combat, inventory and rules once. Exclude viewer and manifests.
+The largest case has 10,096,035 business lines and 24,199 L2 evaluators
+across six archetypes. Source and execution seeds are 42 and 1234567.
+
+```python
+import sys
+from pathlib import Path
+sys.path.insert(0, "scripts")
+from scale04_inputs import generate
+
+for size in (2_000_000, 5_100_000, 10_300_000):
+    print(generate(Path("target") / f"split-{size}", size, "split"))
+```
+
+In each generated directory run `kg build --app --manifest-path game/Kagari.toml --offline --jobs 8 --target-dir OUT --message-format=json --no-incremental`.
+At 10M first run `kg check` with the same options except `--app`.
+Use a separate empty OUT per size. Set `KAGARI_OBSERVE` to a fresh CSV
+for each CLI invocation. Time from before launch to exit including
+delivery, excluding generation, copying and execution. CPU is kernel plus
+user time. Peak is the Windows process peak working set. A single process
+can disprove a tree budget, but cannot establish compliance.
+
+| Source lines | Files | Source bytes | Build s | CPU s | Peak GiB | KAPP bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,983,215 | 4,864 | 64,517,522 | 25.211 | 100.828 | 7.38 | 54,208,326 |
+| 5,047,432 | 12,393 | 164,400,914 | 67.908 | 259.125 | 18.99 | 138,154,097 |
+| 10,123,337 | 25,020 | 330,898,730 | 141.806 | 545.219 | 38.02 | 280,501,491 |
+
+At 10M the independent cold check exited clean in 47.744 s (239.984 CPU s,
+17.33 GiB peak). It spent 13.67 s in analysis and 28.06 s in checking.
+The build also checked from scratch. Both observations fall within the
+60 s and 180 s time budgets, but the build used 3.17 times the 12 GiB
+memory budget. Even the 5M build exceeded that budget.
+
+| Build span, wall s | 1.98M | 5.05M | 10.12M |
+| --- | ---: | ---: | ---: |
+| Analysis | 1.53 | 6.46 | 13.35 |
+| Checking | 4.75 | 12.59 | 27.80 |
+| Lowering including instance planning, checked input release and MIR linking | 13.42 | 34.56 | 70.41 |
+| Emission including MIR release | 2.84 | 7.59 | 16.62 |
+
+These spans exclude other CLI work. In the largest case, instance planning
+(30.02 s) and MIR linking (25.59 s) are **inside** lowering. Aligning
+roughly 100 ms working set samples with the trace puts the high point
+around 76 s, near the end of instance planning. It rose from about
+22 GiB after checking to 38 GiB with checked inputs and lowered bodies
+both present, then fell to about 20 GiB across `driver.release_checked`
+at 80–85 s. The [driver](../crates/kagari/src/engine/source/driver/incremental.rs)
+retains checked inputs until [candidate construction](../crates/kagari-compiler/src/source/program.rs)
+finishes. Measure those overlapping lifetimes first. Process samples
+cannot attribute bytes to particular types or prove what can be freed early.
+
+Run `mega_scale artifact COPY.kapp --broad` in a separate VM process
+without tracing. The copied KAPP matched the reported output byte for
+byte. Only the artifact is passed to the loader. Sources remained on
+disk. The timer starts at file read and includes verification, linking,
+provider setup, binding and one checksum call. The broad call then
+executes each L2 evaluator once. Neither call measures steady throughput.
+
+| Source | Functions | Compact words | Verify s | Link s | First result s | Checksum call ms | Broad ms | Process peak GiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.98M | 142,555 | 10,464,631 | 2.295 | 1.215 | 3.545 | 0.855 | 128.33 | 1.34 |
+| 5.05M | 363,836 | 26,706,980 | 5.795 | 3.320 | 9.173 | 0.726 | 354.07 | 3.38 |
+| 10.12M | 727,607 | 53,143,619 | 11.723 | 7.235 | 19.058 | 0.932 | 766.47 | 6.71 |
+
+At 10M, 72,862 functions had generic arguments. The read took 70 ms.
+Verification and linking account for nearly all of the wait and already
+exceed the 10 s deployment goal. The VM peak includes the broad call
+and teardown. The three checksum / broad pairs were 429001812 /
+1206661597830, 385220298 / 3218372982134 and 946864695 / 6569498066219.
+
+**Fresh CLI iteration at 10M.** Start with a separate empty target, use
+`--incremental` throughout and keep the actual state after every invocation.
+Change only the literal in `rules/src/probe.kgr` inside `private_bonus`.
+The diagnostic pair follows a successful build, without a separate
+successful check prime. Each row is one sample. P95 is unknown.
+
+| Action in order | Wall s | Peak GiB | Body checks | Result |
+| --- | ---: | ---: | ---: | --- |
+| Prime build with `11i64` | 141.067 | 38.01 | 485,670 | Identical bytes to the forced build |
+| Build with `19i64` | 143.179 | 38.07 | 481,574 | All 727,607 functions emitted |
+| Check with `true` | 47.626 | 17.34 | 481,574 | One E0229 at bytes 80–84 in the edited file |
+| Check repaired `11i64` | 48.032 | 17.34 | 481,574 | Clean |
+| Rebuild `11i64` | 142.212 | 38.07 | 481,574 | Original bytes restored |
+
+To isolate the effect of priming diagnostics, follow the rebuild with
+a successful `check` at 11 (48.280 s), then check `true` (47.701 s,
+same E0229 and location) and repair to 19 (47.824 s, clean). Each
+invocation still ran 481,574 body checks. Those two CLI waits total
+95.525 s, excluding editing. Project acquisition alone took 2.85 s
+and 2.84 s of the respective 3 s budgets.
+
+A separate empty-target build of the edited source with
+`--no-incremental` took 141.566 s (38.02 GiB peak) and produced exactly
+the same 280,501,452 bytes as the incremental edit. The changed KAPP
+returned the same main checksum and 6569498066235
+from the broad call. Each of the two branches adds eight through
+`probe::adjust`, so the independently predicted change is +16.
+
+**Why the edit went cold.** Both [check and build](../crates/kagari-compiler/src/source/reuse/inputs.rs)
+need a complete input comparison record for their short paths. The
+[check verdict](../crates/kagari-sema/src/db/persistence.rs) and the
+[prior output record](../crates/kagari-cli/src/project/store/sessions.rs)
+each have less than 16 MiB available after framing. To reproduce a
+lower bound, sum `lz4_flex::block::compress_prepend_size(&bytes).len()`
+with compiler dependency 0.14.2 over each physical source file separately,
+before adding file identities, dependency edges or body positions.
+The sums were 8,083,145, 21,102,360 and 42,283,334 bytes respectively.
+At 5M and 10M even the text alone exceeds the budget. The smaller
+sum does not establish that a complete 2M record fits.
+
+At 10M the initial output capture inspected 4,469 of 25,020 documents.
+The repaired check inspected 4,115 for its comparison record. Partial
+records cannot authorize reuse. The fallback did rebind 4,096 bodies on
+the edit, the full retention count, but still ran 481,574 body checks
+and 70.09 s of lowering. The 3 s diagnostic and 5 s build goals are far
+out of reach on this path. Compare the [1M short path](#cross-process-semantic-reuse)
+for the same kind of edit. The optional cache miss leaves the program
+valid. Raising the limit alone would still require comparison of the
+entire input. No limits or compiler code changed in this probe.
+
+Single-package copies, explicit supplier pairs, the second root,
+standalone KBC, JIT, AOT, resident edits, live publication and sustained
+operation were unmeasured at these sizes.
+
+### Eager JIT startup attribution
+
+Step 20 after `9912349a9`, Windows x64 i9-12900K, 24 logical CPUs, 64 GiB,
+rustc 1.100.1 MSVC, Cranelift 0.137.5, workspace release profile, default
+build parallelism. Use `cargo build --release -p kagari --example mega_scale
+--features stdlib,jit-entry-counts`. Use warm local files and a fresh
+process, one serial JIT image and no persisted native code per run.
+Keep image construction separate from execution.
+
+**One instrumented image.** Use the final forced KAPP of the
+[320-operation control](#resident-publication-and-sustained-edits) with
+`mega_scale artifact FILE --jit --entries --broad`. The file contains
+71,529 functions, 5,319,987 words and 27,725,807 bytes. No source, MIR
+or hot updates enter this timer. For attribution only, enable
+`cranelift-codegen/timing` and collect `timing::take_current()` on the
+compiling thread after the image. Surround graph and plan construction,
+both calls to `define_linked`, explicit e-graph optimization, ABI adapters
+and `Module::define_function` with temporary timers. Count cores and
+general plans at selection. Remove probes for comparisons.
+
+| Baseline linked image | Time |
+| --- | ---: |
+| Link including runtime preparation | 202.179 s |
+| Graph, call planning and module setup | 20.115 s |
+| Current entries including adapters | 101.551 s |
+| Rebindable general entries | 78.383 s |
+| Finalization and entry resolution | 0.054 s |
+
+There were 71,529 current bodies and 67,296 additional general bodies,
+plus 35,821 adapters, for 174,646 machine definitions. The 138,825
+`jit.define` count excludes separate adapter invocations but includes
+their time. The adapters cost 2.861 s including machine compilation.
+A current entry can inline a callee. A retained closure must still be
+able to call the replacement. The general entry preserves that route.
+
+Within the same definition interval, building CLIF outside the explicit
+optimizer took 11.54 s, invoking the Cranelift e-graph pipeline took
+45.50 s, and Cranelift module definition including compilation and
+placement took 118.45 s. The remaining time includes metadata, scratch
+destruction and instrumentation. Cranelift pass self times **overlap**
+those intervals. They include 57.72 s of IR verification, 42.80 s of
+register allocation, 17.14 s of e-graph optimization, 12.43 s of
+instruction lowering and 8.63 s of emission. The separate 245.45 s in
+the earlier source run includes multiple images, including updates,
+and cannot be decomposed by subtracting this artifact run.
+
+**Policy controls.** Same mixed 5k single game with the generated
+six supplied patches and recovery. Use `mega_scale run GAME/Kagari.toml
+--jit --entries --files --reload-spec GAME/reload_patches.json --broad`.
+In a temporary worker take 200 warm calls before patching. Compare
+three fresh processes per row, reversing order on the middle pass,
+with Cranelift pass timing enabled throughout. Times are medians in ms.
+All controls matched the checksums, retained closure and rejection.
+
+| Policy | Initial SDK compile and install | Warm checksum |
+| --- | ---: | ---: |
+| Original | 1,552.8 | 0.1365 |
+| Reuse context only | 1,518.7 | 0.1298 |
+| Check completed IR once only | 1,292.3 | 0.1325 |
+| Both changes | 1,272.2 | 0.1299 |
+| Both with single-pass allocation | 1,117.8 | 0.1609 |
+| Both with Cranelift speed optimization | 1,404.1 | 0.1302 |
+| Both with only rebindable entries | 921.4 | 0.7452 |
+| Both without the explicit e-graph | 1,192.8 | 0.1322 |
+| Existing tiered mode with both changes | 376.4 | 0.3775 |
+
+The one-entry control used rebindable graph optimization and omitted the
+private schedule. It also loses specialized calls, so the measured cost
+does not isolate code duplication. Single-pass allocation slowed the
+warm call. Omitting the optional optimizer has no established speed
+parity on loop-heavy code. Keep the existing optimizer, register allocator
+and binding rules. Tiered mode recorded zero native entries during the
+200-call loop. Its timing covers interpreter startup, without a wait for
+native publication.
+
+**Release comparison without probes.** Reload the same source-free artifact
+in independent processes. The SDK runner is unchanged between the two builds.
+The baseline executable comes from the E measurements. Its JIT code matches
+`9912349a9`. One observation per binary on this large input.
+
+| 1M KAPP | Before | After |
+| --- | ---: | ---: |
+| Bytecode verification | 1.154 s | 1.141 s |
+| Link with eager JIT | 196.451 s | 143.858 s |
+| Through first checksum | 197.632 s | 145.026 s |
+| Process CPU at last live sample | 193.88 s | 142.97 s |
+| Peak process working set | 3,044 MiB | 3,057 MiB |
+| First checksum execution | 0.727 ms | 0.652 ms |
+| Broad execution | 34.229 ms | 34.892 ms |
+
+Link fell 26.8%. The two calls returned 1,526,563,063 and 563,366,227,646
+with 62 and 6,175 native transfers and no interpreted transfers on both
+binaries. Peak rose 13 MiB. Broad execution was 1.9% slower in this
+sample. No claim about sustained throughput follows from a single call.
+
+For the 5k single game run ten pairs in alternating order without probes.
+Each fresh process uses the standard ten warm checksum calls, the broad
+trace and all seven operations. Medians in ms. Each version completed
+70 operations including ten expected rejections. Checksum, broad trace,
+closure, rejection and recovery matched throughout with native transfers
+and zero interpreted transfers in both measured calls.
+
+| 5k operation | Before | After |
+| --- | ---: | ---: |
+| Initial SDK compilation and eager installation | 1,563.18 | 1,266.92 |
+| Warm checksum | 0.1330 | 0.1277 |
+| Initial broad execution | 0.1304 | 0.1346 |
+| Leaf publication, 30 samples | 1.403 | 1.387 |
+| Shared core publication | 1.537 | 1.501 |
+| Addition | 8.836 | 8.530 |
+| Incompatible signature | 0.620 | 0.600 |
+| Recovery | 1.393 | 1.354 |
+| First checksum after leaf | 0.242 | 0.234 |
+| First checksum after shared core | 0.359 | 0.345 |
+
+The largest initial broad observation rose from 0.135 to 0.293 ms.
+The first post-leaf broad median rose 0.1447 to 0.1695 ms (nine
+slower pairs), and the shared edit's rose 0.1865 to 0.1982 ms (eight).
+Repeat in 20 more alternating pairs, starting with the candidate this
+time, after deleting the redundant loop analysis. Keep the series separate.
+Initial installation fell from 1,581.92 to 1,268.92 ms. Warm checksum
+was 0.1285 / 0.1277 ms and initial broad was 0.1301 / 0.1295 ms.
+Leaf publication across the 60 changes was 1.3532 / 1.2845 ms and
+shared publication 1.4392 / 1.3946 ms. Addition rose 8.5161 to
+8.5263 ms. All 140 outcomes and post-edit values per binary matched.
+
+The earlier broad median shifts did not repeat. Immediately after leaf
+one the medians were 0.1556 / 0.1499 ms and after the shared edit
+0.1893 / 0.1855 ms. Eleven and ten pairs respectively were slower.
+The corresponding nearest-rank P95 values increased from 0.2170 to
+0.2721 ms and 0.2161 to 0.3182 ms. These are single cold calls with
+only 20 samples each. Tail effects remain unresolved.
+
+To separate first-use effects from repeated edits, start a fresh 5k
+single-game process per sample and repeat 50 cycles of leaf 1, shared
+core, original leaf and original core with checksum changes required.
+Use the worker's supplied-file controls with a neutral label for core
+changes to avoid requesting an extra recovery. Keep the same closure.
+Use 16 process pairs under default scheduling, alternating order. Each
+version completed 3,200 updates. All results and retained closure values
+matched, with zero interpreter transfers in measured calls. Pooled median
+/ nearest-rank P95 in ms, 1,600 operations per row per version.
+
+| Repeated operation | Before | After |
+| --- | ---: | ---: |
+| Leaf publication | 1.1187 / 1.7051 | 1.0785 / 1.5916 |
+| First checksum after leaf | 0.2592 / 0.4166 | 0.2564 / 0.3941 |
+| Broad after leaf | 0.1776 / 0.3137 | 0.1770 / 0.3142 |
+| Shared publication | 1.2603 / 1.9383 | 1.2202 / 1.7919 |
+| First checksum after shared | 0.2616 / 0.4265 | 0.2601 / 0.4093 |
+| Broad after shared | 0.1778 / 0.3235 | 0.1768 / 0.3128 |
+
+The first four pairs had higher P95 on both publication routes and
+both broad calls. The next twelve had lower pooled P95. Even across all
+16, the median of the per-process post-leaf broad P95 values rose from
+0.265 to 0.290 ms. In a separate eight pairs with each child restricted
+to Windows logical processor 4, pooled post-leaf broad P95 rose from
+0.241 to 0.255 ms and shared fell from 0.249 to 0.246 ms. Both pinned
+runs had outliers above 10 ms. The data support similar sustained medians,
+with no stable direction across all tail measurements.
+
+A byte comparison across separate processes differed in 17 of 2,035
+definitions. Independent processes do not establish identical addresses
+or patch ordering. To control both, compile each identical projected input
+twice inside the same worker, with fresh contexts and per-pass verification
+then with shared scratch and final verification. Compare every emitted
+buffer before relocation. All 2,034 definitions in that run matched byte
+for byte, including the 2,007 initial definitions. This compares one
+workload and does not cover all executable layouts.
+
+Four independent 5k SDK processes including updates took 5.32 and 5.38 s
+serially versus 1.39 and 1.40 s concurrently, in serial / concurrent /
+concurrent / serial order. This measures throughput of independent images.
+It does not predict the speed of parallelizing one graph with shared
+function declarations, relocation and memory ownership.
+
+**Large source and live updates.** Repeat the [E single-game trace](#resident-publication-and-sustained-edits)
+with eager JIT, including real transfers and the same enabled counters.
+Initial SDK compilation and installation went from 309.399 to 222.390 s.
+Peak working set was 5,373 / 5,384 MiB. Initial warm checksum was
+0.152 / 0.148 ms and the broad call took 36.66 / 34.28 ms. Total
+`jit.define` time across all images went from 245.45 to 156.77 s.
+These are one observation per build, separate from the artifact pair.
+
+| Operation | Publish or reject before / after, ms | First checksum before / after, ms | Broad before / after, ms |
+| --- | ---: | ---: | ---: |
+| Leaf 1 | 54.92 / 58.39 | 0.558 / 0.463 | 34.61 / 34.97 |
+| Leaf 2 | 47.13 / 43.79 | 0.357 / 0.374 | 36.11 / 33.96 |
+| Leaf 3 | 40.06 / 40.34 | 0.366 / 0.356 | 34.98 / 34.99 |
+| Shared core | 105.23 / 95.90 | 12.381 / 9.146 | 52.10 / 49.82 |
+| Addition | 309.74 / 287.02 | 0.491 / 0.507 | 52.41 / 47.81 |
+| Rejection | 20.42 / 18.85 | 0.448 / 0.420 | 48.76 / 46.53 |
+| Recovery | 69.99 / 71.10 | 0.816 / 0.813 | 49.16 / 46.69 |
+
+Checksum, broad result, retained closure, added helper, rejection and
+recovery all matched. No measured checksum or broad call transferred to
+the interpreter. Native transfer counts matched through the shared edit
+but differed from the addition on. Total definitions were 139,258 /
+139,278 across the two independent processes. Do not infer identical
+patch plans or attribute small post-addition differences to the verifier.
+Both large comparisons predate removal of the redundant loop analysis
+identified during review. Its total pass self time including Cranelift's
+own analysis was 0.244 s in the instrumented artifact. No additional
+speedup is assigned to that deletion.
+
+The temporary tiered worker on the 1M single game with 200 calls
+installed in 40.39 s with peak working set 4,337 MiB. The warm checksum
+took 0.404 ms and the initial broad call took 61.55 ms. The timing probe
+reported one background batch. The initial calls and all seven measured
+post-edit calls still ran interpreted. The worker validated the same
+results. Its combined output included the background pass report, so
+read the single JSON record separately. This demonstrates deferral,
+without establishing time to full native coverage or peak tiered speed.
+
 ### Leaf edit in the single-package copies
 
 The [leaf edit](../scripts/scale04_inputs.py) changes only the return

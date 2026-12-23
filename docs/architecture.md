@@ -2428,6 +2428,17 @@ effect ends the chain. Each original source and target pair retains its
 own join inputs. Dense chains may send missing keys to the last default.
 Rebound entries retain the independent lowering of their own body.
 
+Each serial Cranelift JIT compilation owns one scratch context. Reset it
+between bodies and before generating a core adapter. Copy the origin,
+frame and text evidence for each definition before resetting it. No image
+or later compilation retains this scratch. The plan borrows the matching
+body directory for inline origins. Release JIT verifies the completed
+Cranelift IR including any explicit e-graph transformation before defining
+each function. In debug builds Cranelift performs this check at compiler
+entry and checks intermediate passes as well. Offline objects retain
+their existing compiler checks. None of these diagnostics admits Compact
+input or replaces the checks on emitted machine bounds.
+
 [TextMemory](../crates/kagari-codegen-cranelift/src/jit/text.rs) packs
 executable definitions within one JIT image. Only the unsealed tail is
 available to later definitions. Cranelift's system provider owns the

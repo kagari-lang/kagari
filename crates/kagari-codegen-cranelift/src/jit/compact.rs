@@ -20,7 +20,7 @@ use crate::dump::Recording;
 use crate::{CraneliftBackend, internal_error, with_inline_stack_probes};
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::default_libcall_names;
+use cranelift_module::{Module, default_libcall_names};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::graph::{Binding, Graph, OptConfig, Poll},
@@ -76,6 +76,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         #[cfg(feature = "jit-call-controls")]
         let planned = planning.map(|clock| clock.elapsed());
         let mut maps = Maps::default();
+        // Definitions are serial. Reset between bodies and adapters, then
+        // release allocator storage before finalizing the image.
+        let mut context = module.make_context();
         for (i, (body, plan)) in bodies.iter().zip(&compilation.plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
@@ -101,7 +104,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     body,
                     cancel,
                     plan,
-                    bodies,
+                    &mut context,
                     &compilation,
                 )?;
                 let base = general
@@ -121,7 +124,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                                     }),
                                 )
                             },
-                            bodies,
+                            &mut context,
                             &compilation,
                         )
                     })
@@ -140,6 +143,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 entries[i] = Some((current, base));
             }
         }
+        drop(context);
         let Compilation {
             plans, stack_order, ..
         } = compilation;

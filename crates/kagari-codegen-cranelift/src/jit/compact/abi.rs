@@ -252,8 +252,9 @@ pub(super) fn adapter(
     inner: ObjectBody,
     output: &mut Output<'_>,
     cancel: &CancellationToken,
+    context: &mut Context,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
-    let mut context = module.make_context();
+    module.clear_context(context);
     context.func.signature = signature(module);
     let id = module
         .declare_anonymous_function(&context.func.signature)
@@ -360,14 +361,21 @@ pub(super) fn adapter(
 
 pub(super) fn emit(
     module: &mut impl Module,
-    mut context: Context,
+    context: &mut Context,
     id: FuncId,
     output: &mut Output<'_>,
     part: Part,
 ) -> Result<ObjectBody, BackendCompileError> {
+    // With per-pass diagnostics enabled Cranelift verifies the input
+    // on entry. Otherwise check it here, after any explicit e-graph pass.
+    if !module.isa().flags().enable_verifier() {
+        context
+            .verify(module.isa())
+            .map_err(|error| internal_error(format!("verify Compact native body: {error}")))?;
+    }
     module
-        .define_function(id, &mut context)
-        .map_err(|e| internal_error(format!("define Compact native body: {e}")))?;
+        .define_function(id, context)
+        .map_err(|e| internal_error(format!("define Compact native body: {e:?}")))?;
     let code = context
         .compiled_code()
         .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;

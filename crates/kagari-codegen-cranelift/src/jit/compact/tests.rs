@@ -4,16 +4,20 @@ mod columns;
 mod origins;
 
 use super::{
-    compact_isa, lower,
+    abi, compact_isa, lower,
     origins::Output,
     plan::{Compilation, Plan},
 };
 use crate::{CraneliftBackend, jit::CodeMemory};
-use cranelift_codegen::settings::ProbestackStrategy;
+use cranelift_codegen::{ir::InstBuilder, settings::ProbestackStrategy};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::default_libcall_names;
+use cranelift_module::{Module, default_libcall_names};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::compact::{CompactJitCompiler, graph::Poll};
+use kagari_codegen::{
+    compact::{CompactJitCompiler, graph::Poll},
+    diagnostic::BackendDiagnosticKind,
+};
 use kagari_exec::{
     abi::{
         native_call::{
@@ -34,6 +38,7 @@ use kagari_exec::{
         ScalarOperand::{Immediate, Slot},
         ScalarSnapshot,
         ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
+        origins::Part as CodePart,
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
@@ -286,6 +291,7 @@ fn host_module() -> CodeMemory {
 fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [JitEntryFn; N] {
     let module = owner.0.get_mut().unwrap().as_mut().unwrap();
     let cancel = CancellationToken::default();
+    let mut context = module.make_context();
     let ids = bodies.map(|body| {
         let plan = Plan::new(
             Plan::direct_heap(module),
@@ -297,7 +303,7 @@ fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [Jit
             &body,
             &cancel,
             &plan,
-            &[],
+            &mut context,
             &Compilation::default(),
         )
         .unwrap()
@@ -309,6 +315,43 @@ fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [Jit
         // SAFETY: `define` emitted the exact host JIT entry ABI into `code`.
         unsafe { mem::transmute::<*const u8, JitEntryFn>(code) }
     })
+}
+
+#[test]
+fn definition_rejects_a_missing_native_status_before_emission() {
+    let mut owner = host_module();
+    let module = owner.0.get_mut().unwrap().as_mut().unwrap();
+    let mut context = module.make_context();
+    context.func.signature = abi::signature(module);
+    let id = module
+        .declare_anonymous_function(&context.func.signature)
+        .unwrap();
+    let mut front = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut context.func, &mut front);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    b.ins().return_(&[]);
+    b.seal_all_blocks();
+    b.finalize(module.target_config());
+
+    let error = abi::emit(
+        module,
+        &mut context,
+        id,
+        &mut Output::Standalone,
+        CodePart::Entry,
+    )
+    .unwrap_err();
+    let diagnostic = &error.diagnostics[0];
+    assert_eq!(diagnostic.kind, BackendDiagnosticKind::InternalError);
+    assert!(
+        diagnostic
+            .message
+            .contains("arguments of return must match function signature"),
+        "{diagnostic:?}"
+    );
+    assert!(context.compiled_code().is_none());
 }
 
 #[test]

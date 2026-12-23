@@ -1184,6 +1184,72 @@ starts with the unchanged mixed generator and independent source-free
 execution for both roots. Keep the [10M targets](#proposed-operating-targets)
 separate from measured 1M results.
 
+**Eager JIT startup investigation.** Separate image planning, entry selection,
+Kagari lowering, optional CLIF optimization, machine compilation, adapters
+and publication. Time current and general versions independently. A direct
+private call can rely on the current installation. An old closure can still
+need the general entry after replacement. Keep that distinction even when
+a cheaper policy wins on startup alone.
+
+The pinned [Cranelift 0.137.5 context](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/codegen/src/context.rs#L55-L97)
+owns reusable register allocator storage. [Module reset](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/module/src/module.rs#L864-L877)
+also restores the calling convention. Compare per-definition allocation
+with a single scratch context per serial image. The [pass sequence](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/codegen/src/context.rs#L131-L199)
+can run the same diagnostic verifier at entry and again during optimization.
+[Wasmtime's verifier option](https://docs.wasmtime.dev/api/wasmtime/struct.Config.html#method.cranelift_debug_verifier)
+defaults off. Kagari generates its own CLIF and sometimes runs a separate
+e-graph. Measure keeping a mandatory check on the resulting IR before
+definition, including adapters. Preserve Compact admission, Host authority,
+frame bounds, roots, cancellation and installation selection. No new
+scheduler or code cache is planned.
+
+**Decision.** The [isolated KAPP and SDK measurements](performance-baseline.md#eager-jit-startup-attribution)
+put most definition time in Cranelift. On 71,529 functions the backend
+spent 57.72 s in verifier self time and 42.80 s allocating registers.
+The release host now [checks CLIF at definition](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+for each current, general, core and adapter function. A backend with
+per-pass diagnostics already checks the same IR on entry. This removes
+production reliance on repeated internal debug passes. The trade-off is
+less localization of bugs inside Cranelift in release JIT builds. Debug
+builds and offline objects retain per-pass diagnostics. A malformed
+entry lacking its required status must fail before producing machine code.
+[Image construction](../crates/kagari-codegen-cranelift/src/jit/compact.rs)
+owns one reusable context and drops it before finalization. The call plan
+borrows the exact matching bodies. Each definition records its own origin
+and bounds before the scratch is cleared. A failed compile drops the image.
+
+Link time fell from 196.45 to 143.86 s on the same source-free KAPP.
+The repeated small SDK control fell from 1.563 to 1.267 s. The fast
+allocator and general-only entry controls degraded warm execution. Keep
+both native entry variants and backtracking allocation. Independent images
+can use more cores, but parallelizing one serial module introduces shared
+symbol and memory ownership work outside this cut. For large deployments
+retain [tiered execution](spec/jit.md) and [offline production](spec/aot.md).
+Neither is an implicit fallback from eager JIT.
+
+Three focused reviews covered scratch isolation and lifetime, verification
+and AOT, and measurement integrity. No evidence of cross-body or cross-image
+state survival was found. Remove one redundant loop analysis because
+[the pinned e-graph pass](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/codegen/src/context.rs#L361-L385)
+unconditionally recomputes it. This also affects the shared AOT lowering.
+Separate independent-image results from same-input code comparisons.
+The first 5k series had slower post-edit broad calls, motivating a second
+alternating series. The [measurements](performance-baseline.md#eager-jit-startup-attribution)
+also record individual slower operations, working set and differences in
+transfer counts after the 1M declaration addition. No claim of uniform
+execution parity or large-image tail latency follows from these samples.
+
+Local coverage includes 13 release codegen cases, three debug controls,
+and 21 release SDK cases for actual JIT, retained calls, tiered adoption,
+cancellation, reentry, async suspension and static grants. The malformed
+status test initially failed in debug because the module error display
+collapsed the verifier detail. Preserving the underlying diagnostic fixed
+the case in both profiles. The workload controls and this negative test
+exercise different boundaries. No change to source-free admission, the
+JIT ABI or the published program selection rules. Structure, formatting,
+workspace all-targets Clippy with warnings denied and diff checks passed.
+Full tests and platform matrices remain with CI. No carried build failure.
+
 The first Cranelift AOT build reached 71,509 functions. LLD 16.0.4
 [rejected more than 65,535 exports](https://github.com/llvm/llvm-project/blob/llvmorg-16.0.4/lld/COFF/DriverUtils.cpp#L650-L665).
 [PE named exports](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#export-ordinal-table)
@@ -1273,6 +1339,19 @@ was unrun. Wider platform and feature coverage stays with CI.
 | **21 · 2M and 5M sizing** | Increase one dimension at a time. Carry all three build routes forward. At the first failure report owner, stage, representation or allocation, work, peak and retained bytes. Repair and retest that boundary before claiming a larger successful route. |
 | **22 · 10M demonstration** | Build actual mixed sources and exercise the resulting artifacts. Publish the target table with measured values for each build route and execution mode, including misses, blocked and unrun cells. Distinguish a successful build from meeting the resource goals. |
 | **23 · Sustained operation** | At each viable size run repeated edits with fixed live game state, then vary actor count, coverage and heap independently. Hold and release old frames, closures and Futures. Record a memory time series across GC, rollback, retirement and teardown. Explain retained growth after owners disappear. |
+
+**Steps 21–22 sizing probe.** The [Windows split game](performance-baseline.md#windows-split-build-through-10m-lines)
+built and ran on the VM at 1.98M, 5.05M and 10.12M lines. At the
+largest size one cold check took 47.74 s and a forced build took
+141.81 s with a 38.02 GiB peak working set. A private dependency edit
+took 143.18 s with a primed CLI. The complete source comparison record
+cannot fit in the optional 16 MiB frame even at 5.05M. Preserve exact
+comparison and a safe miss while investigating smaller records in the
+existing reuse path. Profile checked inputs overlapping MIR preparation
+before changing lifetimes. VM verification and linking alone exceeded
+the 10 s deployment target. These are independent costs. All other
+layouts, execution modes, repeated samples and sustained updates at
+these sizes remain open.
 
 In 23 compare synchronized and staggered adoption at fixed live state.
 [Idle actors, selected units and source replay](scale-audit/l-reload.md)

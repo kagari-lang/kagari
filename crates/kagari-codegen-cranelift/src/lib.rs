@@ -127,7 +127,7 @@ impl CraneliftBackendError {
     }
 }
 
-fn host_isa(infer_native: bool) -> Result<Arc<dyn TargetIsa>, CraneliftBackendError> {
+fn host_isa(jit: bool) -> Result<Arc<dyn TargetIsa>, CraneliftBackendError> {
     let mut flags = settings::builder();
     // JITModule permits PIC only on x86_64. This factory selects the build host;
     // the current Windows x86_64 AOT subset also retains its required PIC setting.
@@ -136,14 +136,25 @@ fn host_isa(infer_native: bool) -> Result<Arc<dyn TargetIsa>, CraneliftBackendEr
     } else {
         "false"
     };
-    for (name, value) in [("use_colocated_libcalls", "false"), ("is_pic", pic)] {
+    // Keep per-pass diagnostics for debug builds and the offline producer.
+    // Release JIT checks the completed CLIF at the shared definition boundary.
+    let diagnostics = if jit && !cfg!(debug_assertions) {
+        "false"
+    } else {
+        "true"
+    };
+    for (name, value) in [
+        ("use_colocated_libcalls", "false"),
+        ("is_pic", pic),
+        ("enable_verifier", diagnostics),
+    ] {
         flags
             .set(name, value)
             .map_err(|error| CraneliftBackendError {
                 message: error.to_string(),
             })?;
     }
-    builder_with_options(infer_native)
+    builder_with_options(jit)
         .map_err(|error| CraneliftBackendError {
             message: error.to_string(),
         })?

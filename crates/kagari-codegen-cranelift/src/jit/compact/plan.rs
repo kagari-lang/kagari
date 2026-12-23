@@ -102,19 +102,20 @@ impl Plan {
 }
 
 #[derive(Default)]
-pub(super) struct Compilation {
+pub(super) struct Compilation<'a> {
+    pub(super) bodies: &'a [Option<JitBody>],
     pub(super) plans: Vec<Plan>,
     pub(super) tables: Tables,
     /// Every reserved callee precedes all callers that charge it.
     pub(super) stack_order: Vec<usize>,
 }
 
-pub(super) fn prepare(
+pub(super) fn prepare<'a>(
     module: &mut impl Module,
-    graph: &Graph<'_>,
+    graph: &'a Graph<'_>,
     optimize: bool,
     cancel: &CancellationToken,
-) -> Result<Compilation, BackendCompileError> {
+) -> Result<Compilation<'a>, BackendCompileError> {
     let bodies = graph.bodies();
     let mut tables = Tables::default();
     let direct_heap = Plan::direct_heap(module);
@@ -151,6 +152,7 @@ pub(super) fn prepare(
     }
     if !direct_heap {
         return Ok(Compilation {
+            bodies,
             plans,
             tables,
             stack_order: Vec::new(),
@@ -179,6 +181,7 @@ pub(super) fn prepare(
         }
     }
     Ok(Compilation {
+        bodies,
         plans,
         tables,
         stack_order: schedule.order,

@@ -77,13 +77,14 @@ pub(crate) fn compile_object_body(
     let _stage = observe::span("aot.compile");
     let mut plan = Plan::new(Plan::direct_heap(module), has_polls);
     plan.installed = installed;
-    let mut context = lower_context(
+    let mut context = module.make_context();
+    lower_context(
         module,
         &mut Output::Standalone,
         body,
         cancel,
         &plan,
-        &[],
+        &mut context,
         &Compilation::default(),
     )?;
     context
@@ -109,12 +110,21 @@ pub(super) fn define_linked(
     body: &JitBody,
     cancel: &CancellationToken,
     plan: &Plan,
-    bodies: &[Option<JitBody>],
+    context: &mut Context,
     compilation: &Compilation,
 ) -> Result<Definition, BackendCompileError> {
     let _stage = observe::span("jit.define");
     let declared = plan.core;
-    let context = lower_context(module, &mut output, body, cancel, plan, bodies, compilation)?;
+    module.clear_context(context);
+    lower_context(
+        module,
+        &mut output,
+        body,
+        cancel,
+        plan,
+        context,
+        compilation,
+    )?;
     let signature = &context.func.signature;
     let id = if let Some(core) = declared {
         core.id
@@ -132,7 +142,7 @@ pub(super) fn define_linked(
     let core_stack = declared.map(|_| bounds.stack_bytes);
     let (id, bounds) = if let Some(core) = declared {
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, bounds, &mut output, cancel)?
+        abi::adapter(module, body, core, bounds, &mut output, cancel, context)?
     } else {
         (id, bounds)
     };
@@ -149,16 +159,15 @@ fn lower_context(
     body: &JitBody,
     cancel: &CancellationToken,
     plan: &Plan,
-    bodies: &[Option<JitBody>],
+    context: &mut Context,
     compilation: &Compilation,
-) -> Result<Context, BackendCompileError> {
+) -> Result<(), BackendCompileError> {
     if body.param_count > body.slots.len() || body.ref_count > body.refs.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
     let declared = plan.core;
     let target = module.target_config();
     let pointer = target.pointer_type();
-    let mut context = module.make_context();
     context.func.signature = match declared {
         Some(core) => module
             .declarations()
@@ -254,7 +263,7 @@ fn lower_context(
         site_signature: None,
         direct_calls,
         array_lengths: BTreeMap::new(),
-        bodies,
+        bodies: compilation.bodies,
         module,
         compilation,
         out,
@@ -268,11 +277,11 @@ fn lower_context(
         && module.isa().flags().opt_level() == OptLevel::None
         && (plan.installed || body.has_loop() || !body.ssa.working.scopes.is_empty())
     {
-        optimize_graph(&mut context, module.isa())
+        optimize_graph(context, module.isa())
             .map_err(|e| internal_error(format!("Cranelift e-graph: {e}")))?;
         check_cancel(cancel)?;
     }
-    Ok(context)
+    Ok(())
 }
 
 fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
@@ -281,7 +290,6 @@ fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<(
     context.eliminate_unreachable_code(isa)?;
     context.remove_constant_phis(isa)?;
     context.func.dfg.resolve_all_aliases();
-    context.compute_loop_analysis();
     context.egraph_pass(isa, &mut ControlPlane::default())
 }
 
@@ -319,7 +327,7 @@ struct BodyLowering<'a> {
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
     module: &'a dyn Module,
-    compilation: &'a Compilation,
+    compilation: &'a Compilation<'a>,
     out: Option<ir::Value>,
     group_out: Option<ir::Value>,
     error: ir::Block,
