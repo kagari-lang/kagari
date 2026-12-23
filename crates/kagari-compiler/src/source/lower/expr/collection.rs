@@ -42,7 +42,7 @@ impl FunctionLowerer<'_, '_> {
         };
         let Normal(collection) = self.with_debug_span(target, |this| {
             let count = (operands.len() / width) as u64;
-            let hint = this.lower_constant(Constant::U64(count), BuiltinType::U64);
+            let hint = this.lower_constant(Constant::U64(count), BuiltinType::U64)?;
             this.lower_applied_operator(
                 fact.constructor,
                 fact.receiver.clone(),
