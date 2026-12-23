@@ -159,9 +159,7 @@ fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values(
             (Opcode::MoveScalar, Operands::Ab { a, b }) => {
                 assert!(snapshot.replace(a).is_none(), "unexpected edge copy");
                 assert_eq!(values[b as usize], Some(9));
-                assert!(body.debug.locals.iter().any(|watch| watch.name == "seen"
-                    && u32::from(watch.slot) == b
-                    && watch.pcs.contains(&(op.start_pc as u32))));
+                assert!(body.debug.locals.is_empty());
                 values[a as usize] = values[b as usize];
             }
             (Opcode::SubI32, Operands::Abc { a, b, c }) => {

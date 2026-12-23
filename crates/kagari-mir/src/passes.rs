@@ -14,7 +14,9 @@ use self::diagnostics::Trace;
 use self::memory::Layouts;
 use crate::{
     function::{MirFunction, MirModule},
-    verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir},
+    verify::{
+        MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_with_declarations,
+    },
 };
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_types::arithmetic::OverflowPolicy;
@@ -77,7 +79,9 @@ pub fn optimize(
     options: &PassOptions,
     cancel: &CancellationToken,
 ) -> Result<PassResult, MirVerificationError> {
-    optimize_with(module, overflow, options, cancel, verify_mir)
+    optimize_with(module, overflow, options, cancel, |raw, cancel| {
+        verify_with_declarations(raw, options.level, cancel).map(|(module, _)| module)
+    })
 }
 
 pub(crate) fn optimize_with(
@@ -104,7 +108,7 @@ pub(crate) fn optimize_with(
 /// only the instructions. Final verification computes fresh point facts.
 pub(crate) struct OptimizationInput {
     raw: MirModule,
-    release: bool,
+    level: OptLevel,
     #[cfg(debug_assertions)]
     trace: Option<Trace>,
 }
@@ -115,7 +119,7 @@ impl OptimizationInput {
             #[cfg(debug_assertions)]
             trace: Trace::begin(&module, options),
             raw: module.into_unverified(),
-            release: options.level == OptLevel::Release,
+            level: options.level,
         }
     }
 
@@ -134,7 +138,7 @@ impl OptimizationInput {
     ) -> Result<PassResult, MirVerificationError> {
         let mut work = Work {
             overflow,
-            release: self.release,
+            release: self.level == OptLevel::Release,
             cancel,
             #[cfg(debug_assertions)]
             trace: self.trace,

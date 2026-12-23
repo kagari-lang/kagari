@@ -3,6 +3,7 @@ use crate::{
     function::{MirFunction, MirModule},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Constant, Instruction, MirValue, OperationResult, Terminator},
+    passes::OptLevel,
     program::bridges,
     verify::{
         analysis::Budget,
@@ -206,31 +207,26 @@ pub fn verify_mir(
     module: MirModule,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirModule, MirVerificationError> {
-    verify_with_declarations(module, cancel).map(|(module, _)| module)
+    verify_with_declarations(module, OptLevel::None, cancel).map(|(module, _)| module)
 }
 
 /// The linker can consume the local inventory alongside this exact seal.
 /// Standalone verification and pre-pass checks release it immediately.
 pub(crate) fn verify_with_declarations(
     module: MirModule,
+    level: OptLevel,
     cancel: &CancellationToken,
 ) -> Result<(VerifiedMirModule, HashSet<DefinitionId>), MirVerificationError> {
-    let checked = verify_module(module, cancel)?;
+    let checked = verify_local(module, level, cancel, None)?;
     let ids = ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
     Ok((checked.seal(), ids))
-}
-
-pub(crate) fn verify_module(
-    module: MirModule,
-    cancel: &CancellationToken,
-) -> Result<ValidatedMirModule, MirVerificationError> {
-    verify_local(module, cancel, None)
 }
 
 // A sparse source module imports existing cells by their checked contracts.
 // Their original initializer bodies remain outside the patch.
 pub(crate) fn verify_local(
     module: MirModule,
+    level: OptLevel,
     cancel: &CancellationToken,
     supplied: Option<&HashSet<&DefinitionId>>,
 ) -> Result<ValidatedMirModule, MirVerificationError> {
@@ -319,6 +315,7 @@ pub(crate) fn verify_local(
         analyses.push(verify_function(
             &checked,
             function,
+            level != OptLevel::Release,
             Context {
                 function: Some(function.id),
                 span: Some(function.debug.source_span),
@@ -429,6 +426,7 @@ impl Context<'_> {
 fn verify_function(
     checked: &layout::ModuleIndex<'_>,
     function: &MirFunction,
+    inspect_locals: bool,
     context: Context<'_>,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
     if !executable_signature_matches(
@@ -479,7 +477,7 @@ fn verify_function(
             "uninhabited entry must be unreachable",
         ));
     }
-    let mut analysis = analysis::build(function, context, &mut budget)?;
+    let mut analysis = analysis::build(function, inspect_locals, context, &mut budget)?;
     for (block, point, field) in tuple_fields {
         context.check_cancel()?;
         analysis.blocks[block.index()].points[point].tuple_field = Some(field);

@@ -134,7 +134,7 @@ fn generated_futures_keep_both_capture_banks_and_share_cells_across_parking() {
         unsafe { vm.heap.collect(&[]) }.unwrap();
         assert_eq!(
             vm.watch_parked(&task, 0, "delta").unwrap().scalar::<i32>(),
-            Some(7)
+            (level != OptLevel::Release).then_some(7)
         );
         assert!(completion.complete(Value::Scalar(13)).unwrap());
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
@@ -294,7 +294,7 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         assert_eq!(
             vm.watch_parked(&task, 0, "index").unwrap().scalar::<i32>(),
-            Some(1)
+            (level != OptLevel::Release).then_some(1)
         );
         // SAFETY: the partially mutated graph is rooted by the parked chain.
         unsafe { vm.heap.collect(&[]) }.unwrap();

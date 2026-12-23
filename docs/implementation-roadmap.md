@@ -1618,6 +1618,25 @@ arity. Review extended the writer to native imports and interface views
 and added the independent declaration test. Structure, formatting,
 workspace Clippy and diff checks passed.
 
+**Step 3 locally checked.** Both required locals cases returned their
+expected values on VM, actual JIT and reloaded KBC. Compared with step 2
+on the machine below, one fresh process per case with KAGARI_OBSERVE
+before adding the KBC round trip gave these totals over successful MIR
+analyses at 1,024 locals. Work fell from 3,769,964 to 1,327,914 and
+retained bytes from 11,010,744 to 9,786,752 at 16,394 reachable points.
+Sampled process peak working set fell from 35.4 to 33.6 MB. VM / JIT
+build times including installation were 97 / 109 and 40 / 44 ms. At
+4,096 locals a compile-only probe went from rejection (108.7 MB peak)
+to success (99.5 MB, 10,520,133 work, 77,573,824 cumulative bytes).
+Separate VM / JIT builds took 287 / 343 ms and calls 91 / 62 us.
+Concurrent builds make these timings unsuitable for speedup estimates.
+
+Focused MIR, compiler, debugger, reload and incremental fresh versus
+reused delivery tests passed after updating two outdated watch expectations.
+CLI toolchain identity includes the compiler executable. SDK hosts must
+change their supplied compiler identity when upgrading. Review corrected
+emission Rustdoc. Structure, formatting, workspace Clippy and diff checks passed.
+
 **Evidence for step 3.** An isolated Release probe on `08d26683d` used
 the [same locals generator](../fuzz/examples/torture/cases.rs), with origins,
 executable liveness and slot reuse unchanged. Compare normal compilation,

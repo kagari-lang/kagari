@@ -154,31 +154,36 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
             at_await("watched").map(|w| (w.bank, w.slot)),
             inspectable.then_some((SlotBank::Ref, 0))
         );
-        let count = at_await("count").unwrap();
-        assert_eq!(count.bank, SlotBank::Ref);
-        assert_eq!(resume.refs[usize::from(count.slot)], cell);
-        assert!(at_await("before").is_some());
-        assert!(at_await("after").is_none());
-        let after = resume
-            .debug
-            .locals
-            .iter()
-            .find(|local| local.name == "after");
-        if let Some(local) = after {
-            assert_eq!(local.bank, SlotBank::Scalar);
-            assert!(local.pcs.start as usize >= await_op.next_pc);
-        } else {
-            assert!(!inspectable);
-        }
-        assert_eq!(
-            resume
+        if inspectable {
+            let count = at_await("count").unwrap();
+            assert_eq!(count.bank, SlotBank::Ref);
+            assert_eq!(resume.refs[usize::from(count.slot)], cell);
+            assert!(at_await("before").is_some());
+            assert!(at_await("after").is_none());
+            let after = resume
                 .debug
                 .locals
                 .iter()
-                .any(|local| local.name == "branch"),
-            inspectable
-        );
-        assert!(at_await("branch").is_none());
+                .find(|local| local.name == "after")
+                .unwrap();
+            assert_eq!(after.bank, SlotBank::Scalar);
+            assert!(after.pcs.start as usize >= await_op.next_pc);
+            assert!(
+                resume
+                    .debug
+                    .locals
+                    .iter()
+                    .any(|local| local.name == "branch")
+            );
+            assert!(at_await("branch").is_none());
+        } else {
+            assert!(
+                program
+                    .functions
+                    .iter()
+                    .all(|body| body.debug.locals.is_empty())
+            );
+        }
         let mask = verified
             .park_liveness(resume_id)
             .unwrap()
@@ -188,8 +193,18 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
         let marked = |kind: usize, slot: u16| {
             mask.words(usize::from(slot / 64))[kind] & (1 << (slot % 64)) != 0
         };
-        assert!(marked(0, count.slot));
-        assert!(!marked(1, count.slot));
+        // The captured count cell must survive even without a watch. Other
+        // homes of the same type can be dead by the time execution parks.
+        let mut live_cells = resume.refs.iter().enumerate().filter_map(|(index, ty)| {
+            let slot = u16::try_from(index).unwrap();
+            (ty == &cell && marked(0, slot)).then_some(slot)
+        });
+        let count_slot = live_cells.next().unwrap();
+        assert!(live_cells.next().is_none());
+        if inspectable {
+            assert_eq!(count_slot, at_await("count").unwrap().slot);
+        }
+        assert!(!marked(1, count_slot));
         assert_eq!(marked(1, 0), inspectable);
         assert!(!marked(0, 0));
         if !inspectable {

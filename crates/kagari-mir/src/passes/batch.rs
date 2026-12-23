@@ -1,7 +1,9 @@
 //! Function passes mutate disjoint bodies. The linker sees only freshly
 //! verified modules in input order, including on the first error.
 
-use super::{Layouts, OptimizationInput, PassStatistics, Work, check_cancel, optimize_function};
+use super::{
+    Layouts, OptLevel, OptimizationInput, PassStatistics, Work, check_cancel, optimize_function,
+};
 use crate::verify::{MirVerificationError, VerifiedMirModule, verify_with_declarations};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -32,9 +34,10 @@ impl OptimizationInput {
         if serial {
             for input in inputs {
                 let identity = input.raw.identity.clone();
+                let level = input.level;
                 let result = input
                     .run(overflow, cancel, |raw, cancel| {
-                        let (module, ids) = verify_with_declarations(raw, cancel)?;
+                        let (module, ids) = verify_with_declarations(raw, level, cancel)?;
                         declared.push(ids);
                         Ok(module)
                     })
@@ -58,7 +61,8 @@ impl OptimizationInput {
             |_: &mut (), input| {
                 let _stage = observe::span("mir.recheck");
                 let identity = input.raw.identity.clone();
-                verify_with_declarations(input.raw, cancel).map_err(|error| (identity, error))
+                verify_with_declarations(input.raw, input.level, cancel)
+                    .map_err(|error| (identity, error))
             },
             |(module, ids)| {
                 output.push(module);
@@ -91,7 +95,7 @@ fn transform(
     // Only the cursor and active workers can keep an index alive.
     let tasks = inputs.iter_mut().enumerate().flat_map(|(module, input)| {
         let raw = &mut input.raw;
-        let release = input.release;
+        let release = input.level == OptLevel::Release;
         let layouts = if release {
             Layouts::new(&raw.structures, &raw.enumerations, &mut work(release))
         } else {

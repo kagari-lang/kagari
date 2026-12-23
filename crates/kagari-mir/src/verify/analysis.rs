@@ -70,12 +70,13 @@ pub(super) fn try_capacity<T>(
 
 pub(super) fn build(
     function: &MirFunction,
+    inspect_locals: bool,
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
     let _stage = observe::span("mir.analysis");
     let initialized = flow::initialize(function, context, budget)?;
-    let mut blocks = build_points(function, &initialized, context, budget)?;
+    let mut blocks = build_points(function, &initialized, inspect_locals, context, budget)?;
     let (control, mut entries) = initialized.finish();
     // Forward initialization will not be read again. Reuse its allocation for
     // the backward liveness fixed point, which has the same row dimensions.
@@ -90,17 +91,20 @@ pub(super) fn build(
 fn build_points(
     function: &MirFunction,
     initialized: &Initialization,
+    inspect_locals: bool,
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<Vec<BlockAnalysis>, MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
     let empty = SlotSet::empty(function.temps.len(), function.locals.len());
     let mut state = vec![0; words];
-    let has_debug_locals = !function.debug.locals.is_empty();
+    let has_debug_locals = inspect_locals && !function.debug.locals.is_empty();
     let debug_words = if has_debug_locals { words } else { 0 };
     let mut params = vec![0; debug_words];
-    for param in &function.params {
-        flow::insert(&mut params, function.temps.len() + param.local.index());
+    if has_debug_locals {
+        for param in &function.params {
+            flow::insert(&mut params, function.temps.len() + param.local.index());
+        }
     }
     let mut visible = vec![0; debug_words];
     let unavailable = Arc::new(empty.clone());
@@ -161,7 +165,8 @@ fn build_points(
                         span: Some(block.instruction_spans[offset]),
                         ..context
                     };
-                    if let Instruction::StoreLocal { local, .. } = instruction
+                    if cached_scope.is_some()
+                        && let Instruction::StoreLocal { local, .. } = instruction
                         && !flow::contains(&state, function.temps.len() + local.index())
                     {
                         cached_scope = None;

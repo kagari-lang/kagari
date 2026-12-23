@@ -326,7 +326,7 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root(#[case]
     .unwrap();
     assert_eq!(
         vm.watch_parked(&task, 0, "count").unwrap().scalar::<i32>(),
-        Some(37)
+        (level == OptLevel::Debug).then_some(37)
     );
     assert!(
         vm.watch_parked(&task, 0, "not_here")

@@ -116,7 +116,11 @@ pub(super) fn lower<'p>(
         .map_err(|e| function_error(function, span, e))?;
     let edges = slots.plan_edges(function, cancel)?;
     fusions.finish_loops(&slots, &edges, cancel)?;
-    let mut watches = Watches::new(function, &slots, count, release, cancel)?;
+    let mut watches = if release {
+        None
+    } else {
+        Some(Watches::new(function, &slots, count, cancel)?)
+    };
     let mut asm = Assembly::new(function);
     closures::emit_captures(function, &slots, &mut asm, count, cancel)?;
     let labels: Vec<_> = function.blocks.iter().map(|_| asm.label()).collect();
@@ -152,14 +156,12 @@ pub(super) fn lower<'p>(
                 .expect("sealed lexical scope")
         };
         lower.asm.bind(labels[index]);
-        if index == function.entry.index() {
-            let entry = points.instruction(0).unwrap_or_else(|| points.terminator());
-            watches.observe(lower.asm.position(), scope_at(0), entry, cancel)?;
-        }
         for (i, instruction) in fusions.instructions(index, block) {
             check_cancel(cancel)?;
             let point = points.instruction(i).expect("emitted MIR instruction");
-            watches.observe(lower.asm.position(), scope_at(i), point, cancel)?;
+            if let Some(watches) = &mut watches {
+                watches.observe(lower.asm.position(), scope_at(i), point, cancel)?;
+            }
             let span = block.instruction_spans.get(i).copied().unwrap_or(span);
             match instruction {
                 Selected::Mir(instruction) => {
@@ -177,12 +179,14 @@ pub(super) fn lower<'p>(
                 }
             }
         }
-        watches.observe(
-            lower.asm.position(),
-            scope_at(block.instructions.len()),
-            points.terminator(),
-            cancel,
-        )?;
+        if let Some(watches) = &mut watches {
+            watches.observe(
+                lower.asm.position(),
+                scope_at(block.instructions.len()),
+                points.terminator(),
+                cancel,
+            )?;
+        }
         let next = blocks
             .peek()
             .filter(|_| release)
@@ -245,7 +249,10 @@ pub(super) fn lower<'p>(
             .collect(),
         debug: FuncDebugInfo {
             origins,
-            locals: watches.finish(&pcs, cancel)?,
+            locals: match watches {
+                Some(watches) => watches.finish(&pcs, cancel)?,
+                None => Vec::new(),
+            },
         },
     })
 }

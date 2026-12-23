@@ -4,7 +4,7 @@ use std::fmt::Write as FmtWrite;
 
 use super::{
     ARRAY, CaseKind, CaseSpec, DEFAULT_HEAP,
-    Expected::{self, Probe, Reject, Value},
+    Expected::{self, Capacity, Probe, Reject, Value},
     HEAP, STACK, TIGHT_HEAP,
 };
 
@@ -68,10 +68,12 @@ pub(crate) const CASES: &[CaseSpec] = &[
     src(Value(32640), "locals_256_wide", "locals", || {
         gen_many_locals(256)
     }),
-    src(Value(523776), "locals_1024", "locals", || {
+    src(Capacity(523776), "locals_1024", "locals", || {
         gen_many_locals(1024)
     }),
-    src(Probe, "locals_4096", "locals", || gen_many_locals(4096)),
+    src(Capacity(8_386_560), "locals_4096", "locals", || {
+        gen_many_locals(4096)
+    }),
     src(Probe, "locals_66000_overflow", "locals", || {
         gen_many_locals(66_000)
     }),

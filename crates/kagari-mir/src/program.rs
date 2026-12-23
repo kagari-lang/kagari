@@ -29,7 +29,7 @@ use crate::{
     verify::{
         MirVerificationError, VerifiedMirModule,
         ownership::{self, ProgramDeclarations},
-        statics, verify_mir, verify_module,
+        statics, verify_local, verify_with_declarations,
     },
 };
 use kagari_base::{
@@ -348,10 +348,14 @@ fn link_program(
             }
             let identity = module.identity.clone();
             let invalid = |cause| error(&identity, ProgramErrorKind::Verification(cause));
-            if optimization.is_some() {
-                verify_mir(module, cancel).map_err(invalid)
+            if let Some(options) = optimization {
+                let (checked, _) =
+                    verify_with_declarations(module, options.level, cancel).map_err(invalid)?;
+                Ok(checked)
             } else {
-                Ok(verify_module(module, cancel).map_err(invalid)?.seal())
+                Ok(verify_local(module, OptLevel::None, cancel, None)
+                    .map_err(invalid)?
+                    .seal())
             }
         },
         |checked| {

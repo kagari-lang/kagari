@@ -276,6 +276,14 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
     }
     let lowering = options.lowering.clone();
     let shared = link(&first, options, &cancel).into_shared();
+    let helper = shared.bind::<(i32,), i32>("helper").unwrap();
+    let fault = shared
+        .runtime(Default::default())
+        .call(helper, (i32::MAX,))
+        .unwrap_err();
+    assert_eq!(fault.kind(), RuntimeErrorKind::ScriptTrap);
+    let span = fault.location().unwrap().source().unwrap().span();
+    assert_eq!(&V1[span.start as usize..span.end as usize], "value + 10");
     let work = shared
         .bind_async::<(FutureRoot<i32>, i32), i32>("work")
         .unwrap();
@@ -304,6 +312,10 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
                             .is_none()
                     );
                     assert!(point.watch(0, "reply").unwrap().ty().is_none());
+                    assert_eq!(
+                        point.watch(0, "payload").unwrap().ty().is_some(),
+                        level != OptLevel::Release
+                    );
                 }
             })
             .unwrap(),
@@ -331,6 +343,10 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         let watched = actor
             .watch_parked(task.debug_target(), 0, "payload")
             .unwrap();
+        if level == OptLevel::Release {
+            assert!(watched.ty().is_none());
+            continue;
+        }
         let payload = watched.indexed_root().unwrap();
         assert_eq!(
             actor
@@ -361,7 +377,7 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
             let reply = point.watch(0, "reply").unwrap();
             assert!(watched[index].replace(reply.scalar::<i32>()).is_none());
             if level == OptLevel::Release {
-                assert!(reply.ty().is_none(), "forwarded reply has no live home");
+                assert!(reply.ty().is_none(), "Release omits local watches");
             }
         }
         if point.site(0).unwrap().function.declaration.name() == Some("helper") {

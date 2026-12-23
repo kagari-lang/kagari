@@ -71,6 +71,8 @@ fn all_cases() -> Vec<&'static CaseSpec> {
 #[derive(Debug)]
 pub(crate) enum Expected {
     Value(i64),
+    /// Single-entry programs requiring native execution and a KBC round trip.
+    Capacity(i64),
     Fault(Kind, &'static str),
     Reject(&'static str, &'static str),
     Probe,
@@ -95,7 +97,9 @@ type Run = Result<String, String>;
 
 fn check(expected: &Expected, actual: Result<i64, ExecutionError>) -> Run {
     match (expected, actual) {
-        (Expected::Value(want), Ok(got)) if got == *want => Ok(format!("ok({got})")),
+        (Expected::Value(want) | Expected::Capacity(want), Ok(got)) if got == *want => {
+            Ok(format!("ok({got})"))
+        }
         (Expected::Fault(kind, reason), Err(err))
             if err.kind() == *kind && (reason.is_empty() || err.to_string() == *reason) =>
         {
@@ -157,14 +161,36 @@ fn run_source(
     }
     let now = Instant::now();
     let value = check(expected, actor.call(f, ()))?;
+    let run_us = now.elapsed().as_micros();
+    if let Expected::Capacity(want) = expected {
+        if jit && actor.jit_entries() == 0 {
+            return Err("expected native entry".into());
+        }
+        if !jit {
+            let start = Instant::now();
+            let bytes = e
+                .export_app_bytes(source)
+                .map_err(|err| format!("export: {err:?}"))?;
+            let export_ms = start.elapsed().as_millis();
+            let start = Instant::now();
+            let result = load_and_run(&e, &bytes, limits);
+            if result != Outcome::Value(*want) {
+                return Err(format!("KBC expected {want}, got {result:?}"));
+            }
+            return Ok(format!(
+                "{value} (build={compile_ms}ms run={run_us}us export={export_ms}ms KBC={}B load+run={}us)",
+                bytes.len(),
+                start.elapsed().as_micros()
+            ));
+        }
+    }
     Ok(format!(
-        "{value}{} (build={compile_ms}ms run={}ms entries={})",
+        "{value}{} (build={compile_ms}ms run={run_us}us entries={})",
         if jit && actor.jit_entries() == 0 {
             " [fallback]"
         } else {
             ""
         },
-        now.elapsed().as_millis(),
         actor.jit_entries()
     ))
 }

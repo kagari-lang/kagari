@@ -203,7 +203,7 @@ fn only_the_edge_source_is_live_before_await() {
         structures: Default::default(),
         enumerations: Default::default(),
     };
-    let analysis = verify_function(&checked, function, context).unwrap();
+    let analysis = verify_function(&checked, function, true, context).unwrap();
     let await_point = analysis.block(entry).unwrap().instruction(3).unwrap();
     assert!(await_point.live().contains_temp(value(0).temp));
     assert!(!await_point.live().contains_temp(value(4).temp));

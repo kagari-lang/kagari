@@ -201,11 +201,13 @@ or slice/drive counts. No extra phase engine replays deleted micro-steps.
 
 `None` and `Debug` preserve statement stops and inspectable local homes.
 `Release` preserves fault, call, backtrace and cancellation origins, but may
-omit dead pure statements, redundant copies and forward jumps. It must not
-execute an operation solely to provide a watch. Attaching a debugger or retaining
-source text does not change the optimization policy. CLI run/export and the
-standard artifact options default to `Release`; request `Debug` explicitly for
-statement-level inspection.
+omit dead pure statements, redundant copies and forward jumps. Source builds
+at this level emit no local watches. Parameters, captures and local bindings
+are unavailable by name in running and parked frames, even when execution
+still needs the value. Steps can still observe surviving points, and reflection
+and reload identities are unchanged. Attaching a debugger or retaining source
+text does not change the optimization policy. CLI run/export and the standard
+artifact options default to `Release`. Request `Debug` for local inspection.
 
 Source provenance does not prove that a source path was taken. For example, in
 `if flag { y + 7 } else { y }` inside a loop, Release may prepare `7` before the
@@ -286,11 +288,10 @@ availability: an unavailable inner variable never reveals an outer namesake.
 This also applies to parameters and captures.
 
 Compact maps bindings to physical bank locations over half-open PC ranges.
-Release reports only surviving, materialized locations with program demand;
-a forwarded value need not have a watch. For a transfer expanded into several
-instructions, the pre-transfer watch applies only at the first one: an edge
-copy can reuse a slot needed only on the other arm. Never read a slot after its
-binding's lifetime or infer a value from residual bytes.
+Each body uses its own admitted [watch records](bytecode/encoding.md#optional-sections),
+including in independently supplied bytecode and across reloads. An empty list
+leaves source positions usable. Never read a slot after its binding's lifetime
+or infer a value from residual bytes.
 
 At suspension, Compact verification derives program and additional watch
 demand separately, without source text.

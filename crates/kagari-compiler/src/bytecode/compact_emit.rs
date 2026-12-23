@@ -77,8 +77,8 @@ pub fn emit(
 /// Arithmetic semantics always come from the verified program.
 /// `None` uses fresh slots without fusion; `Debug` reuses exact-typed SSA slots.
 /// `Release` also selects typed integer immediates, literal switches, and verified
-/// compare-branch and induction-tail patterns. Named locals retain watch ranges
-/// over dedicated slots regardless of emission level.
+/// compare-branch and induction-tail patterns. Release omits local watches.
+/// Other levels can emit only the visibility data retained by MIR verification.
 ///
 /// Returns the same errors as [`emit`]. Independently verify the result before
 /// execution.

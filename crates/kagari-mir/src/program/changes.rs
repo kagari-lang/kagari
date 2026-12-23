@@ -37,7 +37,8 @@ impl MirChanges {
                 kind,
             };
             let verify = |module, cancel: &CancellationToken| {
-                verify_local(module, cancel, Some(&supplied)).map(|checked| checked.seal())
+                verify_local(module, options.level, cancel, Some(&supplied))
+                    .map(|checked| checked.seal())
             };
             let module = verify(module, cancel)
                 .map_err(|cause| error(ProgramErrorKind::Verification(cause)))?;

@@ -1172,6 +1172,9 @@ and verifier limits still cover the dense worst case. The verifier charges
 one shared heap-slot mask per function with managed slots. Root queries
 filter the live set through that mask. Suspension checks read liveness
 directly. Debug availability and execution roots stay independent.
+[Release source compilation](spec/debugger.md#safe-debug-points) skips the
+lexical visibility snapshots and Compact watch ranges. Execution liveness
+and source origins still follow the verified body.
 
 MIR dead-operation policy stays in `passes::dead`. Its grouped descending decisions
 feed one stable compaction of each affected block's instructions, spans and scopes.

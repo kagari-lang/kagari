@@ -13,10 +13,11 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     artifact::CompactArtifact,
+    program::DebugLocal,
     verify::VerifiedCompactProgram,
     word::{AggregateMember, Opcode, Operands},
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{abi::representation::SlotBank, ids::FunctionRef};
 use kagari_runtime::{
     compact::{DriveStatus, DtoRoot, FutureRoot, Program, RuntimeLimits},
     error::RuntimeErrorKind,
@@ -272,6 +273,32 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         1,
         &cancel,
     );
+    // Supply entry watches independently on the optimized transport.
+    // Both functions receive their first parameter in reference slot zero.
+    let mut draft = product.program().clone();
+    for (function, name) in [("read_report", "result"), ("select", "a")] {
+        let index = draft
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some(function))
+            .unwrap();
+        let entry = product.instructions(FunctionRef::new(index)).unwrap()[0];
+        let locals = &mut draft.functions[index].debug.locals;
+        assert!(locals.is_empty());
+        locals.push(DebugLocal {
+            name: name.to_owned(),
+            bank: SlotBank::Ref,
+            slot: 0,
+            pcs: 0..u32::try_from(entry.next_pc).unwrap(),
+        });
+    }
+    let split = CompactArtifact::from_verified(
+        VerifiedCompactProgram::new(draft, &cancel).unwrap(),
+        &cancel,
+    )
+    .unwrap()
+    .to_bytes(&cancel)
+    .unwrap();
     // The last generation drops the managed-to-managed caller of select.
     // Older closures still name the same slot with a managed window.
     let single = SOURCE.replace(

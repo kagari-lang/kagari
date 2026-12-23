@@ -232,7 +232,8 @@ impl PointAnalysis {
     }
 
     /// Definitely initialized locals whose lexical scopes contain this point.
-    /// Unreachable code has no available values; temporaries are never exposed.
+    /// Release verification and unreachable points expose no bindings.
+    /// Temporaries are never exposed.
     pub fn debug_available(&self) -> &SlotSet {
         &self.debug_available
     }
