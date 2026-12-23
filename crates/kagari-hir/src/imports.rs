@@ -131,6 +131,14 @@ pub struct SourceDeclRef {
     pub item: SourceItem,
 }
 
+/// A free function edit that may change its callable signature.
+pub struct FunctionContractChange {
+    /// The declaration in the revised graph.
+    pub target: SourceDeclRef,
+    /// Unedited modules binding this declaration into their body environments.
+    pub readers: Vec<FileId>,
+}
+
 impl SourceDeclRef {
     /// Returns the local function handle for a function target, otherwise `None`.
     pub fn function(&self) -> Option<FunctionId> {
@@ -406,7 +414,7 @@ impl ModuleNode {
 /// ```text
 /// ModuleGraph
 /// `-- catalog: Arc<NamespaceCatalog>
-///     +-- readers: reverse lowering address references when owners are unique
+///     +-- readers: reverse addresses, lookups and participation for unique owners
 ///     +-- modules: ModuleIdentity -> source units in file order
 ///     +-- nodes: SourceUnit -> ModuleNode -> Arc<ModuleImportFacts>
 ///     `-- namespaces: NamespaceId -> NamespaceTable -> Arc<NameTable>

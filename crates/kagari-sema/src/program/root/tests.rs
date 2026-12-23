@@ -1,7 +1,7 @@
 use crate::{
     db::{ProjectView, SemanticDb},
     program::{ProgramCheckError, RootVerdict},
-    tests::authored_sources,
+    tests::{authored_sources, insert_import_test_source},
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_hir::imports::ModuleOrderError;
@@ -202,4 +202,150 @@ fn coalesced_body_edits_preserve_other_errors_until_their_own_repair() {
         }
         previous = Some(view);
     }
+}
+
+#[test]
+fn free_contract_edits_recheck_aliases_and_the_owner_even_without_callers() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    let client =
+        "use pkg::api::pick as choose; fn read() -> i32 { choose() } fn keep() -> bool { true }";
+    let root = insert_import_test_source(&mut sources, "app", client);
+    let mut previous: Option<ProjectView> = None;
+    for (result, body, unused, caller_errors, owner_errors) in [
+        ("i32", "1", "i32", 0, 0),
+        ("bool", "true", "i32", 1, 0),
+        ("i32", "1", "i32", 0, 0),
+        ("i32", "1", "bool", 0, 1),
+        ("i32", "1", "i32", 0, 0),
+    ] {
+        let text =
+            format!("pub fn pick() -> {result} {{ {body} }} fn unused() -> {unused} {{ 1 }}");
+        let api = insert_import_test_source(&mut sources, "api", &text);
+        let snapshot = sources.snapshot();
+        let view = match &previous {
+            Some(old) => {
+                let edit = old
+                    .physical_sources()
+                    .with_projected_edits(snapshot.revision(), [snapshot.file(api).unwrap()])
+                    .unwrap();
+                let next = db.snapshot_edit(old, edit, api, &cancel).unwrap();
+                assert!(next.signature_reuse().is_some());
+                next
+            }
+            None => db.snapshot(snapshot.clone(), &cancel).unwrap(),
+        };
+        let cold = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
+        let closed = view
+            .closed_diagnostics_for([root, api], &cancel)
+            .unwrap()
+            .into_diagnostics();
+        for (file, errors) in [(root, caller_errors), (api, owner_errors)] {
+            let actual = view.diagnostics(file, &cancel).unwrap();
+            assert_eq!(actual, cold.diagnostics(file, &cancel).unwrap());
+            assert_eq!(closed[&file], actual);
+            assert_eq!(actual.len(), errors, "{actual:?}");
+            assert!(
+                actual
+                    .iter()
+                    .all(|d| matches!(d.kind, DiagnosticKind::ReturnTypeMismatch { .. }))
+            );
+        }
+        assert_eq!(
+            view.check_root(root, &cancel).unwrap(),
+            cold.check_root(root, &cancel).unwrap()
+        );
+        previous = Some(view);
+    }
+}
+
+#[test]
+fn adding_and_removing_a_candidate_rechecks_only_matching_receiver_reads() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    let root = insert_import_test_source(&mut sources, "app", "use pkg::a as _; use pkg::b as _;");
+    let [a,b] = [("a","Foo"),("b","Bar")].map(|(name,ty)| {
+        let text = format!("use pkg::api::{{Mark, {ty}}}; fn take<T: Mark>(x:T) {{}} fn need(x:{ty}) {{ take(x); }}");
+        insert_import_test_source(&mut sources,name,&text)
+    });
+    let mut previous: Option<ProjectView> = None;
+    for (added, errors, affected) in [
+        ("", 2, &[][..]),
+        ("impl Mark for Foo {}", 1, &[a]),
+        ("", 2, &[a]),
+        ("impl Mark for Bar {}", 1, &[b]),
+        ("impl Mark for Foo {}", 1, &[a, b]),
+    ] {
+        let text = format!("pub trait Mark {{}} pub struct Foo {{}} pub struct Bar {{}} {added}");
+        let api = insert_import_test_source(&mut sources, "api", &text);
+        let snapshot = sources.snapshot();
+        let view = match &previous {
+            Some(old) => {
+                let edit = old
+                    .physical_sources()
+                    .with_projected_edits(snapshot.revision(), [snapshot.file(api).unwrap()])
+                    .unwrap();
+                let next = db.snapshot_edit(old, edit, api, &cancel).unwrap();
+                let (_, pending) = next.root_check().pending.as_ref().expect("impl edit");
+                assert_eq!(pending.size(), affected.len() + 1);
+                assert!(pending.contains(&api));
+                assert!(affected.iter().all(|id| pending.contains(id)));
+                next
+            }
+            None => db.snapshot(snapshot.clone(), &cancel).unwrap(),
+        };
+        let cold = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
+        let verdict = view.check_root(root, &cancel).unwrap();
+        assert_eq!(verdict, cold.check_root(root, &cancel).unwrap());
+        assert_eq!(verdict.errors, errors);
+        for file in [a, b] {
+            let actual = view.diagnostics(file, &cancel).unwrap();
+            assert_eq!(actual, cold.diagnostics(file, &cancel).unwrap());
+            assert!(
+                actual
+                    .iter()
+                    .all(|d| matches!(d.kind, DiagnosticKind::GenericBoundNotSatisfied { .. })),
+                "{actual:?}"
+            );
+        }
+        previous = Some(view);
+    }
+}
+
+#[test]
+fn removing_an_impl_cannot_hide_a_glob_target_inside_a_comment() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    let root = insert_import_test_source(
+        &mut sources,
+        "app",
+        "use pkg::api::*; fn read() -> i32 { pick() }",
+    );
+    let prefix = "pub trait Mark {} pub struct Foo {} // note;";
+    let suffix = "pub fn pick() -> i32 { 1 }";
+    let api = insert_import_test_source(
+        &mut sources,
+        "api",
+        &format!("{prefix}\nimpl Mark for Foo {{}}\n{suffix}"),
+    );
+    let old = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    assert_eq!(old.check_root(root, &cancel).unwrap().errors, 0);
+    insert_import_test_source(&mut sources, "api", &format!("{prefix} {suffix}"));
+    let snapshot = sources.snapshot();
+    let edit = old
+        .physical_sources()
+        .with_projected_edits(snapshot.revision(), [snapshot.file(api).unwrap()])
+        .unwrap();
+    let next = db.snapshot_edit(&old, edit, api, &cancel).unwrap();
+    let cold = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
+    let expected = cold.check_root(root, &cancel).unwrap();
+    assert_eq!(expected.errors, 1);
+    assert_eq!(next.check_root(root, &cancel).unwrap(), expected);
+    assert_eq!(
+        next.diagnostics(root, &cancel).unwrap(),
+        cold.diagnostics(root, &cancel).unwrap()
+    );
 }

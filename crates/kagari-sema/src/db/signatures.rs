@@ -108,7 +108,11 @@ struct PureModuleSignatures {
 
 impl SignatureFacts {
     pub(crate) fn workspace(&self) -> Option<Fingerprint> {
-        self.cache.as_ref().map(|cache| cache.key)
+        // Installation and portable replay require the complete workspace identity.
+        self.cache
+            .as_ref()
+            .filter(|cache| cache.revised.is_empty())
+            .map(|cache| cache.key)
     }
 }
 
@@ -124,7 +128,7 @@ impl SignedModule {
     }
 
     /// Validates signature contracts that require all modules' aggregate declarations to exist.
-    fn completed_signatures(
+    pub(super) fn completed_signatures(
         &mut self,
         aggregates: &CatalogView<'_>,
         overlaps: &mut ImplementationOverlapIndex<'_>,

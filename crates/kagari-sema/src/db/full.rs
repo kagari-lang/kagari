@@ -1,5 +1,6 @@
 //! Whole-module checking and diagnostic presentation.
 use super::{
+    declarations::ModuleEvidence,
     signatures::{SignedModule, body_environment::BodyEnvironment},
     source_preparation::ParsedModule,
 };
@@ -31,6 +32,7 @@ fn analyze_prepared(
         constants,
         aggregates,
         body_reuse,
+        reads,
     } = environment;
     let lowered = &prepared.lowered;
     if let Some(old) = policy.prior.and_then(|prior| prior.unchanged(prepared))
@@ -59,6 +61,9 @@ fn analyze_prepared(
     drop(_stage);
     let signatures = prepared.signatures.clone();
     let catalog = aggregates.scope(cancel)?;
+    if policy.prior.is_none() {
+        catalog.reads.replace(reads);
+    }
     let _stage = observe::span("sema.bodies");
     let typed = check_bodies_controlled(
         lowered,
@@ -79,6 +84,12 @@ fn analyze_prepared(
         },
         cancel,
     )?;
+    if let Some(evidence) = policy.evidence
+        && let Some(reads) = catalog.reads.take()
+    {
+        cancel.check()?;
+        let _ = evidence.candidates.set(reads);
+    }
     let mut diagnostics = prepared.names.diagnostics.clone();
     diagnostics.extend(typed.diagnostics);
     cancel.check()?;
@@ -101,6 +112,7 @@ fn analyze_prepared(
 
 /// Per-analysis constant-evaluation and semantic diagnostic limits.
 pub(super) struct AnalysisPolicy<'a> {
+    pub(super) evidence: Option<&'a ModuleEvidence>,
     pub(super) prior: Option<PriorBodies<'a>>,
     pub(super) const_limits: ConstLimits,
     pub(super) max_semantic_diagnostics: usize,

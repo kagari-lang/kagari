@@ -139,8 +139,8 @@ impl ProjectView {
         Ok(verdict(errors))
     }
 
-    /// Only for a verified body-only replacement of one physical file with
-    /// unchanged participation. Supply all of its logical views together.
+    /// For verified replacements with unchanged participation. Supply all
+    /// replaced logical views and any consumers whose verdict may change.
     pub(crate) fn root_check_after_edit(
         &self,
         files: impl IntoIterator<Item = FileId>,

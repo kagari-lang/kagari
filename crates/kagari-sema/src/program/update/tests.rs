@@ -5,12 +5,13 @@ use crate::{
     tests::{insert_import_test_source, with_foundation_sources, with_standard_sources},
     typeck::table::CallTarget,
 };
-use kagari_hir::imports::ModuleOrderError;
+use kagari_hir::imports::{ModuleOrderError, ResolvedTarget};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 use kagari_types::{
+    names::NameNamespace,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -56,6 +57,31 @@ fn new_import_competitor_rechecks_the_untouched_client() {
             .iter()
             .any(|d| matches!(&d.kind, DiagnosticKind::DuplicateImport { name } if name=="select"))
     );
+    // A move withdraws the original contribution and adds the new one in
+    // the same revision. Keep both sides of the previous conflict in scope.
+    sources
+        .set("mem://seed", String::new(), SourceLayer::Overlay)
+        .unwrap();
+    let moved = next(&sources);
+    let cold = SemanticDb::default()
+        .snapshot(sources.snapshot(), &cancel)
+        .unwrap();
+    let moved_verdict = moved.check_root(root, &cancel).unwrap();
+    assert_eq!(moved_verdict.errors, 0);
+    assert_eq!(moved_verdict, cold.check_root(root, &cancel).unwrap());
+    for view in [&moved, &cold] {
+        let file = view.module(root).unwrap();
+        let hit = file
+            .names()
+            .items
+            .lookup("select", NameNamespace::Value)
+            .unwrap();
+        let ResolvedTarget::Source(item) = hit.target().unwrap() else {
+            panic!("moved function");
+        };
+        assert_eq!(item.unit.file, sources.file_id("mem://right").unwrap());
+    }
+    sources.close_overlay("mem://seed").unwrap();
     sources.close_overlay("mem://right").unwrap();
     sources
         .set(
@@ -211,6 +237,54 @@ fn qualified_constant_edits_reach_only_affected_users() {
         .collect::<Vec<_>>();
     selected.sort_unstable();
     assert_eq!(selected, ["SAVED", "read"]);
+
+    // Closing the previous SEED -> MID read must not reuse MID's old
+    // value while SEED is starting to read it. Repair the same edge.
+    for (text, cyclic) in [
+        (initial.replace("= 1;", "= MID;"), true),
+        (initial.into(), false),
+    ] {
+        sources
+            .set("mem://provider", text, SourceLayer::Overlay)
+            .unwrap();
+        let warm = old
+            .source_reuse()
+            .snapshot(&mut db, sources.snapshot(), &cancel)
+            .unwrap();
+        let update = warm.check_update(root, &baseline, &cancel);
+        if cyclic {
+            let Err(ProgramCheckError::Diagnostics(errors)) = update else {
+                panic!("expected a rejected constant cycle");
+            };
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| matches!(e.diagnostic.kind, DiagnosticKind::ConstCycle { .. }))
+            );
+        } else {
+            update.unwrap();
+        }
+        let cold = SemanticDb::default()
+            .snapshot(sources.snapshot(), &cancel)
+            .unwrap();
+        assert_eq!(
+            warm.check_root(root, &cancel).unwrap(),
+            cold.check_root(root, &cancel).unwrap()
+        );
+        let provider = sources.file_id("mem://provider").unwrap();
+        let actual = warm.diagnostics(provider, &cancel).unwrap();
+        assert_eq!(actual, cold.diagnostics(provider, &cancel).unwrap());
+        assert_eq!(
+            actual
+                .iter()
+                .any(|d| matches!(d.kind, DiagnosticKind::ConstCycle { .. })),
+            cyclic,
+            "{actual:?}"
+        );
+        if !cyclic {
+            assert!(actual.is_empty());
+        }
+    }
 }
 
 #[test]

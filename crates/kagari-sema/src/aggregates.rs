@@ -14,7 +14,7 @@ use kagari_types::{
 use crate::{
     AnalysisResult,
     aggregates::{
-        candidates::{CandidateBuilder, CandidateIndexes},
+        candidates::{CandidateBuilder, CandidateIndexes, CandidateReads},
         implementations::ImplementationSignature,
         reachability::{
             ActiveModuleFilter, GraphId, ModuleIdx, ReachabilityOracle, VisibilitySpec,
@@ -41,6 +41,7 @@ use kagari_source::diagnostic::Severity;
 use rpds::VectorSync;
 use std::{
     borrow::Borrow,
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     num::NonZeroU32,
@@ -233,10 +234,12 @@ pub struct AggregateCatalog {
 }
 
 /// Pass-scoped queries over frozen signatures and one active visibility filter.
-/// Returned signature references borrow the catalog, not the scoped filter.
+/// Each worker owns its filter and optional candidate reads. Returned
+/// signatures borrow the shared catalog and may outlive this view.
 pub struct CatalogView<'a> {
     indexes: &'a CatalogIndexes,
     filter: ActiveModuleFilter<'a>,
+    pub(crate) reads: RefCell<Option<CandidateReads>>,
 }
 
 /// Mutable signature collection before the graph-bound catalog is frozen.
@@ -407,6 +410,7 @@ impl AggregateCatalog {
         Ok(CatalogView {
             indexes: &self.indexes,
             filter: self.reachability.scope(&self.visibility, cancel)?,
+            reads: RefCell::default(),
         })
     }
 

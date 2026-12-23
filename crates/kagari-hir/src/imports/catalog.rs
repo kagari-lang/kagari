@@ -11,7 +11,7 @@ use crate::{
         SourceUnit,
         bindings::LookupOutcome,
         builder::candidate,
-        project::AddressReaders,
+        project::Readers,
         solver::{ImportSolveError, Observation, PendingGlobs},
     },
     lower::LoweredModule,
@@ -88,7 +88,7 @@ pub struct NamespaceCatalog {
     /// One node per exact lowering. Reused nodes may already exist during solving.
     pub(super) nodes: PersistentMap<SourceUnit, ModuleNode>,
     /// Only a published catalog with unambiguous owners can be relocated.
-    pub(super) readers: Option<Arc<AddressReaders>>,
+    pub(super) readers: Option<Arc<Readers>>,
 }
 
 /// A canonical target plus the selected binding origins along its lookup path.

@@ -1388,6 +1388,99 @@ The source-cache test separately checks release of the displaced
 allocation and survival of unrelated active files. This sample does
 not establish a memory bound for arbitrary changes or a live runtime.
 
+### Declaration dependency measurements
+
+Compare phase A at `a306ee6fd` with B on the [same host and release settings](#wide-modules-and-save-overlap).
+Windows x64, i9-12900K, 24 logical CPUs, 64 GiB, rustc 1.100.1 MSVC,
+default features, normal worker allowance, warm OS caches. Build with
+`cargo build --release -p kagari-analyzer`. Run one client or direct
+probe at a time. All times below are milliseconds, measured from the
+client or calling thread. These measurements exclude executable output,
+installation and script execution.
+
+**Split 1M.** Use the [resident exit protocol](#resident-edit-exit-measurements)
+with tracing and the 12 s setup interval. Append a private game helper
+returning `11i64` and two i64 functions that call it. Alternate its
+declared return type and matching literal between bool and i32 on bad
+versions. Restore i64 with a new valid literal on each repair. Move the
+block down three lines on alternating pairs. Verify current E0229, type
+and location, increasing revision, requested URI and two then zero root
+errors. Times start at didChange. The failing root includes the first
+error wait. Repair ends at the explicit clean game verdict.
+
+| Version | Pairs | First E0229 median | Failing root median | Clean root median | Pair median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 8 | 177.40 | 11,981.72 | 12,001.41 | 24,046.01 |
+| B | 100 | 0.80 | 1.17 | 0.60 | 1.78 |
+
+B nearest-rank P95 in the same order was 1.00, 1.37, 1.00 and 2.21.
+The slow baseline is a small sample. The initial clean requests took
+23.45 and 23.64 s including setup. Peak server working sets were 3.39
+and 3.32 GiB. No bad or stale pairs. The edit stays in one file.
+
+Repeat the original body-only protocol for 100 pairs each. Compare
+against [A](#resident-edit-exit-measurements). Median / P95 first error
+and clean game verdict were 0.80 / 0.90 and 0.60 / 0.84 in game and
+4.80 / 5.20 and 7.08 / 7.57 for shared rules. Shared clean median was
+6.83 in A. No evidence of a uniform improvement on these controls.
+
+**Direct Sema.** Link a release probe against the same compiler libraries.
+Create one package without a root module, a provider and a client that
+imports N additional modules anonymously, each with one trivial function.
+For width, put N spare functions in the client instead. Seed a clean
+snapshot and root (one expected missing bound for the impl case).
+Alternate provider texts using a projected single-file replacement.
+Time `snapshot_edit` through `check_root`, verifying revision and error
+count. For the last two rows seed a checked program first and end at
+`check_update`. Enable `KAGARI_OBSERVE` after setup. Use process order
+A, B, B, A with 50 edits per process (25 for glob), pooling each version.
+
+| Workload | A median / P95 | B median / P95 | Observed work across B samples |
+| --- | ---: | ---: | --- |
+| Public signature, N = 128 | 2.55 / 2.98 | 0.066 / 0.104 | 200 root visits, 100 binding readers |
+| Public signature, N = 1,024 | 25.82 / 28.87 | 0.203 / 0.257 | 200 root visits, 100 binding readers |
+| Public signature, width 2,048 | 6.84 / 7.84 | 2.43 / 3.57 | 4,108 body checks, 200,992 memory rebinds |
+| Impl addition and removal, N = 1,024 | 26.39 / 30.06 | 11.42 / 14.08 | 100 invalidated readers, 102,400 reused modules |
+| Constant chain, N = 1,024 | 20.09 / 24.08 | 20.07 / 22.63 | 102,600 module visits joining users, 6,500 reader edges |
+| Glob export, N = 1,024 | 22.23 / 24.31 | 24.21 / 28.30 | 50 HIR reader visits, 26,676 header visits |
+
+- Change `pub fn pick() -> i32 { 1 }` to a bool function returning true
+  and back. Two client i32 functions call it. Require two then zero
+  errors. At N = 1,024 A visited 102,600 root members and checked
+  102,700 bodies. B checked 12 bodies and rebound 288 from memory
+  across two processes. Both contract states recur. B computed no
+  workspace keys during these edits. Projecting the rootless prefix
+  still scales with its siblings. A cold streaming root does not seed
+  every spare function in a wide client.
+- Add then remove `impl Mark for Foo {}` in the trait and type owner.
+  A client passes Foo to a generic function requiring Mark. Require
+  zero then one error. Root visits fell from 102,600 to 200. The
+  workspace declaration pass, coherence and candidate comparison
+  remain in the measured interval.
+- Change the first of 64 local constants in a chain feeding a public
+  constant and one qualified client read. Require 66 changed owners
+  on every update, advancing the baseline. The chain is local. Using
+  an imported qualified constant inside another initializer was rejected
+  with InvalidValueTarget and InvalidConstInitializer. No cross-package
+  chain timing is inferred. The measured path still admits the full program.
+- Add an unrelated public function under a glob, then restore the
+  original provider, comparing each to the installed original. Thirteen
+  additions per process each selected all 1,026 headers. A separate
+  [test](../crates/kagari-sema/src/program/update/tests.rs) covers
+  ambiguity and moving a declaration.
+
+**Regression control.** The first glob sample was slower. The A and B
+first processes spent 154 and 174 ms in imports and 300 and 348 ms in
+program checking over 25 edits. Repeat without observation, five
+A, B, B, A blocks, ten edits per process. Glob median / P95 was
+23.65 / 27.14 in A and 23.13 / 25.48 in B. Constant chain was
+20.94 / 23.76 and 20.76 / 24.56. Across ten fresh processes per
+version, median initial snapshot and check times for public signature,
+glob and chain were 36.88, 38.32 and 39.21 in A and 36.34, 39.48 and
+38.59 in B. The glob edit slowdown did not repeat. No stable speedup
+is established for these two paths. Neither the setup sample nor the
+resident 1M results establish a fresh CLI build or 10M result.
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

@@ -215,10 +215,11 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
         .iter()
         .find(|module| module.source.id() == provider)
         .unwrap();
-    let direct = graph
-        .rebind_bodies([(old, &changed)], &cancel)
+    let (direct, contract) = graph
+        .rebind_functions([(old, &changed)], &cancel)
         .unwrap()
         .unwrap();
+    assert!(contract.is_none());
     for revised in [&revised, &direct] {
         let parent = &revised.node(&identity("api")).unwrap().imports.scope;
         let binding = &parent.entry("child", NameNamespace::Type).unwrap().strong[0];

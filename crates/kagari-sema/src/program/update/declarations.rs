@@ -8,6 +8,7 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    observe,
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
@@ -346,39 +347,53 @@ impl Lookups {
                 })?;
             }
         }
-        // Follow the checked identity across aliases and qualified paths.
-        // Close local chains before looking for consumers in other modules.
-        let mut pending = HashSet::default();
+        // Join the installed provider groups once. A change to one
+        // constant probes its key even in a module with many other uses.
+        let mut pending = Vec::new();
         for id in changed.iter() {
             check(cancel)?;
             if id.kind() == Some(DefinitionKind::Const) {
-                pending.insert(id.clone());
+                pending.push(id.clone());
             }
         }
-        let mut local = Vec::new();
-        while !pending.is_empty() {
-            let mut next = HashSet::default();
-            for old in modules.clone() {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut local = HashMap::default();
+        let mut imported = HashMap::<_, Vec<_>>::default();
+        for old in modules {
+            check(cancel)?;
+            observe::count("sema.constant_reader_modules", 1);
+            for (provider, uses) in old.names.constant_users() {
                 check(cancel)?;
-                let users = old.names.constant_users();
-                intersect(&pending, users, cancel, |owners| {
-                    local.push(owners);
-                    Ok(())
-                })?;
-                while let Some(owners) = local.pop() {
-                    for &owner in owners {
+                if provider == old.lowered.source.module_identity() {
+                    local.insert(provider, (old, uses));
+                } else {
+                    for (key, owners) in uses {
                         check(cancel)?;
-                        let key = owner_key(old, owner);
-                        if changed.insert(key.clone()) && matches!(owner, BodyOwner::Const(_)) {
-                            if let Some(more) = users.get(key) {
-                                local.push(more.as_slice());
-                            }
-                            next.insert(key.clone());
-                        }
+                        imported.entry(key).or_default().push((old, owners));
                     }
                 }
             }
-            pending = next;
+        }
+        while let Some(key) = pending.pop() {
+            check(cancel)?;
+            let here = local
+                .get(key.module())
+                .and_then(|&(old, uses)| Some((old, uses.get(&key)?)));
+            for (old, owners) in here
+                .into_iter()
+                .chain(imported.remove(&key).into_iter().flatten())
+            {
+                observe::count("sema.constant_readers", owners.len());
+                for &owner in owners {
+                    check(cancel)?;
+                    let id = owner_key(old, owner);
+                    if changed.insert(id.clone()) && matches!(owner, BodyOwner::Const(_)) {
+                        pending.push(id.clone());
+                    }
+                }
+            }
         }
         Ok(())
     }

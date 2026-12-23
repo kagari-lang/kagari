@@ -1,7 +1,7 @@
 //! Canonical lexical bindings and node-keyed facts, separate from checked type/call facts.
 
 use crate::{resolver::resolved::body::NameProjection, semantic::body_slots::BodyNode};
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{
@@ -192,7 +192,7 @@ pub(crate) struct LexicalNames {
     members: Arc<LookupUses<String>>,
     // Keep the site so update selection can exclude checked inherent calls.
     methods: Arc<LookupUses<String, ExprId>>,
-    constants: Arc<LookupUses<DefinitionId>>,
+    constants: Arc<HashMap<ModuleIdentity, LookupUses<DefinitionId>>>,
     qualified_members: HashMap<ExprId, QualifiedMember>,
     /// Only misspelled identifiers need a snapshot of the best in-scope alternative.
     pub(crate) spellings: HashMap<ExprId, String>,
@@ -306,7 +306,16 @@ impl ResolvedNames {
             .map_or(&[], |calls| calls.as_slice())
     }
 
-    pub(crate) fn constant_users(&self) -> &LookupUses<DefinitionId> {
+    /// Resolved value reads, including qualified targets reached through aliases.
+    pub(crate) fn body_definitions(&self, owner: BodyOwner) -> impl Iterator<Item = &DefinitionId> {
+        self.lexical
+            .bodies
+            .get(&owner)
+            .into_iter()
+            .flat_map(|body| body.definitions())
+    }
+
+    pub(crate) fn constant_users(&self) -> &HashMap<ModuleIdentity, LookupUses<DefinitionId>> {
         &self.lexical.constants
     }
 
@@ -323,6 +332,8 @@ impl ResolvedNames {
         };
         if let Some(key) = constant {
             let users = Arc::make_mut(&mut self.lexical.constants)
+                .entry(key.module().clone())
+                .or_default()
                 .entry(key.clone())
                 .or_default();
             let owner = id.body().expect("expression body");

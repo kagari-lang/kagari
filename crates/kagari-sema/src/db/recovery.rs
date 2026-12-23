@@ -92,6 +92,7 @@ pub(crate) fn recover_invalid_identity(
         &prepared,
         &ParsedModule::with_all_diagnostics(parsed, syntax.location()),
         AnalysisPolicy {
+            evidence: None,
             prior: None,
             const_limits: Default::default(),
             max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
@@ -105,6 +106,7 @@ pub(crate) fn recover_invalid_identity(
             constants: None,
             aggregates,
             body_reuse: None,
+            reads: None,
         },
         &cancel,
     )?)

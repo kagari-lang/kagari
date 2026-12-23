@@ -11,7 +11,7 @@ use crate::{
         bindings::LookupOutcome,
         catalog::{NamespaceCatalog, NamespaceTable},
         participation,
-        project::{self, AddressReaders},
+        project::{self, Readers},
         solver::{ImportSolveError, SolvedImports, SolverLimits, SolverWork, solve},
     },
     lower::LoweredModule,
@@ -270,7 +270,7 @@ fn publish(
     _work: SolverWork,
     cancel: &CancellationToken,
 ) -> Result<ModuleGraph, Cancelled> {
-    catalog.readers = AddressReaders::collect(&catalog, cancel)?;
+    catalog.readers = Readers::collect(&catalog, cancel)?;
     cancel.check()?;
     Ok(ModuleGraph {
         catalog: Arc::new(catalog),

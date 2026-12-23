@@ -1,16 +1,20 @@
 //! One immutable declaration inventory, with current source addresses bound on demand.
 
+mod candidates;
+
 use super::{
     ProjectView, SemanticDb, SignatureReuse,
-    declarations::{DeclaredModule, DeclaredModules, ModuleEntry, finish_declarations},
-    semantic_cache::WorkspaceCache,
+    declarations::{
+        DeclaredModule, DeclaredModules, ModuleEntry, ModuleEvidence, finish_declarations,
+    },
     signatures::{SignatureFacts, SignedModule},
     source_preparation::{self, PreparedSource, SourcePreparer},
     views::ProjectData,
 };
 use crate::{
-    AnalysisResult, analysis::error::AnalysisError, declarations::Declarations,
-    typeck::ModuleSignatures, typed_imports::types::ImportedTypes,
+    AnalysisResult, aggregates::implementations::overlap::ImplementationOverlapIndex,
+    analysis::error::AnalysisError, declarations::Declarations, typeck::ModuleSignatures,
+    typed_imports::types::ImportedTypes,
 };
 use elsa::sync::FrozenMap;
 use kagari_base::{cancellation::CancellationToken, observe};
@@ -20,25 +24,20 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_source::{identity::FileId, source::SourceExtent, source_database::SourceSnapshot};
-use std::{
-    collections::BTreeMap,
-    iter,
-    ops::Index,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, iter, ops::Index, sync::Arc};
 
 // Only the current source and its local signatures survive a subsequent edit.
 // Keeping a ProjectView or a bound declaration here would retain old catalogs.
 #[derive(Debug)]
 struct Replacement {
     input: PreparedSource,
-    no_diagnostics: Arc<OnceLock<()>>,
     signatures: Option<Arc<AnalysisResult<ModuleSignatures>>>,
 }
 
 #[derive(Debug)]
 struct Projection {
     changed: PersistentMap<FileId, Replacement>,
+    refreshed: PersistentMap<FileId, Arc<ModuleEvidence>>,
     catalog: Arc<NamespaceCatalog>,
     types: ImportedTypes,
 }
@@ -112,7 +111,6 @@ impl<T> Rows<T> {
         self.base.keys()
     }
 
-    #[cfg(test)]
     pub(super) fn get_mut(&mut self, id: &FileId) -> Option<&mut T> {
         assert!(self.bound.is_none());
         Arc::get_mut(&mut self.base)?.get_mut(id)
@@ -131,7 +129,7 @@ impl Rows<ModuleEntry> {
     pub(super) fn edited(&self, id: &FileId) -> bool {
         self.bound
             .as_ref()
-            .is_some_and(|bound| bound.projection.changed.contains_key(id))
+            .is_some_and(|bound| bound.projection.refreshed.contains_key(id))
     }
 
     pub(super) fn prepared_sources(&self) -> impl Iterator<Item = PreparedSource> {
@@ -199,12 +197,14 @@ impl ModuleEntry {
         Self {
             header,
             parsed: edit.map_or(&self.parsed, |r| &r.input.parsed).clone(),
-            items_digest: self.items_digest,
+            items_digest: edit.map_or(self.items_digest, |r| r.input.lowering.items_digest),
             has_header_errors: self.has_header_errors,
             diagnostics: self.diagnostics.clone(),
             checked: Default::default(),
-            no_diagnostics: edit
-                .map_or(&self.no_diagnostics, |r| &r.no_diagnostics)
+            evidence: projection
+                .refreshed
+                .get(&self.source().id())
+                .unwrap_or(&self.evidence)
                 .clone(),
         }
     }
@@ -245,24 +245,27 @@ impl SemanticDb {
     ) -> Result<ProjectView, AnalysisError> {
         cancel.check()?;
         let inputs = previous.inputs();
-        if sources.replaces_only(previous.physical_sources(), file)
+        let direct = sources.replaces_only(previous.physical_sources(), file)
             && inputs.parse_limits() == self.parse_limits
             && inputs.const_limits() == self.const_limits
             && inputs.max_semantic_diagnostics() == self.max_semantic_diagnostics
             && inputs.source_root() == self.source_root
             && previous.0.suppliers.is_empty()
-            && previous.0.session.is_none()
-            && let Some(next) = self.edit_body(previous, &sources, file, cancel)?
-        {
+            && previous.0.session.is_none();
+        if direct && let Some(next) = self.edit_function(previous, &sources, file, cancel)? {
             return Ok(next);
         }
         observe::count("sema.edit_fallback", 1);
-        previous
+        let mut next = previous
             .capture_sources(cancel)?
-            .snapshot(self, sources, cancel)
+            .snapshot(self, sources, cancel)?;
+        if direct && let Some(data) = Arc::get_mut(&mut next.0) {
+            candidates::reuse(previous, data, file, cancel)?;
+        }
+        Ok(next)
     }
 
-    fn edit_body(
+    fn edit_function(
         &mut self,
         previous: &ProjectView,
         sources: &SourceSnapshot,
@@ -272,7 +275,7 @@ impl SemanticDb {
         let old = &previous.0;
         let facts = old.signatures.get();
         if old.has_declaration_errors
-            || facts.is_some_and(|facts| !facts.shared_valid || facts.workspace().is_none())
+            || facts.is_some_and(|facts| !facts.shared_valid || facts.cache.is_none())
         {
             return Ok(None);
         }
@@ -303,7 +306,6 @@ impl SemanticDb {
                 return Ok(None);
             };
             if before.parsed.physical().source().id() != file
-                || before.items_digest != after.lowering.items_digest
                 || !before.diagnostics.is_empty()
                 || !after.parsed.physical_diagnostics().is_empty()
             {
@@ -317,9 +319,18 @@ impl SemanticDb {
                 after.lowering.lowered.as_ref(),
             )
         });
-        let Some(graph) = old.graph.rebind_bodies(edits, cancel)? else {
+        let Some((graph, contract)) = old.graph.rebind_functions(edits, cancel)? else {
             return Ok(None);
         };
+        for (id, after) in &prepared {
+            if old.modules[id].items_digest != after.lowering.items_digest
+                && contract
+                    .as_ref()
+                    .is_none_or(|change| change.target.unit.file != *id)
+            {
+                return Ok(None);
+            }
+        }
         let (graph, declared) = finish_declarations(prepared, graph, cancel)?;
         let entries = declared.entries;
         for (id, new) in &entries {
@@ -331,12 +342,32 @@ impl SemanticDb {
                 return Ok(None);
             }
         }
-        let mut changed = old
-            .modules
-            .bound
-            .as_ref()
+        let prior = old.modules.bound.as_ref();
+        let mut changed = prior
             .map(|b| b.projection.changed.clone())
             .unwrap_or_default();
+        let mut refreshed = prior
+            .map(|b| b.projection.refreshed.clone())
+            .unwrap_or_default();
+        let mut invalidated: Vec<_> = entries.keys().copied().collect();
+        let mut cache = facts.and_then(|facts| facts.cache.clone());
+        if let Some(change) = &contract {
+            let target = change.target;
+            let Some(cache) = &mut cache else {
+                return Ok(None);
+            };
+            let entry = &entries[&target.unit.file];
+            let Some(id) = graph.catalog.source_definition(&target) else {
+                return Ok(None);
+            };
+            cache.revised.insert_mut(id.clone(), entry.items_digest);
+            invalidated.extend_from_slice(&change.readers);
+            observe::count("sema.signature_readers", invalidated.len() - entries.len());
+        }
+        for &id in &invalidated {
+            cancel.check()?;
+            refreshed.insert_mut(id, Arc::default());
+        }
         let mut types = ImportedTypes::default();
         let mut signed = BTreeMap::new();
         if let Some(facts) = facts {
@@ -361,13 +392,13 @@ impl SemanticDb {
                 id,
                 Replacement {
                     input: entry.prepared_source(),
-                    no_diagnostics: entry.no_diagnostics.clone(),
                     signatures: signed.get(&id).map(|s| s.signatures.clone()),
                 },
             );
         }
         let projection = Arc::new(Projection {
             changed,
+            refreshed,
             catalog: graph.catalog.clone(),
             types,
         });
@@ -387,15 +418,33 @@ impl SemanticDb {
             let Some(aggregates) = facts.aggregates.rebind(signed.values(), cancel)? else {
                 return Ok(None);
             };
+            if let Some(change) = &contract {
+                let module = signed
+                    .get_mut(&change.target.unit.file)
+                    .expect("signed replacement");
+                let visible = aggregates.for_module(module.source().module_identity(), cancel)?;
+                let scope = visible.scope(cancel)?;
+                // No impl changed. Revalidate the edited signature against
+                // the same coherent declarations, including its type bounds.
+                if module
+                    .completed_signatures(
+                        &scope,
+                        &mut ImplementationOverlapIndex::default(),
+                        cancel,
+                    )?
+                    .is_some()
+                {
+                    return Ok(None);
+                }
+            }
             data.signatures = SignatureFacts {
                 files: facts.files.project(projection, SignedModule::project),
                 aggregates,
                 shared_valid: true,
                 callables: facts.callables,
-                cache: Some(WorkspaceCache {
-                    cache: self.semantic_cache.clone(),
-                    key: facts.workspace().expect("valid key"),
-                    session: None,
+                cache: cache.map(|mut cache| {
+                    cache.cache = self.semantic_cache.clone();
+                    cache
                 }),
                 reuse: SignatureReuse {
                     type_surfaces: true,
@@ -407,10 +456,17 @@ impl SemanticDb {
                 },
             }
             .into();
-            data.root_check = previous.root_check_after_edit(entries.keys().copied(), cancel)?;
+            data.root_check = previous.root_check_after_edit(invalidated, cancel)?;
         }
         cancel.check()?;
-        observe::count("sema.body_edits", 1);
+        observe::count(
+            if contract.is_some() {
+                "sema.signature_edits"
+            } else {
+                "sema.body_edits"
+            },
+            1,
+        );
         Ok(Some(ProjectView(Arc::new(data))))
     }
 }

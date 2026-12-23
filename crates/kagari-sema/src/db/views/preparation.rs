@@ -17,7 +17,7 @@ use std::{
 impl ModuleDemand {
     pub(super) fn pending(self, entry: &ModuleEntry) -> bool {
         entry.checked.get().is_none()
-            && (matches!(self, Self::Analysis) || entry.no_diagnostics.get().is_none())
+            && (matches!(self, Self::Analysis) || entry.evidence.no_diagnostics.get().is_none())
     }
 }
 

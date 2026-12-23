@@ -1536,7 +1536,7 @@ the previous map remains live. That copies the tree of references, not
 the file text. Count its cost before changing snapshot ownership. Never
 mutate a snapshot still in use by a worker.
 
-**Declarations and reuse.** [Signature preparation](../crates/kagari-sema/src/db/views.rs#L102)
+**Declarations and reuse at the initial audit.** [Signature preparation](../crates/kagari-sema/src/db/views.rs)
 serializes publication for a view. [Workspace identity](../crates/kagari-sema/src/db/semantic_cache.rs#L30)
 orders and examines modules. [BodyReuse](../crates/kagari-sema/src/db/semantic_cache.rs#L239)
 includes that key plus required owners and constant limits. An unrelated
@@ -2145,6 +2145,90 @@ side of a claim, empty-result sharing and fresh typed demand, save
 preemption, consumer invalidation and overlay access. Structure,
 formatting, workspace all-targets Clippy with warnings denied and
 diff whitespace passed. Full workspace tests and platform matrices
+remain with CI.
+
+**B exit · declaration dependencies.** The [declaration measurements](performance-baseline.md#declaration-dependency-measurements)
+separate the first diagnostic from a failing or clean root and from a
+checked update against an installed program. Previously a return-type
+change inside one file discarded the workspace key and revisited the
+entire game. Two direct callers can now report the new type and then
+clear both errors without checking the other modules.
+
+- [HIR](../crates/kagari-hir/src/imports/project.rs) records reverse
+  address, lookup and participation edges when publishing a graph with
+  unambiguous owners. They answer different questions. A package can
+  participate without supplying a name. A failed lookup can become a
+  successful one without having had a target. Compare additions and
+  withdrawals together, then close the affected imports through aliases,
+  globs and cycles before solving. Keep reference-only readers terminal.
+  The [update planner](../crates/kagari-sema/src/program/update.rs)
+  consumes the participation index after checking the installed closure
+  and dependency order. This removes two reconstructions of reverse users.
+- [A direct document edit](../crates/kagari-sema/src/db/edits.rs)
+  can change a non-generic script function with stable name, visibility,
+  async status, lookup inputs and surrounding declarations. Rebind source
+  handles including installed package prefixes. Collect consumers while
+  relocating foreign bindings. Check the owner's new signatures against
+  the coherent catalog. Refresh root and diagnostic evidence for every
+  logical owner and every binding consumer. For body reuse, include the
+  revised contracts of the owner and resolved expression and place names.
+  Keep only the latest change per definition against the shared base.
+  Nested captures and constant prerequisites without sufficient evidence
+  lose reuse. Never export the base workspace identity as current after
+  a contract change. Other edits retain the ordinary declaration path.
+- [Candidate collection](../crates/kagari-sema/src/aggregates/candidates.rs)
+  records a trait and receiver head on the worker's scoped view before
+  selecting a winner. This includes empty and failed lookups. Unknown
+  receivers read every head of their trait. A blanket change affects all
+  its readers. [Trait edits](../crates/kagari-sema/src/db/edits/candidates.rs)
+  still run declaration and coherence checks. For an isolated addition,
+  removal or replacement compare both sets of implementation signatures,
+  including both heads of a replacement. Carry only unaffected modules'
+  completed evidence across this boundary. Never reuse an old typed
+  module as a result for the new graph. Missing evidence, general catalog
+  reads, restored bodies and uncovered associated items stay conservative.
+  An old projected view supplies the evidence without binding all its rows.
+- [Constant users](../crates/kagari-sema/src/program/update/declarations.rs)
+  remain owned by lexical resolution. Group them by provider so local
+  chains can probe existing keys. On a constant change join the imported
+  postings once for the selected modules, then follow canonical identities
+  until no new owners remain. Drop that scratch with the update. Reject a
+  cycle through ordinary checking before admitting an update.
+
+The [rustc incremental guide](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+describes checking previous dependencies before reusing a result.
+[Rust 1.85 trait lookup](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/ty/trait_def.rs)
+combines simplified receiver types with blanket candidates. Kagari uses
+its existing solver, receiver classification and module evidence. There
+is no persistent query graph or second applicability test. The resident
+evidence belongs to one immutable view and its proven projections. Disk
+query validation and live installation remain independent.
+
+**Limits and review.** The three reviews covered callable reuse, candidate
+reads and graph propagation. One witness removed an impl and the newline
+ending a line comment, swallowing a following glob target. Preserve the
+prefix bytes ahead of surviving code. The [root regressions](../crates/kagari-sema/src/program/root/tests.rs)
+compare warm and fresh results for this case, alias and owner repairs,
+previously empty buckets and changes of receiver. The [update tests](../crates/kagari-sema/src/program/update/tests.rs)
+check a glob conflict, a move to another provider, shadowing and cycle
+rejection followed by repair. Integrated reader selection into the
+cancellable relocation walk. No open correctness finding from review.
+
+The root visit count excludes sibling names copied in a wide installed
+prefix, address relocation, and lexical resolution within a selected
+module. Broad declaration changes still build headers. Full update
+admission still inspects the installed closure. A fresh graph pays for
+its reader index. Retain those costs in C's cold and primed controls.
+This checkpoint covers the B row above. The full target model and 10M
+latency goals remain separate.
+
+B local checks passed 11 HIR and 34 Sema tests covering imports,
+root verdicts, candidate selection, updates, cache behavior and
+overlapping diagnostics. The explicit import-solver measurement was
+ignored by its test attribute. Four Analyzer protocol controls passed
+for overlay access, save preemption and dependency invalidation.
+Structure, formatting, workspace all-targets Clippy with warnings denied
+and diff whitespace passed. Full workspace tests and platform matrices
 remain with CI.
 
 **Early feasibility controls for C and D.** Before adding any persistence,

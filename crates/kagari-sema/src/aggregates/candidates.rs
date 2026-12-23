@@ -9,6 +9,7 @@ use crate::{declarations::Declaration, typeck::GenericBounds};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, definition::DefinitionId},
+    observe,
 };
 use kagari_types::{
     range::RangeKind,
@@ -19,7 +20,7 @@ use rpds::RedBlackTreeMapSync;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::Hash,
     iter,
     marker::PhantomData,
@@ -57,6 +58,44 @@ pub(crate) fn type_head(ty: &Ty) -> Option<TypeHead> {
         | TyKind::Unknown
         | TyKind::Error => return None,
     })
+}
+
+/// Reads are attached to a completed module, never to a winning proof.
+/// A missing receiver head reads the entire trait. Every known receiver
+/// also reads its trait's blanket bucket, even when both are empty.
+#[derive(Debug, Default)]
+pub(crate) struct CandidateReads(HashMap<DefinitionId, HashSet<Option<TypeHead>>>);
+
+impl CandidateReads {
+    pub(crate) fn affected(
+        &self,
+        changes: &Self,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        for (id, receivers) in &self.0 {
+            cancel.check()?;
+            let Some(changed) = changes.0.get(id) else {
+                continue;
+            };
+            if receivers.contains(&None) || changed.contains(&None) {
+                return Ok(true);
+            }
+            for head in receivers {
+                cancel.check()?;
+                if changed.contains(head) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn changed(&mut self, implementation: &ImplementationSignature) {
+        self.0
+            .entry(implementation.trait_type.declaration.clone())
+            .or_default()
+            .insert(type_head(&implementation.for_type));
+    }
 }
 
 /// An arena-specific handle; the index is also its canonical merge ordinal.
@@ -508,13 +547,29 @@ where
 }
 
 impl<'a> CatalogView<'a> {
+    fn read_candidates(&self, id: &DefinitionId, head: Option<TypeHead>) -> Option<TypeHead> {
+        if let Some(reads) = self.reads.borrow_mut().as_mut()
+            && reads.0.entry(id.clone()).or_default().insert(head.clone())
+        {
+            observe::count("sema.candidate_reads", 1);
+        }
+        head
+    }
+
+    /// A whole-catalog scan or an untraced memo cannot prove a narrower read.
+    pub(crate) fn require_all_candidates(&self) {
+        self.reads.take();
+    }
+
     /// All visible implementation declarations in canonical definition order.
     pub fn implementations(&self) -> impl Iterator<Item = &'a ImplementationSignature> {
+        self.require_all_candidates();
         self.indexes.candidates.implementations(&self.filter)
     }
 
     /// Borrows the visible implementation declarations owned by one module.
     pub fn implementations_in(&self, owner: &ModuleIdentity) -> &'a [ImplementationSignature] {
+        self.require_all_candidates();
         let Some(ordinal) = self.filter.visible_ordinal(owner) else {
             return &[];
         };
@@ -538,6 +593,7 @@ impl<'a> CatalogView<'a> {
         &self,
         id: &DefinitionId,
     ) -> Option<&'a ImplementationSignature> {
+        self.require_all_candidates();
         self.indexes
             .candidates
             .implementations
@@ -553,9 +609,8 @@ impl<'a> CatalogView<'a> {
     ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
     {
         let candidates = &self.indexes.candidates;
-        candidates.trait_candidates(id, receiver.and_then(type_head), None, &self.filter, || {
-            cancel.check()
-        })
+        let head = self.read_candidates(id, receiver.and_then(type_head));
+        candidates.trait_candidates(id, head, None, &self.filter, || cancel.check())
     }
 
     pub(super) fn implementation_candidates<'probe>(
@@ -577,7 +632,7 @@ impl<'a> CatalogView<'a> {
         let candidates = &self.indexes.candidates;
         candidates.trait_candidates(
             &application.declaration,
-            type_head(receiver),
+            self.read_candidates(&application.declaration, type_head(receiver)),
             input_head(application),
             &self.filter,
             || cancel.check(),

@@ -284,7 +284,7 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
     let repeated = ModuleGraph::build([&other, &left, &left], &cancel).unwrap();
     assert!(
         repeated
-            .rebind_bodies([(&other, &next)], &cancel)
+            .rebind_functions([(&other, &next)], &cancel)
             .unwrap()
             .is_none()
     );

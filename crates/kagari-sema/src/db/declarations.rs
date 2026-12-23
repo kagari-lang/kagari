@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     AnalysisResult, AnalyzedModule, DiagnosticBuffer,
+    aggregates::candidates::CandidateReads,
     analysis::error::AnalysisError,
     db::SemanticDb,
     declarations::{AuthoredDeclarations, Declarations},
@@ -52,9 +53,14 @@ pub(super) struct ModuleEntry {
     pub(super) has_header_errors: bool,
     pub(super) diagnostics: DiagnosticBuffer,
     pub(super) checked: OnceLock<AnalysisResult<AnalyzedModule>>,
-    // A completed, empty diagnostic batch carries no source addresses.
-    // Share only across verified body edits of *other* logical modules.
-    pub(super) no_diagnostics: Arc<OnceLock<()>>,
+    pub(super) evidence: Arc<ModuleEvidence>,
+}
+
+/// Source-independent evidence from a completed module check.
+#[derive(Debug, Default)]
+pub(super) struct ModuleEvidence {
+    pub(super) no_diagnostics: OnceLock<()>,
+    pub(super) candidates: OnceLock<CandidateReads>,
 }
 
 /// Exact logical entries and the synthetic children of each physical document.
@@ -164,7 +170,7 @@ pub(super) fn finish_declarations(
             has_header_errors,
             diagnostics,
             checked: OnceLock::new(),
-            no_diagnostics: Default::default(),
+            evidence: Default::default(),
         };
         let origin = file.source().origin_id();
         if origin != id {

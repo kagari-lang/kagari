@@ -13,12 +13,15 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     observe,
 };
-use kagari_hir::imports::ModuleGraph;
+use kagari_hir::{collections::PersistentMap, imports::ModuleGraph};
 #[cfg(test)]
 use kagari_source::identity::FileId;
 use kagari_source::package::PackageEnvironment;
 use kagari_syntax::parser::ParseLimits;
-use std::sync::{Arc, Mutex};
+use std::{
+    iter,
+    sync::{Arc, Mutex},
+};
 
 pub(crate) type Fingerprint = [u8; 32];
 
@@ -222,6 +225,9 @@ struct CacheEntries {
 pub(crate) struct WorkspaceCache {
     pub(super) cache: SemanticCache,
     pub(super) key: Fingerprint,
+    // Stable name bindings, with changes to free function contracts since
+    // this workspace key. Only present in resident views without a disk session.
+    pub(super) revised: PersistentMap<DefinitionId, Fingerprint>,
     pub(super) session: Option<BodySession>,
 }
 
@@ -250,12 +256,27 @@ impl<'a> BodyReuse<'a> {
         }
     }
 
-    pub(crate) fn key(self, owner: &DefinitionId, effective_body: Fingerprint) -> Fingerprint {
+    pub(crate) fn key<'b>(
+        self,
+        owner: &'b DefinitionId,
+        effective_body: Fingerprint,
+        reads: impl Iterator<Item = &'b DefinitionId>,
+        cancel: &CancellationToken,
+    ) -> Result<Fingerprint, Cancelled> {
         let mut hash = SemanticHash::new("kagari sema body result v1");
         hash.digest(&self.inputs);
         hash.definition(owner);
         hash.digest(&effective_body);
-        hash.finish_digest()
+        if !self.workspace.revised.is_empty() {
+            for id in iter::once(owner).chain(reads) {
+                cancel.check()?;
+                if let Some(header) = self.workspace.revised.get(id) {
+                    hash.definition(id);
+                    hash.digest(header);
+                }
+            }
+        }
+        Ok(hash.finish_digest())
     }
 
     pub(crate) fn session(self) -> Option<&'a BodySession> {

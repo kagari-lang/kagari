@@ -22,6 +22,7 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
+    observe,
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
@@ -272,31 +273,32 @@ impl<'a> UpdatePlan<'a> {
         {
             return Ok(self.prior.keys().copied().collect());
         }
-        let mut users = HashMap::<FileId, Vec<FileId>>::default();
         let mut pending = Vec::new();
         for (&file, &old) in &self.prior {
             check(cancel)?;
             let current = snapshot.module(file).expect("checked module");
             if !ptr::eq(current.lowered(), old.lowered.as_ref()) {
                 pending.push(file);
-                continue;
-            }
-            let owner = old.lowered.source.module_identity();
-            for dependency in graph.node(owner).expect("checked owner").dependencies() {
-                check(cancel)?;
-                let target = graph.node(dependency).expect("reachable dependency");
-                users.entry(target.file).or_default().push(file);
             }
         }
         let mut affected = HashSet::default();
         while let Some(file) = pending.pop() {
             check(cancel)?;
-            if affected.insert(file)
-                && let Some(next) = users.remove(&file)
-            {
-                pending.extend(next);
+            if !affected.insert(file) {
+                continue;
+            }
+            let owner = self.prior[&file].lowered.source.module_identity();
+            let Some(users) = graph.dependents(owner) else {
+                return Ok(self.prior.keys().copied().collect());
+            };
+            for user in users {
+                check(cancel)?;
+                if self.prior.contains_key(user) {
+                    pending.push(*user);
+                }
             }
         }
+        observe::count("sema.header_readers", affected.len());
         Ok(affected)
     }
 

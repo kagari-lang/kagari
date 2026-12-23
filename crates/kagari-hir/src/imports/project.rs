@@ -5,12 +5,15 @@ use crate::{
     collections::{HashMap, HashSet},
     hir::{
         ids::{LoweringId, VariantId},
-        item::{Item, function::FunctionKind},
+        item::{
+            Item,
+            function::{FunctionImplementation, FunctionKind},
+        },
     },
     imports::{
-        BindingCandidate, BindingOrigin, DirectiveResolution, ImportDirective, LocalName,
-        ModuleGraph, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem,
-        SourceUnit,
+        BindingCandidate, BindingOrigin, DirectiveResolution, FunctionContractChange,
+        ImportDirective, LocalName, ModuleGraph, ModuleImportFacts, NamespaceId, ResolvedTarget,
+        SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
         builder::{add_declarations, add_items, seed_namespaces, source_location},
         catalog::{CatalogId, NamespaceCatalog, NamespaceTable},
@@ -26,6 +29,7 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
     observe,
+    span::Span,
 };
 use kagari_source::{identity::FileId, source::SourceExtent};
 use kagari_types::names::NameNamespace;
@@ -37,7 +41,8 @@ pub(super) fn reuse(
     new: &mut NamespaceCatalog,
     cancel: &CancellationToken,
 ) -> Result<bool, Cancelled> {
-    if old.packages != new.packages
+    if old.readers.is_none()
+        || old.packages != new.packages
         || old.modules.size() != sources.len()
         || new.modules.size() != sources.len()
     {
@@ -244,35 +249,39 @@ impl Changes {
             return Ok(());
         }
         pending.extend(self.0.keys().cloned());
-        let mut users = HashMap::<_, Vec<_>>::default();
+        let index = &old.readers.as_ref().expect("unique prior owners").lookups;
         let mut queue = Vec::new();
-        for (unit, node) in &old.nodes {
-            let facts = &node.imports;
-            cancel.check()?;
-            let reader = old.module_for_unit(unit).expect("indexed reader");
-            for (reads, propagates) in
-                [(&facts.import_reads, true), (&facts.reference_reads, false)]
-            {
-                for (owner, names) in reads.iter() {
-                    cancel.check()?;
-                    let edge = (reader, propagates);
-                    users.entry(owner).or_default().push(edge);
-                    if let Some(delta) = self.0.get(owner)
-                        && delta
-                            .as_ref()
-                            .is_none_or(|changed| names.is_empty() || !names.is_disjoint(changed))
-                    {
-                        queue.push(edge);
+        let mut expanded = HashSet::default();
+        // Compare the old read against the union of additions and removals.
+        // Only an import can propagate further through aliases and globs.
+        let mut visit = |owner: &ModuleIdentity,
+                         delta: Option<&HashSet<String>>,
+                         queue: &mut Vec<_>|
+         -> Result<(), Cancelled> {
+            for reader in index.get(owner).into_iter().flatten() {
+                cancel.check()?;
+                observe::count("hir.lookup_readers", 1);
+                let unit = old.source_unit(reader).expect("indexed reader");
+                let facts = &old.nodes[&unit].imports;
+                let matches = |names: &HashSet<String>| {
+                    delta.is_none_or(|changed| names.is_empty() || !names.is_disjoint(changed))
+                };
+                if facts.import_reads.get(owner).is_some_and(matches) {
+                    if expanded.insert(reader) {
+                        queue.push(reader);
                     }
+                } else if !facts.reference_reads.get(owner).is_some_and(matches) {
+                    continue;
                 }
+                pending.insert(reader.clone());
             }
+            Ok(())
+        };
+        for (owner, delta) in &self.0 {
+            visit(owner, delta.as_ref(), &mut queue)?;
         }
-        while let Some((reader, propagates)) = queue.pop() {
-            cancel.check()?;
-            pending.insert(reader.clone());
-            if propagates && let Some(next) = users.remove(reader) {
-                queue.extend(next);
-            }
+        while let Some(owner) = queue.pop() {
+            visit(owner, None, &mut queue)?;
         }
         Ok(())
     }
@@ -380,18 +389,13 @@ impl Projection {
         }
     }
 
-    // A retained lowering keeps its local slots, directive IDs and sites.
-    // Rebind only rows containing an address from a replaced lowering.
-    fn rebind(
+    fn rebind_scope(
         &self,
-        old: &Arc<ModuleImportFacts>,
+        old: &Arc<NameTable>,
         cancel: &CancellationToken,
-    ) -> Result<Arc<ModuleImportFacts>, Cancelled> {
-        if self.units.is_empty() {
-            return Ok(old.clone());
-        }
+    ) -> Result<Arc<NameTable>, Cancelled> {
         let mut result = old.clone();
-        for (name, slots) in &old.scope.entries {
+        for (name, slots) in &old.entries {
             cancel.check()?;
             let mut affected = false;
             for binding in slots.iter().flat_map(|(_, entry)| {
@@ -410,7 +414,7 @@ impl Projection {
             if !affected {
                 continue;
             }
-            let scope = Arc::make_mut(&mut Arc::make_mut(&mut result).scope);
+            let scope = Arc::make_mut(&mut result);
             let row = Arc::make_mut(scope.entries.get_mut(name).expect("same spelling"));
             for entry in row.values_mut() {
                 for binding in entry
@@ -432,6 +436,24 @@ impl Projection {
                     }
                 }
             }
+        }
+        Ok(result)
+    }
+
+    // A retained lowering keeps its local slots, directive IDs and sites.
+    // Rebind only rows containing an address from a replaced lowering.
+    fn rebind(
+        &self,
+        old: &Arc<ModuleImportFacts>,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<ModuleImportFacts>, Cancelled> {
+        if self.units.is_empty() {
+            return Ok(old.clone());
+        }
+        let mut result = old.clone();
+        let scope = self.rebind_scope(&old.scope, cancel)?;
+        if !Arc::ptr_eq(&scope, &old.scope) {
+            Arc::make_mut(&mut result).scope = scope;
         }
         for (slot, directive) in old.directives.iter().enumerate() {
             cancel.check()?;
@@ -604,12 +626,16 @@ impl Projection {
     }
 }
 
-// Addresses, not semantic dependencies. A package hub may have thousands
-// of reachability edges but no import binding pointing at those modules.
+// Keep address relocation separate from lookup and participation. A
+// package hub can reach many modules without binding their declarations.
 #[derive(Default, Debug)]
-pub(super) struct AddressReaders(HashMap<FileId, Vec<ModuleIdentity>>);
+pub(super) struct Readers {
+    addresses: HashMap<FileId, Vec<ModuleIdentity>>,
+    lookups: HashMap<ModuleIdentity, Vec<ModuleIdentity>>,
+    dependents: HashMap<ModuleIdentity, Vec<FileId>>,
+}
 
-impl AddressReaders {
+impl Readers {
     pub(super) fn collect(
         catalog: &NamespaceCatalog,
         cancel: &CancellationToken,
@@ -635,13 +661,32 @@ impl AddressReaders {
     ) -> Result<(), Cancelled> {
         let mut record = |target: SourceUnit| {
             if target != unit {
-                let readers = self.0.entry(target.file).or_default();
+                let readers = self.addresses.entry(target.file).or_default();
                 if readers.last() != Some(name) {
                     readers.push(name.clone());
                 }
             }
         };
-        let facts = &catalog.nodes[&unit].imports;
+        let node = &catalog.nodes[&unit];
+        let facts = &node.imports;
+        for dependency in node.dependencies() {
+            cancel.check()?;
+            self.dependents
+                .entry(dependency.clone())
+                .or_default()
+                .push(unit.file);
+        }
+        for owner in facts
+            .import_reads
+            .keys()
+            .chain(facts.reference_reads.keys())
+        {
+            cancel.check()?;
+            let readers = self.lookups.entry(owner.clone()).or_default();
+            if readers.last() != Some(name) {
+                readers.push(name.clone());
+            }
+        }
         for slots in facts.scope.entries.values() {
             cancel.check()?;
             for binding in slots.iter().flat_map(|(_, entry)| {
@@ -698,15 +743,27 @@ fn binding_addresses(
 }
 
 impl ModuleGraph {
-    /// Rebind exact lowering addresses after a verified executable-only edit.
-    /// The caller must supply one physical file and all its inline modules with identical headers,
-    /// imports and participation. No declaration order or derive change is allowed.
-    /// Returns None if the graph cannot reuse its binding topology.
-    pub fn rebind_bodies<'a>(
+    /// Direct participants reading this module. Ambiguous graphs have no reverse index.
+    pub fn dependents(&self, owner: &ModuleIdentity) -> Option<&[FileId]> {
+        Some(
+            self.catalog
+                .readers
+                .as_ref()?
+                .dependents
+                .get(owner)
+                .map_or(&[], Vec::as_slice),
+        )
+    }
+
+    /// Rebind one physical document and its inline modules after a single
+    /// free function edit. Returns the current declaration when the change
+    /// extends outside its block. Callers must revalidate that signature and
+    /// its consumers before using semantic results from the preceding view.
+    pub fn rebind_functions<'a>(
         &self,
         replacements: impl IntoIterator<Item = (&'a LoweredModule, &'a LoweredModule)>,
         cancel: &CancellationToken,
-    ) -> Result<Option<Self>, ImportSolveError> {
+    ) -> Result<Option<(Self, Option<FunctionContractChange>)>, ImportSolveError> {
         let _stage = observe::span("hir.rebind_bodies");
         cancel.check()?;
         let Some(index) = &self.catalog.readers else {
@@ -724,8 +781,9 @@ impl ModuleGraph {
         };
         let a = left.source.text();
         let b = right.source.text();
+        let mut prefixes = HashSet::default();
         let mut whole = false;
-        let mut witnessed = false;
+        let mut witness = None;
         let (prefix, suffix) = unchanged_regions(a, b);
         for (before, after) in replacements {
             cancel.check()?;
@@ -739,8 +797,6 @@ impl ModuleGraph {
                     .catalog
                     .source_declarations(&old)
                     .is_none_or(|d| d.reordered_impls() || d.derived_impls().next().is_some())
-                || iter::successors(name.parent(), ModuleIdentity::parent)
-                    .any(|parent| self.catalog.installed_prefix(&parent).is_some())
                 || !self.catalog.nodes[&old].imports.diagnostics.is_empty()
                 || before.source.module_identity() != name
                 || before.source.copied_sources().next().is_some()
@@ -758,8 +814,10 @@ impl ModuleGraph {
                 (SourceExtent::Inline { .. }, SourceExtent::Inline { .. }) => {}
                 _ => return Ok(None),
             }
-            witnessed = witnessed || contains_edit(before, after, prefix, suffix, cancel)?;
             let new = SourceUnit::of(after, next.id);
+            if witness.is_none() {
+                witness = function_edit(before, after, prefix, suffix, new, cancel)?;
+            }
             if units.insert(old, new).is_some() {
                 return Ok(None);
             }
@@ -784,16 +842,42 @@ impl ModuleGraph {
                 next.namespaces
                     .remove_mut(&NamespaceId::Associated(SourceDeclRef { unit: old, item }));
             }
+            for parent in iter::successors(name.parent(), ModuleIdentity::parent) {
+                if let Some(prefix) = self.catalog.installed_prefix(&parent) {
+                    prefixes.insert(prefix);
+                }
+            }
             changed.push((old, new, after));
-            for reader in index.0.get(&old.file).into_iter().flatten() {
+            for reader in index.addresses.get(&old.file).into_iter().flatten() {
                 cancel.check()?;
                 readers.insert(reader);
             }
         }
-        if !whole || !witnessed {
+        let mut contract = match witness {
+            Some(FunctionEdit::Body) => None,
+            Some(FunctionEdit::Contract(target)) => Some(FunctionContractChange {
+                target,
+                readers: Vec::new(),
+            }),
+            None => return Ok(None),
+        };
+        if !whole {
             return Ok(None);
         }
         let projection = Projection { units };
+        // Rootless package prefixes have no ModuleNode. Their child bindings
+        // and even their namespace anchors can refer to a replaced source.
+        for prior in prefixes {
+            cancel.check()?;
+            let mut table = self.catalog.namespaces[&prior].clone();
+            table.names = projection.rebind_scope(&table.names, cancel)?;
+            let current = projection.namespace(prior);
+            if current != prior {
+                next.namespaces.remove_mut(&prior);
+                Arc::make_mut(&mut next.prefixes).insert(table.owner.clone(), current);
+            }
+            next.namespaces.insert_mut(current, table);
+        }
         observe::count("hir.replaced_units", changed.len());
         for (old, new, module) in changed {
             cancel.check()?;
@@ -819,13 +903,18 @@ impl ModuleGraph {
                 return Ok(None);
             };
             let facts = projection.rebind(&self.catalog.nodes[&unit].imports, cancel)?;
+            if let Some(change) = &mut contract
+                && facts.foreign_sources.contains(&change.target)
+            {
+                change.readers.push(unit.file);
+            }
             next.namespaces
                 .get_mut(&NamespaceId::Module(unit))
                 .expect("reader")
                 .names = facts.scope.clone();
             next.publish_unit(unit, facts);
         }
-        Ok(Some(graph))
+        Ok(Some((graph, contract)))
     }
 }
 
@@ -852,13 +941,19 @@ fn unchanged_regions(a: &str, b: &str) -> ([usize; 2], usize) {
     (ends, suffix)
 }
 
-fn contains_edit(
+enum FunctionEdit {
+    Body,
+    Contract(SourceDeclRef),
+}
+
+fn function_edit(
     left: &LoweredModule,
     right: &LoweredModule,
     prefix: [usize; 2],
     suffix: usize,
+    unit: SourceUnit,
     cancel: &CancellationToken,
-) -> Result<bool, Cancelled> {
+) -> Result<Option<FunctionEdit>, Cancelled> {
     let a = left.source.text();
     let b = right.source.text();
     for headers in [&left.module.headers, &right.module.headers] {
@@ -868,7 +963,7 @@ fn contains_edit(
             .any(|f| matches!(f.kind, FunctionKind::Local { .. }))
             || headers.statics.iter().any(|s| s.owner.is_some())
         {
-            return Ok(false);
+            return Ok(None);
         }
     }
     for f in &left.module.headers.functions {
@@ -877,7 +972,7 @@ fn contains_edit(
             continue;
         }
         let Some(g) = right.module.headers.functions.get(f.id.index()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let (Some(x), Some(y)) = (
             left.module.function_body(f.id),
@@ -885,18 +980,39 @@ fn contains_edit(
         ) else {
             continue;
         };
-        let x = left.module.block_span(x);
-        let y = right.module.block_span(y);
-        let end = a.len() - x.end;
-        if x.start <= prefix[0]
-            && y.start <= prefix[1]
-            && prefix[0] - x.start == prefix[1] - y.start
-            && end <= suffix
-            && g.kind == FunctionKind::User
-            && end == b.len() - y.end
+        if g.kind != FunctionKind::User {
+            continue;
+        }
+        let covers = |x: Span, y: Span| {
+            x.start <= prefix[0]
+                && y.start <= prefix[1]
+                && prefix[0] - x.start == prefix[1] - y.start
+                && a.len() - x.end <= suffix
+                && a.len() - x.end == b.len() - y.end
+        };
+        if covers(left.module.block_span(x), right.module.block_span(y)) {
+            return Ok(Some(FunctionEdit::Body));
+        }
+        let item = Item::Function(f.id);
+        if f.name == g.name
+            && f.visibility == g.visibility
+            && f.is_async == g.is_async
+            && f.implementation == FunctionImplementation::Script
+            && g.implementation == FunctionImplementation::Script
+            && f.generic_params.is_empty()
+            && g.generic_params.is_empty()
+            && left.module.headers.attributes.is_empty()
+            && right.module.headers.attributes.is_empty()
+            && covers(
+                left.module.item_site(item).full,
+                right.module.item_site(Item::Function(g.id)).full,
+            )
         {
-            return Ok(true);
+            return Ok(Some(FunctionEdit::Contract(SourceDeclRef {
+                unit,
+                item: SourceItem::Function(g.id),
+            })));
         }
     }
-    Ok(false)
+    Ok(None)
 }

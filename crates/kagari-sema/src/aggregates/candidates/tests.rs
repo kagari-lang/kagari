@@ -1,4 +1,6 @@
-use super::{CatalogView, ImplementationSignature, MemberRef, PoolRange, type_head};
+use super::{
+    CandidateReads, CatalogView, ImplementationSignature, MemberRef, PoolRange, type_head,
+};
 use crate::aggregates::{AggregateCatalog, CatalogBuilder};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -97,8 +99,23 @@ fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
             .map(|candidate| candidate.unwrap().id.clone())
             .collect::<Vec<_>>()
     };
+    let mut changes = CandidateReads::default();
+    changes.changed(view.implementation_signature(&c).unwrap());
+    view.reads.replace(Some(CandidateReads::default()));
     assert_eq!(select(&view, &int), [a.clone(), b.clone(), d.clone()]);
-    assert_eq!(select(&view, &open), [a, b, c, d.clone()]);
+    let exact = view.reads.take().unwrap();
+    assert!(!exact.affected(&changes, &cancel).unwrap());
+    view.reads.replace(Some(CandidateReads::default()));
+    assert_eq!(select(&view, &open), [a, b.clone(), c, d.clone()]);
+    assert!(
+        view.reads
+            .take()
+            .unwrap()
+            .affected(&changes, &cancel)
+            .unwrap()
+    );
+    changes.changed(view.implementation_signature(&b).unwrap());
+    assert!(exact.affected(&changes, &cancel).unwrap());
     let selected = catalog.for_module(d.module(), &cancel).unwrap();
     assert_eq!(select(&selected.scope(&cancel).unwrap(), &int), [d]);
 }

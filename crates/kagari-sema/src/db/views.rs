@@ -142,6 +142,7 @@ impl ProjectData {
             cache: self.cache.clone(),
             session: self.session.clone(),
             key,
+            revised: Default::default(),
         });
         let (facts, pending) = prepare_signatures(
             &self.graph,
@@ -251,6 +252,7 @@ impl ProjectData {
                 &self.modules[&id].parsed,
                 AnalysisPolicy {
                     prior: update.and_then(|plan| plan.prior(id)),
+                    evidence: Some(&self.modules[&id].evidence),
                     const_limits: self.inputs.const_limits(),
                     max_semantic_diagnostics: self.inputs.max_semantic_diagnostics(),
                 },
@@ -420,7 +422,7 @@ impl ProjectView {
             .into_iter()
             .map(|(id, (empty, value))| {
                 if empty {
-                    let _ = self.0.modules[&id].no_diagnostics.set(());
+                    let _ = self.0.modules[&id].evidence.no_diagnostics.set(());
                 }
                 (id, value)
             })
@@ -624,7 +626,7 @@ impl ProjectView {
             } else if let Some(checked) = module.checked_analysis() {
                 records.extend_from_slice(checked.diagnostics());
             } else {
-                assert!(module.entry.no_diagnostics.get().is_some());
+                assert!(module.entry.evidence.no_diagnostics.get().is_some());
             }
         }
         cancel.check()?;

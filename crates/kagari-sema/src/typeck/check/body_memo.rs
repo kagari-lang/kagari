@@ -72,6 +72,7 @@ impl<'a> BodyMemo<'a> {
         &mut self,
         lowered: &LoweredModule,
         declarations: &Declarations,
+        names: &ResolvedNames,
         function: FunctionId,
         cancel: &CancellationToken,
     ) -> Result<Option<BodyKey>, Cancelled> {
@@ -97,8 +98,11 @@ impl<'a> BodyMemo<'a> {
             .entry(owner)
             .or_insert_with(|| module.body_content_hash(owner));
         cancel.check()?;
-        Ok(hash.map(|content| BodyKey {
-            resident: reuse.key(id, content),
+        let Some(content) = hash else {
+            return Ok(None);
+        };
+        Ok(Some(BodyKey {
+            resident: reuse.key(id, content, names.body_definitions(owner), cancel)?,
             content,
         }))
     }

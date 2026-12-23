@@ -804,10 +804,11 @@ pub(crate) fn check_bodies_controlled(
                 type_table.install_body(arena, owner, previous.facts);
                 continue;
             }
-            let key = memo.key(lowered, declarations, function.id, cancel)?;
+            let key = memo.key(lowered, declarations, names, function.id, cancel)?;
             if let Some(cached) = key.and_then(|key| memo.get(key.resident, lowered, owner))
                 && type_table.bind_body(arena, owner, &cached.facts, cancel)?
             {
+                aggregates.require_all_candidates();
                 observe::count("sema.memory_rebinds", 1);
                 project_diagnostics(&cached, lowered, owner, &mut diagnostics, cancel)?;
                 if !shared_valid && cached.facts.is_valid() {

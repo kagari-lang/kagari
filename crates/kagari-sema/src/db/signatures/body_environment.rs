@@ -1,7 +1,7 @@
 //! Current resolver environments and their per-owner constant prerequisites.
 
 use crate::{
-    aggregates::{AggregateCatalog, CatalogView},
+    aggregates::{AggregateCatalog, CatalogView, candidates::CandidateReads},
     analysis::error::AnalysisError,
     db::{
         semantic_cache::{BodyReuse, Fingerprint, SemanticHash, WorkspaceCache},
@@ -25,7 +25,7 @@ use kagari_base::{
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
-    hir::ids::BodyOwner,
+    hir::{ids::BodyOwner, item::function::FunctionKind},
     imports::{SourceDeclRef, SourceItem},
 };
 use kagari_source::identity::FileId;
@@ -68,6 +68,9 @@ impl SignedModule {
         cancel: &CancellationToken,
     ) -> Result<Option<Fingerprint>, Cancelled> {
         let module = &self.lowered.module;
+        if !workspace.revised.is_empty() && !module.headers.consts.is_empty() {
+            return Ok(None);
+        }
         let mut hash = SemanticHash::new("kagari sema ordered constants v1");
         hash.number(module.headers.consts.len());
         for item in &module.headers.consts {
@@ -203,6 +206,18 @@ impl SignatureFacts {
                 }
             };
             let catalog = aggregates.scope(cancel)?;
+            if record.retained.is_none()
+                && record.lowered.module.headers.consts.is_empty()
+                && dependencies
+                    .get(id)
+                    .is_some_and(|deps| deps.constants.is_empty())
+                && self
+                    .cache
+                    .as_ref()
+                    .is_some_and(|cache| cache.session.is_none())
+            {
+                catalog.reads.replace(Some(CandidateReads::default()));
+            }
             let signatures = match &record.retained {
                 Some(signatures) => Arc::clone(signatures),
                 None => prepare_body_signatures(
@@ -223,6 +238,7 @@ impl SignatureFacts {
                 imported_constants: Default::default(),
                 constants: None,
                 body_reuse: None,
+                reads: None,
             };
             let restored = match cached {
                 Some(cached) => cached.materialize(record, cancel)?,
@@ -249,6 +265,7 @@ impl SignatureFacts {
             let constants = Arc::new(constants);
             checked.insert(*id, OwnerConstants::Current(constants.clone()));
             if selected.contains(id) {
+                environment.reads = catalog.reads.take();
                 environment.constants = Some(constants);
                 result.insert(*id, environment);
             }
@@ -260,7 +277,17 @@ impl SignatureFacts {
                 .expect("selected module dependencies");
             environment.imported_constants =
                 ImportedConstants::bindings(&self.files, &checked, &imports.constants, cancel)?;
+            // A nested function can capture an enclosing binding. Its own
+            // direct reads cannot certify that binding across contract edits.
             if let Some(cache) = &self.cache
+                && (cache.revised.is_empty()
+                    || !self.files[id]
+                        .lowered
+                        .module
+                        .headers
+                        .functions
+                        .iter()
+                        .any(|f| matches!(f.kind, FunctionKind::Local { .. })))
                 && let Some(mut keys) = imports
                     .required
                     .iter()
@@ -294,6 +321,7 @@ pub(in crate::db) struct BodyEnvironment<'a> {
     pub constants: Option<Arc<CheckedConstants>>,
     pub aggregates: AggregateCatalog,
     pub body_reuse: Option<BodyReuse<'a>>,
+    pub reads: Option<CandidateReads>,
 }
 
 impl BodyEnvironment<'_> {

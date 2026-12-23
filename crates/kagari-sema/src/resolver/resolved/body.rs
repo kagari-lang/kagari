@@ -114,6 +114,16 @@ impl<'a> NameProjection<'a> {
 }
 
 impl BodyNameFacts {
+    pub(super) fn definitions(&self) -> impl Iterator<Item = &DefinitionId> {
+        self.exprs
+            .values()
+            .chain(self.places.values())
+            .filter_map(|name| match name {
+                BodyName::Authored(id) | BodyName::Definition(id) => Some(id),
+                _ => None,
+            })
+    }
+
     pub(super) fn insert_expr(
         &mut self,
         id: ExprId,
