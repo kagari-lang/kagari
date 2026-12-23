@@ -1,4 +1,4 @@
-//! Reuse a closed image across edits which cannot alter the demand sequence.
+//! Reuse a clean check or a closed image under exact source comparison.
 //! Only trusted local compiler generations can supply the input comparison.
 //! A rejected candidate is disposable. No installation or verification seal
 //! crosses the build boundary.
@@ -12,18 +12,24 @@ use crate::{
     },
 };
 use blake3::{Hasher, hash};
+use inputs::Layout;
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::{
     artifact::{CompactArtifact, verify_delivery},
     patch::Directory,
     verify::VerifiedCompactProgram,
 };
-
+use kagari_hir::imports::SourceUnit;
+use kagari_sema::{
+    db::{ProjectView, persistence::BodySession},
+    program::ProgramCheckError,
+};
+use kagari_source::identity::FileId;
 use std::num::NonZeroUsize;
 
 /// A previously committed, exact delivery and its matching private input record.
 /// No field may come from an untrusted supplier.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Previous<'a> {
     /// Storage budget for the next private record, including its binding.
     pub limit: Option<usize>,
@@ -31,6 +37,90 @@ pub struct Previous<'a> {
     pub inputs: &'a [u8],
     pub root: &'a [u8],
     pub dependencies: &'a [&'a [u8]],
+}
+
+/// A dirty package is only a scheduling hint until both checked block
+/// classifications and the previous verified image match the entire root.
+pub struct Projection<'a> {
+    layout: Layout<'a>,
+    root: SourceUnit,
+    previous: Previous<'a>,
+    record: &'a [u8],
+    seal: &'a [u8; 32],
+    options: &'a MirLoweringOptions,
+}
+
+impl<'a> Previous<'a> {
+    fn open(self) -> Option<(&'a [u8], &'a [u8; 32])> {
+        let (record, digest) = self.inputs.split_last_chunk::<32>()?;
+        if hash(record).as_bytes() != digest {
+            return None;
+        }
+        record.split_last_chunk::<32>()
+    }
+
+    fn budget(self) -> Option<usize> {
+        self.limit.unwrap_or(usize::MAX).checked_sub(64)
+    }
+
+    /// Locate a changed dependency before opening every consumer body.
+    /// Only the original root can supply the ordered comparison domain.
+    pub fn project(
+        self,
+        view: &'a ProjectView,
+        root: FileId,
+        options: &'a MirLoweringOptions,
+        session: &BodySession,
+    ) -> Option<Projection<'a>> {
+        let _stage = observe::span("reuse.select");
+        let (record, seal) = self.open()?;
+        let (layout, root) = Layout::select(view, root, options, session, self.budget()?, record)?;
+        let root = view
+            .module_graph()
+            .catalog
+            .source_unit(view.module(root)?.identity())?;
+        Some(Projection {
+            layout,
+            root,
+            previous: self,
+            record,
+            seal,
+            options,
+        })
+    }
+}
+
+impl Projection<'_> {
+    /// The current view must check this root with its ordinary dependencies.
+    pub fn root(&self) -> FileId {
+        self.root.file
+    }
+
+    /// Discard the projection on any miss. It cannot seed a fresh program.
+    pub fn rebuild(
+        self,
+        program: &mut CheckedCompilation<'_>,
+        before_mir: impl FnOnce(),
+        before_emit: impl FnOnce(),
+    ) -> Option<(Record, VerifiedCompactProgram)> {
+        // Shared physical text alone cannot identify a semantic snapshot.
+        if program.source_module(self.root)?.source().module_identity() != program.root() {
+            return None;
+        }
+        let (next, edits) =
+            self.layout
+                .capture(program, self.record, &self.options.cancel, true)?;
+        let verified = try_edit(
+            program,
+            self.options,
+            edits?,
+            self.previous,
+            self.seal,
+            before_mir,
+            before_emit,
+        )?;
+        Some((Record(next), verified))
+    }
 }
 
 /// Private evidence cannot be persisted separately from its successful output.
@@ -79,14 +169,17 @@ pub fn rebuild(
 ) -> Option<(Record, Option<VerifiedCompactProgram>)> {
     let _stage = observe::span("reuse.inputs");
     let (record, seal) = previous
-        .inputs
-        .split_last_chunk::<32>()
-        .filter(|(r, s)| hash(r).as_bytes() == *s)
-        .and_then(|(r, _)| r.split_last_chunk::<32>())
+        .open()
         .map(|(r, s)| (r, Some(s)))
         .unwrap_or_default();
-    let limit = previous.limit.unwrap_or(usize::MAX).checked_sub(64)?;
-    let (next, edits) = inputs::capture(program, options, domain, record, limit)?;
+    let layout = Layout::new(
+        program.modules().iter().map(|m| m.source()),
+        program.root(),
+        options,
+        domain,
+        previous.budget()?,
+    )?;
+    let (next, edits) = layout.capture(program, record, &options.cancel, false)?;
     drop(_stage);
     let output = edits.and_then(|edits| {
         try_edit(
@@ -159,4 +252,34 @@ fn try_edit(
     let result = VerifiedCompactProgram::with_jobs(raw, jobs, cancel).ok()?;
     observe::count("reuse.functions", reused);
     Some(result)
+}
+
+/// Check diagnostics with the same source comparison as executable rebuilds.
+/// A changed dependency remains a complete check root. Its consumers have
+/// identical declarations, participation, and previously successful bodies.
+pub fn check(
+    view: &ProjectView,
+    root: FileId,
+    jobs: NonZeroUsize,
+    session: &BodySession,
+    cancel: &CancellationToken,
+    before_check: impl FnOnce(),
+) -> Result<(), ProgramCheckError> {
+    let Some((record, selected)) = inputs::verdict(view, root, session, cancel) else {
+        before_check();
+        return view.check_diagnostics(root, jobs, cancel);
+    };
+    if let Some(selected) = selected {
+        before_check();
+        match view.check_diagnostics(selected, jobs, cancel) {
+            Err(ProgramCheckError::Exports(_)) if selected != root => {
+                view.check_diagnostics(root, jobs, cancel)?
+            }
+            result => result?,
+        }
+    } else {
+        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+    }
+    session.save_verdict(record);
+    Ok(())
 }

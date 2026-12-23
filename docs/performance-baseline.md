@@ -1881,6 +1881,85 @@ matched the forced build. Going from 12 to 24 saved 86 ms at about
 one extra CPU second. Keep the request budget in control. This is a
 single filesystem and a full hit, insufficient to choose a global cap.
 
+### Cross-process semantic reuse
+
+Repeat the [split 1M protocol](#cross-process-preparation-and-verification)
+with `267ed0a9e` as control. Windows x64, i9-12900K, 24 logical CPUs,
+64 GiB, rustc 1.100.1 MSVC, Cargo release kg, default features, mimalloc,
+dev scripts, 24 jobs, offline JSON, warm files, fresh process per operation.
+Build with `--app --incremental` from an empty target, repeat, change
+`private_bonus` in rules from `11i64` to `19i64`, then force build and
+check with `--no-incremental`. Keep the target, run `check --incremental`
+at 11 to establish a successful check, replace the literal with `true`,
+repair to 19 and repeat. The first check can read body records from the
+build. Each run uses a separate target. Alternate old, new, new, old
+without tracing. Report arithmetic means of the two processes per build
+of kg, launch to exit. CPU is process time. Peak is process working set.
+This paired run preceded the SDK correction for dormant platform modules.
+The split input reaches every loaded module. The following traced control
+repeats that input after the correction.
+
+| Operation | Before / after wall s | Before / after CPU s | Before / after peak MiB |
+| --- | ---: | ---: | ---: |
+| Empty target build | 12.506 / 12.421 | 112.64 / 113.26 | 4,098 / 4,087 |
+| Exact build hit | 0.984 / 0.992 | 4.27 / 4.11 | 855 / 852 |
+| Dependency edit | 5.567 / 3.290 | 53.48 / 10.14 | 3,137 / 2,183 |
+| Forced build | 12.279 / 12.225 | 112.70 / 109.02 | 4,085 / 4,077 |
+| Forced check | 3.806 / 3.869 | 53.63 / 51.46 | 1,392 / 1,390 |
+| First incremental check after build | 3.635 / 3.685 | 48.92 / 47.77 | 1,410 / 1,417 |
+| Failing dependency | 3.580 / 1.571 | 48.18 / 4.32 | 1,410 / 1,349 |
+| Valid repair | 3.473 / 1.619 | 45.02 / 4.36 | 1,412 / 1,349 |
+| Repeat clean check | 3.583 / 1.423 | 47.75 / 3.69 | 1,408 / 1,318 |
+
+Separate traced runs locate the saved work. A dependency edit fell from
+5.770 to 3.314 s, CPU from 54.609 to 10.391 s and peak from 3,120 to
+2,159 MiB. The old system checked 44,192 bodies in addition to 4,096
+successful rebindings. The new one checked 1,256 and rebound 45 in 389
+of the 2,495 modules. Both lowered one function and reused 71,508.
+Selection took 13 ms, checking 169 ms and compiler admission 17 ms.
+The prior costs for checking and admission were 2,182 and 99 ms.
+An increase to `1919i64` and reversal took 3.334 and 3.378 s.
+
+The remaining time includes 438 ms to discover sources, 768 ms to form
+the current snapshot, 612 ms to admit previous output, 167 ms to
+reassemble and verify and 543 ms to encode and check the delivery.
+Even skipping all remaining type checking cannot meet the 2 s target.
+The empty-target run peaked at 4,103 MiB. These samples establish
+neither process-tree memory acceptance nor a P95 or 10M result.
+
+In a separate empty check-only target, traced initial checks took
+4.003 / 3.881 s, E0229 took 3.677 / 1.619 s and repair took 3.811 /
+1.616 s. A repeat of a clean check took 1.440 s and opened zero bodies.
+It still spent 367 ms in source acquisition and 732 ms in snapshot
+construction. Only priming through a build left the next error at
+3.593 s, since a delivery has no diagnostics-only verdict. Keep those
+different histories separate in future comparisons.
+
+All traced and untraced KAPP controls matched the prior executable's
+outputs byte for byte, including the changed pools and shifted origins.
+Checks reported the same E0229 diagnostic JSON. Rerun the application
+in a directory without sources using the release
+`mega_scale artifact FILE --broad` VM control. The checksum stayed
+1,526,563,063 and the broad result changed from 563,366,227,646 to
+563,366,227,662. Execution time is separate. In the smaller six-state
+control all 24 dev and release KAPP and split KBC deliveries matched
+independent forced builds.
+
+The two untraced pairs showed small costs on the first check after a
+build (+1.4%), exact build hit (+0.8%) and forced check (+1.7%).
+The first incremental check records a new verdict. The exact build hit
+precedes the driver. Both forced traces checked 48,288 bodies and
+entered no session or output comparison. Keep these controls separate
+from successful reuse.
+
+Isolate forced check after the SDK fix with four more processes per
+binary, new/old/old/new followed by old/new/new/old. Control times
+were 3.718, 3.394, 3.763 and 3.776 s. New times were 3.690, 3.748,
+3.683 and 3.768 s. The mean moved from 3.663 to 3.722 s (+1.6%),
+while the median moved from 3.741 to 3.719 s (-0.6%). The mean did
+increase in both comparisons. The isolated medians and ranges do not
+establish a consistent slowdown. All eight reports matched.
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

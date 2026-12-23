@@ -130,7 +130,13 @@ impl Target {
         }
         let mut remaining = READ_BUDGET;
         let mut histories = Sessions::default();
-        for (id, owner) in suppliers {
+        // Give the requested root first use of the shared read budget.
+        let root = inputs.root().family.package_id();
+        for (id, owner) in suppliers
+            .get_key_value(&root)
+            .into_iter()
+            .chain(suppliers.iter().filter(|(id, _)| *id != &root))
+        {
             check(cancel)?;
             let scope = owner.scope()?;
             let dir = self.profile_dir().join("roots").join(&scope);

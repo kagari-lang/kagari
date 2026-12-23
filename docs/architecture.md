@@ -757,7 +757,7 @@ delivery drop discovery syntax immediately. A miss parses the captured
 bytes alongside parallel lowering.
 
 A committed root can supply [previous output](../crates/kagari-compiler/src/source/reuse.rs)
-to a new build after full source admission. The private record binds the
+to a new build after current source discovery. The private record binds the
 environment and exact input comparison to the successful artifact. The
 CLI additionally binds the delivery manifest under its publication ticket.
 The record can contain compressed source. It shares the local session
@@ -768,6 +768,17 @@ The [comparison](../crates/kagari-compiler/src/source/reuse/inputs.rs)
 treats every demand-producing input as one unit. It compares the ordered
 module identities and actual source bytes, allowing differences only
 between paired block boundaries with positive evidence on both sides.
+The first different document can schedule the dependency containing it
+as a check root in the current full snapshot. Sema checks that package
+and its dependencies with the ordinary program gate. The selected root
+must match the exact catalog, revision and lowering in the source view.
+The original root and full ordered membership remain in the comparison.
+Account for every acquired script module. Extra platform modules outside
+the reachable graph are bound by the provider environment.
+Every changed block must belong to an admitted owner. On failure, finish
+the original root using the same snapshot and already completed modules.
+A dependency program never becomes the checked application.
+
 Unchanged documents retain their classifications only after the complete
 comparison succeeds. Current declarations, bindings and the provider
 domain fix the decisions of all other bodies, including erased demands.
@@ -804,6 +815,23 @@ product. SDK callers choose independent package histories through
 Unlisted owners use the root frame. Consumers must still rebind each
 body, including its observed reads or the wider workspace guard.
 A live supplier bypassing checking leaves its previous history intact.
+
+A successful incremental diagnostics-only check can retain a clean
+verdict with the selected root's body records. This uses the same exact
+document comparison as a build. It also binds every ordered participation
+edge and the complete package environment. An exact comparison needs no
+new body checks. When one package changes only ordinary function blocks,
+check its full dependency closure. A declaration, participation or
+multi-package change requires the original root. Check results confer no
+typed body, export, delivery or installation authority. An executable
+rebuild additionally requires the stronger independent-body evidence
+above and the corresponding committed output. The two lifetimes allow
+checks and failed edits to intervene without displacing the build proof.
+
+Both records may contain complete compressed private sources. Read the
+requested root before other supplier frames within the existing CLI read
+budget. Omit an optional verdict that would displace selected body
+records. Corrupt or unrelated frames contribute no verdict.
 
 [Session storage](../crates/kagari-sema/src/db/persistence.rs) admits
 up to two previous generations per scope. It selects one body map per

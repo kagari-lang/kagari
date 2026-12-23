@@ -2,11 +2,11 @@
 //! This is local compiler storage. It must never be used to import libraries.
 //! Only successful compilations submit the new generation to the store.
 
-use super::semantic_cache::Fingerprint;
+use super::{ProjectView, semantic_cache::Fingerprint};
 use blake3::{Hasher, keyed_hash};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::PackageId,
+    identity::{ModuleIdentity, PackageId},
     observe,
 };
 use std::{
@@ -20,10 +20,10 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_LAYER: usize = 16 * 1024 * 1024;
 const MAX_RECORD: usize = 256 * 1024;
 const PREFIX: usize = 32 + 4;
-const OVERHEAD: usize = MAGIC.len() + 32;
+const OVERHEAD: usize = MAGIC.len() + 4 + 32;
 type Records = BTreeMap<Fingerprint, Arc<[u8]>>;
 type Selected = BTreeMap<Fingerprint, (Option<PackageId>, Arc<[u8]>)>;
-type BorrowedRecords<'a> = Vec<(Fingerprint, &'a [u8])>;
+type BorrowedRecords<'a> = (&'a [u8], Vec<(Fingerprint, &'a [u8])>);
 
 /// Per-snapshot candidates, restricted to the acquired script packages.
 /// Retain the handle only until publishing the corresponding generation.
@@ -40,6 +40,8 @@ impl fmt::Debug for BodySession {
 
 struct Session {
     domain: Fingerprint,
+    root: PackageId,
+    verdict: Vec<u8>,
     bodies: Layer,
     suppliers: BTreeMap<PackageId, Fingerprint>,
     owners: BTreeSet<PackageId>,
@@ -56,6 +58,7 @@ struct Generation {
     bytes: usize,
     ceiling: Option<Fingerprint>,
     records: Selected,
+    verdict: Vec<u8>,
     checked: usize,
     reused: usize,
 }
@@ -85,6 +88,7 @@ impl BodySession {
     /// on cancellation. The store and local compiler must be trusted.
     pub fn new<'a>(
         domain: Fingerprint,
+        root: PackageId,
         owners: BTreeSet<PackageId>,
         generations: impl IntoIterator<Item = &'a [u8]>,
         packages: BTreeMap<PackageId, (Fingerprint, Vec<Vec<u8>>)>,
@@ -93,21 +97,71 @@ impl BodySession {
         cancel.check()?;
         let _stage = observe::span("session.decode");
         let mut bodies = Layer::default();
-        bodies.load(&domain, generations, cancel)?;
+        let mut verdict = Vec::new();
+        bodies.load(&domain, generations, Some((&domain, &mut verdict)), cancel)?;
         let mut suppliers = BTreeMap::new();
         for (owner, (scope, frames)) in packages {
             cancel.check()?;
             if owners.contains(&owner) {
-                bodies.load(&scope, frames.iter().map(Vec::as_slice), cancel)?;
+                bodies.load(
+                    &scope,
+                    frames.iter().map(Vec::as_slice),
+                    (owner == root).then_some((&domain, &mut verdict)),
+                    cancel,
+                )?;
                 suppliers.insert(owner, scope);
             }
         }
         Ok(Self(Arc::new(Session {
             domain,
+            root,
+            verdict,
             suppliers,
             bodies,
             owners,
         })))
+    }
+
+    /// Complete environment, provider, toolchain and package binding domain.
+    pub fn domain(&self) -> Fingerprint {
+        self.0.domain
+    }
+
+    /// Select the requested package closure for exact source comparison.
+    /// Dormant platform modules belong to the sealed provider domain. All
+    /// acquired script modules must be represented in the source witness.
+    pub fn root_order(
+        &self,
+        view: &ProjectView,
+        root: &ModuleIdentity,
+        cancel: &CancellationToken,
+    ) -> Option<Vec<ModuleIdentity>> {
+        if root != &ModuleIdentity::root(self.0.root.clone()) {
+            return None;
+        }
+        let order = view.module_graph().reachable_order(root, cancel).ok()?;
+        if view.modules().count() != order.len() {
+            for module in view.modules() {
+                cancel.check().ok()?;
+                let id = module.identity();
+                if self.contains(id.package()) && order.binary_search(id).is_err() {
+                    return None;
+                }
+            }
+        }
+        Some(order)
+    }
+
+    /// Last successful check for this root. Compare the complete current
+    /// environment and ordered sources before using its verdict.
+    pub fn verdict(&self) -> (&[u8], usize) {
+        (&self.0.verdict, MAX_LAYER - OVERHEAD)
+    }
+
+    /// Keep one check witness in the existing root frame. It grants no
+    /// executable or checked-HIR authority to a later build.
+    pub fn save_verdict(&self, bytes: Vec<u8>) {
+        self.0.bodies.next.lock().unwrap().verdict = bytes;
     }
 
     /// Encode the complete selected results after successful checking.
@@ -122,7 +176,9 @@ impl BodySession {
             observe::count("session.retained_bodies", bodies.retained);
         }
         let mut frames = QueryFrames::default();
-        self.0.bodies.encode(&mut frames, cancel)?;
+        self.0
+            .bodies
+            .encode(&mut frames, self.partition(&self.0.root), cancel)?;
         if !frames.root.is_empty() {
             finish_frame(&self.0.domain, &mut frames.root, cancel)?;
         }
@@ -198,12 +254,19 @@ impl Layer {
         &mut self,
         domain: &Fingerprint,
         generations: impl IntoIterator<Item = &'a [u8]>,
+        mut verdict: Option<(&Fingerprint, &mut Vec<u8>)>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         for bytes in generations.into_iter().take(2) {
-            let Some(records) = parse(domain, bytes, cancel)? else {
+            let Some((proof, records)) = parse(domain, bytes, cancel)? else {
                 continue;
             };
+            if let Some((root, out)) = verdict.as_mut()
+                && out.is_empty()
+                && proof.starts_with(root.as_slice())
+            {
+                out.extend_from_slice(proof);
+            }
             // Validate the whole frame before admitting any record. Only
             // materialize the newest payload of overlapping generations.
             for (key, record) in records {
@@ -219,9 +282,30 @@ impl Layer {
     fn encode(
         &self,
         frames: &mut QueryFrames,
+        root: Option<PackageId>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let records = self.next.lock().unwrap();
+        // The optional verdict must never evict a selected body or make
+        // the retained count disagree with the encoded records.
+        let verdict = &records.verdict;
+        if !verdict.is_empty() {
+            let used: usize = records
+                .records
+                .values()
+                .filter(|(owner, _)| owner == &root)
+                .map(|(_, record)| PREFIX + record.len())
+                .sum();
+            if verdict.len() <= MAX_LAYER - OVERHEAD - used {
+                let frame = match root {
+                    Some(owner) => frames.suppliers.entry(owner).or_default(),
+                    None => &mut frames.root,
+                };
+                frame.extend_from_slice(MAGIC);
+                frame.extend_from_slice(&(verdict.len() as u32).to_le_bytes());
+                frame.extend_from_slice(verdict);
+            }
+        }
         for (key, (owner, record)) in &records.records {
             let bytes = match owner {
                 Some(owner) => frames.suppliers.entry(owner.clone()).or_default(),
@@ -234,6 +318,7 @@ impl Layer {
             }
             if bytes.is_empty() {
                 bytes.extend_from_slice(MAGIC);
+                bytes.extend_from_slice(&0u32.to_le_bytes());
             }
             bytes.extend_from_slice(key);
             bytes.extend_from_slice(&(record.len() as u32).to_le_bytes());
@@ -310,7 +395,7 @@ fn seal(
     bytes: &[u8],
     cancel: &CancellationToken,
 ) -> Result<Fingerprint, Cancelled> {
-    let mut hash = Hasher::new_derive_key("kagari checked body records postcard");
+    let mut hash = Hasher::new_derive_key("kagari root verdict and checked body records");
     hash.update(domain);
     for chunk in bytes.chunks(64 * 1024) {
         cancel.check()?;
@@ -331,7 +416,10 @@ fn parse<'a>(
     if seal(domain, encoded, cancel)? != digest {
         return Ok(None);
     }
-    let mut body = &encoded[MAGIC.len()..];
+    let (size, rest) = encoded[MAGIC.len()..].split_first_chunk::<4>().unwrap();
+    let Some((proof, mut body)) = rest.split_at_checked(u32::from_le_bytes(*size) as usize) else {
+        return Ok(None);
+    };
     let mut records = Vec::new();
     while !body.is_empty() {
         cancel.check()?;
@@ -353,7 +441,7 @@ fn parse<'a>(
         records.push((key, record));
         body = rest;
     }
-    Ok(Some(records))
+    Ok(Some((proof, records)))
 }
 
 #[cfg(test)]
@@ -364,6 +452,29 @@ mod tests {
         let mut key = [0; 32];
         key[..8].copy_from_slice(&(index as u64).to_be_bytes());
         key
+    }
+
+    #[test]
+    fn a_root_verdict_uses_only_the_space_left_by_selected_records() {
+        let cancel = CancellationToken::default();
+        let layer = Layer::default();
+        let id = key(1);
+        layer.record(None, id, vec![7]);
+        let available = MAX_LAYER - OVERHEAD - PREFIX - 1;
+        for size in [available, available + 1] {
+            layer.next.lock().unwrap().verdict = vec![5; size];
+            let mut frames = QueryFrames::default();
+            layer.encode(&mut frames, None, &cancel).unwrap();
+            finish_frame(&id, &mut frames.root, &cancel).unwrap();
+            let (verdict, records) = parse(&id, &frames.root, &cancel).unwrap().unwrap();
+            assert_eq!(records, [(id, &[7][..])]);
+            if size == available {
+                assert_eq!(frames.root.len(), MAX_LAYER);
+                assert_eq!(verdict.len(), size);
+            } else {
+                assert!(verdict.is_empty());
+            }
+        }
     }
 
     #[test]

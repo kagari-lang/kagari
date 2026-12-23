@@ -2454,17 +2454,92 @@ a complete reusable set of semantic decisions. Keep the following owners.
 Three targeted reviews covered discovery, semantic evidence and delivery.
 They prompted bounded sibling batches, delayed duplicate handoff,
 request-scoped jobs, recovery traversal, cancellable row comparison and
-worker-local diagnostic downgrade. Remaining cross-process work belongs
-to semantic evidence and discovery. A small edit still checks all selected
-bodies. Reuse requires positive dependency and environment evidence for
-those bodies, including failed lookups. Do not expand function history,
+worker-local diagnostic downgrade. At this checkpoint a small edit still
+opened every selected body. Reuse requires positive dependency and
+environment evidence for those bodies, including failed lookups. Do not expand function history,
 skip discovery or relax independent admission to meet a timing target.
 The largest observed empty-target process exceeds 4 GiB by 7 MiB.
 Profile coexistence of assembly inputs, output and independent decoding
 before adding memory policy. Isolate file-open contention and worker
 startup on unchanged inputs before changing concurrency again.
 
-**D local validation.** The cross-process run passed package discovery
+**D · Cross-process semantic results.** See the
+[split measurements](performance-baseline.md#cross-process-semantic-reuse).
+Of 48,288 body checks in a cold selected closure, the previous build
+could restore 4,096. Opening the other 44,192 just to reproduce a clean
+verdict dominated the edit even after 71,508 output functions survived.
+The [rustc incremental guide](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+(online edition) distinguishes proving an unchanged result from loading
+its value. Apply that distinction at Kagari's existing package boundary.
+The package hub includes all members, even uncalled functions. Use the
+same current snapshot and normal reachable-program checker. There is no
+persistent dependency scheduler or increase to history or entry budgets.
+
+- Move the exact source comparison ahead of body checking. For a build,
+  the first changed dependency selects a candidate closure. Keep the
+  already compared document prefix. Recheck the selected closure and
+  require every difference to match the existing independent-block rule.
+  The full application record still owns placement, demands and delivery.
+  Bind the selected compiler input to its current catalog and original
+  root. Never turn that dependency program into a complete application.
+  On an inconclusive comparison or failed rewrite finish the application
+  using the same snapshot. Keep shared batch supplier handoff, retained
+  sources, library pairs and whole-program verification at their owners.
+- For an incremental diagnostics-only check, retain the successful root
+  verdict inside its existing query frame, after reserving room for the
+  selected body records. Bind the full package environment, requested
+  root, ordered members and all direct participation edges. Compare the
+  actual text outside paired ordinary function blocks. A change in two
+  packages or a header forces ordinary root checking. A clean exact
+  comparison can skip all bodies. A failing request never publishes.
+  Keep the body codec for consumers needing typed facts, including
+  changes outside that boundary. A build alone does not prime a check
+  verdict. No compiler snapshot, HIR or live proof crosses processes.
+- Keep private compressed sources under the same trust and clean boundary.
+  Invalidate disposable older query payloads through the seal domain.
+  The root gets first use of the existing bounded read budget. Skip an
+  oversized verdict without dropping selected bodies. Independent
+  source-free, observer, cancellation and ordered error contracts remain.
+  The SDK now supplies the selected root identity when opening a body
+  session. Remove the redundant driver session wrapper and use the
+  single environment identity for both consumers.
+
+Three independent reviews covered semantic validity, output binding and
+storage. They prompted explicit root and catalog checks, unambiguous
+graph framing, early budget checks, exact-hit observer handling, root
+read priority and retention accounting at saturation. The SDK control
+compares a valid changed supplier with independent cold output. It also
+exercises identical input, a changed supplier signature invalidating its
+caller, edits to two packages, damaged query bytes and a truncated
+application. Compare diagnostics including code, range and excerpt.
+The SDK caught over-invalidation when the loaded catalog also contained
+unused platform sources. Require coverage of every acquired script owner
+and keep dormant providers bound by the compiler environment. The same
+two-function dependency test passes with a separate fresh session for
+each request. The frame boundary test checks exact fit and one byte over
+the available space while retaining an existing body record.
+
+The edit now checks 389 of 2,495 modules and still emits just one function.
+The 1 s check and 2 s build P95 objectives are open. Even a repeat check
+that opens zero bodies pays for discovery and reconstruction of the
+whole snapshot. A build also decodes its predecessor and reopens its
+delivery. Next measure which current input facts can survive acquisition
+and projection without losing detection of added or ambiguous files.
+Keep the independent byte oracle. No changes to publishing, the Compact
+wire format, live reload, or the scale targets follow from this result.
+
+**D local validation.** The semantic reuse checkpoint passed eight
+Sema persistence and root tests, eight compiler cases for closed edits,
+demands and worklists, seven SDK generation and observer tests, five
+CLI project cases and competing publication. The ignored worklist
+benchmark is separate. The SDK selection and the real CLI measurements
+were repeated after narrowing the dormant-module guard. Full workspace
+Clippy with warnings denied, structure, formatting and diff checks
+passed. Full tests and platform matrices remain with CI. No carried
+test failures. Check-only forced timing and first-check overhead remain
+small-sample observations in the performance baseline.
+
+The earlier cross-process run passed package discovery
 (12), worker ordering and cleanup (3), Sema inference, recovery and
 scheduling (20), compiler admission, worklist, demands and statics (19),
 artifact and verifier controls (5), CLI project integration (5) and

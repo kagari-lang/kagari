@@ -252,6 +252,15 @@ detect corruption, which causes a miss. They do not authenticate a writer.
 Each package scope can own a `sessions.bin` with two bounded records
 (at most 16 MiB each) and a separate ownership claim. The CLI reads at
 most 64 MiB of prior query payload across packages per compilation.
+Read the requested root first. An incremental check can store the
+successful root verdict with its package records. **Check sessions can
+contain complete compressed source text, including dependencies.** This
+also applies to SDK query generations. Only a matching environment, root,
+module graph and exact document comparison can carry a verdict forward.
+A change confined to ordinary function blocks in one dependency can
+require checking only that package and its dependencies. A declaration
+or participation change requires checking the original root. No check
+session supplies an executable.
 Builds commit the delivery manifest before session replacement.
 An interrupted replacement may lose reuse. A verified delivery remains
 available. Cleanup checks the claim even for a damaged session.

@@ -491,3 +491,99 @@ fn equal_parameter_types_do_not_make_their_slots_interchangeable() -> CompileRes
     assert_eq!(warm.generation.unwrap().bodies.reused + 1, baseline);
     Ok(())
 }
+
+// Reopen a fresh SDK for each request. A verdict can skip an unchanged
+// consumer but cannot supply its HIR or survive a change outside the block.
+#[test]
+fn checked_dependency_reuses_only_the_matching_consumer_verdict() -> CompileResult<()> {
+    let cancel = CancellationToken::default();
+    let driver = Driver::default();
+    let fresh = || SourceSession::core(Some("/"), &cancel);
+    let inputs = |rules: &str, entry: &str| {
+        let graph = graph(COMBAT, rules, entry, Default::default(), &cancel)?;
+        Ok::<_, EmbeddingError>(graph.programs().values().next().unwrap().clone())
+    };
+    let queries = |previous: Vec<Vec<u8>>| {
+        Some(QueryInputs {
+            toolchain: [13; 32],
+            previous: Cow::Owned(previous),
+            suppliers: BTreeMap::new(),
+        })
+    };
+    let check = |input: &ProgramInputs, previous: Vec<Vec<u8>>| {
+        driver
+            .check_package(&fresh()?, input, queries(previous), &cancel)
+            .map(Option::unwrap)
+    };
+    let initial = inputs(RULES, ENTRY)?;
+    let edited = RULES.replace("    1", "    123");
+    let current = inputs(&edited, ENTRY)?;
+    let first = check(&initial, vec![])?;
+    let warm = check(&current, vec![first.bytes])?;
+    assert_eq!(warm.bodies.checked + warm.bodies.reused, 2);
+    let same = check(&current, vec![warm.bytes.clone()])?;
+    assert_eq!(same.bodies.checked + same.bodies.reused, 0);
+
+    // The dependency remains valid. Only a consumer can diagnose the
+    // changed bonus parameter. A second edited package must also be checked.
+    let incompatible = edited.replace("bonus<T>(ignored: T)", "bonus(ignored: bool)");
+    for broken in [
+        inputs(&incompatible, ENTRY)?,
+        inputs(RULES, &ENTRY.replace("    score()", "    false"))?,
+    ] {
+        let diagnose = |prior| {
+            let Err(error) = check(&broken, prior) else {
+                panic!("missed consumer error")
+            };
+            let report = error.diagnostics().unwrap();
+            report
+                .records()
+                .iter()
+                .map(|d| {
+                    (
+                        d.code.clone(),
+                        d.span.unwrap().range,
+                        report.excerpt(d.span.unwrap()).unwrap().to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let errors = diagnose(vec![warm.bytes.clone()]);
+        assert!(
+            errors
+                .iter()
+                .any(|(code, _, _)| code == "E0204" || code == "E0229"),
+            "{errors:?}"
+        );
+        assert_eq!(errors, diagnose(vec![]));
+    }
+    let mut damaged = warm.bytes;
+    *damaged.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        check(&current, vec![damaged])?.bodies.checked,
+        first.bodies.checked
+    );
+
+    let build = |input: &ProgramInputs, record: &[u8], bytes: &[u8]| {
+        driver.build_package(
+            &fresh()?,
+            PackageRequest::from(input).with_previous_output(record, bytes, &[], None),
+            ArtifactOptions::default(),
+            queries(vec![]),
+        )
+    };
+    let old = build(&initial, &[], &[])?;
+    let bytes = old.artifact.to_application_bytes(&cancel).unwrap();
+    let record = old.output_inputs.as_deref().unwrap();
+    let forced = driver.build_package(&fresh()?, &current, ArtifactOptions::default(), None)?;
+    let rebuilt = build(&current, record, &bytes)?;
+    equivalent(&rebuilt, &forced);
+    assert_eq!(rebuilt.generation.unwrap().bodies.checked, 2);
+    let fallback = build(&current, record, &bytes[..bytes.len() - 1])?;
+    equivalent(&fallback, &forced);
+    assert_eq!(
+        fallback.generation.unwrap().bodies.checked,
+        first.bodies.checked
+    );
+    Ok(())
+}
