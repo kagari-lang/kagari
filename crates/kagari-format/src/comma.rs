@@ -3,7 +3,7 @@
 use kagari_base::span::Span;
 use kagari_syntax::{
     ast::{
-        expr::{ArrayContents, Pattern, PositionalPattern, StructEntry},
+        expr::{ArrayContents, CollectionContents, Pattern, PositionalPattern, StructEntry},
         site::{Required, SeparatedList},
         ty::TypeSyntax,
         visit::{ElementRef, LexicalToken, NodeRef},
@@ -23,6 +23,7 @@ pub(crate) struct OptionalFinal {
 pub(crate) fn role(node: NodeRef<'_>, direct: &[ElementRef<'_>]) -> Option<OptionalFinal> {
     let parens = |written| (TokenKind::LParen, TokenKind::RParen, written);
     let braces = |written| (TokenKind::LBrace, TokenKind::RBrace, written);
+    let brackets = |written| (TokenKind::LBracket, TokenKind::RBracket, written);
     let (open_kind, close_kind, written) = match node {
         NodeRef::CallExpr(call) => parens(last_comma(&call.data().arguments)?),
         NodeRef::ParamList(params) => parens(last_comma(&params.data().parameters)?),
@@ -60,12 +61,13 @@ pub(crate) fn role(node: NodeRef<'_>, direct: &[ElementRef<'_>]) -> Option<Optio
             let ArrayContents::List(elements) = &array.data().contents else {
                 return None;
             };
-            (
-                TokenKind::LBracket,
-                TokenKind::RBracket,
-                last_comma(elements)?,
-            )
+            brackets(last_comma(elements)?)
         }
+        NodeRef::CollectionExpr(collection) => brackets(match &collection.data().contents {
+            CollectionContents::Items(ArrayContents::List(elements)) => last_comma(elements)?,
+            CollectionContents::Entries(entries) => last_comma(entries)?,
+            CollectionContents::Items(ArrayContents::Repeat { .. }) => return None,
+        }),
         NodeRef::TupleExpr(tuple) if tuple.data().elements.entries.len() > 1 => {
             parens(last_comma(&tuple.data().elements)?)
         }

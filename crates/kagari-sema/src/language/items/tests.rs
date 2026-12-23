@@ -34,7 +34,7 @@ fn check_core(mutate_source: impl Fn(&mut String)) -> DiagnosticBuffer {
 
 #[test]
 fn every_core_role_is_collected_from_source_and_has_a_checked_shape() {
-    assert_eq!(LangRole::ALL.len(), 26);
+    assert_eq!(LangRole::ALL.len(), 30);
     assert!(check_core(|_| {}).is_empty());
 }
 
@@ -142,6 +142,16 @@ fn incorrect_role_visibility_binders_parents_and_members_are_rejected() {
             "pub trait FromResidual<R>",
             "pub trait FromResidual<R, Extra>",
             "from_residual",
+        ),
+        (
+            "fn put(self, key: Self::Key, value: Self::Value);",
+            "fn put(self, key: Self::Value, value: Self::Key);",
+            "from_entries",
+        ),
+        (
+            "pub trait FromRepeat: FromElements {",
+            "pub trait FromRepeat: CollectionLiteral { type Element;",
+            "from_repeat",
         ),
     ] {
         let diagnostics = check_core(|source| *source = source.replace(from, to));

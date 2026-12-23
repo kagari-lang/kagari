@@ -1,17 +1,22 @@
-use crate::file::FileQueries;
 use crate::{
     AnalyzerQueries,
+    file::FileQueries,
+    ide::{
+        hover::hover_at,
+        inlay_hints::{HintKinds, hints},
+        references::WorkspaceQueries,
+    },
     query_tests::{common::assert_source_spelling, with_standard_sources},
 };
-use kagari_sema::db::ProjectView;
-use kagari_sema::db::SemanticDb;
+use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use std::sync::Arc;
 
 fn snapshot(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
@@ -101,6 +106,90 @@ fn core_type_annotations_resolve_aliases_and_qualified_source_declarations() {
             .type_at(annotation("a: ")),
         Some(Ty::builtin(BuiltinType::String))
     );
+}
+
+#[test]
+fn collection_targets_navigate_independently_of_operand_bindings() {
+    let text = include_str!("../../tests/fixtures/collection-targets.kgr");
+    let mut sources = SourceDatabase::default();
+    let id = sources
+        .set("collections.kgr", text.into(), SourceLayer::Base)
+        .unwrap();
+    let physical = sources.snapshot();
+    let cancel = Default::default();
+    let snapshot = SemanticDb::default()
+        .snapshot(with_standard_sources(physical.clone()), &cancel)
+        .unwrap();
+    let file = snapshot.module(id).unwrap();
+    let analysis = file.analyze(&cancel).unwrap();
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let queries = FileQueries::new(file, &cancel).unwrap();
+    let annotated = queries.type_at(text.find("Vec<i32>").unwrap()).unwrap();
+    assert!(!annotated.is_unresolved());
+    for target in ["Vec<i32>::[", "Sequence::["] {
+        let offset = text.find(target).unwrap();
+        let declaration = snapshot
+            .queries()
+            .definition_at(id, offset, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_source_spelling(
+            &snapshot,
+            &declaration,
+            "kagari-std:///std/collections/sequence/vec.kgr",
+            "Vec",
+        );
+        assert_eq!(queries.type_at(offset).as_ref(), Some(&annotated));
+        let hover = hover_at(&snapshot, id, offset, &cancel).unwrap().unwrap();
+        assert_eq!(
+            hover.range,
+            Span::new(offset, offset + target.find(['<', ':']).unwrap())
+        );
+        assert_eq!(hover.declaration, declaration.source_location());
+    }
+    let kinds = HintKinds {
+        binding_types: true,
+        closure_parameter_types: false,
+        chained_types: false,
+    };
+    let hints = hints(
+        &snapshot,
+        physical.file(id).unwrap(),
+        Span::new(0, text.len()),
+        kinds,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].offset, text.find("row").unwrap() + 3);
+    assert_eq!(hints[0].label, "Vec<i32>");
+
+    let operand = text.rfind("value").unwrap();
+    let spans: Vec<_> = text
+        .match_indices("value")
+        .map(|(offset, name)| Span::new(offset, offset + name.len()))
+        .collect();
+    let highlights = snapshot
+        .queries()
+        .document_highlights(id, operand, &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(
+        highlights
+            .iter()
+            .map(|item| item.span)
+            .eq(spans.iter().copied())
+    );
+    let projects = [Arc::new(snapshot)];
+    let rename = WorkspaceQueries::new(&projects, &projects, &physical, None)
+        .rename(id, operand, Some("item"), |file| file == id, &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(rename.changes.iter().map(|edit| edit.range).eq(spans));
 }
 
 #[test]

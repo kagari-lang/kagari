@@ -44,6 +44,7 @@ use std::cell::Cell;
 mod asynchronous;
 mod calls;
 mod closures;
+mod collections;
 mod constructors;
 mod control;
 mod direct;
@@ -730,6 +731,11 @@ impl<'a> BodyChecker<'a> {
                     Ty::tuple(types)
                 }
             }
+            ExprKind::Collection {
+                target,
+                form,
+                operands,
+            } => self.infer_collection(expr_id, *target, *form, *operands, env, expected),
             ExprKind::ArrayRepeat { value, count } => {
                 let member = expected.and_then(Ty::array_element);
                 let element = self.infer_expr_with_coercion(*value, env, member);

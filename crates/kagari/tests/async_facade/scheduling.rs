@@ -141,6 +141,60 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
 }
 
 #[test]
+fn parked_collection_keeps_the_receiver_and_key_but_selects_the_current_put() {
+    let source = include_str!("../fixtures/embedding/async/collection-entries.kgr");
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let first = session
+        .compile_source(SourceFile::new("memory:///collection-entries.kgr", source))
+        .unwrap();
+    let options = ArtifactOptions::default();
+    let lowering = options.lowering.clone();
+    let shared = link(&first, options, &cancel).into_shared();
+    let build = shared
+        .bind_async::<(FutureRoot<i32>,), i32>("build")
+        .unwrap();
+    let writes = shared.bind::<(), i32>("writes").unwrap();
+    let mut actor = shared.runtime(RuntimeLimits {
+        max_heap_bytes: 32 * 1024,
+        ..Default::default()
+    });
+    let (input, done) = actor.pending::<i32>().unwrap();
+    let (other, discarded) = actor.pending::<i32>().unwrap();
+    let task = actor.submit_with_cancel(build, (&input,), &cancel).unwrap();
+    let cancelled = actor.submit_with_cancel(build, (&other,), &cancel).unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.call(writes, ()).unwrap(), 2);
+    assert!(actor.parked_location(cancelled.debug_target(), 0).is_some());
+    cancelled.cancel();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert_eq!(
+        cancelled.outcome().unwrap().result().unwrap_err().kind(),
+        RuntimeErrorKind::Cancelled
+    );
+    assert!(!discarded.complete(7).unwrap());
+    assert!(actor.parked_location(cancelled.debug_target(), 0).is_none());
+
+    // Neither the partially built tally nor the second key has a named binding yet.
+    let garbage = "parked-collection".repeat(64);
+    for _ in 0..256 {
+        drop(actor.root_string(&garbage, &cancel).unwrap());
+    }
+    let successor = source
+        .replace("key.n + value", "key.n + value + 100")
+        .replace("tally.total + 10", "tally.total + 99");
+    editor(&first, &lowering)(&shared, &successor);
+    assert!(done.complete(5).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    // The first put produced 23. The second uses the new +100, the caller keeps +10.
+    assert_eq!(
+        task.outcome().unwrap().result().unwrap(),
+        23 * 10 + 4 + 5 + 100 + 10 + 1
+    );
+    assert_eq!(actor.call(writes, ()).unwrap(), 3);
+}
+
+#[test]
 fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();

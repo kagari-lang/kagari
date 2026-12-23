@@ -1,0 +1,3 @@
+fn f() {
+    pkg::Map<K, Vec<V>>::[key(): Vec::[value; count()], other: Self::[]][key()]
+}

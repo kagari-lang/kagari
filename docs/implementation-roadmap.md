@@ -164,7 +164,7 @@ The checked source-to-MIR/bytecode pipeline, source-free loading, explicit nativ
 registration, nominal enums/propagation, runtime-owned roots, pinned reload,
 typed host access and host-driven async execution are implemented. Builtin `[T]`
 arrays have construction-time fixed length. The [authored language core](../library/core/)
-provides 26 language protocols, twelve ordinary traits, `Option` and `Result` without
+provides 30 language protocols, twelve ordinary traits, `Option` and `Result` without
 stdlib. `Iterable` supplies `iter`; `Iterator` supplies lazy adapters and terminals.
 Third-party collections can support direct `for` and `collect` with their own storage.
 Native operations require a matching installed provider, not just a declaration.
@@ -5734,6 +5734,26 @@ load and staging targets. The [remaining small-input work](bytecode-size-and-loa
 is to locate the SDK and Runtime contribution to the Core and Host
 latency differences before changing caching or delivery policy.
 
+## Collection construction and large functions
+
+[Typed literals](spec/collection-access.md#construction) use ordinary calls
+through four Core protocols. The [measurements](performance-baseline.md#typed-collection-literals-on-windows-x64)
+separate the cost of an extra Script call from the memory cost of staging
+an array. Keep explicit insertion semantics for arbitrary implementations,
+including callbacks, cancellation, partial effects and replacement across
+reload. There is no packed KBC column, public data handle or special Buffer
+initialization path. Revisit bulk construction only with separate evidence
+for the copy and a local ownership proof.
+
+The compiler follow-up belongs to the existing analysis owners. Reproduce
+10,000 pairs with identical inputs for a literal, repeated explicit calls
+and a pair array. Measure retained bytes and live slots per function before
+and after scalar CSE with a controlled pass comparison. Explicit calls hit
+the MIR budget at re-verification. The array fails earlier. Check the native
+SSA work budget separately for the 4,096-pair array. Preserve both guards.
+The focused source, stripped VM/JIT, split-package, KAPP and Windows AOT
+samples leave exhaustive platform and feature coverage to CI.
+
 ## Other queued designs
 
 These are proposals, not active execution plans. Activation and exact sequencing
@@ -5741,7 +5761,6 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 | Track | Scope and dependencies |
 | --- | --- |
-| [Explicitly typed collection literals](collection-literals-plan.md) | Queued language and Std feature for `Vec::[...]`, keyed entries, empty and repeated construction through user-implementable protocols. Independent of NA, VL, W, Iterator Route B and the resource policy rollout. Measure construction and code size within the feature. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work

@@ -369,6 +369,10 @@ pub enum SyntaxKind {
     TupleExpr,
     /// An array list or repeated-element array expression. See [`ArrayExpr`](crate::ast::expr::ArrayExpr).
     ArrayExpr,
+    /// A type path and bracketed collection. See [`CollectionExpr`](crate::ast::expr::CollectionExpr).
+    CollectionExpr,
+    /// A key and value in a [`CollectionEntry`](crate::ast::expr::CollectionEntry).
+    CollectionEntry,
     /// An ordinary String with text tokens and name holes. See [`InterpolatedString`](crate::ast::expr::InterpolatedString).
     InterpolatedString,
     /// One expression hole, optionally requesting debug formatting with `:?`. See [`Interpolation`](crate::ast::expr::Interpolation).

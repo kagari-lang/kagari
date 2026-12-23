@@ -2,10 +2,87 @@ use crate::tests::{common, standard};
 use kagari_bytecode::word::{Opcode, Operands};
 use kagari_exec::{abi::representation::ValueType, exec_types::GeneratedEntry, ids::FunctionRef};
 use kagari_mir::{
-    instruction::{Instruction, OperationResult, Terminator},
+    instruction::{CallTarget, Constant, Instruction, OperationResult, Terminator},
     verify::MirVerificationErrorKind,
 };
 use kagari_types::scalar::BuiltinType;
+
+#[test]
+fn collection_calls_preserve_item_origins_and_only_the_reachable_prefix() {
+    let source = include_str!("../../../tests/fixtures/lowering/collection-calls.kgr");
+    let mir = common::mir_ok(source);
+    let root = mir
+        .modules()
+        .iter()
+        .find(|m| &m.identity == mir.root())
+        .unwrap();
+    let calls = |name: &str| {
+        let function = root
+            .functions
+            .iter()
+            .find(|f| f.instance.declaration.name() == Some(name))
+            .unwrap();
+        let mut calls = Vec::new();
+        let mut counts = Vec::new();
+        for block in &function.blocks {
+            for (inst, span) in block.instructions.iter().zip(&block.instruction_spans) {
+                match inst {
+                    Instruction::LoadConst {
+                        constant: Constant::U64(count),
+                        ..
+                    } => counts.push(*count),
+                    Instruction::Call {
+                        callee: CallTarget::Function(id),
+                        dst,
+                        ..
+                    } => {
+                        let method = root.functions[id.index()]
+                            .instance
+                            .declaration
+                            .name()
+                            .unwrap();
+                        if matches!(method, "append" | "put") {
+                            assert_eq!(*dst, OperationResult::DiscardUnit);
+                        }
+                        calls.push((method, &source[span.start..span.end]));
+                    }
+                    Instruction::MakeTuple { .. }
+                    | Instruction::MakeArray { .. }
+                    | Instruction::RepeatArray { .. } => {
+                        panic!("unexpected intermediate aggregate in {name}");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (counts, calls)
+    };
+    assert_eq!(
+        calls("rows"),
+        (
+            vec![2],
+            vec![
+                ("begin_literal", "C"),
+                ("put", "key: value"),
+                ("put", "key: value")
+            ]
+        )
+    );
+    assert_eq!(calls("copies"), (vec![0], vec![("from_repeat", "C")]));
+    assert_eq!(
+        calls("interrupted"),
+        (
+            vec![3],
+            vec![("begin_literal", "Tally<i32>"), ("append", "1")]
+        )
+    );
+    // The count exits, so the factory's unconstrained Tally<T> needs no instantiation.
+    assert_eq!(
+        calls("skipped"),
+        (vec![], vec![("interrupted", "interrupted()")])
+    );
+    common::source_free_compact(&mir, &Default::default());
+}
 
 #[test]
 fn unit_callable_bridge_forwards_completion_not_an_unrelated_unit() {

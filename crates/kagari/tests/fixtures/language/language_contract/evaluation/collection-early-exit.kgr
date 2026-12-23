@@ -1,0 +1,46 @@
+use core::ops::{CollectionLiteral, FromElements};
+use std::io::print;
+
+struct Log {
+    var total: i32,
+}
+
+static var PUBLISHED: Log = Log { total: 0 };
+
+impl CollectionLiteral for Log {
+    fn begin_literal(hint: u64) -> Self {
+        print("begin");
+        PUBLISHED = Log { total: hint as i32 };
+        PUBLISHED
+    }
+}
+
+impl FromElements for Log {
+    type Element = i32;
+
+    fn append(self, item: i32) {
+        print("append");
+        self.total += item;
+    }
+}
+
+struct State {
+    var dst: Log,
+}
+
+fn item(v: Option<i32>) -> Option<i32> {
+    print("item");
+    v
+}
+
+fn build(state: State) -> Option<i32> {
+    state.dst = Log::[item(Some(1))?, item(None)?, item(Some(3))?];
+    Some(0)
+}
+
+fn main() -> i32 {
+    val state = State { dst: Log { total: 42 } };
+    assert(build(state) == None);
+    assert(PUBLISHED.total == 4);
+    state.dst.total
+}

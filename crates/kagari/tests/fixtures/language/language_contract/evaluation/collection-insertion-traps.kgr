@@ -1,0 +1,45 @@
+use core::ops::{CollectionLiteral, FromEntries};
+use std::io::print;
+use observe as test;
+
+static val MEMORY: [i32] = test::vector();
+
+pub fn committed() -> i32 {
+    MEMORY[0]
+}
+
+struct Log {
+    val data: [i32],
+}
+
+impl CollectionLiteral for Log {
+    fn begin_literal(hint: u64) -> Self {
+        print("begin");
+        assert(hint == 3u64);
+        Log { data: MEMORY }
+    }
+}
+
+impl FromEntries for Log {
+    type Key = u64;
+    type Value = i32;
+
+    fn put(self, key: u64, value: i32) {
+        print("put");
+        self.data[key] = value;
+    }
+}
+
+fn key(k: u64) -> u64 {
+    print("key");
+    k
+}
+
+fn value(v: i32) -> i32 {
+    print("value");
+    v
+}
+
+fn main() {
+    val items = Log::[key(0): value(42), key(3): value(0), key(0): value(1)];
+}

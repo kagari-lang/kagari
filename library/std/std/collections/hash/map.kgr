@@ -18,6 +18,8 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
+use core::ops::{CollectionLiteral, FromEntries};
+
 use core::option::{Option, Some, None};
 
 /// A shared table that maps each distinct key to one value.
@@ -328,6 +330,22 @@ impl<K, V> MutableMap<K, V> for HashMap<K, V> where K: Eq + Hash {
 
     fn clear(self) {
         self.table.clear();
+    }
+}
+
+impl<K, V> CollectionLiteral for HashMap<K, V> where K: Eq + Hash {
+    fn begin_literal(hint: u64) -> Self {
+        HashMap::with_capacity(hint)
+    }
+}
+
+impl<K, V> FromEntries for HashMap<K, V> where K: Eq + Hash {
+    type Key = K;
+
+    type Value = V;
+
+    fn put(self, key: K, value: V) {
+        self.insert(key, value);
     }
 }
 

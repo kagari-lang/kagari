@@ -3,13 +3,15 @@
 use crate::{
     hir::{
         expr::{
-            ClosureParam, Condition, FieldInit, LoweredExpr, LoweredExprPath, MatchArm,
+            ClosureParam, CollectionForm, Condition, FieldInit, LoweredExpr, LoweredExprPath,
+            MatchArm,
             literal::{Literal, LiteralKind},
             ops::PrefixOp,
         },
         ids::ExprId,
         path::Path,
         pattern::LoweredPattern,
+        ty::LoweredType,
     },
     lower::{
         context::{Lowerer, lower_binary_op, syntax_span, token_span},
@@ -377,6 +379,50 @@ impl Lowerer {
                     .map(|expr| self.lower_expr(&expr))
                     .collect::<SmallVec<[_; 4]>>(),
             ),
+            ExprView::CollectionExpr(node) => {
+                let target = if let Some(path) = node.path() {
+                    let kind = match path.generic_args() {
+                        Some(args) => self.applied_type_kind(path.path(), args),
+                        None => LoweredType::Named(lower_path(path.path())),
+                    };
+                    self.alloc_type(syntax_span(&path), kind)
+                } else {
+                    self.synthetic_named_type("<missing>")
+                };
+                let mut operands = SmallVec::new();
+                let mut push = |operand: Option<ExprView<'_>>| {
+                    operands.push(
+                        operand
+                            .map(|e| self.lower_expr(&e))
+                            .unwrap_or_else(|| self.missing_expr()),
+                    );
+                };
+                let form = if node.is_repeat() {
+                    push(node.repeat_value());
+                    push(node.repeat_count());
+                    CollectionForm::Repeat
+                } else if node.is_entries() {
+                    for entry in node.entries() {
+                        push(entry.key());
+                        push(entry.value());
+                    }
+                    CollectionForm::Entries
+                } else {
+                    for item in node.elements() {
+                        push(Some(item));
+                    }
+                    if operands.is_empty() {
+                        CollectionForm::Empty
+                    } else {
+                        CollectionForm::Elements
+                    }
+                };
+                LoweredExpr::Collection {
+                    target,
+                    form,
+                    operands,
+                }
+            }
             ExprView::ArrayExpr(array) if array.is_repeat() => {
                 let mut elements = array.elements();
                 let value = elements

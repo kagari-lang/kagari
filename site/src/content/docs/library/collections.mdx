@@ -31,10 +31,37 @@ a loop reads the existing array without copying it. For custom storage,
 The Script container tracks its live elements and can keep a separate
 `alloc::buffer::Guard` to protect accesses across callbacks.
 
-For empty storage, use `Vec::new()`, `HashMap::new()` or `HashSet::new()`, with a
-type annotation or explicit type arguments when the element types are otherwise
-unknown. Interfaces do not have constructors that secretly choose storage. There
-is no map/set literal syntax.
+## Construct a collection
+
+Put the target type before `::[` to choose the container. With
+`use std::collections::{HashMap, HashSet, VecDeque};` in scope, try these
+expressions inside a function.
+
+```kagari
+val numbers: Vec<i64> = Vec::[20, 22];
+val queue = VecDeque::[1, 2, 3];
+val teams = HashMap::["red": Vec::[20], "blue": Vec::[22]];
+val ids = HashSet::[20, 20, 22];
+val empty = HashMap<String, i32>::[];
+val zeros = Vec::[0; 4];
+```
+
+An empty collection needs its type arguments from the target or a surrounding
+annotation. For example, `val empty: Vec<i32> = Vec::[];` works too.
+
+Each item is inserted before the next expression runs. A map evaluates a key
+before its value. Equivalent keys preserve the original key and the last
+value. The set above has two members. If an insertion fails, later expressions
+do not run.
+
+Repeat evaluates the first expression once even at a count of zero. With
+`Vec::[make_cell(); 4]` all four positions refer to the same cell. For four
+independent calls, use `Vec::from_fn(4, |i| make_cell())`.
+
+Custom containers can implement the
+<a href={source('library/core/core/ops.kgr')}>Core construction protocols</a>.
+`CollectionLiteral` supplies the empty constructor. Add `FromElements` for
+elements, `FromEntries` for pairs and `FromRepeat` for repetition.
 
 ## Give a reader a live view
 

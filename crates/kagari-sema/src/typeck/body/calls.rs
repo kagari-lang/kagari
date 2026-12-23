@@ -526,7 +526,7 @@ impl<'a> BodyChecker<'a> {
         argument: Option<&(ExprId, Ty)>,
         parameter: Option<SelectedParameter<'_>>,
     ) {
-        let Some((arg_expr, found)) = argument else {
+        let Some(arg @ (arg_expr, _)) = argument else {
             return;
         };
         let Ok(completes) = completion::expr_can_complete(
@@ -541,6 +541,17 @@ impl<'a> BodyChecker<'a> {
         if !completes {
             return;
         }
+        self.check_completed_argument(function_name, parameter_name, expected, arg, parameter);
+    }
+
+    pub(super) fn check_completed_argument(
+        &mut self,
+        function_name: &str,
+        parameter_name: &str,
+        expected: &Ty,
+        (arg_expr, found): &(ExprId, Ty),
+        parameter: Option<SelectedParameter<'_>>,
+    ) {
         self.constrain_types(expected, found);
         if self.conflicts(found, expected) {
             let site = self.argument_conflict_site(*arg_expr, expected, found);

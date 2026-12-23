@@ -36,8 +36,8 @@ between Array and either Vec or List. A new collection has independent storage
 and shares referenced element objects. Vec preserves order and duplicates; HashSet applies
 its checked Eq/Hash implementations and has unspecified traversal order.
 
-Core does not install these classes. Interfaces provide no implicit
-constructors, and there is no map/set literal syntax.
+Core defines [construction protocols](#construction). Std supplies the
+concrete containers. An interface does not select a default constructor.
 
 Other Script containers can choose their own layout, membership rules and
 cursor policy without changing the compiler, VM or Rust provider inventory.
@@ -379,6 +379,61 @@ progress. The concrete cursor owns reentry and structural invalidation.
 See [standard declarations](standard-declarations.md).
 
 ## Construction
+
+A [collection expression](syntax.md) names its target and selects static
+members of the canonical [Core protocols](../../library/core/core/ops.kgr).
+An inherent method or a same-named trait cannot redirect the operation.
+The protocol names themselves require the usual imports when written as bounds.
+
+| Form | Required protocol | Operation | Std targets |
+| --- | --- | --- | --- |
+| `C::[]` | `CollectionLiteral` | `begin_literal(0u64)` | All four |
+| `C::[x, y]` | `FromElements: CollectionLiteral` | Begin, then `append` each `Element` | Vec, VecDeque, HashSet |
+| `M::[k: v]` | `FromEntries: CollectionLiteral` | Begin, then `put` each `Key` and `Value` | HashMap |
+| `C::[x; n]` | `FromRepeat: FromElements` | `from_repeat(x, n)` with inherited `Element` | Vec |
+
+```kgr
+val numbers: Vec<i64> = Vec::[1, 2, 3];
+val teams = HashMap::["red": Vec::[1, 2], "blue": Vec::[3]];
+val empty = HashMap<String, i32>::[];
+val ids = HashSet::[1, 1, 2];
+```
+
+The written type arguments or a matching expected result supply operand
+context before numeric defaulting. A unique implementation header may
+relate a parameter directly to an input type. All implementation bounds
+must hold on the resulting type. An interface specified by the target or
+an associated input declaration can provide a [conversion context](traits.md#accepted-interface-conversion-context).
+An interface inferred from a sibling element cannot authorize implicit
+boxing. For example, `teams` above has type
+`HashMap<String, Vec<i32>>`. The checker does not guess the receiver by
+inverting arbitrary associated types. An unconstrained `Vec::[]` needs an
+annotation. Generic aliases require explicit arguments. Only reachable,
+normally completing inputs contribute to receiver inference. For lists the
+constructor runs before the first operand, so its target must be known even
+if an operand exits early. A repeat whose operand always exits follows the
+ordinary call rule. Explicit bounds still apply, but the skipped factory
+does not require inference of missing type arguments.
+
+For an empty or ordinary list, `begin_literal` returns a fresh empty
+collection. Its `u64` hint counts written items or pairs before duplicate
+handling. Std uses `with_capacity`. A custom implementation may ignore
+the hint. Each operand runs once in source order. Thus
+`M::[a(): b(), c(): d()]` runs the constructor with hint two, then
+`a`, `b`, `put`, `c`, `d`, `put`. Each insertion mutates the same receiver
+and returns unit. A trap or early exit skips all later steps and leaves
+prior effects observable, including through published aliases. Calls
+follow ordinary [reload selection](module-activation.md#live-installations-and-call-selection).
+A failed construction never commits the enclosing assignment.
+
+Vec and VecDeque preserve order. HashSet retains the first equal member.
+HashMap retains the original key and the last value. Every insertion observes
+the ordinary callback, reentry and replacement rules, including duplicate keys.
+
+Repeat evaluates its value first and its `u64` count second, each once
+even for zero. It calls only the repeat factory and returns fresh storage
+with shared references in repeated positions. Use `Vec::from_fn` to
+evaluate a callback separately per index.
 
 Use `Vec::new`, `VecDeque::new`, `HashMap::new` or `HashSet::new` for empty storage. Context or
 explicit type arguments supply otherwise unknown element types. Interfaces do not

@@ -2,8 +2,8 @@
 
 use crate::hir::{
     expr::{
-        CallTypeArgs, ClosureParam, ClosureParams, Condition, ExprKind, ExprList, ExprPath,
-        ExprView, FieldInit, FieldInits, MatchArm, MatchArms,
+        CallTypeArgs, ClosureParam, ClosureParams, CollectionForm, Condition, ExprKind, ExprList,
+        ExprPath, ExprView, FieldInit, FieldInits, MatchArm, MatchArms,
         literal::Literal,
         ops::{BinaryOp, PrefixOp},
     },
@@ -284,6 +284,15 @@ impl ExprPools {
             } => ExprKind::Array {
                 elements: links(elements),
                 element_type,
+            },
+            Expr::Collection {
+                target,
+                form,
+                operands,
+            } => ExprKind::Collection {
+                target: qualify_type(id, target),
+                form,
+                operands: links(operands),
             },
             Expr::ArrayRepeat { value, count } => ExprKind::ArrayRepeat {
                 value: expr(value),

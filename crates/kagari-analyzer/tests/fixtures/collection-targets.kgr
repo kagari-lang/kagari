@@ -1,0 +1,6 @@
+use std::collections::Vec as Sequence;
+
+fn collect(value: i32) -> Vec<i32> {
+    val row = std::collections::Vec<i32>::[value; 1];
+    Sequence::[row[0], value]
+}

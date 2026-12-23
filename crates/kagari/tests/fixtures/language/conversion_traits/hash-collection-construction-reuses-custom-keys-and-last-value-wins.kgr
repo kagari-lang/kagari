@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 struct Key {
     val number: i32,
-    val observed: Vec<bool>
+    val observed: Vec<bool>,
+    val serial: i32,
 }
 
 impl PartialEq for Key {
@@ -18,7 +19,11 @@ impl Eq for Key {}
 
 impl Hash for Key {
     fn hash(self) -> i64 {
-        self.observed[0] = true;
+        if !self.observed[0] {
+            self.observed[0] = true;
+            // Reenter the same protocol while the outer insertion is probing.
+            assert(HashSet::[self].len() == 1u64);
+        }
         7
     }
 }
@@ -29,9 +34,25 @@ fn keys<I: Iterable<Item = Key>>(source: I) -> HashSet<Key> {
 
 fn main() -> i32 {
     val observed = Vec::from([false, false]);
-    val a = Key { number: 1, observed };
-    val b = Key { number: 1, observed };
-    val c = Key { number: 2, observed };
+    val a = Key { number: 1, observed, serial: 0 };
+    val b = Key { number: 1, observed, serial: 1 };
+    val c = Key { number: 2, observed, serial: 2 };
+    val set = HashSet::[a, b];
+    assert(observed[0] && observed[1]);
+    observed[0] = false;
+    observed[1] = false;
+    val map = HashMap::[a: Vec::[10], b: Vec::[42]];
+    if set.len() != 1u64 || map.len() != 1u64 || !observed[0] || !observed[1] {
+        return 0;
+    }
+    for key in set {
+        assert(key.serial == 0);
+    }
+    for (key, values) in map {
+        assert(key.serial == 0 && values[0] == 42);
+    }
+    observed[0] = false;
+    observed[1] = false;
     val source = Vec::from([a, b, c]);
     val unique = keys(source.iter().map(|key| key));
     if unique.len() != 2u64 || !observed[0] || !observed[1] {
@@ -40,9 +61,11 @@ fn main() -> i32 {
     source.push(c);
     observed[0] = false;
     observed[1] = false;
-    val mapped: HashMap<Key, Vec<i32>> = [
-        (a, Vec::from([10])), (b, Vec::from([42])), (c, Vec::from([20]))
-    ].iter().filter(|pair| true).collect();
+    val mapped: HashMap<Key, Vec<i32>> =
+        [(a, Vec::from([10])), (b, Vec::from([42])), (c, Vec::from([20]))]
+            .iter()
+            .filter(|pair| true)
+            .collect();
     if mapped.len() != 2u64 || !observed[0] || !observed[1] {
         return 0;
     }
@@ -54,7 +77,7 @@ fn main() -> i32 {
         },
         None => {
             return 0;
-        }
+        },
     };
     val indexed: HashMap<u64, i32> = [10, 20].iter().enumerate().collect();
     if indexed.get(1u64) != Some(20) {
@@ -69,6 +92,6 @@ fn main() -> i32 {
     }
     match mapped.get(b) {
         Some(value) => value[0],
-        None => 0
+        None => 0,
     }
 }

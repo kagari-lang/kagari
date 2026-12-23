@@ -20047,3 +20047,82 @@ prepared instructions and 12.75 MiB of function boxes. Some of those
 57.09 MiB may still serve other consumers. The study covers one short
 execution per process. Long-running application heaps and retained reload
 generations remain separate [measurement tasks](implementation-roadmap.md#cross-layer-audit-follow-ups).
+
+### Typed collection literals on Windows x64
+
+This sample covers the [ordinary four-protocol implementation](spec/collection-access.md#construction).
+Windows x64, i9-12900K, 64 GiB, Rust 1.100.1, workspace dev profile,
+default parallelism, no standalone incremental cache, OS cache uncontrolled.
+The CLI builds used default features except where noted. The probe ran during
+integration before the last interface-inference refinement. Rebuilding all 15 successful scalar workloads with
+the final compiler at `2aeb27b10` produced byte-identical KBC files. These are observations from one
+machine, with concurrent build activity, unsuitable for performance gates.
+
+Generate a single `main` with decimal i32 values `v(i) = (7919 * i + 19) % 10007`
+for `0 <= i < N`. For Vec, compare `Vec::[...]`, `with_capacity(N)` plus
+one push per value and `Vec::from([...])`. For HashMap, use keys `i` with
+those same values, comparing a literal, preallocated insert and
+`from_entries` on an array of pairs. Give each binding its concrete type.
+Repeat uses `Vec::[42; N]`. In every program assert length and check
+each `get` against `Some(expected)` in a final loop. Measurements include
+these checks. Keep the official benchmark workloads unchanged.
+
+Build with `kgc probe.kgr --single-file --profile release --std collections`.
+Read main with `kg inspect probe.kbc --list-functions` and run the KBC.
+DLL bytes cover the complete Windows Cranelift bundle library built separately
+with `kg build --aot --release` and the Rust toolchain's lld-link. Confirm
+the native entry with `kg run --aot`. KBC sizes include path-dependent
+identity metadata. Before and after MIR traces use `KAGARI_DEV_MIR=main`.
+Compact and MIR contain ordinary call sites. Native inlining choices are
+downstream of both. No isolated native inlining A/B was run.
+
+| Program | N | Main instructions / words | KBC bytes | DLL bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Vec literal | 10,000 | 40,029 / 50,042 | 296,547 | 545,280 |
+| Vec push | 10,000 | 40,029 / 50,042 | 359,649 | 545,280 |
+| Vec from | 10,000 | 20,030 / 39,807 | 256,813 | 141,824 |
+| Vec repeat | 16 | 30 / 42 | 20,645 | 31,744 |
+| Vec repeat | 10,000 | 30 / 42 | 20,651 | 31,744 |
+| Map literal | 4,096 | 22,931 / 42,849 | 232,117 | 303,616 |
+| Map insert | 4,096 | 22,931 / 42,849 | 235,839 | 303,616 |
+| Map from_entries | 4,096 | 18,836 / 38,741 | 234,765 | SSA work budget exceeded |
+| Map literal | 10,000 | 50,035 / 99,332 | 498,414 | 688,640 |
+
+For the 10,000-item Vec and Map literals, compiler process peak working
+sets were 52.4 and 105.5 MiB. `KAGARI_OBSERVE` reported 721 and 781 ms
+in `kgc.compile`, including 341/342 ms in checking and 249/296 ms in
+lowering. Stripped KBC decoding and verification took 11.2 and 14.8 ms
+in one separate SDK load. Reuse the linked program and time only
+`run_entry` with a fresh actor per sample, three warmups and eleven
+measured runs in the dev SDK with `stdlib`. Count interpreter entries
+on a separate run. Collect managed allocation and GC totals in a separate
+CLI build with `kagari-runtime/jit-dump` and `KAGARI_JIT_METRICS=1`.
+
+| Program | N | Median ms | Interpreter entries | Managed objects / bytes | GC cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vec literal | 10,000 | 8.38 | 80,008 | 3 / 40,072 | 0 |
+| Vec push | 10,000 | 7.32 | 70,007 | 3 / 40,072 | 0 |
+| Vec from | 10,000 | 4.50 | 40,007 | 4 / 80,080 | 0 |
+| Vec repeat | 10,000 | 4.11 | 40,007 | 3 / 40,072 | 0 |
+| Map literal | 4,096 | 10.01 | 53,258 | 4,102 / 254,072 | 0 |
+| Map insert | 4,096 | 9.58 | 49,161 | 4,102 / 254,072 | 0 |
+| Map from_entries | 4,096 | 14.67 | 61,459 | 8,229 / 541,984 | 2 |
+| Map literal | 10,000 | 29.61 | 130,010 | 10,006 / 565,880 | 2 |
+
+For 16 values, the respective Vec medians were 14.7, 13.5 and 9.2 µs.
+The Map medians were 39.5, 37.5 and 57.0 µs. A separate nested Map and
+shared Vec repeat ran from a source-free KAPP and a native bundle.
+The literal saves the array and its second set of 10,000 i32 slots.
+The explicit Vec factory reads each array slot and writes each Buffer slot.
+The literal adds one constructor wrapper and one insertion wrapper per item
+over explicit push. Neither the entry counts nor the timings isolate the
+cost of copying. No bulk optimization follows from this comparison.
+
+At 10,000 pairs the two explicit Map controls still fail the 64 MiB
+[retained analysis limit](../crates/kagari-mir/src/verify/analysis.rs).
+An explicit `put` per pair fails too. The literal reuses one receiver
+temporary, while explicit calls load a local receiver each time before
+optimization. Its successful run still reused 9,995 constants across
+the optimized module. The exact contribution of scalar reuse requires
+a separate [controlled comparison](implementation-roadmap.md#collection-construction-and-large-functions).
+These are input-specific results, not a general capacity guarantee.

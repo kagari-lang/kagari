@@ -10,7 +10,7 @@ use crate::{
     typeck::{
         scalar::ScalarValue,
         table::{
-            ResolvedAssociatedConst, ResolvedCall, ResolvedEnumConstructor,
+            ResolvedAssociatedConst, ResolvedCall, ResolvedCollection, ResolvedEnumConstructor,
             ResolvedInterfaceCoercion, ResolvedIteration, ResolvedStructInit,
             propagation::ResolvedPropagation,
         },
@@ -46,6 +46,8 @@ pub struct ExpressionFacts<'a> {
     pub associated_constant: Option<&'a ResolvedAssociatedConst>,
     /// Selected branch/residual contracts for `?`.
     pub propagation: Option<ResolvedPropagation>,
+    /// The collection receiver and its selected static contracts.
+    pub collection: Option<&'a ResolvedCollection>,
     /// Iterable/Iterator contracts recorded on the `for` iterable expression.
     pub iteration: Option<&'a ResolvedIteration>,
     /// Semantic receiver of a protocol application, which can differ from its operand type.
@@ -104,6 +106,7 @@ impl<'a> CheckedBodyInput<'a> {
             enumeration: self.types.enum_constructor(id),
             associated_constant: self.types.associated_const(id),
             propagation: self.types.propagation(id),
+            collection: self.types.collection(id),
             iteration: self.types.iteration(id),
             protocol_receiver: self.types.protocol_receiver(id),
             callable_conversion: self.types.callable_coercion(id),

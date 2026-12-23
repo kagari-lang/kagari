@@ -1,0 +1,28 @@
+use core::ops::FromRepeat;
+use std::io::print;
+
+struct Cell {
+    var n: i32,
+}
+
+fn cell() -> Cell {
+    print("value");
+    Cell { n: 1 }
+}
+
+fn count(n: u64) -> u64 {
+    print("count");
+    n
+}
+
+fn repeat<C: FromRepeat>(item: C::Element, n: u64) -> C {
+    C::[item; n]
+}
+
+fn main() -> i32 {
+    val empty = Vec::[cell(); count(0)];
+    assert(empty.is_empty());
+    val cells: Vec<Cell> = repeat(cell(), count(2));
+    cells[0].n = 42;
+    cells[1].n
+}

@@ -10,7 +10,10 @@ use crate::{
 };
 use kagari_hir::hir::{
     expr::{ClosureParams, ExprKind, ExprView},
-    ids::{BlockId, BodyOwner, ExprId, HirOwner, LocalId, LoweringId, PatternId, PlaceId, StmtId},
+    ids::{
+        BlockId, BodyOwner, ExprId, HirOwner, LocalId, LoweringId, PatternId, PlaceId, StmtId,
+        TypeRefId,
+    },
     item::{Module, function::Param},
     nodes::{BodyRoot as HirBodyRoot, HirNodes, Local},
     pattern::PatternView,
@@ -204,6 +207,12 @@ impl<'a> CheckedBodyInput<'a> {
     pub fn local(self, id: LocalId) -> Option<Local<'a>> {
         self.owns(id.arena(), id.owner()).then_some(())?;
         Some(self.nodes.try_local(id)?.0)
+    }
+
+    /// Returns the source extent of a type written in this body.
+    pub fn type_ref_span(self, id: TypeRefId) -> Option<Span> {
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_type_ref_span(id)
     }
 
     /// Returns the original source extent of an expression in this body.

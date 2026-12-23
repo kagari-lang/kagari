@@ -16,6 +16,8 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
+use core::ops::{CollectionLiteral, FromElements};
+
 use core::option::{Option, Some, None};
 
 /// A shared set that keeps one representative of each equal value.
@@ -241,6 +243,20 @@ impl<T> MutableSet<T> for HashSet<T> where T: Eq + Hash {
 
     fn clear(self) {
         self.table.clear();
+    }
+}
+
+impl<T> CollectionLiteral for HashSet<T> where T: Eq + Hash {
+    fn begin_literal(hint: u64) -> Self {
+        HashSet::with_capacity(hint)
+    }
+}
+
+impl<T> FromElements for HashSet<T> where T: Eq + Hash {
+    type Element = T;
+
+    fn append(self, item: T) {
+        self.insert(item);
     }
 }
 

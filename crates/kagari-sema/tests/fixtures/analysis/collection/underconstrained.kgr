@@ -1,0 +1,31 @@
+use core::ops::{CollectionLiteral, FromElements, FromEntries};
+
+struct Bag<T> {}
+
+impl<T> CollectionLiteral for Bag<T> {
+    fn begin_literal(hint: u64) -> Self {
+        Bag<T> {}
+    }
+}
+
+impl<T> FromElements for Bag<T> {
+    type Element = i32;
+
+    fn append(self, item: i32) {}
+}
+
+impl FromEntries for Bag<i32> {
+    type Key = bool;
+
+    type Value = i32;
+
+    fn put(self, key: bool, value: i32) {}
+}
+
+impl FromEntries for Bag<bool> {
+    type Key = bool;
+
+    type Value = i32;
+
+    fn put(self, key: bool, value: i32) {}
+}

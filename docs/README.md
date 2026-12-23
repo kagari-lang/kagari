@@ -221,8 +221,9 @@ work and acceptance criteria.
   [NC06](implementation-roadmap.md#native-collections-final-acceptance) records
   the earlier Native implementation. The
   [Std expansion plan](stdlib-expansion-plan.md) owns new APIs and benchmark evidence.
-- [Explicitly typed collection literals](collection-literals-plan.md) are a
-  queued language feature with proposed Core protocols and Std constructors.
+- [Explicitly typed collection literals](spec/collection-access.md#construction)
+  support empty, element, entry and repeat forms. See the
+  [construction measurements](performance-baseline.md#typed-collection-literals-on-windows-x64).
 - [Interface type tests and downcast](interface-downcast-plan.md): DC01-DC04 are
   not started; recover concrete values through checked identity and lifetime
   contracts without introducing Any.

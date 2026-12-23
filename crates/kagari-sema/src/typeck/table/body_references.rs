@@ -77,6 +77,13 @@ impl BodyCheckResult {
             refs.definition(&propagation.failure_variant)?;
             refs.definition(&propagation.success_variant)?;
         }
+        for collection in self.collections.values() {
+            refs.record(&collection.receiver)?;
+            refs.record(&collection.constructor)?;
+            if let Some(insertion) = &collection.insertion {
+                refs.record(insertion)?;
+            }
+        }
         for iteration in self.iterations.values() {
             refs.record(&iteration.into_interface)?;
             refs.record(&iteration.iterator)?;

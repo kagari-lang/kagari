@@ -80,7 +80,7 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
             .unwrap();
         assert!(imported.insert(name, definition.clone()).is_none());
     }
-    assert_eq!(imported.len(), 35);
+    assert_eq!(imported.len(), 39);
     let catalog = root.aggregates.scope(&Default::default()).unwrap();
     for role in LangRole::ALL {
         let protocol = role.protocol();

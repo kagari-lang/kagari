@@ -44,6 +44,10 @@ pub enum Protocol {
     From,
     Try,
     FromResidual,
+    CollectionLiteral,
+    FromElements,
+    FromEntries,
+    FromRepeat,
 }
 
 impl Protocol {
@@ -71,7 +75,7 @@ impl Protocol {
             .expect("fixed protocol declaration identity")
     }
 
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 30] = [
         Self::Iterator,
         Self::Iterable,
         Self::PartialEq,
@@ -98,6 +102,10 @@ impl Protocol {
         Self::From,
         Self::Try,
         Self::FromResidual,
+        Self::CollectionLiteral,
+        Self::FromElements,
+        Self::FromEntries,
+        Self::FromRepeat,
     ];
 
     pub fn name(self) -> &'static str {
@@ -128,6 +136,10 @@ impl Protocol {
             Self::From => "From",
             Self::Try => "Try",
             Self::FromResidual => "FromResidual",
+            Self::CollectionLiteral => "CollectionLiteral",
+            Self::FromElements => "FromElements",
+            Self::FromEntries => "FromEntries",
+            Self::FromRepeat => "FromRepeat",
         }
     }
 
@@ -186,6 +198,10 @@ impl Protocol {
                 Self::From
                     | Self::Try
                     | Self::FromResidual
+                    | Self::CollectionLiteral
+                    | Self::FromElements
+                    | Self::FromEntries
+                    | Self::FromRepeat
                     | Self::Debug
                     | Self::Display
                     | Self::Hash

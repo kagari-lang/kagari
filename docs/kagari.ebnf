@@ -101,7 +101,7 @@ param               ::= IDENT ":" type ;
 
 return_type         ::= "->" type ;
 
-struct_decl         ::= "value"? "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
+struct_decl         ::= ("value")? "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
 
 field_list          ::= field ("," field)* (",")? ;
 
@@ -334,7 +334,8 @@ primary_expr        ::= literal
                       | qualified_type
                       | interpolated_string
                       | explicit_callable_path
-                      | async_block_expr ;
+                      | async_block_expr
+                      | collection_expr ;
 
 explicit_callable_path ::= path "::" generic_args ;
 
@@ -350,6 +351,11 @@ tuple_expr          ::= "(" expr "," expr_list? ")" ;
 expr_list           ::= expr ("," expr)* (",")? ;
 
 array_expr          ::= "[" (expr_list | expr ";" expr)? "]" ;
+
+collection_expr     ::= path generic_args? "::" "["
+                        (expr_list | entry_list | expr ";" expr)? "]" ;
+entry_list          ::= entry ("," entry)* (",")? ;
+entry               ::= expr ":" expr ;
 
 explicit_enum_path  ::= path generic_args "::" IDENT ;
 

@@ -1,0 +1,34 @@
+use core::ops::{CollectionLiteral, FromEntries};
+
+use std::collections::{HashMap, HashSet, List, VecDeque};
+
+struct Cell {}
+
+struct Rows<K> {}
+
+impl<K> CollectionLiteral for Rows<K> {
+    fn begin_literal(hint: u64) -> Self {
+        Rows<K> {}
+    }
+}
+
+impl<K> FromEntries for Rows<K> {
+    type Key = K;
+
+    type Value = List<i32>;
+
+    fn put(self, key: K, value: List<i32>) {}
+}
+
+fn wide() -> HashMap<String, Vec<i64>> {
+    HashMap::["red": Vec::[1, 2], "blue": Vec::[3]]
+}
+
+fn main() {
+    val teams = HashMap::["red": Vec::[1, 2], "blue": Vec::[3]];
+    val slots: Vec<Option<Cell>> = Vec::[None; 2];
+    val queue = VecDeque::[true];
+    val ids = HashSet::[1, 2];
+    val views: Vec<List<i32>> = Vec::[Vec<i32>::[1]];
+    val rows = Rows::[views[0]: Vec::new()];
+}

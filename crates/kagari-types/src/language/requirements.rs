@@ -48,7 +48,7 @@ pub fn companions(module: &ModuleIdentity) -> &'static [&'static str] {
     }
 }
 
-/// Exact portable header for arithmetic, propagation, and ordinary core conversions.
+/// Exact portable header for source operations and their Core companions.
 pub fn trait_shape_valid(owner: &DefinitionId, actual: &TraitDef) -> bool {
     check(owner, actual) == Some(true)
 }
@@ -70,7 +70,18 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     }
     let generic = !matches!(
         name,
-        "Try" | "Neg" | "Not" | "Default" | "Debug" | "Display" | "Hash" | "FromStr"
+        "Try"
+            | "Neg"
+            | "Not"
+            | "Default"
+            | "Debug"
+            | "Display"
+            | "Hash"
+            | "FromStr"
+            | "CollectionLiteral"
+            | "FromElements"
+            | "FromEntries"
+            | "FromRepeat"
     );
     let param = GenericParam {
         owner: owner.into(),
@@ -94,18 +105,24 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
         associated_types: Default::default(),
     };
     let this = Ty::self_type(owner.clone());
-    let projection = |name| {
+    let projection_of = |source: &NominalTy, name| {
         Some(Ty::new(TyKind::Projection {
             receiver: Box::new(this.clone()),
-            interface: Box::new(interface.clone()),
-            member: owner.child(DefinitionKind::AssociatedType, name, 0).ok()?,
+            interface: Box::new(source.clone()),
+            member: source
+                .declaration
+                .child(DefinitionKind::AssociatedType, name, 0)
+                .ok()?,
             arguments: vec![],
         }))
     };
+    let projection = |name| projection_of(&interface, name);
     let associated: &[&str] = match name {
         "Try" => &["Output", "Residual"],
         "TryFrom" | "TryInto" => &["Error"],
         "FromStr" => &["Err"],
+        "FromElements" => &["Element"],
+        "FromEntries" => &["Key", "Value"],
         _ if role.is_some_and(Protocol::operator) => &["Output"],
         _ => &[],
     };
@@ -151,7 +168,17 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
                 && method(1, "branch", &[("self", this)], &flow),
         );
     }
-    if !actual.supertraits.is_empty() {
+    let parent = match name {
+        "FromElements" | "FromEntries" => Some(Protocol::CollectionLiteral),
+        "FromRepeat" => Some(Protocol::FromElements),
+        _ => None,
+    }
+    .map(|protocol| NominalTy {
+        declaration: protocol.definition(),
+        arguments: vec![],
+        associated_types: Default::default(),
+    });
+    if actual.supertraits != parent.as_slice() {
         return None;
     }
     if name == "RangeBounds" {
@@ -168,6 +195,33 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
         );
     }
     let (selector, params, result) = match name {
+        "CollectionLiteral" => (
+            "begin_literal",
+            vec![("hint", Ty::builtin(BuiltinType::U64))],
+            this,
+        ),
+        "FromElements" => (
+            "append",
+            vec![("self", this.clone()), ("item", projection("Element")?)],
+            Ty::builtin(BuiltinType::Unit),
+        ),
+        "FromEntries" => (
+            "put",
+            vec![
+                ("self", this.clone()),
+                ("key", projection("Key")?),
+                ("value", projection("Value")?),
+            ],
+            Ty::builtin(BuiltinType::Unit),
+        ),
+        "FromRepeat" => (
+            "from_repeat",
+            vec![
+                ("value", projection_of(parent.as_ref()?, "Element")?),
+                ("count", Ty::builtin(BuiltinType::U64)),
+            ],
+            this,
+        ),
         "Hash" => (
             HASH_METHOD,
             vec![("self", this)],

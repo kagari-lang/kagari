@@ -230,6 +230,15 @@ impl BodyBuilder {
                 elements: append(&mut pools.links, elements.into_iter().map(expr)),
                 element_type,
             },
+            LoweredExpr::Collection {
+                target,
+                form,
+                operands,
+            } => Expr::Collection {
+                target: ty(target),
+                form,
+                operands: append(&mut pools.links, operands.into_iter().map(expr)),
+            },
             LoweredExpr::ArrayRepeat { value, count } => Expr::ArrayRepeat {
                 value: expr(value),
                 count: expr(count),

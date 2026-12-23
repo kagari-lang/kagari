@@ -40,7 +40,7 @@ The table constructs the replacement result before committing the write.
 A discarded result uses the same single search. The
 [collection contract](../spec/collection-access.md#concrete-std-surface)
 covers receiver identity, cursor invalidation and callback behavior.
-[Literal construction](../collection-literals-plan.md) still has its own
+[Literal construction](../spec/collection-access.md#construction) has its own
 unit-returning append and put operations.
 
 ### Failures and extraction

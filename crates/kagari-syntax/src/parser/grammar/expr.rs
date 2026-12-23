@@ -1,18 +1,20 @@
 //! Precedence climbing, postfix ownership and explicit condition/string alternatives.
 
+mod brackets;
+
 use kagari_source::diagnostic::DiagnosticKind;
 
 use crate::{
     ast::{
         expr::{
-            AppliedPath, ArrayContents, ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BinaryOp,
-            BindingCondition, BlockExpr, BreakExpr, CallApplication, CallExpr, CastExpr,
-            ClosureExpr, ClosureParam, ClosureParamList, ClosureParams, Condition, ContinueExpr,
-            ElseClause, Expr, FieldExpr, FieldInit, FieldInitList, FieldValue, ForExpr,
-            FormatMarker, IfExpr, IndexExpr, InterpolatedString, Interpolation, Literal, LoopExpr,
-            MatchArm, MatchArmList, MatchExpr, MatchGuard, ParenExpr, PathExpr, PathMember,
-            PrefixExpr, PrefixOp, PropagateExpr, RangeExpr, RangeOp, ReturnExpr, StringPart,
-            StructEntry, StructExpr, StructUpdateBase, TupleExpr, WhileExpr,
+            AppliedPath, AsyncBlockExpr, AwaitExpr, BinaryExpr, BinaryOp, BindingCondition,
+            BlockExpr, BreakExpr, CallApplication, CallExpr, CastExpr, ClosureExpr, ClosureParam,
+            ClosureParamList, ClosureParams, Condition, ContinueExpr, ElseClause, Expr, FieldExpr,
+            FieldInit, FieldInitList, FieldValue, ForExpr, FormatMarker, IfExpr, IndexExpr,
+            InterpolatedString, Interpolation, Literal, LoopExpr, MatchArm, MatchArmList,
+            MatchExpr, MatchGuard, ParenExpr, PathExpr, PathMember, PrefixExpr, PrefixOp,
+            PropagateExpr, RangeExpr, RangeOp, ReturnExpr, StringPart, StructEntry, StructExpr,
+            StructUpdateBase, TupleExpr, WhileExpr,
         },
         format::{Options, Spec},
         site::{ListEntry, Required},
@@ -25,7 +27,7 @@ use crate::{
 
 impl Parser<'_> {
     pub(crate) fn expr_starts(&self) -> bool {
-        self.value_path_starts()
+        self.expr_path_starts()
             || matches!(
                 self.current_kind(),
                 TokenKind::Lt
@@ -468,7 +470,7 @@ impl Parser<'_> {
     fn parse_atom(&mut self) -> Built<Expr> {
         match self.current_kind() {
             TokenKind::Lt => self.parse_path_or_struct(),
-            _ if self.value_path_starts() => self.parse_path_or_struct(),
+            _ if self.expr_path_starts() => self.parse_path_or_struct(),
             TokenKind::Number
             | TokenKind::Float
             | TokenKind::String
@@ -595,7 +597,22 @@ impl Parser<'_> {
         }
     }
 
+    fn expr_path_starts(&self) -> bool {
+        self.value_path_starts()
+            || (self.at(TokenKind::SelfTypeKw)
+                && self.nth_nontrivia_kind(1) == Some(TokenKind::ColonColon)
+                && self.nth_nontrivia_kind(2) == Some(TokenKind::LBracket))
+    }
+
+    fn at_collection_suffix(&self) -> bool {
+        self.at(TokenKind::ColonColon) && self.nth_nontrivia_kind(1) == Some(TokenKind::LBracket)
+    }
+
     pub(crate) fn parse_path_expr(&mut self) -> Built<PathExpr> {
+        self.parse_path_with_suffix(false)
+    }
+
+    fn parse_path_with_suffix(&mut self, allow_collection: bool) -> Built<PathExpr> {
         if self.at(TokenKind::Lt) {
             let mark = self.begin();
             let (qualified, _) = self.parse_qualified_type();
@@ -622,10 +639,14 @@ impl Parser<'_> {
         if applied {
             let application_separator = if separator { Some(self.take()) } else { None };
             let (arguments, _) = self.parse_generic_arg_list();
-            let member = self.eat(TokenKind::ColonColon).map(|separator| PathMember {
-                separator,
-                name: self.parse_name(DiagnosticKind::ExpectedFunctionName),
-            });
+            let member = if allow_collection && !separator && self.at_collection_suffix() {
+                None
+            } else {
+                self.eat(TokenKind::ColonColon).map(|separator| PathMember {
+                    separator,
+                    name: self.parse_name(DiagnosticKind::ExpectedFunctionName),
+                })
+            };
             let site = self.end(mark);
             Built::present(
                 PathExpr::Applied(Box::new(AppliedPath {
@@ -644,7 +665,16 @@ impl Parser<'_> {
     }
 
     fn parse_path_or_struct(&mut self) -> Built<Expr> {
-        let path = self.parse_path_expr();
+        let path = self.parse_path_with_suffix(true);
+        if self.at_collection_suffix()
+            && match &path.node {
+                Required::Present(PathExpr::Plain(_)) => true,
+                Required::Present(PathExpr::Applied(path)) => path.member.is_none(),
+                _ => false,
+            }
+        {
+            return self.with_struct_literals(true, |parser| parser.parse_collection(path));
+        }
         let mut cursor = self.cursor();
         let generic_struct = self.allow_struct_literals
             && self.nth_nontrivia_kind_from(&mut cursor) == Some(TokenKind::Lt)
@@ -727,55 +757,6 @@ impl Parser<'_> {
                 )
             }
         }
-    }
-
-    fn parse_array(&mut self) -> Built<Expr> {
-        let mark = self.begin();
-        let open = self.take();
-        let first = (!self.at(TokenKind::RBracket)).then(|| self.parse_expr());
-        let contents = if let Some(separator) = self.eat(TokenKind::Semi) {
-            let count = self.parse_expr();
-            ArrayContents::Repeat {
-                value: first.map_or_else(
-                    || Required::Missing { at: self.anchor() },
-                    |first| first.node,
-                ),
-                separator,
-                count: count.node,
-            }
-        } else {
-            let mut elements = Vec::new();
-            if let Some(first) = first {
-                let separator = self.eat(TokenKind::Comma).map(Required::Present);
-                let more = separator.is_some();
-                elements.push(ListEntry {
-                    element: first.node,
-                    separator,
-                });
-                if more {
-                    let (rest, _) = self.list(
-                        TokenKind::RBracket,
-                        Self::expr_starts,
-                        Self::parse_expr,
-                        1,
-                        1,
-                    );
-                    elements.extend(rest.entries);
-                }
-            }
-            ArrayContents::List(elements.into())
-        };
-        let close = self.expect(TokenKind::RBracket, DiagnosticKind::ExpectedClosingBracket);
-        let site = self.end(mark);
-        Built::present(
-            Expr::ArrayExpr(Box::new(ArrayExpr {
-                site,
-                open,
-                contents,
-                close,
-            })),
-            self.completed_depth,
-        )
     }
 
     fn parse_if(&mut self) -> Built<Expr> {

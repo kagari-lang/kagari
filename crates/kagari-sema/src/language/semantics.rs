@@ -314,7 +314,13 @@ fn intrinsic_shape_holds(
         || protocol.iteration()
         || matches!(
             protocol,
-            Protocol::From | Protocol::Try | Protocol::FromResidual
+            Protocol::From
+                | Protocol::Try
+                | Protocol::FromResidual
+                | Protocol::CollectionLiteral
+                | Protocol::FromElements
+                | Protocol::FromEntries
+                | Protocol::FromRepeat
         )
     {
         return false;
