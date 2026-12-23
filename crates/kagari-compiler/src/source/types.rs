@@ -1,6 +1,7 @@
 //! Encode checked source types at the compiler boundary.
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
+    abi::representation::ValueType,
     declarations::{TypeDefKind, native::NativeStorageLayout},
     numeric_exec::NumericOperation,
 };
@@ -27,4 +28,17 @@ pub(crate) fn lower_numeric_operation(
         input,
         rhs: Some(rhs),
     })
+}
+
+/// Other relations can require Ordering and Option layouts during lowering.
+pub(in crate::source) fn direct_order(input: ValueType) -> bool {
+    matches!(
+        input,
+        ValueType::I32
+            | ValueType::I64
+            | ValueType::U64
+            | ValueType::F32
+            | ValueType::F64
+            | ValueType::Char
+    )
 }

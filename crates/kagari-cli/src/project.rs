@@ -4,7 +4,7 @@ pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
-use self::store::{Published, Target};
+use self::store::{Published, Target, Ticket};
 use crate::{
     CliError,
     args::{JitMode, OutputOptions, ProjectAction, ProjectArgs},
@@ -164,25 +164,51 @@ fn run_from(
             .package_fingerprint(inputs, cancel)
             .map_err(embedding_error)?;
         let input = toolchain.fingerprint(inputs, &package, args.script, kind, cancel)?;
-        ticket.build(input, output.as_deref(), reuse, cancel, |previous| {
-            let driver = unit.driver().with_jobs(jobs);
-            let options = args.script.options(cancel);
-            let queries = reuse.then(|| toolchain.queries(args.script, previous, cancel));
-            let product = driver
-                .build_package(&session, selected, options, queries)
-                .map_err(embedding_error)?;
-            if product.fingerprint != package {
-                return Err(CliError::message(
-                    1,
-                    "compiler inputs changed during project build",
-                ));
-            }
-            let delivery = Delivery::project(inputs, &product.artifact, kind, cancel)?;
-            Ok((
-                delivery,
-                product.generation.map(|generation| generation.suppliers),
-            ))
-        })
+        ticket.build(
+            input,
+            output.as_deref(),
+            reuse,
+            cancel,
+            |previous, ticket| {
+                let driver = unit.driver().with_jobs(jobs);
+                let options = args.script.options(cancel);
+                let queries = reuse.then(|| toolchain.queries(args.script, previous, cancel));
+                let prior = if reuse {
+                    ticket.previous_output(cancel)?
+                } else {
+                    None
+                };
+                let mut dependencies = Vec::new();
+                let selected = if let Some((bytes, delivery)) = &prior {
+                    dependencies.extend(delivery.dependencies.iter().map(|(_, b)| b.as_slice()));
+                    selected.with_previous_output(
+                        bytes,
+                        &delivery.root,
+                        &dependencies,
+                        Some(Ticket::OUTPUT_LIMIT),
+                    )
+                } else if reuse {
+                    selected.with_previous_output(&[], &[], &[], Some(Ticket::OUTPUT_LIMIT))
+                } else {
+                    selected
+                };
+                let product = driver
+                    .build_package(&session, selected, options, queries)
+                    .map_err(embedding_error)?;
+                if product.fingerprint != package {
+                    return Err(CliError::message(
+                        1,
+                        "compiler inputs changed during project build",
+                    ));
+                }
+                ticket.output_inputs = product.output_inputs;
+                let delivery = Delivery::project(inputs, &product.artifact, kind, cancel)?;
+                Ok((
+                    delivery,
+                    product.generation.map(|generation| generation.suppliers),
+                ))
+            },
+        )
     });
     Ok(0)
 }

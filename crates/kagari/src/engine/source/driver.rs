@@ -276,7 +276,8 @@ impl<'a> Lowered<'a> {
         driver: Driver<'a>,
     ) -> CompileResult<Self> {
         let jobs = driver.jobs.unwrap_or(NonZeroUsize::MIN);
-        let (compilation, prepared) = prepare_mir(checked, options, jobs, driver.observer)?;
+        let compilation = checked.compilation_input(&options.cancel)?;
+        let prepared = prepare_mir(checked, &compilation, options, jobs, driver.observer)?;
         let mir = prepared
             .verify(jobs, &options.cancel)
             .map_err(verification_error)?;

@@ -1698,8 +1698,8 @@ Planning fell from 2.972 to 0.827 s and driver lowering from 6.598 to
 4.537 s. Both outputs matched independent cold builds. Peak over both
 was 6,081 MiB versus 4,523 MiB for a single forced build at eight.
 The duplicate planner was discarded. These timings include neither
-a general validity proof nor persistence. The production edit still
-rebuilds the reachable image.
+a general validity proof nor persistence. At that checkpoint a production edit
+still rebuilt the reachable image.
 
 **Width controls.** Generate a standalone module with N distinct
 empty structs and implementations of a single one-method trait. Give
@@ -1717,6 +1717,93 @@ ms for boxing and 42.60 / 40.77 ms for families. The old construction
 probe counted each visited item, so these are instrumented samples.
 The independent family planning interval was 39.85 / 38.46 ms.
 No family-solving speedup is established.
+
+### Cross-build function reuse
+
+Repeat the [fresh output protocol](#fresh-output-after-a-dependency-edit)
+on the same 1M split root. Windows x64, i9-12900K, 64 GiB, rustc 1.100.1
+MSVC, Cargo release kg with default features and mimalloc, dev script
+profile, 24 workers, warm filesystem. One fresh process per row, starting
+with an empty target per executable. Use the same offline project, JSON
+output, incremental `build --app` and `check` controls. Compare the
+parallel D checkpoint (`c37897dfb`) against the same pipeline with
+[local product reuse](architecture.md#local-compiler-sessions).
+Values below are traced launch-to-exit samples. CPU is process time.
+
+| Operation | Before / after wall s | Before / after CPU s | Before / after peak MiB |
+| --- | ---: | ---: | ---: |
+| Empty target, 11 | 15.014 / 15.622 | 121.297 / 121.234 | 4,086 / 4,080 |
+| Exact hit, 11 | 2.242 / 2.340 | 2.219 / 2.266 | 842 / 832 |
+| Dependency edit, 19 | 15.060 / 9.166 | 114.000 / 58.812 | 4,105 / 3,076 |
+| Forced build, 19 | 14.899 / 15.611 | 117.109 / 123.594 | 4,080 / 4,088 |
+| Forced check, 19 | 4.741 / 4.988 | 60.578 / 60.531 | 1,387 / 1,387 |
+| Primed check, E0229 | 4.549 / 4.615 | 53.031 / 54.203 | 1,406 / 1,406 |
+
+For a control without tracing, run before, after, after, before with
+four empty targets. Each executable performed the same cold, exact and
+edited sequence. All twelve outputs matched byte for byte. Two small
+CLI controls overlapped one after sequence, so treat this as a paired
+check, not statistical acceptance.
+
+| Wall seconds | Before A | After A | After B | Before B |
+| --- | ---: | ---: | ---: | ---: |
+| Empty | 15.380 | 15.372 | 15.404 | 15.400 |
+| Exact | 2.289 | 2.296 | 2.293 | 2.341 |
+| Edited | 15.331 | 9.241 | 9.054 | 15.242 |
+
+The edit mean fell from 15.287 to 9.148 s (40.2%) and mean process
+CPU from 114.258 to 59.946 s (47.5%). Peak working sets were
+4,088–4,103 and 3,068–3,075 MiB. Cold means were 15.390 and 15.388 s.
+The slower traced cold and exact samples did not repeat consistently.
+For forced output, repeat with tracing off in ABBA then BAAB order.
+Each process uses `--no-incremental` on value 19. All eight applications
+matched the forced reference byte for byte.
+
+| Forced wall s | Before samples | After samples | Before / after mean |
+| --- | --- | --- | ---: |
+| Build | 14.672, 14.686, 14.733, 14.864 | 14.812, 14.924, 14.970, 14.912 | 14.739 / 14.905 |
+| Check | 4.734, 4.692, 4.729, 4.688 | 4.728, 4.846, 4.740, 4.731 | 4.711 / 4.761 |
+
+Both means increased about 1.1%. All four paired builds were slower.
+Treat this as an unresolved regression signal. Neither operation uses
+the new record. Both traced builds lowered 71,499 bodies. The traced
+difference spans acquisition (1.126 / 1.187 s), checking (2.595 / 2.759 s),
+lowering (6.855 / 7.176 s) and delivery verification (1.033 / 1.114 s).
+These samples cannot isolate a cause or establish a platform-wide bound.
+
+Previously the edited build lowered 71,499 bodies and emitted 71,509.
+Now `mir.lower`, `mir.optimized_functions` and `compact.functions` each
+report one. The other 71,508 output bodies come from the previous
+delivery. Initial input classification took 47.7 ms across 2,486
+documents. The final root record used 4,595,187 bytes including framing.
+The edit compared the complete input, reclassified one
+document and spent 9.4 ms in that stage. Acquiring sources took 1.091 s,
+driver analysis 0.750 s and checking 2.471 s. Reading and admitting the
+previous image plus its directory took 1.215 s. Preparing and emitting
+the replacement took 21.0 ms. Reassembly with verification took 697 ms,
+encoding 258 ms and independent delivery verification 1.118 s. These
+selected intervals omit other work. The build still processes the whole
+source snapshot and verifies complete images. Even an exact hit exceeds
+the 2 s target.
+
+Growing the literal to 1919 and returning to 19 took 9.199 and 9.163 s
+with peaks of 3,073 and 3,069 MiB. Compare complete KAPP bytes against
+independent full emission for all three values, including shifted
+origins. E0229 JSON matched the previous compiler. In a separate small
+cross-package control, change a return literal from 1 to 1234 and then
+to `19 + 8`. Then use `if false < true { 9 } else { 5 }`, 6 and 8.
+The boolean ordering expression introduces layouts. Entering and leaving
+it both required full emission. The other three edits each regenerated
+one of six bodies. In both dev and release script profiles compare
+KAPP and split KBC (root plus three dependencies) against separate
+forced builds for all six states. All 24 delivery sets matched exactly.
+
+Run the saved 11 and 19 applications without project sources using the
+release `mega_scale artifact FILE --broad` host with stdlib and JIT off.
+Both returned 1,526,563,063 at entry. The broad check changed from
+563,366,227,646 to 563,366,227,662. Warm entry calls took 0.75 and
+0.76 ms and the broad calls 56.29 and 56.06 ms. These execution samples
+are separate from the compile measurements.
 
 ### Multicore builds at 1M
 

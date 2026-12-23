@@ -254,6 +254,7 @@ struct NativeInput {
 /// An immutable compact product with independently verified tables and code.
 #[derive(Debug)]
 pub struct VerifiedCompactProgram {
+    diagnostics_preserved: bool,
     program: CompactProgram,
     iterations: HashMap<FunctionRef, Iteration>,
     groups: HashMap<FunctionRef, groups::Groups>,
@@ -556,6 +557,7 @@ impl VerifiedCompactProgram {
         .map_err(|_| VerifyError::Cancelled)?;
         cancel.check().map_err(|_| VerifyError::Cancelled)?;
         Ok(Self {
+            diagnostics_preserved: diagnostics == Diagnostics::Complete,
             iterations: HashMap::new(),
             groups: HashMap::new(),
             native_inputs: HashMap::new(),
@@ -578,6 +580,12 @@ impl VerifiedCompactProgram {
             park_liveness,
             self_tail_calls,
         })
+    }
+
+    /// Whether this admission kept all supplied origins and local watches.
+    /// The result describes this input only and is never serialized.
+    pub fn diagnostics_preserved(&self) -> bool {
+        self.diagnostics_preserved
     }
 
     /// Array and Buffer layouts for this exact verified product.

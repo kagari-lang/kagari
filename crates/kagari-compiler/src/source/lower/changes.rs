@@ -145,8 +145,16 @@ impl Applications<'_> {
         module: &CheckedModule<'_>,
         planner: &mut InstancePlanner<'_>,
     ) -> Result<(), MirLoweringError> {
-        planner.enqueue_statics()?;
         let owner = module.source().module_identity();
+        // A complete checked input also carries unchanged initializers.
+        // Only a static root can introduce a new cell into a delta.
+        if self
+            .roots(owner)
+            .iter()
+            .any(|id| id.kind() == Some(DefinitionKind::Static))
+        {
+            planner.enqueue_statics()?;
+        }
         for &declaration in self.aliases.get(owner).into_iter().flatten() {
             planner.check()?;
             if declaration.kind() == Some(DefinitionKind::Static) {

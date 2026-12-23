@@ -10,11 +10,12 @@ use crate::{
             optimize_module,
         },
         program::{SourceProgramError, lower_program, prepare_program},
+        reuse::{self, Previous},
     },
     tests::{common, standard},
 };
 use kagari_base::identity::ModuleIdentity;
-use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_exec::{abi::representation::ValueType, operations::BinaryOp};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
@@ -588,6 +589,8 @@ fn foreign_fork_charges_shared_scope_in_order_after_deduplication() {
             append(&mut source, "C", i);
         }
         let start = source.len();
+        let (mut previous, mut image) = (Vec::new(), Vec::new());
+        let cancel = Default::default();
         for overflow in [false, true] {
             let mut input = source.clone();
             if overflow {
@@ -595,8 +598,30 @@ fn foreign_fork_charges_shared_scope_in_order_after_deduplication() {
             }
             let end = input.len();
             input.push_str("} } fn main() { A {}.enter(0); }");
+            input.push_str(if overflow {
+                "fn marker(x:i32) -> i32 { 2 }"
+            } else {
+                "fn marker(x:i32) -> i32 { 1 }"
+            });
             let analyzed = common::bare_program(&input);
-            let program = compilation(&analyzed);
+            let mut program = compilation(&analyzed);
+            // Adding a generic demand to the tail invalidates the entire
+            // archived prefix before the scheduler charges any ancestry.
+            let (record, output) = reuse::rebuild(
+                &mut program,
+                &Default::default(),
+                &[0; 32],
+                Previous {
+                    inputs: &previous,
+                    root: &image,
+                    ..Default::default()
+                },
+                || {},
+                || {},
+            )
+            .unwrap();
+            assert!(output.is_none());
+            let mut record = Some(record);
             for jobs in [1, 4] {
                 let result = prepare_program(
                     &program,
@@ -605,7 +630,15 @@ fn foreign_fork_charges_shared_scope_in_order_after_deduplication() {
                     None,
                 );
                 if !overflow {
-                    result.unwrap();
+                    let ready = result.unwrap();
+                    if jobs == 1 {
+                        let mir = ready.verify(NonZeroUsize::MIN, &cancel).unwrap();
+                        let compact = compact_emit::emit(&mir, &cancel).unwrap();
+                        let verified = VerifiedCompactProgram::new(compact, &cancel).unwrap();
+                        let artifact = CompactArtifact::from_verified(verified, &cancel).unwrap();
+                        previous = record.take().unwrap().bind(&artifact, &cancel).unwrap();
+                        image = artifact.to_application_bytes(&cancel).unwrap();
+                    }
                     continue;
                 }
                 let Err(SourceProgramError::Lowering {

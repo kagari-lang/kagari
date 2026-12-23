@@ -613,6 +613,20 @@ impl<'a> CatalogView<'a> {
         candidates.trait_candidates(id, head, None, &self.filter, || cancel.check())
     }
 
+    /// Prove that a closed, checked application can only use the intrinsic.
+    /// Even a potential blanket candidate makes the answer conservative.
+    pub fn exclusively_intrinsic(
+        &self,
+        application: &NominalTy,
+        receiver: &Ty,
+        cancel: &CancellationToken,
+    ) -> bool {
+        self.implementation_candidates(application, receiver, cancel)
+            .next()
+            .is_none()
+            && self.intrinsic_implementation(application, receiver, &Default::default(), cancel)
+    }
+
     pub(super) fn implementation_candidates<'probe>(
         &'probe self,
         application: &NominalTy,

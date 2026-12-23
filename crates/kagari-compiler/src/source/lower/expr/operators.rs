@@ -10,10 +10,11 @@ use crate::source::{
         state::FunctionLowerer,
         support::impossible_product,
     },
+    types,
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    abi::representation::{ValueType, semantic_representation},
+    abi::representation::semantic_representation,
     builtin_bridges::RuntimePrimitive,
     operations::{BinaryOp, UnaryOp},
 };
@@ -200,15 +201,7 @@ impl FunctionLowerer<'_, '_> {
         args: &[MirValue],
     ) -> Result<MirValue, MirLoweringError> {
         // Primitive numeric and character comparisons use direct instructions.
-        if matches!(
-            args[0].ty,
-            ValueType::I32
-                | ValueType::I64
-                | ValueType::U64
-                | ValueType::F32
-                | ValueType::F64
-                | ValueType::Char
-        ) {
+        if types::direct_order(args[0].ty) {
             let dst = self.alloc_builtin(BuiltinType::Bool);
             let op = match op {
                 HirBinaryOp::Lt => BinaryOp::Lt,

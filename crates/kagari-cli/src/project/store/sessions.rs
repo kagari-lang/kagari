@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     CliError,
+    delivery::Delivery,
     publication::Staged,
     storage::{directory, file},
 };
@@ -28,6 +29,42 @@ const HEADER: usize = 4 + 32 + 32;
 const COUNT: usize = 2;
 
 impl Ticket<'_> {
+    pub(in crate::project) const OUTPUT_LIMIT: usize = LIMIT - 32;
+
+    pub(in crate::project) fn previous_output(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Vec<u8>, Delivery)>, CliError> {
+        let Some(previous) = &self.predecessor else {
+            return Ok(None);
+        };
+        let _guard = self.target.store.read(cancel)?;
+        self.require_current()?;
+        let scope = self.owner.scope()?;
+        if receipt(&self.dir, &scope)?.is_none() {
+            return Ok(None);
+        }
+        let mut found = None;
+        let mut budget = LIMIT;
+        visit(&self.dir, &scope, &mut budget, cancel, |_, mut bytes| {
+            let Some(pos) = bytes.len().checked_sub(32) else {
+                return false;
+            };
+            if Hash::from_hex(previous).is_ok_and(|id| id.as_bytes() == &bytes[pos..]) {
+                bytes.truncate(pos);
+                found = Some(bytes);
+            }
+            false
+        })?;
+        if let Some(bytes) = found
+            && let Ok(Some((_, delivery))) = self.acquire(None, cancel)
+        {
+            return Ok(Some((bytes, delivery)));
+        }
+        check(cancel)?;
+        Ok(None)
+    }
+
     pub(super) fn sessions(
         &mut self,
         cancel: &CancellationToken,
@@ -134,7 +171,7 @@ impl Target {
                 install(&dir.join(OWNER), &json(owner)?)?;
             }
             directory(&dir.join("claims"), true)?;
-            if let Some(file) = stage(&dir, &scope, bytes, cancel)? {
+            if let Some(file) = stage(&dir, &scope, bytes, true, cancel)? {
                 pending.push((dir.join(NAME), file));
             }
         }
@@ -219,10 +256,11 @@ fn visit(
 
 /// Read the first distinct predecessor under the writer lock. A concurrent
 /// repair can refresh its session without changing the manifest revision.
-fn stage(
+pub(super) fn stage(
     dir: &Path,
     scope: &str,
     blob: Vec<u8>,
+    retain_previous: bool,
     cancel: &CancellationToken,
 ) -> Result<Option<Staged>, CliError> {
     let _stage = observe::span("session.stage");
@@ -248,16 +286,18 @@ fn stage(
     first[36..].copy_from_slice(seal.as_bytes());
     let mut prior = None;
     let mut unchanged = false;
-    let mut budget = COUNT * LIMIT;
-    visit(dir, scope, &mut budget, cancel, |header, previous| {
-        observe::count("session.reread_bytes", previous.len());
-        if &header[4..36] == generation.as_bytes() {
-            unchanged = previous == blob;
-            return !unchanged;
-        }
-        prior = Some((*header, previous));
-        false
-    })?;
+    if retain_previous {
+        let mut budget = COUNT * LIMIT;
+        visit(dir, scope, &mut budget, cancel, |header, previous| {
+            observe::count("session.reread_bytes", previous.len());
+            if &header[4..36] == generation.as_bytes() {
+                unchanged = previous == blob;
+                return !unchanged;
+            }
+            prior = Some((*header, previous));
+            false
+        })?;
+    }
     check(cancel)?;
     if unchanged {
         return Ok(None);

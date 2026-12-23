@@ -474,6 +474,7 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         VerifiedCompactProgram::new(draft, &CancellationToken::default()).unwrap()
     };
     let invalid_watch = admit(&program);
+    assert!(!invalid_watch.diagnostics_preserved());
     assert!(invalid_watch.program().functions[0].debug.locals.is_empty());
     assert_eq!(
         invalid_watch.program().functions[0].debug.origins,

@@ -25,7 +25,7 @@ impl Ticket<'_> {
             let _guard = store.read(cancel)?;
             self.require_current()?;
             // A broken delivery conveys no authority to skip compilation.
-            let Ok(Some(pair)) = self.acquire(input, cancel) else {
+            let Ok(Some(pair)) = self.acquire(Some(input), cancel) else {
                 check(cancel)?;
                 return Ok(None);
             };
@@ -56,12 +56,12 @@ impl Ticket<'_> {
 
     pub(super) fn acquire(
         &self,
-        input: &str,
+        input: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Option<(Generation, Delivery)>, CliError> {
         let generation: Generation = decode(&self.dir.join(MANIFEST), isize::MAX as usize)?;
         generation.validate(&self.owner)?;
-        if generation.input != input {
+        if input.is_some_and(|id| generation.input != id) {
             return Ok(None);
         }
         let objects = self.target.profile_dir().join("deps");

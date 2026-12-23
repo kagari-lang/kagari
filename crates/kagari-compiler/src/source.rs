@@ -7,6 +7,7 @@ pub(crate) mod work_metrics;
 pub mod lower;
 pub mod program;
 pub mod provenance;
+pub mod reuse;
 pub mod source_package;
 pub(crate) mod types;
 pub mod unit;

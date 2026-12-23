@@ -2359,34 +2359,74 @@ the earliest module even if the later expansion fails in fewer steps.
   cancels before optimization and retries. Count distinct lowered and
   scanned bodies and compare serial and parallel artifacts.
 
-**Reuse decision and remaining D gate.** A controlled replay of 2,435
-first-wave planner states saved about two seconds on the second build
-but raised peak memory by about 1.5 GiB. Reject the duplicate planner
-snapshot. No extra IR, cache schema, special-case workload or second
-scheduler ships. Stop before a disk representation if a proposal needs
-a duplicate IR, a second scheduler or a new portable contract. Reconsider
-the ownership boundary first. Production reuse remains an exact complete
-artifact or a checked semantic body. After a miss, even unchanged concrete
-bodies still run through lowering and passes. This does not meet the
-[unit reuse target](incremental-compilation-model.md#new-process-existing-build-products).
-
-The next admissible boundary must transfer ownership of a proven result
-and its ordered requests without cloning live planner state. Require
-owner, substitution, selected evidence, captures, policy, effects,
-constants, debug positions and erased commitments before any reuse.
-[Pool relocation](performance-baseline.md#distinguishing-relocation-from-code-changes)
-prevents using equal words as that proof. The current
+**D · Cross-build ownership.** Replaying 2,435 first-wave planner
+states saved about two seconds but raised peak memory by about 1.5 GiB.
+Reject the copy. The [Rust compiler development guide on incremental
+compilation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
+(online edition, red-green algorithm) preserves the order of reads and
+distinguishes validity from having a stored result. Kagari's
 [discovery](../crates/kagari-compiler/src/source/program/discovery.rs)
 consumes origins and [requests](../crates/kagari-compiler/src/source/program/update_requests.rs)
-retain only first origins. Final edges cannot reproduce admission order.
-Missing evidence is a miss before mutating ancestry. Recheck the fork
-with a reused prefix when a reusable supplier exists. Measure acquisition
-and delivery separately because together they already exceed the 2 s
-goal on exact hits. Do not increase worker counts or retain more history
-to cover that cost. Keep [multi-root evidence](scale-audit/g-libraries.md#step-19--shared-diamond)
-separate. Peak memory, statistical acceptance and 10M remain open.
+retain only first origins. Final calls cannot reconstruct that order.
+A dead generic call can still have consumed an expansion step. Avoid
+another dependency graph, scheduler, persistent IR or portable format.
 
-**D local validation.** The final layout passed 87 selected compiler
+Use the committed artifact as the only store of function products.
+The [root session](architecture.md#local-compiler-sessions) proves the
+entire demand-producing input unchanged, including evidence, captures,
+substitutions, ordered requests, policy and erased commitments. Separately
+rebuild independent changed roots. For example, changing a private
+literal can move constants used by an unchanged caller and shift the
+positions of later functions in the file. Rebuild the module's slots
+and export tail, and adjust origins before complete verification.
+[Equal words](performance-baseline.md#distinguishing-relocation-from-code-changes)
+cannot authorize reuse. A changed demand or an inconclusive comparison
+returns to full planning before any ancestry is reused. The fork test
+supplies a valid prior application at 1,024, changes an independent leaf
+and adds demand 1,025. Both worker counts must still reject the same call.
+
+- Delete redundant admission of checked source by using the complete
+  current baseline. Only static roots enqueue new initializers. Reuse
+  the change planner, emitter and existing publication transaction.
+  Retain the independent reader, recursive limits, cancellation and
+  final verification. No additional portable checks or release changes.
+- Review found indirect ordering layouts, ambiguous document origins,
+  mismatched SDK records, diagnostics stripped by admission and late
+  observer notifications. Share the direct-order rule with lowering,
+  check physical identity before accepting unchanged text and bind the
+  record to the artifact. Admission reports discarded debug data locally.
+  Notify once before each affected stage, even across a retry. Restrict
+  pool rewriting to edited owners, skip unchanged offsets and keep a
+  single output record within the existing local frame budget.
+- [Measured reuse](performance-baseline.md#cross-build-function-reuse)
+  now skips 71,508 bodies on the split edit. The
+  [general model](incremental-compilation-model.md#new-process-existing-build-products)
+  still requires full planning for changed demand graphs, including a
+  change to a generic body. Retained-source and checked-library builds
+  also take the full path. Keep the [multi-root control](scale-audit/g-libraries.md#step-19--shared-diamond)
+  separate. The 2 s target, memory envelope, statistical acceptance and
+  10M remain open. The untraced forced build and check both averaged
+  about 1.1% slower. Preserve these controls and isolate the difference
+  before attributing it to any one stage. Source acquisition, semantic
+  preparation and independent delivery now dominate the small edit. Directory construction still computes its normal
+  publication digest. Measure that cost independently before splitting
+  the owner. Do not expand history or relax admission to meet a target.
+
+**D local validation.** The cross-build checkpoint passed 10 selected
+compiler cases (including the expanded fork, static and changed-demand
+controls), one verifier watch case, nine SDK tests for generations,
+observers and static reload, the competing-publication test and five
+CLI toolchain tests. The ignored worklist benchmark was not selected
+for timing. The scale control uses real CLI processes instead. Three
+independent reviews covered proof, image assembly and storage. The
+post-review controls compare a mismatched valid image, damaged image
+and record, shifted origins, changed constant sharing, indirect ordering
+and added or removed demand. The local structure check, formatting,
+workspace all-targets Clippy with warnings denied and diff whitespace
+passed. No known failing selections. Complete tests and remaining
+platforms stay with CI.
+
+The preceding parallel layout passed 87 selected compiler
 cases, 34 ordered-worker, executable ABI and MIR cases, four artifact
 cases and the SDK retained-graph case. These exercise original and
 transformed verification, first-error ordering, canonical encoding,

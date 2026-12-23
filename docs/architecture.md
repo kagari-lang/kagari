@@ -743,6 +743,35 @@ to enter analysis transfer discovery parses. Builds eligible for an exact
 delivery drop discovery syntax immediately. A miss parses the captured
 bytes alongside parallel lowering.
 
+A committed root can supply [previous output](../crates/kagari-compiler/src/source/reuse.rs)
+to a new build after full source admission. The private record binds the
+environment and exact input comparison to the successful artifact. The
+CLI additionally binds the delivery manifest under its publication ticket.
+The record can contain compressed source. It shares the local session
+store's trust and clean boundary. Nothing in this record grants executable
+authority or accompanies a distribution.
+
+The [comparison](../crates/kagari-compiler/src/source/reuse/inputs.rs)
+treats every demand-producing input as one unit. It compares the ordered
+module identities and actual source bytes, allowing differences only
+between paired block boundaries with positive evidence on both sides.
+Unchanged documents retain their classifications only after the complete
+comparison succeeds. Current declarations, bindings and the provider
+domain fix the decisions of all other bodies, including erased demands.
+An independently rooted synchronous function with built-in arguments and
+result can change local scalar calculations without changing any request.
+Calls, user operators, local items, additional layouts and generated bodies
+are outside that proof. A change outside the boundary uses full planning.
+
+Read the previous artifact through ordinary admission. Lower the selected
+roots using the existing change planner and emitter. Consume the old image,
+[rebuild affected constant pools](../crates/kagari-compiler/src/bytecode/compact_emit/replace.rs)
+in canonical order and relocate exports and document positions. Changes
+in instruction width require full assembly. If an admission discarded
+debug information, unchanged watches may no longer be recoverable, so
+skip reuse. Verify the resulting whole image and publish normally. No live
+installation or generation, verified seal or retained MIR crosses processes.
+
 CLI batches skip inter-revision memory caches. Selected roots can share
 checked suppliers only from the same immutable acquisition. For a check
 with no subsequent supplier consumer, workers return ordered diagnostics

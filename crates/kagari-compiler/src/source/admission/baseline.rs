@@ -60,6 +60,16 @@ impl Baseline {
 }
 
 impl<'a> CheckedCompilation<'a> {
+    /// Project replacement roots from this complete, freshly admitted source.
+    /// The caller has already proved all demand-producing inputs unchanged.
+    pub(in crate::source) fn pin_current(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(), AdmissionError> {
+        self.successor = Some(self.baseline(cancel)?);
+        Ok(())
+    }
+
     /// Pin authorizations and static expressions after complete admission.
     /// A successor already shares unaffected contracts with its predecessor.
     pub fn baseline(&self, cancel: &CancellationToken) -> Result<Baseline, AdmissionError> {

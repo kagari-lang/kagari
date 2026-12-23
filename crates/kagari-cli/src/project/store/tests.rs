@@ -73,7 +73,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let reader = begin();
     let before = {
         let _guard = target.store.read(cancel).unwrap();
-        reader.acquire(&id, cancel).unwrap().unwrap().1
+        reader.acquire(Some(&id), cancel).unwrap().unwrap().1
     };
     // A cancelled candidate must neither replace the commit nor refresh a copy.
     let pending = begin();
@@ -103,7 +103,8 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .family
         .package_id();
     begin()
-        .build(next.clone(), None, true, cancel, |sessions| {
+        .build(next.clone(), None, true, cancel, |sessions, ticket| {
+            ticket.output_inputs = Some(vec![4, 2]);
             assert_eq!(sessions[&root], [vec![1]]);
             assert!(sessions[&dependency].is_empty());
             Ok((
@@ -118,16 +119,24 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert!(reader.restore(&id, Some(&output), cancel).is_err());
     assert!(!output.exists());
     let latest = begin();
+    let (record, prior) = latest.previous_output(cancel).unwrap().unwrap();
+    assert_eq!(record, [4, 2]);
+    assert_eq!(prior.root, before.root);
+    let local = latest.dir.join(sessions::NAME);
+    let mut damaged = fs::read(&local).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&local, damaged).unwrap();
+    assert!(latest.previous_output(cancel).unwrap().is_none());
     assert!(latest.restore(&id, None, cancel).unwrap().is_none());
     let saved = fs::read(&history).unwrap();
     let fresh = latest
-        .build(next.clone(), Some(&output), true, cancel, |_| {
+        .build(next.clone(), Some(&output), true, cancel, |_, _| {
             panic!("unchanged build called the compiler")
         })
         .unwrap();
     assert!(fresh.reused);
     let forced = begin()
-        .build(next.clone(), None, false, cancel, |sessions| {
+        .build(next.clone(), None, false, cancel, |sessions, _| {
             assert!(sessions.is_empty());
             Ok((encode(), frames(vec![9])))
         })
@@ -142,7 +151,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .set_len(1024 * 1024 + 1)
         .unwrap();
     let repaired = begin()
-        .build(next.clone(), None, true, cancel, |sessions| {
+        .build(next.clone(), None, true, cancel, |sessions, _| {
             assert_eq!(sessions[&root], [vec![2], vec![1]]);
             assert_eq!(sessions[&dependency], [vec![7]]);
             Ok((encode(), frames(b"replacement".to_vec())))
@@ -168,7 +177,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     damaged[index] ^= 1;
     fs::write(&history, damaged).unwrap();
     let rebuilt = begin()
-        .build(next.clone(), None, true, cancel, |sessions| {
+        .build(next.clone(), None, true, cancel, |sessions, _| {
             assert_eq!(sessions[&root], [vec![2]]);
             // A damaged root and a repair without supplier writes leave its history intact.
             assert_eq!(sessions[&dependency], [vec![7]]);
@@ -178,7 +187,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert!(!rebuilt.reused);
     assert_eq!(rebuilt.product.path, repaired.product.path);
     begin()
-        .build(digest(b"third"), None, true, cancel, |sessions| {
+        .build(digest(b"third"), None, true, cancel, |sessions, _| {
             assert_eq!(sessions[&root], [vec![3], vec![2]]);
             Ok((encode(), frames(vec![4])))
         })

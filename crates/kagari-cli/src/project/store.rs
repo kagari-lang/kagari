@@ -57,6 +57,7 @@ pub(super) struct Ticket<'a> {
     dir: PathBuf,
     suppliers: BTreeMap<PackageId, Owner>,
     predecessor: Option<String>,
+    pub(super) output_inputs: Option<Vec<u8>>,
     epoch: u64,
 }
 
@@ -115,6 +116,7 @@ impl Target {
             dir,
             suppliers: BTreeMap::new(),
             predecessor,
+            output_inputs: None,
             epoch: epoch(&self.store)?,
         })
     }
@@ -129,6 +131,7 @@ impl Ticket<'_> {
         cancel: &CancellationToken,
         compile: impl FnOnce(
             Sessions<Vec<Vec<u8>>>,
+            &mut Self,
         ) -> Result<(Delivery, Option<Sessions<Vec<u8>>>), CliError>,
     ) -> Result<Published, CliError> {
         if reuse && let Some(product) = self.restore(&input, output, cancel)? {
@@ -142,14 +145,14 @@ impl Ticket<'_> {
             Sessions::default()
         };
         check(cancel)?;
-        let (delivery, session) = compile(previous)?;
+        let (delivery, session) = compile(previous, &mut self)?;
         self.commit(input, delivery, session.filter(|_| reuse), output, cancel)
     }
 
     /// The complete encoded set is admitted before the publication lock. A
     /// stale writer may reuse an identical winner but may not replace it.
     fn commit(
-        self,
+        mut self,
         input: String,
         delivery: Delivery,
         session: Option<Sessions<Vec<u8>>>,
@@ -212,13 +215,22 @@ impl Ticket<'_> {
         }
         // An identical concurrent winner keeps its own history. A repair of
         // the acquired generation can still replace a damaged session.
-        let history = if revision == self.predecessor
+        let mut history = if revision == self.predecessor
             && let Some(blob) = session
         {
             self.target.stage_sessions(&self.suppliers, blob, cancel)?
         } else {
             Vec::new()
         };
+        if revision == self.predecessor
+            && let Some(mut blob) = self.output_inputs.take()
+        {
+            blob.extend(candidate.as_bytes());
+            if let Some(file) = sessions::stage(&self.dir, &generation.scope, blob, false, cancel)?
+            {
+                history.push((self.dir.join(sessions::NAME), file));
+            }
+        }
         if !same {
             let path = self.dir.join(MANIFEST);
             let staged = Staged::write(&path, &bytes)?;

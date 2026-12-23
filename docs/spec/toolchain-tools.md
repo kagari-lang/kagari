@@ -241,7 +241,7 @@ Incremental checks and builds that miss the exact delivery can rebind
 from up to two successful generations per scope. The same package history
 can serve different application roots, checks and both build output kinds
 in the same workspace and profile. The compiler must match the package
-selection, dependencies, environment and recorded answers. Each root lowers its own concrete instances.
+selection, dependencies, environment and recorded answers. Each root owns its concrete instances.
 Keep the target directory private to trusted local writers. Checksums
 detect corruption, which causes a miss. They do not authenticate a writer.
 Each package scope can own a `sessions.bin` with two bounded records
@@ -251,10 +251,21 @@ Builds commit the delivery manifest before session replacement.
 An interrupted replacement may lose reuse. A verified delivery remains
 available. Cleanup checks the claim even for a damaged session.
 
+A build output scope can also keep one private `sessions.bin` record
+of at most 16 MiB for the last committed delivery. **This record can
+contain complete compressed source text**, including dependency sources,
+even when the executable contains no source. Keep the target private.
+Only distribute the requested artifacts. Use `--no-incremental` to skip
+session reads and writes and `kg clean` to remove owned sessions.
+The compiler checks the previous output independently. It may reuse the
+other bodies if all edits are confined to ordinary functions whose old
+and new bodies cannot alter demand discovery. A missing record, changed
+environment or an inconclusive comparison causes normal compilation.
+
 For example, editing the value returned by a helper can leave the caller's
 checked body valid. Changing the helper signature can invalidate all bodies
 in the capture. The build still acquires current sources, binds declarations,
-checks unsupported bodies, plans concrete demands and verifies the result.
+checks unsupported bodies, establishes the concrete demands and verifies the result.
 Partial reuse reports a built root. Only a complete verified hit is fresh.
 
 ## Native execution options

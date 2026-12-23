@@ -15,6 +15,7 @@ use crate::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
     program::{SourceProgramError, lower_program, prepare_program},
+    reuse::{self, Previous},
     work_metrics::{self, Snapshot},
 };
 use crate::tests::common::{bare_compilation, compilation};
@@ -388,6 +389,90 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     assert_eq!(body_count(&candidate), body_count(&early) + 1);
     stripped(&candidate, &Default::default());
     (candidate, counts)
+}
+
+#[test]
+fn closed_edits_rebuild_pools_and_leave_demand_changes_to_the_scheduler() {
+    let mut sources = SourceDatabase::default();
+    let root = insert(
+        &mut sources,
+        "root",
+        "use pkg::rules; fn main() -> i64 { rules::adjust(1i64) + rules::RATE }",
+    );
+    let options = MirLoweringOptions::default();
+    let cancel = &options.cancel;
+    let (mut inputs, mut bytes) = (vec![], vec![]);
+    // Split and merge pool slots, shift later origins, then introduce and
+    // remove an erased demand. A hit must do real work on only the two leaves.
+    for (literal, formula, hit) in [
+        ("7i64", "n", false),
+        ("111i64", "n + 9i64", true),
+        ("9i64", "n + 7i64", true),
+        ("if false { id(5i64) } else { 9i64 }", "n + 7i64", false),
+        ("9i64", "n + 7i64", false),
+        // This intrinsic still introduces Ordering and Option layouts.
+        ("if false < true { 1i64 } else { 9i64 }", "n + 7i64", false),
+    ] {
+        insert(
+            &mut sources,
+            "rules",
+            &format!(
+                "pub const RATE: i64 = 12; fn get() -> i64 {{ {literal} }}
+             pub fn adjust(n: i64) -> i64 {{ {formula} }}
+             fn id<T>(x: T) -> T {{ x }} fn keep() -> i64 {{ get() + 7i64 }}"
+            ),
+        );
+        let checked = checked(&sources, root);
+        let mut program = compilation(&checked);
+        let fresh = artifact_bytes(&lower_program(&program, &options).unwrap(), cancel);
+        let previous = Previous {
+            inputs: &inputs,
+            root: &bytes,
+            ..Default::default()
+        };
+        if hit && literal == "111i64" {
+            for (data, image) in [
+                (&inputs[..], fresh.as_slice()),
+                (&inputs[..inputs.len() - 1], bytes.as_slice()),
+                (&inputs[..], &bytes[..bytes.len() - 1]),
+            ] {
+                let invalid = Previous {
+                    inputs: data,
+                    root: image,
+                    ..Default::default()
+                };
+                assert!(
+                    reuse::rebuild(&mut program, &options, &[1; 32], invalid, || {}, || {})
+                        .unwrap()
+                        .1
+                        .is_none()
+                );
+            }
+        }
+        work_metrics::reset();
+        let (next, result) =
+            reuse::rebuild(&mut program, &options, &[1; 32], previous, || {}, || {}).unwrap();
+        assert_eq!(result.is_some(), hit, "{literal}, {formula}");
+        if let Some(output) = result {
+            assert_eq!(work_metrics::snapshot().bodies, 2);
+            let replay = CompactArtifact::from_verified(output, cancel)
+                .unwrap()
+                .to_bytes(cancel)
+                .unwrap();
+            assert!(
+                replay == fresh,
+                "pool values, exports and debug positions must all match"
+            );
+        }
+        (inputs, bytes) = (
+            next.bind(
+                &CompactArtifact::from_bytes(&fresh, cancel).unwrap(),
+                cancel,
+            )
+            .unwrap(),
+            fresh,
+        );
+    }
 }
 
 #[test]

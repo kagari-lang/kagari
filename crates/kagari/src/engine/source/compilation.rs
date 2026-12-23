@@ -16,25 +16,24 @@ use kagari_exec::updates::UpdateError;
 use kagari_mir::program::{PreparedProgram, ProgramError, ProgramErrorKind};
 use std::num::NonZeroUsize;
 
-pub(super) fn prepare_mir<'a>(
-    checked: &'a CheckedModule,
+pub(super) fn prepare_mir(
+    checked: &CheckedModule,
+    compilation: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
     jobs: NonZeroUsize,
     observer: Option<&dyn CompileObserver>,
-) -> CompileResult<(CheckedCompilation<'a>, PreparedProgram)> {
+) -> CompileResult<PreparedProgram> {
     options
         .cancel
         .check()
         .map_err(|_| EmbeddingError::Cancelled)?;
-    let compilation = checked.compilation_input(&options.cancel)?;
     if let Some(libraries) = &checked.inputs().libraries {
         libraries.check_policy(options.overflow)?;
     }
     let notify = observer.map(|sink| move || sink.observe(CompileStage::MirOptimization));
     let hook = notify.as_ref().map(|f| f as &dyn Fn());
-    let prepared = prepare_program(&compilation, options, jobs, hook)
-        .map_err(|error| lowering_error(checked, error))?;
-    Ok((compilation, prepared))
+    prepare_program(compilation, options, jobs, hook)
+        .map_err(|error| lowering_error(checked, error))
 }
 
 pub(super) fn lowering_error(checked: &CheckedModule, error: SourceProgramError) -> EmbeddingError {

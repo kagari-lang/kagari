@@ -18,7 +18,10 @@ use crate::{
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::artifact::CompactArtifact;
-use kagari_compiler::source::COMPILER_FINGERPRINT;
+use kagari_compiler::source::{
+    COMPILER_FINGERPRINT,
+    reuse::{self, Previous},
+};
 use kagari_package::{
     identity::PackageSelection,
     snapshot::{CapturedPackage, ProgramInputs},
@@ -86,6 +89,7 @@ impl PackageBatch {
         PackageRequest {
             inputs,
             batch: Some(self),
+            previous: None,
         }
     }
 }
@@ -94,6 +98,7 @@ impl PackageBatch {
 pub struct PackageRequest<'a> {
     inputs: &'a ProgramInputs,
     batch: Option<&'a mut PackageBatch>,
+    previous: Option<Previous<'a>>,
 }
 
 impl<'a> From<&'a ProgramInputs> for PackageRequest<'a> {
@@ -101,7 +106,29 @@ impl<'a> From<&'a ProgramInputs> for PackageRequest<'a> {
         Self {
             inputs,
             batch: None,
+            previous: None,
         }
+    }
+}
+
+impl<'a> PackageRequest<'a> {
+    /// Request local output reuse. Supply empty slices to seed a generation.
+    /// Only pair a private compiler record with its exact successful delivery.
+    /// Never use data from a downloaded artifact or an untrusted build directory.
+    pub fn with_previous_output(
+        mut self,
+        inputs: &'a [u8],
+        root: &'a [u8],
+        dependencies: &'a [&'a [u8]],
+        limit: Option<usize>,
+    ) -> Self {
+        self.previous = Some(Previous {
+            limit,
+            inputs,
+            root,
+            dependencies,
+        });
+        self
     }
 }
 
@@ -223,6 +250,13 @@ pub struct PackageProduct {
     pub artifact: CompactArtifact,
     pub fingerprint: String,
     pub generation: Option<Generation>,
+    /// Private compressed source comparison data for this exact output.
+    pub output_inputs: Option<Vec<u8>>,
+}
+
+struct Session {
+    bodies: BodySession,
+    domain: [u8; 32],
 }
 
 impl QueryInputs<'_> {
@@ -231,7 +265,7 @@ impl QueryInputs<'_> {
         session: &SourceSession,
         inputs: &ProgramInputs,
         cancel: &CancellationToken,
-    ) -> CompileResult<BodySession> {
+    ) -> CompileResult<Session> {
         let _stage = observe::span("session.open");
         let environment = session
             .analysis
@@ -243,46 +277,52 @@ impl QueryInputs<'_> {
         hash.update(session.source_providers.fingerprint());
         hash.update(environment.as_bytes());
         hash.update(COMPILER_FINGERPRINT.as_bytes());
+        let mut output = hash.clone();
+        output.update(inputs.root().fingerprint().as_bytes());
         let mut histories = self.suppliers;
         let mut packages = BTreeMap::new();
         let mut owners = BTreeSet::new();
         for (selection, package) in inputs.packages() {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             let id = selection.family.package_id();
+            let mut domain = hash.clone();
+            domain.update(b"supplier");
+            domain.update(selection.fingerprint().as_bytes());
+            for (alias, dependency) in package.dependencies() {
+                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                domain.update(&(alias.len() as u64).to_le_bytes());
+                domain.update(alias.as_bytes());
+                domain.update(dependency.fingerprint().as_bytes());
+            }
+            let key = *domain.finalize().as_bytes();
+            output.update(&key);
             if let Some(previous) = histories.remove(&id) {
-                let mut domain = hash.clone();
-                domain.update(b"supplier");
-                domain.update(selection.fingerprint().as_bytes());
-                for (alias, dependency) in package.dependencies() {
-                    cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-                    domain.update(&(alias.len() as u64).to_le_bytes());
-                    domain.update(alias.as_bytes());
-                    domain.update(dependency.fingerprint().as_bytes());
-                }
-                packages.insert(id.clone(), (*domain.finalize().as_bytes(), previous));
+                packages.insert(id.clone(), (key, previous));
             }
             owners.insert(id);
         }
         hash.update(inputs.root().fingerprint().as_bytes());
-        BodySession::new(
+        let bodies = BodySession::new(
             *hash.finalize().as_bytes(),
             owners,
             self.previous.iter().map(Vec::as_slice),
             packages,
             cancel,
         )
-        .map_err(|_| EmbeddingError::Cancelled)
+        .map_err(|_| EmbeddingError::Cancelled)?;
+        Ok(Session {
+            bodies,
+            domain: *output.finalize().as_bytes(),
+        })
     }
 }
 
 impl Generation {
-    fn finish(
-        bodies: Option<BodySession>,
-        cancel: &CancellationToken,
-    ) -> CompileResult<Option<Self>> {
+    fn finish(bodies: Option<Session>, cancel: &CancellationToken) -> CompileResult<Option<Self>> {
         let Some(bodies) = bodies else {
             return Ok(None);
         };
+        let bodies = bodies.bodies;
         let frames = bodies
             .encode(cancel)
             .map_err(|_| EmbeddingError::Cancelled)?;
@@ -308,19 +348,24 @@ impl Driver<'_> {
     ) -> CompileResult<PackageProduct> {
         let _stage = observe::span("driver.build");
         let cancel = &options.lowering.cancel;
-        let (checked, bodies) =
-            self.prepare_package(session, inputs.into(), queries, true, cancel)?;
+        let mut request = inputs.into();
+        let previous = request.previous.take();
+        let (checked, bodies) = self.prepare_package(session, request, queries, true, cancel)?;
         let checked = checked.expect("build requested checked program");
         let fingerprint = checked
             .package_fingerprint()
             .ok_or_else(|| source_error("missing package fingerprint"))?
             .to_owned();
-        let artifact = self.export_package(checked, &options)?;
+        let mut output_inputs = None;
+        let prior = previous.zip(bodies.as_ref().map(|s| s.domain));
+        let artifact = self.export_package(checked, &options, prior, &mut output_inputs)?;
+        let output_inputs = output_inputs.and_then(|record| record.bind(&artifact, cancel));
         let generation = Generation::finish(bodies, cancel)?;
         Ok(PackageProduct {
             artifact,
             fingerprint,
             generation,
+            output_inputs,
         })
     }
 
@@ -344,12 +389,12 @@ impl Driver<'_> {
         queries: Option<QueryInputs<'_>>,
         retain: bool,
         cancel: &CancellationToken,
-    ) -> CompileResult<(Option<CheckedModule>, Option<BodySession>)> {
+    ) -> CompileResult<(Option<CheckedModule>, Option<Session>)> {
         let bodies = queries
             .map(|query| query.start(session, request.inputs, cancel))
             .transpose()?;
         let driver = Driver {
-            bodies: bodies.as_ref(),
+            bodies: bodies.as_ref().map(|s| &s.bodies),
             ..self
         };
         let checked = request.check(driver, session, retain, cancel)?;
@@ -360,14 +405,42 @@ impl Driver<'_> {
         self,
         checked: CheckedModule,
         options: &ArtifactOptions,
+        prior: Option<(Previous<'_>, [u8; 32])>,
+        output_inputs: &mut Option<reuse::Record>,
     ) -> CompileResult<CompactArtifact> {
         if options.retain_source {
             return self.lower(&checked, &options.lowering)?.into_artifact(true);
         }
         let _stage = observe::span("driver.lower");
         let jobs = self.jobs.unwrap_or(NonZeroUsize::MIN);
-        let (compilation, prepared) =
-            prepare_mir(&checked, &options.lowering, jobs, self.observer)?;
+        let mut compilation = checked.compilation_input(&options.lowering.cancel)?;
+        let mut driver = self;
+        let mut optimizer = self.observer;
+        if let Some((previous, domain)) = prior
+            && checked.inputs().libraries.is_none()
+            && let Some((record, result)) = reuse::rebuild(
+                &mut compilation,
+                &options.lowering,
+                &domain,
+                previous,
+                || {
+                    if let Some(sink) = optimizer.take() {
+                        sink.observe(CompileStage::MirOptimization)
+                    }
+                },
+                || {
+                    if let Some(sink) = driver.observer.take() {
+                        sink.observe(CompileStage::BytecodeEmission)
+                    }
+                },
+            )
+        {
+            *output_inputs = Some(record);
+            if let Some(verified) = result {
+                return artifact(verified, None, &options.lowering.cancel);
+            }
+        }
+        let prepared = prepare_mir(&checked, &compilation, &options.lowering, jobs, optimizer)?;
         {
             let _release = observe::span("driver.release_checked");
             drop(compilation);
@@ -377,7 +450,7 @@ impl Driver<'_> {
             .verify(jobs, &options.lowering.cancel)
             .map_err(verification_error)?;
         drop(_stage);
-        let verified = emit(mir, &options.lowering, self)?;
+        let verified = emit(mir, &options.lowering, driver)?;
         artifact(verified, None, &options.lowering.cancel)
     }
 }

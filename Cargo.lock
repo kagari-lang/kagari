@@ -800,6 +800,7 @@ dependencies = [
  "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
+ "lz4_flex",
  "postcard",
  "rpds",
  "rstest",
