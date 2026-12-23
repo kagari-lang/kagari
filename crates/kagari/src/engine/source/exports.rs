@@ -213,7 +213,9 @@ pub(super) fn artifact(
         });
     }
     let package = SourcePackage {
-        executable_fingerprint: artifact.executable_fingerprint(),
+        executable_fingerprint: artifact
+            .executable_fingerprint(cancel)
+            .map_err(|error| compact_error("executable fingerprint", error, cancel))?,
         documents,
     };
     artifact
@@ -426,7 +428,7 @@ mod tests {
         let package = retained.source_package().unwrap();
         assert_eq!(
             package.executable_fingerprint,
-            artifact.executable_fingerprint()
+            artifact.executable_fingerprint(&cancel).unwrap()
         );
         let manifest = program.source_manifest.as_ref().unwrap();
         let file = manifest

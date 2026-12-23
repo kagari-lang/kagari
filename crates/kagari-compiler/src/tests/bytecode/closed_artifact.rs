@@ -16,7 +16,10 @@ fn bundled_provider_images_round_trip_without_sources() {
         let artifact = CompactArtifact::from_bytes(bytes, &cancel).unwrap();
         assert!(artifact.source_package().is_none());
         assert_eq!(artifact.to_bytes(&cancel).unwrap(), bytes);
-        let header = format!("image\t{:016x}", artifact.executable_fingerprint());
+        let header = format!(
+            "image\t{:016x}",
+            artifact.executable_fingerprint(&cancel).unwrap()
+        );
         assert!(map.lines().any(|line| line == header));
     }
 }

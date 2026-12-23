@@ -40,7 +40,7 @@ pub fn install<'a>(
     check_cancel(cancel)?;
 
     let foundation = owners(core_image, is_core);
-    let map = checked_map(core_image, text, &foundation)?;
+    let map = checked_map(core_image, text, &foundation, cancel)?;
     if !foundation
         .get(&*TASK_MODULE)
         .is_some_and(|module| valid_task_storage(&module.layouts))
@@ -79,7 +79,7 @@ pub fn install<'a>(
         if !dependencies.is_empty() || !selected.keys().copied().eq(&group.owners) {
             return Err(conflict("Compact Std group owner cohort mismatch"));
         }
-        let map = checked_map(artifact, text, &selected)?;
+        let map = checked_map(artifact, text, &selected, cancel)?;
         let adapters = authorize(artifact, text, map, group.modules, cancel)?;
         install_selected(&mut providers, adapters, cancel)?;
         installed.extend(selected);
@@ -95,10 +95,17 @@ pub fn install<'a>(
     Ok(providers)
 }
 
+fn identity(artifact: &CompactArtifact, cancel: &CancellationToken) -> NativeResult<u64> {
+    let result = artifact.executable_fingerprint(cancel);
+    check_cancel(cancel)?;
+    result.map_err(conflict)
+}
+
 fn checked_map(
     artifact: &CompactArtifact,
     text: &str,
     owners: &BTreeMap<&ModuleIdentity, &CompactModule>,
+    cancel: &CancellationToken,
 ) -> NativeResult<ImageMap> {
     let (fingerprint, map) = ImageMap::parse(text)?;
     if artifact.source_package().is_some() {
@@ -106,7 +113,7 @@ fn checked_map(
             "Compact provider image must not carry source text",
         ));
     }
-    if artifact.executable_fingerprint() != fingerprint {
+    if identity(artifact, cancel)? != fingerprint {
         return Err(conflict("binding map was generated for a different image"));
     }
     if !map.providers.iter().eq(owners.keys().copied()) {
@@ -143,17 +150,12 @@ fn authorize(
     modules: impl IntoIterator<Item = (ModuleIdentity, NativeModule)>,
     cancel: &CancellationToken,
 ) -> NativeResult<SelectedImage> {
-    let evidence = bundled::read(
-        text,
-        artifact.executable_fingerprint(),
-        &map.providers,
-        cancel,
-    )
-    .map_err(|error| {
-        check_cancel(cancel)
-            .err()
-            .unwrap_or_else(|| conflict(error))
-    })?;
+    let evidence = bundled::read(text, identity(artifact, cancel)?, &map.providers, cancel)
+        .map_err(|error| {
+            check_cancel(cancel)
+                .err()
+                .unwrap_or_else(|| conflict(error))
+        })?;
     let mut storage_bindings = BTreeMap::new();
     let mut adapters = Vec::new();
     for (owner, module) in modules {

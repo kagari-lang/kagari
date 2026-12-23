@@ -18,8 +18,8 @@ use kagari_base::{
 use kagari_bytecode::{
     patch::Contracts,
     program::{
-        CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef, Origin,
-        TypedConstant,
+        CompactModule, CompactProgram, CompactTarget, CompactVTable, ConstantPool, ModuleRef,
+        Origin,
         contract::{BodyRole, HostField, Native, Row, Static},
         sections::{Diagnostics, Document},
     },
@@ -648,7 +648,7 @@ pub(super) fn signature(function: &MirFunction) -> Signature {
 }
 
 pub(super) struct ModuleTables<'a> {
-    pub(super) constants: Constants,
+    pub(super) constants: ConstantPool,
     pub(super) foreign: HashSet<FunctionRef>,
     structures: LayoutOperands<'a>,
     enumerations: LayoutOperands<'a>,
@@ -668,7 +668,7 @@ impl<'a> ModuleTables<'a> {
             host_schemas.insert(&schema.declaration, schema);
         }
         Ok(Self {
-            constants: Constants::default(),
+            constants: ConstantPool::default(),
             foreign: HashSet::new(),
             structures: LayoutOperands::default(),
             enumerations: LayoutOperands::default(),
@@ -746,33 +746,6 @@ impl<'a> LayoutOperands<'a> {
         self.values.push(construct());
         self.indices.insert((declaration, arguments), index);
         Ok(index as u32)
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Constants {
-    values: Vec<TypedConstant>,
-    ids: HashMap<TypedConstant, u32>,
-}
-
-impl Constants {
-    pub(super) fn insert(&mut self, value: TypedConstant) -> Result<u32, EncodeError> {
-        if let Some(&id) = self.ids.get(&value) {
-            return Ok(id);
-        }
-        check_limit(
-            self.values.len(),
-            u32::MAX as usize - 1,
-            "compact constant count",
-        )?;
-        let id = self.values.len() as u32;
-        self.ids.insert(value.clone(), id);
-        self.values.push(value);
-        Ok(id)
-    }
-
-    pub(super) fn finish(self) -> Vec<TypedConstant> {
-        self.values
     }
 }
 

@@ -385,7 +385,7 @@ fn package(
 ) -> SourcePackage {
     let sources = collect_authored_sources(admitted, |_| true, cancel).unwrap();
     SourcePackage {
-        executable_fingerprint: artifact.executable_fingerprint(),
+        executable_fingerprint: artifact.executable_fingerprint(cancel).unwrap(),
         documents: sources
             .documents
             .iter()

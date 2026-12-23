@@ -398,7 +398,7 @@ fn bundled_sdk_integrates_file_project_and_exact_memory_entry() {
     assert_eq!(document.text, text);
     assert_eq!(
         package.executable_fingerprint,
-        artifact.executable_fingerprint()
+        artifact.executable_fingerprint(&cancel).unwrap()
     );
     assert!(messages.lock().unwrap().is_empty());
 

@@ -152,8 +152,8 @@ fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
     let stripped = load("stripped.kapp");
     assert!(stripped.source_package().is_none());
     assert_eq!(
-        stripped.executable_fingerprint(),
-        original.executable_fingerprint()
+        stripped.executable_fingerprint(&cancel).unwrap(),
+        original.executable_fingerprint(&cancel).unwrap()
     );
 
     let missing = compile("none", "unavailable", "short");

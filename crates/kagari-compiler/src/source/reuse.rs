@@ -6,7 +6,7 @@
 mod inputs;
 
 use crate::{
-    bytecode::compact_emit::{emit_patch, replace},
+    bytecode::compact_emit::emit_patch,
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_changes,
     },
@@ -305,13 +305,7 @@ fn try_edit(
     {
         return None;
     }
-    let raw = replace::assemble(
-        verified.into_parts().program,
-        patch,
-        &edits.documents,
-        cancel,
-    )?;
-    let result = VerifiedCompactProgram::with_jobs(raw, jobs, cancel).ok()?;
+    let result = verified.rebuild(patch, &edits.documents, jobs, cancel)?;
     observe::count("reuse.functions", reused);
     Some(result)
 }

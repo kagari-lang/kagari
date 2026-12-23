@@ -52,7 +52,9 @@ pub fn generate_compact(
     core_only: bool,
     cancel: &CancellationToken,
 ) -> CompileResult<Vec<CompactImage>> {
-    compact::generate(core_only, cancel)
+    let result = compact::generate(core_only, cancel);
+    cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+    result
 }
 
 struct SealedProviders {

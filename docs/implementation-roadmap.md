@@ -1415,6 +1415,59 @@ authorize reuse. No new query scheduler or parallel cache is needed.
    survive. Newly read artifacts still require independent admission,
    and partial results must never be published.
 
+**Closed output rewrite.** The 1M dependency edit emitted one function
+but verified all 71,509 slots twice. The second proof dominated the
+assembly span. Preserve the existing independent admission for bytes
+from storage. Move the consuming rewrite into the verifier and derive
+invalidation from what it actually changed. Follow the preservation
+rule in [LLVM's new pass manager](https://llvm.org/docs/NewPassManager.html#implementing-analysis-invalidation)
+(online edition) without adopting a pass manager. Only the bytecode
+owner can transfer an immutable proof. An external producer cannot
+declare its own results preserved. Keep the linked directory check,
+ordinary method contract and all affected body checks. Fall back to
+full verification when layout inputs or entry assumptions can change.
+Keep separate source-free byte comparison and forced compilation oracles.
+Measure canonical fingerprint generation separately from delivery
+encoding, linking and verification. A consistency key is useful to an
+attachment or paired image, not required by the instruction checker.
+Move the consistency key to a fallible, cancellable request on the
+immutable artifact. Migrate provider and inspection callers with it.
+Keep source digest and pairing checks, current program and wire limits,
+all first-use and supplier rules, and independent reopening.
+[The paired measurements](performance-baseline.md#closed-output-rebuild-at-1m-and-10m)
+separate these operations from the actual rebuild. No private
+record or cache can grant execution authority. The format is unchanged.
+
+The measured change eliminated a second 727,607-body proof for
+a 10M edit. It retained full admission from disk, the final catalog
+check, 25 local checks and reopening the delivered bytes. The paired
+process midpoint fell from 26.274 to 18.732 s. Full-product work still
+dominates. Reading the previous image, encoding and reopening together
+cost 10.92 s. Independent reopening alone takes 3.29 s, including
+0.32 s for graph equality. Removing equality would recover little and
+lose the proof transfer. Profile record decoding and directory closure
+before considering a new storage format. Prefer the resident edit
+path for repeated feedback. Cold timing is unresolved under load.
+
+Red review identified an ambiguity in passing patch-local indices to
+a closed image. Reject replacements with script or module operands
+outside the supported literal relocation. A local target that happens
+to be in range in the base cannot silently select another body. Keep
+the compiler's independent-leaf test for source demand. Reuse the
+same verifier for the resulting executable. Skip empty approval groups,
+release graph scratch before compression and check cancellation during
+origin remapping and after offline provider generation.
+
+Focused coverage includes source-free replacement against fresh
+verification, invalid returns, local targets, cancellation and retry,
+malformed records, split deliveries, provider pairing, source mappings,
+compiler change emission, SDK incremental and CLI participation,
+shifted traps and overflow regressions. Selected tests passed,
+including 35 library and three CLI cases after review. Structure,
+format, workspace all-target Clippy with warnings denied and diff
+checks passed locally. Full workspace tests and the backend and
+platform matrices remain CI scope.
+
 Local coverage for the shared comparison includes the SDK incremental
 tests, Sema persistence, CLI store races and targeted toolchain tests
 for participation, shifted traps and warnings, and overflow policy.

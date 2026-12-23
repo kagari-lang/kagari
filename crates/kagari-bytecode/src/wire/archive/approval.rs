@@ -10,16 +10,15 @@ use std::collections::{HashMap, HashSet};
 
 type Pair = (Subject, Subject);
 
-/// One check per supplying product. Input slices follow the directory
-/// order (modules then functions), regardless of physical pool placement.
-pub(super) struct Records<'a> {
+/// Look up only the records reached from a proposed platform loan.
+pub(super) struct Records<'a, F> {
     header: &'a Header,
-    data: Vec<&'a [u8]>,
+    data: F,
     owners: HashMap<&'a ModuleIdentity, usize>,
 }
 
-impl<'a> Records<'a> {
-    pub(super) fn new(header: &'a Header, data: Vec<&'a [u8]>) -> Self {
+impl<'a, F: Fn(Subject) -> &'a [u8]> Records<'a, F> {
+    pub(super) fn new(header: &'a Header, data: F) -> Self {
         let owners = header
             .tables
             .modules
@@ -32,13 +31,6 @@ impl<'a> Records<'a> {
             data,
             owners,
         }
-    }
-
-    fn bytes(&self, item: Subject) -> &[u8] {
-        self.data[match item {
-            Subject::Module(i) => i,
-            Subject::Body(i) => self.header.modules.len() + i,
-        }]
     }
 
     pub(super) fn rejected(
@@ -74,7 +66,7 @@ impl<'a> Records<'a> {
             }
             if self.header.overflow != expected.overflow
                 || !compatible
-                || self.bytes(item) != platform.payload(approved, catalog, cancel)?
+                || (self.data)(item) != platform.payload(approved, catalog, cancel)?
             {
                 failed.push(pair);
                 continue;

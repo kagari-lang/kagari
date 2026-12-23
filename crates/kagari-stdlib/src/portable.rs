@@ -51,7 +51,9 @@ pub fn evidence(cancel: &CancellationToken) -> NativeResult<&'static [Executable
             }
             let projected = bundled::read(
                 pair(group).1,
-                artifact.executable_fingerprint(),
+                artifact
+                    .executable_fingerprint(&cancel)
+                    .map_err(|error| RuntimeError::module_validation(error.to_string()))?,
                 &group.owners(),
                 &cancel,
             )

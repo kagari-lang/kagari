@@ -1,7 +1,7 @@
 use super::{CompactArtifact, CompactArtifactError, encode_unverified, framing};
 use crate::{
     disassembly::{DisassemblyError, PreparedDisassembly},
-    patch::Directory,
+    patch::{Directory, Function, Part, Patch},
     program::ConstantOperand,
     program::ModuleRef,
     program::{CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, TypedConstant},
@@ -32,7 +32,7 @@ use kagari_types::{
     visibility::Visibility,
 };
 use lz4_flex::block::decompress_into;
-use std::iter::repeat_n;
+use std::{collections::BTreeMap, iter::repeat_n, num::NonZeroUsize};
 
 // The exact non-ASCII byte offsets and CRLF are part of the source contract.
 const TEXT: &str = "// π\r\nfn run() -> i32 { let f = || {}; 7 }\r\n";
@@ -184,6 +184,47 @@ fn export(program: CompactProgram, cancel: &CancellationToken) -> CompactArtifac
 }
 
 #[test]
+fn offline_replacement_refreshes_instructions_and_rejects_uninitialized_returns() {
+    let cancel = CancellationToken::default();
+    let (program, _) = fixture(&cancel);
+    let id = FunctionRef::new(0);
+    let prior = || VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+    let rewrite = |body| {
+        let mut part = Part::new(program.modules[0].identity.clone());
+        part.module.constants = program.modules[0].constants.clone();
+        let patch = Patch {
+            modules: vec![part],
+            functions: vec![Function::Replace(body)],
+            ..Patch::default()
+        };
+        prior().rebuild(patch, &BTreeMap::new(), NonZeroUsize::MIN, &cancel)
+    };
+    // Drop MakeClosure and keep the reference bank. The old instruction
+    // boundaries and relocation candidates no longer describe this body.
+    let mut body = program.functions[0].clone();
+    body.debug = Default::default();
+    // The old target 1 is valid in the image, but not in this one-body patch.
+    assert!(rewrite(body.clone()).is_none());
+    body.words
+        .drain(..decode_at(&body.words, 0).unwrap().next_pc);
+    let updated = rewrite(body.clone()).unwrap();
+    let fresh = VerifiedCompactProgram::new(updated.program().clone(), &cancel).unwrap();
+    assert_eq!(updated.instructions(id), fresh.instructions(id));
+    assert!(updated.relocation_candidates(id).is_empty());
+    assert!(!prior().relocation_candidates(id).is_empty());
+
+    body.words
+        .drain(..decode_at(&body.words, 0).unwrap().next_pc);
+    let mut invalid = program.clone();
+    invalid.functions[0] = body.clone();
+    assert!(matches!(
+        VerifiedCompactProgram::new(invalid, &cancel),
+        Err(VerifyError::InvalidProduct { .. })
+    ));
+    assert!(rewrite(body).is_none());
+}
+
+#[test]
 fn closure_relocation_follows_the_target_after_reordering() {
     let cancel = CancellationToken::default();
     let (mut program, _) = fixture(&cancel);
@@ -252,8 +293,8 @@ fn package_and_application_preserve_opaque_owners_and_quoted_symbols() {
             Some("@0:1:3:run")
         );
         assert_eq!(
-            image.executable_fingerprint(),
-            artifact.executable_fingerprint()
+            image.executable_fingerprint(&cancel).unwrap(),
+            artifact.executable_fingerprint(&cancel).unwrap()
         );
     }
 }
@@ -324,8 +365,8 @@ fn canonicality_does_not_depend_on_the_compressors_match_choices() {
     let bytes = framing::encode(payload, None, &cancel).unwrap();
     let loaded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert_eq!(
-        loaded.executable_fingerprint(),
-        artifact.executable_fingerprint()
+        loaded.executable_fingerprint(&cancel).unwrap(),
+        artifact.executable_fingerprint(&cancel).unwrap()
     );
     assert_eq!(
         predecessor(&loaded, &cancel),
@@ -341,13 +382,19 @@ fn source_is_explicit_and_keeps_the_exact_executable_payload() {
     let raw = encode_unverified(&program, &cancel).unwrap();
     let executable = framing::decode(&raw).unwrap().0;
     let artifact = export(program, &cancel);
-    package.executable_fingerprint = artifact.executable_fingerprint();
+    let stopped = CancellationToken::default();
+    stopped.cancel();
+    assert!(matches!(
+        artifact.executable_fingerprint(&stopped),
+        Err(CompactArtifactError::Codec(CompactCodecError::Cancelled))
+    ));
+    package.executable_fingerprint = artifact.executable_fingerprint(&cancel).unwrap();
     let stripped = artifact.to_bytes(&cancel).unwrap();
     assert_eq!(framing::decode(&stripped).unwrap(), (executable, None));
     let stripped_artifact = CompactArtifact::from_bytes(&stripped, &cancel).unwrap();
     assert!(stripped_artifact.source_package().is_none());
     assert_eq!(
-        stripped_artifact.executable_fingerprint(),
+        stripped_artifact.executable_fingerprint(&cancel).unwrap(),
         package.executable_fingerprint
     );
 
@@ -368,7 +415,7 @@ fn source_is_explicit_and_keeps_the_exact_executable_payload() {
     assert!(read.program().program().reload.is_none());
     let loaded = CompactArtifact::from_bytes(&attached, &cancel).unwrap();
     assert_eq!(
-        loaded.executable_fingerprint(),
+        loaded.executable_fingerprint(&cancel).unwrap(),
         package.executable_fingerprint
     );
     assert_eq!(loaded.source_package(), Some(&package));
@@ -383,18 +430,18 @@ fn attaching_text_checks_the_product_but_wire_text_binds_only_document_digests()
     let cancel = CancellationToken::default();
     let (mut program, mut package) = fixture(&cancel);
     let original = export(program.clone(), &cancel);
-    package.executable_fingerprint = original.executable_fingerprint();
+    package.executable_fingerprint = original.executable_fingerprint(&cancel).unwrap();
     program.modules[0].constants[0].value = ConstantOperand::I32(8);
     let replacement = export(program, &cancel);
     assert_ne!(
-        replacement.executable_fingerprint(),
-        original.executable_fingerprint()
+        replacement.executable_fingerprint(&cancel).unwrap(),
+        original.executable_fingerprint(&cancel).unwrap()
     );
     assert_eq!(
         replacement.program().program().source_manifest,
         original.program().program().source_manifest
     );
-    let replacement_id = replacement.executable_fingerprint();
+    let replacement_id = replacement.executable_fingerprint(&cancel).unwrap();
     let clean = replacement.to_bytes(&cancel).unwrap();
     let attached = original
         .with_source_package(package.clone(), &cancel)
@@ -419,7 +466,10 @@ fn attaching_text_checks_the_product_but_wire_text_binds_only_document_digests()
     ));
     let loaded = CompactArtifact::from_bytes(&transplanted, &cancel).unwrap();
     assert_eq!(loaded.source_package().unwrap().documents[0].text, TEXT);
-    assert_eq!(loaded.executable_fingerprint(), replacement_id);
+    assert_eq!(
+        loaded.executable_fingerprint(&cancel).unwrap(),
+        replacement_id
+    );
 }
 
 #[test]
@@ -427,7 +477,7 @@ fn wrong_source_digest_or_extent_discards_only_the_attachment() {
     let cancel = CancellationToken::default();
     let (program, mut package) = fixture(&cancel);
     let artifact = export(program.clone(), &cancel);
-    package.executable_fingerprint = artifact.executable_fingerprint();
+    package.executable_fingerprint = artifact.executable_fingerprint(&cancel).unwrap();
     let raw = encode_unverified(&program, &cancel).unwrap();
     let executable = framing::decode(&raw).unwrap().0;
     let mut rewritten = package.clone();
@@ -444,8 +494,8 @@ fn wrong_source_digest_or_extent_discards_only_the_attachment() {
         let loaded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
         assert!(loaded.source_package().is_none());
         assert_eq!(
-            loaded.executable_fingerprint(),
-            artifact.executable_fingerprint()
+            loaded.executable_fingerprint(&cancel).unwrap(),
+            artifact.executable_fingerprint(&cancel).unwrap()
         );
     }
 }
@@ -503,7 +553,7 @@ fn load_keeps_wire_bounds_and_independent_verification() {
     let cancel = CancellationToken::default();
     let (mut program, mut package) = fixture(&cancel);
     let artifact = export(program.clone(), &cancel);
-    package.executable_fingerprint = artifact.executable_fingerprint();
+    package.executable_fingerprint = artifact.executable_fingerprint(&cancel).unwrap();
     let bytes = artifact
         .with_source_package(package.clone(), &cancel)
         .unwrap()

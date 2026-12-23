@@ -91,8 +91,8 @@ fn structural_layout_vector_changes_eligibility_and_publication_identity_only() 
     file[0x5f] = 3;
     let bad = CompactArtifact::from_bytes(&file, &cancel).unwrap();
     assert_eq!(
-        artifact.executable_fingerprint(),
-        bad.executable_fingerprint()
+        artifact.executable_fingerprint(&cancel).unwrap(),
+        bad.executable_fingerprint(&cancel).unwrap()
     );
     assert!(Directory::new(bad.program(), &cancel).unwrap().is_none());
 

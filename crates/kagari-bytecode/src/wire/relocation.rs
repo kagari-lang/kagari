@@ -8,7 +8,7 @@ use super::{
 };
 use crate::word::{self, CompactOp, DecodedInstruction, MAX_INDEX24, Operands};
 use kagari_base::cancellation::CancellationToken;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Maps {
@@ -27,15 +27,22 @@ impl Maps {
     }
 
     pub(super) fn entries(input: &mut Input<'_, '_>, bound: usize) -> Result<Vec<u32>, Error> {
-        let mut seen = HashSet::new();
-        input.list(COUNT, |input| {
+        let count = input.count(COUNT)?;
+        let mut ids = Vec::new();
+        let mut local = Dictionary::Local(&mut ids, HashMap::new());
+        for index in 0..count {
+            if index % 256 == 0 {
+                check_cancel(input.cancel)?;
+            }
             let id = input.u()?;
             require((id as usize) < bound, "relocation target index")?;
-            seen.try_reserve(1)
-                .map_err(|_| Error::Limit("allocation"))?;
-            require(seen.insert(id), "duplicate relocation target")?;
-            Ok(id)
-        })
+            // Reuse first-use numbering. A duplicate returns its earlier slot.
+            require(
+                local.apply(id)? as usize == index,
+                "duplicate relocation target",
+            )?;
+        }
+        Ok(ids)
     }
 
     pub(super) fn read(input: &mut Input<'_, '_>) -> Result<Self, Error> {

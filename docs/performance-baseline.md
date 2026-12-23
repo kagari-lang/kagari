@@ -503,6 +503,98 @@ post-build check and reduced session payloads after repair from
 locations passed. The 10M rerun precedes only the last cancellation
 poll and was not repeated for that change.
 
+### Closed output rebuild at 1M and 10M
+
+Compare `587a584e5` plus timing probes with the consuming verifier
+rewrite and demand-driven fingerprint. Use the [shared comparison
+inputs](#shared-root-comparisons-at-1m-and-10m), [Windows split
+toolchain and flags](#windows-split-build-through-10m-lines), a separate
+empty target per binary and size, and 8 jobs. Keep the observer on.
+These are fresh CLI processes on a machine with competing workloads
+and uncontrolled filesystem cache. Timers include CLI launch through
+exit, with no byte comparison inside the interval. This is compilation
+and delivery, not execution. Measure peak process working set and
+process kernel plus user CPU. Other work can distort both timings
+and apparent speedups.
+
+Seed with 11, edit to 19, revert to 11 and repeat 11, all with
+`build --app --incremental`. Alternate the binaries on the same
+private dependency edit. Start with the new one, run the old one
+second, then reverse the order on revert. At 1M run a second pair
+starting with the old one. Finish with an identical build per binary.
+Require every KAPP to compare byte for byte with the corresponding
+independent forced output. Paired rows exclude the seed sequences.
+Each edit or revert emitted one function. The two binaries used
+distinct input domains and never consumed each other's private records.
+
+| 1M, four paired edits, median | Before | After |
+| --- | ---: | ---: |
+| Process wall s | 2.981 | 2.555 |
+| Process CPU s | 6.805 | 5.383 |
+| Peak working set MiB | 1,267 | 1,225 |
+| Acquire project s | 0.503 | 0.498 |
+| Admit old delivery s | 0.628 | 0.595 |
+| Reassemble including verification s | 0.284 | 0.110 |
+| Compute canonical fingerprints s | 0.176 | 0.004 |
+| Encode delivery s | 0.351 | 0.364 |
+| Reopen and verify delivery s | 0.385 | 0.383 |
+
+The four paired process times were 2.860, 3.199, 3.101 and 2.803 s
+before and 2.802, 2.513, 2.373 and 2.597 s after. The identical
+builds took 1.177 and 1.173 s. One cold seed took 14.390 versus
+18.775 s. It ran separately under varying load. These samples do
+not establish cold-build parity, a faster encoder or tail latency.
+Two further empty-target pairs in new, old, old, new order took
+13.506, 13.114, 13.059 and 12.900 s respectively. All four matched
+the independent build. The large initial difference did not recur.
+
+The original 1M comparison verified 144,163 slots including 1,145
+provider slots. This repeated all 71,509 product bodies after the
+independent old admission. The new one fully verifies the old input
+and providers (72,654 slots) and then verifies 25 affected bodies.
+Canonical fingerprint visits fell from 72,654 to the 1,145 provider
+slots. The new assembly span still includes checking the final linked
+directory. The exported graph is reopened independently as before.
+
+| 10M, two paired edits, midpoint | Before | After |
+| --- | ---: | ---: |
+| Process wall s | 26.274 | 18.732 |
+| Process CPU s | 62.969 | 42.188 |
+| Peak working set MiB | 11,248 | 11,198 |
+| Acquire project s | 4.609 | 3.739 |
+| Admit old delivery s | 6.228 | 4.855 |
+| Reassemble including verification s | 3.485 | 0.843 |
+| Compute canonical fingerprints s | 1.645 | 0.003 |
+| Encode delivery s | 3.279 | 2.768 |
+| Reopen and verify delivery s | 3.573 | 3.294 |
+
+The edit took 24.602 versus 18.455 s and the revert 27.946 versus
+19.008 s. Full verification visits went from 1,456,359 to 728,752
+with 25 additional local checks. Fingerprinting visited 1,145 provider
+bodies instead of 728,752. Both builds emitted two words, retained
+727,606 bodies and checked 1,301 source bodies. The drop in assembly and
+fingerprinting spans together measured 4.28 s of the 7.54 s difference. The rest includes variable load.
+Do not add nested spans. In particular, reading records across both
+opens (2.495 to 2.101 s) is included in admission and delivery.
+The final graph comparison itself remained small (0.305 to 0.322 s).
+
+An identical build took 12.380 versus 9.740 s, of which acquisition
+alone took 5.661 versus 3.536 s. This path does no rewriting. The
+single empty-target seeds took 170.861 versus 189.535 s at 39,018
+versus 38,984 MiB peak working set. Source checking increased from
+35.468 to 42.476 s and lowering from 86.100 to 91.477 s. Neither
+stage uses the new rewrite. Delivery encoding and reopening together
+fell from 7.745 to 6.994 s. The cold sample does not isolate a
+compiler regression or rule one out. All 18 outputs at 1M and 14
+at 10M in the two sequences matched their forced counterparts.
+
+Measurements precede review changes to reject patch-local operands
+outside literal pools, poll cancellation within origins and at the
+bootstrap boundary, use checked position differences, avoid redundant
+key access and release writer scratch earlier. Focused regressions
+exercise the reviewed code. No timing benefit is attributed to these
+follow-up changes.
+
 ### Eager JIT startup attribution
 
 Step 20 after `9912349a9`, Windows x64 i9-12900K, 24 logical CPUs, 64 GiB,

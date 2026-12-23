@@ -138,6 +138,22 @@ equivalence of two different graphs. Independent inputs, including hits
 from a previous process, always undergo full verification. Source
 attachments remain a separate opt-in.
 
+A verified program can be exported without computing a canonical
+executable fingerprint. The [artifact](../crates/kagari-bytecode/src/artifact.rs)
+computes that key on demand for attachments, paired images and
+inspection. It retains only a successful result for the immutable
+program. Cancellation and representation failures leave the operation
+retryable. Actual delivery encoding always checks its own bounds.
+An executable fingerprint cannot replace any delivery check.
+
+The archive writer appends records and keys to contiguous scratch
+buffers, retaining ranges until the supplier decision. The directory
+reader resolves each ordinal once. Platform approval reads the already
+resolved directory entries by subject. Bounded ordinals and function
+IDs index duplicate flags directly. Relocation lists use the same
+first-use numbering on input and output. A repeated target is invalid
+even when all of its indices are in range.
+
 | Owner | Responsibility |
 | --- | --- |
 | Sema and the source compiler | Sema owns inference, trait search, coherence, associated type reduction and source legality. Specialization consumes these decisions and emits concrete operations, layouts, targets and relationships. |
@@ -807,12 +823,20 @@ installation or hashing a publication predecessor. Only a live directory can
 accept an extension. Encode a verified delivery with its original relocation
 candidates. Editable graphs still decode the word stream independently.
 Lower the selected roots using the existing change planner and emitter.
-Consume the old image,
-[rebuild affected constant pools](../crates/kagari-compiler/src/bytecode/compact_emit/replace.rs)
-in canonical order and relocate exports and document positions. Changes
-in instruction width require full assembly. If an admission discarded
+Consume the old image, rebuild affected constant pools in canonical order
+and relocate exports and document positions. A replacement that needs
+another module table or script target requires normal assembly, as
+does a change in instruction width. If an admission discarded
 debug information, unchanged watches may no longer be recoverable, so
-skip reuse. Verify the resulting whole image and publish normally. No live
+skip reuse. Recheck the final directory and affected bodies before publishing.
+The [offline rewrite](../crates/kagari-bytecode/src/verify/rebuild.rs)
+consumes a previously admitted image. Only ordinary bodies retaining
+their identity, role, access, signature and reference bank can use the
+local proof. The rewrite fixes incoming capture layouts, dispatch,
+visibility, storage inputs and the entire function directory. It
+rechecks every body of each rebuilt constant pool and any body whose
+origins depend on a changed range. Invalidated inputs outside that
+scope require full verification or a fresh build. No live
 installation or generation, verified seal or retained MIR crosses processes.
 
 CLI batches skip inter-revision memory caches. Selected roots can share

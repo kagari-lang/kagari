@@ -8,7 +8,7 @@ use self::{
     contract::{BodyRole, Call, Export, HostField, Layout, Native, Row, Static, Table, View},
     sections::{Diagnostics, Item, Reload},
 };
-use crate::word::CompactOp;
+use crate::word::{CompactOp, EncodeError};
 use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
@@ -21,11 +21,42 @@ use kagari_types::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     hash::{Hash, Hasher},
     mem,
     ops::Range,
     sync::Arc,
 };
+
+/// Assign module-local constant slots in first-use order for emission and rewrites.
+#[derive(Default)]
+pub struct ConstantPool {
+    values: Vec<TypedConstant>,
+    ids: HashMap<TypedConstant, u32>,
+}
+
+impl ConstantPool {
+    pub fn insert(&mut self, value: TypedConstant) -> Result<u32, EncodeError> {
+        if let Some(&id) = self.ids.get(&value) {
+            return Ok(id);
+        }
+        if self.values.len() >= u32::MAX as usize {
+            return Err(EncodeError::CompileLimitExceeded {
+                resource: "compact constant count",
+                min: 0,
+                limit: u32::MAX as usize - 1,
+            });
+        }
+        let id = self.values.len() as u32;
+        self.ids.insert(value.clone(), id);
+        self.values.push(value);
+        Ok(id)
+    }
+
+    pub fn finish(self) -> Vec<TypedConstant> {
+        self.values
+    }
+}
 
 /// A module index in one verified executable graph.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

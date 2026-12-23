@@ -56,8 +56,8 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
     let plain = CompactArtifact::from_verified(stripped(draft, &cancel), &cancel).unwrap();
     assert_eq!(
-        claimed.executable_fingerprint(),
-        plain.executable_fingerprint()
+        claimed.executable_fingerprint(&cancel).unwrap(),
+        plain.executable_fingerprint(&cancel).unwrap()
     );
     let initial = engine.link(claimed.into_parts().0, &cancel).unwrap();
     let unrelated = engine.link(plain.into_parts().0, &cancel).unwrap();

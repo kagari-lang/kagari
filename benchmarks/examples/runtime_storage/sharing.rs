@@ -226,7 +226,7 @@ pub(super) fn run(args: &[String], check: bool) -> Result<(), &'static str> {
     let source_check_ns = preparation.elapsed().as_nanos();
     let preparation = Instant::now();
     let artifact = export(&checked, Default::default()).unwrap();
-    let fingerprint = artifact.executable_fingerprint();
+    let fingerprint = artifact.executable_fingerprint(&cancel).unwrap();
     let bytes = artifact.to_bytes(&cancel).unwrap();
     let artifact_prepare_ns = preparation.elapsed().as_nanos();
     let preparation = Instant::now();

@@ -28,27 +28,31 @@ use crate::{
     word::CompactOp,
 };
 use blake3::Hasher;
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_exec::ids::FunctionRef;
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     mem,
+    ops::Range,
 };
 
 struct Modules {
     pool: Pool,
     packages: Vec<Package>,
     modules: Vec<ModuleEntry>,
-    records: Vec<(Subject, Vec<u8>)>,
+    records: Vec<(Subject, Range<usize>)>,
+    data: Vec<u8>,
 }
 
 struct Graph<'c> {
     header: Header,
     pool: Pool,
     role: Role,
-    records: Vec<(Subject, Vec<u8>)>,
-    function_keys: Vec<Vec<u8>>,
+    records: Vec<(Subject, Range<usize>)>,
+    data: Vec<u8>,
+    keys: Vec<u8>,
+    key_ends: Vec<usize>,
     extras: Vec<u8>,
     cancel: &'c CancellationToken,
 }
@@ -102,6 +106,7 @@ impl Modules {
         }
         let mut modules = vec![];
         let mut records = vec![];
+        let mut data = Output::new(cancel);
         reserve(&mut modules, program.modules.len())?;
         reserve(&mut records, program.modules.len())?;
         for (i, module) in program.modules.iter().enumerate() {
@@ -116,7 +121,8 @@ impl Modules {
                 )?;
             }
             let mut location = Location::default();
-            let bytes = Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel)
+            let start = data.bytes.len();
+            data = Writer::append(&mut pool, Relocation::local(&mut location.maps), data)
                 .module(module)?;
             validate(&location, &pool, program)?;
             modules.push(ModuleEntry {
@@ -124,13 +130,14 @@ impl Modules {
                 dependencies: module.dependencies.clone(),
                 location,
             });
-            records.push((Subject::Module(i), bytes));
+            records.push((Subject::Module(i), start..data.bytes.len()));
         }
         Ok(Self {
             pool,
             packages,
             modules,
             records,
+            data: data.bytes,
         })
     }
 }
@@ -158,36 +165,45 @@ impl<'c> Graph<'c> {
             modules,
             packages,
             mut records,
+            data,
         } = Modules::build(program, delivery, cancel)?;
         let mut functions = vec![];
-        let mut function_keys = vec![];
+        let mut keys = Output::new(cancel);
+        let mut key_ends = Vec::new();
+        let mut data = Output {
+            bytes: data,
+            cancel,
+        };
         reserve(&mut functions, program.functions.len())?;
-        reserve(&mut function_keys, program.functions.len())?;
+        reserve(&mut key_ends, program.functions.len())?;
         reserve(&mut records, program.functions.len())?;
         for (i, body) in program.functions.iter().enumerate() {
             check_cancel(cancel)?;
-            let mut key = Writer::new(&mut pool, Relocation::global(), cancel);
-            key.entry(&body.identity, body.access)?;
-            function_keys.push(key.out.bytes);
-            let mut location = Location::default();
-            let bytes = Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel)
-                .body(
-                    body,
-                    match input {
-                        Input::Raw(_) => None,
-                        Input::Verified(verified) => {
-                            Some(verified.relocation_candidates(FunctionRef::new(i)))
-                        }
-                    },
-                )?
-                .bytes;
+            let mut key = Writer::append(&mut pool, Relocation::global(), keys);
+            let owner = key.entry(&body.identity, body.access)?;
+            keys = key.out;
+            key_ends.push(keys.bytes.len());
+            let mut location = Location {
+                supplier: modules[owner as usize].package,
+                ..Location::default()
+            };
+            let start = data.bytes.len();
+            data = Writer::append(&mut pool, Relocation::local(&mut location.maps), data).body(
+                body,
+                match input {
+                    Input::Raw(_) => None,
+                    Input::Verified(verified) => {
+                        Some(verified.relocation_candidates(FunctionRef::new(i)))
+                    }
+                },
+            )?;
             validate(&location, &pool, program)?;
             functions.push(FunctionEntry {
                 identity: body.identity.clone(),
                 access: body.access,
                 location,
             });
-            records.push((Subject::Body(i), bytes));
+            records.push((Subject::Body(i), start..data.bytes.len()));
         }
         let mut sections = Writer::new(&mut pool, Relocation::global(), cancel);
         sections.sections(program)?;
@@ -216,7 +232,9 @@ impl<'c> Graph<'c> {
                 Delivery::Platform(_) => Role::Platform,
             },
             records,
-            function_keys,
+            data: data.bytes,
+            keys: keys.bytes,
+            key_ends,
             extras,
             cancel,
         })
@@ -252,13 +270,16 @@ impl<'c> Graph<'c> {
                 groups.entry(group).or_default().push(*subject);
             }
         }
-        let records = Records::new(
-            &self.header,
-            self.records
-                .iter()
-                .map(|(_, bytes)| bytes.as_slice())
-                .collect(),
-        );
+        if groups.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let records = Records::new(&self.header, |item| {
+            let index = match item {
+                Subject::Module(i) => i,
+                Subject::Body(i) => self.header.modules.len() + i,
+            };
+            &self.data[self.records[index].1.clone()]
+        });
         let mut selected = HashMap::new();
         for (group, items) in groups {
             let Some(platform) = catalog.platform(group, self.cancel)? else {
@@ -294,9 +315,10 @@ impl<'c> Graph<'c> {
         let approved = self.approved(delivery, catalog)?;
         for (subject, data) in mem::take(&mut self.records) {
             check_cancel(self.cancel)?;
-            let owner = self.header.owner(subject);
-            let index = self.pool.module(owner)? as usize;
-            let package = self.header.modules[index].package;
+            let package = match subject {
+                Subject::Module(i) => self.header.modules[i].package,
+                Subject::Body(i) => self.header.functions[i].location.supplier,
+            };
             if let Some(&(platform, ordinal)) = approved.get(&subject) {
                 let group = platform.directory.id.as_str();
                 let supplier = *sources.entry(group.to_owned()).or_insert_with(|| {
@@ -322,8 +344,9 @@ impl<'c> Graph<'c> {
             location.ordinal = ordinals[physical];
             ordinals[physical] += 1;
             let out = &mut outputs[physical];
-            out.blob(&data)?;
+            out.blob(&self.data[data])?;
         }
+        self.data = Vec::new();
         for (package, out) in self.header.packages.iter_mut().zip(&outputs) {
             if let Supply::Companion(key) = &mut package.supply {
                 *key = digest(&out.bytes, self.cancel)?;
@@ -334,8 +357,10 @@ impl<'c> Graph<'c> {
 
     fn manifest(&mut self, program: &CompactProgram) -> Result<Vec<u8>, Error> {
         let mut functions = Output::new(self.cancel);
-        for (key, function) in self.function_keys.iter().zip(&self.header.functions) {
-            functions.bytes(key)?;
+        let mut start = 0;
+        for (&end, function) in self.key_ends.iter().zip(&self.header.functions) {
+            functions.bytes(&self.keys[start..end])?;
+            start = end;
             location(&mut functions, &function.location)?;
         }
         let mut out = Output::new(self.cancel);
@@ -452,6 +477,8 @@ pub(in crate::wire) fn fingerprint(
     program: &VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<u64, Error> {
+    let _stage = observe::span("archive.fingerprint");
+    observe::count("archive.fingerprint_bodies", program.body_count());
     let hash = canonical(Canonical::Executable(program), cancel)?;
     Ok(u64::from_le_bytes(hash[..8].try_into().unwrap()))
 }
@@ -484,6 +511,7 @@ pub(in crate::wire) fn canonical(
         mut modules,
         packages,
         records,
+        data,
     } = Modules::build(program, Delivery::Application, cancel)?;
     for (i, module) in modules.iter_mut().enumerate() {
         check_cancel(cancel)?;
@@ -547,12 +575,14 @@ pub(in crate::wire) fn canonical(
     .write(&mut emit)?;
     drop((pool, modules, packages, extras, current));
     let mut buffer = Output::new(cancel);
-    for (_, bytes) in records {
+    for (_, range) in records {
+        let bytes = &data[range];
         buffer.bytes.clear();
         buffer.index(bytes.len())?;
         emit(&buffer.bytes)?;
-        emit(&bytes)?;
+        emit(bytes)?;
     }
+    drop(data);
     const WORDS: usize = 4096;
     let (mut first, mut edit) = (0, 0);
     for (part, body) in bodies.into_iter().zip(&program.functions) {
@@ -609,12 +639,18 @@ pub(super) fn encode(
         }
         Delivery::Platform(_) => Role::Platform,
     };
+    let stage = observe::span("archive.records");
     let mut graph = Graph::build(input, delivery, cancel)?;
+    drop(stage);
+    let _stage = observe::span("archive.package");
     let pools = graph.partition(delivery, catalog)?;
     let bytes = graph.manifest(program)?;
+    let packages = mem::take(&mut graph.header.packages);
+    drop(graph);
     let manifest = manifest::pack(&bytes, cancel)?;
+    drop(bytes);
     let mut files = vec![];
-    for (i, (package, pool)) in graph.header.packages.iter().zip(pools).enumerate() {
+    for (i, (package, pool)) in packages.iter().zip(pools).enumerate() {
         if i != 0 && matches!(package.supply, Supply::Local) {
             continue;
         }

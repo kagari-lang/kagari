@@ -86,8 +86,8 @@ fn independent_package_and_edited_pool_preserve_relocated_code() {
         let encoded = first.to_bytes(&cancel).unwrap();
         let second = CompactArtifact::from_bytes(&encoded, &cancel).unwrap();
         assert_eq!(
-            first.executable_fingerprint(),
-            second.executable_fingerprint()
+            first.executable_fingerprint(&cancel).unwrap(),
+            second.executable_fingerprint(&cancel).unwrap()
         );
         for package in [&first, &second] {
             let program = package.program().program();
@@ -217,8 +217,8 @@ fn optional_records_cannot_change_execution_or_authenticate_each_other() {
     let intact = roundtrip(program.clone());
     let result = intact.program().program();
     assert_eq!(
-        intact.executable_fingerprint(),
-        original.executable_fingerprint()
+        intact.executable_fingerprint(&cancel).unwrap(),
+        original.executable_fingerprint(&cancel).unwrap()
     );
     assert_eq!(result.reflection, program.reflection);
     assert_eq!(result.reload, program.reload);
@@ -234,16 +234,16 @@ fn optional_records_cannot_change_execution_or_authenticate_each_other() {
     });
     let damaged = roundtrip(program.clone());
     assert_eq!(
-        damaged.executable_fingerprint(),
-        original.executable_fingerprint()
+        damaged.executable_fingerprint(&cancel).unwrap(),
+        original.executable_fingerprint(&cancel).unwrap()
     );
     assert!(damaged.program().program().reload.is_none());
     assert_eq!(damaged.program().program().reflection, program.reflection);
     program.reflection.as_mut().unwrap()[0].subject = Subject::Type(array);
     let missing = roundtrip(program.clone());
     assert_eq!(
-        missing.executable_fingerprint(),
-        original.executable_fingerprint()
+        missing.executable_fingerprint(&cancel).unwrap(),
+        original.executable_fingerprint(&cancel).unwrap()
     );
     assert!(missing.program().program().reflection.is_none());
     assert!(missing.program().program().reload.is_none());

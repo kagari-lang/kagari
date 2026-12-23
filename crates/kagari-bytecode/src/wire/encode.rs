@@ -250,10 +250,10 @@ impl<'p, 'c> Writer<'p, 'c> {
         Ok(())
     }
 
-    pub(super) fn module(mut self, module: &CompactModule) -> Result<Vec<u8>, Error> {
+    pub(super) fn module(mut self, module: &CompactModule) -> Result<Output<'c>, Error> {
         self.out.b(0)?;
         self.module_rows(module, None)?;
-        Ok(self.out.bytes)
+        Ok(self.out)
     }
 
     fn module_rows(&mut self, module: &CompactModule, part: Option<&Part>) -> Result<(), Error> {

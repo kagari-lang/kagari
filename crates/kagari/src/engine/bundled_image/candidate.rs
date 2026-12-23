@@ -72,7 +72,7 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
     let core = CompactArtifact::from_bytes(&installed.bytes, &cancel).unwrap();
     let foundation = bundled::read(
         &installed.map,
-        core.executable_fingerprint(),
+        core.executable_fingerprint(&cancel).unwrap(),
         core_owners(),
         &cancel,
     )
@@ -82,7 +82,10 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
         assert!(artifact.source_package().is_none());
         assert_eq!(
             image.map.lines().nth(1).unwrap(),
-            format!("image\t{:016x}", artifact.executable_fingerprint())
+            format!(
+                "image\t{:016x}",
+                artifact.executable_fingerprint(&cancel).unwrap()
+            )
         );
         let buffer = foundation
             .iter()
@@ -245,7 +248,7 @@ fn offline_core_to_std_candidate() {
     let core_image = CompactArtifact::from_bytes(core_pair.0, &cancel).unwrap();
     let foundation = bundled::read(
         core_pair.1,
-        core_image.executable_fingerprint(),
+        core_image.executable_fingerprint(&cancel).unwrap(),
         core_owners(),
         &cancel,
     )
@@ -256,7 +259,7 @@ fn offline_core_to_std_candidate() {
         std_evidence.extend(
             bundled::read(
                 map,
-                artifact.executable_fingerprint(),
+                artifact.executable_fingerprint(&cancel).unwrap(),
                 &group.owners(),
                 &cancel,
             )

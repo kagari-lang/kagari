@@ -198,7 +198,9 @@ fn project<'a>(
     let owners: Vec<_> = owners.collect();
     let evidence = bundled::read(
         map,
-        artifact.executable_fingerprint(),
+        artifact
+            .executable_fingerprint(cancel)
+            .map_err(|error| staging_error(error, cancel))?,
         owners.iter().copied(),
         cancel,
     )

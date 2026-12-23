@@ -7,8 +7,6 @@ mod fusion;
 mod layout;
 mod liveness;
 mod metadata;
-#[cfg(feature = "source")]
-pub(crate) mod replace;
 mod slots;
 
 #[cfg(all(test, feature = "source"))]

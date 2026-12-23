@@ -1,25 +1,33 @@
 //! Reassemble an unchanged demand closure. Reassign module-local pool slots
 //! in cold emission order. A change in instruction width needs normal assembly.
 
-use super::metadata::Constants;
-use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
+use super::{Budget, Diagnostics, Product, VerifiedCompactProgram, verify_function};
+use crate::{
+    catalog,
     patch::{Function, Patch},
-    program::{CompactFunction, CompactProgram, Origin, TypedConstant, contract::ExportTarget},
+    program::{
+        CompactFunction, CompactProgram, ConstantPool, Origin, TypedConstant,
+        contract::{BodyRole, ExportTarget},
+    },
     word::{Opcode, Operands, decode_at, encode},
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use kagari_base::{cancellation::CancellationToken, observe};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    num::NonZeroUsize,
+};
 
-pub(crate) struct Document {
+/// Updated document identity and paired block ends in physical byte coordinates.
+pub struct Document {
     pub length: u32,
     pub fingerprint: [u8; 32],
-    // Pairs of old and current body ends in physical document coordinates.
+    /// Pairs of old and current body ends in physical document coordinates.
     pub ends: Vec<(u32, u32)>,
 }
 
 #[derive(Default)]
 struct Pool {
-    constants: Constants,
+    constants: ConstantPool,
     // Export rows follow all interned instruction operands.
     suffix: usize,
 }
@@ -29,12 +37,32 @@ impl Pool {
         &mut self,
         function: &mut CompactFunction,
         input: &[TypedConstant],
+        replacement: bool,
         cancel: &CancellationToken,
     ) -> Option<()> {
         let mut pc = 0;
         while pc < function.words.len() {
             cancel.check().ok()?;
             let ins = decode_at(&function.words, pc).ok()?;
+            // Patch operands use local directories. Only literal loads are
+            // relocated here. Never interpret other supplier or script slots
+            // as indices into the base, even if the signatures would match.
+            if replacement
+                && (ins.operands.script_target().is_some()
+                    || ins.opcode.is_static_access()
+                    || matches!(
+                        ins.operands,
+                        Operands::CallNative { .. }
+                            | Operands::MakeInterface { .. }
+                            | Operands::Field { .. }
+                            | Operands::Construct { .. }
+                            | Operands::RangeBound { .. }
+                            | Operands::StructFieldWrite { .. }
+                            | Operands::AggregateRead { .. }
+                    ))
+            {
+                return None;
+            }
             let start = pc;
             pc = ins.next_pc;
             let op = match ins.opcode {
@@ -61,12 +89,77 @@ impl Pool {
     }
 }
 
-pub(crate) fn assemble(
-    mut image: CompactProgram,
+impl VerifiedCompactProgram {
+    /// Consume an admitted image and replace independent bodies. Only literal
+    /// pools and document references are imported from the patch. This does
+    /// not apply a live update. A miss leaves the caller free to compile
+    /// normally. The caller must check cancellation before retrying.
+    pub fn rebuild(
+        mut self,
+        patch: Patch,
+        edits: &BTreeMap<String, Document>,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> Option<Self> {
+        let Some(dirty) = assemble(&mut self.program, patch, edits, cancel)? else {
+            return Self::with_jobs(self.program, jobs, cancel).ok();
+        };
+        // Layout applications depend on reference banks and return types.
+        // Signatures, roles, incoming captures, and module visibility are fixed.
+        // Only pool users and relocated diagnostic ranges can observe the edit.
+        let _stage = observe::span("compact.recheck");
+        observe::count("compact.rechecked_slots", dirty.len());
+        let catalog = catalog::verify_product(&self.program, None, cancel).ok()?;
+        let product = Product::new(catalog.graph, &self.closures, &catalog.vtables);
+        let sections = self.program.check_sections(product.graph(), cancel).ok()?;
+        if self.program.reload.is_some() != sections.reload
+            || self.program.reflection.is_some() != sections.reflection
+        {
+            return None;
+        }
+        let mut diagnostics = Diagnostics::from_program(&self.program, cancel).ok()?;
+        self.known_receivers
+            .retain(|call| dirty.binary_search(&call.function.index()).is_err());
+        self.length_bindings
+            .retain(|&(id, _)| dirty.binary_search(&(id as usize)).is_err());
+        for index in dirty {
+            cancel.check().ok()?;
+            let mut budget = Budget::for_body(&self.program.functions[index], cancel);
+            let facts =
+                verify_function(&product, index, None, &mut diagnostics, &mut budget).ok()?;
+            if diagnostics != Diagnostics::Complete {
+                return None;
+            }
+            self.decoded[index] = facts.decoded;
+            self.starts[index] = facts.starts;
+            self.relocates[index] = facts.relocates;
+            self.flow[index] = facts.flow;
+            self.park_liveness[index] = facts.park_liveness;
+            self.self_tail_calls[index] = facts.self_tail_calls;
+            self.known_receivers.extend(facts.calls);
+            self.length_bindings.extend(
+                facts
+                    .length_bindings
+                    .into_iter()
+                    .map(|pc| (index as u32, pc)),
+            );
+        }
+        self.known_receivers
+            .sort_unstable_by_key(|c| (c.function.index(), c.call));
+        self.length_bindings.sort_unstable();
+        cancel.check().ok()?;
+        Some(self)
+    }
+}
+
+fn assemble(
+    image: &mut CompactProgram,
     patch: Patch,
     edits: &BTreeMap<String, Document>,
     cancel: &CancellationToken,
-) -> Option<CompactProgram> {
+) -> Option<Option<Vec<usize>>> {
+    let mut dirty = Vec::new();
+    let mut local = true;
     let documents = &mut image.source_manifest.as_mut()?.documents;
     let mut shifts = HashMap::new();
     let mut files = HashMap::new();
@@ -76,9 +169,10 @@ pub(crate) fn assemble(
             if files.insert(doc.uri.clone(), index as u32).is_some() {
                 return None;
             }
+            let resized = doc.byte_length != edit.length;
             doc.byte_length = edit.length;
             doc.fingerprint = edit.fingerprint;
-            if edit.ends.iter().any(|(old, new)| old != new) {
+            if resized || edit.ends.iter().any(|(old, new)| old != new) {
                 shifts.insert(index as u32, &edit.ends);
             }
         }
@@ -97,6 +191,7 @@ pub(crate) fn assemble(
             return None;
         }
         for pc in &mut body.debug.origins {
+            cancel.check().ok()?;
             if let Origin::Source { file, .. } = &mut pc.origin {
                 let doc = patch
                     .source_manifest
@@ -144,7 +239,8 @@ pub(crate) fn assemble(
             }
         }
     }
-    for body in &mut image.functions {
+    for (slot, body) in image.functions.iter_mut().enumerate() {
+        let mut affected = false;
         cancel.check().ok()?;
         let replacement = replacements.remove(&body.identity);
         let changed = replacement.is_some();
@@ -153,31 +249,38 @@ pub(crate) fn assemble(
             {
                 return None;
             }
+            local &= body.role == BodyRole::Ordinary && body.refs == new.refs;
             *body = new;
         } else if !shifts.is_empty() {
             for pc in &mut body.debug.origins {
+                cancel.check().ok()?;
                 if let Origin::Source { file, span } = &mut pc.origin
                     && let Some(ends) = shifts.get(file)
                 {
+                    affected = true;
                     for position in [&mut span.start, &mut span.end] {
                         let count = ends.partition_point(|(end, _)| end <= position);
                         if count > 0 {
                             let (old, new) = ends[count - 1];
-                            *position = new.checked_add(*position - old)?;
+                            *position = new.checked_add(position.checked_sub(old)?)?;
                         }
                     }
                 }
             }
         }
         if let Some(&(index, new)) = owners.get(body.identity.declaration.module()) {
+            affected = true;
             let input = if changed {
                 new
             } else {
                 &image.modules[index].constants
             };
-            pools.get_mut(&index)?.remap(body, input, cancel)?;
+            pools.get_mut(&index)?.remap(body, input, changed, cancel)?;
         } else if changed {
             return None;
+        }
+        if affected {
+            dirty.push(slot);
         }
     }
     if !replacements.is_empty() {
@@ -205,5 +308,5 @@ pub(crate) fn assemble(
             }
         }
     }
-    Some(image)
+    Some(local.then_some(dirty))
 }

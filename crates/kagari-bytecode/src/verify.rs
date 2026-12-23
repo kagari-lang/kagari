@@ -13,6 +13,7 @@ pub(crate) mod operands;
 mod origins;
 pub mod positions;
 mod product;
+pub mod rebuild;
 mod receiver;
 pub(crate) mod roots;
 mod structure;
@@ -376,11 +377,14 @@ impl Admission {
             vtables: vtable_abis,
         } = catalog;
         let program = graph.program;
+        let prelude = observe::span("compact.prelude");
         let closures = closures::collect(program, decoded.as_deref(), cancel)?;
         let product = Product::new(graph, &closures, &vtable_abis);
         let mut bodies = allocate(program.functions.len(), "verified bodies")?;
         let initial = Diagnostics::from_program(program, cancel)?;
         let mut diagnostics = initial;
+        drop(prelude);
+        let stage = observe::span("compact.bodies");
         // Bodies own their execution and optional watch budgets. Amortize
         // ordered handoff over a slice of adjacent functions.
         const GROUP: usize = 128;
@@ -416,6 +420,8 @@ impl Admission {
                 Ok(())
             },
         )?;
+        drop(stage);
+        let _stage = observe::span("compact.sections");
         // One rejected watch strips the optional masks from every group.
         if diagnostics != Diagnostics::Complete {
             for body in &mut bodies {
@@ -506,8 +512,11 @@ impl VerifiedCompactProgram {
     ) -> Result<Self, VerifyError> {
         let _stage = observe::span("compact.verify");
         observe::count("compact.verify_slots", program.functions.len());
+        let stage = observe::span("compact.catalog");
         let catalog = catalog::verify_product(&program, None, cancel)?;
+        drop(stage);
         let admission = Admission::collect(catalog, None, jobs, cancel)?;
+        let _stage = observe::span("compact.seal");
         Self::assemble(program, admission, StorageLayouts::default(), cancel)
     }
 

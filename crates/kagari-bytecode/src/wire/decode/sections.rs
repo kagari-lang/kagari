@@ -5,10 +5,15 @@ use crate::{
         CompactProgram, DebugLocal, FuncDebugInfo, Origin, PcOrigin,
         sections::{Diagnostics, Document, Item, Recipe, Reload, Subject},
     },
-    wire::{COUNT, Error, check_cancel, io::Input, relocation::Relocation, require},
+    wire::{
+        COUNT, Error, check_cancel,
+        io::{Input, reserve},
+        relocation::Relocation,
+        require,
+    },
 };
 use kagari_exec::abi::representation::SlotBank;
-use std::collections::HashSet;
+use std::mem;
 
 enum Target<'a> {
     Program(&'a mut CompactProgram),
@@ -67,7 +72,10 @@ impl Reader<'_, '_, '_> {
                 fingerprint: r.input.fixed()?,
             })
         })?;
-        let mut seen = HashSet::new();
+        // The directory already bounds every decoded function reference.
+        let mut seen = Vec::new();
+        reserve(&mut seen, self.tables.functions)?;
+        seen.resize(self.tables.functions, false);
         let maps = self.list(self.tables.functions, |reader| {
             let id = reader.f()?;
             if let Target::Patch(patch) = target {
@@ -76,7 +84,10 @@ impl Reader<'_, '_, '_> {
                     "debug map on reference",
                 )?;
             }
-            require(seen.insert(id), "duplicate debug map")?;
+            require(
+                !mem::replace(&mut seen[id.index()], true),
+                "duplicate debug map",
+            )?;
             let origins = reader.list(COUNT, |r| {
                 Ok(PcOrigin {
                     pc: r.input.u()?,

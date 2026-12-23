@@ -75,7 +75,7 @@ impl PreparedDisassembly {
     ) -> Result<Self, DisassemblyError> {
         let mut artifact = CompactArtifact::from_bytes_with_dependencies(bytes, deps, cancel)?;
         let summary = mem::take(&mut artifact.summary);
-        let fingerprint = artifact.executable_fingerprint();
+        let fingerprint = artifact.executable_fingerprint(cancel)?;
         let (program, source) = artifact.into_parts();
         Ok(Self {
             program,

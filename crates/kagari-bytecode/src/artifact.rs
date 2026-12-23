@@ -20,7 +20,7 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError, observe,
 };
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, sync::OnceLock};
 use thiserror::Error;
 
 /// Maximum file size representable by the two u32 envelope lengths.
@@ -172,7 +172,7 @@ fn same_graph(
 #[derive(Debug)]
 pub struct CompactArtifact {
     program: VerifiedCompactProgram,
-    fingerprint: u64,
+    fingerprint: OnceLock<u64>,
     source: Option<SourcePackage>,
     provider: Option<String>,
     kind: ArtifactKind,
@@ -197,15 +197,15 @@ impl From<DefinitionReferenceError> for CompactArtifactError {
 
 impl CompactArtifact {
     /// Prepare an artifact from independently verified code, stripped by default.
-    /// Returns a codec error if its canonical executable cannot fit the envelope.
+    /// Encoding and canonical fingerprinting check their own representation bounds.
     pub fn from_verified(
         program: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, CompactArtifactError> {
-        let fingerprint = wire::fingerprint(&program, cancel)?;
+        check_cancel(cancel)?;
         Ok(Self {
             program,
-            fingerprint,
+            fingerprint: OnceLock::new(),
             source: None,
             provider: None,
             kind: ArtifactKind::Package,
@@ -220,7 +220,9 @@ impl CompactArtifact {
         package: SourcePackage,
         cancel: &CancellationToken,
     ) -> Result<Self, CompactArtifactError> {
-        self.check_fingerprint(&package)?;
+        if package.executable_fingerprint != self.executable_fingerprint(cancel)? {
+            return Err(SourcePackageError::ExecutableMismatch.into());
+        }
         package.validate(self.program.program(), cancel)?;
         self.source = Some(package);
         Ok(self)
@@ -238,8 +240,18 @@ impl CompactArtifact {
 
     /// Consistency fingerprint of the canonical `KBC2` graph, excluding diagnostics
     /// as well as publication data and the envelope. Never authenticates a supplier.
-    pub fn executable_fingerprint(&self) -> u64 {
-        self.fingerprint
+    /// Computed only for consumers of executable identity. Cancellation or
+    /// an unrepresentable canonical graph leaves the result uninitialized.
+    pub fn executable_fingerprint(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<u64, CompactArtifactError> {
+        check_cancel(cancel)?;
+        if let Some(&value) = self.fingerprint.get() {
+            return Ok(value);
+        }
+        let value = wire::fingerprint(&self.program, cancel)?;
+        Ok(*self.fingerprint.get_or_init(|| value))
     }
 
     pub fn source_package(&self) -> Option<&SourcePackage> {
@@ -385,10 +397,9 @@ impl CompactArtifact {
     ) -> Result<Self, CompactArtifactError> {
         let (linked, source) = read_delivery(bytes, deps, catalog, cancel)?;
         let program = VerifiedCompactProgram::new(linked.program, cancel)?;
-        let fingerprint = wire::fingerprint(&program, cancel)?;
         let mut artifact = Self {
             program,
-            fingerprint,
+            fingerprint: OnceLock::new(),
             source: None,
             provider: linked.provider,
             kind: linked.kind,
@@ -403,6 +414,7 @@ impl CompactArtifact {
                     .source_manifest
                     .as_ref()
                     .ok_or(SourcePackageError::MissingManifest)?;
+                let fingerprint = artifact.executable_fingerprint(cancel)?;
                 let package = framing::decode_source(source, manifest, fingerprint, cancel)?;
                 package.validate(program, cancel)?;
                 Ok(package)
@@ -411,13 +423,6 @@ impl CompactArtifact {
             check_cancel(cancel)?;
         }
         Ok(artifact)
-    }
-
-    fn check_fingerprint(&self, package: &SourcePackage) -> Result<(), SourcePackageError> {
-        if package.executable_fingerprint != self.fingerprint {
-            return Err(SourcePackageError::ExecutableMismatch);
-        }
-        Ok(())
     }
 }
 

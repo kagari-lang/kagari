@@ -21,24 +21,34 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
+    observe,
 };
 use std::collections::{HashMap, HashSet};
 
 struct Supplier<'a> {
     directory: &'a Directory<'a>,
     platform: Option<&'a Platform<'a>>,
-    used: HashSet<usize>,
+    used: Vec<bool>,
+    remaining: usize,
     bytes: usize,
 }
 
 impl<'a> Supplier<'a> {
-    fn new(directory: &'a Directory<'a>, platform: Option<&'a Platform<'a>>) -> Self {
-        Self {
+    fn new(
+        directory: &'a Directory<'a>,
+        platform: Option<&'a Platform<'a>>,
+    ) -> Result<Self, Error> {
+        let remaining = directory.entries.len();
+        let mut used = Vec::new();
+        reserve(&mut used, remaining)?;
+        used.resize(remaining, false);
+        Ok(Self {
             directory,
             platform,
-            used: HashSet::new(),
+            used,
+            remaining,
             bytes: 0,
-        }
+        })
     }
 }
 
@@ -56,7 +66,7 @@ impl<'a> Sources<'a> {
         catalog: &'a Catalog<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, Error> {
-        let mut lists = vec![Supplier::new(root, None)];
+        let mut lists = vec![Supplier::new(root, None)?];
         let mut lookup = vec![];
         let mut owners = HashMap::new();
         let mut declared = HashSet::new();
@@ -77,7 +87,7 @@ impl<'a> Sources<'a> {
                         .get(id)
                         .ok_or_else(|| Error::Dependency(format!("missing package {id}")))?;
                     lookup.push(lists.len());
-                    lists.push(Supplier::new(input, None));
+                    lists.push(Supplier::new(input, None)?);
                 }
                 Supply::Platform(key) => {
                     let platform = catalog
@@ -87,7 +97,7 @@ impl<'a> Sources<'a> {
                         return Err(Error::Dependency(format!("mismatched platform {id}")));
                     }
                     lookup.push(lists.len());
-                    lists.push(Supplier::new(&platform.directory, Some(platform)));
+                    lists.push(Supplier::new(&platform.directory, Some(platform))?);
                 }
             }
         }
@@ -122,7 +132,9 @@ impl<'a> Sources<'a> {
                 "record and package owner differ",
             )?;
         }
-        require(source.used.insert(ordinal), "reused pool ordinal")?;
+        require(!source.used[ordinal], "reused pool ordinal")?;
+        source.used[ordinal] = true;
+        source.remaining -= 1;
         source.bytes = source
             .bytes
             .checked_add(bytes.len())
@@ -139,12 +151,12 @@ impl<'a> Sources<'a> {
             root.graph.len()
         )];
         for (id, source) in self.lists.into_iter().enumerate() {
-            require(!source.used.is_empty() || id == 0, "unreferenced supplier")?;
+            require(
+                source.remaining < source.used.len() || id == 0,
+                "unreferenced supplier",
+            )?;
             if source.platform.is_none() {
-                require(
-                    source.used.len() == source.directory.entries.len(),
-                    "unassigned pool record",
-                )?;
+                require(source.remaining == 0, "unassigned pool record")?;
             }
             if id == 0 {
                 continue;
@@ -171,6 +183,7 @@ pub(super) fn decode(
     cancel: &CancellationToken,
 ) -> Result<Linked, Error> {
     check_cancel(cancel)?;
+    let stage = observe::span("archive.header");
     let root = Directory::parse(bytes, cancel, |role, _, _| {
         require(role != Role::Library, "companion needs a root package")?;
         if role != Role::Root && !deps.is_empty() {
@@ -214,18 +227,14 @@ pub(super) fn decode(
     }
     drop(expected);
     let mut sources = Sources::new(&header, &root, &libraries, catalog, cancel)?;
+    drop(stage);
+    let stage = observe::span("archive.read_records");
     let mut modules = vec![];
     let mut functions = vec![];
-    let has_platform = sources.lists.iter().any(|source| source.platform.is_some());
-    let mut payloads = Vec::new();
     let mut borrowed = HashMap::<usize, Vec<_>>::new();
     for (subject, location) in header.records() {
         check_cancel(cancel)?;
         let data = sources.record(&header, subject, location)?;
-        if has_platform {
-            reserve(&mut payloads, 1)?;
-            payloads.push(data);
-        }
         let supplier = sources.lookup[location.supplier];
         if sources.lists[supplier].platform.is_some() {
             budget.credit(data.len());
@@ -257,8 +266,15 @@ pub(super) fn decode(
             }
         }
     }
+    drop(stage);
+    let _stage = observe::span("archive.sections");
     if !borrowed.is_empty() {
-        let records = Records::new(&header, payloads);
+        // Every location was resolved against this immutable directory above.
+        let records = Records::new(&header, |item| {
+            let location = header.location(item);
+            let directory = sources.lists[sources.lookup[location.supplier]].directory;
+            directory.bytes(&directory.entries[location.ordinal])
+        });
         for (supplier, roots) in borrowed {
             let platform = sources.lists[supplier]
                 .platform

@@ -248,8 +248,8 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     let app = artifact.to_application_bytes(&cancel).unwrap();
     let packed = CompactArtifact::from_bytes(&app, &cancel).unwrap();
     assert_eq!(
-        packed.executable_fingerprint(),
-        artifact.executable_fingerprint()
+        packed.executable_fingerprint(&cancel).unwrap(),
+        artifact.executable_fingerprint(&cancel).unwrap()
     );
     let mut separate = decoded;
     separate.modules[1].realization_of = None;

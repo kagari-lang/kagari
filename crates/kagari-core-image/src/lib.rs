@@ -94,8 +94,15 @@ fn load_evidence() -> Result<Vec<ExecutableModule>, String> {
         .iter()
         .map(|module| &module.identity)
         .filter(|owner| owns(owner));
-    bundled::read(PAIR.1, artifact.executable_fingerprint(), owners, &cancel)
-        .map_err(|error| error.to_string())
+    bundled::read(
+        PAIR.1,
+        artifact
+            .executable_fingerprint(&cancel)
+            .map_err(|e| e.to_string())?,
+        owners,
+        &cancel,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Whether this module belongs to one of the two bundled foundation packages.

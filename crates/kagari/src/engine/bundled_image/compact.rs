@@ -312,20 +312,12 @@ fn encode<'a>(
         .filter(|(_, id)| owners.contains(id.module()))
         .cloned()
         .collect::<Vec<_>>();
-    let map = map::encode(
-        decoded.executable_fingerprint(),
-        &owners,
-        &selectors,
-        &evidence,
-        cancel,
-    )?;
-    let loaded = bundled::read(
-        &map,
-        decoded.executable_fingerprint(),
-        owners.iter().copied(),
-        cancel,
-    )
-    .map_err(source_error)?;
+    let fingerprint = decoded
+        .executable_fingerprint(cancel)
+        .map_err(source_error)?;
+    let map = map::encode(fingerprint, &owners, &selectors, &evidence, cancel)?;
+    let loaded =
+        bundled::read(&map, fingerprint, owners.iter().copied(), cancel).map_err(source_error)?;
     map::check_evidence(&loaded, &evidence)?;
     Ok((CompactImage { stem, bytes, map }, loaded))
 }

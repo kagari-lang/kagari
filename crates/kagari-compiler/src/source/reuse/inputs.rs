@@ -3,7 +3,6 @@
 //! Output reuse also requires independent checked roots on both sides.
 //! Their order, signatures and all text between them must be identical.
 
-use crate::bytecode::compact_emit::replace::Document;
 use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     lower::instances::MirLoweringOptions,
@@ -15,6 +14,7 @@ use kagari_base::{
     observe,
     span::Span,
 };
+use kagari_bytecode::verify::rebuild::Document;
 use kagari_exec::{abi::representation::semantic_representation, source::checked_text_fingerprint};
 use kagari_hir::hir::{
     expr::{Condition, ExprKind, ops::BinaryOp},

@@ -343,8 +343,8 @@ fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
         let bytes = artifact.to_bytes(&cancel).unwrap();
         let read = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
         assert_eq!(
-            read.executable_fingerprint(),
-            artifact.executable_fingerprint()
+            read.executable_fingerprint(&cancel).unwrap(),
+            artifact.executable_fingerprint(&cancel).unwrap()
         );
         bytes
     });
