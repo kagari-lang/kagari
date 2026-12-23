@@ -1561,6 +1561,162 @@ Fields and variants still expose
 Wide tuples can lose detail at [admission](../crates/kagari-compiler/src/source/admission.rs).
 The 1M workload was unchanged. Full platform and backend matrices remain in CI.
 
+#### Fast Debug builds and shared CLI and SDK defaults
+
+**Proposed at `e78300bca`.** Optimize the edit, build and run cycle. Keep
+`None` as the internal unoptimized differential control. Expose only the
+existing dev and release profiles. Switch CLI and SDK source defaults
+together after demonstrating a faster usable Debug path. Keep existing
+resource limits, runtime modes, cache boundaries and bytecode formats.
+
+**Evidence.** On the Windows host and release compiler build above, a
+temporary SDK probe ran the [existing inputs](../fuzz/examples/torture/cases.rs)
+through `SourceSession::core`, `compile_source`, `prepare` and VM link with
+checked arithmetic, changing only `options.lowering.optimization.level`.
+Use `KAGARI_OBSERVE` for stage counts. Single fresh processes showed:
+
+* `long_jump_40k` passed the first Debug analysis (160,022 reachable
+  points, 503,856 work units). The verification after MIR optimization hit
+  100 million work units. None passed MIR but exhausted dedicated physical
+  slots. Release linked. Reuse temporary slots even without MIR rewrites.
+* `locals_4096` hit the 64 MiB retained payload limit during the **first**
+  verification in both Debug and None. Release linked. Visibility currently
+  uses the whole temporary plus local domain for local-only observations.
+  Measure the actual live and visibility shares before attributing all of
+  the cost to one. Skipping optimization alone cannot fix this failure.
+
+Earlier interleaved single-worker preparations of the same checked input
+(warm process, three warmups, nine samples per level) took medians of
+70 / 95 / 96 ms for None / Debug / Release on 5,000 straight-line additions
+and 31 / 45 / 29 ms on 1,024 locals. These exclude frontend, link and run.
+The samples are noisy. They motivate the changes and do not predict CLI gains.
+
+[Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html#default-profiles)
+(online reference, December 2026) select dev by default and release via
+`--release`, with separate optimization, debug and overflow settings.
+Kagari keeps its own exact-typed slots and independent execution backends.
+The [rustc MIR guide](https://rustc-dev-guide.rust-lang.org/mir/dataflow.html)
+(rolling edition, same review) separates block fixed points from traversal
+of locations. Reuse Kagari's existing traversal and retain exact point
+queries for the verified revision. No second dataflow framework is needed.
+
+1. **Skip Debug rewrites.** Record the current CLI and SDK defaults and
+   explicit Debug controls for step 4 before changing code. Let
+   [MIR passes](../crates/kagari-mir/src/passes.rs) own one decision about
+   whether MIR is rewritten (Release only). Apply it to
+   [source and editable linking](../crates/kagari-mir/src/program.rs),
+   including [evidence capture](../crates/kagari-mir/src/program/updates.rs),
+   batch scheduling, direct optimization and
+   [patches](../crates/kagari-mir/src/program/changes.rs). Use the existing
+   unchanged-body path. Keep initial verification, declaration ownership,
+   static checks, initializer and reload evidence, cancellation, roots,
+   suspension analysis and independent Compact checks. Reverify transformed
+   Release output. Keep the actual level through lowering and
+   [emission](../crates/kagari-compiler/src/bytecode/compact_emit.rs).
+   Debug keeps statement stops, dedicated named homes and exact-typed
+   temporary reuse. None keeps dedicated temporaries. Require one verification
+   of each fresh unchanged Debug module, no optimization or post-pass recheck,
+   and no reanalysis of unrelated bodies on the supported reuse path.
+   Remove redundant Release flags inside Release-only passes. Move
+   [copy elimination assertions](../crates/kagari-compiler/src/tests/passes.rs)
+   to the responsible pass or Release while keeping Debug home and origin
+   checks. Only report [MirOptimization](../crates/kagari/src/engine/source/observer.rs)
+   for actual rewrites on full and [incremental builds](../crates/kagari/src/engine/source/driver/incremental.rs).
+   Preserve cancellation checks and the observer-driven Release cancellation
+   test. Check `long_jump_40k` through emission and execution.
+
+2. **Shrink visibility at its owner.** In
+   [point construction](../crates/kagari-mir/src/verify/analysis.rs) keep
+   definite initialization, execution liveness and roots in the combined
+   domain. Index parameter and visible masks by local ID only and use the
+   existing `SlotSet` with zero temporaries for visibility. Charge actual
+   scans and retained payloads, including shared snapshots. Keep before-store
+   timing, reachability, joins and exact local queries. Test IDs across word
+   boundaries with a non-aligned temporary count. If still material, measure
+   parent-scope walks and [watch transitions](../crates/kagari-compiler/src/bytecode/compact_emit/debug.rs)
+   separately. For sequential scope extensions visit only changed bindings
+   where initialization and shadowing permit. Keep full recomputation at
+   joins or arbitrary scope changes. Only add this fast path for a measured
+   blocker. If execution snapshots dominate, fix that producer instead.
+   Never discard watches, raise budgets or silently retry in Release.
+
+3. **Connect the candidate CLI and SDK together.** Use the real source
+   entrypoints for step 4. Keep these changes in the candidate until it
+   passes acceptance, without a temporary switch. Reuse the existing
+   [Profile](../crates/kagari/src/engine/source/driver.rs) and put the only
+   mapping in [ArtifactOptions::for_profile](../crates/kagari/src/engine/source/exports.rs).
+
+   | CLI source input | Rust SDK source input | MIR and local watches | Ordinary integer overflow |
+   | --- | --- | --- | --- |
+   | Default or `--profile dev` | Default builder, explicit Dev or `ArtifactOptions::default()` | Debug, inspectable | Checked |
+   | `--release` or `--profile release` | `with_profile(Profile::Release)` or `ArtifactOptions::release()` | Release, no local watches | Wrapping |
+
+   * [ScriptBuild](../crates/kagari-cli/src/args.rs) already serves `kg run`,
+     `kg build` and `kgc`. Add only `with_profile` to the source-enabled
+     [EngineBuilder](../crates/kagari/src/engine/builder.rs). Defer resolution
+     of the optional check override until build. `--overflow-checks` and
+     `with_overflow_checks` change only arithmetic in either argument order.
+     Construct defaults without calling back into `ArtifactOptions::default`.
+     Audit implicit None in low-level lowering and emission. Keep the
+     internal oracle explicit and avoid a third user-facing profile.
+   * Use the engine's selected profile and effective checks for loose files,
+     packages, KBC and KAPP exports and initial [installation](../crates/kagari/src/engine/source/replay/patch.rs).
+     Keep just the original profile in source [Replay](../crates/kagari/src/engine/source/replay.rs)
+     alongside existing edit inputs. Each patch uses installed arithmetic
+     and a fresh request token. Never infer profile from overflow. Preserve
+     replay on failed publication and clear it on successful binary replacement.
+     Independent sessions and drivers still consume explicit lowering options.
+     Keep JIT selection, source retention and host Cargo settings independent.
+     Loads honor the artifact, including AOT. No runtime profile field.
+   * Separate [Core/Std generation](../crates/kagari/src/engine/bundled_image/compact.rs)
+     from user defaults. Preserve checked Release for the existing image,
+     run the [standard image check](../.github/workflows/ci.yml) before and
+     after, and link both profiles against one image set. Pin existing
+     [benchmark](../benchmarks/src/artifact.rs), torture and optimized
+     transport controls to explicit Release with their original arithmetic
+     where required. Exercise the real Dev default separately.
+
+4. **Accept both defaults together.** Use existing owner tests and sample
+   integration at the boundaries. Check before making the candidate the
+   default in the shared tree.
+
+   * Compare CLI and SDK default and explicit profiles. Cross Dev with
+     checks off and Release with checks on. Assert actual overflow behavior
+     and watch presence after loading in an oppositely configured engine
+     and across two successive [source edits](../crates/kagari/tests/sdk.rs).
+     Verify fresh versus reused output per profile, alternating profiles
+     with identical overflow settings. Invalidate affected products via
+     existing compiler identities and [reuse inputs](../crates/kagari-compiler/src/source/reuse/inputs.rs).
+     Retain source-free SDK builds and rejection of source flags on artifacts.
+   * Require 523,776 and 8,386,560 for 1,024 and 4,096 locals and 120,000
+     for 40k additions under Debug and Release on x64. Check source and
+     reloaded KBC on VM, sample actual JIT separately. Inspect early and
+     late names on the wide case, including a value no longer read by code.
+     Use [running and parked frames](../crates/kagari/tests/async_facade/scheduling.rs)
+     to check default Debug, explicit checked Release and None. Preserve
+     step and fault origins, shadowing, captures, GC and reload assertions.
+     [Injected KBC watches](../crates/kagari/tests/compact_composition/enum_storage.rs)
+     stay an independent checked Release control. Retain dense exhaustion
+     and [physical bank](../crates/kagari-compiler/src/bytecode/compact_emit/slots/tests.rs)
+     coverage. Compare with None only where dedicated slots fit.
+   * Follow [quick measurements](#quick-measurements) on the existing
+     mixed package and one private body edit. Match compiler build, inputs,
+     providers, jobs, checked arithmetic and incremental settings. Use a
+     separate warm cache per profile. Measure cold `kg build`, exact hit
+     and edit rebuild, direct `kg run` to first VM entry and resident SDK
+     edit through publication and next call separately. [Project run](../crates/kagari-cli/src/project.rs)
+     does not reuse the build cache. Separate execution time, peak memory,
+     body reuse, MIR work and Compact verification. Compare with old Debug
+     where available and the previous checked Release default. Require a
+     clear edit-cycle gain beyond noise and no material cold or cache-hit
+     regression. If results are inconclusive or regress, locate the dominant
+     stage before switching either default. Do not broaden scope to an
+     unrelated frontend or JIT redesign.
+   * Update CLI help, SDK Rustdoc, [toolchain](spec/toolchain-tools.md#script-integer-overflow),
+     [embedding](spec/embedding-api.md#direct-source-preparation),
+     [debugger](spec/debugger.md#safe-debug-points) and README in the same
+     change. Record scoped local results at each step. Full matrices stay in CI.
+
 #### Cross-package reuse after an exact miss
 
 The [static validation measurements](performance-baseline.md#static-validation-in-a-split-build)
