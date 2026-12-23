@@ -105,12 +105,12 @@ impl Toolchain {
         hash
     }
 
-    pub(super) fn queries(
+    pub(super) fn queries<'a>(
         &self,
         script: ScriptBuild,
         suppliers: BTreeMap<PackageId, Vec<Vec<u8>>>,
         cancel: &CancellationToken,
-    ) -> QueryInputs<'static> {
+    ) -> QueryInputs<'a> {
         // The semantic domain is independent of the requested envelope.
         let key = self.key(
             "kagari CLI package queries v1",

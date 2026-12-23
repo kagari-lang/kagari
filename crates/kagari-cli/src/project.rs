@@ -4,7 +4,7 @@ pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
-use self::store::{Published, Target, Ticket};
+use self::store::{Published, Target};
 use crate::{
     CliError,
     args::{JitMode, OutputOptions, ProjectAction, ProjectArgs},
@@ -168,16 +168,12 @@ fn run_from(
             input,
             output.as_deref(),
             reuse,
+            selected.can_project(),
             cancel,
-            |previous, ticket| {
+            |previous, ticket, prior| {
                 let driver = unit.driver().with_jobs(jobs);
                 let options = args.script.options(cancel);
                 let queries = reuse.then(|| toolchain.queries(args.script, previous, cancel));
-                let prior = if reuse {
-                    ticket.previous_output(cancel)?
-                } else {
-                    None
-                };
                 let mut dependencies = Vec::new();
                 let selected = if let Some((bytes, delivery)) = &prior {
                     dependencies.extend(delivery.dependencies.iter().map(|(_, b)| b.as_slice()));
@@ -185,11 +181,17 @@ fn run_from(
                         bytes,
                         &delivery.root,
                         &dependencies,
-                        Some(Ticket::OUTPUT_LIMIT),
+                        Some(ticket.output_limit()),
                         cancel,
                     )
                 } else if reuse {
-                    selected.with_previous_output(&[], &[], &[], Some(Ticket::OUTPUT_LIMIT), cancel)
+                    selected.with_previous_output(
+                        &[],
+                        &[],
+                        &[],
+                        Some(ticket.output_limit()),
+                        cancel,
+                    )
                 } else {
                     selected
                 };

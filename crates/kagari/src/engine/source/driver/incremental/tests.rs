@@ -580,7 +580,32 @@ fn checked_dependency_reuses_only_the_matching_consumer_verdict() -> CompileResu
     assert!(old.verify_export(&other, &[], &cancel).unwrap().1.is_none());
     let bound = old.verify_export(&bytes, &[], &cancel).unwrap().1.unwrap();
     assert!(old.verify_export(&bytes, &[], &cancel).unwrap().1.is_none());
+    let proof = Generation::from_output(bound.clone());
+    let exact = check(&initial, vec![proof.clone()])?;
+    assert_eq!(exact.bodies.checked + exact.bodies.reused, 0);
+    let projected = check(&current, vec![proof.clone()])?;
+    assert_eq!(projected.bodies.checked + projected.bodies.reused, 2);
+    let mut damaged_proof = proof;
+    *damaged_proof.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        check(&initial, vec![damaged_proof])?.bodies.checked,
+        first.bodies.checked
+    );
+
+    // The generic body can be rechecked locally but cannot be spliced
+    // into the executable, including alongside an eligible edit.
+    let mixed = inputs(&edited.replace("base()\n}", "base() + 1\n}"), ENTRY)?;
     let record = bound.as_slice();
+    let rejected = build(&mixed, record, &bytes)?;
+    equivalent(
+        &rejected,
+        &driver.build_package(&fresh()?, &mixed, ArtifactOptions::default(), None)?,
+    );
+    assert_eq!(
+        rejected.generation.unwrap().bodies.checked,
+        // The two projected checks precede the complete, independent retry.
+        projected.bodies.checked + first.bodies.checked
+    );
     let rebuilt = build(&current, record, &bytes)?;
     equivalent(&rebuilt, &forced);
     assert_eq!(rebuilt.generation.unwrap().bodies.checked, 2);

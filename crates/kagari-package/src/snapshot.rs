@@ -26,6 +26,7 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct CapturedPackage {
     tree: Arc<ModuleTree>,
+    source_bytes: usize,
     fingerprint: String,
     dependencies: BTreeMap<String, PackageSelection>,
 }
@@ -64,6 +65,12 @@ impl ProgramCapture {
 }
 
 impl CapturedPackage {
+    /// Aggregate text and origin size for sizing optional prior source reads.
+    /// Saturates at the addressable size of this process.
+    pub fn source_bytes(&self) -> usize {
+        self.source_bytes
+    }
+
     pub fn tree(&self) -> &ModuleTree {
         &self.tree
     }
@@ -226,7 +233,11 @@ impl Discovery {
                 &mut content,
                 path::relative(directory, &package.manifest.root).as_bytes(),
             );
+            let mut source_bytes = 0usize;
             for (file, source) in &tree.files {
+                source_bytes = source_bytes
+                    .saturating_add(source.text.len())
+                    .saturating_add(source.origin.len());
                 cancel.check()?;
                 hash_field(&mut content, path::relative(directory, file).as_bytes());
                 content.update(&(source.text.len() as u64).to_le_bytes());
@@ -237,6 +248,7 @@ impl Discovery {
             }
             Some(Arc::new(CapturedPackage {
                 tree: Arc::clone(tree),
+                source_bytes,
                 fingerprint: content.finalize().to_hex().to_string(),
                 dependencies: package.dependencies.clone(),
             }))

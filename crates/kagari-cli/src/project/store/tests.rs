@@ -49,8 +49,8 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let old = begin();
     let mut first = begin();
     let mut same = begin();
-    first.sessions(cancel).unwrap();
-    same.sessions(cancel).unwrap();
+    first.sessions(true, cancel).unwrap();
+    same.sessions(true, cancel).unwrap();
     let manifest = first.dir.join(MANIFEST);
     let history = history_path(&target);
     let id = digest(b"first");
@@ -112,18 +112,25 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .family
         .package_id();
     begin()
-        .build(next.clone(), None, true, cancel, |sessions, ticket| {
-            ticket.output_inputs = Some(vec![4, 2]);
-            assert_eq!(sessions[&root], [vec![1]]);
-            assert!(sessions[&dependency].is_empty());
-            Ok((
-                encode(),
-                Some(Sessions::from([
-                    (root.clone(), vec![2]),
-                    (dependency.clone(), vec![7]),
-                ])),
-            ))
-        })
+        .build(
+            next.clone(),
+            None,
+            true,
+            true,
+            cancel,
+            |sessions, ticket, _| {
+                ticket.output_inputs = Some(vec![4, 2]);
+                assert_eq!(sessions[&root], [vec![1]]);
+                assert!(sessions[&dependency].is_empty());
+                Ok((
+                    encode(),
+                    Some(Sessions::from([
+                        (root.clone(), vec![2]),
+                        (dependency.clone(), vec![7]),
+                    ])),
+                ))
+            },
+        )
         .unwrap();
     assert!(reader.restore(&id, Some(&output), cancel).is_err());
     assert!(!output.exists());
@@ -139,13 +146,18 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert!(latest.restore(&id, None, cancel).unwrap().is_none());
     let saved = fs::read(&history).unwrap();
     let fresh = latest
-        .build(next.clone(), Some(&output), true, cancel, |_, _| {
-            panic!("unchanged build called the compiler")
-        })
+        .build(
+            next.clone(),
+            Some(&output),
+            true,
+            true,
+            cancel,
+            |_, _, _| panic!("unchanged build called the compiler"),
+        )
         .unwrap();
     assert!(fresh.reused);
     let forced = begin()
-        .build(next.clone(), None, false, cancel, |sessions, _| {
+        .build(next.clone(), None, false, true, cancel, |sessions, _, _| {
             assert!(sessions.is_empty());
             Ok((encode(), frames(vec![9])))
         })
@@ -160,7 +172,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .set_len(1024 * 1024 + 1)
         .unwrap();
     let repaired = begin()
-        .build(next.clone(), None, true, cancel, |sessions, _| {
+        .build(next.clone(), None, true, true, cancel, |sessions, _, _| {
             assert_eq!(sessions[&root], [vec![2], vec![1]]);
             assert_eq!(sessions[&dependency], [vec![7]]);
             Ok((encode(), frames(b"replacement".to_vec())))
@@ -186,7 +198,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     damaged[index] ^= 1;
     fs::write(&history, damaged).unwrap();
     let rebuilt = begin()
-        .build(next.clone(), None, true, cancel, |sessions, _| {
+        .build(next.clone(), None, true, true, cancel, |sessions, _, _| {
             assert_eq!(sessions[&root], [vec![2]]);
             // A damaged root and a repair without supplier writes leave its history intact.
             assert_eq!(sessions[&dependency], [vec![7]]);
@@ -196,31 +208,54 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert!(!rebuilt.reused);
     assert_eq!(rebuilt.product.path, repaired.product.path);
     begin()
-        .build(digest(b"third"), None, true, cancel, |sessions, _| {
-            assert_eq!(sessions[&root], [vec![3], vec![2]]);
-            Ok((encode(), frames(vec![4])))
-        })
+        .build(
+            digest(b"third"),
+            None,
+            true,
+            true,
+            cancel,
+            |sessions, _, _| {
+                assert_eq!(sessions[&root], [vec![3], vec![2]]);
+                Ok((encode(), frames(vec![4])))
+            },
+        )
         .unwrap();
-    assert_eq!(begin().sessions(cancel).unwrap()[&root], [vec![4], vec![3]]);
+    assert_eq!(
+        begin().sessions(true, cancel).unwrap()[&root],
+        [vec![4], vec![3]]
+    );
     let committed = fs::read(&manifest).unwrap();
     fs::write(&history, b"truncated").unwrap();
-    assert!(begin().sessions(cancel).unwrap()[&root].is_empty());
+    assert!(begin().sessions(true, cancel).unwrap()[&root].is_empty());
     target
-        .check(inputs, cancel, |previous| {
+        .check(inputs, true, cancel, |previous, _| {
             assert!(previous[&root].is_empty());
             // This check finishes while the first one is still analyzing.
             target
-                .check(inputs, cancel, |_| Ok(frames(vec![6]).unwrap()))
+                .check(inputs, true, cancel, |_, _| {
+                    Ok((frames(vec![6]).unwrap(), vec![6]))
+                })
                 .unwrap()
                 .unwrap();
-            Ok(frames(vec![5]).unwrap())
+            Ok((frames(vec![5]).unwrap(), vec![5]))
+        })
+        .unwrap()
+        .unwrap();
+    // Merge independent body histories, but don't overwrite a newer root.
+    target
+        .check(inputs, true, cancel, |_, verdict| {
+            assert_eq!(verdict, [vec![6]]);
+            Ok((Sessions::new(), Vec::new()))
         })
         .unwrap()
         .unwrap();
     let mut app = target
         .begin(inputs, ArtifactKind::Application, NonZeroUsize::MIN, cancel)
         .unwrap();
-    assert_eq!(app.sessions(cancel).unwrap()[&root], [vec![5], vec![6]]);
+    assert_eq!(
+        app.sessions(true, cancel).unwrap()[&root],
+        [vec![5], vec![6]]
+    );
     assert_eq!(fs::read(&manifest).unwrap(), committed);
 
     // An invalid store owner affects this root only. A later independent
@@ -253,7 +288,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     )
     .unwrap();
     let mut ticket = peer.begin(inputs, kind, NonZeroUsize::MIN, cancel).unwrap();
-    ticket.sessions(cancel).unwrap();
+    ticket.sessions(true, cancel).unwrap();
     let foreign = history_path(&peer);
     let receipt = foreign
         .parent()
@@ -266,16 +301,16 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     // Even a well-formed copy from the other workspace is ineligible.
     fs::write(&foreign, saved).unwrap();
     let mut mismatched = peer.begin(inputs, kind, NonZeroUsize::MIN, cancel).unwrap();
-    assert!(mismatched.sessions(cancel).unwrap()[&root].is_empty());
+    assert!(mismatched.sessions(true, cancel).unwrap()[&root].is_empty());
     fs::remove_file(receipt).unwrap();
     fs::write(&foreign, b"unclaimed").unwrap();
     assert_eq!(published.product.path, a.product.path);
     let before_clean = begin();
     target
-        .check(inputs, cancel, |_| {
+        .check(inputs, true, cancel, |_, _| {
             // A check that started before clean cannot revive its query frames.
             clean::remove(&target.store, &target.workspace, None, false, cancel).unwrap();
-            Ok(frames(vec![10]).unwrap())
+            Ok((frames(vec![10]).unwrap(), Vec::new()))
         })
         .unwrap()
         .unwrap();

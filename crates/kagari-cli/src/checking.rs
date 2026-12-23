@@ -230,12 +230,18 @@ fn project_into(
             } else {
                 let selected = batch.select(inputs);
                 let result = match &store {
-                    Some((target, toolchain)) => target.check(inputs, cancel, |previous| {
-                        let queries = toolchain.queries(args.script, previous, cancel);
-                        driver
-                            .check_package(&session, selected, Some(queries), cancel)
-                            .map(|generation| generation.expect("requested generation").suppliers)
-                    }),
+                    Some((target, toolchain)) => {
+                        target.check(inputs, selected.can_project(), cancel, |previous, root| {
+                            let mut queries = toolchain.queries(args.script, previous, cancel);
+                            queries.previous = root.into();
+                            driver
+                                .check_package(&session, selected, Some(queries), cancel)
+                                .map(|generation| {
+                                    let generation = generation.expect("requested generation");
+                                    (generation.suppliers, generation.bytes)
+                                })
+                        })
+                    }
                     None => Ok(driver
                         .check_package(&session, selected, None, cancel)
                         .map(|_| ())),

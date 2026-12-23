@@ -7,12 +7,16 @@ mod sessions;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+mod verdict;
 
-use self::manifest::{Generation, Owner};
+use self::{
+    manifest::{Generation, Owner},
+    verdict::Verdict,
+};
 use crate::{
     CliError,
     args::{ProjectArgs, ScriptBuild},
-    delivery::Encoded,
+    delivery::{Delivery, Encoded},
     project::{locate, package_error},
     publication::Staged,
     report::product::Product,
@@ -59,6 +63,7 @@ pub(super) struct Ticket<'a> {
     dir: PathBuf,
     suppliers: BTreeMap<PackageId, Owner>,
     predecessor: Option<String>,
+    root_limit: usize,
     pub(super) output_inputs: Option<Vec<u8>>,
     epoch: u64,
 }
@@ -120,6 +125,7 @@ impl Target {
             dir,
             suppliers: BTreeMap::new(),
             predecessor,
+            root_limit: sessions::root_limit(inputs, cancel)?,
             output_inputs: None,
             epoch: epoch(&self.store)?,
         })
@@ -132,10 +138,12 @@ impl Ticket<'_> {
         input: String,
         output: Option<&Path>,
         reuse: bool,
+        project: bool,
         cancel: &CancellationToken,
         compile: impl FnOnce(
             Sessions<Vec<Vec<u8>>>,
             &mut Self,
+            Option<(Vec<u8>, Delivery)>,
         ) -> Result<(Encoded, Option<Sessions<Vec<u8>>>), CliError>,
     ) -> Result<Published, CliError> {
         if reuse && let Some(product) = self.restore(&input, output, cancel)? {
@@ -143,13 +151,18 @@ impl Ticket<'_> {
             return Ok(product);
         }
         observe::count("cache.compile", 1);
+        let prior = if reuse {
+            self.previous_output(cancel)?
+        } else {
+            None
+        };
         let previous = if reuse {
-            self.sessions(cancel)?
+            self.sessions(!project || prior.is_none(), cancel)?
         } else {
             Sessions::default()
         };
         check(cancel)?;
-        let (delivery, session) = compile(previous, &mut self)?;
+        let (delivery, session) = compile(previous, &mut self, prior)?;
         self.commit(input, delivery, session.filter(|_| reuse), output, cancel)
     }
 
@@ -219,21 +232,25 @@ impl Ticket<'_> {
         }
         // An identical concurrent winner keeps its own history. A repair of
         // the acquired generation can still replace a damaged session.
-        let mut history = if revision == self.predecessor
-            && let Some(blob) = session
-        {
-            self.target.stage_sessions(&self.suppliers, blob, cancel)?
-        } else {
-            Vec::new()
-        };
-        if revision == self.predecessor
-            && let Some(mut blob) = self.output_inputs.take()
-        {
-            blob.extend(candidate.as_bytes());
-            if let Some(file) = sessions::stage(&self.dir, &generation.scope, blob, false, cancel)?
-            {
-                history.push((self.dir.join(sessions::NAME), file));
+        let mut history = Vec::new();
+        if revision == self.predecessor {
+            let owner = Verdict::owner(self.target, self.inputs);
+            let mut reference = None;
+            if let Some(mut blob) = self.output_inputs.take() {
+                blob.extend(candidate.as_bytes());
+                if let Some((file, id)) =
+                    sessions::stage(&self.dir, &generation.scope, blob, false, cancel)?
+                {
+                    history.push((self.dir.join(sessions::NAME), file));
+                    reference = Some((&owner, Verdict::reference(id, self.kind)));
+                }
             }
+            history.extend(self.target.stage_sessions(
+                &self.suppliers,
+                session.unwrap_or_default(),
+                reference,
+                cancel,
+            )?);
         }
         if !same {
             let path = self.dir.join(MANIFEST);

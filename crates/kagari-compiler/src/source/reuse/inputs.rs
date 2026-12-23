@@ -195,7 +195,8 @@ impl<'a> Layout<'a> {
         cancel: &CancellationToken,
     ) -> Option<Self> {
         let mut bytes = session.domain().to_vec();
-        identity(&mut bytes, root)?;
+        // Both uses carry the same root facts. Only executable reuse
+        // compares the additional lowering configuration.
         if let Some(options) = options {
             bytes.extend([
                 options.optimization.level as u8,
@@ -203,7 +204,13 @@ impl<'a> Layout<'a> {
             ]);
             bytes.extend(options.max_type_nodes.to_le_bytes());
             bytes.extend(options.max_type_depth.to_le_bytes());
+        } else {
+            // Check never grants executable reuse. Keep the producer's
+            // settings opaque so a successful build can seed the same check.
+            const WIDTH: usize = 2 + 2 * size_of::<usize>();
+            bytes.extend_from_slice(session.verdict().get(32..32 + WIDTH).unwrap_or(&[0; WIDTH]));
         }
+        identity(&mut bytes, root)?;
         let mut docs = BTreeMap::new();
         for source in sources {
             cancel.check().ok()?;
@@ -260,7 +267,7 @@ impl<'a> Layout<'a> {
         projected: bool,
     ) -> Option<(Vec<u8>, Option<FileId>)> {
         let (record, changes) =
-            self.compare(Mode::Check(view), session.verdict().0, cancel, projected)?;
+            self.compare(Mode::Check(view), session.verdict(), cancel, projected)?;
         Some((record, changes.and_then(|edits| edits.selected)))
     }
 
@@ -390,51 +397,50 @@ impl<'a> Mode<'a> {
         if source.copied_sources().next().is_some() {
             return Some(());
         }
-        let module = match self {
-            Self::Output(program) => program.module(source.module_identity())?,
-            Self::Check(view) => {
-                let hir = &view.module(source.id())?.lowered().module;
-                for function in &hir.headers.functions {
-                    cancel.check().ok()?;
-                    if function.kind == FunctionKind::User
-                        && let Some(body) = hir.function_body(function.id)
-                    {
-                        blocks.push((
-                            index,
-                            Leaf {
-                                owner: None,
-                                block: hir.block_span(body),
-                            },
-                        ));
-                    }
-                }
-                return Some(());
+        let (hir, checked) = match self {
+            Self::Check(view) => (&view.module(source.id())?.lowered().module, None),
+            Self::Output(program) => {
+                let module = program.module(source.module_identity())?;
+                (&module.checked_analysis().lowered.module, Some(module))
             }
         };
-        let nodes = &module.checked_analysis().lowered.module.nodes;
-        let catalog = module.environment().aggregates().scope(cancel).ok()?;
         let mut blocked = HashSet::new();
-        for (id, stmt) in nodes.statements() {
-            cancel.check().ok()?;
-            if !matches!(
-                stmt.kind,
-                StmtKind::Expr(_)
-                    | StmtKind::Binding {
-                        ty: None,
-                        else_block: None,
-                        ..
-                    }
-            ) {
-                blocked.insert(id.owner());
+        let catalog = if let Some(module) = checked {
+            for (id, stmt) in hir.nodes.statements() {
+                cancel.check().ok()?;
+                if !matches!(
+                    stmt.kind,
+                    StmtKind::Expr(_)
+                        | StmtKind::Binding {
+                            ty: None,
+                            else_block: None,
+                            ..
+                        }
+                ) {
+                    blocked.insert(id.owner());
+                }
             }
-        }
-        for function in &module.headers().functions {
+            Some(module.environment().aggregates().scope(cancel).ok()?)
+        } else {
+            None
+        };
+        for function in &hir.headers.functions {
             cancel.check().ok()?;
-            if !blocked.contains(&HirOwner::Body(BodyOwner::Function(function.id)))
-                && let Some(leaf) = independent(module, function, &catalog, cancel)
-            {
-                blocks.push((index, leaf));
+            if function.kind != FunctionKind::User {
+                continue;
             }
+            let Some(body) = hir.function_body(function.id) else {
+                continue;
+            };
+            let block = hir.block_span(body);
+            let owner = checked.zip(catalog.as_ref()).and_then(|(module, catalog)| {
+                if blocked.contains(&HirOwner::Body(BodyOwner::Function(function.id))) {
+                    return None;
+                }
+                let leaf = independent(module, function, catalog, cancel)?;
+                (leaf.block == block).then_some(leaf.owner)?
+            });
+            blocks.push((index, Leaf { owner, block }));
         }
         Some(())
     }
@@ -509,6 +515,9 @@ fn record(
         for n in [index, start, end] {
             number(&mut positions, n)?;
         }
+        // Check can revisit any ordinary block. Replacing executable code
+        // additionally requires independence on *both* sides of every edit.
+        positions.push(u8::from(leaf.owner.is_some()));
         if positions.len() > remaining {
             return None;
         }
@@ -518,12 +527,17 @@ fn record(
             }
             let a = take_number(prior)?;
             let b = take_number(prior)?;
+            let (&independent, rest) = prior.split_first()?;
+            *prior = rest;
             if prior_text.get(from..a)? != text.get(to..start)? {
                 return None;
             }
             if prior_text.get(a..b)? != text.get(start..end)? {
-                if let Some(owner) = leaf.owner {
-                    edits.changes.changed.insert(owner.clone());
+                if matches!(mode, Mode::Output(_)) {
+                    if independent != 1 {
+                        return None;
+                    }
+                    edits.changes.changed.insert(leaf.owner?.clone());
                 }
                 ends.push((b as u32, end as u32));
             }

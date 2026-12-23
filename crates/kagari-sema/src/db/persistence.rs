@@ -98,17 +98,12 @@ impl BodySession {
         let _stage = observe::span("session.decode");
         let mut bodies = Layer::default();
         let mut verdict = Vec::new();
-        bodies.load(&domain, generations, Some((&domain, &mut verdict)), cancel)?;
+        bodies.load(&domain, generations, Some(&mut verdict), cancel)?;
         let mut suppliers = BTreeMap::new();
         for (owner, (scope, frames)) in packages {
             cancel.check()?;
             if owners.contains(&owner) {
-                bodies.load(
-                    &scope,
-                    frames.iter().map(Vec::as_slice),
-                    (owner == root).then_some((&domain, &mut verdict)),
-                    cancel,
-                )?;
+                bodies.load(&scope, frames.iter().map(Vec::as_slice), None, cancel)?;
                 suppliers.insert(owner, scope);
             }
         }
@@ -154,14 +149,45 @@ impl BodySession {
 
     /// Last successful check for this root. Compare the complete current
     /// environment and ordered sources before using its verdict.
-    pub fn verdict(&self) -> (&[u8], usize) {
-        (&self.0.verdict, MAX_LAYER - OVERHEAD)
+    pub fn verdict(&self) -> &[u8] {
+        &self.0.verdict
     }
 
     /// Keep one check witness in the existing root frame. It grants no
     /// executable or checked-HIR authority to a later build.
     pub fn save_verdict(&self, bytes: Vec<u8>) {
         self.0.bodies.next.lock().unwrap().verdict = bytes;
+    }
+
+    /// Bytes reserved by the query envelope, excluding its payload.
+    pub const FRAME_OVERHEAD: usize = OVERHEAD;
+
+    /// Borrow the exact proof of an independently bound output record.
+    /// This requires the caller to have verified the whole delivery binding.
+    pub fn bound_verdict(frame: &[u8]) -> Option<&[u8]> {
+        let (len, bytes) = frame.strip_prefix(MAGIC)?.split_first_chunk::<4>()?;
+        let (proof, tail) = bytes.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+        (tail.len() == 32).then_some(proof)
+    }
+
+    /// Encode a complete checked comparison under its own root domain.
+    /// No supplier bodies are attached to this frame.
+    pub fn verdict_frame(
+        mut proof: Vec<u8>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, Cancelled> {
+        let Some(domain) = proof.first_chunk::<32>().copied() else {
+            return Ok(Vec::new());
+        };
+        let Ok(size) = u32::try_from(proof.len()) else {
+            return Ok(Vec::new());
+        };
+        if proof.try_reserve_exact(OVERHEAD + 32).is_err() {
+            return Ok(Vec::new());
+        }
+        proof.splice(..0, MAGIC.iter().copied().chain(size.to_le_bytes()));
+        finish_frame(&domain, &mut proof, cancel)?;
+        Ok(proof)
     }
 
     /// Encode the complete selected results after successful checking.
@@ -176,9 +202,7 @@ impl BodySession {
             observe::count("session.retained_bodies", bodies.retained);
         }
         let mut frames = QueryFrames::default();
-        self.0
-            .bodies
-            .encode(&mut frames, self.partition(&self.0.root), cancel)?;
+        self.0.bodies.encode(&mut frames, cancel)?;
         if !frames.root.is_empty() {
             finish_frame(&self.0.domain, &mut frames.root, cancel)?;
         }
@@ -255,16 +279,16 @@ impl Layer {
         &mut self,
         domain: &Fingerprint,
         generations: impl IntoIterator<Item = &'a [u8]>,
-        mut verdict: Option<(&Fingerprint, &mut Vec<u8>)>,
+        mut verdict: Option<&mut Vec<u8>>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         for bytes in generations.into_iter().take(2) {
             let Some((proof, records)) = parse(domain, bytes, cancel)? else {
                 continue;
             };
-            if let Some((root, out)) = verdict.as_mut()
+            if let Some(out) = verdict.as_mut()
                 && out.is_empty()
-                && proof.starts_with(root.as_slice())
+                && proof.starts_with(domain)
             {
                 out.extend_from_slice(proof);
             }
@@ -283,29 +307,18 @@ impl Layer {
     fn encode(
         &self,
         frames: &mut QueryFrames,
-        root: Option<PackageId>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let records = self.next.lock().unwrap();
-        // The optional verdict must never evict a selected body or make
-        // the retained count disagree with the encoded records.
-        let verdict = &records.verdict;
-        if !verdict.is_empty() {
-            let used: usize = records
-                .records
-                .values()
-                .filter(|(owner, _)| owner == &root)
-                .map(|(_, record)| PREFIX + record.len())
-                .sum();
-            if verdict.len() <= MAX_LAYER - OVERHEAD - used {
-                let frame = match root {
-                    Some(owner) => frames.suppliers.entry(owner).or_default(),
-                    None => &mut frames.root,
-                };
-                frame.extend_from_slice(MAGIC);
-                frame.extend_from_slice(&(verdict.len() as u32).to_le_bytes());
-                frame.extend_from_slice(verdict);
-            }
+        // A verdict describes this whole selection. It is never a supplier
+        // hint and does not compete with the bounded body map.
+        let proof = &records.verdict;
+        if !proof.is_empty()
+            && let Ok(size) = u32::try_from(proof.len())
+        {
+            frames.root.extend_from_slice(MAGIC);
+            frames.root.extend_from_slice(&size.to_le_bytes());
+            frames.root.extend_from_slice(proof);
         }
         for (key, (owner, record)) in &records.records {
             let bytes = match owner {
@@ -410,7 +423,7 @@ fn parse<'a>(
     bytes: &'a [u8],
     cancel: &CancellationToken,
 ) -> Result<Option<BorrowedRecords<'a>>, Cancelled> {
-    if !(OVERHEAD..=MAX_LAYER).contains(&bytes.len()) || !bytes.starts_with(MAGIC) {
+    if bytes.len() < OVERHEAD || !bytes.starts_with(MAGIC) {
         return Ok(None);
     }
     let (encoded, digest) = bytes.split_at(bytes.len() - 32);
@@ -421,6 +434,9 @@ fn parse<'a>(
     let Some((proof, mut body)) = rest.split_at_checked(u32::from_le_bytes(*size) as usize) else {
         return Ok(None);
     };
+    if body.len() > MAX_LAYER - OVERHEAD {
+        return Ok(None);
+    }
     let mut records = Vec::new();
     while !body.is_empty() {
         cancel.check()?;
@@ -456,26 +472,19 @@ mod tests {
     }
 
     #[test]
-    fn a_root_verdict_uses_only_the_space_left_by_selected_records() {
+    fn root_evidence_is_independent_of_the_body_budget() {
         let cancel = CancellationToken::default();
         let layer = Layer::default();
         let id = key(1);
         layer.record(None, id, vec![7]);
-        let available = MAX_LAYER - OVERHEAD - PREFIX - 1;
-        for size in [available, available + 1] {
-            layer.next.lock().unwrap().verdict = vec![5; size];
-            let mut frames = QueryFrames::default();
-            layer.encode(&mut frames, None, &cancel).unwrap();
-            finish_frame(&id, &mut frames.root, &cancel).unwrap();
-            let (verdict, records) = parse(&id, &frames.root, &cancel).unwrap().unwrap();
-            assert_eq!(records, [(id, &[7][..])]);
-            if size == available {
-                assert_eq!(frames.root.len(), MAX_LAYER);
-                assert_eq!(verdict.len(), size);
-            } else {
-                assert!(verdict.is_empty());
-            }
-        }
+        layer.next.lock().unwrap().verdict = vec![5; MAX_LAYER];
+        let mut frames = QueryFrames::default();
+        layer.encode(&mut frames, &cancel).unwrap();
+        finish_frame(&id, &mut frames.root, &cancel).unwrap();
+        let (verdict, records) = parse(&id, &frames.root, &cancel).unwrap().unwrap();
+        assert_eq!(records, [(id, &[7][..])]);
+        assert_eq!(verdict.len(), MAX_LAYER);
+        assert!(parse(&key(2), &frames.root, &cancel).unwrap().is_none());
     }
 
     #[test]

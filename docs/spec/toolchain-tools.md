@@ -249,33 +249,42 @@ in the same workspace and profile. The compiler must match the package
 selection, dependencies, environment and recorded answers. Each root owns its concrete instances.
 Keep the target directory private to trusted local writers. Checksums
 detect corruption, which causes a miss. They do not authenticate a writer.
-Each package scope can own a `sessions.bin` with two bounded records
+Each package scope can own a `sessions.bin` with two body records
 (at most 16 MiB each) and a separate ownership claim. The CLI reads at
-most 64 MiB of prior query payload across packages per compilation.
-Read the requested root first. An incremental check can store the
-successful root verdict with its package records. **Check sessions can
-contain complete compressed source text, including dependencies.** This
-also applies to SDK query generations. Only a matching environment, root,
-module graph and exact document comparison can carry a verdict forward.
-The compiler can establish these facts before rebuilding the analysis
-snapshot. Each invocation still discovers the current module tree, including
-missing or ambiguous files, and reads the current text.
-A change confined to ordinary function blocks in one dependency can
-require checking only that package and its dependencies. A declaration
-or participation change requires checking the original root. No check
-session supplies an executable.
+most 64 MiB of prior body payload across packages per compilation,
+starting with the selected root. A root comparison takes precedence
+over these optional hints when the request can use a root projection.
+Batches with live shared suppliers keep their package histories.
+If projection fails, the compiler can check the complete program
+without loading any hints.
+
+**Private root records can contain complete compressed source text,
+including dependencies.** This also applies to SDK query generations.
+Only distribute the requested artifacts. Use `--no-incremental` to skip
+session reads and writes and `kg clean` to remove owned sessions.
+Each build output scope can retain one comparison for the committed
+delivery. Each root can also retain one successful check, relative to
+the most recently published build comparison when available. A check
+without a build stores
+the complete comparison. For each such record the CLI allows twice the
+current captured source and origin bytes, with a 16 MiB minimum and a
+32-bit payload length. A missing, oversized or corrupt record is a cache
+miss. The limits do not restrict source size or executable validity.
+
+Only a matching environment, root, module graph and exact document
+comparison can carry a verdict forward. The compiler can establish these
+facts before rebuilding the analysis snapshot. Each invocation still
+discovers the current module tree, including missing or ambiguous files,
+and reads the current text. A change confined to ordinary function blocks
+in one dependency can require checking only that package and its
+dependencies. A declaration or participation change requires checking
+the original root. No check session supplies an executable.
 Builds commit the delivery manifest before session replacement.
 An interrupted replacement may lose reuse. A verified delivery remains
 available. Cleanup checks the claim even for a damaged session.
 
-A build output scope can also keep one private `sessions.bin` record
-of at most 16 MiB for the last committed delivery. **This record can
-contain complete compressed source text**, including dependency sources,
-even when the executable contains no source. Keep the target private.
-Only distribute the requested artifacts. Use `--no-incremental` to skip
-session reads and writes and `kg clean` to remove owned sessions.
-The private record binds the actual application bytes or the root package
-and its ordered companions. Only an exact match to the generated graph
+The private build record binds the actual application bytes or the root
+package and its ordered companions. Only an exact match to the generated graph
 when reopening a new delivery can seed this record. The next build still
 independently verifies the previous output. It may reuse the other
 bodies if all edits are confined to ordinary functions whose old and new

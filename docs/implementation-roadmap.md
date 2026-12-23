@@ -1344,8 +1344,8 @@ was unrun. Wider platform and feature coverage stays with CI.
 built and ran on the VM at 1.98M, 5.05M and 10.12M lines. At the
 largest size one cold check took 47.74 s and a forced build took
 141.81 s with a 38.02 GiB peak working set. A private dependency edit
-took 143.18 s with a primed CLI. The complete source comparison record
-cannot fit in the optional 16 MiB frame even at 5.05M. Preserve exact
+took 143.18 s with a primed CLI. The old complete source comparison record
+could not fit in the optional 16 MiB frame even at 5.05M. Preserve exact
 comparison and a safe miss while investigating smaller records in the
 existing reuse path. Profile checked inputs overlapping MIR preparation
 before changing lifetimes. VM verification and linking alone exceeded
@@ -1358,8 +1358,8 @@ separate a missing whole-root record from the cost of a valid reuse hit.
 The split edit fell from 143.18 s to 19.20 s by relaxing frame and read
 budgets alone. Restoring just the query read budget reproduced a diagnostic
 miss. Expanding body storage saved time on the first complete check and
-added overhead to subsequent local checks. The production budgets remain
-unchanged. The experimental values are unsuitable defaults.
+added overhead to subsequent local checks. That probe left the production
+budgets unchanged. The experimental values are unsuitable defaults.
 
 Keep the existing [input comparison](../crates/kagari-compiler/src/source/reuse/inputs.rs),
 [session](../crates/kagari-sema/src/db/persistence.rs) and
@@ -1370,29 +1370,42 @@ proof of unchanged inputs from loading computed values. Kagari still
 compares exact text and checks the current graph. A hash alone cannot
 authorize reuse. No new query scheduler or parallel cache is needed.
 
-1. **Separate mandatory evidence for a hit from optional acceleration.**
-   Remove the requirement that one complete root comparison fit the
-   body map's 16 MiB and supplier read budgets. Read only the newest applicable
-   verdict when probing the current root, retaining the fallback to a
-   prior valid generation on damage. Select the
-   affected package set before decoding unrelated body histories. Preserve
-   cheap bounded body storage for full checks pending measurements on
-   declaration edits. The largest Wide body was 17,630 bytes. Keep the
-   256 KiB single-record guard. Do not raise the 4,096-entry default
-   globally for this edit.
-2. **Migrate the readers and writers together.** Keep one ordered source
-   description per distinct revision. Share the identical physical
-   inputs of check and build where possible. Retain their different
-   claims. Check permits ordinary function blocks, while output reuse
-   needs checked independence, demand stability and binding to a committed
-   delivery. Only a complete successful check of the same root and
-   environment can seed a verdict. A successful build can avoid the
-   subsequent full check only when it establishes all those facts.
-   Bound reads by validated framing and available resources, consume
-   source fields progressively and keep checked lengths, cancellation,
-   owner checks, checksum validation and the safe fallback on any gap.
-   Revise the [private store contract](spec/toolchain-tools.md) before
-   changing the limits. Do not simply allocate from an opaque length.
+1. **Separate evidence from optional body hints.** [The split runs](performance-baseline.md#shared-root-comparisons-at-1m-and-10m)
+   exercise the [store contract](spec/toolchain-tools.md) on a build
+   followed by checks and on a check-only target. The CLI sizes a root
+   record from already captured file lengths. This removes the 16 MiB
+   body frame and 64 MiB supplier read budget from root admission.
+   Keep those budgets for optional bodies, including the 4,096 entries
+   and 256 KiB local guard. The largest measured Wide body was 17,630
+   bytes. Check lengths against remaining file size, current input and
+   local u32 framing before allocation. Retain domain seals, trusted
+   ownership, cancellation and bounded per-document decompression.
+   A record that does not fit costs a miss, never a source rejection.
+2. **Share the producer and migrate both consumers.** A successful
+   compiler output now includes the same clean check evidence as an
+   independent check. It also records which ordinary blocks can be
+   replaced without changing demand. Require that property on both
+   sides of every changed block and bind reuse to the ordered delivery.
+   Only check can read the base without the executable. Keep one
+   check overlay relative to that exact base. Damage loses at most
+   the optimization. A standalone check replaces its single record.
+   This deliberately gives up a second whole-root history. Both body
+   generations remain. No executable format or runtime change.
+
+   Skip supplier payloads for a projectable root candidate, even if
+   projection later fails. A batch with shared suppliers still reads
+   histories. The shared selection predicate covers pending and checked
+   suppliers. Measure declaration-heavy edits before adding
+   lazy supplier reads. The mixed ordinary/generic test still checks
+   two dependency bodies before a six-body full retry. A wide edit can
+   retain most of a second comparison, and reconstruction still needs
+   contiguous memory. The input-relative limit bounds store reads and
+   writes, not temporary check construction or total process memory.
+   KAPP and KBC keep independent committed bases. A 33-byte check
+   reference selects the last published base. An intervening publication
+   prevents an older check from writing its comparison back. Keep the
+   cancellation check after staging and before replacement. Avoid more
+   storage machinery without evidence for these cases.
 3. **Address remaining work at its owner.** A fresh CLI must discover
    current files, including removals and ambiguous modules. Measure that
    separately from checking. For frequent AI edits prefer the existing
@@ -1401,6 +1414,20 @@ authorize reuse. No new query scheduler or parallel cache is needed.
    verified facts only while the immutable program and required invariants
    survive. Newly read artifacts still require independent admission,
    and partial results must never be published.
+
+Local coverage for the shared comparison includes the SDK incremental
+tests, Sema persistence, CLI store races and targeted toolchain tests
+for participation, shifted traps and warnings, and overflow policy.
+Red-team review found the mixed-output preference, a stale concurrent
+writer, an unnecessary standalone copy and lost history reads for
+shared batches. The managed store test interleaves check publication
+and verifies independent body merges. The SDK mixed edit uses a forced
+byte oracle. See the [measurements](performance-baseline.md#shared-root-comparisons-at-1m-and-10m)
+for independent CLI comparisons, loaded runs and remaining storage
+costs. The 13 selected tests passed, including the store and toolchain
+reruns after restoring the cancellation point. Workspace Clippy with
+all targets and denied warnings, the structure checker, formatting and
+diff checks passed. CI owns the full workspace tests and platform matrix.
 
 In 23 compare synchronized and staggered adoption at fixed live state.
 [Idle actors, selected units and source replay](scale-audit/l-reload.md)

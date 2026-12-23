@@ -835,23 +835,33 @@ Unlisted owners use the root frame. Consumers must still rebind each
 body, including its observed reads or the wider workspace guard.
 A live supplier bypassing checking leaves its previous history intact.
 
-A successful incremental diagnostics-only check can retain a clean
-verdict with the selected root's body records. This uses the same exact
-document comparison as a build. It also binds every ordered participation
-edge and the complete package environment. An exact comparison needs no
-new analysis snapshot or body checks. When one package changes only
-ordinary function blocks, check its full dependency closure. A declaration,
-participation or multi-package change requires the original root. Check
-results confer no typed body, export, delivery or installation authority.
-An executable
-rebuild additionally requires the stronger independent-body evidence
-above and the corresponding committed output. The two lifetimes allow
-checks and failed edits to intervene without displacing the build proof.
+A successful incremental check or build can establish one clean root
+verdict. Both compare exact documents, ordered participation edges and
+the package environment. An exact check needs no new analysis snapshot
+or body checks. When one package changes only ordinary function blocks,
+check its full dependency closure. A declaration, participation or
+multi-package change requires the original root. Check results confer
+no typed body, export, delivery or installation authority. An executable
+rebuild additionally requires independent-body evidence for **every**
+changed block and the committed delivery binding described above.
 
-Both records may contain complete compressed private sources. Read the
-requested root before other supplier frames within the existing CLI read
-budget. Omit an optional verdict that would displace selected body
-records. Corrupt or unrelated frames contribute no verdict.
+The CLI can check against the compiler-sealed comparison in the current
+output record without loading that executable. A later successful check
+stores only the differing middle with matching prefix and suffix lengths
+relative to that base, or one full comparison when there is no base.
+The [store](../crates/kagari-cli/src/project/store/verdict.rs) requires
+the same base generation, bounds reconstructed lengths and passes the
+result through normal compiler admission. No chain of edits is replayed.
+A committed replacement replaces the overlay with its 32-byte generation
+and one byte selecting KBC or KAPP. This preference cannot authorize
+reuse. Under the writer lock a check only replaces the generation it
+observed, so an older check cannot resurrect a stale full copy.
+Failed checks do not publish. These records can contain complete private
+sources in compressed form. Their [input-relative bounds](spec/toolchain-tools.md) are
+independent of the body map and supplier read budget. The CLI loads
+body histories when it lacks a root candidate or a live shared supplier
+precludes projection. A failed projection can always use ordinary
+analysis.
 
 [Session storage](../crates/kagari-sema/src/db/persistence.rs) admits
 up to two previous generations per scope. It selects one body map per

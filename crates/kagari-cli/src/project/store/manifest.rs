@@ -41,7 +41,7 @@ impl Owner {
     pub fn validate(&self, profile: &str, scope: &str) -> Result<(), CliError> {
         if self.profile != profile
             // Clean must still be able to remove claimed per-output histories.
-            || !matches!(self.kind.as_str(), "kbc" | "kapp" | "queries" | "kbc.queries" | "kapp.queries")
+            || !matches!(self.kind.as_str(), "kbc" | "kapp" | "check" | "queries" | "kbc.queries" | "kapp.queries")
             || !valid_digest(&self.workspace)
             || !valid_digest(&self.selection)
             || !self

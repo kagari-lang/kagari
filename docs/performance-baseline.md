@@ -365,6 +365,144 @@ and one build record. Each includes the same unchanged source text for
 the large dependencies. The three records can have different lifetimes.
 Only a complete matching record can authorize a hit.
 
+### Shared root comparisons at 1M and 10M
+
+Compare the CLI before this change (same implementation through
+`6bb873235`) with the shared comparison. Use the [Windows split setup](#windows-split-build-through-10m-lines)
+and the [Frames sequence](#isolating-cli-cache-limits-at-10m), without
+temporary limit overrides. Same release build, 8 jobs, process timers,
+uncontrolled filesystem cache and tracing. Use game and its three
+suppliers from the [Step 20 split input](#input-and-controls)
+(1,003,800 lines in 2,435 files excluding viewer) and the 10,123,337
+line input (25,020 files). Use a fresh process per operation and an
+empty target per sequence. The old 10M numbers come from the preceding
+controls. Single samples except where specified. Do not infer tail latency.
+The Shared column is the first measured implementation. The subsequent
+review changed publication and shared-batch selection. See the separate
+loaded measurements below. The machine was also in use for other work.
+
+| 1M, wall s / peak working set GiB | Old | Shared |
+| --- | ---: | ---: |
+| Empty-target build | 12.414 / 3.84 | 12.229 / 3.85 |
+| Build edit | 2.003 / 1.24 | 1.895 / 1.27 |
+| First check after build | 3.711 / 1.35 | 0.475 / 0.49 |
+| Type error | 0.588 / 0.54 | 0.570 / 0.54 |
+| Repair | 0.621 / 0.54 | 0.581 / 0.54 |
+| Repeat clean check | 0.518 / 0.51 | 0.487 / 0.49 |
+| Rebuild original | 1.974 / 1.26 | 1.897 / 1.21 |
+| Repeat identical build | 0.860 / 0.82 | 0.847 / 0.82 |
+
+At 1M the first check went from 44,191 body checks to zero. After
+repair the managed session payloads totaled 37.61 versus 17.97 MiB,
+excluding 68-byte outer headers. The 7,606,007-byte build base acquired
+a 69,285-byte check overlay. That build record itself grew from
+7,048,261 bytes to cover all ordinary blocks. Four additional rounds
+of error, repair (alternate 19 and 11) and build gave median times of
+0.607 / 0.643 / 1.991 s before and 0.564 / 0.589 / 1.906 s after.
+The new checks did more semantic work on these local edits (1,301
+bodies versus 956) but avoided opening histories for unrelated bodies.
+
+| 10M, wall s / peak working set GiB | Old production | Frames probe | Shared |
+| --- | ---: | ---: | ---: |
+| Empty-target build | 141.067 / 38.01 | 142.399 / 38.08 | 139.878 / 38.09 |
+| Build edit | 143.179 / 38.07 | 19.197 / 10.89 | 18.760 / 10.90 |
+| First check after build | see below | 46.975 / 17.34 | 4.319 / 4.59 |
+| Type error | 47.626 / 17.34 | 4.276 / 4.42 | 4.344 / 4.50 |
+| Repair | 48.032 / 17.34 | 4.607 / 4.54 | 4.482 / 4.61 |
+| Repeat clean check | unmeasured | 4.413 / 4.51 | 4.353 / 4.66 |
+| Rebuild original | 142.212 / 38.07 | 18.677 / 10.90 | 18.837 / 10.90 |
+| Repeat identical build | unmeasured | 8.157 / 7.70 | 8.298 / 7.68 |
+| Type error again | unmeasured | 4.492 / 4.42 | 4.349 / 4.49 |
+
+The old production diagnostic pair reversed the literals and did not
+include a preceding successful check. A separate old check prime took
+48.280 s. Frames is the earlier temporary control, not a shipped
+configuration. The 10M edit went from 481,574 to 1,301 body checks
+and from 727,607 to one emitted function. Reuse retained 727,606.
+The remaining spans include project acquisition (2.603 s), previous
+delivery admission (4.424 s), assembly (2.416 s), encoding (2.561 s)
+and delivery verification (3.094 s). On the type error acquisition
+took 2.679 s and the semantic check took 0.040 s. Timings are inclusive,
+not an additive decomposition.
+
+**Storage.** Production previously omitted both large comparisons.
+Frames admitted them but retained 236.17 MiB after repair, including
+two complete check records. Shared retained 88.07 MiB including one
+81,132,778-byte output record, one 64,664-byte overlay and supplier
+bodies. Repair staged 0.76 MiB instead of 154.24 MiB. The repeated
+clean check read the base and overlay, decoded no supplier body frames,
+checked zero bodies and staged nothing. A build edit still replaced the
+entire base. Skipping historical bodies on the check path cost 345
+additional local body checks versus Frames. There is no demonstrated
+speedup over Frames on an already primed diagnostic pair.
+
+**Standalone checks.** Start with an empty target and no build, check
+19, check the type error, repair to 11 and check 11 again. At 10M
+the first implementation took 46.449, 4.379, 4.450 and 4.247 s.
+The initial check retained one 81,132,754-byte record. Repair wrote
+77.73 MiB including bodies. There is no committed base in this case.
+This is still a full record replacement, despite doing only 1,301
+body checks. Retaining a chain of intermediate edits would complicate
+recovery and lifetime management.
+
+**Review and competing load.** Prefer the most recently published
+output via a 33-byte reference in the check slot. A late check must
+not overwrite a newer generation. Consume the standalone buffer in
+place and keep body reads for requests with live shared suppliers.
+Rerunning the same sequence during other machine activity, including
+concurrent Rust builds, gave the following samples. Do not divide
+these by the earlier samples to infer a speedup or regression.
+At 10M the cold build took 186.355 s / 38.07 GiB, the build edit
+41.775 s / 11.04 GiB, the first check 9.666 s, the error 14.006 s,
+repair 13.383 s and the repeat 9.638 s. The edit still checked 1,301
+bodies and emitted one function. The first and repeated checks still
+checked no bodies. After repair the overlay was 64,665 bytes including
+its output kind. Session payloads totaled 88.02 MiB after repair.
+Rebuilding the original, repeating that build and checking the type
+error again took 30.747, 10.779 and 5.842 s. The standalone check
+sequence took 60.958, 8.990, 9.204 and 7.761 s, still with 77.73 MiB
+written on repair. Both runs used the same release flags and 8 jobs.
+The original, edited, reverted and repeated KAPP results in both
+sequences with builds matched the corresponding independent
+`--no-incremental` artifacts byte for byte. The failing checks required
+exactly one E0229 on `rules/src/probe.kgr` at bytes 80 to 84.
+
+For the 1M cross-format control, leave KAPP at 11, change the public
+`RATE` constant in the same file from 7 to 9 and run incremental
+`build` without `--app`. The first `check` opened the KBC comparison
+(7,605,949 bytes) and the 33-byte reference, checked zero bodies and
+staged nothing. Then run `check --workspace --incremental` at the
+workspace manifest with the same target. The five members shared
+suppliers. They opened no output comparisons and rebound 2,507
+individual bodies. These are route checks, not throughput targets.
+
+**Interleaved 1M confirmation.** After restoring the last cancellation
+poll between staging and publication, repeat the paired sequence up to
+and including the identical build with fresh old and new targets twice.
+Alternate binaries at each operation and reverse the starting order
+for the second pair. Finish each pair with two rounds of type error,
+repair and build (19 then 11). Other work continued on this machine.
+
+| Wall s, pairs in order | Old | Reviewed |
+| --- | ---: | ---: |
+| Empty-target build | 14.050, 15.073 | 20.276, 13.167 |
+| Build edit | 3.370, 3.121 | 2.674, 2.468 |
+| First check after build | 4.454, 4.267 | 0.589, 0.621 |
+| Type error | 0.942, 0.752 | 0.675, 0.725 |
+| Repair | 1.399, 0.839 | 0.820, 0.751 |
+| Repeat clean check | 0.902, 0.706 | 0.657, 0.669 |
+| Rebuild original | 2.892, 2.326 | 2.279, 2.149 |
+| Repeat identical build | 1.356, 1.083 | 1.041, 0.968 |
+
+The four subsequent rounds had median error / repair / build times
+of 0.6925 / 0.7095 / 2.0885 s before and 0.679 / 0.6635 / 2.104 s
+after. The loaded results do not establish cold-build or steady-state
+latency parity. Both pairs removed all 44,191 checks on the first
+post-build check and reduced session payloads after repair from
+37.61 to 17.93 MiB. All 24 KAPP comparisons and all expected error
+locations passed. The 10M rerun precedes only the last cancellation
+poll and was not repeated for that change.
+
 ### Eager JIT startup attribution
 
 Step 20 after `9912349a9`, Windows x64 i9-12900K, 24 logical CPUs, 64 GiB,

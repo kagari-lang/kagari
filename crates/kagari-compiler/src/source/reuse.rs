@@ -63,7 +63,10 @@ impl<'a> Previous<'a> {
         let record = inputs
             .split_last_chunk::<32>()
             .and_then(|(record, digest)| {
-                (binding(record, root, dependencies, cancel).ok()? == *digest).then_some(record)
+                if binding(record, root, dependencies, cancel).ok()? != *digest {
+                    return None;
+                }
+                BodySession::bound_verdict(record)
             });
         Self {
             record,
@@ -79,7 +82,9 @@ impl<'a> Previous<'a> {
     }
 
     fn budget(self) -> Option<usize> {
-        self.limit.unwrap_or(usize::MAX).checked_sub(32)
+        self.limit
+            .unwrap_or(usize::MAX)
+            .checked_sub(32 + BodySession::FRAME_OVERHEAD)
     }
 
     fn admit(self, options: &MirLoweringOptions) -> Option<(VerifiedCompactProgram, NonZeroUsize)> {
@@ -163,6 +168,7 @@ impl Projection<'_> {
         let (next, edits) =
             self.layout
                 .capture(program, self.record, &self.options.cancel, true)?;
+        let record = Record::new(next, &self.options.cancel)?;
         let verified = try_edit(
             program,
             self.options,
@@ -171,7 +177,7 @@ impl Projection<'_> {
             before_mir,
             before_emit,
         )?;
-        Some((Record(next), verified))
+        Some((record, verified))
     }
 }
 
@@ -179,6 +185,11 @@ impl Projection<'_> {
 pub struct Record(Vec<u8>);
 
 impl Record {
+    fn new(proof: Vec<u8>, cancel: &CancellationToken) -> Option<Self> {
+        let frame = BodySession::verdict_frame(proof, cancel).ok()?;
+        (!frame.is_empty()).then_some(Self(frame))
+    }
+
     /// Bind the private comparison to the exact checked delivery, in
     /// supplier order. Only the publisher of that delivery may pair them.
     pub fn bind(
@@ -187,7 +198,9 @@ impl Record {
         dependencies: &[&[u8]],
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<u8>>, Cancelled> {
-        let Some(record) = slot else { return Ok(None) };
+        let Some(record) = slot else {
+            return Ok(None);
+        };
         let digest = binding(&record.0, root, dependencies, cancel)?;
         record.0.extend(digest);
         Ok(slot.take().map(|record| record.0))
@@ -240,6 +253,7 @@ pub fn rebuild(
     )?;
     let (next, edits) = layout.capture(program, record, &options.cancel, false)?;
     drop(_stage);
+    let record = Record::new(next, &options.cancel)?;
     let output = edits.and_then(|edits| {
         try_edit(
             program,
@@ -250,7 +264,7 @@ pub fn rebuild(
             before_emit,
         )
     });
-    Some((Record(next), output))
+    Some((record, output))
 }
 
 fn try_edit(
@@ -354,7 +368,7 @@ pub fn check(
     jobs: NonZeroUsize,
     before_check: impl FnOnce(),
 ) -> Option<Result<(), (ProjectView, ProgramCheckError)>> {
-    let (previous, limit) = session.verdict();
+    let previous = session.verdict();
     if previous.is_empty() {
         return None;
     }
@@ -364,7 +378,7 @@ pub fn check(
         source.file(root)?.module_identity(),
         None,
         session,
-        limit,
+        u32::MAX as usize,
         cancel,
     )?;
     let Some(selected) = layout.select(previous, cancel)? else {
@@ -404,7 +418,7 @@ pub fn save_check(
         key,
         None,
         session,
-        session.verdict().1,
+        u32::MAX as usize,
         cancel,
     )?;
     let (record, _) = layout.check(view, session, cancel, false)?;

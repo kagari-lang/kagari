@@ -61,6 +61,10 @@ impl Slot {
     fn matches(&self, package: &Arc<CapturedPackage>) -> bool {
         self.source.as_ptr() == Arc::as_ptr(package)
     }
+
+    fn participates(&self, package: &Arc<CapturedPackage>) -> bool {
+        self.matches(package) && (self.remaining > 1 || self.checked.is_some())
+    }
 }
 
 impl PackageBatch {
@@ -120,6 +124,19 @@ impl<'a> From<&'a ProgramInputs> for PackageRequest<'a> {
 }
 
 impl<'a> PackageRequest<'a> {
+    /// Root projection must not bypass a live supplier shared by this batch.
+    pub fn can_project(&self) -> bool {
+        self.batch.as_ref().is_none_or(|batch| {
+            batch.shared.is_empty()
+                || !self.inputs.packages().iter().any(|(selection, package)| {
+                    batch
+                        .shared
+                        .get(selection)
+                        .is_some_and(|slot| slot.participates(package))
+                })
+        })
+    }
+
     /// Request local output reuse. Supply empty slices to seed a generation.
     /// Only pair a private compiler record with its exact successful delivery.
     /// Never use data from a downloaded artifact or an untrusted build directory.
@@ -175,13 +192,13 @@ impl PackageRequest<'_> {
                 let Some(slot) = batch
                     .shared
                     .get(selection)
-                    .filter(|slot| slot.matches(package))
+                    .filter(|slot| slot.participates(package))
                 else {
                     continue;
                 };
                 if let Some(checked) = &slot.checked {
                     suppliers.push(checked);
-                } else if slot.remaining > 1 {
+                } else {
                     pending.insert(selection.family.package_id(), selection);
                 }
             }
@@ -269,8 +286,8 @@ pub struct Generation {
     /// for the full closure. Keep the bytes inside the trusted local store.
     pub bytes: Vec<u8>,
     /// Publish each collected supplier once. Keep earlier histories for
-    /// owners served entirely from the current acquisition. The selected root
-    /// frame can also contain the private source comparison.
+    /// owners served entirely from the current acquisition. Root evidence
+    /// belongs in `bytes` even when every owner has a supplier history.
     pub suppliers: BTreeMap<PackageId, Vec<u8>>,
     pub bodies: BodyStats,
 }
@@ -384,6 +401,14 @@ impl QueryInputs<'_> {
 }
 
 impl Generation {
+    /// Drop the delivery binding from a committed local output record.
+    /// The compiler validates the enclosed query frame under the current
+    /// root domain before any comparison can skip work.
+    pub fn from_output(mut record: Vec<u8>) -> Vec<u8> {
+        record.truncate(record.len().saturating_sub(32));
+        record
+    }
+
     fn finish(
         bodies: Option<BodySession>,
         cancel: &CancellationToken,
@@ -435,7 +460,7 @@ impl Driver<'_> {
         let checked = if let Some((previous, queries)) = &mut prior
             && previous.has_record()
             && !options.retain_source
-            && request.batch.as_ref().is_none_or(|b| b.shared.is_empty())
+            && request.can_project()
         {
             let provenance = PackageBuildInput::capture(session, request.inputs, cancel)?;
             let (source, root) = driver.package_sources(session, request.inputs, cancel)?;
