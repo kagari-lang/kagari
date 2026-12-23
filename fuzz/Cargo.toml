@@ -73,6 +73,11 @@ required-features = ["exec"]
 name = "verify"
 required-features = ["verification"]
 
+[[example]]
+name = "torture"
+path = "examples/torture/main.rs"
+required-features = ["verification"]
+
 [[bin]]
 name = "formatter"
 path = "fuzz_targets/formatter.rs"
