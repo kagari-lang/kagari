@@ -1353,6 +1353,55 @@ the 10 s deployment target. These are independent costs. All other
 layouts, execution modes, repeated samples and sustained updates at
 these sizes remain open.
 
+**10M fresh CLI cache experiment.** [The controlled budget runs](performance-baseline.md#isolating-cli-cache-limits-at-10m)
+separate a missing whole-root record from the cost of a valid reuse hit.
+The split edit fell from 143.18 s to 19.20 s by relaxing frame and read
+budgets alone. Restoring just the query read budget reproduced a diagnostic
+miss. Expanding body storage saved time on the first complete check and
+added overhead to subsequent local checks. The production budgets remain
+unchanged. The experimental values are unsuitable defaults.
+
+Keep the existing [input comparison](../crates/kagari-compiler/src/source/reuse/inputs.rs),
+[session](../crates/kagari-sema/src/db/persistence.rs) and
+[local store](../crates/kagari-cli/src/project/store/sessions.rs) owners.
+Follow the [rustc incremental guide](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+(online edition, selective persistence and projections) in separating
+proof of unchanged inputs from loading computed values. Kagari still
+compares exact text and checks the current graph. A hash alone cannot
+authorize reuse. No new query scheduler or parallel cache is needed.
+
+1. **Separate mandatory evidence for a hit from optional acceleration.**
+   Remove the requirement that one complete root comparison fit the
+   body map's 16 MiB and supplier read budgets. Read only the newest applicable
+   verdict when probing the current root, retaining the fallback to a
+   prior valid generation on damage. Select the
+   affected package set before decoding unrelated body histories. Preserve
+   cheap bounded body storage for full checks pending measurements on
+   declaration edits. The largest Wide body was 17,630 bytes. Keep the
+   256 KiB single-record guard. Do not raise the 4,096-entry default
+   globally for this edit.
+2. **Migrate the readers and writers together.** Keep one ordered source
+   description per distinct revision. Share the identical physical
+   inputs of check and build where possible. Retain their different
+   claims. Check permits ordinary function blocks, while output reuse
+   needs checked independence, demand stability and binding to a committed
+   delivery. Only a complete successful check of the same root and
+   environment can seed a verdict. A successful build can avoid the
+   subsequent full check only when it establishes all those facts.
+   Bound reads by validated framing and available resources, consume
+   source fields progressively and keep checked lengths, cancellation,
+   owner checks, checksum validation and the safe fallback on any gap.
+   Revise the [private store contract](spec/toolchain-tools.md) before
+   changing the limits. Do not simply allocate from an opaque length.
+3. **Address remaining work at its owner.** A fresh CLI must discover
+   current files, including removals and ambiguous modules. Measure that
+   separately from checking. For frequent AI edits prefer the existing
+   resident path where the client supplies exact revisions. For builds,
+   isolate complete KAPP admission, assembly and export work. Reuse
+   verified facts only while the immutable program and required invariants
+   survive. Newly read artifacts still require independent admission,
+   and partial results must never be published.
+
 In 23 compare synchronized and staggered adoption at fixed live state.
 [Idle actors, selected units and source replay](scale-audit/l-reload.md)
 retain different data. Hold a queued invocation, closure, cold Future

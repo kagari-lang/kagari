@@ -250,6 +250,121 @@ Single-package copies, explicit supplier pairs, the second root,
 standalone KBC, JIT, AOT, resident edits, live publication and sustained
 operation were unmeasured at these sizes.
 
+### Isolating CLI cache limits at 10M
+
+Controlled experiment at `bdc91a239`, reusing the [Windows split input](#windows-split-build-through-10m-lines),
+release build command, machine, 8 jobs, CLI options, tracing, process
+clocks and uncontrolled filesystem cache above. No permanent limit,
+file format or CLI change. Compare one sample per operation with the
+preceding stock runs. Differences of tenths of a second are too small
+to rank. The paired read-budget control uses the same experimental
+binary, revision and cache directories.
+
+Use an isolated empty target per arm. In a **temporary** release CLI,
+allow 1,536 MiB per frame and semantic layer and 4,096 MiB per query
+read across packages. Those are deliberately nonbinding experimental
+budgets on this 64-bit host. Keep framing, exact source comparisons,
+admission and the two-generation policy. Run these policies in order.
+
+- **Frames** keeps the 4,096-body and 256 KiB record limits.
+- **Wide** permits 524,288 bodies and 1 MiB per record. The existing
+  two-candidates-per-slot sampler thus admits all eligible attempts.
+- **No bodies** sets the entry budget to zero, preserving the root
+  verdict and prior output record. This isolates optional body storage
+  from the two types of evidence needed to skip a full compile.
+
+Run `build --app --incremental` at 11 then 19, prime `check --incremental`
+at 19, check `true`, repair to 11 and repeat that check. Build 11,
+repeat that build, then check `true` again. Each number denotes the
+`i64` literal in the same dependency. Require E0229 at bytes 80–84 for
+the failing checks, a clean root on repair and exact KAPP equality
+with the independent forced artifacts above for both revisions.
+Compare bytes outside each timer. The stock diagnostic pair starts at
+11 and repairs to 19. Compare the same direction for the build edit.
+
+| Process in order, wall s / peak GiB | Frames | Wide | No bodies |
+| --- | ---: | ---: | ---: |
+| Empty-target build | 142.399 / 38.08 | 142.076 / 39.10 | 137.481 / 38.07 |
+| Build edit | 19.197 / 10.89 | 19.446 / 11.07 | 18.700 / 10.93 |
+| First check after edits | 46.975 / 17.34 | 38.202 / 18.32 | 46.825 / 17.33 |
+| Type error | 4.276 / 4.42 | 5.421 / 5.58 | 4.360 / 4.40 |
+| Valid repair | 4.607 / 4.54 | 5.708 / 5.63 | 4.640 / 4.52 |
+| Repeat clean check | 4.413 / 4.51 | 5.554 / 5.65 | 4.537 / 4.50 |
+| Rebuild original | 18.677 / 10.90 | 19.772 / 10.88 | 19.011 / 10.91 |
+| Repeat identical build | 8.157 / 7.70 | 8.183 / 7.70 | 8.325 / 7.70 |
+| Type error again | 4.492 / 4.42 | 5.452 / 5.59 | 4.439 / 4.41 |
+
+All twelve KAPP outputs matched their forced counterparts byte for byte.
+Every failing check returned the expected error and span. Each edit
+and reversal replaced just one function. After repair, stored session
+payloads were 236.17, 1,095.59 and 225.92 MiB respectively, excluding
+the application and framing. The No bodies arm still checked 1,301
+bodies on a local check and 485,670 on the first complete check.
+
+**Two distinct capacity failures.** Read the length of each validated
+`sessions.bin` payload without its 68-byte CLI header and the verdict
+length after the inner `KQRY` magic. The 10M output record alone is
+72.04 MiB, and one successful check verdict is 76.94 MiB. Neither fits
+the stock 16 MiB frame. The output has its own read budget equal to the
+frame limit. Query reads also share a separate 64 MiB budget. After
+the last failing Frames check, repeat it with only that read budget
+restored to 64 MiB. Neither failure publishes a generation.
+
+| Same diagnostic | Query MiB read | Bodies checked | Wall s | Peak GiB |
+| --- | ---: | ---: | ---: | ---: |
+| Large read budget | 164.13 | 956 | 4.492 | 4.42 |
+| 64 MiB read budget | 10.24 | 481,573 | 45.982 | 17.34 |
+
+The root verdict did not fit, even with root-first selection. The
+remaining package records fit. Raising only the write budget therefore
+cannot recover fast diagnostics. The 64 MiB budget does not govern the
+previous output read.
+
+**What remains on a hit.** The Frames edit compared 25,020 documents
+and rebuilt the block description of one. It checked 389 modules,
+emitted one function and reused 727,606. The following non-overlapping
+wall spans explain most of the 19.197 s. The admission span covers
+the prior executable. A temporary outer timer on `previous_output`
+measures reading the record and acquiring that delivery separately.
+
+| Frames build after edit | Wall s |
+| --- | ---: |
+| Acquire project sources | 2.679 |
+| Read previous record and delivery under shared protection | 0.247 |
+| Admit prior executable | 4.586 |
+| Assemble and verify replacement program | 2.441 |
+| Encode delivery | 2.639 |
+| Verify export against the live artifact | 3.119 |
+| Commit | 0.720 |
+
+The four executable stages alone took 12.785 s. The Compact patch itself
+took 0.121 ms inside the broader lowering span. Even a byte-identical
+build took 8.157 s, including 2.533 s acquiring the project and 4.742 s
+verifying the cached delivery. It refreshed the 267.51 MiB export.
+On the first failing check, acquisition took 2.674 s, source preparation
+0.216 s and semantic checking 0.037 s. Repeating a clean check still
+took 4.413 s without any body checks.
+
+**Body records help when the whole program must be checked.** The
+initial build retained 4,096 entries in Frames and 359,686 in Wide.
+The largest observed Wide body was 17,630 bytes, well below the stock
+256 KiB ceiling. Opening the Wide edit read 869.31 MiB of package
+histories for **one** hit versus 9.89 MiB for zero hits in Frames.
+The edit checked 1,300 versus 1,301 bodies. By contrast, the subsequent
+first successful `check` had no prior verdict and used 359,686 Wide hits,
+reducing checks from 481,572 to 125,984. Its process CPU dropped from
+235.19 s to 148.70 s. A blanket deletion would lose this benefit.
+
+The first failing check read 87.19 MiB in Frames and 946.61 MiB in Wide.
+Read plus decode spans rose from 0.091 s to 1.102 s. Both checked 956
+bodies. Even the repeated clean check in Wide read 1,023.55 MiB with
+zero body checks. The Frames repair staged 154.24 MiB of session data,
+including the previous verdict. Logical payload counts include cached
+reads. After repair there are two full check verdicts
+and one build record. Each includes the same unchanged source text for
+the large dependencies. The three records can have different lifetimes.
+Only a complete matching record can authorize a hit.
+
 ### Eager JIT startup attribution
 
 Step 20 after `9912349a9`, Windows x64 i9-12900K, 24 logical CPUs, 64 GiB,
