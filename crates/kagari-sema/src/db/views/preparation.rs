@@ -1,6 +1,6 @@
 //! Claims belong to one immutable view. No checker holds the mutex while working.
 
-use crate::db::declarations::ModuleEntry;
+use crate::db::{ModuleDemand, declarations::ModuleEntry};
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use kagari_base::{
@@ -13,6 +13,13 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard},
     task::{Wake, Waker},
 };
+
+impl ModuleDemand {
+    pub(super) fn pending(self, entry: &ModuleEntry) -> bool {
+        entry.checked.get().is_none()
+            && (matches!(self, Self::Analysis) || entry.no_diagnostics.get().is_none())
+    }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Preparation {
@@ -79,6 +86,7 @@ impl Preparation {
     pub(super) fn modules(
         self: &Arc<Self>,
         pending: Vec<&ModuleEntry>,
+        demand: ModuleDemand,
         cancel: &CancellationToken,
     ) -> Result<Option<ModuleClaim<'_>>, Cancelled> {
         let mut active = self.available(
@@ -100,7 +108,7 @@ impl Preparation {
         let mut selected = HashSet::default();
         for entry in pending {
             cancel.check()?;
-            if entry.checked.get().is_none() {
+            if demand.pending(entry) {
                 selected.insert(entry.source().id());
             }
         }

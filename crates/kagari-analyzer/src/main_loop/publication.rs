@@ -237,7 +237,7 @@ impl MainLoop<'_> {
                     hook(&key);
                 }
                 let inputs = files.iter().map(|(file, _)| file.as_ref());
-                let mut records = match analysis.diagnostics_for(inputs, &cancel) {
+                let mut records = match analysis.diagnostics_for(inputs, false, &cancel) {
                     Ok(records) => records,
                     Err(error) => {
                         if cancel.check().is_ok() {

@@ -2,7 +2,7 @@
 
 use super::{
     ProjectionError,
-    local::PackageGraph,
+    local::{PackageGraph, SourceCapture},
     project::{
         Declarations, ExportInputs, Projection, absolute_key, capture_project, check_cancel,
         display_error, path_text,
@@ -48,11 +48,12 @@ pub struct DiscoveredGraphDelta {
     declarations: Option<Declarations>,
     exports: BTreeMap<String, ModuleIdentity>,
     export_inputs: ExportInputs,
-    bases: BTreeMap<String, Option<String>>,
+    bases: BTreeMap<String, Option<Arc<str>>>,
     topology: OverlayTopology,
 }
 
-/// One root's bindings into the shared physical database; this does not own the texts.
+/// One root's physical bindings. Outlines share their captured bytes for
+/// comparison only. The physical database selects the current effective text.
 pub struct CommittedProjectGraph {
     root: PathBuf,
     graph: PackageGraph<FileId>,
@@ -66,7 +67,7 @@ pub struct CommittedProjectGraph {
 
 #[derive(Default)]
 struct OverlayTopology {
-    declarations: BTreeMap<String, ModuleDeclarations>,
+    outlines: SourceCapture,
     lookup_bytes: BTreeMap<String, Option<usize>>,
 }
 
@@ -102,7 +103,8 @@ pub fn discover_project(
         return Err("previous discovery graph belongs to a different root".into());
     }
     let manifest = absolute_key(&root.join(MANIFEST_NAME))?;
-    let capture = capture_project(&root, Some(overlays), cancel)?;
+    let prior = previous.map(|graph| &graph.topology.outlines);
+    let capture = capture_project(&root, Some((overlays, prior)), cancel)?;
     let mut bases = BTreeMap::new();
     let mut exports = BTreeMap::new();
     let (graph, manifests, declarations, topology) = if let Some(mut capture) = capture {
@@ -123,7 +125,7 @@ pub fn discover_project(
             let text = if overlays.contains_key(path) {
                 read_base(&capture.disk, &capture.volume, path, cancel)?
             } else {
-                capture.sources.texts.get(path).map(ToString::to_string)
+                capture.sources.get(path).map(|file| file.text().clone())
             };
             bases.insert(path.clone(), text);
         }
@@ -135,7 +137,7 @@ pub fn discover_project(
                 if exports.insert(path.clone(), export.module).is_some() {
                     return Err(format!("{path}: duplicate export path"));
                 }
-                bases.insert(path, Some(export.text));
+                bases.insert(path, Some(export.text.into()));
             }
         }
         (
@@ -143,7 +145,7 @@ pub fn discover_project(
             capture.manifests,
             Some(capture.declarations),
             OverlayTopology {
-                declarations: capture.sources.declarations,
+                outlines: capture.sources,
                 lookup_bytes: capture.lookup_bytes,
             },
         )
@@ -324,7 +326,7 @@ impl CommittedProjectGraph {
 
     /// Whether an overlay must supply updated module declarations for this file.
     pub fn inspects_overlay(&self, file: &SourceFile) -> bool {
-        self.topology.declarations.contains_key(file.name())
+        self.topology.outlines.contains_key(file.name())
     }
 
     /// Check whether the edited source can keep its captured bindings. An
@@ -334,11 +336,11 @@ impl CommittedProjectGraph {
         file: &SourceFile,
         declarations: Option<&ModuleDeclarations>,
     ) -> bool {
-        let Some(expected) = self.topology.declarations.get(file.name()) else {
+        let Some(expected) = self.topology.outlines.get(file.name()) else {
             return !self.contains_path(file.name());
         };
         file.text().len() <= ModuleLimits::default().max_file_bytes
-            && declarations == Some(expected)
+            && declarations == Some(expected.declarations())
     }
 
     /// Whether this absolute path or local file URI was a manifest input (including the
@@ -423,13 +425,13 @@ fn read_base(
     volume: &Path,
     path: &str,
     cancel: &CancellationToken,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Arc<str>>, String> {
     let relative = Path::new(path)
         .strip_prefix(volume)
         .map_err(display_error)?;
     let relative = path_text(relative)?.replace('\\', "/");
     disk.read(&relative, ModuleLimits::default().max_file_bytes, cancel)
-        .map(|source| source.map(|source| source.text.to_string()))
+        .map(|source| source.map(|source| source.text))
         .map_err(display_error)
 }
 

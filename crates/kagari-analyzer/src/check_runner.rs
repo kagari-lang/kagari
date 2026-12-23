@@ -42,15 +42,20 @@ impl CheckAnalysis {
     pub(crate) fn diagnostics_for<'a>(
         &self,
         files: impl Iterator<Item = &'a SourceFile> + Clone,
+        closed: bool,
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, String> {
         let batch;
         let (view, records) = match self {
             Self::View(view) => {
-                batch = view
-                    .diagnostics_for(files.clone().map(SourceFile::id), cancel)
-                    .map_err(|error| error.to_string())?
-                    .into_diagnostics();
+                let ids = files.clone().map(SourceFile::id);
+                batch = if closed {
+                    view.closed_diagnostics_for(ids, cancel)
+                } else {
+                    view.diagnostics_for(ids, cancel)
+                }
+                .map_err(|error| error.to_string())?
+                .into_diagnostics();
                 (Some(view), &batch)
             }
             Self::Recovery(records) => (None, records.as_ref()),
@@ -144,7 +149,11 @@ impl CheckContext {
                 .map(|file| file.source.as_ref())
                 .peekable();
             if inputs.peek().is_some() {
-                records.append(&mut self.analysis.diagnostics_for(inputs, cancel)?);
+                records.append(&mut self.analysis.diagnostics_for(
+                    inputs,
+                    selected == Batch::Closed,
+                    cancel,
+                )?);
             }
         }
         for file in &self.files {

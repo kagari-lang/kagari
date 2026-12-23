@@ -74,6 +74,7 @@ fn diamond(sources: &mut SourceDatabase, combat: &str, loot: &str, server: &str)
 #[derive(Clone, Copy)]
 enum Stop {
     Neither,
+    Stream,
     Owner,
     Waiter,
 }
@@ -81,12 +82,18 @@ enum Stop {
 #[cfg(not(target_family = "wasm"))]
 #[rstest]
 #[case::shared(Stop::Neither)]
+#[case::streamed_empty(Stop::Stream)]
 #[case::retry(Stop::Owner)]
 #[case::independent_cancellation(Stop::Waiter)]
 fn overlapping_diagnostics_share_a_cold_module(#[case] stop: Stop) {
     let snapshot = diamond(&mut SourceDatabase::default(), COMBAT, LOOT, SERVER);
+    let stream = matches!(stop, Stop::Stream);
     let file = snapshot
-        .module(&ModuleIdentity::root("admin"))
+        .module(&ModuleIdentity::root(if stream {
+            "server"
+        } else {
+            "admin"
+        }))
         .unwrap()
         .id();
     let project = SemanticDb::default()
@@ -108,7 +115,12 @@ fn overlapping_diagnostics_share_a_cold_module(#[case] stop: Stop) {
                 entered.send(()).unwrap();
                 resume.recv_timeout(deadline).unwrap();
             });
-            view.diagnostics(file, owner_cancel)
+            if stream {
+                view.closed_diagnostics_for([file], owner_cancel)
+                    .map(|batch| batch.into_diagnostics().remove(&file).unwrap())
+            } else {
+                view.diagnostics(file, owner_cancel)
+            }
         });
         started.recv_timeout(deadline).unwrap();
         let (waiting, attached) = sync_channel(1);
@@ -122,9 +134,12 @@ fn overlapping_diagnostics_share_a_cold_module(#[case] stop: Stop) {
                 });
                 waiting.send(()).unwrap();
             });
-            let result = view
-                .diagnostics_for([file], waiter_cancel)
-                .map(|batch| batch.into_diagnostics().remove(&file).unwrap());
+            let result = if stream {
+                view.closed_diagnostics_for([file], waiter_cancel)
+            } else {
+                view.diagnostics_for([file], waiter_cancel)
+            }
+            .map(|batch| batch.into_diagnostics().remove(&file).unwrap());
             finished.send(result).unwrap();
         });
         attached.recv_timeout(deadline).unwrap();
@@ -143,6 +158,7 @@ fn overlapping_diagnostics_share_a_cold_module(#[case] stop: Stop) {
                 assert!(server.checked_analysis().is_some());
                 assert!(view.module(file).unwrap().checked_analysis().is_none());
             }
+            Stop::Stream => {}
             Stop::Owner => owner.cancel(),
             Stop::Waiter => {
                 waiter.cancel();
@@ -160,17 +176,28 @@ fn overlapping_diagnostics_share_a_cold_module(#[case] stop: Stop) {
                 assert!(matches!(first, Err(AnalysisError::Cancelled)));
                 received.recv_timeout(deadline).unwrap().unwrap()
             }
-            Stop::Neither => {
+            Stop::Neither | Stop::Stream => {
                 let first = first.unwrap();
                 assert_eq!(first, received.recv_timeout(deadline).unwrap().unwrap());
                 first
             }
         };
-        assert_eq!(survivor.len(), 1);
-        assert!(matches!(
-            survivor[0].kind,
-            DiagnosticKind::ReturnTypeMismatch { .. }
-        ));
+        if stream {
+            assert!(survivor.is_empty());
+            assert!(view.module(file).unwrap().checked_analysis().is_none());
+            assert!(
+                view.diagnostics(file, &Default::default())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(view.module(file).unwrap().checked_analysis().is_some());
+        } else {
+            assert_eq!(survivor.len(), 1);
+            assert!(matches!(
+                survivor[0].kind,
+                DiagnosticKind::ReturnTypeMismatch { .. }
+            ));
+        }
         assert_eq!(
             starts.load(Ordering::Relaxed),
             if matches!(stop, Stop::Owner) { 2 } else { 1 }

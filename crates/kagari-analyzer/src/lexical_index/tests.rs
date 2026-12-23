@@ -59,10 +59,20 @@ fn aliases_select_only_token_candidates_and_keep_other_owners_during_an_edit() {
         [files[6]].into()
     );
 
+    // A moved declaration changes outline coordinates but not identifier membership.
+    db.set(names[0], format!("\n{DEFINITION}"), SourceLayer::Overlay)
+        .unwrap();
+    let moved = db.snapshot();
+    let shifted = LexicalIndex::update(Some(&index), &moved, &cancel).unwrap();
+    let current = shifted.named("calculate").next().unwrap();
+    assert_eq!(current.span.start, name.span.start + 1);
+    assert_eq!(current.revision, moved.file(files[0]).unwrap().revision());
+    assert_eq!(candidates(&shifted, &moved), candidates(&index, &source));
+
     db.close_overlay(names[1]).unwrap();
     let removed = db.snapshot();
     assert_eq!(candidates(&index, &removed), None);
-    let next = LexicalIndex::update(Some(&index), &removed, &cancel).unwrap();
+    let next = LexicalIndex::update(Some(&shifted), &removed, &cancel).unwrap();
     assert_eq!(
         candidates(&next, &removed),
         Some([files[0], files[2], files[3], files[4]].into())

@@ -5,14 +5,14 @@ use crate::{
     collections::{HashMap, HashSet},
     hir::{
         ids::{LoweringId, VariantId},
-        item::function::FunctionKind,
+        item::{Item, function::FunctionKind},
     },
     imports::{
         BindingCandidate, BindingOrigin, DirectiveResolution, ImportDirective, LocalName,
         ModuleGraph, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem,
         SourceUnit,
         bindings::LookupOutcome,
-        builder::{add_declarations, seed_namespaces, source_location},
+        builder::{add_declarations, add_items, seed_namespaces, source_location},
         catalog::{CatalogId, NamespaceCatalog, NamespaceTable},
         declared::SourceDeclarations,
         participation,
@@ -28,7 +28,8 @@ use kagari_base::{
     observe,
 };
 use kagari_source::{identity::FileId, source::SourceExtent};
-use std::{iter, mem, sync::Arc};
+use kagari_types::names::NameNamespace;
+use std::{iter, mem, ptr, sync::Arc};
 
 pub(super) fn reuse(
     sources: &[&LoweredModule],
@@ -526,6 +527,44 @@ impl Projection {
         })
     }
 
+    fn child_bindings(
+        &self,
+        module: &LoweredModule,
+        new: SourceUnit,
+        prior: &NameTable,
+        cancel: &CancellationToken,
+    ) -> Result<Option<NameTable>, Cancelled> {
+        let mut names = NameTable::for_unit(new);
+        // The verified headers keep the child slots. Use the prior selection
+        // directly. Recovery or collisions need ordinary declaration ordering.
+        for child in &module.module.headers.modules {
+            cancel.check()?;
+            let Some((spelling, slots)) = prior.entries.get_key_value(child.name.as_str()) else {
+                return Ok(None);
+            };
+            let [binding] = slots.types.strong.as_slice() else {
+                return Ok(None);
+            };
+            let BindingOrigin::ModuleDeclaration { module: id, .. } = binding.origin else {
+                return Ok(None);
+            };
+            if id != child.id {
+                return Ok(None);
+            }
+            let mut current = binding.clone();
+            current.owner = new;
+            current.origin = BindingOrigin::ModuleDeclaration {
+                unit: new,
+                module: id,
+            };
+            current.location =
+                source_location(module, Some(module.module.item_site(Item::Module(id)).full));
+            self.outcome(&mut current.resolution);
+            names.add(NameNamespace::Type, spelling.clone(), current);
+        }
+        Ok(Some(names))
+    }
+
     fn binding(
         &self,
         old: &BindingCandidate,
@@ -660,7 +699,7 @@ fn binding_addresses(
 
 impl ModuleGraph {
     /// Rebind exact lowering addresses after a verified executable-only edit.
-    /// The caller must supply all logical replacements with identical headers,
+    /// The caller must supply one physical file and all its inline modules with identical headers,
     /// imports and participation. No declaration order or derive change is allowed.
     /// Returns None if the graph cannot reuse its binding topology.
     pub fn rebind_bodies<'a>(
@@ -679,6 +718,15 @@ impl ModuleGraph {
         let mut units = HashMap::default();
         let mut changed = Vec::new();
         let mut readers = HashSet::default();
+        let mut replacements = replacements.into_iter().peekable();
+        let Some(&(left, right)) = replacements.peek() else {
+            return Ok(None);
+        };
+        let a = left.source.text();
+        let b = right.source.text();
+        let mut whole = false;
+        let mut witnessed = false;
+        let (prefix, suffix) = unchanged_regions(a, b);
         for (before, after) in replacements {
             cancel.check()?;
             let name = after.source.module_identity();
@@ -694,11 +742,23 @@ impl ModuleGraph {
                 || iter::successors(name.parent(), ModuleIdentity::parent)
                     .any(|parent| self.catalog.installed_prefix(&parent).is_some())
                 || !self.catalog.nodes[&old].imports.diagnostics.is_empty()
-                || !same_headers(before, after, cancel)?
+                || before.source.module_identity() != name
+                || before.source.copied_sources().next().is_some()
+                || after.source.copied_sources().next().is_some()
+                || before.source.origin_id() != left.source.origin_id()
+                || after.source.origin_id() != right.source.origin_id()
+                || !ptr::eq(a, before.source.text())
+                || !ptr::eq(b, after.source.text())
                 || !before.same_references(after, cancel)?
             {
                 return Ok(None);
             }
+            match (before.source.extent(), after.source.extent()) {
+                (SourceExtent::Whole, SourceExtent::Whole) if !whole => whole = true,
+                (SourceExtent::Inline { .. }, SourceExtent::Inline { .. }) => {}
+                _ => return Ok(None),
+            }
+            witnessed = witnessed || contains_edit(before, after, prefix, suffix, cancel)?;
             let new = SourceUnit::of(after, next.id);
             if units.insert(old, new).is_some() {
                 return Ok(None);
@@ -730,7 +790,7 @@ impl ModuleGraph {
                 readers.insert(reader);
             }
         }
-        if changed.is_empty() {
+        if !whole || !witnessed {
             return Ok(None);
         }
         let projection = Projection { units };
@@ -739,17 +799,17 @@ impl ModuleGraph {
             cancel.check()?;
             let name = module.source.module_identity();
             readers.remove(name);
-            add_declarations(next, module, cancel)?;
+            let prior = &self.catalog.nodes[&old].imports;
+            if let Some(names) = projection.child_bindings(module, new, &prior.scope, cancel)? {
+                add_items(next, module, names, cancel)?;
+            } else {
+                add_declarations(next, module, cancel)?;
+            }
             let table = next
                 .namespaces
                 .get_mut(&NamespaceId::Module(new))
                 .expect("new module");
-            let facts = Arc::new(projection.project(
-                module,
-                &self.catalog.nodes[&old].imports,
-                &mut table.names,
-                cancel,
-            )?);
+            let facts = Arc::new(projection.project(module, prior, &mut table.names, cancel)?);
             next.publish_unit(new, facts);
         }
         observe::count("hir.address_readers", readers.len());
@@ -769,39 +829,9 @@ impl ModuleGraph {
     }
 }
 
-// A digest can reject a candidate cheaply. Acceptance additionally requires
-// identical authored text outside a single executable block, no local
-// declarations and the exact paths and implicit imports read by HIR.
-fn same_headers(
-    left: &LoweredModule,
-    right: &LoweredModule,
-    cancel: &CancellationToken,
-) -> Result<bool, Cancelled> {
-    if left.source.module_identity() != right.source.module_identity()
-        || left.source.copied_sources().next().is_some()
-        || right.source.copied_sources().next().is_some()
-    {
-        return Ok(false);
-    }
-    let a = left.source.text();
-    let b = right.source.text();
-    match (left.source.extent(), right.source.extent()) {
-        (SourceExtent::Inline { range: x, .. }, SourceExtent::Inline { range: y, .. }) => {
-            return Ok(a[x.start..x.end] == b[y.start..y.end]);
-        }
-        (SourceExtent::Whole, SourceExtent::Whole) => {}
-        _ => return Ok(false),
-    }
-    for headers in [&left.module.headers, &right.module.headers] {
-        if headers
-            .functions
-            .iter()
-            .any(|f| matches!(f.kind, FunctionKind::Local { .. }))
-            || headers.statics.iter().any(|s| s.owner.is_some())
-        {
-            return Ok(false);
-        }
-    }
+// Physical offsets are shared by every inline module. One executable
+// block must account for the entire change, including its enclosing modules.
+fn unchanged_regions(a: &str, b: &str) -> ([usize; 2], usize) {
     // Compare both unchanged regions once, even for a file with many functions.
     let (a_trim, b_trim) = (a.trim_start(), b.trim_start());
     let prefix = a_trim
@@ -815,6 +845,32 @@ fn same_headers(
         .zip(b.bytes().rev())
         .take_while(|(x, y)| x == y)
         .count();
+    let ends = [
+        a.len() - a_trim.len() + prefix,
+        b.len() - b_trim.len() + prefix,
+    ];
+    (ends, suffix)
+}
+
+fn contains_edit(
+    left: &LoweredModule,
+    right: &LoweredModule,
+    prefix: [usize; 2],
+    suffix: usize,
+    cancel: &CancellationToken,
+) -> Result<bool, Cancelled> {
+    let a = left.source.text();
+    let b = right.source.text();
+    for headers in [&left.module.headers, &right.module.headers] {
+        if headers
+            .functions
+            .iter()
+            .any(|f| matches!(f.kind, FunctionKind::Local { .. }))
+            || headers.statics.iter().any(|s| s.owner.is_some())
+        {
+            return Ok(false);
+        }
+    }
     for f in &left.module.headers.functions {
         cancel.check()?;
         if f.kind != FunctionKind::User {
@@ -831,14 +887,12 @@ fn same_headers(
         };
         let x = left.module.block_span(x);
         let y = right.module.block_span(y);
-        let Some(start) = x.start.checked_sub(a.len() - a_trim.len()) else {
-            return Ok(false);
-        };
         let end = a.len() - x.end;
-        if start <= prefix
+        if x.start <= prefix[0]
+            && y.start <= prefix[1]
+            && prefix[0] - x.start == prefix[1] - y.start
             && end <= suffix
             && g.kind == FunctionKind::User
-            && Some(start) == y.start.checked_sub(b.len() - b_trim.len())
             && end == b.len() - y.end
         {
             return Ok(true);

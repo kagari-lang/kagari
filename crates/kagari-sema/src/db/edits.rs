@@ -20,13 +20,19 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_source::{identity::FileId, source::SourceExtent, source_database::SourceSnapshot};
-use std::{collections::BTreeMap, iter, ops::Index, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    iter,
+    ops::Index,
+    sync::{Arc, OnceLock},
+};
 
 // Only the current source and its local signatures survive a subsequent edit.
 // Keeping a ProjectView or a bound declaration here would retain old catalogs.
 #[derive(Debug)]
 struct Replacement {
     input: PreparedSource,
+    no_diagnostics: Arc<OnceLock<()>>,
     signatures: Option<Arc<AnalysisResult<ModuleSignatures>>>,
 }
 
@@ -122,6 +128,12 @@ impl<T> Index<&FileId> for Rows<T> {
 }
 
 impl Rows<ModuleEntry> {
+    pub(super) fn edited(&self, id: &FileId) -> bool {
+        self.bound
+            .as_ref()
+            .is_some_and(|bound| bound.projection.changed.contains_key(id))
+    }
+
     pub(super) fn prepared_sources(&self) -> impl Iterator<Item = PreparedSource> {
         self.base.iter().map(|(id, row)| {
             self.bound
@@ -191,6 +203,9 @@ impl ModuleEntry {
             has_header_errors: self.has_header_errors,
             diagnostics: self.diagnostics.clone(),
             checked: Default::default(),
+            no_diagnostics: edit
+                .map_or(&self.no_diagnostics, |r| &r.no_diagnostics)
+                .clone(),
         }
     }
 }
@@ -346,6 +361,7 @@ impl SemanticDb {
                 id,
                 Replacement {
                     input: entry.prepared_source(),
+                    no_diagnostics: entry.no_diagnostics.clone(),
                     signatures: signed.get(&id).map(|s| s.signatures.clone()),
                 },
             );

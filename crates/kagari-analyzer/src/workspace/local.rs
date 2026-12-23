@@ -11,7 +11,7 @@ use kagari_package::{
     graph::ResolvedPackage,
     identity::PackageSelection,
     manifest::DependencySource,
-    modules::{ModuleDeclarations, ModuleDiscovery, SourceInput, SourceText},
+    modules::{ModuleDiscovery, ModuleOutline, SourceInput, SourceText},
 };
 use kagari_source::{
     identity::FileId,
@@ -48,11 +48,18 @@ pub(super) struct EffectiveSources<'a> {
     pub(super) disk: &'a FilesystemSources,
     pub(super) volume: &'a Path,
     pub(super) overlays: &'a BTreeMap<String, Arc<SourceFile>>,
+    pub(super) previous: Option<&'a SourceCapture>,
     pub(super) read_error: RefCell<Option<PackageError>>,
     pub(super) lookup_bytes: Option<&'a RefCell<BTreeMap<String, Option<usize>>>>,
 }
 
 impl SourceInput for EffectiveSources<'_> {
+    fn previous_outline(&self, path: &str) -> Option<&ModuleOutline> {
+        let previous = self.previous?;
+        let name = normalize_source_name(self.volume.join(path).to_str()?).ok()?;
+        previous.get(&name)
+    }
+
     fn read(
         &self,
         path: &str,
@@ -122,14 +129,10 @@ impl EffectiveSources<'_> {
 
 struct CapturedText {
     name: String,
-    text: Arc<str>,
-    declarations: ModuleDeclarations,
+    outline: ModuleOutline,
 }
 
-pub(super) struct SourceCapture {
-    pub(super) texts: BTreeMap<String, Arc<str>>,
-    pub(super) declarations: BTreeMap<String, ModuleDeclarations>,
-}
+pub(super) type SourceCapture = BTreeMap<String, ModuleOutline>;
 
 /// Acquisition data shared by all selections whose manifests specify the same root.
 struct PhysicalTree {
@@ -162,12 +165,11 @@ impl PhysicalTree {
                 Entry::Vacant(entry) => {
                     entry.insert(CapturedText {
                         name,
-                        text: file.text.clone(),
-                        declarations: discovery.declarations()[&module.file].clone(),
+                        outline: discovery.outlines()[&module.file].clone(),
                     });
                 }
                 Entry::Occupied(entry)
-                    if entry.get().name != name || entry.get().text != file.text =>
+                    if entry.get().name != name || entry.get().outline.text() != &file.text =>
                 {
                     return Err(format!(
                         "{name}: inconsistent physical source path or contents during capture"
@@ -246,15 +248,20 @@ impl PackageGraph<String> {
                 },
             );
         }
-        let mut capture = SourceCapture {
-            texts: BTreeMap::new(),
-            declarations: BTreeMap::new(),
-        };
+        let mut capture = SourceCapture::new();
         for doc in documents.into_values() {
-            capture
-                .declarations
-                .insert(doc.name.clone(), doc.declarations);
-            capture.texts.insert(doc.name, doc.text);
+            cancel.check().map_err(|_| "project capture cancelled")?;
+            match capture.entry(doc.name) {
+                Entry::Vacant(entry) => {
+                    entry.insert(doc.outline);
+                }
+                Entry::Occupied(entry) => {
+                    return Err(format!(
+                        "{}: physical source changed during capture",
+                        entry.key()
+                    ));
+                }
+            }
         }
         Ok((Self { nodes, owners }, capture))
     }
@@ -323,6 +330,7 @@ impl LocalGraph {
                 overlays: &overlays,
                 read_error: RefCell::default(),
                 lookup_bytes: None,
+                previous: None,
             };
             for root in &affected_roots {
                 let tree =
@@ -345,7 +353,7 @@ impl LocalGraph {
             {
                 ids.insert(name, id);
             } else {
-                bases.insert(name, (!open).then(|| document.text.to_string()));
+                bases.insert(name, (!open).then(|| document.outline.text().clone()));
             }
         }
         drop(snapshot);

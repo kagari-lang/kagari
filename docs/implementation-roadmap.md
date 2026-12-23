@@ -1849,7 +1849,7 @@ its contexts fixed. A correct fast error followed by stale clean status
 fails. The tiny leaf must also pass with the feature exercised by the
 ordinary client, with no fixture-specific shortcut.
 
-**A in progress · resident checks.** The [split measurements](performance-baseline.md#resident-edit-checkpoint-a)
+**A · resident checks.** The [split measurements](performance-baseline.md#resident-edit-checkpoint-a)
 cover one requested game root and a shared dependency. Default open
 diagnostics dispatch immediately. Explicit delays still apply. Main
 replaces pending work, promotes a requested root behind open documents,
@@ -1900,7 +1900,7 @@ aggregate catalog. Function checks were already local.
   share ordered file maps. An edit carries a weak identity of the
   unchanged remainder for one file and keeps the package environment.
   Consecutive edits of that file may coalesce. A skipped change to a
-  second file loses the proof. A fresh snapshot takes ordinary preparation.
+  second file loses the proof. An unverified fresh snapshot takes ordinary preparation.
 - [HIR](../crates/kagari-hir/src/imports/project.rs) checks the actual
   text around an ordinary block, inline extents and reference inputs.
   A digest can reject a change but cannot authorize reuse. At publication
@@ -2002,11 +2002,150 @@ isolation. Follow-up review found no further blocking issue. Structure,
 formatting, workspace all-targets Clippy with warnings denied and diff
 whitespace passed. Full tests and platform matrices remain with CI.
 
-**Remaining A work.** A wide edited module or reader can still require
-a large local scan. Recheck sustained saves, admission and retention
-under contention before closing A. Changes to participation, declaration
-inputs and edits inside an inline body still take ordinary preparation.
-No 10M or all-layout acceptance claim.
+**A · wide modules and saves.** The [matched runs](performance-baseline.md#wide-modules-and-save-overlap)
+separate declaration work, unrelated readers and save admission. An edit
+of one helper beside 2,048 child declarations used to resolve all child
+paths again. A save immediately after that edit discarded the fact that
+only one projected file had changed. Waiting for another worker would
+not remove either cost.
+
+- [HIR](../crates/kagari-hir/src/imports/project.rs) uses the prior
+  type binding at each actual child name after the existing header and
+  graph proofs. Require one strong module declaration with the same
+  slot. Relocate owner, origin, target and authored site. On a collision
+  discard the partial table and seed all declarations normally. Both
+  paths share local items, associated namespaces and strong ordering.
+  [Member names](../crates/kagari-hir/src/imports/declared.rs) now group
+  definitions by owner, kind and spelling. The list position supplies
+  the checked occurrence. Remove the separate occurrence map and the
+  temporary child target vectors. Keep the installed impl permutation.
+- [Source projection](../crates/kagari-source/src/source_database/projection.rs)
+  owns both a direct overlay replacement and reconciliation after full
+  discovery. The old equality walk now distinguishes one changed member
+  and builds the ordinary replacement from the prior projection. No
+  independent file hint travels in the Analyzer build job. Check all
+  package scopes, membership, file IDs and module bindings before taking
+  the short path. The semantic worker verifies the weak base against
+  its last successful view even if other jobs were cancelled. Keep disk
+  discovery, Host verification, stale-result rejection and save progress
+  semantics. Splitting projection from the physical database keeps the
+  source owner within the repository size limit.
+- Compare [rust-analyzer 2025-06-02](https://github.com/rust-lang/rust-analyzer/blob/2025-06-02/crates/rust-analyzer/src/global_state.rs#L291-L377).
+  It feeds VFS file changes to analysis and resets source roots for
+  structural changes. Kagari can receive a newly discovered project
+  with changed bindings or Host inputs even when no file was created.
+  Reconcile the verified projection instead of trusting a save URI.
+- [Lexical indexing](../crates/kagari-analyzer/src/lexical_index.rs)
+  merges sorted, unique identifier sets from successive file summaries.
+  Keep postings for common names because they store only file IDs.
+  Always replace versioned outlines and refresh alias and glob evidence.
+  Publication remains cancellable and revision-gated. This independent
+  worker still copies index maps and scans physical membership.
+- Waiting for an actual [workspace check](../crates/kagari-analyzer/src/check_runner.rs)
+  uncovered a second cost hidden by fast repairs. After the game verdict
+  the workspace still rebuilt and retained typed modules for every closed
+  file, taking another 12 to 14 seconds in the changed package. A repair
+  could supersede the run and hide that work. Use the existing Sema
+  [streaming check](../crates/kagari-sema/src/db/views.rs) for closed
+  batches and root verdicts. The single successful empty-result cell
+  belongs to the logical module. After a completed batch, only a truly
+  empty diagnostic buffer, including warnings and parse diagnostics,
+  can satisfy later closed-file diagnostics without analysis. Zero root
+  errors alone cannot. The cell has no typed bodies or source references.
+  A verified body edit shares the cell for untouched modules and replaces
+  it for the edited file and its inline modules. Ordinary preparation
+  starts fresh. Never use it to skip a root obligation, provide a typed
+  view, project a prior nonempty result or satisfy an open-file request.
+
+**Review and validation.** Three independent read-only reviews checked
+save and cancellation lineage, HIR ownership and collisions, and lexical
+posting publication. After review, use direct child keys even for mixed
+scopes, test a package change independently of file count, keep unrelated
+fixtures unchanged and clarify posting replacement. No blocking issue
+remains in the reviewed changes. Further review covered empty-result
+invalidation and overlapping claims. The focused sample passed 40
+distinct tests across the changes (1 source, 12 HIR, 21 Sema,
+2 Analyzer library and 4 protocol). One opt-in solver timing test
+was ignored. Coverage includes multi-file
+changes, duplicate occurrences, moved module sites, lexical revisions,
+declarations and root recovery, overlapping save runs, disk and manifest
+refresh, dependency overlays and concurrent waiters. The coalesced
+edit test compares closed and open diagnostics to a fresh project,
+including a new error after a previously clean module. Structure,
+formatting, workspace all-targets Clippy with warnings denied and diff
+whitespace passed.
+Exhaustive tests and platforms remain with CI.
+
+**A exit · resident edits.** The [exit measurements](performance-baseline.md#resident-edit-exit-measurements)
+cover versioned errors and repairs, the shared package, root-only
+consumption, concurrent saves and retained source inputs. The resident
+leaf controls pass the 1M latency targets on the split workload.
+Earlier unrelated-growth controls and the final direct counts establish
+the work boundary for an eligible, warmed edit. A root request is still
+required to establish a clean root. Keep the measured costs of cold
+inputs, local width and explicit disk refresh separate.
+
+- One physical edit can change a function inside an inline module.
+  For example, changing a return literal inside `mod inner` changes
+  the enclosing file too. Compare the unchanged prefix and suffix once
+  for the physical text. Require a corresponding executable block in
+  one logical owner, matching physical inputs for the entire batch,
+  stable module identities, declaration facts and reads. Rebind all
+  logical owners. The [root test](../crates/kagari-sema/src/program/root/tests.rs)
+  checks an inline repair with other outstanding errors against fresh
+  verdicts, open diagnostics and closed diagnostics.
+- A [streaming verdict](../crates/kagari-sema/src/db/views.rs)
+  was disabling the body memo even for a previously edited, warmed
+  file. Use the existing projected replacements to keep memo access
+  for edited files. Cold unrelated files still stream without filling
+  the memo. A closed waiter rechecks successful empty diagnostics
+  after acquiring its claim. Only a typed result satisfies an analysis
+  request. Preserve independent root admission and cancellation.
+- A [source-cache slot](../crates/kagari-sema/src/db/source_cache.rs)
+  now replaces the prior allocation for one ID. The ID alone proves
+  nothing about reuse. Retain the allocation and compare it and the
+  actual parser limits. Drop the redundant allocation key and hash.
+  Alternating projections for the same ID in one database can miss.
+  Outstanding views own their own immutable products.
+- [rust-analyzer 2025-06-02 VFS](https://github.com/rust-lang/rust-analyzer/blob/2025-06-02/crates/vfs/src/lib.rs)
+  separates changes to supplied inputs from downstream processing.
+  Kagari also has to reacquire unreported disk edits on save. Reuse
+  [module outlines](../crates/kagari-package/src/modules.rs) only
+  from a successful default parse with identical bytes. Share the
+  immutable disk input with the physical database instead of converting
+  through owned strings and a second map. Reapply physical identity,
+  path restrictions, input budgets, cancellation, child lookups and
+  overlay precedence. Reject conflicting physical keys for the same
+  logical path during capture. A scan is not an atomic filesystem
+  snapshot. A graph retains its captured outlines through replacement,
+  with no links to older graphs.
+
+**Boundaries after A.** A large edited document still pays for parsing,
+lowering and binding current typed results. A cold or evicted body
+requires analysis. An address reader visits its own scope. Independent
+lexical publication still scans membership. A save still refreshes
+disk inputs and can delay feedback. A cancelled batch supplies no
+partial clean evidence. Nonempty diagnostics or mixed demands may
+require further checking. None of the controls establishes 10M,
+all-layout, cold-build or live-runtime acceptance. B owns declaration
+changes, participation and candidate dependencies. Keep full preparation
+when ownership, syntax, local declarations or headers are uncertain.
+
+**Exit review.** Three read-only reviews covered physical and inline
+ownership, discovery freshness and retention, and demand-specific
+claims. Hoist leading whitespace comparison out of the logical module
+loop and reject a path observed under conflicting physical keys. Retain
+the exact allocation check on source-cache replacement. No outstanding
+blocking finding. The exit sample passed 32 library tests (2 Source,
+2 Package, 2 HIR, 20 Sema and 6 Analyzer) and 4 Analyzer protocol tests.
+It exercises stale and malformed input, alternate child paths,
+projection and parser settings, cache eviction and snapshot survival,
+coalesced edits including an inline repair, cancellation of either
+side of a claim, empty-result sharing and fresh typed demand, save
+preemption, consumer invalidation and overlay access. Structure,
+formatting, workspace all-targets Clippy with warnings denied and
+diff whitespace passed. Full workspace tests and platform matrices
+remain with CI.
 
 **Early feasibility controls for C and D.** Before adding any persistence,
 repeat the unchanged exact hit, real leaf edit and forced clean build

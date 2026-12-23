@@ -4,6 +4,7 @@ mod generated;
 #[cfg(test)]
 mod generated_tests;
 mod physical;
+mod projection;
 
 use crate::{
     identity::{FileId, FileSpan, Revision},
@@ -264,107 +265,6 @@ impl SourceSnapshot {
 
     pub fn revision(&self) -> Revision {
         self.revision
-    }
-
-    /// Check whether file revisions, module bindings, and package scopes are
-    /// equivalent, independently of the revision of the surrounding database.
-    pub fn same_projected_inputs(&self, other: &Self) -> bool {
-        (Arc::ptr_eq(&self.packages, &other.packages) || self.packages == other.packages)
-            && (Arc::ptr_eq(&self.files, &other.files)
-                || self.files.size() == other.files.size()
-                    && self
-                        .files
-                        .values()
-                        .zip(other.files.values())
-                        .all(|(left, right)| {
-                            left.id() == right.id()
-                                && left.revision() == right.revision()
-                                && left.module_identity() == right.module_identity()
-                        }))
-    }
-
-    /// Replace the text of edited members of this projection. The caller has
-    /// established that membership and package scopes are still current.
-    /// Returns `None` when none of the edits belong to this projection.
-    /// Physical IDs identify the same source across revisions and projections.
-    pub fn with_projected_edits<'a>(
-        &self,
-        revision: Revision,
-        edited: impl IntoIterator<Item = &'a Arc<SourceFile>>,
-    ) -> Option<Self> {
-        let mut replacements = edited.into_iter().filter_map(|edited| {
-            let old = self.file(edited.id())?;
-            let bound = edited.project(old.module_identity().clone());
-            Some((bound.id(), bound))
-        });
-        let first = replacements.next()?;
-        let mut files = self.files.insert(first.0, first.1);
-        let mut edit = Some((first.0, self.edit_base(first.0)));
-        for (id, file) in replacements {
-            edit = None;
-            files.insert_mut(id, file);
-        }
-        Some(Self {
-            revision,
-            files: Arc::new(files),
-            edit,
-            packages: self.packages.clone(),
-        })
-    }
-
-    // Coalesced edits of one member share a base. Its weak identity proves
-    // equality of the rest of the projection without retaining old text.
-    fn edit_base(&self, file: FileId) -> Weak<Documents> {
-        match &self.edit {
-            Some((id, base)) if *id == file => base.clone(),
-            _ => Arc::downgrade(&self.files),
-        }
-    }
-
-    /// Whether only this member was replaced, possibly several times.
-    pub fn replaces_only(&self, previous: &Self, file: FileId) -> bool {
-        let Some((id, base)) = &self.edit else {
-            return false;
-        };
-        *id == file
-            && Arc::ptr_eq(&self.packages, &previous.packages)
-            && base.ptr_eq(&previous.edit_base(file))
-    }
-
-    /// Select and bind effective documents and attach the package environment for one context.
-    /// Omitted documents do not participate. The projected snapshot keeps the physical
-    /// revision; selected files keep their text, FileId and file revision. Module ownership
-    /// must be unique within the view, but packages in the environment need not have documents.
-    /// A repeated binding reuses the projected allocation while a consumer retains it.
-    pub fn project_modules(
-        &self,
-        mut select: impl FnMut(&SourceFile) -> Option<ModuleIdentity>,
-        packages: PackageEnvironment,
-        cancel: &CancellationToken,
-    ) -> Result<Self, SourceDatabaseError> {
-        let mut files = Documents::default();
-        let mut modules = BTreeSet::new();
-        for file in self.files() {
-            cancel
-                .check()
-                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
-            let Some(module) = select(file) else { continue };
-            validate_module(&module, file.name())?;
-            if !modules.insert(module.clone()) {
-                return Err(SourceDatabaseError::ModuleAlreadyBound { module });
-            }
-            let bound = file.project(module);
-            files.insert_mut(bound.id(), bound);
-        }
-        cancel
-            .check()
-            .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
-        Ok(Self {
-            revision: self.revision,
-            files: Arc::new(files),
-            edit: None,
-            packages: Arc::new(packages),
-        })
     }
 
     /// Include immutable documents from a separately captured input without replacing
@@ -1038,6 +938,24 @@ mod tests {
         assert!(third.replaces_only(&second, excluded));
         assert!(!third.replaces_only(&first, excluded));
         assert!(!replace(&third, id).replaces_only(&second, id));
+
+        // Independent disk projections can coalesce only the same physical member.
+        db.set("excluded.kgr", "next".into(), SourceLayer::Base)
+            .unwrap();
+        let fresh = db.snapshot();
+        let rebound = physical.changed_projection(fresh.clone()).unwrap();
+        assert!(rebound.replaces_only(&physical, excluded));
+        let rebound_packages = fresh.clone().with_packages(projected.packages().clone());
+        let changed = physical.changed_projection(rebound_packages).unwrap();
+        assert_eq!(changed.packages(), projected.packages());
+        assert!(changed.edited_file().is_none());
+        assert!(rebound.changed_projection(fresh).is_none());
+        db.set("module.kgr", "another".into(), SourceLayer::Overlay)
+            .unwrap();
+        let both = physical.changed_projection(db.snapshot()).unwrap();
+        assert!(both.edited_file().is_none());
+        assert_eq!(both.file(excluded).unwrap().text(), "next");
+        assert_eq!(both.file(id).unwrap().text(), "another");
     }
 
     #[test]
@@ -1074,7 +992,7 @@ mod tests {
         // A reserved name without text still owns its module. Reject the
         // whole refresh even when an earlier addition has already validated.
         let bases = [
-            ("another.kgr".into(), Some(String::new())),
+            ("another.kgr".into(), Some("".into())),
             ("reserved.kgr".into(), None),
         ]
         .into();

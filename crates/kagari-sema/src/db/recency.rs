@@ -25,8 +25,8 @@ impl<K: Clone + Eq + Hash, V> Recency<K, V> {
         self.entries.len()
     }
 
-    pub(super) fn contains(&self, key: &K) -> bool {
-        self.entries.contains_key(key)
+    pub(super) fn peek(&self, key: &K) -> Option<&V> {
+        self.entries.get(key).map(|(_, value)| value)
     }
 
     pub(super) fn get_mut(&mut self, key: &K) -> Option<&mut V> {

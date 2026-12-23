@@ -102,7 +102,7 @@ impl InputTree for ManifestInputs<'_> {
 
 pub(super) fn capture_project(
     root: &Path,
-    overlays: Option<&Overlays>,
+    overlays: Option<(&Overlays, Option<&SourceCapture>)>,
     cancel: &CancellationToken,
 ) -> Result<Option<ProjectCapture>, String> {
     check_cancel(cancel)?;
@@ -137,11 +137,12 @@ pub(super) fn capture_project(
         resolve_local_sources(&input, &project, limits, cancel).map_err(display_error)?;
     let manifests = input.paths.into_inner();
     let lookup_bytes = RefCell::default();
-    let (graph, sources) = if let Some(overlays) = overlays {
+    let (graph, sources) = if let Some((overlays, previous)) = overlays {
         let effective = EffectiveSources {
             disk: &disk,
             volume,
             overlays,
+            previous,
             read_error: RefCell::default(),
             lookup_bytes: Some(&lookup_bytes),
         };

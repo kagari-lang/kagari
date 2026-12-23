@@ -334,6 +334,52 @@ pub(super) fn add_declarations(
         .expect("indexed source module");
     let identity = module.source.module_identity();
     let mut names = NameTable::for_unit(unit);
+    for item in &module.module.headers.modules {
+        cancel.check()?;
+        let children = identity
+            .child(&item.name)
+            .ok()
+            .and_then(|id| catalog.modules.get(&id));
+        let targets = children
+            .into_iter()
+            .flatten()
+            .map(|child| Some(ResolvedTarget::Namespace(NamespaceId::Module(*child))))
+            .chain(children.is_none().then_some(None));
+        if let Some(name) = LocalName::new(&item.name) {
+            for target in targets {
+                cancel.check()?;
+                names.add(
+                    NameNamespace::Type,
+                    name.clone(),
+                    candidate(
+                        &unit,
+                        target,
+                        BindingOrigin::ModuleDeclaration {
+                            unit,
+                            module: item.id,
+                        },
+                        item.visibility,
+                        source_location(
+                            module,
+                            Some(module.module.item_site(Item::Module(item.id)).full),
+                        ),
+                    ),
+                );
+            }
+        }
+    }
+    add_items(catalog, module, names, cancel)
+}
+
+/// Child bindings already refer to the selected units of this graph.
+pub(super) fn add_items(
+    catalog: &mut NamespaceCatalog,
+    module: &LoweredModule,
+    mut names: NameTable,
+    cancel: &CancellationToken,
+) -> Result<(), Cancelled> {
+    let unit = *names.source_unit().expect("module table");
+    let identity = module.source.module_identity();
     for item in &module.module.headers.functions {
         cancel.check()?;
         if item.kind == FunctionKind::User {
@@ -452,43 +498,6 @@ pub(super) fn add_declarations(
                 Some(module.module.item_site(Item::Trait(item.id)).full),
             ),
         );
-    }
-    for item in &module.module.headers.modules {
-        cancel.check()?;
-        let child = identity.child(&item.name).ok();
-        let targets = child
-            .and_then(|identity| catalog.modules.get(&identity))
-            .map_or_else(
-                || vec![None],
-                |units| {
-                    units
-                        .iter()
-                        .map(|child| Some(ResolvedTarget::Namespace(NamespaceId::Module(*child))))
-                        .collect()
-                },
-            );
-        if let Some(name) = LocalName::new(&item.name) {
-            for target in targets {
-                cancel.check()?;
-                names.add(
-                    NameNamespace::Type,
-                    name.clone(),
-                    candidate(
-                        &unit,
-                        target,
-                        BindingOrigin::ModuleDeclaration {
-                            unit,
-                            module: item.id,
-                        },
-                        item.visibility,
-                        source_location(
-                            module,
-                            Some(module.module.item_site(Item::Module(item.id)).full),
-                        ),
-                    ),
-                );
-            }
-        }
     }
     let mut associated = BTreeMap::<String, (SourceItem, Visibility, NameTable)>::new();
     for item in &module.module.headers.structs {

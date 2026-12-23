@@ -1,7 +1,11 @@
 //! Semantic completion for one selected root, independent of diagnostic projection.
 
 use super::{ProgramCheckError, RootCheck, RootScope, RootVerdict, preparation_error};
-use crate::{AnalysisResult, AnalyzedModule, analysis::error::AnalysisError, db::ProjectView};
+use crate::{
+    AnalysisResult, AnalyzedModule,
+    analysis::error::AnalysisError,
+    db::{ModuleDemand, ProjectView},
+};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_hir::{collections::HashSet, imports::ModuleOrderError};
 use kagari_source::identity::FileId;
@@ -96,9 +100,12 @@ impl ProjectView {
             Ok::<_, ProgramCheckError>(found)
         };
         let mut staged = self
-            .check_unopened(ordered.iter().copied(), cancel, |id, result| {
-                count(id, &result)
-            })
+            .check_unopened(
+                ModuleDemand::Analysis,
+                ordered.iter().copied(),
+                cancel,
+                |id, result| count(id, &result),
+            )
             .map_err(preparation_error)?;
         let (mut errors, mut errors_by_file) = pending
             .map(|(scope, _)| (scope.errors, scope.errors_by_file.clone()))

@@ -130,6 +130,8 @@ fn coalesced_body_edits_preserve_other_errors_until_their_own_repair() {
         ("21", "false", "false", Some(2)),
         ("21", "false", "42", Some(1)),
         ("21", "7", "42", Some(0)),
+        // An empty result from the last root cannot clear a new error.
+        ("true", "7", "42", Some(1)),
     ] {
         let first = format!(
             "fn change() -> i32 {{ {body} }} mod inner {{ fn nested() -> i32 {{ {nested} }} }}"
@@ -162,7 +164,7 @@ fn coalesced_body_edits_preserve_other_errors_until_their_own_repair() {
                     .with_projected_edits(snapshot.revision(), [snapshot.file(edited).unwrap()])
                     .unwrap();
                 let view = db.snapshot_edit(prior, projected, edited, &cancel).unwrap();
-                assert_eq!(view.signature_reuse().is_some(), nested == "false");
+                assert!(view.signature_reuse().is_some(), "{first}");
                 view
             }
             None => db.snapshot(snapshot.clone(), &cancel).unwrap(),
@@ -179,11 +181,16 @@ fn coalesced_body_edits_preserve_other_errors_until_their_own_repair() {
                 // Only the replacement should be checked for this verdict.
                 assert!(view.module(root).unwrap().checked_analysis().is_none());
             }
+            let closed = view
+                .closed_diagnostics_for(snapshot.files().map(|file| file.id()), &cancel)
+                .unwrap()
+                .into_diagnostics();
             for source in snapshot.files() {
-                assert_eq!(
-                    view.diagnostics(source.id(), &cancel).unwrap(),
-                    fresh.diagnostics(source.id(), &cancel).unwrap()
-                );
+                let id = source.id();
+                assert!(view.module(id).unwrap().checked_analysis().is_none());
+                let expected = fresh.diagnostics(id, &cancel).unwrap();
+                assert_eq!(closed[&id], expected);
+                assert_eq!(view.diagnostics(id, &cancel).unwrap(), expected);
             }
         } else {
             let stop = CancellationToken::default();

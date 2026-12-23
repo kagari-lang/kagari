@@ -19,7 +19,7 @@ impl SourceDatabase {
     /// Only neutral documents (with their single-file identity) can be updated this way.
     pub fn apply_physical_bases(
         &mut self,
-        bases: BTreeMap<String, Option<String>>,
+        bases: BTreeMap<String, Option<Arc<str>>>,
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<String, FileId>, SourceDatabaseError> {
         let check = || {
@@ -73,7 +73,7 @@ impl SourceDatabase {
                     overlay: None,
                     export_base: false,
                 });
-            doc.base = base.map(Into::into);
+            doc.base = base;
             let id = doc.id;
             let text = doc.overlay.as_ref().or(doc.base.as_ref());
             if self.snapshot.file(id).map(|file| file.text()) != text.map(AsRef::as_ref) {

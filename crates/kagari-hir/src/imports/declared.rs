@@ -21,6 +21,7 @@ use kagari_base::{
 };
 use kagari_source::{identity::FileSpan, source::SourceFile};
 use kagari_types::language::Protocol;
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 /// One validated request supplied by Sema in canonical order for this lowering.
@@ -68,7 +69,8 @@ pub struct SourceDeclarations {
     members: MemberNames,
 }
 
-type NamesByKind = HashMap<(DefinitionKind, u32), HashMap<String, DefinitionId>>;
+// The position in a spelling's list is its occurrence, including duplicates.
+type NamesByKind = HashMap<DefinitionKind, HashMap<String, SmallVec<[DefinitionId; 1]>>>;
 
 #[derive(Debug, Clone, Default)]
 struct MemberNames(HashMap<DefinitionId, NamesByKind>);
@@ -81,7 +83,11 @@ impl MemberNames {
         name: &str,
         occurrence: u32,
     ) -> Option<&DefinitionId> {
-        self.0.get(parent)?.get(&(kind, occurrence))?.get(name)
+        self.0
+            .get(parent)?
+            .get(&kind)?
+            .get(name)?
+            .get(occurrence as usize)
     }
 
     fn insert(
@@ -89,21 +95,25 @@ impl MemberNames {
         parent: &DefinitionId,
         kind: DefinitionKind,
         name: &str,
-        occurrence: u32,
     ) -> Result<DefinitionId, DefinitionReferenceError> {
-        let names = self
+        let ids = self
             .0
             .entry(parent.clone())
             .or_default()
-            .entry((kind, occurrence))
+            .entry(kind)
+            .or_default()
+            .entry(name.into())
             .or_default();
-        if let Some(id) = names.get(name) {
-            return Ok(id.clone());
+        let occurrence =
+            u32::try_from(ids.len()).map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        // Keep the member count representable as well as its zero-based index.
+        if occurrence == u32::MAX {
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         let id = parent
             .child(kind, name, occurrence)
             .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
-        names.insert(name.into(), id.clone());
+        ids.push(id.clone());
         Ok(id)
     }
 }
@@ -150,7 +160,6 @@ impl SourceDeclarations {
                 reordered_impls: None,
                 members: MemberNames::default(),
             },
-            occurrences: HashMap::default(),
         };
         let module = &lowered.module;
         for item in &module.headers.functions {
@@ -656,7 +665,6 @@ struct Builder<'a> {
     module: &'a Module,
     cancel: &'a CancellationToken,
     result: SourceDeclarations,
-    occurrences: HashMap<(DefinitionId, DefinitionKind, String), u32>,
 }
 
 impl Builder<'_> {
@@ -757,18 +765,7 @@ impl Builder<'_> {
         self.cancel
             .check()
             .map_err(|_| DefinitionReferenceError::Cancelled)?;
-        let occurrence = self
-            .occurrences
-            .entry((parent.clone(), kind, name.into()))
-            .or_default();
-        let id = self
-            .result
-            .members
-            .insert(parent, kind, name, *occurrence)?;
-        *occurrence = occurrence
-            .checked_add(1)
-            .ok_or(DefinitionReferenceError::LimitExceeded)?;
-        Ok(id)
+        self.result.members.insert(parent, kind, name)
     }
 
     fn definition(

@@ -1110,6 +1110,284 @@ bound 161 rows, visited 70 root modules, checked 6 bodies and reused
 162 cached bindings. It never reran full import preparation or rebuilt
 the aggregate catalog. The seven HIR rebindings totaled 4.40 ms.
 
+### Wide modules and save overlap
+
+Compare A (`a953d563d`), B (projection and width changes) and C
+(B plus closed-file diagnostic reuse) on the same Windows x64
+i9-12900K host, 24 logical CPUs, 64 GiB, rustc 1.100.1 MSVC, release
+defaults, normal worker allowance, no pinning and warm OS caches. Use
+one stdio client at a time, default lint and debounce. These are editor
+measurements. They exclude code generation and execution.
+
+**Width.** Use [resident edit pairs](#resident-edit-checkpoint-a)
+with trace on and 1.5 s initial wait. Keep all E0229, range, type,
+version, root identity, revision and error-count assertions. Move the
+2,048 child declarations directly into the edited game root (2,101
+cold misses). Run 80 pairs per process in order ABBA. In the reader
+case edit the first child instead, 60 pairs per process in order BA.
+In the function case replace the child declarations with 2,048 public
+constant-returning functions in the root (53 misses), 35 pairs per
+process in order BAAB. Pool pairs within each build and layout.
+Milliseconds are median / nearest-rank P95.
+
+| Layout | Build | First E0229 | Failing root | Clean root |
+| --- | --- | ---: | ---: | ---: |
+| Children | A | 4.00 / 4.80 | 4.24 / 5.12 | 3.96 / 4.61 |
+| Children | B | 3.40 / 4.10 | 3.60 / 4.41 | 3.28 / 3.78 |
+| Reader | A | 0.40 / 0.60 | 0.62 / 0.79 | 0.35 / 0.48 |
+| Reader | B | 0.40 / 0.40 | 0.54 / 0.60 | 0.35 / 0.60 |
+| Functions | A | 10.30 / 14.10 | 10.62 / 14.47 | 9.91 / 12.83 |
+| Functions | B | 10.45 / 15.00 | 10.78 / 15.43 | 9.88 / 13.70 |
+
+For the edited parent, semantic preparation P95 fell from 3.69 to
+2.93 ms and lexical indexing P95 from 3.42 to 2.83 ms. The two workers
+overlap. Peak working set ranged from 305.6 to 306.0 MiB for A and
+302.4 to 305.9 MiB for B. An earlier experiment with an extra scope
+walk had a 6.6 ms first-error P95 against 4.8 ms for A. Alternating
+builds matters because machine load shifted across runs.
+
+In a separate direct game probe cycle the seven body edits described
+above ten times after warming. For the edited parent, mean
+`hir.rebind_bodies` went from 1.72 to 1.10 ms. An intermediate build
+reusing child targets alone took 1.22 ms. Physical parsing stayed
+near 0.30 ms. For the reader case HIR took 0.08 ms in A. A separate
+35-edit function probe before the final child lookup adjustment
+recorded 6 actual checks but 71,744 cached body bindings. Parsing,
+lowering and binding work still scales with local width. The function
+and reader tails above warrant separate controls.
+
+A follow-up ABBA sequence with 60 function pairs per process (1 s
+initial wait) gave P95 of 14.80 / 11.80 ms to E0229 and 12.66 / 11.01 ms
+to clean for A / B. With 80 reader pairs per process (1.5 s wait)
+the corresponding P95 values were 1.00 / 0.60 and 0.83 / 0.55 ms.
+The earlier regressions did not repeat. These short sessions on a
+hybrid CPU cannot exclude small regressions. The matched direct cold
+control from [import preparation](#cold-import-preparation), five fresh
+databases per block in order ABBA, gave 129.26 / 129.12 ms to snapshot
+and 263.94 / 267.78 ms to the clean root. All counted work matched.
+
+**Save overlap.** Repeat the [36-file burst procedure](#resident-edit-checkpoint-a)
+30 times per process, with trace on. Queue the entire burst in one
+write. Send no save, one save after the eighth edit, or a save after
+each edit (240 saves). Wait for the last version's E0229 and the final
+save's completion before repairing. Check the repaired version has
+zero diagnostics. Cancel another save and verify the next edit's error.
+Times cover sending the burst to the first matching publish. Repairs
+end at the open-file worker and do not imply a clean workspace.
+
+| Saves per burst | A median / P95 (ms) | B median / P95 (ms) |
+| ---: | ---: | ---: |
+| 0 | 0.60 / 0.83 | 0.52 / 0.73 |
+| 1 | 23.77 / 25.75 | 9.05 / 14.46 |
+| 8 | 23.44 / 26.18 | 8.68 / 12.58 |
+
+For one save, median discovery took 7.13 / 8.01 ms in A / B.
+Matching preparation events for the committed generations took
+10.62 / 0.13 ms (29 / 30 events). Open diagnostics took 5.13 / 0.09 ms
+and workspace checking overlapped. Maximum reported worker queue delay
+was below 0.13 ms, excluding main-loop admission. The slowest B burst
+took 21.74 ms, including a 20.71 ms discovery. With eight saves, all
+30 terminal versions completed and matched. These are protocol saves
+with unchanged disk bases. They exclude editor file writes.
+
+**Million-line save control.** On the split project open the game
+overlay, allow the 12 s setup interval, then wait for a clean root.
+Run three error/repair pairs with default settings and tracing. Send a
+save immediately after each bad edit, request the game root upon E0229
+and repair when that verdict arrives. All root error counts, ranges
+and revisions matched. Medians below exclude initial setup.
+
+| Event | A | B |
+| --- | ---: | ---: |
+| Disk discovery | 1,595.78 ms | 1,391.68 ms |
+| Game semantic preparation | 1,166.60 ms | 0.30 ms |
+| First E0229 | 2,734.90 ms | 1,425.70 ms |
+| Game root with error | 18,575.71 ms | 1,426.11 ms |
+| Clean root after repair without saving | 2.44 ms | 1.11 ms |
+| Peak process working set | 6.75 GiB | 3.36 GiB |
+
+In A the background workspace check finished before each repair.
+In B all three repairs superseded that work. This compares time to the
+requested game verdict. The peaks cover different amounts of completed
+work and cannot establish a retained memory improvement.
+
+**Waiting for the entire workspace.** Repeat the three-pair game
+experiment in B and C. After receiving the failing game verdict, wait
+for the matching workspace run to complete before repairing. Require
+all three completions, with no cancellation. The game context is warm
+from the initial root check. The other workspace contexts still have
+unopened bodies on the first save.
+
+| Measurement | B | C |
+| --- | ---: | ---: |
+| First full workspace save | 16.210 s | 15.107 s |
+| Second full workspace save | 15.355 s | 1.382 s |
+| Third full workspace save | 14.692 s | 1.369 s |
+| Median discovery | 2.126 s | 1.343 s |
+| Median time to E0229 | 2.180 s | 1.377 s |
+| Median game check worker | 13,175.16 ms | 4.34 ms |
+| Median clean root on the next unsaved repair | 511.11 ms | 3.75 ms |
+| Peak process working set | 6.37 GiB | 3.62 GiB |
+
+The closed batch previously requested and retained typed results for
+every physical file in the changed context. Dropping those results
+also fell inside the following preparation interval. C consumes
+diagnostics through the existing streaming module check. A successfully
+checked logical module with no diagnostics has no coordinates to
+refresh. Preserve just that fact for unchanged modules across verified
+body edits. Recompute nonempty results when their view changes. The
+first workspace run must still cover additional contexts. All three
+saves still perform disk discovery. The client and worker timings
+overlap and these are individual observations, not latency guarantees.
+
+With C the 36-file burst P95 was 0.77 ms without a save, 13.43 ms with
+one and 9.89 ms with eight. Medians were 0.45, 7.83 and 8.48 ms.
+The one-save median discovery, semantic preparation and open diagnostic
+times were 7.02, 0.10 and 0.07 ms. An additional 80-pair wide control
+in order CAAC gave first-error median / P95 of 4.10 / 5.60 ms (A)
+and 3.80 / 6.30 ms (C). Clean P95 increased from 5.39 to 5.97 ms.
+The matched direct cold control in order ACCA gave 130.15 / 127.94 ms
+to snapshot and 265.51 / 264.85 ms to the clean root in A / C. Solver
+visits, candidate work and body checks still matched.
+
+To check the inconsistent tails, run eight more processes in order
+ACCA CAAC with 100 pairs each on the edited parent. For 400 pairs per
+build, first-error median / P95 fell from 3.90 / 4.80 ms to 3.40 /
+4.20 ms. Clean fell from 3.87 / 4.68 to 3.33 / 4.09 ms. Preparation P95
+fell from 3.68 to 3.06 ms and lexical indexing P95 from 3.36 to 2.81 ms.
+The peak ranges overlapped at 327.4 to 331.6 MiB for A and 323.5 to
+331.5 MiB for C. Keep both comparisons. These measurements support
+reduced work without promising a faster tail in every session.
+
+C timings precede one final cancellation poll before returning a
+closed-file batch. Save-to-publish times include disk discovery.
+
+### Resident edit exit measurements
+
+Use the same host, toolchain, release defaults and OS cache state as
+[the width comparison](#wide-modules-and-save-overlap). Build with
+`cargo build --release -p kagari-analyzer`. Run one client at a time
+with default lint, debounce and worker limits. These timings cover
+analysis only. They exclude artifact generation and execution.
+
+**Resident split 1M.** Repeat the traced stdio protocol from
+[the original checkpoint](#resident-edit-checkpoint-a) for 100 pairs
+per process. Change the private game helper or the shared rules helper.
+Alternate a bool and an i32 error, insert three lines on alternating
+pairs, and change the valid i64 literal on each repair. Check the
+version, E0229 location and type, increasing revision, requested game
+URI and one then zero root errors. No failed pairs. The initial clean
+game requests took 23.70 and 23.74 s including the 12 s setup interval.
+Peak working sets were 3.32 and 3.32 GiB. The table gives milliseconds
+as median / nearest-rank P95 / maximum. Each pair sums both waits for
+the requested root.
+
+| Edited file | First E0229 | Failing game root | Clean game root | Pair |
+| --- | ---: | ---: | ---: | ---: |
+| Game | 0.80 / 0.90 / 1.90 | 1.17 / 1.32 / 2.18 | 0.59 / 0.95 / 1.79 | 1.74 / 2.09 / 3.42 |
+| Shared rules | 4.70 / 5.30 / 6.40 | 8.97 / 9.95 / 11.09 | 6.83 / 7.51 / 8.41 | 15.84 / 17.38 / 18.55 |
+
+**Count actual work.** In a separate direct release run, select game
+alone or both game and viewer. Each projection had 2,487 physical and
+2,496 logical modules. Warm the open file and root, then enable
+`KAGARI_OBSERVE` only for seven changes to the helper. Use `true`,
+`1i32`, `false`, `2i32`, `true`, `3i32`, `19i64` and prepend three
+newlines on the third and fifth changes. Apply the supplied physical
+edit, run diagnostics and lint, and require the exact verdict on each
+projection. The repeated `true` reuses its earlier body. Totals cover
+all seven edits, including both projections in the last row.
+
+| File and roots | Replaced units | Address readers | Root visits | Body checks | Memory rebinds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Game, game | 7 | 0 | 7 | 6 | 43 |
+| Rules, game | 70 | 42 | 70 | 6 | 162 |
+| Rules, game and viewer | 140 | 84 | 140 | 12 | 324 |
+
+All edits used the body path without import solving or recomputing
+the workspace key. The same counts held before and after the final
+source slot replacement and inline proof changes. The shared case
+checks the two real projections separately. It does not assert that
+independent package environments can share a typed body.
+
+**Wide verdict control.** Add 2,048 constant-returning functions to the
+game root as in the width control. Warm the document diagnostics and
+clean root. Repeat the seven changes ten times in one process, with
+observation enabled only during edits. Compare the build with outline
+reuse and closed waiter rechecking against the exit build. For each
+query order separately run before, after, after, before. Each row
+pools 140 edits for timings, with counts per 70-edit process.
+Times include source update and view replacement through the verdict.
+
+| Query order | Before median / P95 ms | After median / P95 ms | Before / after actual body checks |
+| --- | ---: | ---: | ---: |
+| Open diagnostics, lint, root | 8.99 / 10.20 | 9.56 / 10.33 | 6 / 6 |
+| Root alone after warmup | 10.71 / 11.87 | 8.98 / 9.92 | 143,500 / 6 |
+
+Every run visited 70 root members. The exit build rebound 143,494
+cached bodies per process in either order. Before the fix, a streaming
+root request switched off the entire memo, even for the edited file.
+Mean body stage time on this route fell from 4.26 to 2.12 ms per
+edit. In the open case it stayed near 2.2 ms. The open median rose
+by 0.57 ms, mostly before diagnostics, while the parse, lowering and
+HIR rebind means together moved by less than 0.02 ms. An early
+diagnostic request can reuse the same memo as the root. It still
+needs current typed results throughout the file.
+
+To isolate retention, run the open case without observers for 105
+changes in order before, after, after, before using the same builds as
+the repeated overlap control below. Count process launch through
+shutdown as well as individual edits. Peak working set fell from
+341.2–342.6 MiB to 58.3–58.4 MiB. Per-process edit medians rose from
+8.47–8.85 to 9.34–9.47 ms. Total process times overlapped at
+1.115–1.157 s and 1.134–1.148 s. Replacing the slot lets old products
+drop during editing instead of accumulating until eviction or shutdown.
+This is consistent with the latency cost. These observations do not
+isolate allocator time. Keep the smaller resident set and record the
+open-path regression.
+
+**Save freshness.** Repeat C's full-workspace experiment above, three
+pairs, including completion of all workspace targets before repair.
+The first discovery at startup took 1.40 s. Subsequent saves read
+the disk again, with exact text comparison before outline reuse.
+Median discovery fell from 1,343 to 486 ms. Median time to E0229 fell
+from 1,377 to 513 ms. Full workspace saves took 13.017, 0.518 and
+0.463 s. Median game worker time was 4.78 ms and median clean root
+after unsaved repair was 3.72 ms. Peak working set was 3.59 GiB.
+All three completed. Cold unopened contexts still dominate the first
+workspace run. Saves and filesystem events are separate from the
+resident leaf measurement. A client saving on each keystroke still
+pays the refresh latency. There is no 100 ms save claim.
+
+**Repeated overlap.** Repeat the 36-file eight-save control for 1,000
+bursts. Cycle four sets of input literals to hold semantic diversity
+fixed. Send eight edits each followed by save, wait for the latest
+version's E0229 and full workspace completion, then repair without
+saving. Wait for the empty open result before starting the next burst.
+Sample the server process with GetProcessMemoryInfo at initialization
+and every 100 bursts. Compare builds immediately before and after
+replacing stale source slots, including the final inline prefix and
+capture conflict checks in the latter.
+
+| Observation | Before | After |
+| --- | ---: | ---: |
+| Private MiB at 0 / 500 / 1,000 | 20.70 / 28.33 / 34.26 | 20.11 / 22.08 / 22.39 |
+| Peak working set MiB | 45.45 | 33.67 |
+| E0229 median / P95 / max ms | 8.12 / 9.17 / 16.82 | 8.21 / 9.67 / 18.30 |
+| Repair through client trace observation ms | 3.12 / 6.07 / 8.00 | 3.29 / 6.27 / 7.32 |
+| Maximum workspace worker queue ms | 0.211 | 0.141 |
+
+In each run 991 of 1,000 completed background worker intervals
+overlapped open diagnostics for that same context version (two workers).
+All terminal versions matched. Explicitly cancelling the next run
+ended progress in 0.27 / 0.09 ms and a later edit still reported its
+error. Queue time excludes admission. The client scans accumulated
+trace records on repair, so this endpoint includes harness overhead.
+Memory growth was smaller. The slight latency increases give no evidence
+of a speedup on this control. Process memory includes allocator retention.
+The source-cache test separately checks release of the displaced
+allocation and survival of unrelated active files. This sample does
+not establish a memory bound for arbitrary changes or a live runtime.
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

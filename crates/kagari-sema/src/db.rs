@@ -97,6 +97,13 @@ impl fmt::Debug for SemanticReuse {
     }
 }
 
+/// Evidence needed to satisfy a module claim after another checker finishes.
+#[derive(Clone, Copy)]
+pub(crate) enum ModuleDemand {
+    Analysis,
+    ClosedDiagnostics,
+}
+
 /// Immutable parses, lowerings and declarations for an exact physical input allocation.
 /// A new snapshot can share unchanged source files while rebuilding imports
 /// and other facts that depend on the project.

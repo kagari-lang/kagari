@@ -118,7 +118,11 @@ fn overlay_inspection_matches_frozen_discovery_and_tracks_inline_lookup_paths() 
     let projected = previous
         .with_projected_edits(physical.revision(), overlays.values())
         .unwrap();
-    assert!(projected.same_projected_inputs(&project(&cold, &sources)));
+    assert!(
+        projected
+            .changed_projection(project(&cold, &sources))
+            .is_none()
+    );
     assert_eq!(committed.owners(left_id), cold.owners(left_id));
     assert!(
         projected

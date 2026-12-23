@@ -24,7 +24,6 @@ use std::{
 };
 
 pub(crate) struct BuildJob {
-    pub(crate) edit: Option<FileId>,
     pub(crate) submitted: Option<Instant>,
     pub(crate) generation: u64,
     pub(crate) foreground: bool,
@@ -319,7 +318,7 @@ impl ContextCache {
 }
 
 fn prepare(db: &mut SemanticDb, previous: Option<&ProjectView>, job: &BuildJob) -> ContextOutcome {
-    let snapshot = match previous.zip(job.edit) {
+    let snapshot = match previous.zip(job.source.edited_file()) {
         Some((view, file)) => db.snapshot_edit(view, job.source.clone(), file, &job.cancel),
         None => db.snapshot(job.source.clone(), &job.cancel),
     };

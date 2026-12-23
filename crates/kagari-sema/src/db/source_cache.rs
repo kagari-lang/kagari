@@ -18,54 +18,18 @@ use kagari_syntax::{
     ast::module::{ModuleLocation, ModuleSyntax},
     parser::{ParseLimits, ParseOptions, parse},
 };
-use std::{
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 pub(super) const MIN_DOCUMENT_CAPACITY: usize = 4096;
 const SNAPSHOT_HEADROOM: usize = 256;
 const LOWERINGS_PER_DOCUMENT: usize = 32;
 
-/// The retained allocation proves equality of the complete supplied view, including
-/// physical origin, module owner, extent and copied-source mappings. Equal data in
-/// different allocations deliberately misses.
-#[derive(Debug, Clone)]
-struct DocumentKey {
-    source: Arc<SourceFile>,
-    limits: ParseLimits,
-}
-
-impl PartialEq for DocumentKey {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.source, &other.source) && self.limits == other.limits
-    }
-}
-
-impl Eq for DocumentKey {}
-
-impl Hash for DocumentKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        let ParseLimits {
-            max_diagnostics,
-            max_nesting,
-            max_tree_depth,
-        } = self.limits;
-        (
-            Arc::as_ptr(&self.source),
-            max_diagnostics,
-            max_nesting,
-            max_tree_depth,
-        )
-            .hash(state);
-    }
-}
-
-/// LRU by supplied view. Preparation touches the complete active snapshot before
-/// eviction, so a miss cannot evict an active document that it has yet to visit.
+/// Keep the latest prepared view of a physical ID. A different projection,
+/// revision or parser configuration replaces that slot. Outstanding snapshots
+/// own the products they still need. Full preparations evict after the pass.
 #[derive(Debug, Default, Clone)]
 pub(super) struct SourceCache {
-    documents: Recency<DocumentKey, CachedDocument>,
+    documents: Recency<FileId, CachedDocument>,
     pub(super) stats: SourceCacheStats,
 }
 
@@ -86,11 +50,12 @@ impl SourceCache {
         cancel: &CancellationToken,
     ) -> Result<(&mut CachedDocument, &mut SourceCacheStats), Cancelled> {
         cancel.check()?;
-        let key = DocumentKey {
-            source: source.clone(),
-            limits,
-        };
-        if self.documents.contains(&key) {
+        let key = source.id();
+        // An ID selects a slot. Only the exact allocation proves identity,
+        // including logical owner, inline extent and copied-source mappings.
+        if self.documents.peek(&key).is_some_and(|old| {
+            Arc::ptr_eq(&old.source, source) && old.physical.parse.options().limits == limits
+        }) {
             observe::count("syntax.cache_hits", 1);
             self.stats.hits += 1;
         } else {
@@ -103,8 +68,9 @@ impl SourceCache {
             )?));
             cancel.check()?;
             self.documents.insert(
-                key.clone(),
+                key,
                 CachedDocument {
+                    source: source.clone(),
                     physical,
                     lowered: HashMap::default(),
                 },
@@ -120,6 +86,7 @@ impl SourceCache {
 
 #[derive(Debug, Clone)]
 pub(super) struct CachedDocument {
+    source: Arc<SourceFile>,
     pub(super) physical: Arc<PhysicalParse>,
     lowered: HashMap<FileId, (ModuleLocation, CachedLowering)>,
 }

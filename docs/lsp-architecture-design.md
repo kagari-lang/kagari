@@ -913,10 +913,11 @@ To eliminate cache misses on 100k–500k LOC real disk projects, **three targete
 upgrades** work together:
 
 1. **Projected `Arc<SourceFile>` reuse in `DiskProject` + non-thrashing LRU `SourceCache` ([source_database.rs](../crates/kagari-source/src/source_database.rs), [source_cache.rs](../crates/kagari-sema/src/db/source_cache.rs)):**
-   - Keep `SourceCache::DocumentKey`'s strict provenance check (`Arc::ptr_eq` on
-     `Arc<SourceFile>` + `ParseLimits`)—do **not** weaken `DocumentKey` to a bare
-     `FileId` (which would hide revision, module-binding, or copied-source
-     changes).
+   - In `SourceCache` a physical ID selects one slot. A hit requires the
+     same `Arc<SourceFile>` allocation and `ParseLimits`. Replace a stale
+     slot only after parsing succeeds. A different revision, logical
+     binding, extent or copied-source view must miss. Previously issued
+     snapshots retain their own products.
    - Inside `DiskProject`, cache projected `Arc<SourceFile>` views keyed by
      exact `(physical_source_ptr_and_revision, ModuleIdentity)` so
      `project_modules()` reuses the exact same `Arc<SourceFile>` allocation for
@@ -983,7 +984,12 @@ plus the final overlay batch. [Rust 1.88.0's rust-analyzer](https://github.com/r
 applies VFS changes to its analysis host and [takes an analysis snapshot](https://github.com/rust-lang/rust/blob/1.88.0/src/tools/rust-analyzer/crates/rust-analyzer/src/global_state.rs#L478-L490).
 Kagari also projects one physical snapshot into several owning package
 selections. Keep the existing physical database and per-root graph.
-The graph owns bindings and the database owns text.
+The database chooses the effective text. The graph owns bindings and
+keeps each module outline with the immutable bytes from its last capture.
+A refresh reads current inputs even after an overlay-only edit. Discovery
+can replay a valid outline after full byte equality. It resolves children
+again, including missing and ambiguous paths. Syntax errors require fresh
+diagnostics. Neither a timestamp nor a matching length proves equality.
 
 This changes when an external edit can become visible. A silent disk edit
 may remain invisible while typing until a relevant notification or refresh.

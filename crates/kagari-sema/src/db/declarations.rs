@@ -52,6 +52,9 @@ pub(super) struct ModuleEntry {
     pub(super) has_header_errors: bool,
     pub(super) diagnostics: DiagnosticBuffer,
     pub(super) checked: OnceLock<AnalysisResult<AnalyzedModule>>,
+    // A completed, empty diagnostic batch carries no source addresses.
+    // Share only across verified body edits of *other* logical modules.
+    pub(super) no_diagnostics: Arc<OnceLock<()>>,
 }
 
 /// Exact logical entries and the synthetic children of each physical document.
@@ -161,6 +164,7 @@ pub(super) fn finish_declarations(
             has_header_errors,
             diagnostics,
             checked: OnceLock::new(),
+            no_diagnostics: Default::default(),
         };
         let origin = file.source().origin_id();
         if origin != id {

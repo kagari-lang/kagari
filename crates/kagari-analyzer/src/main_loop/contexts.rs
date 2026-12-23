@@ -70,14 +70,10 @@ impl MainLoop<'_> {
                 Some((key.clone(), source))
             })
             .collect();
-        let single = match edited.as_slice() {
-            [file] => Some(file.id()),
-            _ => None,
-        };
         for (key, source) in updated {
             let slot = self.contexts.get_mut(&key).expect("projected context");
             let files = mem::take(&mut slot.files);
-            self.submit_context(key, files, Ok(source), single);
+            self.submit_context(key, files, Ok(source));
         }
         self.refresh_ready_views();
     }
@@ -287,14 +283,20 @@ impl MainLoop<'_> {
         files: BTreeSet<FileId>,
         source: Result<SourceSnapshot, ProjectionError>,
     ) {
-        if let Some(existing) = self.contexts.get_mut(&key)
-            && let (Ok(old), Ok(new)) = (&existing.input, &source)
-            && old.same_projected_inputs(new)
-        {
-            existing.files = files;
-            return;
-        }
-        self.submit_context(key, files, source, None);
+        let source = match source {
+            Ok(new)
+                if let Some(slot) = self.contexts.get_mut(&key)
+                    && let Ok(old) = &slot.input =>
+            {
+                let Some(changed) = old.changed_projection(new) else {
+                    slot.files = files;
+                    return;
+                };
+                Ok(changed)
+            }
+            source => source,
+        };
+        self.submit_context(key, files, source);
     }
 
     fn submit_context(
@@ -302,7 +304,6 @@ impl MainLoop<'_> {
         key: ContextKey,
         files: BTreeSet<FileId>,
         input: Result<SourceSnapshot, ProjectionError>,
-        edit: Option<FileId>,
     ) {
         self.next_context += 1;
         let version = ContextVersion(self.next_context);
@@ -318,7 +319,6 @@ impl MainLoop<'_> {
             Ok(source) => self
                 .coordinator
                 .submit(BuildJob {
-                    edit,
                     submitted: self.trace.is_enabled().then(Instant::now),
                     generation: self.world.generation,
                     foreground: !files.is_empty(),

@@ -3,7 +3,10 @@ use crate::test_support as support;
 use crate::{
     error::PackageError,
     filesystem::FilesystemSources,
-    modules::{ModuleDiscovery, ModuleLimits, ModuleTree, SourceInput, SourceText, VirtualSources},
+    modules::{
+        ModuleDiscovery, ModuleLimits, ModuleOutline, ModuleTree, SourceInput, SourceText,
+        VirtualSources,
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -110,9 +113,14 @@ fn input_paths_limits_and_cancellation_are_enforced_before_publication() {
 struct Reacquired {
     current: VirtualSources,
     previous: Parse,
+    outline: Option<ModuleOutline>,
 }
 
 impl SourceInput for Reacquired {
+    fn previous_outline(&self, path: &str) -> Option<&ModuleOutline> {
+        self.outline.as_ref().filter(|_| path == "lib.kgr")
+    }
+
     fn previous_parse(&self, origin: &str) -> Option<&Parse> {
         (origin == "lib.kgr").then_some(&self.previous)
     }
@@ -140,6 +148,7 @@ fn reacquisition_cannot_inherit_relaxed_parser_limits_or_old_children() {
     let mut tree = Reacquired {
         current: support::sources(&[("lib.kgr", &text)]),
         previous,
+        outline: None,
     };
     let load = |tree: &Reacquired| {
         ModuleDiscovery::load(tree, "lib.kgr", ModuleLimits::default(), &cancel).unwrap()
@@ -152,8 +161,24 @@ fn reacquisition_cannot_inherit_relaxed_parser_limits_or_old_children() {
             limit
         }
     );
+    // A recovered empty outline does not prove syntax success.
+    tree.outline = Some(rejected.outlines()["lib.kgr"].clone());
+    assert_eq!(load(&tree).diagnostics()[0].1, rejected.diagnostics()[0].1);
     let old = SourceFile::new("lib.kgr", "mod prev;");
     tree.previous = parse(&old, ParseOptions::default(), &cancel).unwrap();
+    tree.current = support::sources(&[("lib.kgr", "mod prev;"), ("prev.kgr", "")]);
+    tree.outline = Some(load(&tree).outlines()["lib.kgr"].clone());
+    // A matching parent never certifies its children or negative lookups.
+    tree.current = support::sources(&[
+        ("lib.kgr", "mod prev;"),
+        ("prev.kgr", ""),
+        ("prev/mod.kgr", ""),
+    ]);
+    assert!(
+        load(&tree).errors()[0]
+            .to_string()
+            .contains("ambiguous module prev")
+    );
     tree.current = support::sources(&[("lib.kgr", "mod next;"), ("next.kgr", "")]);
     let accepted = load(&tree).into_complete().unwrap();
     assert_eq!(accepted.modules[&vec!["next".into()]].file, "next.kgr");

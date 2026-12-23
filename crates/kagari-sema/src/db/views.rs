@@ -3,7 +3,7 @@ mod schedule;
 
 use self::preparation::{ModuleClaim, Preparation};
 use super::{
-    SemanticReuse, SignatureReuse, SourceReuse,
+    ModuleDemand, SemanticReuse, SignatureReuse, SourceReuse,
     declarations::{DeclaredModules, ModuleEntry, finish_declarations},
     edits::Rows,
     full::{AnalysisPolicy, analyze_parsed},
@@ -172,6 +172,7 @@ impl ProjectData {
 
     fn claim_modules(
         &self,
+        demand: ModuleDemand,
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<Option<ModuleClaim<'_>>, AnalysisError> {
@@ -180,7 +181,7 @@ impl ProjectData {
         for id in files {
             cancel.check()?;
             if let Some(module) = self.modules.get(&id)
-                && module.checked.get().is_none()
+                && demand.pending(module)
             {
                 pending.push(module);
             }
@@ -188,7 +189,7 @@ impl ProjectData {
         if pending.is_empty() {
             return Ok(None);
         }
-        Ok(self.preparation.modules(pending, cancel)?)
+        Ok(self.preparation.modules(pending, demand, cancel)?)
     }
 
     fn analyze_modules(
@@ -198,7 +199,7 @@ impl ProjectData {
         update: Option<&UpdatePlan<'_>>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
-        let Some(claim) = self.claim_modules(files, cancel)? else {
+        let Some(claim) = self.claim_modules(ModuleDemand::Analysis, files, cancel)? else {
             return Ok(());
         };
         let completed =
@@ -230,12 +231,14 @@ impl ProjectData {
             |id| self.supplied(id),
             cancel,
         )?;
-        // A streaming root verdict has no consumer for unopened typed
-        // bodies. Filling the bounded memo here evicts the open working set.
+        // Keep the bounded memo for edited documents even when the root
+        // request arrives first. A cold sweep would evict this working set.
         if !retain_bodies && self.session.is_none() {
-            for env in environments.values_mut() {
+            for (id, env) in &mut environments {
                 cancel.check()?;
-                env.body_reuse = None;
+                if !self.modules.edited(id) {
+                    env.body_reuse = None;
+                }
             }
         }
         let check = |id: FileId, environment| {
@@ -392,15 +395,17 @@ impl ProjectView {
         &self.0.root_check
     }
 
-    /// During cold root validation the only consumer of unopened modules
-    /// needs a verdict. Drop their typed bodies as each check completes.
+    /// Stream typed results to the verdict or closed-document consumer.
+    /// After analysis completes, remember an empty display list only.
+    /// Root admission and typed queries still need their own evidence.
     pub(crate) fn check_unopened<T: Send>(
         &self,
+        demand: ModuleDemand,
         files: impl Iterator<Item = FileId>,
         cancel: &CancellationToken,
         consume: impl Fn(FileId, AnalysisResult<AnalyzedModule>) -> T + Sync,
     ) -> Result<HashMap<FileId, T>, AnalysisError> {
-        let Some(claim) = self.0.claim_modules(files, cancel)? else {
+        let Some(claim) = self.0.claim_modules(demand, files, cancel)? else {
             return Ok(HashMap::default());
         };
         let results = self.0.check_selected(
@@ -409,9 +414,17 @@ impl ProjectView {
             None,
             false,
             cancel,
-            consume,
+            |id, result| (result.diagnostics.is_empty(), consume(id, result)),
         )?;
-        Ok(results.into_iter().collect())
+        Ok(results
+            .into_iter()
+            .map(|(id, (empty, value))| {
+                if empty {
+                    let _ = self.0.modules[&id].no_diagnostics.set(());
+                }
+                (id, value)
+            })
+            .collect())
     }
 
     /// Retain one generation of immutable source products, grouped by physical file.
@@ -583,6 +596,39 @@ impl ProjectView {
             BTreeMap::new(),
             cancel,
         )?))
+    }
+
+    /// Collect editor diagnostics for closed documents without retaining typed bodies.
+    /// A prior empty result is sufficient only for this query. Nonempty results
+    /// always use the current view so related locations follow other files.
+    pub fn closed_diagnostics_for(
+        &self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<DiagnosticView, AnalysisError> {
+        let modules = self.modules_for_files(files, cancel)?;
+        let pending = modules.iter().map(|module| module.source().id());
+        let mut staged = self.check_unopened(
+            ModuleDemand::ClosedDiagnostics,
+            pending,
+            cancel,
+            |_, result| result.diagnostics.into_vec(),
+        )?;
+        let mut diagnostics = BTreeMap::new();
+        for module in modules {
+            cancel.check()?;
+            let file = module.source();
+            let records = diagnostics.entry(file.origin_id()).or_insert_with(Vec::new);
+            if let Some(items) = staged.remove(&file.id()) {
+                records.extend(items);
+            } else if let Some(checked) = module.checked_analysis() {
+                records.extend_from_slice(checked.diagnostics());
+            } else {
+                assert!(module.entry.no_diagnostics.get().is_some());
+            }
+        }
+        cancel.check()?;
+        Ok(DiagnosticView(diagnostics))
     }
 
     /// Reports reuse from the published signature stage, without starting it.

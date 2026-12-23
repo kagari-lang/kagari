@@ -8,7 +8,10 @@ use crate::{
     },
     lower::lower_module,
 };
-use kagari_base::{identity::ModuleIdentity, span::Span};
+use kagari_base::{
+    identity::{DefinitionKind, ModuleIdentity},
+    span::Span,
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     package::{PackageEnvironment, PackageScope},
@@ -382,6 +385,22 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
             .unwrap(),
         LookupResult::Ambiguous(_)
     ));
+    let declarations = old.catalog.source_declarations(&old_unit).unwrap();
+    for (slot, function) in first.module.headers.functions.iter().enumerate() {
+        let id = declarations
+            .member(
+                declarations.root(),
+                DefinitionKind::Function,
+                "value",
+                slot as u32,
+            )
+            .unwrap();
+        assert_eq!(id.occurrence(), Some(slot as u32));
+        assert_eq!(
+            Some(id),
+            declarations.definition(SourceItem::Function(function.id))
+        );
+    }
     let facts = old.imports_for(&old_unit).unwrap();
     assert!(
         facts

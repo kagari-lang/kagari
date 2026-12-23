@@ -55,26 +55,25 @@ impl LexicalIndex {
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
         let mut index = previous.cloned().unwrap_or_default();
-        let mut removed = Vec::new();
-        for (&id, file) in &index.files {
-            cancel.check()?;
-            if source
-                .file(id)
-                .is_none_or(|current| current.revision() != file.revision)
-            {
-                removed.push(id);
+        if let Some(previous) = previous {
+            for &id in previous.files.keys() {
+                cancel.check()?;
+                if source.file(id).is_none() {
+                    index.replace_file_postings(id, &[], cancel)?;
+                }
             }
-        }
-        for id in removed {
-            cancel.check()?;
-            index.remove(id, cancel)?;
         }
         for source in source.files() {
             cancel.check()?;
-            if !index.files.contains_key(&source.id()) {
-                let (file, outline) = FileSummary::prepare(source, cancel)?;
-                index.insert(source.id(), file, outline, cancel)?;
+            if index
+                .files
+                .get(&source.id())
+                .is_some_and(|file| file.revision == source.revision())
+            {
+                continue;
             }
+            let (file, outline) = FileSummary::prepare(source, cancel)?;
+            index.insert(source.id(), file, outline, cancel)?;
         }
         cancel.check()?;
         Ok(index)
@@ -194,10 +193,7 @@ impl LexicalIndex {
         outline: Vec<OutlineEntry>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        for name in &file.identifiers {
-            cancel.check()?;
-            Arc::make_mut(self.postings.entry(name.clone()).or_default()).insert(id);
-        }
+        self.replace_file_postings(id, &file.identifiers, cancel)?;
         for (target, alias) in &file.aliases {
             cancel.check()?;
             let names = Arc::make_mut(self.aliases.entry(target.clone()).or_default());
@@ -218,17 +214,53 @@ impl LexicalIndex {
         Ok(())
     }
 
-    fn remove(&mut self, id: FileId, cancel: &CancellationToken) -> Result<(), Cancelled> {
-        let file = self.files.remove(&id).expect("indexed file");
-        self.glob_files.remove(&id);
-        for name in &file.identifiers {
+    // Identifier postings contain only FileIds. Merge the sorted, unique
+    // spellings once. Outlines carry source ranges and always need rebasing.
+    fn update_postings(
+        &mut self,
+        id: FileId,
+        mut old: &[Arc<str>],
+        mut new: &[Arc<str>],
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        while !old.is_empty() || !new.is_empty() {
             cancel.check()?;
-            let members = Arc::make_mut(self.postings.get_mut(name).expect("identifier posting"));
-            members.remove(&id);
-            if members.is_empty() {
-                self.postings.remove(name);
+            match (old.first(), new.first()) {
+                (Some(a), Some(b)) if a == b => {
+                    old = &old[1..];
+                    new = &new[1..];
+                }
+                (Some(name), next) if next.is_none_or(|b| name < b) => {
+                    let members =
+                        Arc::make_mut(self.postings.get_mut(name).expect("identifier posting"));
+                    members.remove(&id);
+                    if members.is_empty() {
+                        self.postings.remove(name);
+                    }
+                    old = &old[1..];
+                }
+                _ => {
+                    Arc::make_mut(self.postings.entry(new[0].clone()).or_default()).insert(id);
+                    new = &new[1..];
+                }
             }
         }
+        Ok(())
+    }
+
+    // Only identifiers survive between revisions. Drop the previous summary
+    // and its versioned contributions before installing any new ones.
+    fn replace_file_postings(
+        &mut self,
+        id: FileId,
+        next: &[Arc<str>],
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let Some(file) = self.files.remove(&id) else {
+            return self.update_postings(id, &[], next, cancel);
+        };
+        self.glob_files.remove(&id);
+        self.update_postings(id, &file.identifiers, next, cancel)?;
         for (target, alias) in &file.aliases {
             cancel.check()?;
             let names = Arc::make_mut(self.aliases.get_mut(target).expect("alias posting"));

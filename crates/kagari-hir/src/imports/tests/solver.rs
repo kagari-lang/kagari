@@ -151,12 +151,13 @@ fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
 fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
     let mut db = SourceDatabase::default();
     let cancel = CancellationToken::default();
-    let source = "pub enum Mode { Ready, Done } pub fn value() -> i32 { 1 }";
+    let source = "pub enum Mode { Ready, Done } pub fn value() -> i32 { 1 } pub mod child;";
     db.bind_module("mem://root", identity("api").parent().unwrap())
         .unwrap();
     db.set("mem://root", String::new(), SourceLayer::Base)
         .unwrap();
     let provider = insert(&mut db, "api", source);
+    insert(&mut db, "api::child", "pub fn leaf() {}");
     insert(
         &mut db,
         "relay",
@@ -219,6 +220,20 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
         .unwrap()
         .unwrap();
     for revised in [&revised, &direct] {
+        let parent = &revised.node(&identity("api")).unwrap().imports.scope;
+        let binding = &parent.entry("child", NameNamespace::Type).unwrap().strong[0];
+        let child = revised
+            .catalog
+            .source_unit(&identity("api::child"))
+            .unwrap();
+        assert_eq!(
+            binding.resolution.target().copied(),
+            Some(ResolvedTarget::Namespace(NamespaceId::Module(child)))
+        );
+        assert_eq!(binding.owner, *parent.source_unit().unwrap());
+        let site = binding.location.unwrap();
+        assert_eq!(changed.source.span(site.range), Some(site));
+        assert_eq!(&longer[site.range.start..site.range.end], "pub mod child;");
         for name in ["independent", "api", "relay", "client"] {
             let before = &graph.node(&identity(name)).unwrap().imports;
             let after = &revised.node(&identity(name)).unwrap().imports;

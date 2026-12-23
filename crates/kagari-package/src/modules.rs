@@ -36,6 +36,12 @@ pub struct SourceText {
 /// allocating the complete file. Absence is `None`; access and decoding errors must
 /// not be reported as absence. Reading has no script-visible execution side effects.
 pub trait SourceInput {
+    /// A previous discovery result for this relative path. The loader still
+    /// reads the file and compares its entire contents before using the outline.
+    fn previous_outline(&self, _path: &str) -> Option<&ModuleOutline> {
+        None
+    }
+
     /// Optional syntax from a previous capture. Discovery still reads the
     /// current file and validates its bytes and parser settings before use.
     fn previous_parse(&self, _origin: &str) -> Option<&Parse> {
@@ -158,6 +164,25 @@ pub struct ModuleTree {
     pub files: BTreeMap<String, SourceText>,
 }
 
+/// One physical input and its relative module declarations. Only discovery
+/// can associate these facts. Invalid syntax must reproduce its diagnostics.
+#[derive(Debug, Clone)]
+pub struct ModuleOutline {
+    text: Arc<str>,
+    declarations: ModuleDeclarations,
+    valid: bool,
+}
+
+impl ModuleOutline {
+    pub fn text(&self) -> &Arc<str> {
+        &self.text
+    }
+
+    pub fn declarations(&self) -> &ModuleDeclarations {
+        &self.declarations
+    }
+}
+
 /// Syntax that can affect a physical file's declared module tree. Names are
 /// relative to the physical binding, so this applies to every binding of
 /// the same file. A syntax error suppresses all declarations.
@@ -226,7 +251,7 @@ impl Declaration {
 pub struct ModuleDiscovery {
     tree: Arc<ModuleTree>,
     logical_count: usize,
-    declarations: BTreeMap<String, ModuleDeclarations>,
+    outlines: BTreeMap<String, ModuleOutline>,
     /// Syntax diagnostics paired with the exact captured source that owns their ranges.
     diagnostics: Vec<(SourceFile, Vec<Diagnostic>)>,
     /// Unavailable, ambiguous or otherwise invalid module inputs.
@@ -250,8 +275,8 @@ impl ModuleDiscovery {
     }
 
     /// Declarations read for each effective physical source, keyed like `files`.
-    pub fn declarations(&self) -> &BTreeMap<String, ModuleDeclarations> {
-        &self.declarations
+    pub fn outlines(&self) -> &BTreeMap<String, ModuleOutline> {
+        &self.outlines
     }
 
     pub fn diagnostics(&self) -> &[(SourceFile, Vec<Diagnostic>)] {
@@ -319,7 +344,7 @@ impl ModuleDiscovery {
                     files: BTreeMap::new(),
                 }),
                 logical_count: 0,
-                declarations: BTreeMap::new(),
+                outlines: BTreeMap::new(),
                 diagnostics: Vec::new(),
                 errors: Vec::new(),
             },
@@ -410,6 +435,24 @@ impl<T: SourceInput> Loader<'_, T> {
                 "source exceeds byte limit",
             ));
         }
+        let outline = match self.input.previous_outline(file) {
+            Some(old) if old.valid && old.text == source.text => {
+                observe::count("input.previous_outline", 1);
+                old.clone()
+            }
+            _ => self.inspect(&source)?,
+        };
+        Arc::make_mut(&mut self.discovery.tree)
+            .files
+            .insert(file.into(), source);
+        self.items(&outline.declarations, &module, file, directory)?;
+        if self.retain_declarations {
+            self.discovery.outlines.insert(file.into(), outline);
+        }
+        Ok(())
+    }
+
+    fn inspect(&mut self, source: &SourceText) -> Result<ModuleOutline, PackageError> {
         let options = ParseOptions::default();
         let parsed = match self.input.previous_parse(&source.origin) {
             Some(previous)
@@ -426,9 +469,6 @@ impl<T: SourceInput> Loader<'_, T> {
                 parse(&captured, options, self.cancel)?
             }
         };
-        Arc::make_mut(&mut self.discovery.tree)
-            .files
-            .insert(file.into(), source);
         let declarations = if parsed.diagnostics().is_empty() {
             ModuleDeclarations::items(parsed.module().items(), self.cancel)?
         } else {
@@ -437,13 +477,11 @@ impl<T: SourceInput> Loader<'_, T> {
                 .push((parsed.source().clone(), parsed.diagnostics().to_vec()));
             ModuleDeclarations::default()
         };
-        self.items(&declarations, &module, file, directory)?;
-        if self.retain_declarations {
-            self.discovery
-                .declarations
-                .insert(file.into(), declarations);
-        }
-        Ok(())
+        Ok(ModuleOutline {
+            text: source.text.clone(),
+            declarations,
+            valid: parsed.diagnostics().is_empty(),
+        })
     }
 
     fn items(
