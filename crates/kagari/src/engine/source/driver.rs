@@ -276,7 +276,7 @@ impl<'a> Lowered<'a> {
         driver: Driver<'a>,
     ) -> CompileResult<Self> {
         let jobs = driver.jobs.unwrap_or(NonZeroUsize::MIN);
-        let compilation = checked.compilation_input(&options.cancel)?;
+        let compilation = checked.compilation_input(jobs, &options.cancel)?;
         let prepared = prepare_mir(checked, &compilation, options, jobs, driver.observer)?;
         let mir = prepared
             .verify(jobs, &options.cancel)
@@ -337,6 +337,6 @@ fn emit(
         let _release = observe::span("driver.release_mir");
         drop(mir);
     }
-    VerifiedCompactProgram::new(program, cancel)
+    VerifiedCompactProgram::with_jobs(program, driver.jobs.unwrap_or(NonZeroUsize::MIN), cancel)
         .map_err(|error| compact_error("verification", error, cancel))
 }

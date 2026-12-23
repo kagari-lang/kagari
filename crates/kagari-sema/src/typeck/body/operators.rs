@@ -7,7 +7,7 @@ use crate::{
     builtin::surface,
     language::{semantics as traits, semantics::callable_signature},
     typeck::{
-        BodyTypeEnv, body::BodyChecker, completion, queries::SemaQueries, table::CallTarget,
+        BodyTypeEnv, body::BodyChecker, queries::SemaQueries, table::CallTarget,
         trait_solver::BODY_SEARCH_LIMITS,
     },
     types::{TyExt, TypeSubstitution},
@@ -46,15 +46,7 @@ impl BodyChecker<'_> {
             return ty;
         }
         let inner = self.infer_expr_type_expected(*expr, env, expected);
-        let Ok(completes) = completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            *expr,
-            self.cancel,
-        ) else {
-            return Ty::unknown();
-        };
+        let completes = self.operand_completes(*expr, &inner);
         if completes {
             let protocol = match op {
                 PrefixOp::Neg => Protocol::Neg,
@@ -126,15 +118,7 @@ impl BodyChecker<'_> {
         let numeric_context =
             expected.filter(|ty| arithmetic.is_some() && matches!((ty).kind(), TyKind::Builtin(_)));
         let lhs_ty = self.infer_expr_type_expected(*lhs, env, numeric_context);
-        let Ok(lhs_completes) = completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            *lhs,
-            self.cancel,
-        ) else {
-            return Ty::unknown();
-        };
+        let lhs_completes = self.operand_completes(*lhs, &lhs_ty);
         let lhs_ty = lhs_completes.then_some(lhs_ty);
         let rhs_context = if let Some(protocol) = arithmetic {
             lhs_ty.as_ref().and_then(|left| {
@@ -162,15 +146,7 @@ impl BodyChecker<'_> {
             }
         };
         let rhs_ty = self.infer_expr_type_expected(*rhs, env, rhs_context.as_ref());
-        let Ok(rhs_completes) = completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            *rhs,
-            self.cancel,
-        ) else {
-            return Ty::unknown();
-        };
+        let rhs_completes = self.operand_completes(*rhs, &rhs_ty);
         if let (Some(protocol), Some(left)) = (arithmetic, lhs_ty.as_ref())
             && rhs_completes
             && let Some(mut requested) = self.aggregates.language_trait(protocol)
@@ -208,16 +184,7 @@ impl BodyChecker<'_> {
         let receiver_ty = self.infer_expr_type(*receiver, env);
         let context = self.index_key_context(&receiver_ty);
         let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
-        let Ok(completes) = completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            *receiver,
-            self.cancel,
-        ) else {
-            return Ty::unknown();
-        };
-        if completes {
+        if self.operand_completes(*receiver, &receiver_ty) {
             // A u64 subscript reads the same fixed storage that
             // assignment writes. Keep protocol selection for other key types
             // and for elements that may be Never. Those have no result slot
@@ -578,13 +545,8 @@ impl<'a> BodyChecker<'a> {
         env: &mut BodyTypeEnv,
     ) -> Result<bool, Cancelled> {
         let ty = self.infer_expr_type(expr_id, env);
-        let completes = completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            expr_id,
-            self.cancel,
-        )?;
+        self.cancel.check()?;
+        let completes = self.operand_completes(expr_id, &ty);
         if completes && self.conflicts(&ty, &Ty::builtin(BuiltinType::Bool)) {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::ConditionTypeMismatch {

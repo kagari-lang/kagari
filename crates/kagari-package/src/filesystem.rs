@@ -13,6 +13,7 @@ use std::{
     fs::{self, File},
     io::{self, ErrorKind, Read},
     mem,
+    num::NonZeroUsize,
     path::{MAIN_SEPARATOR, Path, PathBuf, absolute},
     sync::{Arc, Mutex},
 };
@@ -78,6 +79,7 @@ pub fn read_declaration_project(
 pub struct FilesystemSources {
     root: PathBuf,
     parses: Option<Arc<Mutex<Vec<Parse>>>>,
+    jobs: NonZeroUsize,
 }
 
 impl InputTree for FilesystemSources {
@@ -150,7 +152,13 @@ impl FilesystemSources {
         Ok(Self {
             root: canonical,
             parses: None,
+            jobs: NonZeroUsize::MIN,
         })
+    }
+
+    /// Share this acquisition's worker budget across sibling reads and parsing.
+    pub fn set_jobs(&mut self, jobs: NonZeroUsize) {
+        self.jobs = jobs;
     }
 
     /// Keep successful discovery parses until the compiler accepts the batch.
@@ -195,6 +203,10 @@ impl FilesystemSources {
 }
 
 impl SourceInput for FilesystemSources {
+    fn concurrent(&self) -> Option<(&(dyn SourceInput + Sync), NonZeroUsize)> {
+        (self.jobs.get() > 1).then_some((self, self.jobs))
+    }
+
     fn parsed(&self, parse: Parse) {
         if let Some(parses) = &self.parses {
             parses.lock().unwrap().push(parse);

@@ -18,8 +18,9 @@ use crate::{
     },
 };
 use kagari_base::{
-    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
+    cancellation::CancellationToken, identity::references::DefinitionReferenceError, observe,
 };
+use std::num::NonZeroUsize;
 use thiserror::Error;
 
 /// Maximum file size representable by the two u32 envelope lengths.
@@ -81,8 +82,21 @@ pub fn verify_executable(
     deps: &[&[u8]],
     cancel: &CancellationToken,
 ) -> Result<VerifiedCompactProgram, CompactArtifactError> {
+    verify_delivery(bytes, deps, NonZeroUsize::MIN, cancel).map(|(_, verified)| verified)
+}
+
+/// Admit an independent executable delivery with the caller's worker budget.
+pub fn verify_delivery(
+    bytes: &[u8],
+    deps: &[&[u8]],
+    jobs: NonZeroUsize,
+    cancel: &CancellationToken,
+) -> Result<(ArtifactKind, VerifiedCompactProgram), CompactArtifactError> {
     let (linked, _) = read_delivery(bytes, deps, archive::installed(), cancel)?;
-    Ok(VerifiedCompactProgram::new(linked.program, cancel)?)
+    Ok((
+        linked.kind,
+        VerifiedCompactProgram::with_jobs(linked.program, jobs, cancel)?,
+    ))
 }
 
 fn read_delivery<'a>(
@@ -103,6 +117,49 @@ fn read_delivery<'a>(
         archive::decode(executable, &payloads, catalog, cancel)?,
         source,
     ))
+}
+
+// Destructure exhaustively so adding a program field requires reviewing the
+// comparison. Only an identical checked graph may skip the second proof.
+fn same_graph(
+    expected: &CompactProgram,
+    actual: &CompactProgram,
+    cancel: &CancellationToken,
+) -> Result<bool, CompactCodecError> {
+    fn same_rows<T: Eq>(
+        a: &[T],
+        b: &[T],
+        cancel: &CancellationToken,
+    ) -> Result<bool, CompactCodecError> {
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        for (x, y) in a.iter().zip(b) {
+            check_cancel(cancel)?;
+            if x != y {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    let CompactProgram {
+        overflow,
+        root,
+        entry,
+        modules,
+        functions,
+        source_manifest,
+        reflection,
+        reload,
+    } = expected;
+    Ok(*overflow == actual.overflow
+        && *root == actual.root
+        && *entry == actual.entry
+        && same_rows(modules, &actual.modules, cancel)?
+        && same_rows(functions, &actual.functions, cancel)?
+        && *source_manifest == actual.source_manifest
+        && *reflection == actual.reflection
+        && *reload == actual.reload)
 }
 
 /// Verified code and, only on explicit request, exact retained source records.
@@ -269,6 +326,32 @@ impl CompactArtifact {
                 })
             })
             .collect()
+    }
+
+    /// Reopen a delivery and check its executable against this verified graph.
+    /// Decode and link the entire supplier set independently. Only structural
+    /// equality can carry verification across that round trip. A different
+    /// placement or metadata projection needs its own complete verification.
+    /// Success establishes validity, not identity. No source attachment or
+    /// execution handle is returned.
+    pub fn verify_export(
+        &self,
+        bytes: &[u8],
+        deps: &[&[u8]],
+        cancel: &CancellationToken,
+    ) -> Result<ArtifactKind, CompactArtifactError> {
+        let (linked, _) = read_delivery(bytes, deps, archive::installed(), cancel)?;
+        let expected = self.program.program();
+        let same = {
+            let _stage = observe::span("delivery.compare");
+            same_graph(expected, &linked.program, cancel)?
+        };
+        check_cancel(cancel)?;
+        if !same {
+            observe::count("delivery.recheck", 1);
+            VerifiedCompactProgram::new(linked.program, cancel)?;
+        }
+        Ok(linked.kind)
     }
 
     /// Verify and link a product without external project packages.

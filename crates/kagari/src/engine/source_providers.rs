@@ -40,6 +40,7 @@ use kagari_stdlib::selection::Selection;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fmt::Debug,
+    num::NonZeroUsize,
     sync::Arc,
 };
 
@@ -520,6 +521,7 @@ impl SourceProviders {
     pub(super) fn admit<'a>(
         &'a self,
         program: &'a CheckedProgram,
+        jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Result<CheckedCompilation<'a>, AdmissionError> {
         let mut evidence = Vec::new();
@@ -533,13 +535,12 @@ impl SourceProviders {
                 evidence.push((owner, &self.evidence[index]));
             }
         }
-        CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel).and_then(
-            |checked| {
+        CheckedCompilation::from_exact_provider_evidence_with_jobs(program, evidence, jobs, cancel)
+            .and_then(|checked| {
                 checked
                     .with_bundled_platform(&self.bundled.owners)
                     .with_collection_demands(&self.demands, cancel)
-            },
-        )
+            })
     }
 }
 

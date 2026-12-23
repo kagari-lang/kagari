@@ -123,6 +123,7 @@ impl<'a> PackageRequest<'a> {
         limit: Option<usize>,
     ) -> Self {
         self.previous = Some(Previous {
+            jobs: None,
             limit,
             inputs,
             root,
@@ -349,7 +350,10 @@ impl Driver<'_> {
         let _stage = observe::span("driver.build");
         let cancel = &options.lowering.cancel;
         let mut request = inputs.into();
-        let previous = request.previous.take();
+        let previous = request.previous.take().map(|p| Previous {
+            jobs: self.jobs,
+            ..p
+        });
         let (checked, bodies) = self.prepare_package(session, request, queries, true, cancel)?;
         let checked = checked.expect("build requested checked program");
         let fingerprint = checked
@@ -413,7 +417,7 @@ impl Driver<'_> {
         }
         let _stage = observe::span("driver.lower");
         let jobs = self.jobs.unwrap_or(NonZeroUsize::MIN);
-        let mut compilation = checked.compilation_input(&options.lowering.cancel)?;
+        let mut compilation = checked.compilation_input(jobs, &options.lowering.cancel)?;
         let mut driver = self;
         let mut optimizer = self.observer;
         if let Some((previous, domain)) = prior

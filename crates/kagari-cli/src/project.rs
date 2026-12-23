@@ -159,7 +159,7 @@ fn run_from(
         let selected = batch.select(inputs);
         let _root = observe::span("project.root");
         observe::peak("project.jobs", jobs.get());
-        let ticket = target.begin(inputs, kind, cancel)?;
+        let ticket = target.begin(inputs, kind, jobs, cancel)?;
         let package = session
             .package_fingerprint(inputs, cancel)
             .map_err(embedding_error)?;
@@ -307,6 +307,7 @@ impl Acquisition {
         let _stage = observe::span("project.acquire");
         request.selecting();
         let (mut source, directory) = locate(args, cwd)?;
+        source.set_jobs(project_jobs(args.jobs));
         // Delivery hits never enter Sema. Retaining the full syntax tree
         // speculatively raises their peak even if dropped before verification.
         if need_syntax {

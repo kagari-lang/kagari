@@ -229,6 +229,11 @@ dep-info for the current inputs and destinations. Metadata and dep-info
 without another product bypass this cache. Oversized products
 can still be written without entering the standalone cache.
 
+A fresh executable export is decoded and linked with its actual suppliers.
+An exact match to the verified in-memory graph can reuse that verification.
+Any other graph requires full verification. A prior process cannot transfer
+this proof through a cache key or a digest.
+
 Every request repeats discovery and matches captured content, provider
 identity, effective options, toolchain and requested products. A hit checks
 the complete delivery before recreating exports. Missing or damaged cache

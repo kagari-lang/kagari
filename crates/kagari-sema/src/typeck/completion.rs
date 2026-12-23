@@ -294,6 +294,20 @@ impl<'a> Completion<'a> {
     }
 
     fn expr(&self, id: ExprId) -> Result<Exits, Cancelled> {
+        self.cancel.check()?;
+        if matches!(
+            self.nodes.expr(id).kind,
+            ExprKind::Name { .. }
+                | ExprKind::Literal(_)
+                | ExprKind::Closure { .. }
+                | ExprKind::AsyncBlock { .. }
+                | ExprKind::Missing
+        ) {
+            return Ok(Exits {
+                normal: !self.types.expr_type_ref(id).is_some_and(|ty| ty.is_never()),
+                breaks: false,
+            });
+        }
         self.run(Task::Visit(Node::Expr(id)))
     }
 
@@ -327,7 +341,7 @@ impl<'a> Completion<'a> {
             match task {
                 Task::Record(node) => {
                     if let Node::Expr(id) = node
-                        && self.types.expr_type(id).is_some_and(|ty| ty.is_never())
+                        && self.types.expr_type_ref(id).is_some_and(|ty| ty.is_never())
                     {
                         value.normal = false;
                     }

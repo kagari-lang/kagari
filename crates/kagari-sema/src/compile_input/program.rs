@@ -18,6 +18,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
     observe,
+    parallel::try_for_each_ordered,
     span::Span,
 };
 use kagari_hir::{
@@ -32,7 +33,7 @@ use kagari_hir::{
     imports::{SourceItem, declared::DeriveRequest},
 };
 use kagari_source::source::SourceFile;
-use std::borrow::Cow;
+use std::{borrow::Cow, num::NonZeroUsize};
 
 /// Failure to form compiler-facing source inputs from a checked program.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,8 +178,29 @@ impl<'a> CheckedSourceModule<'a> {
         program: &'a CheckedProgram,
         cancel: &CancellationToken,
     ) -> Result<Vec<Self>, SourceInputError> {
+        Self::for_program_with_jobs(program, NonZeroUsize::MIN, cancel)
+    }
+
+    /// Check all members with the current compiler request's worker budget.
+    pub fn for_program_with_jobs(
+        program: &'a CheckedProgram,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Self>, SourceInputError> {
+        let _stage = observe::span("sema.admit");
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
-        let modules = Self::for_members(program, |_| true, cancel)?;
+        let mut modules = Vec::with_capacity(program.modules().len());
+        try_for_each_ordered(
+            jobs,
+            program.modules().iter(),
+            |_: &mut (), module| Self::member(program, module, cancel),
+            |module| {
+                modules.push(module);
+                Ok(())
+            },
+        )?;
+        cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+        observe::count("sema.admitted_modules", modules.len());
         let _ = program.admitted.set(());
         Ok(modules)
     }
@@ -194,38 +216,46 @@ impl<'a> CheckedSourceModule<'a> {
         let mut modules = Vec::new();
         for module in program.modules() {
             cancel.check().map_err(|_| SourceInputError::Cancelled)?;
-            if !selected(module) {
-                continue;
+            if selected(module) {
+                modules.push(Self::member(program, module, cancel)?);
             }
-            let file = module.lowered.source.id();
-            let fresh = program
-                .pending
-                .as_ref()
-                .is_none_or(|owners| owners.contains_key(&file));
-            let pending = program
-                .pending
-                .as_ref()
-                .map(|owners| owners.get(&file).map_or(&[][..], Vec::as_slice));
-            let scope = if pending.is_some_and(<[_]>::is_empty) {
-                None
-            } else {
-                Some(
-                    program
-                        .definition_scope_from(module, cancel)
-                        .map_err(|_| SourceInputError::Cancelled)?,
-                )
-            };
-            modules.push(Self::check(
-                module,
-                &|id| scope.as_ref().is_some_and(|contains| contains(id)),
-                pending,
-                fresh,
-                cancel,
-            )?);
         }
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
         observe::count("sema.admitted_modules", modules.len());
         Ok(modules)
+    }
+
+    fn member(
+        program: &'a CheckedProgram,
+        module: &'a CheckedAnalysis,
+        cancel: &CancellationToken,
+    ) -> Result<Self, SourceInputError> {
+        cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+        let file = module.lowered.source.id();
+        let fresh = program
+            .pending
+            .as_ref()
+            .is_none_or(|owners| owners.contains_key(&file));
+        let pending = program
+            .pending
+            .as_ref()
+            .map(|owners| owners.get(&file).map_or(&[][..], Vec::as_slice));
+        let scope = if pending.is_some_and(<[_]>::is_empty) {
+            None
+        } else {
+            Some(
+                program
+                    .definition_scope_from(module, cancel)
+                    .map_err(|_| SourceInputError::Cancelled)?,
+            )
+        };
+        Self::check(
+            module,
+            &|id| scope.as_ref().is_some_and(|contains| contains(id)),
+            pending,
+            fresh,
+            cancel,
+        )
     }
 
     fn check(

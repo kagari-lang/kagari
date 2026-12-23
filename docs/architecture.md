@@ -129,6 +129,15 @@ ISA, validation and wire rules. Changes start there. The
 [acceptance plan](native-execution-architecture-design.md#na05-c-p2b-v-compact-verification)
 tracks implementation checks and measurement against the previous model.
 
+A fresh export is reopened with its actual suppliers. After framing,
+decoding and linking, exact equality to the immutable verified program
+carries its proof across serialization. Compare the whole graph including
+floating-point bits and optional metadata. If any field differs, verify
+the linked program in full. This establishes executable validity, not
+equivalence of two different graphs. Independent inputs, including hits
+from a previous process, always undergo full verification. Source
+attachments remain a separate opt-in.
+
 | Owner | Responsibility |
 | --- | --- |
 | Sema and the source compiler | Sema owns inference, trait search, coherence, associated type reduction and source legality. Specialization consumes these decisions and emits concrete operations, layouts, targets and relationships. |
@@ -738,7 +747,11 @@ current source discovery. A successful physical parse can move into Sema
 once if it is exclusively owned and the complete text and parser options
 agree. Rebind the source before lowering. Inline identities and diagnostics
 belong to the receiving snapshot. Workers lower physical roots independently.
-The coordinator assigns logical identities in source order. Commands guaranteed
+The coordinator assigns logical identities in source order. A concurrent
+filesystem reader can read and parse sibling candidates in batches bounded
+by the current job budget. Commit results in depth-first order and admit
+only unique physical files before transferring syntax. Suppliers without
+concurrent read semantics retain the serial path. Commands guaranteed
 to enter analysis transfer discovery parses. Builds eligible for an exact
 delivery drop discovery syntax immediately. A miss parses the captured
 bytes alongside parallel lowering.

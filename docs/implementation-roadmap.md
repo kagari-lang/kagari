@@ -2294,8 +2294,8 @@ formatting, workspace all-targets Clippy with warnings denied and diff
 whitespace passed. Full workspace tests and other platforms remain with
 CI. The 10M runs and statistical acceptance remain open.
 
-**D · Fresh output and lifetime boundaries.** Source discovery alone exceeds the
-primed check budget on the reference split input. A fresh process still
+**D · Fresh output and lifetime boundaries.** At entry to D, source
+discovery alone exceeded the primed check budget on the split input. A fresh process still
 reconstructs the selected graph and checks tens of thousands of bodies.
 Reducing this requires evidence of unchanged inputs and reusable semantic
 results at package boundaries. Raising the worker count or history size
@@ -2405,14 +2405,82 @@ and adds demand 1,025. Both worker counts must still reject the same call.
   change to a generic body. Retained-source and checked-library builds
   also take the full path. Keep the [multi-root control](scale-audit/g-libraries.md#step-19--shared-diamond)
   separate. The 2 s target, memory envelope, statistical acceptance and
-  10M remain open. The untraced forced build and check both averaged
-  about 1.1% slower. Preserve these controls and isolate the difference
-  before attributing it to any one stage. Source acquisition, semantic
-  preparation and independent delivery now dominate the small edit. Directory construction still computes its normal
-  publication digest. Measure that cost independently before splitting
-  the owner. Do not expand history or relax admission to meet a target.
+  10M remain open. The previous 1.1% forced build and check slowdown
+  was a small-sample signal. Keep both controls in the paired comparison.
 
-**D local validation.** The cross-build checkpoint passed 10 selected
+**D · Cross-process acquisition, admission and verification.** See the
+[paired measurements](performance-baseline.md#cross-process-preparation-and-verification).
+For a change from `11i64` to `19i64` inside one dependency, actual MIR
+lowering took less than a millisecond. Most remaining work occurred before
+lowering or while reopening the old and new programs. Follow the
+[ordered worker precedents](#parallel-execution-across-the-pipeline) and
+the [rustc incremental guide](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+(online edition). Distinguish evidence that an input is unchanged from
+availability of its value. Kagari can compare a decoded export directly to
+a live verified graph. A previous process supplies neither that proof nor
+a complete reusable set of semantic decisions. Keep the following owners.
+
+- The package reader opts into concurrent sibling reads. Read both file
+  candidates, check representation bounds and prepare independent parses.
+  Join before descending, then publish files, identities, diagnostics and
+  callbacks in the original depth-first order. Keeping a worker occupied
+  for a whole subtree left acquisition near 1.04 s. Staging all siblings
+  reached 0.31 s but could retain every duplicate parse. Limit each active
+  sibling batch to the effective worker count and defer syntax transfer
+  until both duplicate checks pass. Serial suppliers retain their contract.
+  Exact-hit candidates still release discovery syntax to bound retention.
+  A miss reparses the captured bytes. Never infer source equality from time.
+- Sema schedules independent module checks of complete program evidence,
+  using the current request budget through the SDK. Publish admission
+  only on ordered success. Partial member selection stays serial. Use
+  inferred operand types for strict expression completion and borrow leaf
+  types. Preserve traversal for unknown recovery, control flow and
+  cancellation. No second persisted semantic representation.
+- Compact closes the catalog and closure graph before independent function
+  proofs. Group adjacent bodies for ordered handoff. Preserve per-body
+  budgets and earliest errors. Optional diagnostic loss is monotone within
+  each worker and across publication. A late rejected watch also removes
+  earlier optional masks. Patch verification stays serial.
+- Independent previous outputs and exact hits require complete verification.
+  Reuse the verified executable without restoring optional source data.
+  Fresh delivery still decodes the actual envelope and links suppliers.
+  [Whole-graph equality](architecture.md#compact-verification-boundary)
+  removes one duplicate proof. A different graph goes through the full
+  verifier. A publication ticket consumes the checked bytes and kind.
+  The comparison grants no authority to hashes or future processes.
+  Retained-source builds, changed demands and library pairs keep their
+  existing fallback. No wire, ABI or rejection rule changed.
+
+Three targeted reviews covered discovery, semantic evidence and delivery.
+They prompted bounded sibling batches, delayed duplicate handoff,
+request-scoped jobs, recovery traversal, cancellable row comparison and
+worker-local diagnostic downgrade. Remaining cross-process work belongs
+to semantic evidence and discovery. A small edit still checks all selected
+bodies. Reuse requires positive dependency and environment evidence for
+those bodies, including failed lookups. Do not expand function history,
+skip discovery or relax independent admission to meet a timing target.
+The largest observed empty-target process exceeds 4 GiB by 7 MiB.
+Profile coexistence of assembly inputs, output and independent decoding
+before adding memory policy. Isolate file-open contention and worker
+startup on unchanged inputs before changing concurrency again.
+
+**D local validation.** The cross-process run passed package discovery
+(12), worker ordering and cleanup (3), Sema inference, recovery and
+scheduling (20), compiler admission, worklist, demands and statics (19),
+artifact and verifier controls (5), CLI project integration (5) and
+competing publication (1) and SDK generation, observer and static
+reload controls (9). The ignored worklist benchmark is outside
+this selection. The new two-group failure control checks the function,
+PC and reason against serial verification. A later invalid watch also
+has to clear masks on the earlier parked body. The small project repeated
+six successive edits in dev and release, as KAPP and as a root plus
+three KBC suppliers. All 24 sets matched independent forced builds
+byte for byte, including the fallback and return to reuse. The structure
+check, formatting, workspace all-targets Clippy with warnings denied and
+diff check passed. Full tests and platform coverage remain with CI.
+The 1M check and build P95 targets and 10M acceptance remain open.
+
+The cross-build checkpoint passed 10 selected
 compiler cases (including the expanded fork, static and changed-demand
 controls), one verifier watch case, nine SDK tests for generations,
 observers and static reload, the competing-publication test and five

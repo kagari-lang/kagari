@@ -116,9 +116,13 @@ impl CheckedModule {
     /// Admit the complete checked closure for one compilation or source inspection.
     pub(crate) fn compilation_input(
         &self,
+        jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedCompilation<'_>> {
-        let admitted = self.inputs.source_providers.admit(&self.program, cancel);
+        let admitted = self
+            .inputs
+            .source_providers
+            .admit(&self.program, jobs, cancel);
         admitted.map_err(Self::admission_error)
     }
 

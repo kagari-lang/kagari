@@ -106,15 +106,7 @@ impl BodyChecker<'_> {
         expected: Option<&Ty>,
     ) -> Ty {
         let scrutinee_ty = self.infer_expr_type(scrutinee, env);
-        let Ok(scrutinee_completes) = completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            scrutinee,
-            self.cancel,
-        ) else {
-            return Ty::unknown();
-        };
+        let scrutinee_completes = self.operand_completes(scrutinee, &scrutinee_ty);
         let scrutinee_ty = if scrutinee_completes {
             scrutinee_ty
         } else {

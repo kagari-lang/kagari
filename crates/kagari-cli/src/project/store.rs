@@ -12,7 +12,7 @@ use self::manifest::{Generation, Owner};
 use crate::{
     CliError,
     args::{ProjectArgs, ScriptBuild},
-    delivery::Delivery,
+    delivery::Encoded,
     project::{locate, package_error},
     publication::Staged,
     report::product::Product,
@@ -34,6 +34,7 @@ use std::{
     fs::File,
     io::{ErrorKind, Read},
     iter,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -54,6 +55,7 @@ pub(super) struct Ticket<'a> {
     inputs: &'a ProgramInputs,
     owner: Owner,
     kind: ArtifactKind,
+    jobs: NonZeroUsize,
     dir: PathBuf,
     suppliers: BTreeMap<PackageId, Owner>,
     predecessor: Option<String>,
@@ -97,6 +99,7 @@ impl Target {
         &'a self,
         inputs: &'a ProgramInputs,
         kind: ArtifactKind,
+        jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Result<Ticket<'a>, CliError> {
         let owner = Owner::new(
@@ -113,6 +116,7 @@ impl Target {
             inputs,
             owner,
             kind,
+            jobs,
             dir,
             suppliers: BTreeMap::new(),
             predecessor,
@@ -132,7 +136,7 @@ impl Ticket<'_> {
         compile: impl FnOnce(
             Sessions<Vec<Vec<u8>>>,
             &mut Self,
-        ) -> Result<(Delivery, Option<Sessions<Vec<u8>>>), CliError>,
+        ) -> Result<(Encoded, Option<Sessions<Vec<u8>>>), CliError>,
     ) -> Result<Published, CliError> {
         if reuse && let Some(product) = self.restore(&input, output, cancel)? {
             observe::count("cache.exact", 1);
@@ -154,13 +158,13 @@ impl Ticket<'_> {
     fn commit(
         mut self,
         input: String,
-        delivery: Delivery,
+        delivery: Encoded,
         session: Option<Sessions<Vec<u8>>>,
         output: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<Published, CliError> {
         let _stage = observe::span("project.commit");
-        delivery.verify(self.kind, cancel)?;
+        let delivery = delivery.into_delivery(self.kind)?;
         let generation = Generation::new(&self.owner, input, &delivery)?;
         let bytes = json(&generation)?;
         let store = &self.target.store;

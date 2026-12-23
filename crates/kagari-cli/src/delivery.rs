@@ -3,13 +3,25 @@
 use crate::{CliError, embedding_error};
 use kagari::error::EmbeddingError;
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
-use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
+use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact, verify_delivery};
 use kagari_package::snapshot::ProgramInputs;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroUsize};
 
 pub(super) struct Delivery {
     pub root: Vec<u8>,
     pub dependencies: Vec<(String, Vec<u8>)>,
+}
+
+/// Only a checked, unmodified encoding can enter project publication.
+pub(super) struct Encoded(ArtifactKind, Delivery);
+
+impl Encoded {
+    pub fn into_delivery(self, kind: ArtifactKind) -> Result<Delivery, CliError> {
+        if self.0 != kind {
+            return Err(CliError::message(1, "unexpected build delivery kind"));
+        }
+        Ok(self.1)
+    }
 }
 
 impl Delivery {
@@ -18,7 +30,7 @@ impl Delivery {
         artifact: &CompactArtifact,
         kind: ArtifactKind,
         cancel: &CancellationToken,
-    ) -> Result<Self, CliError> {
+    ) -> Result<Encoded, CliError> {
         let captured: BTreeMap<_, _> = inputs
             .packages()
             .keys()
@@ -29,13 +41,15 @@ impl Delivery {
                 )
             })
             .collect();
-        Self::encode(
+        let delivery = Self::encode(
             artifact,
             kind,
             &inputs.root().family.package_id(),
             &captured,
             cancel,
-        )
+        )?;
+        delivery.verify(kind, Some(artifact), NonZeroUsize::MIN, cancel)?;
+        Ok(Encoded(kind, delivery))
     }
 
     pub fn encode(
@@ -83,14 +97,28 @@ impl Delivery {
     }
 
     /// Apply ordinary bounded artifact admission to the entire set.
-    pub fn verify(&self, kind: ArtifactKind, cancel: &CancellationToken) -> Result<(), CliError> {
+    pub fn verify(
+        &self,
+        kind: ArtifactKind,
+        original: Option<&CompactArtifact>,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> Result<(), CliError> {
         let _stage = observe::span("delivery.verify");
         let deps: Vec<_> = self
             .dependencies
             .iter()
             .map(|(_, bytes)| bytes.as_slice())
             .collect();
-        admit(&self.root, &deps, kind, cancel)?;
+        let actual = if let Some(original) = original {
+            original.verify_export(&self.root, &deps, cancel)
+        } else {
+            verify_delivery(&self.root, &deps, jobs, cancel).map(|(kind, _)| kind)
+        }
+        .map_err(|error| failure(cancel, format!("invalid build delivery: {error}")))?;
+        if actual != kind {
+            return Err(CliError::message(1, "unexpected build delivery kind"));
+        }
         Ok(())
     }
 

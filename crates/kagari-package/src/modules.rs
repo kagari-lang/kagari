@@ -5,6 +5,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentityError},
     observe,
+    parallel::{run_workers, worker_count},
 };
 use kagari_source::{
     diagnostic::Diagnostic,
@@ -16,8 +17,9 @@ use kagari_syntax::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
     ops::Range,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// One immutable source acquired from an approved input root.
@@ -36,6 +38,12 @@ pub struct SourceText {
 /// allocating the complete file. Absence is `None`; access and decoding errors must
 /// not be reported as absence. Reading has no script-visible execution side effects.
 pub trait SourceInput {
+    /// Opt in to concurrent reads of declared siblings. The returned reader
+    /// must enforce the same path, size and identity rules as this input.
+    fn concurrent(&self) -> Option<(&(dyn SourceInput + Sync), NonZeroUsize)> {
+        None
+    }
+
     /// A previous discovery result for this relative path. The loader still
     /// reads the file and compares its entire contents before using the outline.
     fn previous_outline(&self, _path: &str) -> Option<&ModuleOutline> {
@@ -354,10 +362,13 @@ impl ModuleDiscovery {
             seen: BTreeSet::new(),
             physical: BTreeMap::new(),
         };
-        let result = loader.read(&root).and_then(|source| {
-            let source = source.ok_or_else(|| PackageError::input(&root, "missing root module"))?;
-            loader.file(Vec::new(), &root, path::parent(&root), source)
-        });
+        let result = input
+            .read(&root, loader.max_file_bytes(), cancel)
+            .and_then(|source| {
+                let source =
+                    source.ok_or_else(|| PackageError::input(&root, "missing root module"))?;
+                loader.file(Vec::new(), &root, path::parent(&root), source, None)
+            });
         loader.retain(result)?;
         loader.discovery.logical_count = loader.seen.len();
         cancel.check()?;
@@ -377,8 +388,8 @@ impl ModuleTree {
     }
 }
 
-struct Loader<'a, T> {
-    input: &'a T,
+struct Loader<'a> {
+    input: &'a dyn SourceInput,
     limits: ModuleLimits,
     cancel: &'a CancellationToken,
     retain_declarations: bool,
@@ -387,12 +398,27 @@ struct Loader<'a, T> {
     physical: BTreeMap<String, String>,
 }
 
-impl<T: SourceInput> Loader<'_, T> {
-    fn read(&mut self, file: &str) -> Result<Option<SourceText>, PackageError> {
-        self.cancel.check()?;
-        self.input.read(file, self.max_file_bytes(), self.cancel)
-    }
+struct Siblings<'a> {
+    parent_bytes: usize,
+    file: &'a str,
+    origin: &'a str,
+    directory: &'a str,
+    limit: usize,
+    cancel: &'a CancellationToken,
+}
 
+struct Child<'a> {
+    name: &'a str,
+    directory: String,
+    content: ChildContent<'a>,
+}
+
+enum ChildContent<'a> {
+    Inline(&'a ModuleDeclarations),
+    External(String, SourceText, Option<Parse>),
+}
+
+impl Loader<'_> {
     fn max_file_bytes(&self) -> usize {
         self.limits.max_file_bytes.min(MAX_SOURCE_DOCUMENT_BYTES)
     }
@@ -420,6 +446,7 @@ impl<T: SourceInput> Loader<'_, T> {
         file: &str,
         directory: &str,
         source: SourceText,
+        prepared: Option<Parse>,
     ) -> Result<(), PackageError> {
         self.reserve(&module, file)?;
         Arc::make_mut(&mut self.discovery.tree)
@@ -443,7 +470,7 @@ impl<T: SourceInput> Loader<'_, T> {
                 observe::count("input.previous_outline", 1);
                 old.clone()
             }
-            _ => self.inspect(&source)?,
+            _ => self.inspect(&source, prepared)?,
         };
         Arc::make_mut(&mut self.discovery.tree)
             .files
@@ -455,21 +482,25 @@ impl<T: SourceInput> Loader<'_, T> {
         Ok(())
     }
 
-    fn inspect(&mut self, source: &SourceText) -> Result<ModuleOutline, PackageError> {
+    fn inspect(
+        &mut self,
+        source: &SourceText,
+        prepared: Option<Parse>,
+    ) -> Result<ModuleOutline, PackageError> {
         let options = ParseOptions::default();
-        let parsed = match self.input.previous_parse(&source.origin) {
-            Some(previous)
-                if previous.options() == options
-                    && previous.diagnostics().is_empty()
-                    && previous.source().text() == source.text.as_ref() =>
-            {
-                observe::count("input.previous_parse", 1);
-                previous.clone()
-            }
-            _ => {
-                let _stage = observe::span("input.parse");
-                let captured = SourceFile::new(&source.origin, source.text.as_ref());
-                parse(&captured, options, self.cancel)?
+        let parsed = if let Some(parsed) = prepared {
+            parsed
+        } else {
+            match self.input.previous_parse(&source.origin) {
+                Some(previous)
+                    if previous.options() == options
+                        && previous.diagnostics().is_empty()
+                        && previous.source().text() == source.text.as_ref() =>
+                {
+                    observe::count("input.previous_parse", 1);
+                    previous.clone()
+                }
+                _ => inspect_parse(source, self.cancel)?,
             }
         };
         let declarations = if parsed.diagnostics().is_empty() {
@@ -498,10 +529,65 @@ impl<T: SourceInput> Loader<'_, T> {
         file: &str,
         directory: &str,
     ) -> Result<(), PackageError> {
-        for declaration in &items.0 {
-            self.cancel.check()?;
-            let result = self.module(declaration, parent, file, directory);
-            self.retain(result)?;
+        if items.0.is_empty() {
+            return Ok(());
+        }
+        let input = self.input;
+        let parent_bytes = parent.iter().map(String::len).sum::<usize>();
+        let cancel = self.cancel;
+        let limit = self.max_file_bytes();
+        let origin = self.discovery.tree.files[file].origin.clone();
+        let siblings = Siblings {
+            parent_bytes,
+            file,
+            origin: &origin,
+            directory,
+            limit,
+            cancel,
+        };
+        let mut publish = |result: Result<Child<'_>, PackageError>| {
+            let result = result.and_then(|child| {
+                let mut module = parent.to_vec();
+                module.push(child.name.to_owned());
+                match child.content {
+                    ChildContent::Inline(block) => {
+                        self.reserve(&module, file)?;
+                        self.items(block, &module, file, &child.directory)
+                    }
+                    ChildContent::External(path, source, parsed) => {
+                        self.file(module, &path, &child.directory, source, parsed)
+                    }
+                }
+            });
+            self.retain(result)
+        };
+        // Stage at most one parse per worker. Join before DFS so child
+        // frontiers can use the same budget. Publish syntax only after the
+        // logical and physical duplicate checks in file().
+        if items.0.len() >= 8
+            && let Some((reader, jobs)) = input.concurrent()
+        {
+            let width = worker_count(jobs, items.0.len());
+            for group in items.0.chunks(width) {
+                let mut ready = Vec::from_iter(group.iter().map(|_| None));
+                let queue = Mutex::new(group.iter().zip(&mut ready));
+                run_workers(jobs, group.len(), || {
+                    loop {
+                        let Some((decl, out)) = queue.lock().unwrap().next() else {
+                            break;
+                        };
+                        *out = Some(siblings.child(reader, decl, true));
+                    }
+                });
+                for child in ready {
+                    cancel.check()?;
+                    publish(child.expect("sibling read"))?;
+                }
+            }
+        } else {
+            for declaration in &items.0 {
+                publish(siblings.child(input, declaration, false))?;
+            }
         }
         Ok(())
     }
@@ -516,38 +602,47 @@ impl<T: SourceInput> Loader<'_, T> {
             Ok(()) => Ok(()),
         }
     }
+}
 
-    fn module(
-        &mut self,
-        declaration: &Declaration,
-        parent: &[String],
-        file: &str,
-        directory: &str,
-    ) -> Result<(), PackageError> {
+impl Siblings<'_> {
+    fn child<'a>(
+        &self,
+        input: &dyn SourceInput,
+        declaration: &'a Declaration,
+        prepare: bool,
+    ) -> Result<Child<'a>, PackageError> {
+        let Self {
+            parent_bytes,
+            file,
+            origin,
+            directory,
+            limit,
+            cancel,
+        } = *self;
+        cancel.check()?;
         let name = declaration
             .name
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| PackageError::input(file, "module name missing"))?;
-        let parent_bytes = parent.iter().map(String::len).sum::<usize>();
         if name.len() > MAX_IDENTITY_PATH_BYTES - parent_bytes {
             return Err(PackageError::Input {
-                origin: self.discovery.tree.files[file].origin.clone(),
+                origin: origin.to_owned(),
                 range: declaration.name_range.clone(),
                 message: ModuleIdentityError::PathByteLimit.to_string(),
             });
         }
-        let mut module = parent.to_vec();
-        module.push(name.clone());
-        let child_directory = path::join(directory, name, file)?;
-        if let Some(block) = &declaration.inline {
-            self.reserve(&module, file)?;
-            self.items(block, &module, file, &child_directory)?;
+        let directory = path::join(directory, name, file)?;
+        let content = if let Some(block) = &declaration.inline {
+            ChildContent::Inline(block)
         } else {
-            let flat = format!("{child_directory}.kgr");
-            let nested = format!("{child_directory}/mod.kgr");
-            match (self.read(&flat)?, self.read(&nested)?) {
-                (Some(source), None) => self.file(module, &flat, &child_directory, source)?,
-                (None, Some(source)) => self.file(module, &nested, &child_directory, source)?,
+            let flat = format!("{directory}.kgr");
+            let nested = format!("{directory}/mod.kgr");
+            let (file, source) = match (
+                input.read(&flat, limit, cancel)?,
+                input.read(&nested, limit, cancel)?,
+            ) {
+                (Some(source), None) => (flat, source),
+                (None, Some(source)) => (nested, source),
                 (Some(_), Some(_)) => {
                     return Err(PackageError::input(
                         file,
@@ -560,10 +655,24 @@ impl<T: SourceInput> Loader<'_, T> {
                         format!("missing module {name}: expected {flat} or {nested}"),
                     ));
                 }
-            }
-        }
-        Ok(())
+            };
+            let parsed = (prepare && source.text.len() <= limit)
+                .then(|| inspect_parse(&source, cancel))
+                .transpose()?;
+            ChildContent::External(file, source, parsed)
+        };
+        Ok(Child {
+            name,
+            directory,
+            content,
+        })
     }
+}
+
+fn inspect_parse(source: &SourceText, cancel: &CancellationToken) -> Result<Parse, PackageError> {
+    let _stage = observe::span("input.parse");
+    let captured = SourceFile::new(&source.origin, source.text.as_ref());
+    Ok(parse(&captured, ParseOptions::default(), cancel)?)
 }
 
 #[cfg(test)]

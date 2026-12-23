@@ -10,7 +10,7 @@ use crate::{
 use kagari::engine::source::driver::Driver;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
-use std::{fs, thread};
+use std::{fs, num::NonZeroUsize, thread};
 
 #[test]
 fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() {
@@ -26,7 +26,11 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let kind = ArtifactKind::Package;
     let encode = || Delivery::project(inputs, &artifact, kind, cancel).unwrap();
     let target = Target::open(&workspace, None, script).unwrap();
-    let begin = || target.begin(inputs, kind, cancel).unwrap();
+    let begin = || {
+        target
+            .begin(inputs, kind, NonZeroUsize::MIN, cancel)
+            .unwrap()
+    };
     let root = inputs.root().family.package_id();
     let frames = |bytes| Some(Sessions::from([(root.clone(), bytes)]));
     let history_path = |target: &Target| {
@@ -209,7 +213,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .unwrap()
         .unwrap();
     let mut app = target
-        .begin(inputs, ArtifactKind::Application, cancel)
+        .begin(inputs, ArtifactKind::Application, NonZeroUsize::MIN, cancel)
         .unwrap();
     assert_eq!(app.sessions(cancel).unwrap()[&root], [vec![5], vec![6]]);
     assert_eq!(fs::read(&manifest).unwrap(), committed);
@@ -243,7 +247,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         script,
     )
     .unwrap();
-    let mut ticket = peer.begin(inputs, kind, cancel).unwrap();
+    let mut ticket = peer.begin(inputs, kind, NonZeroUsize::MIN, cancel).unwrap();
     ticket.sessions(cancel).unwrap();
     let foreign = history_path(&peer);
     let receipt = foreign
@@ -256,7 +260,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .unwrap();
     // Even a well-formed copy from the other workspace is ineligible.
     fs::write(&foreign, saved).unwrap();
-    let mut mismatched = peer.begin(inputs, kind, cancel).unwrap();
+    let mut mismatched = peer.begin(inputs, kind, NonZeroUsize::MIN, cancel).unwrap();
     assert!(mismatched.sessions(cancel).unwrap()[&root].is_empty());
     fs::remove_file(receipt).unwrap();
     fs::write(&foreign, b"unclaimed").unwrap();
@@ -284,6 +288,8 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     );
     assert!(!history.exists());
     assert_eq!(fs::read(foreign).unwrap(), b"unclaimed");
-    before.verify(kind, cancel).unwrap();
+    before
+        .verify(kind, None, NonZeroUsize::MIN, cancel)
+        .unwrap();
     assert_eq!(fs::read(output).unwrap(), before.root);
 }

@@ -14,8 +14,12 @@ use crate::{
 use blake3::{Hasher, hash};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::{
-    artifact::CompactArtifact, patch::Directory, verify::VerifiedCompactProgram,
+    artifact::{CompactArtifact, verify_delivery},
+    patch::Directory,
+    verify::VerifiedCompactProgram,
 };
+
+use std::num::NonZeroUsize;
 
 /// A previously committed, exact delivery and its matching private input record.
 /// No field may come from an untrusted supplier.
@@ -23,6 +27,7 @@ use kagari_bytecode::{
 pub struct Previous<'a> {
     /// Storage budget for the next private record, including its binding.
     pub limit: Option<usize>,
+    pub jobs: Option<NonZeroUsize>,
     pub inputs: &'a [u8],
     pub root: &'a [u8],
     pub dependencies: &'a [&'a [u8]],
@@ -109,14 +114,14 @@ fn try_edit(
     let cancel = &options.cancel;
     observe::count("reuse.changed", edits.changes.changed.len());
     let _stage = observe::span("reuse.admit");
-    let artifact =
-        CompactArtifact::from_bytes_with_dependencies(previous.root, previous.dependencies, cancel)
-            .ok()?;
+    let jobs = previous.jobs.unwrap_or(NonZeroUsize::MIN);
+    let (_, product) = verify_delivery(previous.root, previous.dependencies, jobs, cancel).ok()?;
+    let artifact = CompactArtifact::from_verified(product, cancel).ok()?;
     if &binding(&artifact, cancel)? != seal {
         return None;
     }
-    let (verified, source) = artifact.into_parts();
-    if source.is_some() || verified.program().overflow != options.overflow {
+    let (verified, _) = artifact.into_parts();
+    if verified.program().overflow != options.overflow {
         return None;
     }
     let base = Directory::new(&verified, cancel).ok()??;
@@ -151,7 +156,7 @@ fn try_edit(
         &edits.documents,
         cancel,
     )?;
-    let result = VerifiedCompactProgram::new(raw, cancel).ok()?;
+    let result = VerifiedCompactProgram::with_jobs(raw, jobs, cancel).ok()?;
     observe::count("reuse.functions", reused);
     Some(result)
 }

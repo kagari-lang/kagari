@@ -550,6 +550,16 @@ fn load_keeps_wire_bounds_and_independent_verification() {
     let raw = encode_unverified(&program, &cancel).unwrap();
     let executable = framing::decode(&raw).unwrap().0;
     let invalid = framing::encode(executable.to_vec(), Some(&package), &cancel).unwrap();
+    // The same suppliers, signatures and metadata do not cover changed words.
+    assert!(matches!(
+        loaded.verify_export(&invalid, &[], &cancel),
+        Err(CompactArtifactError::Verification(
+            VerifyError::InvalidProduct {
+                reason: "return does not match signature",
+                ..
+            }
+        ))
+    ));
     assert!(matches!(
         CompactArtifact::from_bytes(&invalid, &cancel),
         Err(CompactArtifactError::Verification(

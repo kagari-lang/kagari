@@ -4,7 +4,7 @@ use super::{SourceSession, inputs::source_error};
 use crate::{CompileResult, module::HostContract};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_hir::host_declarations::Evidence;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroUsize};
 
 impl SourceSession {
     /// Capture the editor-visible part of installed and imported Host contracts.
@@ -45,7 +45,7 @@ impl SourceSession {
                 .module(&root)
                 .ok_or_else(|| source_error(format!("missing Host contract root {root}")))?;
             let checked = verifier.compile_snapshot(source.clone(), file.id(), cancel)?;
-            checked.compilation_input(cancel)?;
+            checked.compilation_input(NonZeroUsize::MIN, cancel)?;
         }
         self.source_providers = providers;
         Ok(())

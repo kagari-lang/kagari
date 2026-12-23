@@ -1805,6 +1805,82 @@ Both returned 1,526,563,063 at entry. The broad check changed from
 0.76 ms and the broad calls 56.29 and 56.06 ms. These execution samples
 are separate from the compile measurements.
 
+### Cross-process preparation and verification
+
+Use the [same split 1M protocol](#cross-build-function-reuse) and
+`054317b79` as control. Windows x64 i9-12900K, 64 GiB, rustc 1.100.1
+MSVC, default Cargo release kg, mimalloc, dev scripts, 24 workers,
+offline, warm filesystem, fresh process per operation. Each sequence
+starts with a new target. Run incremental app build, repeat unchanged,
+edit the dependency, build incrementally, then force build and check.
+Times include process startup and teardown. Peak is process working set.
+The following are single traced runs including the primed error control.
+
+| Operation | Before / after wall s | Before / after CPU s | Before / after peak MiB |
+| --- | ---: | ---: | ---: |
+| Empty target, 11 | 15.622 / 12.828 | 121.234 / 116.203 | 4,080 / 4,093 |
+| Exact hit, 11 | 2.340 / 1.012 | 2.266 / 4.438 | 832 / 857 |
+| Dependency edit, 19 | 9.166 / 5.770 | 58.812 / 54.609 | 3,076 / 3,120 |
+| Forced build, 19 | 15.611 / 12.511 | 123.594 / 110.203 | 4,088 / 4,081 |
+| Forced check, 19 | 4.988 / 3.813 | 60.531 / 54.578 | 1,387 / 1,391 |
+| Primed check, E0229 | 4.615 / 3.640 | 54.203 / 49.344 | 1,406 / 1,415 |
+
+On the edit, discovery of 2,435 files fell from 1.091 to 0.431 s.
+Parallel reads and parsing trade extra CPU on exact hits for latency.
+A hit still reads actual input bytes. The check path transfers the
+discovery parses. An incremental miss parses the captured text again.
+Analysis took 0.750 / 0.795 s, checking 2.471 / 2.182 s and checking
+the completed evidence for compilation 0.754 / 0.099 s. All 44,192
+selected function checks still ran. Temporary spans on the earlier
+build found about 43 ms of aggregate body preparation against 36.74 s
+in direct checking and 14.08 s across 5,225 retries. These are worker
+times. A single-worker Windows main-thread sample also identified
+completion traversal. Consume the existing normalized operand result
+where possible. This does not eliminate inference or retries.
+
+Admission of the previous product took 1.215 / 0.622 s, assembly and
+verification of the changed graph 0.697 / 0.186 s and independent
+delivery checks 1.118 / 0.280 s. These spans include verification.
+Total Compact verification across stages fell from 2.211 to 0.341 s.
+Only the fresh export could transfer a proof after decoding and linking
+(29 ms graph comparison, no fallback). Both versions reused 71,508
+functions and lowered one. A wider literal and reversal took 5.663
+and 5.690 s on the new path.
+
+Disable tracing and alternate binaries in old, new, new, old order.
+Two observations per binary per operation, arithmetic means below.
+
+| Operation | Before / after wall s | Wall reduction | Before / after CPU s | Before / after peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Empty target | 15.185 / 12.120 | 20.2% | 119.30 / 113.07 | 4,084 / 4,101 |
+| Exact hit | 2.240 / 0.977 | 56.4% | 2.21 / 3.96 | 843 / 856 |
+| Dependency edit | 8.904 / 5.496 | 38.3% | 58.26 / 54.51 | 3,071 / 3,135 |
+| Forced build | 14.922 / 11.819 | 20.8% | 118.38 / 109.39 | 4,082 / 4,088 |
+| Forced check | 4.745 / 3.765 | 20.7% | 61.03 / 53.95 | 1,387 / 1,394 |
+
+Every untraced KAPP matched the corresponding traced control byte for
+byte. The widened literal, reversal and error JSON also matched. Run
+the original and edited KAPP independently without sources using the
+release `mega_scale artifact FILE --broad` VM control, JIT disabled.
+Both returned checksum 1,526,563,063. The broad result moved from
+563,366,227,646 to 563,366,227,662. Execution is outside build timing.
+On the traced exact hit, discovery fell from 1.103 to 0.438 s and
+delivery checks from 1.090 to 0.429 s. The same 4,874 candidate reads
+took 0.527 / 3.647 s summed across workers, including overlapping waits.
+This does not isolate thread startup from filesystem contention. Exact
+hit CPU rose by 79% untraced. The edit peak rose by 63 MiB on average.
+The highest new empty-target process alone reached 4,103 MiB, exceeding
+the 4 GiB process-tree goal. These samples cannot establish a latency
+distribution or acceptance of the 2 s edit or 10M targets.
+
+Repeat just the untraced exact hit on the primed edited target with
+`--jobs` 1, 4, 8, 12, 24 and back in reverse order. Mean wall times
+were 2.141, 1.195, 1.058, 1.040 and 0.954 s respectively. Mean CPU
+times were 2.039, 2.563, 2.875, 2.954 and 3.985 s. All ten KAPP files
+matched the forced build. Going from 12 to 24 saved 86 ms at about
+one extra CPU second. Keep the request budget in control. This is a
+single filesystem and a full hit, insufficient to choose a global cap.
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

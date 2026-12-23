@@ -21,7 +21,7 @@ use kagari_compiler::{
     },
 };
 use kagari_source::source::SourceFile;
-use std::collections::HashSet;
+use std::{collections::HashSet, num::NonZeroUsize};
 
 /// A detached producer has the source baseline. The installation receives only
 /// the stripped package and an independently encoded patch.
@@ -37,7 +37,9 @@ fn stripped_change(
         .compile_source(SourceFile::new(URI, before))
         .unwrap();
     let options = ArtifactOptions::default().lowering;
-    let admitted = initial.compilation_input(cancel).unwrap();
+    let admitted = initial
+        .compilation_input(NonZeroUsize::MIN, cancel)
+        .unwrap();
     let baseline = admitted.baseline(cancel).unwrap();
     let mir = lower_program(&admitted, &options).unwrap();
     let draft = emit_with_level(&mir, options.optimization.level, cancel).unwrap();

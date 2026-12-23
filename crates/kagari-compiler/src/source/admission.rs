@@ -35,7 +35,7 @@ use kagari_sema::{
     program::{CheckedProgram, exports::ProgramExports},
 };
 use rpds::{HashTrieMapSync, VectorSync};
-use std::{collections::BTreeSet, ops::Deref, sync::Arc};
+use std::{collections::BTreeSet, num::NonZeroUsize, ops::Deref, sync::Arc};
 
 /// Failure to prepare checked source and independent provider evidence for lowering.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,6 +297,17 @@ impl<'a> CheckedCompilation<'a> {
         evidence: impl IntoIterator<Item = (&'e ModuleIdentity, &'e ExecutableModule)>,
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
+        Self::from_exact_provider_evidence_with_jobs(program, evidence, NonZeroUsize::MIN, cancel)
+    }
+
+    /// Admit the same exact inputs using this compilation's worker budget.
+    #[doc(hidden)]
+    pub fn from_exact_provider_evidence_with_jobs<'e>(
+        program: &'a CheckedProgram,
+        evidence: impl IntoIterator<Item = (&'e ModuleIdentity, &'e ExecutableModule)>,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         let _stage = observe::span("compiler.admit");
         let mut providers = HashMap::default();
@@ -311,7 +322,7 @@ impl<'a> CheckedCompilation<'a> {
                 return Err(AdmissionError::InvalidModule("duplicate provider owner"));
             }
         }
-        let sources = CheckedSourceModule::for_program(program, cancel)?;
+        let sources = CheckedSourceModule::for_program_with_jobs(program, jobs, cancel)?;
         let mut modules = Vec::with_capacity(sources.len());
         let mut by_identity = HashMap::default();
         for source in sources {

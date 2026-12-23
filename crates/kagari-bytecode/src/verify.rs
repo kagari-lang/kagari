@@ -40,6 +40,7 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     observe,
+    parallel::try_for_each_ordered,
 };
 use kagari_exec::{
     abi::representation::SlotType,
@@ -49,7 +50,8 @@ use kagari_exec::{
 use kagari_types::ty::Ty;
 use std::{
     collections::{HashMap, HashSet},
-    fmt,
+    fmt, mem,
+    num::NonZeroUsize,
     sync::Arc,
 };
 use thiserror::Error;
@@ -365,7 +367,8 @@ struct Admission {
 impl Admission {
     fn collect(
         catalog: catalog::AdmittedCatalog<'_>,
-        decoded: Option<Vec<Vec<DecodedInstruction>>>,
+        mut decoded: Option<Vec<Vec<DecodedInstruction>>>,
+        jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
         let catalog::AdmittedCatalog {
@@ -374,26 +377,52 @@ impl Admission {
         } = catalog;
         let program = graph.program;
         let closures = closures::collect(program, decoded.as_deref(), cancel)?;
-        let mut decoded = decoded.map(Vec::into_iter);
         let product = Product::new(graph, &closures, &vtable_abis);
         let mut bodies = allocate(program.functions.len(), "verified bodies")?;
-        let mut diagnostics = Diagnostics::from_program(program, cancel)?;
-        for (index, body) in program.functions.iter().enumerate() {
-            cancel.check().map_err(|_| VerifyError::Cancelled)?;
-            let mut budget = Budget::for_body(body, cancel);
-            let instructions = decoded.as_mut().and_then(Iterator::next);
-            let watched = diagnostics == Diagnostics::Complete;
-            bodies.push(
-                verify_function(&product, index, instructions, &mut diagnostics, &mut budget)
-                    .map_err(|error| error.at(Record::Function(index)))?,
-            );
-            if watched && diagnostics != Diagnostics::Complete {
-                for verified in &mut bodies {
-                    budget.check()?;
-                    for park in &mut verified.park_liveness {
-                        budget.check()?;
-                        park.watched = None;
-                    }
+        let initial = Diagnostics::from_program(program, cancel)?;
+        let mut diagnostics = initial;
+        // Bodies own their execution and optional watch budgets. Amortize
+        // ordered handoff over a slice of adjacent functions.
+        const GROUP: usize = 128;
+        let mut instructions = decoded.as_deref_mut().unwrap_or_default().chunks_mut(GROUP);
+        let groups = program
+            .functions
+            .chunks(GROUP)
+            .enumerate()
+            .map(|(batch, chunk)| (batch, chunk, instructions.next()));
+        try_for_each_ordered(
+            jobs,
+            groups,
+            |scratch: &mut Option<Diagnostics>, (batch, chunk, mut prior)| {
+                // Each worker claims groups in increasing order. A downgrade
+                // already seen here applies to every later group it claims.
+                let state = scratch.get_or_insert(initial);
+                let mut results = allocate(chunk.len(), "verified bodies")?;
+                for (offset, body) in chunk.iter().enumerate() {
+                    cancel.check().map_err(|_| VerifyError::Cancelled)?;
+                    let index = batch * GROUP + offset;
+                    let mut budget = Budget::for_body(body, cancel);
+                    let words = prior.as_deref_mut().map(|p| mem::take(&mut p[offset]));
+                    results.push(
+                        verify_function(&product, index, words, state, &mut budget)
+                            .map_err(|error| error.at(Record::Function(index)))?,
+                    );
+                }
+                Ok((*state, results))
+            },
+            |(state, results)| {
+                diagnostics = diagnostics.max(state);
+                bodies.extend(results);
+                Ok(())
+            },
+        )?;
+        // One rejected watch strips the optional masks from every group.
+        if diagnostics != Diagnostics::Complete {
+            for body in &mut bodies {
+                cancel.check().map_err(|_| VerifyError::Cancelled)?;
+                for park in &mut body.park_liveness {
+                    cancel.check().map_err(|_| VerifyError::Cancelled)?;
+                    park.watched = None;
                 }
             }
         }
@@ -455,7 +484,7 @@ pub(crate) fn verify_patch(
         decoded.len() == program.functions.len(),
         "patch body directory",
     )?;
-    let admission = Admission::collect(catalog, Some(decoded), cancel)?;
+    let admission = Admission::collect(catalog, Some(decoded), NonZeroUsize::MIN, cancel)?;
     Rule::Type.require(admission.sections.reload, "patch evidence")?;
     VerifiedCompactProgram::assemble(program, admission, storage, cancel)
 }
@@ -465,10 +494,20 @@ impl VerifiedCompactProgram {
     /// evidence. Returns an error for invalid or unsupported products, exhausted
     /// verification limits, or cancellation.
     pub fn new(program: CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
+        Self::with_jobs(program, NonZeroUsize::MIN, cancel)
+    }
+
+    /// Verify independent bodies in parallel after closing their shared directory.
+    /// The first error is always chosen in program order.
+    pub fn with_jobs(
+        program: CompactProgram,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> Result<Self, VerifyError> {
         let _stage = observe::span("compact.verify");
         observe::count("compact.verify_slots", program.functions.len());
         let catalog = catalog::verify_product(&program, None, cancel)?;
-        let admission = Admission::collect(catalog, None, cancel)?;
+        let admission = Admission::collect(catalog, None, jobs, cancel)?;
         Self::assemble(program, admission, StorageLayouts::default(), cancel)
     }
 

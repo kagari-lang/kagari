@@ -31,7 +31,7 @@ impl Ticket<'_> {
             };
             pair
         };
-        if delivery.verify(self.kind, cancel).is_err() {
+        if delivery.verify(self.kind, None, self.jobs, cancel).is_err() {
             check(cancel)?;
             return Ok(None);
         }

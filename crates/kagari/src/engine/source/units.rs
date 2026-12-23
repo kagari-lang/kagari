@@ -34,6 +34,7 @@ use kagari_types::arithmetic::OverflowPolicy;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
     sync::Arc,
 };
 
@@ -163,7 +164,7 @@ impl LibraryUnit {
 
 fn project(checked: &CheckedModule, cancel: &CancellationToken) -> CompileResult<Projection> {
     let _stage = observe::span("pairs.project");
-    let compilation = checked.compilation_input(cancel)?;
+    let compilation = checked.compilation_input(NonZeroUsize::MIN, cancel)?;
     unit::project(&compilation, checked.module_identity().package(), cancel)
         .map_err(projection_error)
 }

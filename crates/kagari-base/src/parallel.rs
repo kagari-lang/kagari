@@ -32,6 +32,15 @@ fn enter<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// Maximum number of concurrent tasks for sizing one batch of worker scratch.
+/// Actual participation can be lower when helper creation fails.
+pub fn worker_count(jobs: NonZeroUsize, tasks: usize) -> usize {
+    if IN_WORKER.get() || cfg!(target_family = "wasm") {
+        return tasks.min(1);
+    }
+    jobs.get().min(tasks).min(MAX_WORKERS)
+}
+
 /// Drain up to `tasks` independent jobs with at most `jobs` workers, including
 /// the caller. Returns one result per worker, caller first. No work runs for
 /// zero tasks. Each worker must claim work until the shared queue is exhausted.
@@ -48,8 +57,8 @@ pub fn run_workers<T: Send>(
     if tasks == 0 {
         return Vec::new();
     }
-    let workers = jobs.get().min(tasks).min(MAX_WORKERS);
-    if workers == 1 || IN_WORKER.get() || cfg!(target_family = "wasm") {
+    let workers = worker_count(jobs, tasks);
+    if workers == 1 {
         return vec![enter(&work)];
     }
     scope(|scope| {

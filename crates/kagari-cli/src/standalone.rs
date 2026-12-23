@@ -12,6 +12,7 @@ use self::{
 use std::{
     collections::BTreeMap,
     env,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -324,7 +325,7 @@ impl Compiler {
                     names,
                     cancel,
                 )?;
-                delivery.verify(kind, cancel)?;
+                delivery.verify(kind, Some(&artifact), NonZeroUsize::MIN, cancel)?;
                 products.add_delivery(output, path, delivery);
             }
         }

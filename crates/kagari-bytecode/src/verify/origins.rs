@@ -14,7 +14,8 @@ use std::{iter, ops::Range};
 /// Invalid framing is rejected by the reader. Invalid static diagnostic
 /// contents discard the diagnostic payload, and failure to prove a
 /// structurally valid watch discards watches only.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Declaration order is increasing loss across independently checked groups.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Diagnostics {
     Complete,
     OriginsOnly,

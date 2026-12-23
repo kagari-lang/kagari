@@ -15,7 +15,7 @@ use kagari_base::{
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_syntax::parser::{Parse, ParseOptions, parse};
 use rstest::rstest;
-use std::{fs, sync::Arc};
+use std::{fs, num::NonZeroUsize, sync::Arc};
 use support::{link_directory, scratch};
 
 #[test]
@@ -231,13 +231,60 @@ fn filesystem_and_unattributed_virtual_inputs_discover_the_same_module_tree() {
     for (name, text) in files {
         fs::write(root.join(name), text).unwrap();
     }
-    let provider = FilesystemSources::new(&root).unwrap();
+    let mut provider = FilesystemSources::new(&root).unwrap();
     let disk =
         ModuleTree::load(&provider, "src/lib.kgr", ModuleLimits::default(), &cancel).unwrap();
     assert_eq!(virtual_tree.modules, disk.modules);
     for (name, source) in &virtual_tree.files {
         assert_eq!(source.text, disk.files[name].text);
     }
+    // An earlier missing grandchild must precede later sibling failures,
+    // independent of read completion order. Bad syntax still hides children.
+    fs::write(
+        root.join("src/lib.kgr"),
+        (0..16)
+            .map(|n| format!("mod sibling{n};\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    fs::write(root.join("src/sibling0.kgr"), "mod first;").unwrap();
+    fs::write(root.join("src/sibling2.kgr"), "mod hidden; fn bad(").unwrap();
+    let capture = |reader: &FilesystemSources| {
+        ModuleDiscovery::load(reader, "src/lib.kgr", ModuleLimits::default(), &cancel).unwrap()
+    };
+    let serial = capture(&provider);
+    provider.set_jobs(NonZeroUsize::new(4).unwrap());
+    let parallel = capture(&provider);
+    assert_eq!(parallel.errors().len(), 15);
+    assert!(
+        parallel.errors()[0]
+            .to_string()
+            .contains("missing module first")
+    );
+    assert_eq!(parallel.diagnostics().len(), 1);
+    assert_eq!(
+        parallel
+            .errors()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        serial
+            .errors()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    );
+    provider.collect_parses();
+    fs::write(root.join("src/lib.kgr"), "mod data;\n".repeat(12)).unwrap();
+    let repeated = capture(&provider);
+    assert_eq!(repeated.errors().len(), 11);
+    assert!(
+        repeated
+            .errors()
+            .iter()
+            .all(|e| e.to_string().contains("duplicate module data"))
+    );
+    assert_eq!(provider.take_parses().len(), 2);
     assert!(provider.canonical_path("../outside").is_err());
     assert!(
         ModuleTree::load(

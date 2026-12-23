@@ -67,7 +67,7 @@ impl CompactProgram {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactModule {
     pub identity: ModuleIdentity,
     /// F4 directory owner when a local name encodes a separate installed
@@ -119,7 +119,7 @@ pub enum CompactTarget {
     Native(Row),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactFunction {
     /// `declaration.module()` identifies the owning module and its local tables.
     pub identity: ConcreteFunctionIdentity,

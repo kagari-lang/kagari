@@ -349,7 +349,9 @@ impl<'a> BodyChecker<'a> {
         self.infer_expr_type_expected(expr_id, env, None)
     }
 
-    /// Applies source context and the depth bound, computes an expression type, and records its semantic fact.
+    /// Normalizes a non-completing expression to Never before constraints.
+    /// A caller deciding whether that operand produced a value can consume
+    /// the result directly. Loop exits still require the full control walk.
     pub(super) fn infer_expr_type_expected(
         &mut self,
         expr_id: ExprId,
@@ -409,6 +411,28 @@ impl<'a> BodyChecker<'a> {
         self.type_table.insert_expr(expr_id, result.clone());
         self.inference_depth -= 1;
         result
+    }
+
+    /// Use the normalized type from immediate operand inference. Recovery
+    /// can return Unknown before visiting the subtree (e.g. depth exhaustion).
+    fn operand_completes(&mut self, id: ExprId, ty: &Ty) -> bool {
+        if self.cancelled() {
+            return false;
+        }
+        if matches!(ty.kind(), TyKind::Unknown) {
+            return completion::expr_can_complete(
+                &self.lowered.module,
+                self.names,
+                self.type_table,
+                id,
+                self.cancel,
+            )
+            .unwrap_or_else(|_| {
+                self.stopped = true;
+                false
+            });
+        }
+        !ty.is_never()
     }
 
     fn infer_expr_type_expected_inner(
@@ -525,17 +549,7 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     Protocol::Display
                 };
-                let completes = completion::expr_can_complete(
-                    &self.lowered.module,
-                    self.names,
-                    self.type_table,
-                    *expr,
-                    self.cancel,
-                )
-                .unwrap_or_else(|_| {
-                    self.stopped = true;
-                    false
-                });
+                let completes = self.operand_completes(*expr, &ty);
                 if completes
                     && self
                         .aggregates
@@ -562,17 +576,7 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Cast { expr, target } => {
                 let input = self.infer_expr_type(*expr, env);
                 let output = self.annotation(*target);
-                let completes = completion::expr_can_complete(
-                    &self.lowered.module,
-                    self.names,
-                    self.type_table,
-                    *expr,
-                    self.cancel,
-                )
-                .unwrap_or_else(|_| {
-                    self.stopped = true;
-                    false
-                });
+                let completes = self.operand_completes(*expr, &input);
                 if completes
                     && !matches!(
                         (input).kind(),
@@ -659,15 +663,7 @@ impl<'a> BodyChecker<'a> {
             }
             ExprKind::Field { receiver, name } => {
                 let receiver_ty = self.infer_expr_type(*receiver, env);
-                let Ok(completes) = completion::expr_can_complete(
-                    &self.lowered.module,
-                    self.names,
-                    self.type_table,
-                    *receiver,
-                    self.cancel,
-                ) else {
-                    return Ty::unknown();
-                };
+                let completes = self.operand_completes(*receiver, &receiver_ty);
                 if name.is_empty() {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::ExpectedFieldName)

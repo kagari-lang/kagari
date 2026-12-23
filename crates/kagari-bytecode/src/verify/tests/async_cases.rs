@@ -1,12 +1,11 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::{
-    program::{CompactFunction, CompactProgram, DebugLocal, Origin, PcOrigin},
     program::{
-        ModuleRef,
+        CompactFunction, CompactProgram, DebugLocal, ModuleRef, Origin, PcOrigin,
         contract::{BodyRole, Key, Layout, ServiceRole, Shape},
     },
     verify::{
-        VerifiedCompactProgram, VerifyError,
+        Record, Site, VerifiedCompactProgram, VerifyError,
         operands::{Outgoing, Slot},
     },
     word::{Opcode, Operands, ResultSlot, encode},
@@ -25,7 +24,7 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
-use std::assert_matches;
+use std::{assert_matches, num::NonZeroUsize};
 
 #[test]
 fn capture_bank_is_independent_of_signature_expansion() {
@@ -501,8 +500,51 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         slot: 0,
         pcs: pc..pc + 1,
     });
+    // Keep the failed watch in a later worker group, after the parked body.
+    for index in 0..160 {
+        let mut padding = late.clone();
+        padding.debug.locals.clear();
+        padding.identity.declaration = DefinitionId::root(program.modules[0].identity.clone())
+            .unwrap()
+            .child(DefinitionKind::Function, &format!("padding{index}"), 0)
+            .unwrap();
+        with_late_failure.functions.push(padding);
+    }
     with_late_failure.functions.push(late);
-    let late_watch = admit(&with_late_failure);
+    install_futures(&mut with_late_failure);
+    // Both groups fail after decoding. The short second group may finish
+    // first, but neither the winning error nor its PC can depend on that.
+    let mut invalid = with_late_failure.clone();
+    for index in [112, 140] {
+        invalid.functions[index].words[0] = encode(Opcode::ReturnScalar, Operands::A { a: 0 })
+            .unwrap()
+            .as_words()[0];
+    }
+    let token = CancellationToken::default();
+    let first_error = VerifiedCompactProgram::new(invalid.clone(), &token)
+        .err()
+        .unwrap();
+    assert_matches!(
+        first_error,
+        VerifyError::InvalidProduct {
+            site: Site {
+                record: Record::Function(112),
+                pc: Some(0)
+            },
+            reason: "return does not match signature",
+            ..
+        }
+    );
+    assert_eq!(
+        VerifiedCompactProgram::with_jobs(invalid, NonZeroUsize::new(4).unwrap(), &token).err(),
+        Some(first_error)
+    );
+    let late_watch = VerifiedCompactProgram::with_jobs(
+        with_late_failure,
+        NonZeroUsize::new(4).unwrap(),
+        &CancellationToken::default(),
+    )
+    .unwrap();
     assert!(late_watch.program().functions[0].debug.locals.is_empty());
     assert_eq!(
         late_watch.program().functions[0].debug.origins,
