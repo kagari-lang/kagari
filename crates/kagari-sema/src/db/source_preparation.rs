@@ -116,19 +116,20 @@ pub(super) fn prepare(
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
     let _stage = observe::span("syntax.prepare");
-    let files = prepare_active_sources(preparer, cache, sources, cancel);
-    cache.finish_prepare(sources.files().count());
+    let files = prepare_active_sources(preparer, cache, sources, sources.files(), cancel);
+    cache.finish_prepare(sources.files().len());
     files
 }
 
-fn prepare_active_sources(
+pub(super) fn prepare_active_sources<'a>(
     mut preparer: SourcePreparer<'_>,
     cache: &mut SourceCache,
     sources: &SourceSnapshot,
+    selected: impl Iterator<Item = &'a Arc<SourceFile>>,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
     let mut files = BTreeMap::new();
-    for source in sources.files() {
+    for source in selected {
         if let Some(prior) = preparer.prior
             && prior.inputs.parse_limits() == preparer.limits
             && let Some(logical) = prior.documents.get(&source.id())

@@ -94,9 +94,9 @@ impl SourceDatabase {
             let files = Arc::make_mut(&mut self.snapshot.files);
             for (id, file) in changes {
                 if let Some(file) = file {
-                    files.insert(id, file);
+                    files.insert_mut(id, file);
                 } else {
-                    files.remove(&id);
+                    files.remove_mut(&id);
                 }
             }
             self.snapshot.revision = revision;

@@ -1,7 +1,7 @@
 //! Runtime static contracts projected from checked declaration signatures.
 
 use crate::{
-    db::signatures::SignedModule,
+    db::{edits::Rows, signatures::SignedModule},
     declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
 };
@@ -14,9 +14,7 @@ use kagari_hir::{
     hir::writeability::Writeability,
     imports::{SourceDeclRef, SourceItem},
 };
-use kagari_source::identity::FileId;
 use kagari_types::ty::Ty;
-use std::collections::BTreeMap;
 
 /// A canonical foreign runtime cell contract; importing never evaluates its initializer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +42,7 @@ impl ImportedStatics {
     }
 
     pub(crate) fn bindings(
-        modules: &BTreeMap<FileId, SignedModule>,
+        modules: &Rows<SignedModule>,
         sources: impl Iterator<Item = SourceDeclRef>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {

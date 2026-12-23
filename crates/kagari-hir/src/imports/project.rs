@@ -3,24 +3,32 @@
 
 use crate::{
     collections::{HashMap, HashSet},
-    hir::ids::{LoweringId, VariantId},
+    hir::{
+        ids::{LoweringId, VariantId},
+        item::function::FunctionKind,
+    },
     imports::{
         BindingCandidate, BindingOrigin, DirectiveResolution, ImportDirective, LocalName,
-        ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
+        ModuleGraph, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem,
+        SourceUnit,
         bindings::LookupOutcome,
         builder::{add_declarations, seed_namespaces, source_location},
-        catalog::{NamespaceCatalog, NamespaceTable},
+        catalog::{CatalogId, NamespaceCatalog, NamespaceTable},
+        declared::SourceDeclarations,
         participation,
         resolve::import_kind,
         scope::NameTable,
+        solver::ImportSolveError,
     },
     lower::LoweredModule,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
+    observe,
 };
-use std::{mem, sync::Arc};
+use kagari_source::{identity::FileId, source::SourceExtent};
+use std::{iter, mem, sync::Arc};
 
 pub(super) fn reuse(
     sources: &[&LoweredModule],
@@ -29,8 +37,8 @@ pub(super) fn reuse(
     cancel: &CancellationToken,
 ) -> Result<bool, Cancelled> {
     if old.packages != new.packages
-        || old.modules.len() != sources.len()
-        || new.modules.len() != sources.len()
+        || old.modules.size() != sources.len()
+        || new.modules.size() != sources.len()
     {
         return Ok(false);
     }
@@ -136,9 +144,9 @@ pub(super) fn reuse(
         if matches!(ns, NamespaceId::Module(_)) {
             let facts = projection.rebind(&old.source_facts[&prior], cancel)?;
             retained.names = facts.scope.clone();
-            new.source_facts.insert(prior, facts);
+            new.source_facts.insert_mut(prior, facts);
         }
-        new.namespaces.insert(ns, retained);
+        new.namespaces.insert_mut(ns, retained);
     }
 
     seed_namespaces(sources, new, cancel)?;
@@ -153,7 +161,7 @@ pub(super) fn reuse(
             .expect("seeded module");
         let facts =
             projection.project(module, &old.source_facts[&prior], &mut table.names, cancel)?;
-        new.source_facts.insert(unit, Arc::new(facts));
+        new.source_facts.insert_mut(unit, Arc::new(facts));
     }
     Ok(true)
 }
@@ -370,32 +378,6 @@ impl Projection {
         }
     }
 
-    fn touches(
-        &self,
-        binding: &BindingCandidate,
-        cancel: &CancellationToken,
-    ) -> Result<bool, Cancelled> {
-        if matches!(binding.origin, BindingOrigin::Declaration(_)) {
-            return Ok(false);
-        }
-        if self.units.contains_key(&binding.owner)
-            || binding
-                .resolution
-                .target()
-                .is_some_and(|target| self.units.contains_key(&owner(target)))
-            || matches!(binding.origin, BindingOrigin::Prelude(ns) if self.units.contains_key(&anchor(ns)))
-        {
-            return Ok(true);
-        }
-        for (id, _) in &binding.support {
-            cancel.check()?;
-            if self.units.contains_key(&id.unit) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     // A retained lowering keeps its local slots, directive IDs and sites.
     // Rebind only rows containing an address from a replaced lowering.
     fn rebind(
@@ -418,7 +400,7 @@ impl Projection {
                     .chain(&entry.implicit)
             }) {
                 cancel.check()?;
-                if self.touches(binding, cancel)? {
+                if binding_addresses(binding, cancel, |unit| self.units.contains_key(&unit))? {
                     affected = true;
                     break;
                 }
@@ -508,6 +490,17 @@ impl Projection {
                     .chain(&entry.globs)
                     .chain(&entry.implicit)
                 {
+                    // General preparation has already seeded package prefixes.
+                    // Direct edits rebuild only this declaration scope.
+                    if matches!(binding.origin, BindingOrigin::Package(_))
+                        && names.entry(name.as_str(), namespace).is_some_and(|row| {
+                            row.implicit
+                                .iter()
+                                .any(|b| matches!(b.origin, BindingOrigin::Package(_)))
+                        })
+                    {
+                        continue;
+                    }
                     if let Some(binding) = self.binding(binding, &directives) {
                         names.add(namespace, name.clone(), binding);
                     }
@@ -548,9 +541,8 @@ impl Projection {
                 *ns = self.namespace(*ns);
                 None
             }
-            BindingOrigin::Declaration(_)
-            | BindingOrigin::ModuleDeclaration { .. }
-            | BindingOrigin::Package(_) => return None,
+            BindingOrigin::Package(_) => None,
+            BindingOrigin::Declaration(_) | BindingOrigin::ModuleDeclaration { .. } => return None,
         };
         let mut resolution = old.resolution;
         self.outcome(&mut resolution);
@@ -570,4 +562,275 @@ impl Projection {
                 .collect(),
         })
     }
+}
+
+// Addresses, not semantic dependencies. A package hub may have thousands
+// of reachability edges but no import binding pointing at those modules.
+#[derive(Default, Debug)]
+pub(super) struct AddressReaders(HashMap<FileId, Vec<ModuleIdentity>>);
+
+impl AddressReaders {
+    pub(super) fn record(
+        &mut self,
+        name: &ModuleIdentity,
+        unit: SourceUnit,
+        catalog: &NamespaceCatalog,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let mut record = |target: SourceUnit| {
+            if target != unit {
+                let readers = self.0.entry(target.file).or_default();
+                if readers.last() != Some(name) {
+                    readers.push(name.clone());
+                }
+            }
+        };
+        let facts = &catalog.source_facts[&unit];
+        for slots in facts.scope.entries.values() {
+            cancel.check()?;
+            for binding in slots.iter().flat_map(|(_, entry)| {
+                entry
+                    .strong
+                    .iter()
+                    .chain(&entry.globs)
+                    .chain(&entry.implicit)
+            }) {
+                binding_addresses(binding, cancel, |source| {
+                    record(source);
+                    false
+                })?;
+            }
+        }
+        for directive in &facts.directives {
+            cancel.check()?;
+            for target in directive.resolution.targets() {
+                record(owner(target));
+            }
+        }
+        for source in &facts.foreign_sources {
+            cancel.check()?;
+            record(source.unit);
+        }
+        Ok(())
+    }
+}
+
+fn binding_addresses(
+    binding: &BindingCandidate,
+    cancel: &CancellationToken,
+    mut visit: impl FnMut(SourceUnit) -> bool,
+) -> Result<bool, Cancelled> {
+    if matches!(binding.origin, BindingOrigin::Declaration(_)) {
+        return Ok(false);
+    }
+    if visit(binding.owner)
+        || binding
+            .resolution
+            .target()
+            .is_some_and(|target| visit(owner(target)))
+        || matches!(binding.origin, BindingOrigin::Prelude(ns) if visit(anchor(ns)))
+    {
+        return Ok(true);
+    }
+    for (id, _) in &binding.support {
+        cancel.check()?;
+        if visit(id.unit) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl ModuleGraph {
+    /// Rebind exact lowering addresses after a verified executable-only edit.
+    /// The caller must supply all logical replacements with identical headers,
+    /// imports and participation. No declaration order or derive change is allowed.
+    /// Returns None if the graph cannot reuse its binding topology.
+    pub fn rebind_bodies<'a>(
+        &self,
+        replacements: impl IntoIterator<Item = (&'a LoweredModule, &'a LoweredModule)>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, ImportSolveError> {
+        let _stage = observe::span("hir.rebind_bodies");
+        cancel.check()?;
+        // A duplicate logical module cannot acquire a unique current address.
+        if self.catalog.modules.size() != self.catalog.source_facts.size() {
+            return Ok(None);
+        }
+        let mut graph = self.clone();
+        let next = Arc::make_mut(&mut graph.catalog);
+        next.id = CatalogId::fresh();
+        let mut units = HashMap::default();
+        let mut changed = Vec::new();
+        let mut readers = HashSet::default();
+        for (before, after) in replacements {
+            cancel.check()?;
+            let name = after.source.module_identity();
+            let Some(old) = self.catalog.source_unit(name) else {
+                return Ok(None);
+            };
+            if !old.matches(before, &self.catalog)
+                || old.file != after.source.id()
+                || self
+                    .catalog
+                    .source_declarations(&old)
+                    .is_none_or(|d| d.reordered_impls() || d.derived_impls().next().is_some())
+                || iter::successors(name.parent(), ModuleIdentity::parent)
+                    .any(|parent| self.catalog.installed_prefix(&parent).is_some())
+                || !self.catalog.source_facts[&old].diagnostics.is_empty()
+                || !same_headers(before, after, cancel)?
+                || !before.same_references(after, cancel)?
+            {
+                return Ok(None);
+            }
+            let new = SourceUnit::of(after, next.id);
+            if units.insert(old, new).is_some() {
+                return Ok(None);
+            }
+            let declarations = SourceDeclarations::collect(after, None, None, cancel)?;
+            next.replace_unit(old, new, Arc::new(declarations));
+            next.source_facts.remove_mut(&old);
+            next.namespaces.remove_mut(&NamespaceId::Module(old));
+            let headers = &before.module.headers;
+            let associated = headers
+                .structs
+                .iter()
+                .map(|item| SourceItem::Struct(item.id))
+                .chain(headers.enums.iter().map(|item| SourceItem::Enum(item.id)))
+                .chain(
+                    headers
+                        .native_types
+                        .iter()
+                        .map(|item| SourceItem::NativeType(item.id)),
+                );
+            for item in associated {
+                cancel.check()?;
+                next.namespaces
+                    .remove_mut(&NamespaceId::Associated(SourceDeclRef { unit: old, item }));
+            }
+            changed.push((old, new, after));
+            for reader in self.readers.0.get(&old.file).into_iter().flatten() {
+                cancel.check()?;
+                readers.insert(reader);
+            }
+        }
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        let projection = Projection { units };
+        observe::count("hir.replaced_units", changed.len());
+        for (old, new, module) in changed {
+            cancel.check()?;
+            let name = module.source.module_identity();
+            readers.remove(name);
+            add_declarations(next, module, cancel)?;
+            let table = next
+                .namespaces
+                .get_mut(&NamespaceId::Module(new))
+                .expect("new module");
+            let facts = Arc::new(projection.project(
+                module,
+                &self.catalog.source_facts[&old],
+                &mut table.names,
+                cancel,
+            )?);
+            next.source_facts.insert_mut(new, facts.clone());
+            let node = graph.nodes.get_mut(name).expect("edited node");
+            node.revision = new.revision;
+            node.imports = facts;
+        }
+        observe::count("hir.address_readers", readers.len());
+        for name in readers {
+            cancel.check()?;
+            let Some(unit) = next.source_unit(name) else {
+                return Ok(None);
+            };
+            let facts = projection.rebind(&self.catalog.source_facts[&unit], cancel)?;
+            next.namespaces
+                .get_mut(&NamespaceId::Module(unit))
+                .expect("reader")
+                .names = facts.scope.clone();
+            graph.nodes.get_mut(name).expect("reader node").imports = facts.clone();
+            next.source_facts.insert_mut(unit, facts);
+        }
+        Ok(Some(graph))
+    }
+}
+
+// A digest can reject a candidate cheaply. Acceptance additionally requires
+// identical authored text outside a single executable block, no local
+// declarations and the exact paths and implicit imports read by HIR.
+fn same_headers(
+    left: &LoweredModule,
+    right: &LoweredModule,
+    cancel: &CancellationToken,
+) -> Result<bool, Cancelled> {
+    if left.source.module_identity() != right.source.module_identity()
+        || left.source.copied_sources().next().is_some()
+        || right.source.copied_sources().next().is_some()
+    {
+        return Ok(false);
+    }
+    let a = left.source.text();
+    let b = right.source.text();
+    match (left.source.extent(), right.source.extent()) {
+        (SourceExtent::Inline { range: x, .. }, SourceExtent::Inline { range: y, .. }) => {
+            return Ok(a[x.start..x.end] == b[y.start..y.end]);
+        }
+        (SourceExtent::Whole, SourceExtent::Whole) => {}
+        _ => return Ok(false),
+    }
+    for headers in [&left.module.headers, &right.module.headers] {
+        if headers
+            .functions
+            .iter()
+            .any(|f| matches!(f.kind, FunctionKind::Local { .. }))
+            || headers.statics.iter().any(|s| s.owner.is_some())
+        {
+            return Ok(false);
+        }
+    }
+    // Compare both unchanged regions once, even for a file with many functions.
+    let (a_trim, b_trim) = (a.trim_start(), b.trim_start());
+    let prefix = a_trim
+        .bytes()
+        .zip(b_trim.bytes())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let suffix = a
+        .bytes()
+        .rev()
+        .zip(b.bytes().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    for f in &left.module.headers.functions {
+        cancel.check()?;
+        if f.kind != FunctionKind::User {
+            continue;
+        }
+        let Some(g) = right.module.headers.functions.get(f.id.index()) else {
+            return Ok(false);
+        };
+        let (Some(x), Some(y)) = (
+            left.module.function_body(f.id),
+            right.module.function_body(g.id),
+        ) else {
+            continue;
+        };
+        let x = left.module.block_span(x);
+        let y = right.module.block_span(y);
+        let Some(start) = x.start.checked_sub(a.len() - a_trim.len()) else {
+            return Ok(false);
+        };
+        let end = a.len() - x.end;
+        if start <= prefix
+            && end <= suffix
+            && g.kind == FunctionKind::User
+            && Some(start) == y.start.checked_sub(b.len() - b_trim.len())
+            && end == b.len() - y.end
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

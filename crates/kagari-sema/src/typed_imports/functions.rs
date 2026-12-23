@@ -1,21 +1,20 @@
 //! Imported call contracts are projections of independently checked signatures.
 
 use crate::{
-    aggregates::InherentMethodSignature, db::signatures::SignedModule, declarations::Declaration,
-    resolver::resolved::ResolvedName, semantic::signatures::TypedFunction,
+    aggregates::InherentMethodSignature,
+    db::{edits::Rows, signatures::SignedModule},
+    declarations::Declaration,
+    resolver::resolved::ResolvedName,
+    semantic::signatures::TypedFunction,
 };
 use kagari_hir::{
     collections::HashMap,
     imports::{SourceDeclRef, SourceItem},
 };
-use std::collections::BTreeMap;
 
-use {
-    kagari_base::{
-        cancellation::{CancellationToken, Cancelled},
-        identity::{DefinitionKind, definition::DefinitionId},
-    },
-    kagari_source::identity::FileId,
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 
 /// A canonical foreign function target and a projection of its independently checked signature.
@@ -75,7 +74,7 @@ pub struct ImportedFunctions {
 impl ImportedFunctions {
     /// Projects contracts for accessible sources from the matching signed project.
     pub(crate) fn bindings(
-        modules: &BTreeMap<FileId, SignedModule>,
+        modules: &Rows<SignedModule>,
         sources: impl Iterator<Item = SourceDeclRef>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
@@ -91,10 +90,7 @@ impl ImportedFunctions {
         Ok(result)
     }
 
-    fn resolve(
-        modules: &BTreeMap<FileId, SignedModule>,
-        target: &SourceDeclRef,
-    ) -> Option<ImportedFunction> {
+    fn resolve(modules: &Rows<SignedModule>, target: &SourceDeclRef) -> Option<ImportedFunction> {
         let SourceItem::Function(function) = target.item else {
             return None;
         };

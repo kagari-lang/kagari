@@ -1,5 +1,5 @@
 use crate::{
-    db::SemanticDb,
+    db::{ProjectView, SemanticDb},
     program::{ProgramCheckError, RootVerdict},
     tests::authored_sources,
 };
@@ -15,7 +15,7 @@ fn completed_root_follows_discard_imports_without_filtering_hidden_errors() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
     let mut db = SemanticDb::default();
-    let mut previous = None;
+    let mut previous: Option<ProjectView> = None;
     for (imports, errors) in [
         ("", 0),
         ("use admin as _;", 1),
@@ -123,7 +123,7 @@ fn coalesced_body_edits_preserve_other_errors_until_their_own_repair() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
     let mut db = SemanticDb::default();
-    let mut previous = None;
+    let mut previous: Option<ProjectView> = None;
     for (body, nested, other, errors) in [
         ("true", "false", "false", Some(3)),
         ("false", "false", "false", None),
@@ -156,19 +156,34 @@ fn coalesced_body_edits_preserve_other_errors_until_their_own_repair() {
             root
         };
         let view = match previous.as_ref() {
-            Some(prior) => db
-                .snapshot_edit(prior, snapshot.clone(), edited, &cancel)
-                .unwrap(),
+            Some(prior) => {
+                let projected = prior
+                    .physical_sources()
+                    .with_projected_edits(snapshot.revision(), [snapshot.file(edited).unwrap()])
+                    .unwrap();
+                let view = db.snapshot_edit(prior, projected, edited, &cancel).unwrap();
+                assert_eq!(view.signature_reuse().is_some(), nested == "false");
+                view
+            }
             None => db.snapshot(snapshot.clone(), &cancel).unwrap(),
         };
         if let Some(expected) = errors {
             let verdict = view.check_root(root, &cancel).unwrap();
             assert_eq!(verdict.errors, expected);
             assert_eq!(verdict.revision, snapshot.revision());
+            let fresh = SemanticDb::default()
+                .snapshot(snapshot.clone(), &cancel)
+                .unwrap();
+            assert_eq!(fresh.check_root(root, &cancel).unwrap(), verdict);
             if edited != root {
-                // Replacing a second owner's errors must not replay the
-                // already completed first owner after its analysis retired.
+                // Only the replacement should be checked for this verdict.
                 assert!(view.module(root).unwrap().checked_analysis().is_none());
+            }
+            for source in snapshot.files() {
+                assert_eq!(
+                    view.diagnostics(source.id(), &cancel).unwrap(),
+                    fresh.diagnostics(source.id(), &cancel).unwrap()
+                );
             }
         } else {
             let stop = CancellationToken::default();

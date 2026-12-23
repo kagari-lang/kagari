@@ -21,6 +21,7 @@ use crate::{
         },
         traits::TraitSignature,
     },
+    db::signatures::SignedModule,
     declarations::{Declaration, DeclarationId, Declarations},
     language::{items::shapes, semantics as builtin_traits},
     resolver::resolved::ResolvedName,
@@ -37,6 +38,7 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_source::diagnostic::Severity;
+use rpds::VectorSync;
 use std::{
     borrow::Borrow,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -246,17 +248,18 @@ pub(crate) struct CatalogBuilder {
     module_ids: BTreeSet<ModuleIdentity>,
 }
 
+#[derive(Clone)]
 struct CatalogIndexes {
     graph_id: GraphId,
     /// Language role → registered definition ID. Views still gate the declaration lookup.
     language_items: BTreeMap<LangRole, DefinitionId>,
     // Dense graph-ordinal directory; graph-only modules do not allocate maps.
-    module_slots: Box<[Option<NonZeroU32>]>,
-    modules: Box<[(ModuleIdentity, ModuleIndexes)]>,
+    module_slots: Arc<[Option<NonZeroU32>]>,
+    modules: VectorSync<(ModuleIdentity, ModuleIndexes)>,
     candidates: CandidateIndexes,
     // Only inferred open obligations have a member witness. Its definition
     // survives reanchoring and is consulted only on an unsuccessful proof.
-    member_witnesses: HashMap<(DefinitionId, Ty, NominalTy), DefinitionId>,
+    member_witnesses: Arc<HashMap<(DefinitionId, Ty, NominalTy), DefinitionId>>,
 }
 
 impl CatalogIndexes {
@@ -357,6 +360,43 @@ impl fmt::Debug for AggregateCatalog {
 }
 
 impl AggregateCatalog {
+    /// Reuse graph ordinals and candidate buckets for unchanged declarations.
+    /// Recreate only records pointing into the replacement lowering.
+    pub(crate) fn rebind<'a>(
+        &self,
+        files: impl Iterator<Item = &'a SignedModule>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, Cancelled> {
+        let mut result = self.clone();
+        for file in files {
+            cancel.check()?;
+            let identity = file.source().module_identity();
+            let Some(ordinal) = self.reachability.ordinal(identity) else {
+                return Ok(None);
+            };
+            let Some(slot) = self.indexes.module_slots[ordinal.offset()] else {
+                continue;
+            };
+            let Some(unit) = file.declarations.source_unit(&file.lowered) else {
+                return Ok(None);
+            };
+            let mut module = ModuleBuilder::default();
+            module.add_signatures(
+                &file.lowered,
+                unit,
+                &file.declarations,
+                file.signatures().facts(),
+                cancel,
+            )?;
+            let indexes = Arc::make_mut(&mut result.indexes);
+            let Some(updated) = indexes.candidates.rebind(ordinal, module, cancel)? else {
+                return Ok(None);
+            };
+            indexes.modules[slot.get() as usize - 1].1 = updated;
+        }
+        Ok(Some(result))
+    }
+
     /// Borrows the frozen catalog and acquires its membership filter for one pass.
     ///
     /// # Errors
@@ -552,14 +592,14 @@ impl CatalogBuilder {
         let visibility = reachability.all();
         let mut candidates = CandidateBuilder::default();
         let mut module_slots = vec![None; reachability.module_count()];
-        let mut modules = Vec::with_capacity(self.modules.len());
+        let mut modules = VectorSync::new_sync();
         for (id, module) in self.modules {
             cancel.check()?;
             let ordinal = reachability
                 .ordinal(&id)
                 .expect("catalog module belongs to its graph");
             let indexes = candidates.add_module(ordinal, module, cancel)?;
-            modules.push((id, indexes));
+            modules.push_back_mut((id, indexes));
             let slot = u32::try_from(modules.len()).expect("module index exceeds u32");
             module_slots[ordinal.offset()] = NonZeroU32::new(slot);
         }
@@ -568,10 +608,10 @@ impl CatalogBuilder {
         let indexes = CatalogIndexes {
             graph_id: reachability.graph_id(),
             language_items: self.language_items,
-            module_slots: module_slots.into_boxed_slice(),
-            modules: modules.into_boxed_slice(),
+            module_slots: module_slots.into(),
+            modules,
             candidates,
-            member_witnesses: HashMap::default(),
+            member_witnesses: Arc::default(),
         };
         Ok(AggregateCatalog {
             indexes: Arc::new(indexes),

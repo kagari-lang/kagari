@@ -928,6 +928,100 @@ main-loop admission. Cancelling a save allowed the next edit's E0229
 in both runs. Keep contention and rebind costs open in the
 [remediation plan](implementation-roadmap.md#remediation-order-and-exit-conditions).
 
+### Resident map reuse
+
+Compare `c86a5af1f` and the working tree using the
+[resident protocol](#resident-edit-checkpoint-a) with the same
+Windows x64 i9-12900K host (24 logical CPUs, 64 GiB), rustc 1.100.1
+MSVC, release defaults, normal worker allowance, lint on and no OS
+cache flush or CPU pinning. One process at a time. Both binaries
+already dispatch immediately. These are in-memory semantic checks.
+They exclude code generation, KBC loading and script execution.
+
+**Million-line split project.** Repeat the 100 error/repair pairs
+per row with default stdio settings. Both open adds a didOpen for
+the unmodified game root before opening the rules file. All answers
+must match the edited revision and the expected error or clean state.
+P95 in milliseconds, peak process working set in GiB.
+
+| Build | Edited | First E0229 | Root with error | Clean game root | Paired cycle | Peak |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | Game | 45.20 | 45.49 | 45.18 | 90.90 | 3.31 |
+| Shared maps | Game | 13.20 | 13.62 | 11.23 | 22.77 | 3.32 |
+| Baseline | Rules | 14.90 | 114.57 | 89.95 | 208.01 | 3.81 |
+| Shared maps | Rules | 5.30 | 9.98 | 7.98 | 17.84 | 3.75 |
+| Both open | Rules | 7.80 | 8.94 | 5.17 | 13.89 | 3.68 |
+
+Keep the slower game session in the table. A second untraced
+100-pair run of the identical binary gave 1.60 / 2.16 / 1.47 /
+3.27 ms for the four P95 columns. With tracing enabled a third run
+gave 1.00 / 1.48 / 1.05 / 2.35 ms. Over those 200 traced edits,
+semanticPreparation P95 was 0.246 ms and openDiagnostics P95 was
+0.232 ms. The slow session lacked tracing. Its cause remains
+unresolved. These sessions give no guarantee of sub-2 ms latency.
+
+**Unrelated growth.** Repeat the traced fixed-context procedure with
+the extra children below group. Cold misses were 54, 182 and 2,102
+in both binaries. P95 in milliseconds.
+
+| Children | First before | First after | Clean before | Clean after |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.80 | 0.30 | 0.73 | 0.33 |
+| 128 | 3.40 | 0.40 | 3.29 | 0.41 |
+| 2,048 | 34.70 | 0.50 | 33.25 | 0.37 |
+
+For 2,048 children, semanticPreparation P95 over all 200 edits
+fell from 33.877 to 0.114 ms. The corresponding openDiagnostics
+worker P95 was 0.123 and 0.078 ms. Request and worker spans can
+overlap. The original delay was concentrated in preparation.
+Peak working set moved from 220.1 to 220.9 MiB.
+
+**Work attribution.** Repeat the seven-edit game-projection probe
+above. The original path rebound 17,465 and 17,360 unaffected
+declarations. The new bound-row counter counts both declaration and
+signature rows materialized by consumers, including edited rows.
+The counts have different denominators. Separate instrumentation
+from client timings.
+
+| Edited | HIR units replaced | Other address readers | Declarations checked | Rows bound | Root visits | Function checks | Cached bindings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Game | 7 | 0 | 7 | 77 | 7 | 6 | 43 |
+| Rules | 70 | 42 | 70 | 161 | 70 | 6 | 162 |
+
+Neither sequence ran full import preparation, workspace key hashing
+or full aggregate construction after warming. Each rules edit replaces
+one file and its nine inline modules. Six readers per edit need
+current source addresses. Body counts stayed the same. This isolates
+the cost of reconstructing maps and binding locations. Seven HIR
+projections totaled 0.57 ms for game and 4.93 ms for rules.
+
+**Width control.** Move the 0, 128 or 2,048 module declarations into
+the edited root itself. Keep only root and direct children in the
+projection. Over 20 traced pairs per size, first-error P95 was 0.4,
+0.7 and 4.8 ms. Clean P95 was 0.31, 0.63 and 4.63 ms. The edited
+document must be parsed and its declarations rebuilt. Binding a
+reader also scans its own scope. This workload distinguishes local
+width from growth in an unrelated subtree.
+
+**Cold costs.** In fresh processes with a warm OS file cache, take
+the first semanticPreparation event for 2,102 misses. Use one repair
+pair after setup. Interleave the baseline (A), persistent maps with
+the library default hash (B) and the same maps with the existing
+HIR Fx policy (C), in order ABC CBA BAC. Milliseconds by process
+were A 210.7 / 136.1 / 131.4, B 177.3 / 186.8 / 175.6 and C 190.3 /
+158.8 / 157.0. Keep C. Median preparation still increased by 22.7 ms
+(17%) from A. Cold publication now records reverse address readers
+and builds persistent trees in place of flat maps. These measurements
+do not isolate their individual contributions.
+
+In the 1M direct game probe, time from process setup through discovery,
+projection, initial diagnostics and a clean root also varied. The first
+three baseline runs took 14.86, 14.73 and 17.27 s. B took 15.80,
+17.62 and 16.64 s. The last C / A / C sequence took 24.06 / 15.20 /
+15.70 s. The last adjacent pair differs by 3.3%. Keep the outlier and
+leave cold regression open. These samples cannot establish a stable
+percentage. They exclude the fixed wait used by the stdio client.
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

@@ -226,12 +226,38 @@ impl Declarations {
 
     /// Prepares a module snapshot with a new import projection, leaving its header unchanged.
     pub(crate) fn with_imported_types(&self, imported_types: ImportedTypes) -> Self {
-        self.rebind_contracts(self, imported_types)
+        self.bind(
+            self.module.names.clone(),
+            self.module.catalog.clone(),
+            self.authored(),
+            imported_types,
+        )
     }
 
-    /// Use the new catalog and locations, retaining only the implicit method
-    /// identities of a declaration inventory proven unchanged by the caller.
-    pub(crate) fn rebind_contracts(&self, previous: &Self, imported_types: ImportedTypes) -> Self {
+    /// Rebind a verified unchanged inventory to current names and sites.
+    pub(crate) fn reproject(
+        &self,
+        names: &DeclarationNames,
+        source: Option<Arc<AuthoredDeclarations>>,
+        imported_types: ImportedTypes,
+    ) -> Self {
+        let mut result = self.bind(
+            names.items.clone(),
+            names.catalog.clone(),
+            source,
+            imported_types,
+        );
+        result.body.analysis = next_analysis();
+        result
+    }
+
+    fn bind(
+        &self,
+        names: Arc<NameTable>,
+        catalog: Arc<NamespaceCatalog>,
+        source: Option<Arc<AuthoredDeclarations>>,
+        imported_types: ImportedTypes,
+    ) -> Self {
         assert!(
             self.body.records.is_none(),
             "cannot change imports after body binding"
@@ -241,10 +267,10 @@ impl Declarations {
             module: Arc::new(ModuleDecls {
                 language_items: module.language_items.clone(),
                 imported_types,
-                names: module.names.clone(),
-                catalog: module.catalog.clone(),
-                source: module.source.clone(),
-                implicit_methods: previous.module.implicit_methods.clone(),
+                names,
+                catalog,
+                source,
+                implicit_methods: module.implicit_methods.clone(),
             }),
             body: BodyBindings {
                 analysis: self.body.analysis,

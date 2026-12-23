@@ -31,7 +31,7 @@ pub(super) fn add_references(
                 .get(owner.package())
                 .and_then(|modules| modules.first())
         {
-            facts.dependencies.push(hub.clone());
+            Arc::make_mut(&mut facts.dependencies).push(hub.clone());
         }
     }
     let (constructs_future, paths) = references(module, cancel)?;
@@ -49,9 +49,7 @@ pub(super) fn add_references(
         && let Some(unit) =
             catalog.language_native_source(&binding::future_declaration(), cancel)?
     {
-        facts
-            .dependencies
-            .extend(catalog.module_for_unit(&unit).cloned());
+        Arc::make_mut(&mut facts.dependencies).extend(catalog.module_for_unit(&unit).cloned());
     }
     facts.participation_fingerprint = fingerprint(constructs_future, paths, cancel, |path| {
         if let Some(hit) = path.lookup(catalog, &facts.scope, &reads, cancel)? {
@@ -64,7 +62,7 @@ pub(super) fn add_references(
                 if let BindingOrigin::Package(package) = origin
                     && &package != module.source.module_identity().package()
                 {
-                    facts.dependencies.push(members[&package][0].clone());
+                    Arc::make_mut(&mut facts.dependencies).push(members[&package][0].clone());
                 }
             }
         }
@@ -77,7 +75,7 @@ pub(super) fn add_references(
 impl LoweredModule {
     /// Compare all executable inputs to package participation. The caller
     /// separately proves identical declarations, imports and package scopes.
-    pub fn same_references(
+    pub(super) fn same_references(
         &self,
         other: &Self,
         cancel: &CancellationToken,
@@ -189,7 +187,7 @@ pub(super) fn add_scope_bindings(
         && let Err(index) = package_dependency(facts, hub.package())
         && !references_package(facts, catalog, hub.package(), cancel)?
     {
-        facts.dependencies.insert(index, hub.clone());
+        Arc::make_mut(&mut facts.dependencies).insert(index, hub.clone());
     }
     Ok(())
 }

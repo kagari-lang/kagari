@@ -1,18 +1,226 @@
-//! Resident edits against an exact captured project.
+//! One immutable declaration inventory, with current source addresses bound on demand.
 
-use super::{ProjectView, SemanticDb, declarations::ModuleEntry, semantic_cache::WorkspaceCache};
-use crate::analysis::error::AnalysisError;
-use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
-    observe,
+use super::{
+    ProjectView, SemanticDb, SignatureReuse,
+    declarations::{DeclaredModule, DeclaredModules, ModuleEntry, finish_declarations},
+    semantic_cache::WorkspaceCache,
+    signatures::{SignatureFacts, SignedModule},
+    source_preparation::{self, PreparedSource, SourcePreparer},
+    views::ProjectData,
 };
-use kagari_hir::hir::item::function::FunctionKind;
+use crate::{
+    AnalysisResult, analysis::error::AnalysisError, declarations::Declarations,
+    typeck::ModuleSignatures, typed_imports::types::ImportedTypes,
+};
+use elsa::sync::FrozenMap;
+use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_hir::{
+    collections::PersistentMap,
+    imports::{catalog::NamespaceCatalog, scope::DeclarationNames},
+    lower::LoweredModule,
+};
 use kagari_source::{identity::FileId, source::SourceExtent, source_database::SourceSnapshot};
-use std::sync::Arc;
+use std::{collections::BTreeMap, iter, ops::Index, sync::Arc};
+
+// Only the current source and its local signatures survive a subsequent edit.
+// Keeping a ProjectView or a bound declaration here would retain old catalogs.
+#[derive(Debug)]
+struct Replacement {
+    input: PreparedSource,
+    signatures: Option<Arc<AnalysisResult<ModuleSignatures>>>,
+}
+
+#[derive(Debug)]
+struct Projection {
+    changed: PersistentMap<FileId, Replacement>,
+    catalog: Arc<NamespaceCatalog>,
+    types: ImportedTypes,
+}
+
+#[derive(Debug)]
+struct Bound<T> {
+    projection: Arc<Projection>,
+    rows: FrozenMap<FileId, Box<T>>,
+    bind: fn(&T, &Projection) -> T,
+}
+
+/// A cold view owns its ordered rows. Edited views share that original
+/// ordering and materialize only requested rows against the current graph.
+#[derive(Debug)]
+pub(crate) struct Rows<T> {
+    base: Arc<BTreeMap<FileId, T>>,
+    bound: Option<Box<Bound<T>>>,
+}
+
+impl<T> From<BTreeMap<FileId, T>> for Rows<T> {
+    fn from(base: BTreeMap<FileId, T>) -> Self {
+        Self {
+            base: Arc::new(base),
+            bound: None,
+        }
+    }
+}
+
+impl<T> Rows<T> {
+    fn project(&self, projection: Arc<Projection>, bind: fn(&T, &Projection) -> T) -> Self {
+        Self {
+            base: self.base.clone(),
+            bound: Some(Box::new(Bound {
+                projection,
+                rows: FrozenMap::default(),
+                bind,
+            })),
+        }
+    }
+
+    pub(crate) fn get(&self, id: &FileId) -> Option<&T> {
+        let Some(bound) = &self.bound else {
+            return self.base.get(id);
+        };
+        if let Some(row) = bound.rows.get(id) {
+            return Some(row);
+        }
+        let original = self.base.get(id)?;
+        Some(bound.rows.insert_with(*id, || {
+            observe::count("sema.bound_rows", 1);
+            Box::new((bound.bind)(original, &bound.projection))
+        }))
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &T> + Clone {
+        self.iter().map(|(_, row)| row)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&FileId, &T)> + Clone {
+        self.base
+            .iter()
+            .map(|(id, row)| (id, if self.bound.is_some() { &self[id] } else { row }))
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.base.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn keys(&self) -> impl Iterator<Item = &FileId> {
+        self.base.keys()
+    }
+
+    #[cfg(test)]
+    pub(super) fn get_mut(&mut self, id: &FileId) -> Option<&mut T> {
+        assert!(self.bound.is_none());
+        Arc::get_mut(&mut self.base)?.get_mut(id)
+    }
+}
+
+impl<T> Index<&FileId> for Rows<T> {
+    type Output = T;
+
+    fn index(&self, id: &FileId) -> &T {
+        self.get(id).expect("known module")
+    }
+}
+
+impl Rows<ModuleEntry> {
+    pub(super) fn prepared_sources(&self) -> impl Iterator<Item = PreparedSource> {
+        self.base.iter().map(|(id, row)| {
+            self.bound
+                .as_ref()
+                .and_then(|b| b.projection.changed.get(id))
+                .map_or_else(|| row.prepared_source(), |r| r.input.clone())
+        })
+    }
+}
+
+impl Projection {
+    fn bind(
+        &self,
+        module: &Arc<LoweredModule>,
+        declarations: &Declarations,
+        types: ImportedTypes,
+    ) -> DeclaredModule {
+        let edit = self.changed.get(&module.source.id());
+        let lowered = edit.map_or(module, |r| &r.input.lowering.lowered);
+        let unit = self
+            .catalog
+            .unit_for_lowering(lowered)
+            .expect("current arena");
+        let imports = self
+            .catalog
+            .imports_for_unit(&unit)
+            .expect("projected imports")
+            .clone();
+        let names = DeclarationNames {
+            items: imports.scope.clone(),
+            imports,
+            catalog: self.catalog.clone(),
+        };
+        let authored = match edit {
+            Some(r) => r.input.authored.clone(),
+            None => declarations.authored(),
+        };
+        let declarations = declarations.reproject(&names, authored, types);
+        DeclaredModule {
+            attributes: None,
+            lowered: lowered.clone(),
+            declarations,
+            names: Arc::new(AnalysisResult {
+                facts: names,
+                diagnostics: Default::default(),
+            }),
+        }
+    }
+}
+
+impl ModuleEntry {
+    fn project(&self, projection: &Projection) -> Self {
+        let edit = projection.changed.get(&self.source().id());
+        let mut header = projection.bind(
+            &self.header.lowered,
+            &self.header.declarations,
+            ImportedTypes::default(),
+        );
+        header.attributes = match edit {
+            Some(r) => r.input.lowering.attributes.clone(),
+            None => self.header.attributes.clone(),
+        };
+        Self {
+            header,
+            parsed: edit.map_or(&self.parsed, |r| &r.input.parsed).clone(),
+            items_digest: self.items_digest,
+            has_header_errors: self.has_header_errors,
+            diagnostics: self.diagnostics.clone(),
+            checked: Default::default(),
+        }
+    }
+}
+
+impl SignedModule {
+    fn project(&self, projection: &Projection) -> Self {
+        let header = projection.bind(&self.lowered, &self.declarations, projection.types.clone());
+        let edit = projection.changed.get(&self.source().id());
+        Self {
+            lowered: header.lowered,
+            names: header.names,
+            declarations: header.declarations,
+            signatures: edit
+                .and_then(|r| r.signatures.as_ref())
+                .unwrap_or(&self.signatures)
+                .clone(),
+            retained: if edit.is_none() {
+                self.retained.clone()
+            } else {
+                None
+            },
+            diagnostics: self.diagnostics.clone(),
+        }
+    }
+}
 
 impl SemanticDb {
-    /// Prepare a new revision after a document replacement. The supplied
-    /// snapshot is authoritative even when the previous view is stale.
+    /// Prepare a document replacement. Only a direct projection from the
+    /// previous view can use its address index. All other snapshots are
+    /// authoritative inputs for ordinary preparation.
     pub fn snapshot_edit(
         &mut self,
         previous: &ProjectView,
@@ -22,152 +230,171 @@ impl SemanticDb {
     ) -> Result<ProjectView, AnalysisError> {
         cancel.check()?;
         let inputs = previous.inputs();
-        if previous.physical_sources().file(file).is_none()
-            || inputs.parse_limits() != self.parse_limits
-            || inputs.const_limits() != self.const_limits
-            || inputs.max_semantic_diagnostics() != self.max_semantic_diagnostics
-            || inputs.source_root() != self.source_root
-            || !previous.0.suppliers.is_empty()
-            || previous.0.session.is_some()
+        if sources.replaces_only(previous.physical_sources(), file)
+            && inputs.parse_limits() == self.parse_limits
+            && inputs.const_limits() == self.const_limits
+            && inputs.max_semantic_diagnostics() == self.max_semantic_diagnostics
+            && inputs.source_root() == self.source_root
+            && previous.0.suppliers.is_empty()
+            && previous.0.session.is_none()
+            && let Some(next) = self.edit_body(previous, &sources, file, cancel)?
         {
-            return self.snapshot(sources, cancel);
+            return Ok(next);
         }
-        let prior = previous.capture_sources(cancel)?;
-        let mut next =
-            self.prepare_snapshot(sources, None, Some(&prior), Some(previous), cancel)?;
+        observe::count("sema.edit_fallback", 1);
+        previous
+            .capture_sources(cancel)?
+            .snapshot(self, sources, cancel)
+    }
+
+    fn edit_body(
+        &mut self,
+        previous: &ProjectView,
+        sources: &SourceSnapshot,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ProjectView>, AnalysisError> {
         let old = &previous.0;
-        let new = Arc::get_mut(&mut next.0).expect("unpublished snapshot");
-        let Some(facts) = old.signatures.get() else {
-            return Ok(next);
-        };
-        let Some(key) = facts.workspace() else {
-            return Ok(next);
-        };
-        if old.sources.packages() != new.sources.packages()
-            || old.modules.len() != new.modules.len()
-            || !facts.shared_valid
+        let facts = old.signatures.get();
+        if old.has_declaration_errors
+            || facts.is_some_and(|facts| !facts.shared_valid || facts.workspace().is_none())
         {
-            return Ok(next);
+            return Ok(None);
         }
-        let mut changed = Vec::new();
-        for (&id, entry) in &new.modules {
+        let source = sources.file(file).expect("replacement file");
+        if !matches!(source.extent(), SourceExtent::Whole) {
+            return Ok(None);
+        }
+        let prepared = source_preparation::prepare_active_sources(
+            SourcePreparer {
+                inline_ids: &mut self.inline_ids,
+                limits: self.parse_limits,
+                prior: None,
+                invalid_children: None,
+            },
+            &mut self.source_cache,
+            sources,
+            iter::once(source),
+            cancel,
+        );
+        self.source_cache.finish_prepare(sources.files().len());
+        let prepared = prepared?;
+        if prepared.len() != 1 + old.inline_modules.get(&file).map_or(0, Vec::len) {
+            return Ok(None);
+        }
+        for (id, after) in &prepared {
             cancel.check()?;
-            let Some(before) = old.modules.get(&id) else {
-                return Ok(next);
+            let Some(before) = old.modules.get(id) else {
+                return Ok(None);
             };
-            if !entry.diagnostics.is_empty()
-                || before.header.declarations.implementation_ids()
-                    != entry.header.declarations.implementation_ids()
-                || before.header.names.facts().imports.dependencies
-                    != entry.header.names.facts().imports.dependencies
-            {
-                return Ok(next);
-            }
-            if Arc::ptr_eq(&before.header.lowered, &entry.header.lowered) {
-                continue;
-            }
-            if entry.source().origin_id() != file
-                || before.source().origin_id() != file
-                || !same_declarations(before, entry, cancel)?
+            if before.parsed.physical().source().id() != file
+                || before.items_digest != after.lowering.items_digest
+                || !before.diagnostics.is_empty()
+                || !after.parsed.physical_diagnostics().is_empty()
             {
                 observe::count("sema.edit_changed_inputs", 1);
-                return Ok(next);
+                return Ok(None);
             }
-            changed.push(id);
         }
-        let cache = WorkspaceCache {
-            cache: self.semantic_cache.clone(),
-            key,
-            session: None,
+        let edits = prepared.iter().map(|(id, after)| {
+            (
+                old.modules[id].header.lowered.as_ref(),
+                after.lowering.lowered.as_ref(),
+            )
+        });
+        let Some(graph) = old.graph.rebind_bodies(edits, cancel)? else {
+            return Ok(None);
         };
-        let Some(rebound) = facts.rebind_edit(&new.modules, &changed, cache, &new.graph, cancel)?
-        else {
-            return Ok(next);
-        };
-        new.signatures = rebound.into();
-        new.root_check = previous.root_check_after_edit(changed, cancel)?;
-        observe::count("sema.body_edits", 1);
-        Ok(next)
-    }
-}
-
-// A digest can reject a candidate cheaply. Acceptance additionally requires
-// identical authored text outside a single executable block, no local
-// declarations and the exact paths and implicit imports read by HIR.
-fn same_declarations(
-    before: &ModuleEntry,
-    after: &ModuleEntry,
-    cancel: &CancellationToken,
-) -> Result<bool, Cancelled> {
-    let left = &before.header.lowered;
-    let right = &after.header.lowered;
-    if before.items_digest != after.items_digest
-        || before.source().module_identity() != after.source().module_identity()
-        || after.has_header_errors
-        || !after.diagnostics.is_empty()
-        || before.source().copied_sources().next().is_some()
-        || after.source().copied_sources().next().is_some()
-        || !left.same_references(right, cancel)?
-    {
-        return Ok(false);
-    }
-    let a = before.source().text();
-    let b = after.source().text();
-    match (before.source().extent(), after.source().extent()) {
-        (SourceExtent::Inline { range: x, .. }, SourceExtent::Inline { range: y, .. }) => {
-            return Ok(a[x.start..x.end] == b[y.start..y.end]);
+        let (graph, declared) = finish_declarations(prepared, graph, cancel)?;
+        let entries = declared.entries;
+        for (id, new) in &entries {
+            if !new.diagnostics.is_empty()
+                || new.header.declarations.derived_impls().next().is_some()
+                || new.header.declarations.implementation_ids()
+                    != old.modules[id].header.declarations.implementation_ids()
+            {
+                return Ok(None);
+            }
         }
-        (SourceExtent::Whole, SourceExtent::Whole) => {}
-        _ => return Ok(false),
-    }
-    for headers in [&left.module.headers, &right.module.headers] {
-        if headers
-            .functions
-            .iter()
-            .any(|f| matches!(f.kind, FunctionKind::Local { .. }))
-            || headers.statics.iter().any(|s| s.owner.is_some())
-        {
-            return Ok(false);
+        let mut changed = old
+            .modules
+            .bound
+            .as_ref()
+            .map(|b| b.projection.changed.clone())
+            .unwrap_or_default();
+        let mut types = ImportedTypes::default();
+        let mut signed = BTreeMap::new();
+        if let Some(facts) = facts {
+            let first = &facts.files[&file];
+            types = first
+                .declarations
+                .imported_types()
+                .rebind(entries.values().map(|e| &e.header), cancel)?;
+            for (id, entry) in &entries {
+                cancel.check()?;
+                let current = entry
+                    .header
+                    .check_signatures(types.clone(), None, None, cancel)?;
+                if !current.signatures.diagnostics().is_empty() {
+                    return Ok(None);
+                }
+                signed.insert(*id, current);
+            }
         }
-    }
-    // Compare both unchanged regions once, even for a file with many functions.
-    let (a_trim, b_trim) = (a.trim_start(), b.trim_start());
-    let prefix = a_trim
-        .bytes()
-        .zip(b_trim.bytes())
-        .take_while(|(x, y)| x == y)
-        .count();
-    let suffix = a
-        .bytes()
-        .rev()
-        .zip(b.bytes().rev())
-        .take_while(|(x, y)| x == y)
-        .count();
-    for f in &left.module.headers.functions {
+        for (&id, entry) in &entries {
+            changed.insert_mut(
+                id,
+                Replacement {
+                    input: entry.prepared_source(),
+                    signatures: signed.get(&id).map(|s| s.signatures.clone()),
+                },
+            );
+        }
+        let projection = Arc::new(Projection {
+            changed,
+            catalog: graph.catalog.clone(),
+            types,
+        });
+        let mut data = ProjectData::new(
+            self.inputs(),
+            sources.clone(),
+            graph,
+            DeclaredModules::default(),
+            self.semantic_cache.clone(),
+            None,
+        );
+        data.modules = old
+            .modules
+            .project(projection.clone(), ModuleEntry::project);
+        data.inline_modules = old.inline_modules.clone();
+        if let Some(facts) = facts {
+            let Some(aggregates) = facts.aggregates.rebind(signed.values(), cancel)? else {
+                return Ok(None);
+            };
+            data.signatures = SignatureFacts {
+                files: facts.files.project(projection, SignedModule::project),
+                aggregates,
+                shared_valid: true,
+                callables: facts.callables,
+                cache: Some(WorkspaceCache {
+                    cache: self.semantic_cache.clone(),
+                    key: facts.workspace().expect("valid key"),
+                    session: None,
+                }),
+                reuse: SignatureReuse {
+                    type_surfaces: true,
+                    callable_contracts: facts.callables
+                        - signed
+                            .values()
+                            .map(|s| s.signatures.facts().functions().len())
+                            .sum::<usize>(),
+                },
+            }
+            .into();
+            data.root_check = previous.root_check_after_edit(entries.keys().copied(), cancel)?;
+        }
         cancel.check()?;
-        if f.kind != FunctionKind::User {
-            continue;
-        }
-        let Some(g) = right.module.headers.functions.get(f.id.index()) else {
-            return Ok(false);
-        };
-        let (Some(x), Some(y)) = (
-            left.module.function_body(f.id),
-            right.module.function_body(g.id),
-        ) else {
-            continue;
-        };
-        let x = left.module.block_span(x);
-        let y = right.module.block_span(y);
-        let start = x.start - (a.len() - a_trim.len());
-        let end = a.len() - x.end;
-        if start <= prefix
-            && end <= suffix
-            && start == y.start - (b.len() - b_trim.len())
-            && end == b.len() - y.end
-        {
-            return Ok(true);
-        }
+        observe::count("sema.body_edits", 1);
+        Ok(Some(ProjectView(Arc::new(data))))
     }
-    Ok(false)
 }

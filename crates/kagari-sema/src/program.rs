@@ -5,7 +5,7 @@ use crate::{
     semantic::signatures::TypedFunction, typeck::const_budget::ConstLimits,
 };
 use kagari_hir::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, PersistentMap},
     hir::ids::BodyOwner,
 };
 
@@ -34,6 +34,7 @@ use {
     },
     kagari_base::cancellation::{CancellationToken, Cancelled},
     kagari_hir::imports::{ModuleNode, ModuleOrderError, SourceDeclRef, SourceUnit},
+    rpds::RedBlackTreeSetSync,
     std::{
         num::NonZeroUsize,
         ptr,
@@ -58,7 +59,7 @@ pub struct RootVerdict {
 #[derive(Debug, Default)]
 pub(crate) struct RootCheck {
     completed: OnceLock<RootScope>,
-    pending: Option<(RootScope, HashSet<FileId>)>,
+    pending: Option<(RootScope, RedBlackTreeSetSync<FileId>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,7 +69,7 @@ struct RootScope {
     errors: usize,
     // Only logical modules with errors. A successor may release their old
     // lowering arenas before the next edit needs to replace their counts.
-    errors_by_file: Arc<HashMap<FileId, usize>>,
+    errors_by_file: PersistentMap<FileId, usize>,
 }
 
 /// An error diagnostic paired with the source file revision that produced it.

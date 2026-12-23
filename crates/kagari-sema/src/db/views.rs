@@ -5,6 +5,7 @@ use self::preparation::{ModuleClaim, Preparation};
 use super::{
     SemanticReuse, SignatureReuse, SourceReuse,
     declarations::{DeclaredModules, ModuleEntry, finish_declarations},
+    edits::Rows,
     full::{AnalysisPolicy, analyze_parsed},
     persistence::BodySession,
     semantic_cache::{SemanticCache, WorkspaceCache, workspace_key},
@@ -62,8 +63,9 @@ pub(super) struct ProjectData {
     pub(super) inputs: Arc<AnalysisInputs>,
     pub(super) sources: SourceSnapshot,
     pub(super) graph: ModuleGraph,
-    pub(super) modules: BTreeMap<FileId, ModuleEntry>,
-    inline_modules: HashMap<FileId, Vec<FileId>>,
+    pub(super) modules: Rows<ModuleEntry>,
+    pub(super) has_declaration_errors: bool,
+    pub(super) inline_modules: Arc<HashMap<FileId, Vec<FileId>>>,
     pub(super) signatures: OnceLock<SignatureFacts>,
     pub(super) suppliers: HashSet<PackageId>,
     preparation: Arc<Preparation>,
@@ -85,8 +87,9 @@ impl ProjectData {
             inputs,
             sources,
             graph,
-            modules: modules.entries,
-            inline_modules: modules.inline_modules,
+            modules: modules.entries.into(),
+            has_declaration_errors: modules.has_errors,
+            inline_modules: Arc::new(modules.inline_modules),
             signatures: OnceLock::new(),
             suppliers: HashSet::default(),
             preparation: Arc::default(),
@@ -120,6 +123,7 @@ impl ProjectData {
         let key_for = |installed| {
             workspace_key(
                 &self.modules,
+                &self.graph,
                 self.sources.packages(),
                 &self.inputs,
                 installed,
@@ -263,7 +267,7 @@ impl ProjectData {
 }
 
 impl ModuleEntry {
-    fn prepared_source(&self) -> PreparedSource {
+    pub(super) fn prepared_source(&self) -> PreparedSource {
         PreparedSource {
             parsed: self.parsed.clone(),
             authored: self.header.declarations.authored(),
@@ -357,11 +361,11 @@ impl ProjectView {
             Some(&self.0.graph.catalog),
         )?;
         let mut prepared = BTreeMap::new();
-        for (&id, module) in &self.0.modules {
+        for (&id, module) in self.0.modules.iter() {
             cancel.check()?;
             prepared.insert(id, module.prepared_source());
         }
-        let (graph, entries) = finish_declarations(prepared, graph, None, cancel)?;
+        let (graph, entries) = finish_declarations(prepared, graph, cancel)?;
         Ok(Self::new(
             self.0.inputs.clone(),
             self.0.sources.clone(),
@@ -421,12 +425,12 @@ impl ProjectView {
         cancel: &CancellationToken,
     ) -> Result<SourceReuse, AnalysisError> {
         let mut documents = HashMap::<_, Vec<_>>::default();
-        for module in self.0.modules.values() {
+        for module in self.0.modules.prepared_sources() {
             cancel.check()?;
             documents
                 .entry(module.parsed.physical().source().id())
                 .or_default()
-                .push(module.prepared_source());
+                .push(module);
         }
         Ok(SourceReuse {
             inputs: self.inputs().clone(),

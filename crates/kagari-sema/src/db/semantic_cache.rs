@@ -3,7 +3,7 @@
 use super::{SemanticCacheLimits, persistence::BodySession, recency::Recency};
 use crate::{
     analysis::inputs::AnalysisInputs,
-    db::{declarations::ModuleEntry, signatures::PureSignatures},
+    db::{declarations::ModuleEntry, edits::Rows, signatures::PureSignatures},
     program::CheckedProgram,
     typeck::{const_budget::ConstLimits, constant_facts::PureConstants, table::BodyCheckResult},
 };
@@ -13,12 +13,12 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     observe,
 };
-use kagari_source::{identity::FileId, package::PackageEnvironment};
+use kagari_hir::imports::ModuleGraph;
+#[cfg(test)]
+use kagari_source::identity::FileId;
+use kagari_source::package::PackageEnvironment;
 use kagari_syntax::parser::ParseLimits;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 pub(crate) type Fingerprint = [u8; 32];
 
@@ -28,7 +28,8 @@ mod tests;
 /// A workspace digest deliberately excludes const limits (a separate Tier 2b input)
 /// and all source-unit identities. The declaration/catalog work still runs per view.
 pub(super) fn workspace_key(
-    modules: &BTreeMap<FileId, ModuleEntry>,
+    modules: &Rows<ModuleEntry>,
+    graph: &ModuleGraph,
     packages: &PackageEnvironment,
     inputs: &AnalysisInputs,
     installed: Option<&CheckedProgram>,
@@ -49,18 +50,12 @@ pub(super) fn workspace_key(
     hash.number(modules.len());
     // Source IDs and allocation order change across captures. Only unique
     // module owners provide a portable ordering for declaration evidence.
-    let mut ordered = BTreeMap::new();
-    for file in modules.values() {
-        cancel.check()?;
-        if ordered
-            .insert(file.source().module_identity(), file)
-            .is_some()
-        {
-            return Ok(None);
-        }
+    if graph.modules().len() != modules.len() {
+        return Ok(None);
     }
-    for file in ordered.into_values() {
+    for (_, node) in graph.modules() {
         cancel.check()?;
+        let file = &modules[&node.file];
         // Header recovery and duplicate declarations retain their own lookup/order
         // rules. Executable recovery may reuse signatures only against an equal
         // header inventory and participation graph.

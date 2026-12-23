@@ -320,7 +320,7 @@ pub(super) fn resolve_imports(
         )?;
     }
     result.import_reads = Arc::new(reads.into_inner());
-    result.dependencies = dependencies.into_iter().collect();
+    result.dependencies = Arc::new(dependencies.into_iter().collect());
     result.scope = Arc::new(names);
     Ok((result, next_pending_globs))
 }

@@ -15,10 +15,11 @@ use kagari_base::{
     identity::{ModuleIdentity, ModuleIdentityError, PackageId},
     observe,
 };
+use rpds::RedBlackTreeMapSync;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs, io, ptr,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 use thiserror::Error;
 
@@ -222,10 +223,13 @@ impl SourceAssembly {
     }
 }
 
+type Documents = RedBlackTreeMapSync<FileId, Arc<SourceFile>>;
+
 #[derive(Debug, Clone, Default)]
 pub struct SourceSnapshot {
     revision: Revision,
-    files: Arc<BTreeMap<FileId, Arc<SourceFile>>>,
+    files: Arc<Documents>,
+    edit: Option<(FileId, Weak<Documents>)>,
     packages: Arc<PackageEnvironment>,
 }
 
@@ -252,7 +256,8 @@ impl SourceSnapshot {
     pub fn single_file(file: Arc<SourceFile>) -> Self {
         Self {
             revision: file.revision(),
-            files: Arc::new([(file.id(), file)].into()),
+            files: Arc::new([(file.id(), file)].into_iter().collect()),
+            edit: None,
             packages: Arc::default(),
         }
     }
@@ -266,7 +271,7 @@ impl SourceSnapshot {
     pub fn same_projected_inputs(&self, other: &Self) -> bool {
         (Arc::ptr_eq(&self.packages, &other.packages) || self.packages == other.packages)
             && (Arc::ptr_eq(&self.files, &other.files)
-                || self.files.len() == other.files.len()
+                || self.files.size() == other.files.size()
                     && self
                         .files
                         .values()
@@ -293,15 +298,37 @@ impl SourceSnapshot {
             Some((bound.id(), bound))
         });
         let first = replacements.next()?;
-        let mut files = self.files.clone();
-        let entries = Arc::make_mut(&mut files);
-        entries.insert(first.0, first.1);
-        entries.extend(replacements);
+        let mut files = self.files.insert(first.0, first.1);
+        let mut edit = Some((first.0, self.edit_base(first.0)));
+        for (id, file) in replacements {
+            edit = None;
+            files.insert_mut(id, file);
+        }
         Some(Self {
             revision,
-            files,
+            files: Arc::new(files),
+            edit,
             packages: self.packages.clone(),
         })
+    }
+
+    // Coalesced edits of one member share a base. Its weak identity proves
+    // equality of the rest of the projection without retaining old text.
+    fn edit_base(&self, file: FileId) -> Weak<Documents> {
+        match &self.edit {
+            Some((id, base)) if *id == file => base.clone(),
+            _ => Arc::downgrade(&self.files),
+        }
+    }
+
+    /// Whether only this member was replaced, possibly several times.
+    pub fn replaces_only(&self, previous: &Self, file: FileId) -> bool {
+        let Some((id, base)) = &self.edit else {
+            return false;
+        };
+        *id == file
+            && Arc::ptr_eq(&self.packages, &previous.packages)
+            && base.ptr_eq(&previous.edit_base(file))
     }
 
     /// Select and bind effective documents and attach the package environment for one context.
@@ -315,7 +342,7 @@ impl SourceSnapshot {
         packages: PackageEnvironment,
         cancel: &CancellationToken,
     ) -> Result<Self, SourceDatabaseError> {
-        let mut files = BTreeMap::new();
+        let mut files = Documents::default();
         let mut modules = BTreeSet::new();
         for file in self.files() {
             cancel
@@ -327,7 +354,7 @@ impl SourceSnapshot {
                 return Err(SourceDatabaseError::ModuleAlreadyBound { module });
             }
             let bound = file.project(module);
-            files.insert(bound.id(), bound);
+            files.insert_mut(bound.id(), bound);
         }
         cancel
             .check()
@@ -335,6 +362,7 @@ impl SourceSnapshot {
         Ok(Self {
             revision: self.revision,
             files: Arc::new(files),
+            edit: None,
             packages: Arc::new(packages),
         })
     }
@@ -357,6 +385,7 @@ impl SourceSnapshot {
                 .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
             owners.insert(file.module_identity().clone());
         }
+        self.edit = None;
         let files = Arc::make_mut(&mut self.files);
         for file in additional {
             cancel
@@ -368,7 +397,7 @@ impl SourceSnapshot {
                     module: module.clone(),
                 });
             }
-            files.insert(file.id(), file);
+            files.insert_mut(file.id(), file);
         }
         Ok(self)
     }
@@ -387,7 +416,7 @@ impl SourceSnapshot {
         self.files.get(&file)
     }
 
-    pub fn files(&self) -> impl DoubleEndedIterator<Item = &Arc<SourceFile>> {
+    pub fn files(&self) -> impl DoubleEndedIterator<Item = &Arc<SourceFile>> + ExactSizeIterator {
         self.files.values()
     }
 
@@ -498,7 +527,7 @@ impl SourceDatabase {
             .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
         let revision = self.next_revision();
         let mut documents = BTreeMap::new();
-        let mut files = BTreeMap::new();
+        let mut files = Documents::default();
         let mut identities = BTreeSet::new();
         for source in sources {
             cancel
@@ -540,9 +569,10 @@ impl SourceDatabase {
                 ),
             };
             let id = file.id();
-            if files.insert(id, file).is_some() {
+            if files.contains_key(&id) {
                 return Err(SourceDatabaseError::DuplicateCapturedSource);
             }
+            files.insert_mut(id, file);
             documents.insert(
                 key,
                 Document {
@@ -556,7 +586,7 @@ impl SourceDatabase {
             );
         }
         let unchanged = *self.snapshot.packages == packages
-            && self.snapshot.files.len() == files.len()
+            && self.snapshot.files.size() == files.size()
             && files.iter().all(|(id, file)| {
                 self.snapshot
                     .files
@@ -575,6 +605,7 @@ impl SourceDatabase {
                 revision
             },
             files: Arc::new(files),
+            edit: None,
             packages: Arc::new(packages),
         };
         Ok(self.snapshot())
@@ -721,7 +752,7 @@ impl SourceDatabase {
         self.snapshot.revision = self.next_revision();
         let files = Arc::make_mut(&mut self.snapshot.files);
         if let Some(text) = text {
-            files.insert(
+            files.insert_mut(
                 document.id,
                 Arc::new(SourceFile::whole(
                     document.display_name.clone(),
@@ -732,7 +763,7 @@ impl SourceDatabase {
                 )),
             );
         } else {
-            files.remove(&document.id);
+            files.remove_mut(&document.id);
         }
     }
 }
@@ -993,6 +1024,20 @@ mod tests {
         assert!(projected.packages().scope(module.package()).is_some());
         assert!(physical.packages().scope(module.package()).is_none());
         assert!(physical.module(&module).is_none());
+
+        let replace = |snapshot: &SourceSnapshot, key| {
+            snapshot
+                .with_projected_edits(physical.revision(), [physical.file(key).unwrap()])
+                .unwrap()
+        };
+        let first = replace(&physical, id);
+        let second = replace(&first, id);
+        assert!(second.replaces_only(&physical, id));
+        assert!(second.replaces_only(&first, id));
+        let third = replace(&second, excluded);
+        assert!(third.replaces_only(&second, excluded));
+        assert!(!third.replaces_only(&first, excluded));
+        assert!(!replace(&third, id).replaces_only(&second, id));
     }
 
     #[test]

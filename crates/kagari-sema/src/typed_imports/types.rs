@@ -9,7 +9,7 @@ use crate::{
     types::AssociatedTypeParameters,
 };
 use kagari_hir::{
-    collections::HashMap,
+    collections::{HashMap, PersistentMap},
     imports::{SourceDeclRef, SourceItem},
 };
 use kagari_types::ty::{NominalTy, Ty};
@@ -58,8 +58,8 @@ pub struct ImportedTraitMethod {
 /// lookups consume identities already selected by name resolution or checked types.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportedTypes {
-    surfaces: Arc<HashMap<DefinitionId, ImportedType>>,
-    variants: Arc<HashMap<DefinitionId, Declaration>>,
+    surfaces: Arc<PersistentMap<DefinitionId, ImportedType>>,
+    variants: Arc<PersistentMap<DefinitionId, Declaration>>,
     aliases: Arc<HashMap<DefinitionId, aliases::CanonicalAlias>>,
 }
 
@@ -72,8 +72,8 @@ struct TypeCatalogDraft<'a> {
 
 struct TypeSurfaceData<'a> {
     modules: HashMap<FileId, &'a DeclaredModule>,
-    surfaces: Arc<HashMap<DefinitionId, ImportedType>>,
-    variants: Arc<HashMap<DefinitionId, Declaration>>,
+    surfaces: Arc<PersistentMap<DefinitionId, ImportedType>>,
+    variants: Arc<PersistentMap<DefinitionId, Declaration>>,
     aliases: Arc<HashMap<DefinitionId, aliases::CanonicalAlias>>,
 }
 
@@ -321,7 +321,7 @@ impl TypeCatalogDraft<'_> {
                     TypeSurfaceData::surface(module, SourceDeclRef { unit, item })
                     && let DeclarationId::Definition(id) = &surface.declaration.id
                 {
-                    surfaces.insert(id.clone(), surface);
+                    surfaces.insert_mut(id.clone(), surface);
                 }
             }
             for variant in headers.enums.iter().flat_map(|item| &item.variants) {
@@ -329,7 +329,7 @@ impl TypeCatalogDraft<'_> {
                 if let Some(declaration) = module.declarations.variant(variant.id)
                     && let DeclarationId::Definition(id) = &declaration.id
                 {
-                    variants.insert(id.clone(), declaration.clone());
+                    variants.insert_mut(id.clone(), declaration.clone());
                 }
             }
         }
@@ -441,6 +441,38 @@ impl TypeCatalogDraft<'_> {
 pub mod aliases;
 
 impl ImportedTypes {
+    /// Source handles and declaration sites move with the edited arena.
+    /// Canonical types and trait predicates depend only on verified headers.
+    pub(crate) fn rebind<'a>(
+        &self,
+        modules: impl Iterator<Item = &'a DeclaredModule>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let mut draft = TypeCatalogDraft {
+            data: TypeSurfaceData {
+                modules: modules.map(|m| (m.lowered.source.id(), m)).collect(),
+                surfaces: Arc::default(),
+                variants: Arc::default(),
+                aliases: self.aliases.clone(),
+            },
+        };
+        draft.seed_surfaces(cancel)?;
+        let mut result = self.clone();
+        for (id, site) in draft.data.surfaces.iter() {
+            cancel.check()?;
+            let target = Arc::make_mut(&mut result.surfaces)
+                .get_mut(id)
+                .expect("unchanged nominal");
+            target.id = site.id;
+            target.declaration = site.declaration.clone();
+        }
+        for (id, site) in draft.data.variants.iter() {
+            cancel.check()?;
+            Arc::make_mut(&mut result.variants).insert_mut(id.clone(), site.clone());
+        }
+        Ok(result)
+    }
+
     /// Canonical transparent alias metadata, keyed by its source declaration identity.
     /// The identity owns binders/navigation, not a runtime type.
     pub fn alias(&self, id: &DefinitionId) -> Option<&aliases::CanonicalAlias> {

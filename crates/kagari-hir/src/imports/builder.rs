@@ -9,8 +9,9 @@ use crate::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
-        catalog::{CatalogId, NamespaceCatalog, NamespaceTable},
-        participation, project,
+        catalog::{NamespaceCatalog, NamespaceTable},
+        participation,
+        project::{self, AddressReaders},
         solver::{ImportSolveError, SolvedImports, SolverLimits, SolverWork, solve},
     },
     lower::LoweredModule,
@@ -27,6 +28,7 @@ use kagari_source::{
     package::PackageEnvironment,
 };
 use kagari_types::{names::NameNamespace, visibility::Visibility};
+use rpds::RedBlackTreeMapSync;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -91,7 +93,7 @@ impl ModuleGraph {
 
     /// Returns facts for an exact source unit, retaining duplicate logical modules separately.
     pub fn imports_for(&self, unit: &SourceUnit) -> Option<&Arc<ModuleImportFacts>> {
-        self.catalog.source_facts.get(unit)
+        self.catalog.imports_for_unit(unit)
     }
 
     /// Finds the representative graph node for a logical identity, or `None` if absent.
@@ -100,7 +102,7 @@ impl ModuleGraph {
     }
 
     /// Visits representative nodes in ordered logical-identity order.
-    pub fn modules(&self) -> impl Iterator<Item = (&ModuleIdentity, &ModuleNode)> {
+    pub fn modules(&self) -> impl ExactSizeIterator<Item = (&ModuleIdentity, &ModuleNode)> {
         self.nodes.iter()
     }
 
@@ -160,22 +162,12 @@ fn index_modules<'a>(
             .cmp(b.source.module_identity())
             .then_with(|| a.source.id().cmp(&b.source.id()))
     });
-    let catalog = CatalogId::fresh();
-    let mut declarations = HashMap::default();
-    let mut modules = BTreeMap::<_, Vec<_>>::new();
+    let mut catalog = NamespaceCatalog::new(packages);
     let mut members = BTreeMap::<_, Vec<_>>::new();
     for &(module, requests) in &sources {
         cancel.check()?;
-        let unit = SourceUnit::of(module, catalog);
+        let unit = SourceUnit::of(module, catalog.id);
         let identity = module.source.module_identity();
-        let units = modules.entry(identity.clone()).or_default();
-        if units.is_empty() {
-            members
-                .entry(module.source.module_identity().package().clone())
-                .or_default()
-                .push(identity.clone());
-        }
-        units.push(unit);
         let order = impl_orders
             .and_then(|orders| orders.get(&unit.file))
             .map(Vec::as_slice);
@@ -191,14 +183,19 @@ fn index_modules<'a>(
                 module, requests, order, cancel,
             )?),
         };
-        declarations.insert(unit, records);
+        if catalog.index_unit(unit, identity, records) {
+            members
+                .entry(identity.package().clone())
+                .or_default()
+                .push(identity.clone());
+        }
     }
     Ok((
         IndexedModules {
             sources: sources.into_iter().map(|(module, _)| module).collect(),
             members,
         },
-        NamespaceCatalog::new(catalog, declarations, modules, packages),
+        catalog,
     ))
 }
 
@@ -241,13 +238,14 @@ fn finish_graph(
         let identity = module.source.module_identity();
         let package = &members[identity.package()];
         let hub = &package[0];
+        let dependencies = Arc::make_mut(&mut facts.dependencies);
         if identity == hub {
-            facts.dependencies.extend_from_slice(&package[1..]);
+            dependencies.extend_from_slice(&package[1..]);
         } else {
-            facts.dependencies.push(hub.clone());
+            dependencies.push(hub.clone());
         }
-        facts.dependencies.sort();
-        facts.dependencies.dedup();
+        dependencies.sort();
+        dependencies.dedup();
         let derive_hub = catalog
             .source_declarations(&unit)
             .and_then(|declarations| declarations.derived_impls().next())
@@ -262,7 +260,7 @@ fn finish_graph(
                     name: identity.to_string(),
                 }));
         }
-        catalog.source_facts.insert(unit, Arc::new(facts));
+        catalog.source_facts.insert_mut(unit, Arc::new(facts));
     }
     publish(catalog, _work, cancel)
 }
@@ -272,11 +270,13 @@ fn publish(
     _work: SolverWork,
     cancel: &CancellationToken,
 ) -> Result<ModuleGraph, Cancelled> {
-    let mut nodes = BTreeMap::new();
+    let mut nodes = RedBlackTreeMapSync::default();
+    let mut readers = AddressReaders::default();
     for (identity, units) in &catalog.modules {
         cancel.check()?;
         let unit = units[0];
-        nodes.insert(
+        readers.record(identity, unit, &catalog, cancel)?;
+        nodes.insert_mut(
             identity.clone(),
             ModuleNode {
                 file: unit.file,
@@ -289,6 +289,7 @@ fn publish(
 
     Ok(ModuleGraph {
         nodes,
+        readers: Arc::new(readers),
         catalog: Arc::new(catalog),
         #[cfg(test)]
         work: _work,
@@ -594,7 +595,7 @@ pub(super) fn add_declarations(
         }
     }
     for (_, (item, _, table)) in associated {
-        catalog.namespaces.insert(
+        catalog.namespaces.insert_mut(
             NamespaceId::Associated(SourceDeclRef { unit, item }),
             NamespaceTable {
                 owner: identity.clone(),
@@ -612,7 +613,7 @@ pub(super) fn add_declarations(
             .strong
             .sort_by_key(|candidate| candidate.location.map_or(0, |span| span.range.start));
     }
-    catalog.namespaces.insert(
+    catalog.namespaces.insert_mut(
         NamespaceId::Module(unit),
         NamespaceTable {
             owner: identity.clone(),
@@ -650,14 +651,20 @@ fn add_package_prefixes(
                 } else {
                     catalog.install_prefix(&child, unit)
                 };
+            if !catalog.namespaces.contains_key(&namespace) {
+                catalog.namespaces.insert_mut(
+                    namespace,
+                    NamespaceTable {
+                        owner: identity,
+                        names: Arc::new(NameTable::default()),
+                        glob_allowed: true,
+                    },
+                );
+            }
             let table = catalog
                 .namespaces
-                .entry(namespace)
-                .or_insert_with(|| NamespaceTable {
-                    owner: identity,
-                    names: Arc::new(NameTable::default()),
-                    glob_allowed: true,
-                });
+                .get_mut(&namespace)
+                .expect("seeded prefix");
             if table
                 .names
                 .candidates(component, NameNamespace::Type)

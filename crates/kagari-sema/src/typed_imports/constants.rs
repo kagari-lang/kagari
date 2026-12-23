@@ -1,7 +1,7 @@
 //! Canonical imported constant facts, never initializer syntax or alias-based identities.
 
 use crate::{
-    db::signatures::SignedModule,
+    db::{edits::Rows, signatures::SignedModule},
     declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
     typeck::{constant_facts::OwnerConstants, scalar::ScalarValue},
@@ -15,7 +15,6 @@ use kagari_hir::{
     imports::{SourceDeclRef, SourceItem},
 };
 use kagari_source::identity::FileId;
-use std::collections::BTreeMap;
 
 /// A checked scalar and its original declaration, shared by every import alias.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +38,7 @@ impl ImportedConstants {
     }
 
     pub(crate) fn bindings(
-        modules: &BTreeMap<FileId, SignedModule>,
+        modules: &Rows<SignedModule>,
         checked: &HashMap<FileId, OwnerConstants<'_>>,
         sources: &HashSet<SourceDeclRef>,
         cancel: &CancellationToken,

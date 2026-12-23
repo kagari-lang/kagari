@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rpds = "1.2"
+elsa = "1.11"
 postcard.workspace = true
 blake3 = "1"
 serde.workspace = true

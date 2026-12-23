@@ -238,8 +238,7 @@ impl AggregateCatalog {
                 cancel.check()?;
                 let entries = declared.entry(ty.clone()).or_default();
                 if !entries.contains(&required) {
-                    indexes
-                        .member_witnesses
+                    Arc::make_mut(&mut indexes.member_witnesses)
                         .insert((header.id.clone(), ty, required.clone()), origin);
                     entries.push(required);
                 }

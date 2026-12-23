@@ -1889,17 +1889,71 @@ the entire interaction.
   dependency edit even while its worker is blocked. Check the survivor
   after either a producer or waiter cancels.
 
-**Remaining A blocker.** Retaining one completed view bounds revision
-history, but [source capture](../crates/kagari-sema/src/db/views.rs),
-[import projection](../crates/kagari-hir/src/imports/project.rs) and
-[signature rebinding](../crates/kagari-sema/src/db/signatures.rs) still
-walk project tables. An edited file with nominal declarations can also
-rebuild aggregate surfaces. Keep the general path until an edit can
-reuse the exact immutable inventory and change only current source
-locations and affected rows. Prove this with fixed-context growth,
-including multiple open files, before broadening eligibility. Recheck
-worker occupancy, retention and memory across sustained saves and edits.
-No 10M or all-layout acceptance claim.
+**A · resident map ownership.** The [fixed-context comparison](performance-baseline.md#resident-map-reuse)
+isolates work that survived a signature cache hit. Changing a literal in
+a private helper used to enumerate every physical file, rebuild the
+namespace directory, then rebind every signed module. A declaration
+such as an enum in the edited file could also rebuild the entire
+aggregate catalog. Function checks were already local.
+
+- [Source snapshots](../crates/kagari-source/src/source_database.rs)
+  share ordered file maps. An edit carries a weak identity of the
+  unchanged remainder for one file and keeps the package environment.
+  Consecutive edits of that file may coalesce. A skipped change to a
+  second file loses the proof. A fresh snapshot takes ordinary preparation.
+- [HIR](../crates/kagari-hir/src/imports/project.rs) checks the actual
+  text around an ordinary block, inline extents and reference inputs.
+  A digest can reject a change but cannot authorize reuse. At publication
+  index the modules storing foreign lowering addresses, including aliases,
+  resolution provenance and prelude bindings. A package reachability edge
+  alone stores no address. Replace edited units and their real address
+  readers, sharing untouched scopes and the reverse index. The old catalog
+  stays valid only for its own handles. Ambiguous identities, synthetic
+  prefix ancestors, derives and reordered implementations in the edit
+  take ordinary preparation.
+- [Sema](../crates/kagari-sema/src/db/edits.rs) keeps the original
+  ordered inventory and the latest source and local signatures per changed
+  file. A new view binds only requested entries to its current catalog
+  and owns its checked cells. There is no parent view chain. The initial
+  inventory can retain its original checked cells until the next ordinary
+  preparation. Nominal, variant and candidate locations change locally.
+  Candidate order, semantic identities and visibility stay fixed. A
+  fallback captures prepared inputs directly without materializing unused
+  rows. Cold workspace keys consume graph order and reject duplicate owners.
+  Error counts and pending root members share unchanged entries.
+- Compare the [rust-analyzer architecture book](https://rust-analyzer.github.io/book/contributing/architecture.html)
+  section on ItemTree and Body (accessed 2026-12-23). Keep summaries
+  stable across body edits. Kagari also binds exact lowering addresses
+  and revisioned source locations, so sharing the old bound results
+  unchanged would misdirect navigation. Use the existing
+  [rpds 1.2.1](https://docs.rs/rpds/1.2.1/rpds/) thread-safe collections
+  for structural sharing and [elsa 1.11.2](https://docs.rs/elsa/1.11.2/elsa/sync/struct.FrozenMap.html)
+  for stable borrowed rows in a concurrently queried view. Insertion
+  binds one row without recursive queries. Analysis runs outside the map
+  lock. No extra scheduler, persisted representation or editor cache.
+- Red review identified duplicate logical owners and unqueried views
+  with existing declaration errors. Reject these before projection.
+  Compare retained snapshots and clean checks for moving parameter
+  labels and inherent methods, duplicate inline inputs, coalesced edits
+  across files and cancellation. Preserve actual callable reuse counts.
+
+**Local validation.** Focused Source, HIR, Sema, lint and Analyzer
+library and protocol tests passed (56). Select import provenance,
+source projections, semantic reuse, root verdicts, navigation and
+save/consumer invalidation to exercise the changed boundaries.
+The opt-in solver timing test stayed ignored. Active checks passed
+for structure, formatting, workspace all-targets Clippy with warnings
+denied and diff whitespace. Full workspace and platform matrices
+remain CI-only.
+
+**Remaining A work.** Cold preparation still costs more on the small
+module growth control. Separate construction of persistent maps and
+reverse address readers under a matched cold profile before adding
+another optimization. A wide edited module or reader can still require
+a large local scan. Recheck sustained saves, admission and retention
+under contention before closing A. Changes to participation,
+declaration inputs and edits inside an inline body still take ordinary
+preparation. No 10M or all-layout acceptance claim.
 
 **Early feasibility controls for C and D.** Before adding any persistence,
 repeat the unchanged exact hit, real leaf edit and forced clean build

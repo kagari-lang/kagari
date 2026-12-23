@@ -18,11 +18,8 @@ use kagari_source::{
     identity::{FileId, FileSpan, Revision},
 };
 use kagari_types::{names::NameNamespace, visibility::Visibility};
-use std::{
-    borrow::Borrow,
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use rpds::RedBlackTreeMapSync;
+use std::{borrow::Borrow, collections::BTreeSet, sync::Arc};
 
 pub mod bindings;
 mod builder;
@@ -365,7 +362,7 @@ pub struct ModuleImportFacts {
     /// Import/namespace conflicts and unresolved/inaccessible import diagnostics.
     pub diagnostics: Vec<Diagnostic>,
     /// Deduplicated module dependencies used for reachability and cache checks.
-    pub dependencies: Vec<ModuleIdentity>,
+    pub dependencies: Arc<Vec<ModuleIdentity>>,
     pub(crate) participation_fingerprint: [u8; 32],
     pub(crate) foreign_sources: HashSet<SourceDeclRef>,
 }
@@ -422,7 +419,8 @@ impl ModuleNode {
 #[derive(Debug, Clone, Default)]
 pub struct ModuleGraph {
     /// One representative node per logical identity, with duplicates diagnosed.
-    nodes: BTreeMap<ModuleIdentity, ModuleNode>,
+    nodes: RedBlackTreeMapSync<ModuleIdentity, ModuleNode>,
+    readers: Arc<project::AddressReaders>,
     /// Shared canonical namespace tables used by all lookup consumers.
     pub catalog: Arc<catalog::NamespaceCatalog>,
     #[cfg(test)]

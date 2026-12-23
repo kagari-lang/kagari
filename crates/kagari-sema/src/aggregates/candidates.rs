@@ -15,8 +15,16 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
+use rpds::RedBlackTreeMapSync;
 use serde::{Deserialize, Serialize};
-use std::{borrow::Borrow, collections::HashMap, hash::Hash, iter, marker::PhantomData};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, HashMap},
+    hash::Hash,
+    iter,
+    marker::PhantomData,
+    sync::Arc,
+};
 
 /// A root constructor only: applied arguments and constraints still require matching.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,15 +125,51 @@ impl<K: Eq + Hash, T> Buckets<K, T> {
     }
 }
 
+#[derive(Clone)]
 struct Arena<T> {
-    records: Box<[T]>,
-    all: Box<[MemberRef<T>]>,
-    by_id: HashMap<DefinitionId, MemberRef<T>>,
+    records: Arc<[T]>,
+    all: Arc<[MemberRef<T>]>,
+    by_id: Arc<HashMap<DefinitionId, MemberRef<T>>>,
+    // Buckets and canonical slots survive a body edit. Only records with
+    // locations in the changed module need to be replaced.
+    current: RedBlackTreeMapSync<ModuleIdx, (usize, Arc<[T]>)>,
 }
 
 impl<T> Arena<T> {
+    fn replace(
+        &mut self,
+        module: ModuleIdx,
+        items: BTreeMap<DefinitionId, T>,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        if items.len() != self.in_module(module).len() {
+            return Ok(false);
+        }
+        if items.is_empty() {
+            return Ok(true);
+        }
+        let start = self.all.partition_point(|entry| entry.module < module);
+        for (index, id) in items.keys().enumerate() {
+            cancel.check()?;
+            if !self
+                .by_id
+                .get(id)
+                .is_some_and(|slot| slot.module == module && slot.index as usize == start + index)
+            {
+                return Ok(false);
+            }
+        }
+        self.current
+            .insert_mut(module, (start, items.into_values().collect()));
+        Ok(true)
+    }
+
     fn get(&self, member: MemberRef<T>) -> &T {
-        &self.records[member.index as usize]
+        let index = member.index as usize;
+        match self.current.get(&member.module) {
+            Some((start, rows)) => &rows[index - start],
+            None => &self.records[index],
+        }
     }
 
     fn by_id(&self, id: &DefinitionId, filter: &ActiveModuleFilter<'_>) -> Option<&T> {
@@ -136,6 +180,9 @@ impl<T> Arena<T> {
     }
 
     fn in_module(&self, module: ModuleIdx) -> &[T] {
+        if let Some((_, rows)) = self.current.get(&module) {
+            return rows;
+        }
         let start = self.all.partition_point(|entry| entry.module < module);
         let len = self.all[start..].partition_point(|entry| entry.module == module);
         &self.records[start..start + len]
@@ -146,7 +193,9 @@ impl<T> Arena<T> {
         filter: F,
     ) -> impl Iterator<Item = &'a T> + use<'a, 'graph, T, F> {
         let restricted = ActiveModuleFilter::restricted_ordinals(filter);
-        let unrestricted = restricted.is_none().then(|| self.records.iter());
+        let unrestricted = restricted
+            .is_none()
+            .then(|| self.all.iter().map(|&member| self.get(member)));
         unrestricted
             .into_iter()
             .flatten()
@@ -195,9 +244,10 @@ impl<T, K: Eq + Hash> DraftArena<T, K> {
 
     fn freeze(self, cancel: &CancellationToken) -> Result<(Arena<T>, Buckets<K, T>), Cancelled> {
         let arena = Arena {
-            records: self.records.into_boxed_slice(),
-            all: self.all.into_boxed_slice(),
-            by_id: self.by_id,
+            records: self.records.into(),
+            all: self.all.into(),
+            by_id: Arc::new(self.by_id),
+            current: Default::default(),
         };
         Ok((arena, Buckets::freeze(self.buckets, cancel)?))
     }
@@ -277,29 +327,59 @@ impl CandidateBuilder {
         let (consts, const_buckets) = self.consts.freeze(cancel)?;
         Ok(CandidateIndexes {
             implementations,
-            trait_buckets,
+            trait_buckets: Arc::new(trait_buckets),
             methods,
-            method_buckets,
+            method_buckets: Arc::new(method_buckets),
             consts,
-            const_buckets,
+            const_buckets: Arc::new(const_buckets),
         })
     }
 }
 
+#[derive(Clone)]
 pub(super) struct CandidateIndexes {
     implementations: Arena<ImplementationSignature>,
-    trait_buckets: Buckets<TraitKey, ImplementationSignature>,
+    trait_buckets: Arc<Buckets<TraitKey, ImplementationSignature>>,
     methods: Arena<InherentMethodSignature>,
-    method_buckets: Buckets<Option<TypeHead>, InherentMethodSignature>,
+    method_buckets: Arc<Buckets<Option<TypeHead>, InherentMethodSignature>>,
     consts: Arena<InherentConst>,
-    const_buckets: Buckets<Option<TypeHead>, InherentConst>,
+    const_buckets: Arc<Buckets<Option<TypeHead>, InherentConst>>,
 }
 
 impl CandidateIndexes {
+    pub(super) fn rebind(
+        &mut self,
+        ordinal: ModuleIdx,
+        module: ModuleBuilder,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ModuleIndexes>, Cancelled> {
+        if !self
+            .implementations
+            .replace(ordinal, module.implementations, cancel)?
+            || !self
+                .methods
+                .replace(ordinal, module.inherent_methods, cancel)?
+            || !self.consts.replace(
+                ordinal,
+                module
+                    .inherent_consts
+                    .into_iter()
+                    .map(|(id, item)| (id.clone(), (id, item)))
+                    .collect(),
+                cancel,
+            )?
+        {
+            return Ok(None);
+        }
+        Ok(Some(module.indexes))
+    }
+
     /// Only during catalog construction. Constraints never enter the header buckets.
     pub(super) fn implementation_bounds_mut(&mut self, id: &DefinitionId) -> &mut GenericBounds {
         let slot = self.implementations.by_id[id];
-        &mut self.implementations.records[slot.index as usize].bounds
+        &mut Arc::get_mut(&mut self.implementations.records).expect("unpublished candidates")
+            [slot.index as usize]
+            .bounds
     }
 
     fn trait_candidates<'a, 'probe, F>(

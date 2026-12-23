@@ -1,7 +1,7 @@
 //! Snapshot-owned, unfiltered namespaces. Targets never carry member tables.
 
 use crate::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, PersistentMap},
     hir::path::PathNames,
     imports::declared::{SourceDeclarationId, SourceDeclarations, SourceKey},
     imports::scope::NameTable,
@@ -20,10 +20,11 @@ use kagari_base::{
 };
 use kagari_source::package::{DependencyAliases, PackageEnvironment};
 use kagari_types::{names::NameNamespace, visibility::Visibility};
+use rpds::RedBlackTreeMapSync;
 use smallvec::SmallVec;
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     iter, ptr,
     sync::{
         Arc,
@@ -73,18 +74,18 @@ pub struct NamespaceTable {
 /// stores only identity, so aliases do not copy member tables.
 #[derive(Debug, Clone)]
 pub struct NamespaceCatalog {
-    id: CatalogId,
-    declarations: HashMap<SourceUnit, Arc<SourceDeclarations>>,
+    pub(super) id: CatalogId,
+    declarations: PersistentMap<SourceUnit, Arc<SourceDeclarations>>,
     /// All exact source units grouped by logical module identity; multiple entries remain ambiguous.
-    pub(crate) modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
-    prefixes: HashMap<ModuleIdentity, NamespaceId>,
-    unit_owners: Arc<HashMap<SourceUnit, ModuleIdentity>>,
+    pub(crate) modules: RedBlackTreeMapSync<ModuleIdentity, Vec<SourceUnit>>,
+    pub(super) prefixes: Arc<HashMap<ModuleIdentity, NamespaceId>>,
+    unit_owners: PersistentMap<SourceUnit, ModuleIdentity>,
     /// Namespace identity to owner, shared name table and glob policy.
-    pub(crate) namespaces: HashMap<NamespaceId, NamespaceTable>,
+    pub(crate) namespaces: PersistentMap<NamespaceId, NamespaceTable>,
     /// One package projection, shared with the solver's draft catalog.
     pub(super) packages: Arc<PackageEnvironment>,
     /// Published once after solving. Draft catalogs contain no finished facts.
-    pub(super) source_facts: HashMap<SourceUnit, Arc<ModuleImportFacts>>,
+    pub(super) source_facts: PersistentMap<SourceUnit, Arc<ModuleImportFacts>>,
 }
 
 /// A canonical target plus the selected binding origins along its lookup path.
@@ -277,6 +278,11 @@ impl NamespaceCatalog {
             .flat_map(move |table| self.namespace_names(&ns, &table.names))
     }
 
+    /// Imports belonging to this exact lowering in the published graph.
+    pub fn imports_for_unit(&self, unit: &SourceUnit) -> Option<&Arc<ModuleImportFacts>> {
+        self.source_facts.get(unit)
+    }
+
     /// Borrow the immutable scoped declaration table retained by this catalog.
     pub fn source_declarations(&self, unit: &SourceUnit) -> Option<&Arc<SourceDeclarations>> {
         self.declarations.get(unit)
@@ -334,25 +340,33 @@ impl NamespaceCatalog {
         )
     }
 
-    pub(super) fn new(
-        id: CatalogId,
-        declarations: HashMap<SourceUnit, Arc<SourceDeclarations>>,
-        modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
-        packages: &PackageEnvironment,
-    ) -> Self {
-        let unit_owners = modules
-            .iter()
-            .flat_map(|(identity, units)| units.iter().map(|unit| (*unit, identity.clone())))
-            .collect();
+    pub(super) fn new(packages: &PackageEnvironment) -> Self {
         Self {
-            id,
-            declarations,
-            modules,
-            unit_owners: Arc::new(unit_owners),
-            prefixes: HashMap::default(),
-            namespaces: HashMap::default(),
+            id: CatalogId::fresh(),
+            declarations: Default::default(),
+            modules: Default::default(),
+            unit_owners: Default::default(),
+            prefixes: Arc::default(),
+            namespaces: Default::default(),
             packages: Arc::new(packages.clone()),
-            source_facts: HashMap::default(),
+            source_facts: Default::default(),
+        }
+    }
+
+    pub(super) fn index_unit(
+        &mut self,
+        unit: SourceUnit,
+        name: &ModuleIdentity,
+        records: Arc<SourceDeclarations>,
+    ) -> bool {
+        self.declarations.insert_mut(unit, records);
+        self.unit_owners.insert_mut(unit, name.clone());
+        if let Some(units) = self.modules.get_mut(name) {
+            units.push(unit);
+            false
+        } else {
+            self.modules.insert_mut(name.clone(), vec![unit]);
+            true
         }
     }
 
@@ -367,15 +381,22 @@ impl NamespaceCatalog {
 
     /// Retain the identity of an unchanged lowering before publishing its scope.
     pub(super) fn share_unit(&mut self, draft: SourceUnit, unit: SourceUnit) {
-        let owners = Arc::get_mut(&mut self.unit_owners).expect("unpublished catalog");
-        let owner = owners.remove(&draft).expect("indexed source");
+        let declarations = self.declarations[&draft].clone();
+        self.replace_unit(draft, unit, declarations);
+    }
+
+    pub(super) fn replace_unit(
+        &mut self,
+        old: SourceUnit,
+        unit: SourceUnit,
+        declarations: Arc<SourceDeclarations>,
+    ) {
+        let owner = self.unit_owners[&old].clone();
         self.modules.get_mut(&owner).expect("unique module")[0] = unit;
-        owners.insert(unit, owner);
-        let declarations = self
-            .declarations
-            .remove(&draft)
-            .expect("indexed declarations");
-        self.declarations.insert(unit, declarations);
+        self.unit_owners.remove_mut(&old);
+        self.unit_owners.insert_mut(unit, owner);
+        self.declarations.remove_mut(&old);
+        self.declarations.insert_mut(unit, declarations);
     }
 
     /// Resolves a source key only if this catalog contains the exact owning unit.
@@ -397,12 +418,14 @@ impl NamespaceCatalog {
         identity: &ModuleIdentity,
         anchor: SourceUnit,
     ) -> NamespaceId {
-        *self.prefixes.entry(identity.clone()).or_insert_with(|| {
-            NamespaceId::InstalledPrefix(InstalledPrefixId {
-                anchor,
-                depth: u8::try_from(identity.path_len()).expect("module path depth"),
+        *Arc::make_mut(&mut self.prefixes)
+            .entry(identity.clone())
+            .or_insert_with(|| {
+                NamespaceId::InstalledPrefix(InstalledPrefixId {
+                    anchor,
+                    depth: u8::try_from(identity.path_len()).expect("module path depth"),
+                })
             })
-        })
     }
 
     /// Returns this catalog's exact source key for a unique logical module.
@@ -1249,11 +1272,6 @@ impl NamespaceCatalog {
 
 impl Default for NamespaceCatalog {
     fn default() -> Self {
-        Self::new(
-            CatalogId::fresh(),
-            HashMap::default(),
-            BTreeMap::new(),
-            &PackageEnvironment::default(),
-        )
+        Self::new(&PackageEnvironment::default())
     }
 }

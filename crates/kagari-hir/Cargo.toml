@@ -8,6 +8,7 @@ license.workspace = true
 test-support = []
 
 [dependencies]
+rpds = "1.2"
 blake3 = "1"
 kagari-base.workspace = true
 kagari-source.workspace = true

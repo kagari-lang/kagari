@@ -122,8 +122,8 @@ impl SourceDatabase {
                 },
             );
         }
-        if changed || files.len() != self.snapshot.files.len() {
-            self.snapshot.files = Arc::new(files);
+        if changed || files.len() != self.snapshot.files.size() {
+            self.snapshot.files = Arc::new(files.into_iter().collect());
             self.snapshot.revision = revision;
         }
         Ok(self.snapshot())

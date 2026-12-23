@@ -529,7 +529,11 @@ fn separately_supplied_extent_keeps_its_own_revision_and_root_error() {
     let mut db = SemanticDb::default();
     let body = " fn bad() -> i32 { true } ";
     let root = sources
-        .set("extent.kgr", format!("mod a {{{body}}}"), SourceLayer::Base)
+        .set(
+            "extent.kgr",
+            format!("mod a {{{body}}} fn edit() -> i32 {{ 1 }}"),
+            SourceLayer::Base,
+        )
         .unwrap();
     let first = sources.snapshot();
     let parent = first.file(root).unwrap();
@@ -560,6 +564,34 @@ fn separately_supplied_extent_keeps_its_own_revision_and_root_error() {
         .snapshot(&mut db, separately_supplied, &cancel)
         .unwrap();
     assert_eq!(duplicate.modules().count(), 3);
+    // An unqueried view can contain two logical owners for one name.
+    // An unrelated body edit must preserve that error and both source handles.
+    sources
+        .set(
+            "extent.kgr",
+            parent.text().replace("{ 1 }", "{ 2 }"),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let changed = sources.snapshot();
+    let inputs = duplicate
+        .physical_sources()
+        .with_projected_edits(changed.revision(), [changed.file(root).unwrap()])
+        .unwrap();
+    let next = db
+        .snapshot_edit(&duplicate, inputs.clone(), root, &cancel)
+        .unwrap();
+    let fresh = SemanticDb::default().snapshot(inputs, &cancel).unwrap();
+    assert_eq!(next.modules().count(), fresh.modules().count());
+    for candidate in [&next, &fresh] {
+        assert!(
+            !candidate
+                .module(root)
+                .unwrap()
+                .declarations_eligible(&cancel)
+                .unwrap()
+        );
+    }
     assert!(
         duplicate.check_root(root, &cancel).is_err()
             || duplicate.check_root(root, &cancel).unwrap().errors > 0

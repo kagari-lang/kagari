@@ -2,6 +2,7 @@
 use super::{
     SignatureReuse,
     declarations::{DeclaredModule, ModuleEntry},
+    edits::Rows,
     semantic_cache::{Fingerprint, WorkspaceCache},
     supplier::SupplierModule,
 };
@@ -54,7 +55,7 @@ pub(crate) struct SignedModule {
     pub(crate) names: Arc<AnalysisResult<DeclarationNames>>,
     pub(crate) declarations: Declarations,
     pub(crate) signatures: Arc<AnalysisResult<ModuleSignatures>>,
-    retained: Option<Arc<BodySignatures>>,
+    pub(super) retained: Option<Arc<BodySignatures>>,
     pub(super) diagnostics: DiagnosticBuffer,
 }
 
@@ -82,9 +83,10 @@ impl SignedModule {
 
 #[derive(Debug)]
 pub(crate) struct SignatureFacts {
-    pub(crate) files: BTreeMap<FileId, SignedModule>,
+    pub(crate) files: Rows<SignedModule>,
     pub(crate) aggregates: AggregateCatalog,
     pub(crate) shared_valid: bool,
+    pub(super) callables: usize,
     pub(super) cache: Option<WorkspaceCache>,
     pub(super) reuse: SignatureReuse,
 }
@@ -107,89 +109,6 @@ struct PureModuleSignatures {
 impl SignatureFacts {
     pub(crate) fn workspace(&self) -> Option<Fingerprint> {
         self.cache.as_ref().map(|cache| cache.key)
-    }
-
-    /// A body edit preserves the exact header inventory and visible packages.
-    /// Local type references in a replaced arena still need fresh signatures.
-    pub(super) fn rebind_edit(
-        &self,
-        declared: &BTreeMap<FileId, ModuleEntry>,
-        changed: &[FileId],
-        cache: WorkspaceCache,
-        graph: &ModuleGraph,
-        cancel: &CancellationToken,
-    ) -> Result<Option<Self>, AnalysisError> {
-        let _stage = observe::span("sema.rebind_signatures");
-        let Some(&first) = changed.first() else {
-            return Ok(None);
-        };
-        let mut aggregate_edit = false;
-        for id in changed {
-            let header = &declared[id].header;
-            if header.declarations.derived_impls().next().is_some() {
-                return Ok(None);
-            }
-            let items = &header.lowered.module.headers;
-            aggregate_edit |= !items.structs.is_empty()
-                || !items.enums.is_empty()
-                || !items.native_types.is_empty()
-                || !items.traits.is_empty()
-                || !items.type_aliases.is_empty()
-                || !items.impls.is_empty();
-        }
-        let imports = if aggregate_edit {
-            let replay = cache.signatures();
-            let (surfaces, _) = WorkspaceTypeSurfaces::prepare(
-                declared.values().map(|file| &file.header),
-                replay.as_ref().map(|pure| &pure.types),
-                cancel,
-            )?;
-            surfaces.imported_types()
-        } else {
-            self.files[&first].declarations.imported_types().clone()
-        };
-        let mut files = BTreeMap::new();
-        let mut reuse = SignatureReuse {
-            type_surfaces: !aggregate_edit,
-            callable_contracts: 0,
-        };
-        for (&id, entry) in declared {
-            cancel.check()?;
-            let old = &self.files[&id];
-            let header = &entry.header;
-            let signed = if Arc::ptr_eq(&header.lowered, &old.lowered) {
-                reuse.callable_contracts += old.signatures.facts().functions().len();
-                SignedModule {
-                    lowered: old.lowered.clone(),
-                    names: header.names.clone(),
-                    declarations: header
-                        .declarations
-                        .rebind_contracts(&old.declarations, imports.clone()),
-                    signatures: old.signatures.clone(),
-                    retained: old.retained.clone(),
-                    diagnostics: entry.diagnostics.clone(),
-                }
-            } else {
-                let signed = header.check_signatures(imports.clone(), None, None, cancel)?;
-                if !signed.signatures.diagnostics().is_empty() {
-                    return Ok(None);
-                }
-                signed
-            };
-            files.insert(id, signed);
-        }
-        let aggregates = if aggregate_edit {
-            build_catalog(graph, declared, &mut files, cancel)?
-        } else {
-            self.aggregates.clone()
-        };
-        Ok(Some(Self {
-            files,
-            aggregates,
-            shared_valid: true,
-            cache: Some(cache),
-            reuse,
-        }))
     }
 }
 
@@ -311,7 +230,7 @@ impl DeclaredModule {
 
 pub(super) fn prepare_signatures(
     graph: &ModuleGraph,
-    declared: &BTreeMap<FileId, ModuleEntry>,
+    declared: &Rows<ModuleEntry>,
     cache: Option<WorkspaceCache>,
     baseline: Option<&CheckedProgram>,
     suppliers: Option<&BTreeMap<FileId, &SupplierModule>>,
@@ -349,6 +268,7 @@ pub(super) fn prepare_signatures(
             })
         })
         .transpose()?;
+    let mut callables = 0;
     let mut reuse = SignatureReuse {
         type_surfaces: cached.is_some(),
         callable_contracts: 0,
@@ -387,6 +307,7 @@ pub(super) fn prepare_signatures(
         {
             needs_validation.insert(*id);
         }
+        callables += signed.signatures.facts().functions().len();
         reuse.callable_contracts += if prior.is_some() || supplied.is_some() {
             signed.signatures.facts().functions().len()
         } else {
@@ -460,9 +381,10 @@ pub(super) fn prepare_signatures(
     }
     Ok((
         SignatureFacts {
-            files,
+            files: files.into(),
             aggregates,
             shared_valid,
+            callables,
             cache,
             reuse,
         },
@@ -472,7 +394,7 @@ pub(super) fn prepare_signatures(
 
 fn build_catalog(
     graph: &ModuleGraph,
-    declared: &BTreeMap<FileId, ModuleEntry>,
+    declared: &Rows<ModuleEntry>,
     files: &mut BTreeMap<FileId, SignedModule>,
     cancel: &CancellationToken,
 ) -> Result<AggregateCatalog, AnalysisError> {

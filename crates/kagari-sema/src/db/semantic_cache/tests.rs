@@ -5,7 +5,7 @@ use crate::{
     db::{ModuleView, ProjectView, SemanticDb},
     program::{CheckedProgram, ProgramCheckError},
     resolver::resolved::ResolvedName,
-    tests::{authored_sources, insert_import_test_source},
+    tests::{authored_sources, import_test_identity, insert_import_test_source},
     typeck::{diagnostics::ItemAnchor, scalar::ScalarValue, table::CallTarget},
 };
 use kagari_base::{
@@ -26,6 +26,7 @@ use kagari_types::{
     scalar::{BuiltinType, IntegerType},
     ty::Ty,
 };
+use std::collections::BTreeMap;
 
 const CLIENT: &str =
     include_str!("../../../tests/fixtures/analysis/incremental/constant_client.kgr");
@@ -158,6 +159,57 @@ fn function_id(module: ModuleView<'_>, name: &str) -> DefinitionId {
         .definition(ResolvedName::Function(function.id))
         .unwrap()
         .clone()
+}
+
+#[test]
+fn edited_nominal_module_keeps_method_identity_but_moves_its_site() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    let mut prior = None;
+    for offset in [0, 3, 1] {
+        let text = format!("{}{EXECUTABLE_RECOVERY}", "\n".repeat(offset));
+        let inputs = authored_sources(&mut sources, [("pkg", "", text.as_str())], &[]);
+        let file = inputs.files().next().unwrap().id();
+        let mut edited = |old: &ProjectView| {
+            let next = old
+                .physical_sources()
+                .with_projected_edits(inputs.revision(), inputs.files())
+                .unwrap();
+            db.snapshot_edit(old, next, file, &cancel).unwrap()
+        };
+        let current = match &prior {
+            Some(old) => {
+                let view = edited(old);
+                assert!(view.signature_reuse().is_some());
+                view
+            }
+            None => db.snapshot(inputs.clone(), &cancel).unwrap(),
+        };
+        let method = |view: &ProjectView| {
+            let facts = view.signature_facts(&cancel).unwrap();
+            let catalog = facts.aggregates.scope(&cancel).unwrap();
+            let candidate = catalog.inherent_methods().next().unwrap();
+            let by_id = catalog
+                .inherent_method_by_id(&candidate.declaration)
+                .unwrap();
+            let signed = &facts.files[&file];
+            assert!(
+                by_id
+                    .id
+                    .unit
+                    .matches(signed.lowered(), &signed.names.facts().catalog)
+            );
+            (
+                by_id.declaration.clone(),
+                by_id.site.source_location().unwrap(),
+            )
+        };
+        let fresh = SemanticDb::default().snapshot(inputs, &cancel).unwrap();
+        assert_eq!(method(&current), method(&fresh));
+        assert!(current.diagnostics(file, &cancel).unwrap().is_empty());
+        prior = Some(current);
+    }
 }
 
 #[test]
@@ -543,6 +595,15 @@ fn cached_argument_evidence_follows_the_current_parameter_site() {
     let provider =
         include_str!("../../../tests/fixtures/analysis/incremental/argument_provider.kgr");
     let client = include_str!("../../../tests/fixtures/analysis/incremental/argument_client.kgr");
+    sources
+        .bind_module(
+            "mem://root",
+            import_test_identity("provider").parent().unwrap(),
+        )
+        .unwrap();
+    sources
+        .set("mem://root", String::new(), SourceLayer::Base)
+        .unwrap();
     let callee = insert_import_test_source(&mut sources, "provider", provider);
     let caller = insert_import_test_source(&mut sources, "client", client);
     let mut db = SemanticDb::default();
@@ -593,7 +654,7 @@ fn cached_argument_evidence_follows_the_current_parameter_site() {
             .is_empty()
     );
 
-    let prefix = "// moved\n";
+    let prefix = "\n\n\n";
     sources
         .set(
             "mem://provider",
@@ -602,7 +663,15 @@ fn cached_argument_evidence_follows_the_current_parameter_site() {
         )
         .unwrap();
     let before = db.semantic_cache.hits();
-    let moved = snapshot(&mut db, &sources);
+    let current = sources.snapshot();
+    let projected = project
+        .physical_sources()
+        .with_projected_edits(current.revision(), [current.file(callee).unwrap()])
+        .unwrap();
+    let moved = db
+        .snapshot_edit(&project, projected, callee, &Default::default())
+        .unwrap();
+    assert!(moved.signature_reuse().unwrap().callable_contracts > 0);
     let record = project_record(&moved, DiagnosticSource::Editable);
     assert!(db.semantic_cache.hits().bodies > before.bodies);
     let cold = snapshot(&mut SemanticDb::default(), &sources);

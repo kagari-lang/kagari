@@ -1,6 +1,6 @@
 //! Source lowering, import solving and declaration identities.
 use super::{
-    ProjectView, SourceReuse,
+    SourceReuse,
     semantic_cache::Fingerprint,
     source_cache::CachedLowering,
     source_preparation::{self, ParsedModule, PreparedSource, SourcePreparer},
@@ -57,6 +57,7 @@ pub(super) struct ModuleEntry {
 /// Exact logical entries and the synthetic children of each physical document.
 #[derive(Debug, Default)]
 pub(super) struct DeclaredModules {
+    pub(super) has_errors: bool,
     pub(super) entries: BTreeMap<FileId, ModuleEntry>,
     pub(super) inline_modules: HashMap<FileId, Vec<FileId>>,
 }
@@ -73,7 +74,6 @@ impl SemanticDb {
         source: &SourceSnapshot,
         invalid_children: Option<&mut BTreeMap<FileId, Vec<Diagnostic>>>,
         prior: Option<&SourceReuse>,
-        previous: Option<&ProjectView>,
         cancel: &CancellationToken,
     ) -> Result<(ModuleGraph, DeclaredModules), AnalysisError> {
         cancel.check()?;
@@ -111,18 +111,17 @@ impl SemanticDb {
             prior.and_then(|prior| prior.catalog.upgrade()).as_deref(),
         )?;
         drop(_stage);
-        finish_declarations(lowered_files, graph, previous, cancel)
+        finish_declarations(lowered_files, graph, cancel)
     }
 }
 
 pub(super) fn finish_declarations(
     lowered_files: BTreeMap<FileId, PreparedSource>,
     graph: ModuleGraph,
-    previous: Option<&ProjectView>,
     cancel: &CancellationToken,
 ) -> Result<(ModuleGraph, DeclaredModules), AnalysisError> {
     let _stage = observe::span("sema.declarations");
-    let mut rebound = 0;
+    observe::count("sema.modules", lowered_files.len());
     let mut files = DeclaredModules::default();
     for (id, prepared) in lowered_files {
         cancel.check()?;
@@ -144,48 +143,14 @@ pub(super) fn finish_declarations(
             .imports_for(&unit)
             .expect("declared module is in graph")
             .clone();
-        // An unchanged arena and import scope already passed the local
-        // declaration checks. Bind those facts to the new projection.
-        let declared = if let Some(old) = previous.and_then(|view| view.0.modules.get(&id))
-            && old.diagnostics.is_empty()
-            && Arc::ptr_eq(&lowered, &old.header.lowered)
-            && Arc::ptr_eq(&imports, &old.header.names.facts().imports)
-            && let Some(inventory) = graph.catalog.source_declarations(&unit)
-            && old
-                .header
-                .names
-                .facts()
-                .catalog
-                .source_declarations(&unit)
-                .is_some_and(|prior| Arc::ptr_eq(inventory, prior))
-        {
-            let facts = DeclarationNames {
-                items: imports.scope.clone(),
-                imports,
-                catalog: graph.catalog.clone(),
-            };
-            let mut declarations = Declarations::new(&facts, &lowered, authored, cancel)?;
-            declarations.set_language_items(old.header.declarations.language_items().clone());
-            rebound += 1;
-            DeclaredModule {
-                attributes,
-                lowered,
-                names: Arc::new(AnalysisResult {
-                    facts,
-                    diagnostics: Default::default(),
-                }),
-                declarations,
-            }
-        } else {
-            declare_analysis(
-                lowered,
-                attributes,
-                imports,
-                graph.catalog.clone(),
-                authored,
-                cancel,
-            )?
-        };
+        let declared = declare_analysis(
+            lowered,
+            attributes,
+            imports,
+            graph.catalog.clone(),
+            authored,
+            cancel,
+        )?;
         let has_header_errors = parsed.has_header_errors(&declared.names.diagnostics, cancel)?;
         let mut diagnostics = declared.names.diagnostics.clone();
         diagnostics.extend(parsed.diagnostics().cloned());
@@ -201,11 +166,10 @@ pub(super) fn finish_declarations(
         if origin != id {
             files.inline_modules.entry(origin).or_default().push(id);
         }
+        files.has_errors |= !file.diagnostics.is_empty();
         files.entries.insert(id, file);
     }
     cancel.check()?;
-    observe::count("sema.modules", files.entries.len() - rebound);
-    observe::count("sema.rebound_modules", rebound);
     Ok((graph, files))
 }
 

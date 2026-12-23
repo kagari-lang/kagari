@@ -3,10 +3,7 @@
 use super::{ProgramCheckError, RootCheck, RootScope, RootVerdict, preparation_error};
 use crate::{AnalysisResult, AnalyzedModule, analysis::error::AnalysisError, db::ProjectView};
 use kagari_base::{cancellation::CancellationToken, observe};
-use kagari_hir::{
-    collections::{HashMap, HashSet},
-    imports::ModuleOrderError,
-};
+use kagari_hir::{collections::HashSet, imports::ModuleOrderError};
 use kagari_source::identity::FileId;
 use std::sync::Arc;
 
@@ -47,9 +44,10 @@ impl ProjectView {
         let mut physical = HashSet::default();
         let mut include_source = HashSet::default();
         let (members, ordered) = if let Some((prior, changed)) = pending {
-            let mut files = changed.iter().copied().collect::<Vec<_>>();
-            files.sort_unstable();
-            (Arc::clone(&prior.members), files)
+            (
+                Arc::clone(&prior.members),
+                changed.iter().copied().collect::<Vec<_>>(),
+            )
         } else {
             let order = match self.program_order(root, cancel) {
                 Err(ProgramCheckError::Graph(ModuleOrderError::InvalidImports(identity))) => {
@@ -103,8 +101,8 @@ impl ProjectView {
             })
             .map_err(preparation_error)?;
         let (mut errors, mut errors_by_file) = pending
-            .map(|(scope, _)| (scope.errors, Arc::clone(&scope.errors_by_file)))
-            .unwrap_or_else(|| (0, Arc::new(HashMap::default())));
+            .map(|(scope, _)| (scope.errors, scope.errors_by_file.clone()))
+            .unwrap_or_default();
         for id in ordered {
             cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
             let found = match staged.remove(&id) {
@@ -119,7 +117,7 @@ impl ProjectView {
             };
             if found != 0 {
                 errors += found;
-                *Arc::make_mut(&mut errors_by_file).entry(id).or_default() += found;
+                errors_by_file.insert_mut(id, found);
             }
         }
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
@@ -144,7 +142,7 @@ impl ProjectView {
         cancel.check()?;
         let check = self.root_check();
         let (mut scope, mut changed) = if let Some(completed) = check.completed.get() {
-            (completed.clone(), HashSet::default())
+            (completed.clone(), Default::default())
         } else if let Some(pending) = &check.pending {
             pending.clone()
         } else {
@@ -154,12 +152,12 @@ impl ProjectView {
         // without sharing the edited parse.
         for id in files {
             cancel.check()?;
-            if scope.members.contains(&id)
-                && changed.insert(id)
-                && let Some(&count) = scope.errors_by_file.get(&id)
-            {
-                scope.errors -= count;
-                Arc::make_mut(&mut scope.errors_by_file).remove(&id);
+            if scope.members.contains(&id) {
+                changed.insert_mut(id);
+                if let Some(&count) = scope.errors_by_file.get(&id) {
+                    scope.errors -= count;
+                    scope.errors_by_file.remove_mut(&id);
+                }
             }
         }
         Ok(RootCheck {

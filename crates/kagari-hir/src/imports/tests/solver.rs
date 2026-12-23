@@ -152,6 +152,10 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
     let mut db = SourceDatabase::default();
     let cancel = CancellationToken::default();
     let source = "pub enum Mode { Ready, Done } pub fn value() -> i32 { 1 }";
+    db.bind_module("mem://root", identity("api").parent().unwrap())
+        .unwrap();
+    db.set("mem://root", String::new(), SourceLayer::Base)
+        .unwrap();
     let provider = insert(&mut db, "api", source);
     insert(
         &mut db,
@@ -197,32 +201,6 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
     let longer = source.replace("{ 1 }", "{ 1234 }");
     let revised = edit(&mut db, &longer, &graph);
     assert_eq!(revised.work.module_visits, 0);
-    for name in ["independent", "api", "relay", "client"] {
-        let before = &graph.node(&identity(name)).unwrap().imports;
-        let after = &revised.node(&identity(name)).unwrap().imports;
-        assert_eq!(Arc::ptr_eq(before, after), name == "independent");
-        let old_unit = before.scope.source_unit().unwrap();
-        assert_eq!(
-            revised.catalog.module_for_unit(old_unit).is_some(),
-            name != "api"
-        );
-        if matches!(name, "relay" | "client") {
-            assert_eq!(
-                revised
-                    .catalog
-                    .lookup_name(&before.scope, "alias", NameNamespace::Value, &cancel)
-                    .unwrap(),
-                LookupResult::StaleSource
-            );
-        }
-        if name == "relay" {
-            let own = LocalName::new("own").unwrap();
-            assert!(Arc::ptr_eq(
-                &before.scope.entries[&own],
-                &after.scope.entries[&own]
-            ));
-        }
-    }
     let lookup = |g: &ModuleGraph, module, name| {
         g.node(&identity(module))
             .unwrap()
@@ -231,28 +209,65 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
             .lookup(name, NameNamespace::Value)
             .and_then(|hit| hit.target())
     };
-    let target = lookup(&revised, "api", "value").unwrap();
-    assert_eq!(lookup(&revised, "client", "alias"), Some(target));
-    assert_ne!(lookup(&graph, "client", "alias"), Some(target));
-    let ready = lookup(&revised, "client", "Ready").unwrap();
-    let ResolvedTarget::Source(variant) = ready else {
-        panic!("expected an enum member")
-    };
-    assert!(revised.catalog.source_definition(&variant).is_some());
-    assert!(graph.catalog.source_definition(&variant).is_none());
-    let relay = &revised.node(&identity("relay")).unwrap().imports;
-    let client = &revised.node(&identity("client")).unwrap().imports;
-    let candidate = &client
-        .scope
-        .entry("alias", NameNamespace::Value)
+    let changed = lower_module(db.snapshot().file(provider).unwrap());
+    let old = initial
+        .iter()
+        .find(|module| module.source.id() == provider)
+        .unwrap();
+    let direct = graph
+        .rebind_bodies([(old, &changed)], &cancel)
         .unwrap()
-        .globs[0];
-    assert!(
-        candidate
-            .support
-            .contains(&(relay.directives[0].id, NameNamespace::Value))
-    );
-    assert_eq!(candidate.location, client.directives[0].span);
+        .unwrap();
+    for revised in [&revised, &direct] {
+        for name in ["independent", "api", "relay", "client"] {
+            let before = &graph.node(&identity(name)).unwrap().imports;
+            let after = &revised.node(&identity(name)).unwrap().imports;
+            assert_eq!(Arc::ptr_eq(before, after), name == "independent");
+            let old_unit = before.scope.source_unit().unwrap();
+            assert_eq!(
+                revised.catalog.module_for_unit(old_unit).is_some(),
+                name != "api"
+            );
+            if matches!(name, "relay" | "client") {
+                assert_eq!(
+                    revised
+                        .catalog
+                        .lookup_name(&before.scope, "alias", NameNamespace::Value, &cancel)
+                        .unwrap(),
+                    LookupResult::StaleSource
+                );
+            }
+            if name == "relay" {
+                let own = LocalName::new("own").unwrap();
+                assert!(Arc::ptr_eq(
+                    &before.scope.entries[&own],
+                    &after.scope.entries[&own]
+                ));
+            }
+        }
+        let target = lookup(revised, "api", "value").unwrap();
+        assert_eq!(lookup(revised, "client", "alias"), Some(target));
+        assert_ne!(lookup(&graph, "client", "alias"), Some(target));
+        let ready = lookup(revised, "client", "Ready").unwrap();
+        let ResolvedTarget::Source(variant) = ready else {
+            panic!("expected an enum member")
+        };
+        assert!(revised.catalog.source_definition(&variant).is_some());
+        assert!(graph.catalog.source_definition(&variant).is_none());
+        let relay = &revised.node(&identity("relay")).unwrap().imports;
+        let client = &revised.node(&identity("client")).unwrap().imports;
+        let candidate = &client
+            .scope
+            .entry("alias", NameNamespace::Value)
+            .unwrap()
+            .globs[0];
+        assert!(
+            candidate
+                .support
+                .contains(&(relay.directives[0].id, NameNamespace::Value))
+        );
+        assert_eq!(candidate.location, client.directives[0].span);
+    }
     // A new qualified path changes participation even with unchanged imports.
     let qualified = edit(
         &mut db,
@@ -341,6 +356,10 @@ fn added_value_reaches_negative_reads_and_glob_cycles_only() {
     let cancel = CancellationToken::default();
     let source =
         "pub type Token = i32; pub enum State { On } pub fn stable() { val s = State::On; }";
+    db.bind_module("mem://root", identity("api").parent().unwrap())
+        .unwrap();
+    db.set("mem://root", String::new(), SourceLayer::Base)
+        .unwrap();
     let provider = insert(&mut db, "api", source);
     insert(&mut db, "named", "use pkg::api::Token;");
     insert(
