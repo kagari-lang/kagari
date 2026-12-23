@@ -62,6 +62,12 @@ below; the public Pages site has not been activated by this work.
   [runtime storage evaluation](performance-baseline.md#runtime-storage-2026-10-16) and
   [object overhead evaluation](performance-baseline.md#object-storage-overhead-2026-10-18), and
   [Kagari/Lua benchmark instructions](../benchmarks/README.md).
+- [Consolidated architecture review and simplification ledger](architecture-review-consolidated.md):
+  single entrypoint at `08d26683d` indexing all historical reviews, deduplicating
+  open findings across interpreter/runtime, JIT/codegen, middle-end/bytecode,
+  frontend/Sema/LSP, and host/reload/GC, documenting 10M LOC cold-compile memory
+  and latency root causes, recording 82-case torture boundary limits, and ordering
+  Phase A–D simplification slices.
 - [Cross-layer audit after hot reload](architecture-audit/README.md) covers
   current priorities, reproduced limits, superseded findings and twelve
   chapters with flow and ownership diagrams. The [roadmap](implementation-roadmap.md#cross-layer-audit-follow-ups)
