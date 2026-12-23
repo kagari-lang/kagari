@@ -543,6 +543,10 @@ impl<'a> Parser<'a> {
         (result.into(), depth)
     }
 
+    pub(crate) fn separator_position(&mut self) {
+        self.frames.last_mut().expect("list owner").part = RecoveryPart::Separator;
+    }
+
     /// Uses the caller's current field/entry, assigning unknown tokens to its
     /// separator position. A missing comma is anchored before the next element;
     /// that element and the closing delimiter remain unread. Leaves the recovery
@@ -552,7 +556,7 @@ impl<'a> Parser<'a> {
         end: TokenKind,
         starts: fn(&Self) -> bool,
     ) -> Option<Required<Token<S>>> {
-        self.frames.last_mut().expect("list owner").part = RecoveryPart::Separator;
+        self.separator_position();
         while self.at(TokenKind::Unknown) && self.continue_parsing() {
             self.error_here(DiagnosticKind::UnexpectedToken);
             self.bump_as_error();

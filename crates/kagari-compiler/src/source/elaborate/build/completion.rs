@@ -2,7 +2,7 @@
 
 use crate::source::elaborate::{ElaborationError, build::Builder};
 use kagari_hir::hir::{
-    expr::{ExprKind, ops::BinaryOp},
+    expr::{CollectionForm, ExprKind, ops::BinaryOp},
     ids::ExprId,
 };
 use kagari_sema::typeck::table::CallTarget;
@@ -57,6 +57,13 @@ impl Builder<'_, '_> {
             ExprKind::Binary { lhs, rhs, .. } => vec![*lhs, *rhs],
             ExprKind::Index { receiver, index } => vec![*receiver, *index],
             ExprKind::ArrayRepeat { value, count } => vec![*value, *count],
+            ExprKind::Collection {
+                form: CollectionForm::Repeat,
+                operands,
+                ..
+            } => operands.iter().collect(),
+            // Other collections construct before their operands and insert between them.
+            ExprKind::Collection { .. } => return Ok(None),
             ExprKind::Range { start, end, .. } => start.iter().chain(end).copied().collect(),
             ExprKind::Return(value) | ExprKind::Break(value) => value.iter().copied().collect(),
             ExprKind::For { iterable, .. } => vec![*iterable],

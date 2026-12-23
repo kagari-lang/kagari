@@ -18,7 +18,7 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
-use core::ops::Index;
+use core::ops::{CollectionLiteral, FromElements, FromRepeat, Index};
 
 use core::option::{Option, Some, None};
 
@@ -763,6 +763,32 @@ impl<T> MutableList<T> for Vec<T> {
 
     fn sort_by(self, compare: fn(T, T) -> Ordering) {
         self.order_by(compare);
+    }
+}
+
+impl<T> CollectionLiteral for Vec<T> {
+    fn begin_literal(hint: u64) -> Self {
+        Vec::with_capacity(hint)
+    }
+}
+
+impl<T> FromElements for Vec<T> {
+    type Element = T;
+
+    fn append(self, item: T) {
+        self.push(item);
+    }
+}
+
+impl<T> FromRepeat for Vec<T> {
+    fn from_repeat(value: T, count: u64) -> Self {
+        val buffer: Buffer<T> = Buffer::new(count);
+        var index = 0u64;
+        while index < count {
+            buffer.write(index, value);
+            index += 1u64;
+        }
+        Vec<T> { buffer, length: count, revision: 0u64, guard: Guard::new() }
     }
 }
 

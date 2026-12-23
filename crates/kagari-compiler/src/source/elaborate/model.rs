@@ -19,7 +19,7 @@ use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{declarations::host::HostFieldRef, numeric_exec::NumericConversion};
 use kagari_hir::hir::{
     expr::{
-        Condition,
+        CollectionForm, Condition,
         ops::{BinaryOp, PrefixOp},
     },
     ids::{BlockId, ExprId, LocalId, PatternId, PlaceId, StmtId},
@@ -30,8 +30,8 @@ use kagari_sema::{
     typeck::{
         scalar::ScalarValue,
         table::{
-            ResolvedAssociatedConst, ResolvedInterfaceCoercion, ResolvedIteration,
-            propagation::ResolvedPropagation,
+            ResolvedAssociatedConst, ResolvedCollection, ResolvedInterfaceCoercion,
+            ResolvedIteration, propagation::ResolvedPropagation,
         },
     },
 };
@@ -188,6 +188,13 @@ pub enum CheckedExprKind {
     ArrayRepeat {
         value: ExprId,
         count: ExprId,
+    },
+    Collection {
+        target: Span,
+        form: CollectionForm,
+        // Keep the full written length for the hint, even when evaluation exits early.
+        operands: Vec<ExprId>,
+        protocol: Box<ResolvedCollection>,
     },
     Range {
         start: Option<ExprId>,

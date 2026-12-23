@@ -333,6 +333,16 @@ impl BodyEncoder<'_, '_> {
                 self.slots(links(elements));
                 self.optional(element_type, |e, ty| e.tag(ty as u8));
             }
+            Expr::Collection {
+                target,
+                form,
+                operands,
+            } => {
+                self.tag(29);
+                self.slot(target);
+                self.tag(form as u8);
+                self.slots(links(operands));
+            }
             Expr::ArrayRepeat { value, count } => {
                 self.tag(22);
                 self.slot(value);

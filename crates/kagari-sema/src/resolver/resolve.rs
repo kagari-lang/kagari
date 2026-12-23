@@ -454,6 +454,9 @@ impl<'a> BodyResolver<'a> {
             }
             ExprKind::InterpolatedString(elements)
             | ExprKind::Tuple(elements)
+            | ExprKind::Collection {
+                operands: elements, ..
+            }
             | ExprKind::Array { elements, .. } => {
                 for expr in elements.iter() {
                     self.resolve_expr(expr);

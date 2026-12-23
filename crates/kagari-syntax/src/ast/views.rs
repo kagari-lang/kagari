@@ -7,10 +7,10 @@ use crate::ast::{
     borrow::{Ast, AstNode},
     expr::{
         ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BindingCondition, BlockExpr, BreakExpr,
-        CallExpr, CastExpr, ClosureExpr, ContinueExpr, Expr, FieldExpr, ForExpr, IfExpr, IndexExpr,
-        InterpolatedString, Interpolation, Literal, LoopExpr, MatchExpr, ParenExpr, PathExpr,
-        PatternLiteral, PrefixExpr, PropagateExpr, RangeExpr, ReturnExpr, StructExpr, TupleExpr,
-        WhileExpr,
+        CallExpr, CastExpr, ClosureExpr, CollectionExpr, ContinueExpr, Expr, FieldExpr, ForExpr,
+        IfExpr, IndexExpr, InterpolatedString, Interpolation, Literal, LoopExpr, MatchExpr,
+        ParenExpr, PathExpr, PatternLiteral, PrefixExpr, PropagateExpr, RangeExpr, ReturnExpr,
+        StructExpr, TupleExpr, WhileExpr,
     },
     item::{
         ConstDef, EnumDef, FnDef, ImplBlock, Item, ModuleDef, NativeTypeDef, StaticDef, StructDef,
@@ -121,6 +121,7 @@ borrowed_enum!(
         AsyncBlockExpr: AsyncBlockExpr,
         TupleExpr: TupleExpr,
         ArrayExpr: ArrayExpr,
+        CollectionExpr: CollectionExpr,
         InterpolatedString: InterpolatedString,
     }
 );

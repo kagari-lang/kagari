@@ -46,7 +46,8 @@ pub fn trait_owner(name: &str) -> ModuleIdentity {
         "FromStr" => module("core", "str"),
         "Default" => module("core", "default"),
         "Add" | "Sub" | "Mul" | "Div" | "Rem" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr"
-        | "Neg" | "Not" | "Index" | "Fn" | "RangeBounds" | "Try" | "FromResidual" => {
+        | "Neg" | "Not" | "Index" | "Fn" | "RangeBounds" | "Try" | "FromResidual"
+        | "CollectionLiteral" | "FromElements" | "FromEntries" | "FromRepeat" => {
             module("core", "ops")
         }
         "FloatMath" => module("std", "math"),

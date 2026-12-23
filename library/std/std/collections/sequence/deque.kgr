@@ -14,6 +14,8 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
+use core::ops::{CollectionLiteral, FromElements};
+
 use core::option::{Option, Some, None};
 
 /// A shared sequence with efficient edits at either end. Iteration proceeds
@@ -366,6 +368,20 @@ impl<T> Iterable for VecDeque<T> {
     fn iter(self) -> DequeIter<T> {
         self.guard.check_read();
         DequeIter<T> { values: self, index: 0u64, revision: self.revision }
+    }
+}
+
+impl<T> CollectionLiteral for VecDeque<T> {
+    fn begin_literal(hint: u64) -> Self {
+        VecDeque::with_capacity(hint)
+    }
+}
+
+impl<T> FromElements for VecDeque<T> {
+    type Element = T;
+
+    fn append(self, item: T) {
+        self.push_back(item);
     }
 }
 

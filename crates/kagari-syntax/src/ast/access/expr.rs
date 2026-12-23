@@ -6,14 +6,15 @@ use crate::{
         expr::{
             ArrayContents, ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BinaryOp,
             BindingCondition, BlockExpr, BreakExpr, CallExpr, CastExpr, ClosureExpr, ClosureParam,
-            ClosureParams, Condition, FieldExpr, FieldInit, FieldInitList, ForExpr, IfExpr,
-            IndexExpr, InterpolatedString, Interpolation, Literal, LoopExpr, MatchArm,
-            MatchArmList, MatchExpr, ParenExpr, PathExpr, Pattern, PrefixExpr, PrefixOp,
-            PropagateExpr, RangeExpr, RangeOp, ReturnExpr, StringPart, StructEntry, StructExpr,
-            StructUpdateBase, TupleExpr, WhileExpr,
+            ClosureParams, CollectionContents, CollectionEntry, CollectionExpr, Condition,
+            FieldExpr, FieldInit, FieldInitList, ForExpr, IfExpr, IndexExpr, InterpolatedString,
+            Interpolation, Literal, LoopExpr, MatchArm, MatchArmList, MatchExpr, ParenExpr,
+            PathExpr, Pattern, PrefixExpr, PrefixOp, PropagateExpr, RangeExpr, RangeOp, ReturnExpr,
+            StringPart, StructEntry, StructExpr, StructUpdateBase, TupleExpr, WhileExpr,
         },
         format::Spec,
         misc::{GenericArgList, Name, Path},
+        tokens::{self, Token},
         ty::{QualifiedType, TypeSyntax},
         views::{ConditionView, ExprView, StmtView, StringPartView},
     },
@@ -374,6 +375,72 @@ impl<'a> Ast<'a, ArrayExpr> {
             )
             .map(|expr| expr.view())
     }
+}
+
+impl<'a> Ast<'a, CollectionExpr> {
+    required_child!(path, PathExpr, path);
+
+    pub fn is_repeat(self) -> bool {
+        self.semicolon().is_some()
+    }
+
+    pub fn is_entries(self) -> bool {
+        matches!(self.node.contents, CollectionContents::Entries(_))
+    }
+
+    /// Ordinary elements only. Repeat operands are available by role, even
+    /// if one is missing during recovery.
+    pub fn elements(self) -> impl Iterator<Item = ExprView<'a>> {
+        let elements = match &self.node.contents {
+            CollectionContents::Items(ArrayContents::List(elements)) => Some(elements),
+            _ => None,
+        };
+        elements
+            .into_iter()
+            .flat_map(move |list| self.list(list))
+            .map(|expr| expr.view())
+    }
+
+    pub fn entries(self) -> impl Iterator<Item = Ast<'a, CollectionEntry>> {
+        let entries = match &self.node.contents {
+            CollectionContents::Entries(entries) => Some(entries),
+            _ => None,
+        };
+        entries.into_iter().flat_map(move |list| self.list(list))
+    }
+
+    pub fn semicolon(self) -> Option<Ast<'a, Token<tokens::Semi>>> {
+        match &self.node.contents {
+            CollectionContents::Items(ArrayContents::Repeat { separator, .. }) => {
+                Some(self.with(separator))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn repeat_value(self) -> Option<ExprView<'a>> {
+        match &self.node.contents {
+            CollectionContents::Items(ArrayContents::Repeat { value, .. }) => {
+                value.as_ref().map(|expr| self.with(expr).view())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn repeat_count(self) -> Option<ExprView<'a>> {
+        match &self.node.contents {
+            CollectionContents::Items(ArrayContents::Repeat { count, .. }) => {
+                count.as_ref().map(|expr| self.with(expr).view())
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<'a> Ast<'a, CollectionEntry> {
+    required_expression!(key, key);
+    required_child!(colon, Token<tokens::Colon>, colon);
+    required_expression!(value, value);
 }
 
 impl<'a> Ast<'a, InterpolatedString> {

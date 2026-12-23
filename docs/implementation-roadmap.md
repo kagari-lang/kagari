@@ -164,7 +164,7 @@ The checked source-to-MIR/bytecode pipeline, source-free loading, explicit nativ
 registration, nominal enums/propagation, runtime-owned roots, pinned reload,
 typed host access and host-driven async execution are implemented. Builtin `[T]`
 arrays have construction-time fixed length. The [authored language core](../library/core/)
-provides 26 language protocols, twelve ordinary traits, `Option` and `Result` without
+provides 30 language protocols, twelve ordinary traits, `Option` and `Result` without
 stdlib. `Iterable` supplies `iter`; `Iterator` supplies lazy adapters and terminals.
 Third-party collections can support direct `for` and `collect` with their own storage.
 Native operations require a matching installed provider, not just a declaration.
@@ -5674,6 +5674,13 @@ load and staging targets. The [remaining small-input work](bytecode-size-and-loa
 is to locate the SDK and Runtime contribution to the Core and Host
 latency differences before changing caching or delivery policy.
 
+## Collection literal integration
+
+[Explicitly typed collection literals](collection-literals-plan.md) use four
+Core protocols and ordinary calls. CL01 and CL02 cover inference and compiler
+integration. CL03 checks behavior and cost independently of the native
+execution and resource policy tracks.
+
 ## Other queued designs
 
 These are proposals, not active execution plans. Activation and exact sequencing
@@ -5681,7 +5688,6 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 | Track | Scope and dependencies |
 | --- | --- |
-| [Explicitly typed collection literals](collection-literals-plan.md) | Queued language and Std feature for `Vec::[...]`, keyed entries, empty and repeated construction through user-implementable protocols. Independent of NA, VL, W, Iterator Route B and the resource policy rollout. Measure construction and code size within the feature. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work

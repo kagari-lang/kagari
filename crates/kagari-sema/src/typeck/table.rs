@@ -142,6 +142,17 @@ struct TraitImplementation {
     methods: HashMap<DefinitionId, FunctionId>,
 }
 
+/// Static protocol selections shared by all operations in a collection literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCollection {
+    /// Result of construction, even if a later operand makes the expression diverge.
+    pub receiver: Ty,
+    /// Applied CollectionLiteral or FromRepeat contract.
+    pub constructor: NominalTy,
+    /// Applied FromElements or FromEntries contract for nonempty lists.
+    pub insertion: Option<NominalTy>,
+}
+
 /// Applied Iterable/Iterator contracts selected for a `for` iterable expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedIteration {
@@ -187,6 +198,7 @@ pub struct SignatureFacts {
 pub struct BodyCheckResult {
     diagnostics: SmallVec<[AnchoredDiagnostic<BodyAnchor>; 4]>,
     valid: bool,
+    collections: HashMap<BodySlot<ExprId>, ResolvedCollection>,
     iterations: HashMap<BodySlot<ExprId>, ResolvedIteration>,
     propagations: HashMap<BodySlot<ExprId>, ResolvedPropagation<StoredCall>>,
     protocol_receivers: HashMap<BodySlot<ExprId>, Ty>,
@@ -496,6 +508,13 @@ impl SignatureFacts {
 }
 
 impl TypeTable {
+    pub(crate) fn insert_collection(&mut self, id: ExprId, fact: ResolvedCollection) {
+        self.bodies
+            .get_mut(id)
+            .collections
+            .insert(id.relative(), fact);
+    }
+
     /// Records/replaces the selected iterator interfaces and element type under the matching node ID.
     pub(crate) fn insert_iteration(&mut self, id: ExprId, fact: ResolvedIteration) {
         self.bodies
@@ -919,6 +938,11 @@ pub(crate) mod persistent;
 pub mod propagation;
 
 impl TypeTable {
+    /// Returns the static construction and insertion contracts for a collection literal.
+    pub fn collection(&self, id: ExprId) -> Option<&ResolvedCollection> {
+        self.bodies.get(id)?.collections.get(&id.relative())
+    }
+
     /// Returns the recorded selected iterator interfaces and element type, or `None` when no such fact was recorded.
     pub fn iteration(&self, id: ExprId) -> Option<&ResolvedIteration> {
         self.bodies.get(id)?.iterations.get(&id.relative())

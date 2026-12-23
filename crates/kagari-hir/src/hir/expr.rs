@@ -40,6 +40,16 @@ pub struct ExprView<'a> {
     pub kind: ExprKind<'a>,
 }
 
+/// The suffix of a collection target determines the operation even when
+/// different forms have identical operand links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionForm {
+    Empty,
+    Elements,
+    Entries,
+    Repeat,
+}
+
 // Lowering inputs, stored rows and public views share one expression shape.
 macro_rules! expression_kind {
     ($(#[$meta:meta])* $vis:vis enum $kind:ident $(<$lt:lifetime>)? {
@@ -206,6 +216,15 @@ macro_rules! expression_kind {
                 /// Intrinsic element type for a typed literal, independent of context even
                 /// when empty. Ordinary bracket arrays infer their element type instead.
                 element_type: Option<BuiltinType>,
+            },
+            /// `C::[]` has no operands. `C<T>::[x, y]` stores the written type
+            /// and elements. `M::[k: v]` interleaves keys and values, while
+            /// `C::[x; n]` stores value then count. Missing entry or repeat
+            /// expressions retain their positions as missing nodes.
+            Collection {
+                target: $ty,
+                form: CollectionForm,
+                operands: $exprs,
             },
             /// Repeated array construction `[value; count]`.
             ArrayRepeat {

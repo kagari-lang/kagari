@@ -64,7 +64,17 @@ impl BodyChecker<'_> {
             self.type_table,
             self.cancel,
         );
-        let span = module.type_ref_span(reference);
+        self.validate_application(reference, &written, receiver);
+        self.semantic_type(&written)
+    }
+
+    pub(super) fn validate_application(
+        &mut self,
+        reference: TypeRefId,
+        written: &Ty,
+        receiver: Option<&Ty>,
+    ) {
+        let span = self.lowered.module.type_ref_span(reference);
         if !self.mode.is_solving() && !self.stop_requested() {
             applications::validate_in_scope(
                 applications::ApplicationContext {
@@ -72,14 +82,13 @@ impl BodyChecker<'_> {
                     catalog: self.aggregates,
                     receiver,
                 },
-                &written,
+                written,
                 &self.scope,
                 span,
                 self.diagnostics,
                 self.cancel,
             );
         }
-        self.semantic_type(&written)
     }
 
     /// Resolve a written type before projecting away any of its obligations.

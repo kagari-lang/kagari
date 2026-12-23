@@ -550,6 +550,9 @@ impl<'a> Completion<'a> {
                             ),
                             ExprKind::InterpolatedString(elements)
                             | ExprKind::Tuple(elements)
+                            | ExprKind::Collection {
+                                operands: elements, ..
+                            }
                             | ExprKind::Array { elements, .. } => {
                                 Box::new(elements.iter().map(Node::Expr))
                             }

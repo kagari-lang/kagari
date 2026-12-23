@@ -589,7 +589,7 @@ impl HirNodes {
             .expect("foreign or invalid HIR type reference")
     }
 
-    fn try_type_ref_span(&self, id: TypeRefId) -> Option<Span> {
+    pub fn try_type_ref_span(&self, id: TypeRefId) -> Option<Span> {
         (id.arena() == self.arena).then_some(())?;
         match id.owner() {
             HirOwner::Declaration => self.declaration_spans.get(id.index()).copied(),

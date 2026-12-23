@@ -64,6 +64,16 @@ fn canonical_commas_follow_each_list_role() {
         "{wide}"
     );
     assert!(wide.contains("val pair = (1, 2);"), "{wide}");
+    assert!(
+        wide.contains("Vec::[first_argument, middle_argument, final_argument];"),
+        "{wide}"
+    );
+    assert!(
+        wide.contains("Map<K, Vec<V>>::[first_argument: Vec::[x; 3], last: Vec::[]];"),
+        "{wide}"
+    );
+    assert!(narrow.contains("final_argument,\n        ];"), "{narrow}");
+    assert!(narrow.contains("last: Vec::[],\n        ];"), "{narrow}");
     assert!(wide.contains("Point { .. } = base"), "{wide}");
 }
 

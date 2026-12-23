@@ -216,7 +216,7 @@ work and acceptance criteria.
   the earlier Native implementation. The
   [Std expansion plan](stdlib-expansion-plan.md) owns new APIs and benchmark evidence.
 - [Explicitly typed collection literals](collection-literals-plan.md) are a
-  queued language feature with proposed Core protocols and Std constructors.
+  language feature under integration with Core protocols and Std constructors.
 - [Interface type tests and downcast](interface-downcast-plan.md): DC01-DC04 are
   not started; recover concrete values through checked identity and lifetime
   contracts without introducing Any.

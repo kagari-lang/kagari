@@ -1528,7 +1528,7 @@ Neither is a library API inventory.
 
 ### Core traits and static declaration checks
 
-The 26 language roles refer to ordinary trait declarations in packaged Kagari
+The 30 language roles refer to ordinary trait declarations in packaged Kagari
 source. Their signatures and documentation come from that source, not a Native
 registration or a generated view. The optional stdlib implements or re-exports
 these contracts without redeclaring them.
@@ -2569,8 +2569,8 @@ Ordinary library traits require no global protocol enum.
 
 #### Core trait inventory
 
-The source-defined core has 26 language traits:
-Try/FromResidual supply propagation; From supplies checked implicit identity and
+The source-defined core has 30 language traits.
+Try/FromResidual supply propagation. From supplies checked implicit identity and
 lossless conversion adapters. Other roles select syntax or implicit value implementations. Their declarations are ordinary foundation source, analyzed
 through parser/HIR. Language roles select those declarations; builtin or native
 implementations remain separate. Core source and role collection are implemented in AC02. AC03 implements native
@@ -2585,6 +2585,7 @@ view analysis and library capability/adapter records.
 | Index | 1 | Indexed reads; writable indexing keeps its separate checked bridge |
 | Fn | 1 | Existing callable/closure trait semantics |
 | Iterator, Iterable | 2 | Iteration and `for` lowering |
+| CollectionLiteral, FromElements, FromEntries, FromRepeat | 4 | Static calls for empty, element, entry and repeat literals |
 | Debug, Display | 2 | Debug and ordinary interpolated-string formatting |
 | Try, FromResidual | 2 | Output, residual and return-type obligations for `?` |
 | From | 1 | Implicit identity and lossless numeric conversion adapters |
@@ -2705,7 +2706,7 @@ identifiers, without routine unpublished-version bumps.
 
 Sema, contract and execution consumers read nominal implementation headers,
 declared parents and checked members. Trait declarations carry no storage-access
-marker. The language Protocol inventory contains only 26 core roles. Storage,
+marker. The language Protocol inventory contains 30 core roles. Storage,
 inference, readonly matching, identity and interface dispatch do not recognize
 collection names. [Source analysis](../crates/kagari-sema/src/language/types.rs)
 checks canonical String and range constructors. Ordinary Native providers

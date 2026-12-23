@@ -5,6 +5,7 @@ use crate::{
         CatalogView,
         implementations::{
             ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+            ImplementationSignature,
             search::{RootSearch, SelectionOutcome},
         },
         refinements::refinement_error,
@@ -140,6 +141,18 @@ impl CatalogView<'_> {
         receiver: &Ty,
         cancel: &CancellationToken,
     ) -> Option<NominalTy> {
+        let (header, substitution) = self.unique_header_match(role, receiver, cancel)?;
+        Some(header.trait_type.substitute(&substitution))
+    }
+
+    /// Keep inferred arguments separate when only a declared interface can
+    /// supply a conversion target.
+    pub(crate) fn unique_header_match(
+        &self,
+        role: Protocol,
+        receiver: &Ty,
+        cancel: &CancellationToken,
+    ) -> Option<(&ImplementationSignature, TypeSubstitution)> {
         let declaration = self.language_trait(role)?;
         let mut requested = None;
         for candidate in self.implementation_candidates(&declaration, receiver, cancel) {
@@ -169,7 +182,7 @@ impl CatalogView<'_> {
             {
                 return None;
             }
-            requested = Some(implementation.trait_type.substitute(&substitution));
+            requested = Some((implementation, substitution));
         }
         requested
     }

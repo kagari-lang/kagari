@@ -5,11 +5,14 @@ This document defines Kagari traits and their use as interface value types.
 The main goal is to preserve useful abstraction mechanisms from Rust-like languages while keeping the script-facing model closer to Kotlin interfaces than Rust trait objects.
 
 Reflection rules are defined separately in [reflection.md](reflection.md).
-The 26 language traits are declared in [authored core source](../../library/core/),
+The 30 language traits are declared in [authored core source](../../library/core/),
 in the `ops`, `cmp`, `hash`, `fmt`, `iter` and `convert` modules. They are checked
 as ordinary source traits, whether or not the host installs stdlib. Reserved
 `#[lang = "role"]` attributes identify declarations for syntax and implicit value
-rules; an application trait with the same name does not acquire that role.
+rules. An application trait with the same name does not acquire that role.
+The [collection literal traits](../../library/core/core/ops.kgr) use static
+dispatch. `FromElements` and `FromEntries` share `CollectionLiteral` as a
+parent. `FromRepeat` inherits `Element` from `FromElements`.
 Source checking and Rust provider installation are separate. Linking matches
 demanded Native declarations to independently authorized implementations.
 Source-free hosts consume these records directly; no separate declaration binary

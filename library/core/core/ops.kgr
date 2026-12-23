@@ -475,6 +475,44 @@ impl<T: RangeStep> Iterable for RangeInclusive<T> {
     }
 }
 
+/// Starts an empty collection or an ordered list of insertions.
+#[lang = "collection_literal"]
+pub trait CollectionLiteral {
+    /// Return fresh empty storage. The optional capacity hint counts written
+    /// items or pairs before duplicate handling. Empty brackets supply zero.
+    fn begin_literal(hint: u64) -> Self;
+}
+
+/// Accepts an ordered list of elements such as `C::[first(), second()]`.
+#[lang = "from_elements"]
+pub trait FromElements: CollectionLiteral {
+    /// Input type of each element expression.
+    type Element;
+
+    /// Insert one element before evaluation of the next one.
+    fn append(self, item: Self::Element);
+}
+
+/// Accepts key and value pairs such as `C::[key(): value()]`.
+#[lang = "from_entries"]
+pub trait FromEntries: CollectionLiteral {
+    /// Input type of each key.
+    type Key;
+
+    /// Input type of each value.
+    type Value;
+
+    /// Insert the evaluated pair before evaluation of the next key.
+    fn put(self, key: Self::Key, value: Self::Value);
+}
+
+/// Constructs a fresh collection for `C::[value; count]` in one call.
+#[lang = "from_repeat"]
+pub trait FromRepeat: FromElements {
+    /// Repeat the single evaluated value, preserving shared references.
+    fn from_repeat(value: Self::Element, count: u64) -> Self;
+}
+
 /// Defines the two paths of `value?`. The expression evaluates `value` and
 /// calls `branch` once. A `Continue` supplies the expression's value; a
 /// `Break` sends the residual to the enclosing return type's `FromResidual`.

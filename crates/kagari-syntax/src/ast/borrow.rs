@@ -133,6 +133,7 @@ enum_sites!(Expr {
     AsyncBlockExpr,
     TupleExpr,
     ArrayExpr,
+    CollectionExpr,
     InterpolatedString,
 });
 

@@ -246,6 +246,16 @@ impl BodyBuilder {
                 cancel,
             )?;
         }
+        if let Some(collection) = table.collection(id) {
+            let mut types = vec![
+                collection.receiver.clone(),
+                Ty::interface(collection.constructor.clone()),
+            ];
+            if let Some(insertion) = &collection.insertion {
+                types.push(Ty::interface(insertion.clone()));
+            }
+            self.fact(span, FactKind::Protocol, vec![], types, cancel)?;
+        }
         if let Some(iteration) = table.iteration(id) {
             self.fact(
                 span,

@@ -109,6 +109,9 @@ parenthesized_expr	covered	examples/syntax/expressions.kgr	-
 tuple_expr	covered	examples/syntax/data-model.kgr	-
 expr_list	covered	examples/syntax/data-model.kgr	-
 array_expr	covered	examples/syntax/array-operations.kgr	-
+collection_expr	covered	examples/syntax/collection-access.kgr	-
+entry_list	covered	examples/syntax/collection-access.kgr	-
+entry	covered	examples/syntax/collection-access.kgr	-
 explicit_enum_path	covered	examples/syntax/named-variants.kgr	Applied enum path in a braced constructor.
 struct_expr	covered	examples/syntax/struct-update.kgr	-
 struct_init	covered	examples/syntax/struct-update.kgr	-

@@ -19,6 +19,10 @@ use core::ops::{
     Fn,
     Try,
     FromResidual,
+    CollectionLiteral,
+    FromElements,
+    FromEntries,
+    FromRepeat,
     RangeBounds,
 };
 

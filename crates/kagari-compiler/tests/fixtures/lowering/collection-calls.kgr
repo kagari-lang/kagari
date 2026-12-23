@@ -1,0 +1,69 @@
+use core::ops::{CollectionLiteral, FromElements, FromEntries, FromRepeat};
+
+struct Tally<T> {
+    var total: i32,
+}
+
+impl<T> CollectionLiteral for Tally<T> {
+    fn begin_literal(hint: u64) -> Self {
+        Tally<T> { total: 0 }
+    }
+}
+
+impl<T> FromElements for Tally<T> {
+    type Element = i32;
+
+    fn append(self, item: i32) {
+        self.total += item;
+    }
+}
+
+impl<T> FromEntries for Tally<T> {
+    type Key = bool;
+
+    type Value = i32;
+
+    fn put(self, key: bool, value: i32) {
+        if key {
+            self.total += value;
+        }
+    }
+}
+
+impl<T> FromRepeat for Tally<T> {
+    fn from_repeat(value: i32, count: u64) -> Self {
+        Tally<T> { total: value * (count as i32) }
+    }
+}
+
+fn rows<C: FromEntries>(key: C::Key, value: C::Value) -> C {
+    C::[key: value, key: value]
+}
+
+fn copies<C: FromRepeat>(item: C::Element) -> C {
+    C::[item; 0]
+}
+
+fn interrupted() -> i32 {
+    Tally<i32>::[
+        1,
+        {
+            return 2;
+        },
+        3,
+    ];
+    0
+}
+
+fn skipped() -> i32 {
+    Tally::[
+        interrupted(); {
+            return 4;
+        }
+    ];
+    0
+}
+
+fn main() -> i32 {
+    rows::<Tally<i32>>(true, 9).total + copies::<Tally<i32>>(7).total + skipped()
+}

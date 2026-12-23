@@ -1407,6 +1407,7 @@ primary_expr    ::= literal
                   | parenthesized_expr
                   | tuple_expr
                   | array_expr
+                  | collection_expr
                   | struct_expr
                   | closure_expr
                   | async_block_expr
@@ -1429,6 +1430,11 @@ tuple_expr      ::= "(" expr "," expr_list? ")" ;
 expr_list       ::= expr ("," expr)* (",")? ;
 
 array_expr      ::= "[" (expr_list | expr ";" expr)? "]" ;
+
+collection_expr ::= path generic_args? "::" "["
+                    (expr_list | entry_list | expr ";" expr)? "]" ;
+entry_list      ::= entry ("," entry)* (",")? ;
+entry           ::= expr ":" expr ;
 
 struct_expr     ::= path generic_args? "{" struct_init? "}"
                   | explicit_enum_path "{" field_init_list? "}" ;
@@ -1497,6 +1503,13 @@ See [String literals](#string-literals) for decoding and delimiter rules.
 
 ### Expression Notes
 
+- `C::[x, y]`, `M::[k: v]`, `C::[]` and `C::[value; count]` use
+  [collection construction](collection-access.md#construction). The target
+  must be a type path, including an in-scope `Self` or type parameter.
+  Ordinary postfix operations follow the closing bracket, as in
+  `Vec::[1, 2][0]`. A trailing comma is allowed on nonempty element and
+  entry lists. Each entry requires its own key and value. A repeat has
+  exactly two operands. This suffix is confined to expressions.
 - `[e1, e2]` and `[value; count]` construct builtin `[T]` arrays, independently
   of installed library declarations. `[T]` context supplies the invariant element
   type, including empty arrays. An empty array needs an element type from context

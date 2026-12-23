@@ -24,6 +24,7 @@ use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 
 mod aggregates;
 mod calls;
+mod collection;
 mod control;
 mod patterns;
 mod propagation;
@@ -421,6 +422,12 @@ impl FunctionLowerer<'_, '_> {
             }
             CheckedExprKind::Tuple(elements) => self.lower_tuple(expr_id, elements),
             CheckedExprKind::Array(elements) => self.lower_array(expr_id, elements),
+            CheckedExprKind::Collection {
+                target,
+                form,
+                operands,
+                protocol,
+            } => self.lower_collection(target, form, &operands, *protocol),
             CheckedExprKind::ArrayRepeat { value, count } => {
                 let Normal(values) = self.lower_values(&[value, count])? else {
                     return Ok(Diverged);

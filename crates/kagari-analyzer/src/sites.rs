@@ -153,16 +153,17 @@ impl<'a> SourceSites<'a> {
                         if let Some(base) = path.path() {
                             span.start = base.body_span().start;
                         }
-                        sites.types.insert(
-                            key(span),
-                            TypeSite {
-                                name: path
-                                    .path()
-                                    .and_then(|path| path.segments().last())
-                                    .map(|name| name.body_span()),
-                                ..Default::default()
-                            },
-                        );
+                        sites.types.insert(key(span), type_site(path.path(), None));
+                    }
+                }
+                NodeRef::CollectionExpr(expr) => {
+                    // Applied paths already supply their type site via PathExpr.
+                    if let Some(path) = expr.path()
+                        && path.generic_args().is_none()
+                    {
+                        sites
+                            .types
+                            .insert(key(path.body_span()), type_site(path.path(), None));
                     }
                 }
                 NodeRef::StructExpr(expr) => {

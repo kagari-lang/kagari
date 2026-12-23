@@ -317,6 +317,32 @@ impl Builder<'_, '_> {
                 self.expressions([value, count])?;
                 CheckedExprKind::ArrayRepeat { value, count }
             }
+            ExprKind::Collection {
+                target,
+                form,
+                operands,
+            } => {
+                let target = self.require(
+                    self.input.type_ref_span(target),
+                    Some(span),
+                    "missing collection target",
+                )?;
+                let protocol =
+                    self.require(facts.collection, Some(span), "missing collection contract")?;
+                let operands: Vec<_> = operands.iter().collect();
+                for &operand in &operands {
+                    self.expression(operand)?;
+                    if !self.completes(operand)? {
+                        break;
+                    }
+                }
+                CheckedExprKind::Collection {
+                    target,
+                    form,
+                    operands,
+                    protocol: Box::new(protocol.clone()),
+                }
+            }
             ExprKind::Range {
                 start,
                 end,

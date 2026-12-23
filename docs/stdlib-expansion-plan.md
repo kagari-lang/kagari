@@ -60,8 +60,8 @@ the proposals by module. The [foundation migration](stdlib/essentials.md)
 now owns collection results, assertions, formatting, logging and conversions.
 Keep SDK diagnostics and background reload guidance with the
 [embedding review](ecosystem-and-quality-architecture-review.md#54-field-validation-real-world-embedding--syntax-friction).
-The [collection literal design](collection-literals-plan.md) retains its
-own language decision and unit-returning append and put operations.
+The [collection literal protocols](spec/collection-access.md#construction)
+use unit-returning append and put operations.
 
 **Compiler follow-up.** During image generation a separate constrained
 `impl<T: Default> Option<T>` and corresponding Result impl beside the

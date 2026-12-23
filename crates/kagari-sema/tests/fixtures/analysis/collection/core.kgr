@@ -1,0 +1,47 @@
+use core::ops::{CollectionLiteral, FromElements, FromEntries, FromRepeat};
+
+struct Dual<T> {}
+
+type Alias<T> = Dual<T>;
+
+impl<T> CollectionLiteral for Dual<T> {
+    fn begin_literal(hint: u64) -> Self {
+        Dual<T> {}
+    }
+}
+
+impl<T> FromElements for Dual<T> {
+    type Element = T;
+
+    fn append(self, item: T) {}
+}
+
+impl<T> FromEntries for Dual<T> {
+    type Key = bool;
+
+    type Value = T;
+
+    fn put(self, key: bool, value: T) {}
+}
+
+impl<T> Dual<T> {
+    fn append(self, item: bool) {}
+
+    fn empty() -> Self {
+        Self::[]
+    }
+}
+
+fn singleton<C: FromElements>(item: C::Element) -> C {
+    C::[item]
+}
+
+fn repeat<C: FromRepeat>(item: C::Element, count: u64) -> C {
+    C::[item; count]
+}
+
+fn main() {
+    val empty = Alias<i32>::[];
+    val items = Dual::[1];
+    val entries = Dual::[true: 2u64];
+}

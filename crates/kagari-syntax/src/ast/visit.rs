@@ -409,6 +409,8 @@ node_refs! {
     ClosureParam: expr::ClosureParam => ClosureParam,
     TupleExpr: expr::TupleExpr => TupleExpr,
     ArrayExpr: expr::ArrayExpr => ArrayExpr,
+    CollectionExpr: expr::CollectionExpr => CollectionExpr,
+    CollectionEntry: expr::CollectionEntry => CollectionEntry,
     InterpolatedString: expr::InterpolatedString => InterpolatedString,
     Interpolation: expr::Interpolation => Interpolation,
     Pattern: expr::Pattern => Pattern,
@@ -613,6 +615,7 @@ impl<'a> NodeRef<'a> {
             Self::AsyncBlockExpr(node) => Some(ExprView::AsyncBlockExpr(node)),
             Self::TupleExpr(node) => Some(ExprView::TupleExpr(node)),
             Self::ArrayExpr(node) => Some(ExprView::ArrayExpr(node)),
+            Self::CollectionExpr(node) => Some(ExprView::CollectionExpr(node)),
             Self::InterpolatedString(node) => Some(ExprView::InterpolatedString(node)),
             _ => None,
         }

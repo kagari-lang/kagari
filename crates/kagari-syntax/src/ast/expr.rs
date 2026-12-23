@@ -51,6 +51,7 @@ pub enum Expr {
     AsyncBlockExpr(Box<AsyncBlockExpr>),
     TupleExpr(Box<TupleExpr>),
     ArrayExpr(Box<ArrayExpr>),
+    CollectionExpr(Box<CollectionExpr>),
     InterpolatedString(Box<InterpolatedString>),
     Error(SyntaxSite),
 }
@@ -643,6 +644,41 @@ pub enum ArrayContents {
         count: Required<Expr>,
     },
 }
+
+node!(
+    /// A type path followed by a collection literal.
+    ///
+    /// In `pkg::Map<K, V>::[k: v,]`, `path` includes the type arguments,
+    /// `separator` is the final `::` and `contents` owns the entry and comma.
+    /// `open` and `close` are bracket tokens. Recovery can omit `close`.
+    CollectionExpr {
+        path: Required<PathExpr>,
+        separator: Token<tokens::ColonColon>,
+        open: Token<tokens::LBracket>,
+        #[recovery_slot(CONTENTS_FIELD)]
+        contents: CollectionContents,
+        #[recovery_slot(CLOSE_FIELD)]
+        close: Required<Token<tokens::RBracket>>,
+    }
+);
+
+/// `C::[]`, `C::[x, y]` and `C::[x; n]` use the same item grammar as arrays.
+/// `C::[k: v]` stores an ordered list of key/value entries.
+#[derive(Debug)]
+pub enum CollectionContents {
+    Items(ArrayContents),
+    Entries(SeparatedList<CollectionEntry>),
+}
+
+node!(
+    /// In `k: v`, `key` and `value` are expression children on either side of
+    /// the `colon` token. Each slot recovers independently, preserving its side.
+    CollectionEntry {
+        key: Required<Expr>,
+        colon: Required<Token<tokens::Colon>>,
+        value: Required<Expr>,
+    }
+);
 
 node!(
     /// An interpolated string with ordered text tokens and hole nodes.

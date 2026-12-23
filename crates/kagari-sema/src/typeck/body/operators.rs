@@ -263,8 +263,8 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn select_operator(&self, ty: &Ty, requested: NominalTy) -> Option<(NominalTy, Ty)> {
-        let interface = traits::select_intrinsic_application(
+    pub(super) fn select_protocol(&self, ty: &Ty, requested: NominalTy) -> Option<NominalTy> {
+        traits::select_intrinsic_application(
             &requested,
             ty,
             self.aggregates,
@@ -279,7 +279,11 @@ impl<'a> BodyChecker<'a> {
                 .filter(|bound| bound.arguments == requested.arguments);
             let selected = candidates.next()?;
             (candidates.next().is_none() && selected.satisfies(&requested)).then_some(selected)
-        })?;
+        })
+    }
+
+    pub(super) fn select_operator(&self, ty: &Ty, requested: NominalTy) -> Option<(NominalTy, Ty)> {
+        let interface = self.select_protocol(ty, requested)?;
         let contract = self.queries().trait_signature(&interface.declaration)?;
         let method = contract.methods.first()?;
         let mut substitution: TypeSubstitution = contract

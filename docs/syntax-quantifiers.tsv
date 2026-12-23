@@ -45,9 +45,10 @@ generic_param	1	?	(":" type_bound_list)
 type_bound_list	1	*	("+" trait_ref)
 param_list	1	*	("," param)
 param_list	2	?	(",")
-struct_decl	1	?	generic_param_clause
-struct_decl	2	?	where_clause
-struct_decl	3	?	field_list
+struct_decl	1	?	("value")
+struct_decl	2	?	generic_param_clause
+struct_decl	3	?	where_clause
+struct_decl	4	?	field_list
 field_list	1	*	("," field)
 field_list	2	?	(",")
 field	1	*	attribute
@@ -127,6 +128,10 @@ tuple_expr	1	?	expr_list
 expr_list	1	*	("," expr)
 expr_list	2	?	(",")
 array_expr	1	?	(expr_list | expr ";" expr)
+collection_expr	1	?	generic_args
+collection_expr	2	?	(expr_list | entry_list | expr ";" expr)
+entry_list	1	*	("," entry)
+entry_list	2	?	(",")
 struct_expr	1	?	generic_args
 struct_expr	2	?	struct_init
 struct_expr	3	?	field_init_list

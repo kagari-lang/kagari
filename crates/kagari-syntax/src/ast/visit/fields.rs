@@ -63,6 +63,7 @@ recovered_walk!(expr::Expr {
     AsyncBlockExpr,
     TupleExpr,
     ArrayExpr,
+    CollectionExpr,
     InterpolatedString,
 });
 
@@ -96,6 +97,7 @@ alternative_walk!(expr::Condition {
     Binding
 });
 alternative_walk!(expr::StructEntry { Field, Update });
+alternative_walk!(expr::CollectionContents { Items, Entries });
 alternative_walk!(expr::ClosureParams { Empty, List });
 alternative_walk!(expr::StringPart { Text, Hole });
 alternative_walk!(expr::PatternBound { Literal, Path });

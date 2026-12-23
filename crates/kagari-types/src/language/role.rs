@@ -30,10 +30,14 @@ pub enum LangRole {
     From,
     Try,
     FromResidual,
+    CollectionLiteral,
+    FromElements,
+    FromEntries,
+    FromRepeat,
 }
 
 impl LangRole {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 30] = [
         Self::Iterator,
         Self::Iterable,
         Self::PartialEq,
@@ -60,6 +64,10 @@ impl LangRole {
         Self::From,
         Self::Try,
         Self::FromResidual,
+        Self::CollectionLiteral,
+        Self::FromElements,
+        Self::FromEntries,
+        Self::FromRepeat,
     ];
 
     pub fn name(self) -> &'static str {
@@ -90,6 +98,10 @@ impl LangRole {
             Self::From => "from",
             Self::Try => "try",
             Self::FromResidual => "from_residual",
+            Self::CollectionLiteral => "collection_literal",
+            Self::FromElements => "from_elements",
+            Self::FromEntries => "from_entries",
+            Self::FromRepeat => "from_repeat",
         }
     }
 
@@ -125,6 +137,10 @@ impl LangRole {
             Self::From => Protocol::From,
             Self::Try => Protocol::Try,
             Self::FromResidual => Protocol::FromResidual,
+            Self::CollectionLiteral => Protocol::CollectionLiteral,
+            Self::FromElements => Protocol::FromElements,
+            Self::FromEntries => Protocol::FromEntries,
+            Self::FromRepeat => Protocol::FromRepeat,
         }
     }
 
