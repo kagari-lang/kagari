@@ -292,6 +292,27 @@ work and acceptance criteria.
   `KagariVal`/`KagariRoot`/bulk-bytes transport, `CHostObject` callbacks,
   explicit `KagariCompleter` async interop, and priority bindings for C/C++,
   C# (.NET/Unity), Go, and Java (JDK 22+ FFM); not implemented.
+- [Host bulk data exchange](host-bulk-data-exchange-design.md): queued design
+  (`BX01`–`BX04`) for high-throughput zero-copy script ↔ host data-plane
+  transport—scoped `&[T]`/`&mut [T]` script array borrowing, activation-scoped
+  external `ScopedSlice<T>`, GC-external ping-pong `ExchangeBuffer<T>` /
+  `DoubleBuffer<T>` / `TripleBuffer<T>` & SPSC audio ring buffers, layout-verified
+  `#[repr(C)]` POD `value struct` arrays, Cranelift JIT loop-hoisted direct
+  access, and `kagari-capi` `KagariTypedView` projection; not implemented.
+- [Host project loader & persistent incremental loading](host-project-loader-design.md):
+  queued design (`PL01`–`PL04`) for `Engine::open_project` / `LoadedProject`
+  pointing directly at a `Kagari.toml` project or workspace directory—3-tier
+  fast path (L0 exact `.kapp` hit keyed by source + `HostContract`, L1 disk
+  `QueryInputs` incremental rebuild, L2 live reload with lazy baseline hydration
+  & cache write-back), Tiered JIT instant startup, and decoupled `kg --watch` /
+  release artifact topologies; not implemented.
+- [Unified native codegen optimization & backend builder abstraction](unified-codegen-abstraction-design.md):
+  queued design (`CG01`–`CG05`) consolidating effect/guard-driven native passes
+  (`EffectDesc`, `GuardFact`, `PassPipeline`, physical LICM, minimal GC root
+  placement, cold outlining) and a structured `BackendBuilder` trait protocol
+  in `kagari-codegen` so `kagari-codegen-cranelift`, future `kagari-codegen-llvm`,
+  and a fast text-IR `MockBuilder` become thin mechanical translators; not
+  implemented.
 - [Host integration follow-ups](implementation-roadmap.md#host-integration-follow-ups)
   cover actor data, callback lifetimes and owned resources. See the
   [embedding API](spec/embedding-api.md) for current behavior and
