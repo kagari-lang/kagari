@@ -17,14 +17,22 @@ use crate::{
     typed_imports::types::ImportedTypes,
 };
 use elsa::sync::FrozenMap;
-use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    observe,
+};
 use kagari_hir::{
     collections::PersistentMap,
     imports::{catalog::NamespaceCatalog, scope::DeclarationNames},
     lower::LoweredModule,
 };
 use kagari_source::{identity::FileId, source::SourceExtent, source_database::SourceSnapshot};
-use std::{collections::BTreeMap, iter, ops::Index, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    iter,
+    ops::Index,
+    sync::{Arc, Weak},
+};
 
 // Only the current source and its local signatures survive a subsequent edit.
 // Keeping a ProjectView or a bound declaration here would retain old catalogs.
@@ -36,6 +44,7 @@ struct Replacement {
 
 #[derive(Debug)]
 struct Projection {
+    body_parent: Option<Weak<NamespaceCatalog>>,
     changed: PersistentMap<FileId, Replacement>,
     refreshed: PersistentMap<FileId, Arc<ModuleEvidence>>,
     catalog: Arc<NamespaceCatalog>,
@@ -232,6 +241,68 @@ impl SignedModule {
     }
 }
 
+impl ProjectView {
+    /// Retain declaration inputs for the next edit after handing checked
+    /// bodies to the compiler. Never mutate a view visible to other readers.
+    pub fn into_edit_base(mut self, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+        cancel.check()?;
+        if let Some(data) = Arc::get_mut(&mut self.0)
+            && data.session.is_none()
+            && data.suppliers.is_empty()
+        {
+            if let Some(binding) = &mut data.modules.bound {
+                binding.rows = FrozenMap::default();
+            } else if let Some(base) = Arc::get_mut(&mut data.modules.base) {
+                for entry in base.values_mut() {
+                    cancel.check()?;
+                    entry.checked.take();
+                }
+            }
+            if let Some(facts) = data.signatures.get_mut()
+                && let Some(binding) = &mut facts.files.bound
+            {
+                binding.rows = FrozenMap::default();
+            }
+        }
+        Ok(self)
+    }
+
+    /// Only an immediate, proved block replacement preserves installed
+    /// participation. A coalesced edit may compare to a different base.
+    pub(crate) fn body_replacement(&self, previous: &Arc<NamespaceCatalog>) -> Option<FileId> {
+        let parent = self
+            .0
+            .modules
+            .bound
+            .as_ref()?
+            .projection
+            .body_parent
+            .as_ref()?;
+        if !parent.ptr_eq(&Arc::downgrade(previous)) {
+            return None;
+        }
+        let file = self.physical_sources().edited_file()?;
+        // Inline siblings can move too. Constant imports carry the declaration
+        // site of their owner, which needs ordinary rebinding after a move.
+        if self
+            .0
+            .inline_modules
+            .get(&file)
+            .is_some_and(|ids| !ids.is_empty())
+            || !self.0.modules[&file]
+                .header
+                .lowered
+                .module
+                .headers
+                .consts
+                .is_empty()
+        {
+            return None;
+        }
+        Some(file)
+    }
+}
+
 impl SemanticDb {
     /// Prepare a document replacement. Only a direct projection from the
     /// previous view can use its address index. All other snapshots are
@@ -397,6 +468,9 @@ impl SemanticDb {
             );
         }
         let projection = Arc::new(Projection {
+            body_parent: contract
+                .is_none()
+                .then(|| Arc::downgrade(&old.graph.catalog)),
             changed,
             refreshed,
             catalog: graph.catalog.clone(),

@@ -9,7 +9,8 @@ use crate::{
     },
     passes::optimize,
     program::{
-        ProgramError, ProgramErrorKind, VerifiedMirProgram, link_program, optimize_program,
+        MirChanges, ProgramError, ProgramErrorKind, VerifiedMirProgram, link_program,
+        optimize_program,
         records::MirProgram,
         updates::{empty, fixtures::evidence},
         verify_program,
@@ -393,12 +394,28 @@ fn static_imports_require_exact_supplier_and_initializer_contracts() {
 
 #[test]
 fn program_admission_rejects_out_of_bounds_control_flow() {
-    let mut module = module("root");
-    verify_modules(vec![module.clone()]).unwrap();
+    let mut later = module("root");
+    verify_modules(vec![later.clone()]).unwrap();
     let invalid = BlockId::new(999);
-    module.functions[0].blocks[0].terminator = Some(Terminator::Jump(invalid));
+    later.functions[0].blocks[0].terminator = Some(Terminator::Jump(invalid));
+
+    // Each copy is locally valid. Binding the second copy must fail before
+    // the verifier can report the invalid block in the following module.
+    let earlier = module("earlier");
+    let patch = MirProgram {
+        root: later.identity.clone(),
+        modules: vec![earlier.clone(), earlier.clone(), later.clone()],
+        exports: Default::default(),
+        interface_views: Default::default(),
+        overflow: Default::default(),
+        update_evidence: Default::default(),
+    };
+    let error = MirChanges::compile(patch, &Default::default(), &Default::default()).unwrap_err();
+    assert_eq!(*error.module, earlier.identity);
+    assert!(matches!(error.kind, ProgramErrorKind::InvalidGraph));
+
     assert!(matches!(
-        verify_modules(vec![module]).unwrap_err().kind,
+        verify_modules(vec![later]).unwrap_err().kind,
         ProgramErrorKind::Verification(error)
             if error.kind == MirVerificationErrorKind::InvalidBlock(invalid)
     ));

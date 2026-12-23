@@ -250,15 +250,22 @@ impl CheckedInputs {
                 }
             }
         }
-        let retained = self
-            .sources
-            .files()
-            .filter(|source| !modified.contains(&source.id()))
-            .cloned();
         let edited = self.edited || !documents.is_empty();
-        let sources = database
-            .replace_captured(documents, self.sources.packages().clone(), cancel)?
-            .include_files(retained, cancel)?;
+        let sources = if documents.len() == 1 && modified.len() == 1 {
+            let id = *modified.first().expect("one physical replacement");
+            self.sources
+                .replace_text(id, documents.pop().unwrap().text)
+                .ok_or_else(|| source_error("invalid physical replacement"))?
+        } else {
+            let retained = self
+                .sources
+                .files()
+                .filter(|source| !modified.contains(&source.id()))
+                .cloned();
+            database
+                .replace_captured(documents, self.sources.packages().clone(), cancel)?
+                .include_files(retained, cancel)?
+        };
         Ok(Arc::new(Self {
             sources,
             environment: self.environment.clone(),
@@ -315,22 +322,34 @@ impl CheckedInputs {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        self.analyze_after(None, cancel)
+    }
+
+    pub(super) fn analyze_after(
+        self: &Arc<Self>,
+        prior: Option<&ProjectView>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceAnalysis> {
         // Acquisition checked the provider files. Edits cannot replace
         // those Arcs or change the captured package environment.
         let mut database = self.environment.database()?;
         database.set_semantic_reuse(&self.semantic_reuse);
-        let snapshot = self
-            .source_reuse
-            .snapshot(&mut database, self.sources.clone(), cancel)
-            .map_err(analysis_error)?;
+        let snapshot = match prior.zip(self.sources.edited_file()) {
+            Some((prior, file)) => {
+                database.snapshot_edit(prior, self.sources.clone(), file, cancel)
+            }
+            None => self
+                .source_reuse
+                .snapshot(&mut database, self.sources.clone(), cancel),
+        }
+        .map_err(analysis_error)?;
         let root = snapshot
-            .modules()
-            .find(|file| file.source().module_identity() == &self.root)
+            .module_by_identity(&self.root)
             .ok_or_else(|| source_error(format!("captured root is absent: {}", self.root)))?
             .source()
             .id();
         let inputs = Arc::new(Self {
-            source_reuse: snapshot.source_reuse(),
+            source_reuse: snapshot.capture_sources(cancel).map_err(analysis_error)?,
             ..self.as_ref().clone()
         });
         Ok(SourceAnalysis {

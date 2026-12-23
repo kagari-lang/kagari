@@ -13,9 +13,7 @@ use crate::{
     resolver::resolved::LexicalNames,
     semantic::body::ModuleFacts,
     typeck::ModuleSignatures,
-    typed_imports::{
-        constants::ImportedConstants, functions::ImportedFunctions, statics::ImportedStatics,
-    },
+    typed_imports::constants::ImportedConstants,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -472,31 +470,17 @@ impl SupplierModule {
         let declarations = signed
             .declarations
             .with_bindings(&signed.lowered, &names, cancel);
-        cancel.check()?;
-        let imports = &names.imports;
-        // Callable and static sites include catalog-specific source units.
-        // Constant sites contain canonical identities and exact file spans only.
-        let imported_functions =
-            ImportedFunctions::bindings(&signatures.files, imports.foreign_sources(), cancel)?;
-        let imported_statics =
-            ImportedStatics::bindings(&signatures.files, imports.foreign_sources(), cancel)?;
-        let aggregates = signatures
-            .aggregates
-            .for_module(signed.source().module_identity(), cancel)?;
+        let facts = signatures.bind_module(
+            id,
+            names,
+            declarations,
+            self.typed.clone(),
+            self.imported_constants.clone(),
+            cancel,
+        )?;
         Ok(AnalysisResult {
             diagnostics: Default::default(),
-            facts: AnalyzedModule {
-                source_diagnostics: Arc::default(),
-                aggregates,
-                lowered: signed.lowered.clone(),
-                names,
-                declarations,
-                signatures: signed.signatures.clone(),
-                imported_functions,
-                imported_statics,
-                imported_constants: self.imported_constants.clone(),
-                typed: self.typed.clone(),
-            },
+            facts,
         })
     }
 }

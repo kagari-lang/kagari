@@ -2073,6 +2073,142 @@ KAPP and split KBC (root plus three suppliers) matched. Reuse counts
 were 0, 5, 5, 0, 0 and 5 in each sequence, including fallback for a
 change in control flow.
 
+### Resident publication and sustained edits
+
+Compare the SDK at `e95035b06` and after E on the [same generated game](#input-and-controls).
+Windows x64, i9-12900K (24 logical CPUs), 64 GiB, Rust 1.100.1 MSVC.
+Use the workspace release profile with default features plus `stdlib,jit-entry-counts`
+and default Cargo build parallelism. Run one process at a time with warm
+files and fresh program state. One Host, one actor, serial preparation,
+no debounce or helper workers. Send complete replacement texts directly.
+The timer includes publication and excludes the next checksum, broad
+trace and retained closure calls. Directory discovery after a request to
+reopen the package is a separate operation.
+
+```text
+cargo build --release -p kagari --example mega_scale --features stdlib,jit-entry-counts
+target/release/examples/mega_scale run GAME/Kagari.toml --files --reload-spec SPEC --broad
+```
+
+Use [the worker's patch list](../crates/kagari/examples/mega_scale.rs)
+with seed 1234567. For the split root copy combat, inventory and rules
+under game. Change the two paths in the game manifest to point inside
+that tree. Keep the sibling rules paths in both dependencies. This puts
+every supplied file within the SDK root. For the first sequence change
+`26720i64` to `26739i64` in `inventory/src/l2/g020/m02055.kgr`
+and restore the original. Repeat the pair 50 times with checksum changes
+required. This is a public leaf with unchanged signature. The second
+sequence includes a separate private control. Start each sequence with
+a new installation and retain its closure and handles throughout.
+
+| Split VM, 100 public leaf edits, tracing off | Before | E |
+| --- | ---: | ---: |
+| Initial SDK compilation and installation, one sample | 40.137 s | 40.068 s |
+| Publication median / P95 / max, ms | 207.301 / 217.343 / 268.525 | 36.995 / 40.288 / 41.844 |
+| First checksum median / P95 / max, ms | 0.612 / 0.812 / 0.953 | 0.602 / 0.865 / 1.246 |
+| Broad execution median / P95 / max, ms | 56.108 / 59.373 / 61.465 | 56.930 / 60.792 / 77.381 |
+| Approximate process CPU during the sequence including calls | 26.0 s | 9.5 s |
+| Peak process working set including startup | 4,297 MiB | 4,311 MiB |
+| Working set near edits 25 / 50 / 100, MiB | 2,734 / 2,735 / 2,735 | 2,681 / 2,682 / 2,682 |
+
+All 100 pairs of results matched the forced builds. The changed checksum
+and broad values were 1,526,491,890 and 563,366,242,681. Reversals restored
+both originals. The saved closure returned 13,446,016 and 13,418,885 in
+alternation on both binaries. Publication fell by 82% at nearest-rank
+P95. The first-call P95 rose by 0.053 ms and broad P95 by 1.419 ms in
+this run. No execution speedup is inferred. Peak includes the cold SDK
+image and exceeds 4 GiB. The CLI KAPP budget measures a different route.
+
+For attribution only, set `KAGARI_OBSERVE` to a fresh CSV path and use
+five edits. With only the source projection in place, program checking
+averaged 103.8 ms per change. E took 25.8 ms. Subtract the cold span
+from the six observations. Both runs counted 48,290 body checks including
+startup. Constant owner visits fell from 14,970 to 2,500, including
+2,495 initial members. The five updates selected five members in total.
+Compiler admission still visited 14,970 rows. Matching supplied paths,
+capturing prepared sources and rebinding catalog addresses also remain
+linear in the number of files or modules. A separate intermediate build
+retaining duplicate checked rows settled near 2,908 MiB. Clearing
+disposable scratch reduced that cost.
+
+For the second sequence use 320 operations per binary, tracing off.
+First repeat 50 cycles of four operations. Change the leaf, change
+`core_salt` in `rules/src/l0/core.kgr` from 17 to 46, restore the leaf,
+then restore the core. Use a distinct label for core changes. The worker
+reserves `fanout_l0` for an extra recovery after a rejection. An initial
+probe incorrectly requested that recovery after the core was already
+restored and failed the final assertion. Discard that probe. Keep recovery
+enabled on the single game below. Next alternate the private
+`codec_pass_0` true branch of `prefix_bonus` between 23 and 19 in the
+same inventory file for 50 pairs. Finally append one unused
+`pub fn probe_add_N(x: i64) -> i64 { x + Ki64 }` per operation, with
+N from 0 through 19 and K equal to N + 1. Only additions leave both
+checksums unchanged. Check predecessor advancement for every success.
+
+| Split VM operation | Count | Before publication, ms | E publication, ms | First checksum P95 before / E, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Leaf during rotation | 100 | 202.162 / 211.658 / 223.466 | 35.266 / 37.440 / 39.918 | 0.890 / 0.878 |
+| Shared core during rotation | 100 | 219.085 / 231.502 / 245.304 | 74.025 / 79.038 / 98.215 | 0.752 / 0.884 |
+| Private leaf | 100 | 202.220 / 210.816 / 222.804 | 37.854 / 39.772 / 40.952 | 0.882 / 0.830 |
+| New public declaration | 20 | 232.587 / 242.070 / 245.373 | 237.676 / 244.360 / 263.837 | 0.752 / 0.744 |
+
+Publication columns give median / nearest-rank P95 / maximum. All 320
+publications succeeded on both binaries. Checksum, broad trace and retained
+closure matched at every position. As an independent check, apply
+operations 2, 3, 201 and 320 cumulatively with intervening reversals
+to a separate tree. Use `kg build --app --no-incremental -j 8` and
+`mega_scale artifact FILE --broad` without supplying source to the VM.
+The resulting (main, broad) pairs were (795221718, 550553283124),
+(795230421, 550553282035), (1526563319, 563366227614) and
+(1526563063, 563366227646), matching the resident calls. The private
+edit meets the [200 ms publication target](implementation-roadmap.md#proposed-operating-targets)
+on this split game. The addition sample is exploratory. Its median rose
+5.1 ms, with a 263.8 ms first addition after 300 body edits. It needs
+fresh declarations and a full comparison. Trying the projected edit
+first can repeat source preparation on fallback. The data do not isolate
+how much comes from the extra preparation versus retaining and releasing
+the old view. Initial installation was 39.386 / 39.845 s and peak working
+set 4,296 / 4,313 MiB. Process CPU during all updates and calls was
+approximately 83.9 / 37.2 s.
+
+| Process working set, MiB | Start | 25 | 100 | 200 | 300 | 310 | 320 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before | 2,806 | 2,932 | 2,933 | 2,933 | 2,938 | 2,961 | 2,977 |
+| E | 2,828 | 2,900 | 2,900 | 2,900 | 2,901 | 2,974 | 2,994 |
+
+Sample Windows process counters every 50 ms and align to cumulative
+operation durations. The compiler, live code and allocator share this
+process. E grew less than 1 MiB from edits 25 to 300 and 93 MiB over
+the last 20 additions. Final working set exceeded the baseline by 17 MiB.
+Additions expand the installed directory. These observations cannot
+attribute all growth to live products or establish a leak bound.
+The measurements cover two changing files and one actor, without a
+soak across distinct files, actors or many retained generations.
+
+For an independent selection and rejection control use the single game,
+the original `reload_patches.json` and tracing. Add `--jit --entries`
+for actual native execution. Each cell is publication or rejection /
+first checksum in ms. These are individual observations.
+
+| Operation | VM before | VM E | Eager JIT E |
+| --- | ---: | ---: | ---: |
+| Leaf 1 | 258.4 / 0.603 | 55.6 / 0.589 | 54.9 / 0.558 |
+| Leaf 2 | 241.0 / 0.664 | 44.8 / 0.649 | 47.1 / 0.357 |
+| Leaf 3 | 227.8 / 0.587 | 37.5 / 0.603 | 40.1 / 0.366 |
+| Shared core | 254.9 / 0.597 | 77.3 / 0.620 | 105.2 / 12.381 |
+| Public addition | 273.8 / 0.589 | 306.2 / 0.653 | 309.7 / 0.491 |
+| Incompatible signature | 144.9 / 0.620 | 20.0 / 0.591 | 20.4 / 0.448 |
+| Recovery | 248.4 / 0.673 | 69.0 / 0.593 | 70.0 / 0.816 |
+
+All three matched the [cumulative controls](#five-cumulative-updates-at-1m)
+including the new helper, exact rejection, retained closure and successful
+recovery. Only the addition required a full source fallback in E. The
+eager JIT run took 309.399 s through initial installation and peaked at
+5,373 MiB. Across the entire run 139,258 `jit.define` spans accounted
+for 245.454 s. The first checksum after the shared edit made 222 native
+transfers, with zero interpreted transfers. E changes source preparation,
+leaving eager native compilation and the first-call cost visible.
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

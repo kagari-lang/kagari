@@ -7,7 +7,7 @@ use super::{
     supplier::SupplierModule,
 };
 use crate::{
-    AnalysisResult, DiagnosticBuffer,
+    AnalysisResult, AnalyzedModule, DiagnosticBuffer,
     aggregates::{
         AggregateCatalog, CatalogBuilder, CatalogView,
         implementations::overlap::ImplementationOverlapIndex,
@@ -16,6 +16,7 @@ use crate::{
     declarations::Declarations,
     language::items as language_items,
     program::CheckedProgram,
+    resolver::resolved::ResolvedNames,
     semantic::{body::ModuleFacts, signatures::BodySignatures},
     typeck::{
         ModuleSignatures,
@@ -26,7 +27,12 @@ use crate::{
         diagnostics::anchor_items,
         supertraits::validate,
     },
-    typed_imports::types::{ImportedTypes, PureTypeSurfaces, WorkspaceTypeSurfaces},
+    typed_imports::{
+        constants::ImportedConstants,
+        functions::ImportedFunctions,
+        statics::ImportedStatics,
+        types::{ImportedTypes, PureTypeSurfaces, WorkspaceTypeSurfaces},
+    },
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -107,6 +113,43 @@ struct PureModuleSignatures {
 }
 
 impl SignatureFacts {
+    /// Reattach typed facts to this catalog. The caller must establish
+    /// unchanged bodies, contracts and constant declaration sites.
+    pub(crate) fn bind_module(
+        &self,
+        id: FileId,
+        names: ResolvedNames,
+        declarations: Declarations,
+        typed: ModuleFacts,
+        imported_constants: ImportedConstants,
+        cancel: &CancellationToken,
+    ) -> Result<AnalyzedModule, Cancelled> {
+        cancel.check()?;
+        let signed = &self.files[&id];
+        let imports = &names.imports;
+        // Callable and static sites include catalog-specific source units.
+        // Constant sites contain canonical identities and exact file spans only.
+        let imported_functions =
+            ImportedFunctions::bindings(&self.files, imports.foreign_sources(), cancel)?;
+        let imported_statics =
+            ImportedStatics::bindings(&self.files, imports.foreign_sources(), cancel)?;
+        let aggregates = self
+            .aggregates
+            .for_module(signed.source().module_identity(), cancel)?;
+        Ok(AnalyzedModule {
+            source_diagnostics: Arc::default(),
+            aggregates,
+            lowered: signed.lowered.clone(),
+            names,
+            declarations,
+            signatures: signed.signatures.clone(),
+            imported_functions,
+            imported_statics,
+            imported_constants,
+            typed,
+        })
+    }
+
     pub(crate) fn workspace(&self) -> Option<Fingerprint> {
         // Installation and portable replay require the complete workspace identity.
         self.cache

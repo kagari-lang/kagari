@@ -116,6 +116,8 @@ fn checked_siblings_relink_without_retaining_a_catalog_or_rechecking_initializer
     let mut db = SemanticDb::default();
     let view = db
         .snapshot_with_suppliers(current.clone(), &suppliers, None, &cancel)
+        .unwrap()
+        .into_edit_base(&cancel)
         .unwrap();
     assert!(view.supplier_reused(&lib) && view.supplier_reused(&leaf));
     assert_eq!(db.source_cache_stats().lowerings, 2);
@@ -124,6 +126,9 @@ fn checked_siblings_relink_without_retaining_a_catalog_or_rechecking_initializer
     on_checkpoint(Checkpoint::Constants, move || {
         hit.store(true, Ordering::Relaxed)
     });
+    // A partial query reads the bound supplier's constant without
+    // selecting the supplier as a local analysis target.
+    view.analyze_modules([entry], &cancel).unwrap();
     let current_program = view.check_program(entry, &cancel).unwrap();
     assert!(!evaluated.load(Ordering::Relaxed));
     checkpoint(Checkpoint::Constants);

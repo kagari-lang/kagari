@@ -433,7 +433,8 @@ impl ProjectView {
             .expect("uncancelled capture")
     }
 
-    pub(super) fn capture_sources(
+    /// Capture a physical source generation under the caller's cancellation token.
+    pub fn capture_sources(
         &self,
         cancel: &CancellationToken,
     ) -> Result<SourceReuse, AnalysisError> {

@@ -153,6 +153,7 @@ impl<'a> UpdatePlan<'a> {
         baseline: &'a CheckedProgram,
         snapshot: &ProjectView,
         order: &[ModuleIdentity],
+        inherited: bool,
         cancel: &CancellationToken,
     ) -> Result<Self> {
         let signatures = snapshot
@@ -169,7 +170,7 @@ impl<'a> UpdatePlan<'a> {
         if !signatures.shared_valid {
             return Ok(plan);
         }
-        if order.len() != baseline.modules.len()
+        if (!inherited && order.len() != baseline.modules.len())
             || baseline.const_limits != snapshot.inputs().const_limits()
         {
             return Err(reject(
@@ -184,6 +185,10 @@ impl<'a> UpdatePlan<'a> {
                     "new module {identity} requires a fresh installation"
                 ))
             })?;
+            if inherited {
+                plan.prior.insert(old.lowered.source.id(), old);
+                continue;
+            }
             let node = snapshot
                 .module_graph()
                 .node(identity)
@@ -344,9 +349,10 @@ impl<'a> UpdatePlan<'a> {
     pub(super) fn finish(
         mut self,
         program: &CheckedProgram,
+        order: &[ModuleIdentity],
         cancel: &CancellationToken,
     ) -> Result<SourceChanges> {
-        if self.prior.len() != program.modules.len() {
+        if self.prior.len() != order.len() {
             return Err(reject("incomplete source declaration comparison"));
         }
         if self.baseline.root().lowered.source.module_identity()
@@ -357,8 +363,9 @@ impl<'a> UpdatePlan<'a> {
         if self.headers.is_some() {
             exports::compare(self.baseline, program, &mut self.changes, cancel)?;
         }
-        for new in program.modules() {
+        for identity in order {
             check(cancel)?;
+            let new = program.member(identity).expect("checked selection");
             let old = self.prior[&new.lowered.source.id()];
             if !self.affected.contains(old.lowered.source.module_identity())
                 && Arc::ptr_eq(&old.lowered, &new.lowered)

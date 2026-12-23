@@ -224,6 +224,10 @@ impl SourceAssembly {
     }
 }
 
+// Database generations are consecutive within a writer. Detached drafts
+// may branch concurrently from any writer, including mixed projections.
+const FIRST_DRAFT: u64 = 1 << 63;
+
 type Documents = RedBlackTreeMapSync<FileId, Arc<SourceFile>>;
 
 #[derive(Debug, Clone, Default)]
@@ -604,6 +608,7 @@ impl SourceDatabase {
                 .revision
                 .0
                 .checked_add(1)
+                .filter(|n| *n < FIRST_DRAFT)
                 .expect("source revision exhausted"),
         )
     }
@@ -1203,6 +1208,8 @@ mod tests {
             .unwrap();
         let old = db.snapshot();
         let span = old.file(id).unwrap().span(Span::new(0, 4)).unwrap();
+        let draft = old.replace_text(id, "draft".into()).unwrap();
+        let location = draft.file(id).unwrap().span(Span::new(0, 4)).unwrap();
         assert_eq!(
             db.set(
                 "file:///C:/project/a%20b.kgr",
@@ -1216,6 +1223,8 @@ mod tests {
             .unwrap();
         assert_eq!(old.file(id).unwrap().text(), "disk");
         assert_eq!(db.snapshot().file(id).unwrap().text(), "editor");
+        assert!(!db.snapshot().contains(location));
+        assert!(draft.changed_projection(db.snapshot()).is_some());
         assert!(!db.snapshot().contains(span));
         db.close_overlay("c:/project/a b.kgr").unwrap();
         assert_eq!(db.snapshot().file(id).unwrap().text(), "changed");

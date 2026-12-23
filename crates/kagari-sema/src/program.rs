@@ -30,7 +30,7 @@ use {
     crate::{
         AnalysisResult, AnalyzedModule, CheckedAnalysis,
         analysis::error::AnalysisError,
-        db::{ProjectView, semantic_cache::Fingerprint},
+        db::{ProjectView, semantic_cache::Fingerprint, signatures::SignatureFacts},
     },
     kagari_base::cancellation::{CancellationToken, Cancelled},
     kagari_hir::imports::{ModuleNode, ModuleOrderError, SourceDeclRef, SourceUnit},
@@ -123,8 +123,10 @@ pub enum ProgramCheckError {
 pub struct CheckedProgram {
     root: FileId,
     modules: Vec<CheckedAnalysis>,
-    by_file: HashMap<FileId, usize>,
-    dependencies: HashMap<ModuleIdentity, Vec<ModuleIdentity>>,
+    by_file: Arc<HashMap<FileId, usize>>,
+    // Sorted member slots whose lexical facts reference the current catalog.
+    catalog_bound: Vec<usize>,
+    dependencies: Arc<HashMap<ModuleIdentity, Vec<ModuleIdentity>>>,
     exports: Arc<ProgramExports>,
     const_limits: ConstLimits,
     workspace: Option<Fingerprint>,
@@ -138,7 +140,77 @@ pub struct CheckedProgram {
     pub(crate) pending: Option<HashMap<FileId, Vec<BodyOwner>>>,
 }
 
+enum Check<'a> {
+    Initial,
+    Compare(&'a CheckedProgram),
+    ReplaceBody(&'a CheckedProgram, FileId),
+}
+
 impl CheckedProgram {
+    // Lexical namespace references cannot be detached. Select them in the
+    // installed order so a later error never overtakes an earlier one.
+    fn select_replacement(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ModuleIdentity>, ProgramCheckError> {
+        let edited = self.by_file[&file];
+        let mut selected = Vec::new();
+        let split = self.catalog_bound.partition_point(|&slot| slot < edited);
+        let (before, after) = self.catalog_bound.split_at(split);
+        let after = after.strip_prefix(&[edited]).unwrap_or(after);
+        for &slot in before.iter().chain([&edited]).chain(after) {
+            cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+            selected.push(self.modules[slot].lowered.source.module_identity().clone());
+        }
+        observe::count("sema.update_selected", selected.len());
+        Ok(selected)
+    }
+
+    // The compiler consumes a dense, current catalog. Rebind addresses only
+    // after the changed members succeed, without reopening other environments.
+    fn rebind_members(
+        &self,
+        checked: Vec<CheckedAnalysis>,
+        signatures: &SignatureFacts,
+        diagnostics: &mut HashSet<FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<CheckedAnalysis>, ProgramCheckError> {
+        let mut rebound = Vec::with_capacity(self.modules.len());
+        let mut selected = checked.into_iter().peekable();
+        for old in self.modules() {
+            cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+            let id = old.lowered.source.id();
+            if let Some(module) = selected.next_if(|m| m.lowered.source.id() == id) {
+                rebound.push(module);
+                continue;
+            }
+            let signed = &signatures.files[&id];
+            let names = old
+                .names
+                .rebind(signed.names.facts())
+                .expect("selected catalog-dependent names");
+            let declarations = signed.declarations.retained_bindings(&old.declarations);
+            let mut facts = signatures
+                .bind_module(
+                    id,
+                    names,
+                    declarations,
+                    old.typed.clone(),
+                    old.imported_constants.clone(),
+                    cancel,
+                )
+                .map_err(|_| ProgramCheckError::Cancelled)?;
+            facts.source_diagnostics = old.source_diagnostics.clone();
+            if self.diagnostics.contains(&id) {
+                diagnostics.insert(id);
+            }
+            rebound.push(CheckedAnalysis(facts));
+        }
+        assert!(selected.next().is_none());
+        Ok(rebound)
+    }
+
     /// Public namespace, function and type bindings, plus the separate root CLI entry.
     pub fn exports(&self) -> &ProgramExports {
         &self.exports
@@ -288,7 +360,7 @@ impl ProjectView {
         jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Result<CheckedProgram, ProgramCheckError> {
-        self.check_candidate(root, jobs, None, cancel)
+        self.check_candidate(root, jobs, Check::Initial, cancel)
             .map(|(program, _)| program)
     }
 
@@ -300,8 +372,25 @@ impl ProjectView {
         baseline: &CheckedProgram,
         cancel: &CancellationToken,
     ) -> Result<(CheckedProgram, SourceChanges), ProgramCheckError> {
+        if root == baseline.root
+            && let Some(file) = self.body_replacement(&baseline.root().names.catalog)
+            && baseline.by_file.contains_key(&file)
+            && baseline.workspace.is_some()
+            && self
+                .signature_facts(cancel)
+                .map_err(preparation_error)?
+                .workspace()
+                == baseline.workspace
+        {
+            return self.check_candidate(
+                root,
+                NonZeroUsize::MIN,
+                Check::ReplaceBody(baseline, file),
+                cancel,
+            );
+        }
         self.align_implementations(baseline, cancel)?
-            .check_candidate(root, NonZeroUsize::MIN, Some(baseline), cancel)
+            .check_candidate(root, NonZeroUsize::MIN, Check::Compare(baseline), cancel)
     }
 
     fn program_order(
@@ -379,26 +468,34 @@ impl ProjectView {
         &self,
         root: FileId,
         jobs: NonZeroUsize,
-        baseline: Option<&CheckedProgram>,
+        check: Check<'_>,
         cancel: &CancellationToken,
     ) -> Result<(CheckedProgram, SourceChanges), ProgramCheckError> {
         let _stage = observe::span("sema.program");
-        let order = self.program_order(root, cancel)?;
+        let (baseline, inherited, order) = match check {
+            Check::Initial => (None, None, self.program_order(root, cancel)?),
+            Check::Compare(old) => (Some(old), None, self.program_order(root, cancel)?),
+            Check::ReplaceBody(old, file) => {
+                (Some(old), Some(old), old.select_replacement(file, cancel)?)
+            }
+        };
         let plan = baseline
-            .map(|prior| UpdatePlan::prepare(prior, self, &order, cancel))
+            .map(|prior| UpdatePlan::prepare(prior, self, &order, inherited.is_some(), cancel))
             .transpose()?;
         self.analyze_program(&order, jobs, plan.as_ref(), cancel)
             .map_err(preparation_error)?;
+        let signatures = self.signature_facts(cancel).map_err(preparation_error)?;
         let mut modules = Vec::with_capacity(order.len());
         let mut by_file = HashMap::default();
+        let mut catalog_bound = Vec::new();
         let mut dependencies = HashMap::default();
         let mut diagnostics = Vec::new();
         let mut diagnostic_files = HashSet::default();
         let mut physical_parses = HashSet::default();
-        for identity in order {
+        for identity in &order {
             let node = self
                 .module_graph()
-                .node(&identity)
+                .node(identity)
                 .expect("ordered graph node");
             let result = self
                 .module(node.file)
@@ -423,8 +520,15 @@ impl ProjectView {
                 diagnostic_files.insert(node.file);
             }
             if diagnostics.is_empty() {
-                by_file.insert(node.file, modules.len());
-                dependencies.insert(identity, node.dependencies().to_vec());
+                if inherited.is_none() {
+                    by_file.insert(node.file, modules.len());
+                    dependencies.insert(identity.clone(), node.dependencies().to_vec());
+                }
+                if facts.names.detached().is_none() {
+                    catalog_bound.push(
+                        inherited.map_or_else(|| modules.len(), |old| old.by_file[&node.file]),
+                    );
+                }
                 modules.push(CheckedAnalysis::from_analyzed(facts));
             }
         }
@@ -432,18 +536,22 @@ impl ProjectView {
         if !diagnostics.is_empty() {
             return Err(ProgramCheckError::Diagnostics(diagnostics));
         }
+        let (by_file, dependencies) = if let Some(prior) = inherited {
+            modules = prior.rebind_members(modules, signatures, &mut diagnostic_files, cancel)?;
+            (prior.by_file.clone(), prior.dependencies.clone())
+        } else {
+            (Arc::new(by_file), Arc::new(dependencies))
+        };
         let mut program = CheckedProgram {
             root,
             modules,
             by_file,
+            catalog_bound,
             dependencies,
             exports: Arc::default(),
             diagnostics: diagnostic_files,
             const_limits: self.inputs().const_limits(),
-            workspace: self
-                .signature_facts(cancel)
-                .map_err(preparation_error)?
-                .workspace(),
+            workspace: signatures.workspace(),
             admitted: OnceLock::new(),
             pending: None,
         };
@@ -474,8 +582,9 @@ impl ProjectView {
         if let Some(edit) = &plan
             && baseline.is_some_and(|prior| prior.admitted.get().is_some())
         {
-            for module in program.modules() {
+            for identity in &order {
                 cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+                let module = program.member(identity).expect("checked selection");
                 let file = module.lowered.source.id();
                 if !module.lowered.module.headers.impls.is_empty()
                     && !edit.reuses_implementations(file, module)
@@ -485,7 +594,7 @@ impl ProjectView {
             }
         }
         let changes = match plan {
-            Some(plan) => plan.finish(&program, cancel)?,
+            Some(plan) => plan.finish(&program, &order, cancel)?,
             None => SourceChanges::default(),
         };
         if baseline.is_some_and(|prior| prior.admitted.get().is_some()) {

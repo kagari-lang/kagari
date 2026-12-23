@@ -1,6 +1,6 @@
 //! Select a package view and preserve proven single-document replacements.
 
-use super::{Documents, SourceDatabaseError, SourceSnapshot, validate_module};
+use super::{Documents, FIRST_DRAFT, SourceDatabaseError, SourceSnapshot, validate_module};
 use crate::{
     identity::{FileId, Revision},
     package::PackageEnvironment,
@@ -9,7 +9,10 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use std::{
     collections::BTreeSet,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 impl SourceSnapshot {
@@ -39,6 +42,31 @@ impl SourceSnapshot {
             }
         }
         self.with_projected_edits(next.revision, [changed?])
+    }
+
+    /// Branch a captured physical document without changing its binding.
+    /// Competing candidates can start at the same revision. Allocate distinct
+    /// locations for them even if neither is ultimately published.
+    pub fn replace_text(&self, id: FileId, text: String) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(FIRST_DRAFT);
+        let old = self.file(id)?;
+        if old.inline_range().is_some() || old.copied_sources().next().is_some() {
+            return None;
+        }
+        let revision = Revision(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .ok()?,
+        );
+        let source = Arc::new(SourceFile::whole(
+            old.name().to_owned(),
+            text,
+            old.module_identity().clone(),
+            id,
+            revision,
+        ));
+        self.with_projected_edits(revision, [&source])
     }
 
     /// Single edited member, if known. Reuse still requires a matching base

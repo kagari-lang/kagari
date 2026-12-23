@@ -1607,11 +1607,10 @@ checks the candidate against the installed root. [Changed applications](../crate
 seed installed specializations even when new source no longer refers to
 them. The [runtime](../crates/kagari-runtime/src/code/patch.rs#L79) verifies
 the patch and links against the directory. [Publication](../crates/kagari/src/program/reload.rs#L54)
-replaces replay state after acceptance. Keep this path. Its semantic front
-end still enters [root checking](../crates/kagari-sema/src/program.rs#L275)
-and walks the ordered modules. The new constraint when sharing source
-analysis is to retain **two baselines**. A newer checked revision cannot
-acknowledge work owed to the installed one.
+replaces replay state after acceptance. The original front end walked
+the ordered root even for one changed block. E narrows that selection.
+Keep **two baselines** when sharing source analysis. A newer checked
+revision cannot acknowledge work owed to the installed one.
 
 ###### Parallel execution across the pipeline
 
@@ -2673,6 +2672,81 @@ workspace all-targets Clippy with warnings denied and diff whitespace
 passed. Full tests and other platforms remain with CI. Queue delay and
 cancellation latency were not measured. The boundary tests exercise
 cancellation and retry, not responsiveness.
+
+**E · Resident publication and sustained operation.** The
+[1M measurements](performance-baseline.md#resident-publication-and-sustained-edits)
+isolate preparation from execution. Changing a single leaf already checked
+few bodies, yet SDK replay assigned a fresh document identity, rebuilt the
+source view and selected all 2,495 reachable modules for comparison.
+Preserving the edit alone still left 104 ms per update in program checking.
+On the same 100 supplied changes the combined cut brings median publication
+from 207.3 to 37.0 ms and P95 from 217.3 to 40.3 ms.
+
+- [SDK replay](../crates/kagari/src/engine/source/replay.rs) retains the
+  winning declaration view with its checked program and admission. A
+  one-document replacement goes through the existing Sema edit mechanism.
+  A directory reload must still acquire the requested tree. If both
+  combat and loot change and loot fails checking, fixing only loot on
+  disk publishes both changes against the last winner. Failed supplied
+  buffers are discarded. Stale candidates cannot acknowledge other edits.
+- [Program checking](../crates/kagari-sema/src/program.rs) inherits order,
+  dependency edges and file slots only for a direct body replacement
+  against the exact preceding catalog, unchanged root and known, equal
+  workspace. The predecessor link is weak. Capture catalog-bound member
+  slots during checking and merge the changed slot once in diagnostic
+  order. Unchanged lexical facts bind to current addresses using the same
+  signature projection as supplier adoption. Inline siblings, local
+  constant sites, signature changes, additions, multi-file edits and
+  mismatched predecessors take ordinary comparison.
+- The [Rust compiler guide on red-green evaluation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
+  separates input stability from output equality. Here a checked block
+  projection proves stable participation. No persistent query graph is
+  needed. [Java SE 21 JVMTI class redefinition](https://docs.oracle.com/en/java/javase/21/docs/specs/jvmti.html#RedefineClasses)
+  distinguishes active frames from future invocations. Kagari also pins
+  selected closures, queued Futures and provider leases. Ordinary inner
+  calls still follow current publication. Installed concrete applications
+  and obligations keep their existing owner. Patch lowering stays serial
+  under the Host allowance and enters MIR verification, selection,
+  optimization, reverification and binding in module order. No workers
+  start for one changed body.
+- The three focused reviews found a draft/writer revision collision and
+  loss of supplier results on scratch release. Detached edits reserve the
+  high bit and allocate checked process-wide ordinals. A database writer
+  keeps consecutive low-half generations. Release local checked rows only
+  on exclusive ownership with no suppliers or persistence session.
+  Retain the latest projection per changed document, never a predecessor
+  chain. Source capture polls cancellation. Dense member rebinding,
+  source regrouping and compiler admission still visit all members.
+  Removing those costs requires migrating their consumers. Keep
+  independent Compact checks, static imports, authority and generation
+  validation at their current boundaries.
+
+The follow-up rotation ran 100 pairs of leaf and shared-core edits,
+100 private body edits and 20 additions. Private publication P95 fell
+from 210.8 to 39.8 ms. Shared-core P95 fell from 231.5 to 79.0 ms.
+The median for new declarations rose from 232.6 to 237.7 ms. Declaration
+fallback and retained-view cost remain open. Working set changed by less
+than 1 MiB between updates 25 and 300, then rose 93 MiB with additions.
+Follow the existing sustained-operation controls for attribution across
+actors, different files, GC and long-lived old instances. Cold eager JIT
+installation remains expensive. The traced single game spent 245.5 s
+in native definitions across the run. This checkpoint neither changes
+JIT policy nor certifies all Step 20 layouts or 10M scaling.
+
+**E validation.** The focused source, Sema, SDK, MIR and compiler
+runs passed (54 test executions including both async configurations).
+They cover revision-bound locations, supplier constants, ordered errors,
+installed static readers, concrete demands, stale publication and retry,
+retained callers, reentry and parked frames across collection. Initial
+async assertions attributed zero native entries to submission. Count
+the synchronous cold Future factory separately from interpreted resumption
+and assert that observed drives add no entries. The runtime was unchanged.
+The disk error control preserves the rules dependency to reach E0229.
+Focused review of the two fixes found no further blocker. Structure,
+formatting, workspace all-targets Clippy with warnings denied and diff
+whitespace passed. No carried build failure. Full tests and platform
+matrices remain with CI. Cancellation latency and concurrent editor
+queues were not timed in the serial SDK measurements.
 
 **Existing regression owners.** Extend the closest cases rather than copying
 their matrices. Use [semantic cache](../crates/kagari-sema/src/db/semantic_cache/tests.rs),

@@ -2106,7 +2106,11 @@ and [Host interop](spec/host-interop.md).
 The [SDK](spec/embedding-api.md) owns three embedding types. An immutable
 `Engine` shares a sealed Runtime engine, actor defaults and optional source
 provider evidence. It opens an isolated `SourceSession` per compilation.
-`Program` owns a detached linked image and immutable checked inputs for replay.
+A source-built `Program` owns the linked image, current checked program,
+admission facts and a declaration view of the same winning input. The view
+retains the edit base, with independently owned supplier results intact.
+Exclusive local scratch can be released once the checked program owns its
+bodies. A binary installation needs no source replay state.
 `SharedProgram` adds a revision coordinator shared by clones. Runtime owns
 the actor, typed and dynamic handles, root leases and checked execution. Its
 source-free contracts have no dependency on SDK compilation.
@@ -2120,6 +2124,18 @@ lock, publishes through Runtime and swaps the prebuilt replay state. The
 retired capture is released after unlocking. Actors never take this lock.
 Dropping the last program handle releases replay inputs independently of live
 actors and their provider leases.
+
+A supplied replacement keeps the document identity. Detached revisions
+use a process-wide counter disjoint from the consecutive generations of
+a database writer, so sibling drafts cannot accept one another's spans.
+Revision numbers identify locations. Only the coordinator can authorize
+publication. Sema narrows update checking to the edited member and those
+whose lexical references cannot detach from the catalog when it proves an
+immediate body replacement against the same root and declaration workspace.
+It rebinds unchanged checked members to the new catalog in installed order.
+Other edits use the ordinary program comparison. Both routes produce the
+same [change inputs](../crates/kagari-sema/src/program/update.rs) for
+lowering against the installed concrete demands.
 
 ### User-facing resource settings
 

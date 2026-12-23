@@ -735,6 +735,36 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     assert_eq!(actor.call(score, ())?, 42);
     shared.reload_package()?;
 
+    // A package refresh compares the complete current tree to the winning
+    // installation. Repairing loot must also publish the pending combat edit.
+    let combat = project.join("combat/src/lib.kgr");
+    let loot = project.join("loot/src/lib.kgr");
+    let before = shared.patch_predecessor();
+    let original_combat = fs::read_to_string(&combat)?;
+    let original_loot = fs::read_to_string(&loot)?;
+    fs::write(&combat, original_combat.replace("19", "20"))?;
+    fs::write(
+        &loot,
+        original_loot.replace("21 + rules::bonus(2)", "val old = rules::bonus(2); false"),
+    )?;
+    let error = shared.reload_package().unwrap_err();
+    let report = error
+        .diagnostics()
+        .unwrap_or_else(|| panic!("expected loot type error: {error:?}"));
+    assert_eq!(report.records()[0].code, "E0229");
+    assert_eq!(
+        report.excerpt(report.records()[0].span.unwrap()),
+        Some("false")
+    );
+    assert_eq!(shared.patch_predecessor(), before);
+    assert_eq!(actor.call(score, ())?, 42);
+    fs::write(loot, original_loot)?;
+    shared.reload_package()?;
+    assert_eq!(actor.call(score, ())?, 43);
+    fs::write(combat, original_combat)?;
+    shared.reload_package()?;
+    assert_eq!(actor.call(score, ())?, 42);
+
     // Both clients call the same concrete generic from rules. Only the
     // dependency body changes while the root and its public handle stay put.
     let stale = stage(&shared, &archive, "base", &cancel)?;

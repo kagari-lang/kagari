@@ -29,12 +29,18 @@ impl Candidate {
             inputs: self.0.inputs,
             origin: self.1,
             program: self.0.program,
+            snapshot: self.2,
             admission,
         }
     }
 
-    pub(super) fn install(self, engine: &Engine, cancel: &CancellationToken) -> Result<Program> {
+    pub(super) fn install(
+        mut self,
+        engine: &Engine,
+        cancel: &CancellationToken,
+    ) -> Result<Program> {
         let options = ArtifactOptions::with_policy(engine.0.overflow, cancel);
+        self.2 = self.2.into_edit_base(cancel)?;
         let lowered = self.0.lower(&options.lowering)?;
         let admission = lowered
             .compilation
@@ -85,7 +91,10 @@ impl Replay {
             },
             cancel,
         )?;
-        Ok((update, Candidate(checked, edit.1).installed(next)))
+        Ok((
+            update,
+            Candidate(checked, edit.1, edit.0.snapshot.into_edit_base(cancel)?).installed(next),
+        ))
     }
 }
 

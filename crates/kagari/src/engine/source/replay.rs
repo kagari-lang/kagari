@@ -11,7 +11,7 @@ use crate::{Engine, Error, Program, Result, engine::input::read_bounded, module}
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{CompactArtifact, PackageBytes};
 use kagari_compiler::source::admission::Baseline;
-use kagari_sema::program::CheckedProgram;
+use kagari_sema::{db::ProjectView, program::CheckedProgram};
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
@@ -30,6 +30,7 @@ pub(crate) struct Replay {
     inputs: Arc<CheckedInputs>,
     origin: Origin,
     program: CheckedProgram,
+    snapshot: ProjectView,
     admission: Baseline,
 }
 
@@ -37,11 +38,11 @@ pub(crate) struct Edit(SourceAnalysis, Origin);
 
 impl Edit {
     fn check(self, cancel: &CancellationToken) -> Result<Candidate> {
-        Ok(Candidate(self.0.check(cancel)?, self.1))
+        Ok(Candidate(self.0.check(cancel)?, self.1, self.0.snapshot))
     }
 }
 
-struct Candidate(CheckedModule, Origin);
+struct Candidate(CheckedModule, Origin, ProjectView);
 
 impl Engine {
     /// Open an independent analysis session with this engine's provider profile.
@@ -51,12 +52,12 @@ impl Engine {
 
     fn loose(&self, name: &str, text: String, cancel: &CancellationToken) -> Result<Candidate> {
         cancel.check()?;
-        let checked = self
+        let analysis = self
             .source_session(Some("/"))?
-            .analyze_source(SourceFile::new(name, text), cancel)?
-            .check(cancel)?;
+            .analyze_source(SourceFile::new(name, text), cancel)?;
+        let checked = analysis.check(cancel)?;
         let origin = Origin::Loose(checked.source_name.clone());
-        Ok(Candidate(checked, origin))
+        Ok(Candidate(checked, origin, analysis.snapshot))
     }
 
     /// Check and link a single in-memory document.
@@ -95,14 +96,13 @@ impl Engine {
         let session = self.source_session(Some("/"))?;
         let name = format!("memory:///{}/main.kgr", path.replace("::", "/"));
         session.bind_module(&name, owner.module().clone())?;
-        let checked = session
-            .analyze_source(
-                SourceFile::new(name, copy_source_text(text, cancel)?),
-                cancel,
-            )?
-            .check(cancel)?;
+        let analysis = session.analyze_source(
+            SourceFile::new(name, copy_source_text(text, cancel)?),
+            cancel,
+        )?;
+        let checked = analysis.check(cancel)?;
         let origin = Origin::Loose(checked.source_name.clone());
-        Candidate(checked, origin).install(self, cancel)
+        Candidate(checked, origin, analysis.snapshot).install(self, cancel)
     }
 
     /// Compile a loose file, preserving its absolute name across replacements.
@@ -224,6 +224,7 @@ impl Candidate {
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> Result<CompactArtifact> {
+        drop(self.2);
         Ok(exports::export(
             &self.0,
             ArtifactOptions::with_policy(overflow, cancel),
@@ -237,7 +238,10 @@ impl Replay {
         edits: impl IntoIterator<Item = SourceEdit>,
         cancel: &CancellationToken,
     ) -> Result<Edit> {
-        let analysis = self.inputs.with_edits(edits, cancel)?.analyze(cancel)?;
+        let analysis = self
+            .inputs
+            .with_edits(edits, cancel)?
+            .analyze_after(Some(&self.snapshot), cancel)?;
         Ok(Edit(analysis, self.origin.clone()))
     }
 
@@ -356,6 +360,17 @@ mod tests {
             [("combat/src/lib.kgr", combat.replace("19", "20"))],
             &cancel,
         )?;
+        // Two drafts can branch from the same installed text. They share the
+        // document slot, never a diagnostic revision or a publication right.
+        let other = first.files(
+            [("combat/src/lib.kgr", combat.replace("19", "21"))],
+            &cancel,
+        )?;
+        let file = edit.0.snapshot().physical_sources().edited_file().unwrap();
+        let location =
+            |snapshot: &ProjectView| snapshot.physical_sources().file(file).unwrap().revision();
+        assert_ne!(location(&first.snapshot), location(edit.0.snapshot()));
+        assert_ne!(location(other.0.snapshot()), location(edit.0.snapshot()));
         let (update, second) = first.prepare_change(edit, runtime.patch_base(), policy, &cancel)?;
         runtime.publish(update)?;
         assert_eq!(actor.call(score, ())?, 43);

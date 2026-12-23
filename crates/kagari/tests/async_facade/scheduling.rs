@@ -174,8 +174,13 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     let parked = first_actor
         .submit_with_cancel(work, (&input, 11), &cancel)
         .unwrap();
-    assert_eq!(first_actor.jit_entries(), before);
+    assert_eq!(
+        first_actor.jit_entries() - before,
+        HELPER_ENTRIES,
+        "only the cold factory can enter native code"
+    );
     assert!(parked.outcome().is_none());
+    let before = first_actor.jit_entries();
     assert_eq!(first_actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert_eq!(first_actor.jit_entries() - before, HELPER_ENTRIES);
     assert!(parked.outcome().is_none());
@@ -188,7 +193,11 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
         .unwrap();
     assert!(cold_done.complete(7).unwrap());
     assert!(queued.outcome().is_none());
-    assert_eq!(first_actor.jit_entries(), before);
+    assert_eq!(
+        first_actor.jit_entries() - before,
+        HELPER_ENTRIES,
+        "only the cold factory can enter native code"
+    );
 
     // Force collections while payload has no Rust/watch root: only the parked
     // resume retains [11, 37]. Its later result must read both saved elements.
@@ -205,7 +214,7 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
         .unwrap();
     assert!(fresh_done.complete(7).unwrap());
     assert!(fresh.outcome().is_none());
-    assert_eq!(second_actor.jit_entries(), before);
+    assert_eq!(second_actor.jit_entries() - before, HELPER_ENTRIES);
 
     let before = first_actor.jit_entries();
     assert_eq!(first_actor.drive_ready().unwrap(), DriveStatus::Waiting);
@@ -280,7 +289,8 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
             done,
         )
     });
-    assert_eq!(actor.jit_entries(), 0);
+    let factories = 2 * HELPER_ENTRIES;
+    assert_eq!(actor.jit_entries(), factories);
     let mut awaiting = [None, None];
     assert_eq!(
         actor
@@ -299,7 +309,11 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
             .unwrap(),
         DriveStatus::Waiting
     );
-    assert_eq!(actor.jit_entries(), 0, "observed helpers stay interpreted");
+    assert_eq!(
+        actor.jit_entries(),
+        factories,
+        "observed helpers stay interpreted"
+    );
     let locations = awaiting.map(Option::unwrap);
     for (task, location, tag) in [(&left, &locations[0], 11), (&right, &locations[1], 22)] {
         let parked = actor.parked_location(task.debug_target(), 0).unwrap();
@@ -362,7 +376,7 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
     );
     assert_eq!(
         actor.jit_entries(),
-        0,
+        factories,
         "observed v2 helper stays interpreted"
     );
     assert!(left.outcome().is_none());
@@ -374,7 +388,7 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
     );
     assert_eq!(
         actor.jit_entries(),
-        0,
+        factories,
         "the entire observed drive excludes JIT"
     );
     assert_eq!(left.outcome().unwrap().result().unwrap(), 2155);

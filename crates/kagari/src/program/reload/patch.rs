@@ -158,6 +158,10 @@ fn a_new_receiver_and_the_retained_reader_share_their_generic_cell() -> Result<(
         check(&mut actor, true, 12)?;
         check(&mut program.actor(), true, 11)?;
         check(&mut actor, false, 3)?;
+        // Replace just the reader. SAVED remains an import from this same module.
+        program.reload_source(&after.replace("SAVED()", "SAVED() + 20"))?;
+        check(&mut actor, false, 24)?;
+        check(&mut program.actor(), false, 21)?;
     }
     Ok(())
 }
