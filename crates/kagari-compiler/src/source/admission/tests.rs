@@ -30,6 +30,7 @@ use kagari_exec::exec_types::{
     PublicItem,
     named::{NamedContract, verify as named_verify},
 };
+use kagari_exec::layout::LayoutValidationError;
 use kagari_hir::hir::item::function::FunctionImplementation;
 use kagari_mir::{
     instruction::{CallTarget, ConstructionTarget, Instruction},
@@ -566,8 +567,24 @@ fn buffer_contract_survives_source_admission_and_portable_verification() {
     guard_methods.sort_unstable();
     assert_eq!(guard_methods, ["exclusive", "leave", "probe"]);
     let mut named = abi.named_declarations.clone();
-    // A concealed binder must be detected even without a public table.
     named_verify::validate(&named, &[], &owner, &cancel).unwrap();
+    let mut oversized = named.iter().find(|record| {
+        matches!(&record.contract, NamedContract::Function(f) if !f.signature.params.is_empty())
+    }).unwrap().clone();
+    let NamedContract::Function(function) = &mut oversized.contract else {
+        unreachable!()
+    };
+    let params = &mut function.signature.params;
+    params.resize(4097, params[0].clone());
+    assert!(matches!(
+        named_verify::validate(&[oversized], &[], &owner, &cancel),
+        Err(LayoutValidationError::Limit {
+            resource: "function parameters",
+            limit: 4096
+        })
+    ));
+
+    // A concealed binder must be detected even without a public table.
     let guard = named
         .iter_mut()
         .find(|record| {

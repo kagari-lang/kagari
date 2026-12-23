@@ -269,7 +269,7 @@ impl Applications<'_> {
             if !named::defer(function) {
                 continue;
             }
-            let named = named::function_record(module, scoped.view(), function);
+            let named = named::function_record(module, scoped.view(), function)?;
             if function.visibility == Visibility::Public
                 && function.kind == FunctionKind::User
                 && let NamedContract::Function(record) = &named.contract

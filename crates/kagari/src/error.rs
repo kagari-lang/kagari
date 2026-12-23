@@ -14,6 +14,7 @@ use kagari_runtime::error::RuntimeError;
 use kagari_source::error_codes;
 #[cfg(feature = "source")]
 use kagari_source::{
+    diagnostic::Diagnostic,
     presentation::{DiagnosticRecord, DiagnosticReport},
     source::SourceFile,
     source_database::{SourceDatabaseError, SourceNameError},
@@ -139,24 +140,29 @@ impl EmbeddingError {
     }
 
     #[cfg(feature = "source")]
+    pub(crate) fn source_diagnostic(diagnostic: &Diagnostic, source: Option<&SourceFile>) -> Self {
+        let record = match source {
+            Some(source) => DiagnosticRecord::from_diagnostic(diagnostic, source),
+            None => DiagnosticRecord::without_source(diagnostic),
+        };
+        let report = DiagnosticReport::capture(vec![record], |id| {
+            let source = source?;
+            if id == source.origin_id() {
+                Some(source)
+            } else {
+                source.copied_sources().find(|copy| copy.id() == id)
+            }
+        });
+        Self::Diagnostics { report }
+    }
+
+    #[cfg(feature = "source")]
     pub(crate) fn ir_lowering(error: MirLoweringError, source: Option<&SourceFile>) -> Self {
         if let MirLoweringError::Cancelled = error {
             return Self::Cancelled;
         }
         if let MirLoweringError::Diagnostic(diagnostic) = error {
-            let record = match source {
-                Some(source) => DiagnosticRecord::from_diagnostic(&diagnostic, source),
-                None => DiagnosticRecord::without_source(&diagnostic),
-            };
-            let report = DiagnosticReport::capture(vec![record], |id| {
-                let source = source?;
-                if id == source.origin_id() {
-                    Some(source)
-                } else {
-                    source.copied_sources().find(|copy| copy.id() == id)
-                }
-            });
-            return Self::Diagnostics { report };
+            return Self::source_diagnostic(&diagnostic, source);
         }
         Self::Compilation {
             phase: CompilationPhase::MirLowering,

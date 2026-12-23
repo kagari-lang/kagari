@@ -10,7 +10,7 @@ use super::{
     limit, names,
     relocation::Relocation,
     require,
-    types::{Pool, signature},
+    types::{EXPANDED_TYPE, Pool, signature},
 };
 use crate::{
     patch::Part,
@@ -27,9 +27,9 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::SlotType, declarations::reference::ReferenceAccess,
-    exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
+    decode_limits::MAX_NESTED_RECORDS, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 pub(super) struct Writer<'p, 'c> {
     pool: &'p mut Pool,
@@ -65,6 +65,16 @@ impl<'p, 'c> Writer<'p, 'c> {
     fn ty(&mut self, ty: &Ty) -> Result<(), Error> {
         let id = self.pool.ty(ty, self.out.cancel)?;
         self.out.u(self.map.ty(id)?)
+    }
+
+    fn write_signature(&mut self, sig: &Signature, owner: &DefinitionId) -> Result<(), Error> {
+        self.ty(&signature(sig)).map_err(|error| match error {
+            Error::Limit(EXPANDED_TYPE) => Error::SignatureLimit {
+                owner: Box::new(owner.clone()),
+                limit: MAX_NESTED_RECORDS,
+            },
+            error => error,
+        })
     }
 
     fn types(&mut self, types: &[Ty]) -> Result<(), Error> {
@@ -217,7 +227,7 @@ impl<'p, 'c> Writer<'p, 'c> {
     }
 
     fn before_words(&mut self, body: &CompactFunction) -> Result<(), Error> {
-        self.ty(&signature(&body.signature))?;
+        self.write_signature(&body.signature, &body.identity.declaration)?;
         self.out.b(match body.role {
             BodyRole::Ordinary => 0,
             BodyRole::Captured => 1,
@@ -333,7 +343,7 @@ impl<'p, 'c> Writer<'p, 'c> {
         self.out.count(module.native_imports.len())?;
         for import in &module.native_imports {
             self.entry(&import.instance, import.access)?;
-            self.ty(&signature(&import.signature))?;
+            self.write_signature(&import.signature, &import.instance.declaration)?;
             self.out.b(match import.receiver_access {
                 None => 0,
                 Some(ReferenceAccess::Shared) => 1,
@@ -376,7 +386,7 @@ impl<'p, 'c> Writer<'p, 'c> {
             self.out.count(view.methods.len())?;
             for method in &view.methods {
                 self.text(&method.symbol)?;
-                self.ty(&signature(&method.signature))?;
+                self.write_signature(&method.signature, &view.interface.declaration)?;
             }
         }
         Ok(())

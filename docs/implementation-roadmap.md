@@ -1607,6 +1607,17 @@ correcting that expectation. An eager engine can fall back to the VM.
 Report the observed entry count. Structure, formatting, workspace and
 verification-example Clippy and diff checks passed.
 
+**Step 2 locally checked.** Named declarations share the vector bound
+between lowering with a span and independent validation. The writer
+reports the owner of the expanded signature. Patchable installation maps
+this structured cause back to the candidate on failure only. No new
+restriction applies to a path that never encodes a full signature.
+Nine Release parameter cases passed. Focused SDK, independent declaration
+and repeated type edge tests passed, including a nested array at unchanged
+arity. Review extended the writer to native imports and interface views
+and added the independent declaration test. Structure, formatting,
+workspace Clippy and diff checks passed.
+
 **Evidence for step 3.** An isolated Release probe on `08d26683d` used
 the [same locals generator](../fuzz/examples/torture/cases.rs), with origins,
 executable liveness and slot reuse unchanged. Compare normal compilation,

@@ -198,7 +198,7 @@ pub(super) fn project(
         }
     }
     let mut named_declarations =
-        named::collect(module, catalog, demand.map(|_| selected.as_slice()));
+        named::collect(module, catalog, demand.map(|_| selected.as_slice()))?;
     for header in implementations.into_iter().chain(
         demand
             .is_none()

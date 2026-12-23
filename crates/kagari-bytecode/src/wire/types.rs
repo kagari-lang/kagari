@@ -26,6 +26,8 @@ use std::{
     sync::Arc,
 };
 
+pub(super) const EXPANDED_TYPE: &str = "expanded type";
+
 #[derive(Default)]
 pub(super) struct Pool {
     pub(super) modules: HashMap<ModuleIdentity, u32>,
@@ -119,7 +121,9 @@ impl Pool {
                 let start = pending.len();
                 value.for_each_child(|child| pending.push((child, false)));
                 pending[start..].reverse();
-                limit(pending.len(), MAX_NESTED_RECORDS, "type work")?;
+                // Every pending child and parent contributes at least one
+                // node, including repeated edges to an interned type.
+                limit(pending.len(), MAX_NESTED_RECORDS, EXPANDED_TYPE)?;
                 continue;
             }
             let record = self.record(value)?;
@@ -256,7 +260,7 @@ impl Record {
                     .get(id as usize)
                     .ok_or(Error::Invalid("non-backward type edge"))?,
             );
-            limit(n, MAX_NESTED_RECORDS, "expanded type")
+            limit(n, MAX_NESTED_RECORDS, EXPANDED_TYPE)
         };
         match self {
             Self::Builtin(_) | Self::Range(_, None) => {}

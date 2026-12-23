@@ -21,7 +21,7 @@ use self::{
     archive::{Delivery, Input, emit},
 };
 use crate::{artifact::framing, program::CompactProgram, verify::VerifiedCompactProgram};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use thiserror::Error;
 
 pub const MAGIC: [u8; 4] = *b"KBC2";
@@ -31,7 +31,7 @@ const COUNT: usize = u32::MAX as usize;
 const WRAPPING: u32 = 1 << 31;
 const SHORT: usize = u16::MAX as usize;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum CompactCodecError {
     #[error("[V-FILE] not a compact KBC file")]
     BadMagic,
@@ -45,6 +45,13 @@ pub enum CompactCodecError {
     Predecessor,
     #[error("[F7] compact KBC limit exceeded: {0}")]
     Limit(&'static str),
+    /// The complete encoded signature exceeds F7, including repeated edges.
+    /// The owner identifies the body, native import or interface declaration.
+    #[error("[F7] expanded function type in `{name}` exceeds {limit} nodes", name = owner.name().unwrap_or("<anonymous>"))]
+    SignatureLimit {
+        owner: Box<DefinitionId>,
+        limit: usize,
+    },
     #[error("[V-FILE] invalid compact KBC record: {0}")]
     Invalid(&'static str),
     #[error("[B1] artifact dependency: {0}")]

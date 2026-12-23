@@ -28,7 +28,7 @@ impl SlotPlan {
                 |error| match error {
                     Error::Codec(CompactCodecError::Cancelled)
                     | Error::Verify(VerifyError::Cancelled) => LinkError::Cancelled,
-                    error => LinkError::PatchDirectory(error.to_string()),
+                    error => LinkError::PatchDirectory(Box::new(error)),
                 },
             )?
         } else {

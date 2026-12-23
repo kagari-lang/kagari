@@ -3,10 +3,16 @@
 use super::{
     abi_parameters, abi_type, checked_bounds, const_abi_value, constraint_abi, function_abi,
 };
-use crate::source::admission::CheckedModule;
+use crate::source::{
+    admission::CheckedModule,
+    lower::{MirLoweringError, instances::limit_diagnostic},
+};
 use kagari_exec::{
     declarations::ConstDef,
-    exec_types::named::{AliasContract, ImplementationContract, NamedContract, NamedDeclaration},
+    exec_types::named::{
+        AliasContract, ImplementationContract, NamedContract, NamedDeclaration,
+        verify::signature_limit,
+    },
 };
 use kagari_hir::hir::item::{
     Item,
@@ -22,7 +28,7 @@ pub(super) fn collect(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
     selected: Option<&[Item]>,
-) -> Vec<NamedDeclaration> {
+) -> Result<Vec<NamedDeclaration>, MirLoweringError> {
     let headers = module.headers();
     let environment = module.environment();
 
@@ -81,7 +87,7 @@ pub(super) fn collect(
         .into_iter()
         .chain(full.into_iter().flat_map(|h| &h.functions))
     {
-        records.push(function_record(module, catalog, function));
+        records.push(function_record(module, catalog, function)?);
     }
     for item in constants
         .into_iter()
@@ -120,7 +126,7 @@ pub(super) fn collect(
             }),
         });
     }
-    records
+    Ok(records)
 }
 
 pub(in crate::source::lower) fn defer(function: &Function) -> bool {
@@ -134,18 +140,25 @@ pub(in crate::source::lower) fn function_record(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
     function: &Function,
-) -> NamedDeclaration {
-    NamedDeclaration {
+) -> Result<NamedDeclaration, MirLoweringError> {
+    let contract = function_abi(module, catalog, function).expect("admitted function contract");
+    if let Some((resource, limit)) = signature_limit(&contract) {
+        let span = module
+            .declaration_span(Item::Function(function.id))
+            .expect("admitted function span");
+        return Err(MirLoweringError::diagnostic(limit_diagnostic(
+            resource, limit, span,
+        )));
+    }
+    Ok(NamedDeclaration {
         declaration: module
             .environment()
             .definition(ResolvedName::Function(function.id))
             .expect("admitted function")
             .clone(),
         visibility: function.visibility,
-        contract: NamedContract::Function(
-            function_abi(module, catalog, function).expect("admitted function contract"),
-        ),
-    }
+        contract: NamedContract::Function(contract),
+    })
 }
 
 pub(in crate::source) fn implementation(

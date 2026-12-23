@@ -33,6 +33,25 @@ use std::collections::{BTreeMap, HashMap};
 /// Named contracts checked together against one module's ABI.
 pub type NamedDeclarationIndex<'a> = HashMap<&'a DefinitionId, &'a NamedDeclaration>;
 
+/// Return the first oversized vector in an authored signature. Source lowering
+/// has its declaration span here. Independently supplied records need the same
+/// check before constructing binder tables or cloning the signature.
+pub fn signature_limit(function: &FnDecl) -> Option<(&'static str, usize)> {
+    let signature = &function.signature;
+    [
+        ("function parameters", signature.params.len()),
+        (
+            "function generic parameters",
+            signature.generic_params.len(),
+        ),
+        ("function bounds", signature.bounds.len()),
+    ]
+    .into_iter()
+    .find_map(|(resource, count)| {
+        (count > MAX_NESTED_RECORDS).then_some((resource, MAX_NESTED_RECORDS))
+    })
+}
+
 /// Check ownership, uniqueness, binder scopes, types and public declaration agreement.
 /// Source-template completeness is a compiler obligation; supplied declarations do
 /// not authenticate unavailable source. Public records cannot omit their inventory.
@@ -56,6 +75,9 @@ pub fn validate<'a>(
         }
         let valid = match &record.contract {
             NamedContract::Function(function) => {
+                if let Some((resource, limit)) = signature_limit(function) {
+                    return Err(LayoutValidationError::Limit { resource, limit });
+                }
                 let mut owners = BTreeMap::<_, Vec<_>>::new();
                 for parameter in &function.signature.generic_params {
                     let Some(owner) = parameter.owner.authored() else {
@@ -64,9 +86,7 @@ pub fn validate<'a>(
                     owners.entry(owner).or_default().push(parameter.position);
                 }
                 let mut outer = Parameters::new();
-                let mut valid = function.signature.params.len() <= MAX_NESTED_RECORDS
-                    && function.signature.generic_params.len() <= MAX_NESTED_RECORDS
-                    && function.signature.bounds.len() <= MAX_NESTED_RECORDS;
+                let mut valid = true;
                 for (owner, positions) in owners {
                     valid &= positions.iter().copied().eq(0..positions.len())
                         && owner.contains(&record.declaration);

@@ -11,7 +11,10 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::CompactArtifact, patch::Directory, verify::VerifiedCompactProgram,
+    artifact::{CompactArtifact, CompactArtifactError},
+    patch::Directory,
+    verify::VerifiedCompactProgram,
+    wire::CompactCodecError,
 };
 use kagari_compiler::{
     bytecode::compact_emit::{emit_patch, emit_with_level},
@@ -21,7 +24,7 @@ use kagari_compiler::{
     },
 };
 use kagari_source::source::SourceFile;
-use std::{collections::HashSet, num::NonZeroUsize};
+use std::{collections::HashSet, fmt::Write, num::NonZeroUsize};
 
 /// A detached producer has the source baseline. The installation receives only
 /// the stripped package and an independently encoded patch.
@@ -77,4 +80,58 @@ fn stripped_change(
     let owners = HashSet::from([initial.module_identity().clone()]);
     let draft = program.prepare_patch(&bytes, &owners, cancel).unwrap();
     (program, draft)
+}
+
+#[test]
+fn named_and_encoded_signature_limits_report_their_own_boundaries() {
+    fn source(count: usize, nested: bool) -> String {
+        let first = if nested { "[i64]" } else { "i64" };
+        let mut text = format!("fn wide(p0: {first}");
+        for i in 1..count {
+            write!(text, ", p{i}: i64").unwrap();
+        }
+        text.push_str(") -> i64 { 7i64 }\npub fn main() -> i64 { 42i64 }\n");
+        text
+    }
+
+    fn assert_limit(error: Error, resource: &str, text: &str) {
+        let report = error.diagnostics().unwrap();
+        let [record] = report.records() else {
+            panic!("{report:?}")
+        };
+        assert_eq!(record.code, "E0503");
+        assert_eq!(
+            record.message,
+            format!("compile limit exceeded: {resource} (limit 4096)")
+        );
+        assert_eq!(report.excerpt(record.span.unwrap()), text.lines().next());
+    }
+
+    let engine = Engine::builder().require_patch_support().build().unwrap();
+    let wide = source(5000, false);
+    assert_limit(
+        engine.compile(&wide).err().unwrap(),
+        "function parameters",
+        &wide,
+    );
+
+    let valid = source(4094, false);
+    engine.compile(&valid).unwrap();
+    let bytes = engine.export_bytes(&valid).unwrap();
+    engine.load_bytes(&bytes).unwrap();
+
+    for text in [source(4095, false), source(4094, true)] {
+        assert_limit(
+            engine.compile(&text).err().unwrap(),
+            "expanded function type nodes",
+            &text,
+        );
+        let Error::Artifact(error) = engine.export_bytes(&text).unwrap_err() else {
+            panic!("expected an artifact limit");
+        };
+        assert!(matches!(*error,
+            CompactArtifactError::Codec(CompactCodecError::SignatureLimit { owner, limit: 4096 })
+                if owner.name() == Some("wide")
+        ));
+    }
 }

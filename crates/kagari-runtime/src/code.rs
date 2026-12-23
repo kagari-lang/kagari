@@ -14,6 +14,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
+    patch::Error as PatchError,
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, contract::BodyRole},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, VerifyError,
@@ -112,7 +113,7 @@ pub enum LinkError {
     Cancelled,
 
     #[error("could not index the installed patch contracts: {0}")]
-    PatchDirectory(String),
+    PatchDirectory(Box<PatchError>),
 
     #[error(transparent)]
     Jit(JitPreparationError),

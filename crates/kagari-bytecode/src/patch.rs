@@ -154,7 +154,7 @@ impl Operands<'_> {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum Error {
     #[error(transparent)]
     Codec(#[from] CompactCodecError),

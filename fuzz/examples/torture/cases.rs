@@ -43,15 +43,24 @@ pub(crate) const CASES: &[CaseSpec] = &[
     src(Value(4093), "params_4094_scalar", "params", || {
         gen_scalar_params(4094)
     }),
-    src(Probe, "params_4095_scalar", "params", || {
-        gen_scalar_params(4095)
-    }),
-    src(Probe, "params_4096_scalar", "params", || {
-        gen_scalar_params(4096)
-    }),
-    src(Probe, "params_5000_scalar", "params", || {
-        gen_scalar_params(5000)
-    }),
+    src(
+        Reject("E0503", "expanded function type nodes"),
+        "params_4095_scalar",
+        "params",
+        || gen_scalar_params(4095),
+    ),
+    src(
+        Reject("E0503", "expanded function type nodes"),
+        "params_4096_scalar",
+        "params",
+        || gen_scalar_params(4096),
+    ),
+    src(
+        Reject("E0503", "function parameters"),
+        "params_5000_scalar",
+        "params",
+        || gen_scalar_params(5000),
+    ),
     src(Value(299), "params_300_refs", "params", || {
         gen_ref_params(300)
     }),
