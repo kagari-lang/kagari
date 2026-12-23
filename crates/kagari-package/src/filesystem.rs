@@ -8,11 +8,13 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_source::declaration_tree::DEFAULT_DIRECTORY;
+use kagari_syntax::parser::Parse;
 use std::{
     fs::{self, File},
     io::{self, ErrorKind, Read},
+    mem,
     path::{MAIN_SEPARATOR, Path, PathBuf, absolute},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// Reads the selected `Kagari.toml` and resolves its declaration directory without
@@ -75,6 +77,7 @@ pub fn read_declaration_project(
 #[derive(Debug, Clone)]
 pub struct FilesystemSources {
     root: PathBuf,
+    parses: Option<Arc<Mutex<Vec<Parse>>>>,
 }
 
 impl InputTree for FilesystemSources {
@@ -144,7 +147,23 @@ impl FilesystemSources {
                 "input root is not a directory",
             ));
         }
-        Ok(Self { root: canonical })
+        Ok(Self {
+            root: canonical,
+            parses: None,
+        })
+    }
+
+    /// Keep successful discovery parses until the compiler accepts the batch.
+    pub fn collect_parses(&mut self) {
+        self.parses = Some(Arc::default());
+    }
+
+    /// Drain this acquisition's parse handoff. Other clones see an empty queue.
+    pub fn take_parses(&self) -> Vec<Parse> {
+        self.parses
+            .as_ref()
+            .map(|v| mem::take(&mut *v.lock().unwrap()))
+            .unwrap_or_default()
     }
 
     pub fn root(&self) -> &Path {
@@ -176,6 +195,12 @@ impl FilesystemSources {
 }
 
 impl SourceInput for FilesystemSources {
+    fn parsed(&self, parse: Parse) {
+        if let Some(parses) = &self.parses {
+            parses.lock().unwrap().push(parse);
+        }
+    }
+
     fn read(
         &self,
         relative: &str,

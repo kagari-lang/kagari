@@ -1,15 +1,16 @@
 //! Physical parse retention and logical inline source preparation.
 
 use super::{
-    SourceReuse,
+    SourceCacheStats, SourceReuse,
     error_boundaries::PhysicalParse,
-    source_cache::{CachedLowering, SourceCache},
+    source_cache::{CachedDocument, CachedLowering, SourceCache},
 };
 use crate::{analysis::error::AnalysisError, declarations::AuthoredDeclarations};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
     observe,
+    parallel::try_for_each_ordered,
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
@@ -129,7 +130,9 @@ pub(super) fn prepare_active_sources<'a>(
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
     let mut files = BTreeMap::new();
+    let mut pending = Vec::new();
     for source in selected {
+        cancel.check()?;
         if let Some(prior) = preparer.prior
             && prior.inputs.parse_limits() == preparer.limits
             && let Some(logical) = prior.documents.get(&source.id())
@@ -150,38 +153,94 @@ pub(super) fn prepare_active_sources<'a>(
             }
             continue;
         }
+        if let Some((_, parsed)) = &mut cache.batch {
+            pending.push((source, parsed.remove(source.name())));
+            continue;
+        }
         let (document, stats) = cache.document(source, preparer.limits, cancel)?;
-        // Discovery and diagnostic assignment belong to the active request, including
-        // its choice to reject or report over-limit inline identities.
-        for logical in discover_modules(
+        prepare_document(
+            &mut files,
             sources,
             source,
-            &document.physical.parse,
+            (document, None),
+            stats,
             &mut preparer,
             cancel,
-        )? {
-            cancel.check()?;
-            let file = logical.source.id();
-            let location = logical.syntax.location();
-            let lowering =
-                document.lower(logical.source, &logical.syntax, &location, stats, cancel)?;
-            let parsed = ParsedModule {
-                physical: document.physical.clone(),
-                location,
-                diagnostics: logical.diagnostics.into(),
-            };
-            files.insert(
-                file,
-                PreparedSource {
-                    parsed,
-                    lowering,
-                    authored: None,
-                },
-            );
-        }
+        )?;
+    }
+    if let Some((jobs, _)) = &cache.batch {
+        // Physical roots are independent. Publish in source order so inline
+        // identities, diagnostic ownership and the first failure stay serial.
+        let limits = preparer.limits;
+        let workers = try_for_each_ordered(
+            *jobs,
+            pending.into_iter(),
+            |_: &mut (), (source, parsed)| {
+                let document = CachedDocument::prepare(source, limits, parsed, cancel)?;
+                let syntax = supplied_module_syntax(&document.physical.parse)
+                    .ok_or(AnalysisError::InvalidSourceRange(source.id()))?;
+                let mut stats = SourceCacheStats::default();
+                let root = CachedLowering::new(source.clone(), &syntax, &mut stats, cancel)?;
+                Ok((source, document, root, stats))
+            },
+            |(source, mut document, root, mut stats)| {
+                prepare_document(
+                    &mut files,
+                    sources,
+                    source,
+                    (&mut document, Some(root)),
+                    &mut stats,
+                    &mut preparer,
+                    cancel,
+                )?;
+                cache.stats.misses += 1;
+                cache.stats.lowerings += stats.lowerings;
+                Ok::<_, AnalysisError>(())
+            },
+        )?;
+        observe::peak("syntax.workers", workers);
     }
     cancel.check()?;
     Ok(files)
+}
+
+fn prepare_document(
+    files: &mut BTreeMap<FileId, PreparedSource>,
+    sources: &SourceSnapshot,
+    source: &Arc<SourceFile>,
+    (document, mut root): (&mut CachedDocument, Option<CachedLowering>),
+    stats: &mut SourceCacheStats,
+    preparer: &mut SourcePreparer<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), AnalysisError> {
+    // Discovery and diagnostic assignment belong to the active request, including
+    // its choice to reject or report over-limit inline identities.
+    for logical in discover_modules(sources, source, &document.physical.parse, preparer, cancel)? {
+        cancel.check()?;
+        let file = logical.source.id();
+        let location = logical.syntax.location();
+        let lowering = if file == source.id()
+            && let Some(root) = root.take()
+        {
+            root
+        } else {
+            document.lower(logical.source, &logical.syntax, &location, stats, cancel)?
+        };
+        let parsed = ParsedModule {
+            physical: document.physical.clone(),
+            location,
+            diagnostics: logical.diagnostics.into(),
+        };
+        files.insert(
+            file,
+            PreparedSource {
+                parsed,
+                lowering,
+                authored: None,
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Enumerates logical modules from one parse and assigns physical diagnostics.

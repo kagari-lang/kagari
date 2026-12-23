@@ -14,7 +14,7 @@ use crate::{
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::ModuleIdentity,
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_sema::{
@@ -132,32 +132,16 @@ impl CheckedInputs {
     }
 
     pub(super) fn diagnostic_source(&self, file: &SourceFile) -> DiagnosticSource {
-        if self
-            .libraries
-            .as_ref()
-            .is_some_and(|units| units.contains(file.module_identity().package()))
-            || self.source_providers.is_generated(file.module_identity())
-        {
-            DiagnosticSource::Generated
-        } else if self.is_foundation_document(file)
-            || file.module_identity().package() != self.root.package()
-        {
-            DiagnosticSource::ReadOnly
-        } else {
-            DiagnosticSource::Editable
-        }
+        diagnostic_source(
+            file,
+            self.root.package(),
+            &self.source_providers,
+            self.libraries.as_ref(),
+        )
     }
 
     fn is_foundation_document(&self, file: &SourceFile) -> bool {
-        is_foundation_file(file)
-            || self
-                .libraries
-                .as_ref()
-                .is_some_and(|units| units.contains(file.module_identity().package()))
-            || is_foundation_package(file.module_identity().package())
-            || self
-                .source_providers
-                .owns_package(file.module_identity().package())
+        is_foundation_document(file, &self.source_providers, self.libraries.as_ref())
     }
 
     /// Bound an untrusted iterator before copying each replacement. Search
@@ -355,6 +339,36 @@ impl CheckedInputs {
             inputs,
         })
     }
+}
+
+pub(super) fn diagnostic_source(
+    file: &SourceFile,
+    root: &PackageId,
+    providers: &SourceProviders,
+    libraries: Option<&LibraryContext>,
+) -> DiagnosticSource {
+    let owner = file.module_identity();
+    if providers.is_generated(owner)
+        || libraries.is_some_and(|units| units.contains(owner.package()))
+    {
+        DiagnosticSource::Generated
+    } else if owner.package() != root || is_foundation_document(file, providers, None) {
+        DiagnosticSource::ReadOnly
+    } else {
+        DiagnosticSource::Editable
+    }
+}
+
+fn is_foundation_document(
+    file: &SourceFile,
+    providers: &SourceProviders,
+    libraries: Option<&LibraryContext>,
+) -> bool {
+    let owner = file.module_identity().package();
+    is_foundation_file(file)
+        || libraries.is_some_and(|units| units.contains(owner))
+        || is_foundation_package(owner)
+        || providers.owns_package(owner)
 }
 
 fn capture_document(

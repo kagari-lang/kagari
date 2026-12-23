@@ -15,7 +15,11 @@ use kagari_sema::{
     db::ProjectView,
     program::{CheckedProgram, ProgramCheckError, update::SourceChanges},
 };
-use kagari_source::{identity::FileId, presentation::DiagnosticReport};
+use kagari_source::{
+    identity::FileId,
+    presentation::{DiagnosticReport, DiagnosticSource},
+    source::SourceFile,
+};
 use std::{num::NonZeroUsize, sync::Arc};
 
 /// A recoverable root analysis under the engine's sealed native declarations.
@@ -81,65 +85,9 @@ impl SourceAnalysis {
     }
 
     pub(super) fn program_error(&self, error: ProgramCheckError) -> EmbeddingError {
-        let snapshot = &self.snapshot;
-        match error {
-            ProgramCheckError::Cancelled => EmbeddingError::Cancelled,
-            ProgramCheckError::Preparation(error) => analysis_error(error),
-            ProgramCheckError::Update(message) | ProgramCheckError::Exports(message) => {
-                EmbeddingError::Source { message }
-            }
-
-            ProgramCheckError::MissingFile(file) => EmbeddingError::Source {
-                message: format!("missing source file {file:?}"),
-            },
-            ProgramCheckError::InvalidSourceUnit(file) => EmbeddingError::Source {
-                message: format!("invalid source unit for file {file:?}"),
-            },
-            ProgramCheckError::UnresolvedTypes(file) => EmbeddingError::Source {
-                message: format!("unresolved signature types for file {file:?}"),
-            },
-            ProgramCheckError::Diagnostics(records) => {
-                let records = records
-                    .into_iter()
-                    .map(|record| {
-                        snapshot.diagnostic_record(record.file, &record.diagnostic, |source| {
-                            self.inputs.diagnostic_source(source)
-                        })
-                    })
-                    .collect();
-                EmbeddingError::Diagnostics {
-                    report: DiagnosticReport::capture(records, |id| snapshot.source(id)),
-                }
-            }
-            ProgramCheckError::Graph(error) => {
-                let module = match error {
-                    ModuleOrderError::Cancelled => return EmbeddingError::Cancelled,
-                    ModuleOrderError::InvalidImports(module) => module,
-                    ModuleOrderError::Missing(module) => {
-                        return EmbeddingError::Source {
-                            message: format!("missing source module {module}"),
-                        };
-                    }
-                };
-                let node = snapshot
-                    .module_graph()
-                    .node(&module)
-                    .expect("failed graph node");
-                let diagnostics = node
-                    .imports
-                    .diagnostics
-                    .iter()
-                    .map(|diagnostic| {
-                        snapshot.diagnostic_record(node.file, diagnostic, |source| {
-                            self.inputs.diagnostic_source(source)
-                        })
-                    })
-                    .collect();
-                EmbeddingError::Diagnostics {
-                    report: DiagnosticReport::capture(diagnostics, |id| snapshot.source(id)),
-                }
-            }
-        }
+        program_error(&self.snapshot, error, |source| {
+            self.inputs.diagnostic_source(source)
+        })
     }
 
     fn check_candidate(
@@ -172,5 +120,62 @@ impl SourceAnalysis {
             },
             changes,
         ))
+    }
+}
+
+pub(super) fn program_error(
+    snapshot: &ProjectView,
+    error: ProgramCheckError,
+    access: impl Fn(&SourceFile) -> DiagnosticSource,
+) -> EmbeddingError {
+    match error {
+        ProgramCheckError::Cancelled => EmbeddingError::Cancelled,
+        ProgramCheckError::Preparation(error) => analysis_error(error),
+        ProgramCheckError::Update(message) | ProgramCheckError::Exports(message) => {
+            EmbeddingError::Source { message }
+        }
+
+        ProgramCheckError::MissingFile(file) => EmbeddingError::Source {
+            message: format!("missing source file {file:?}"),
+        },
+        ProgramCheckError::InvalidSourceUnit(file) => EmbeddingError::Source {
+            message: format!("invalid source unit for file {file:?}"),
+        },
+        ProgramCheckError::UnresolvedTypes(file) => EmbeddingError::Source {
+            message: format!("unresolved signature types for file {file:?}"),
+        },
+        ProgramCheckError::Diagnostics(records) => {
+            let records = records
+                .into_iter()
+                .map(|record| snapshot.diagnostic_record(record.file, &record.diagnostic, &access))
+                .collect();
+            EmbeddingError::Diagnostics {
+                report: DiagnosticReport::capture(records, |id| snapshot.source(id)),
+            }
+        }
+        ProgramCheckError::Graph(error) => {
+            let module = match error {
+                ModuleOrderError::Cancelled => return EmbeddingError::Cancelled,
+                ModuleOrderError::InvalidImports(module) => module,
+                ModuleOrderError::Missing(module) => {
+                    return EmbeddingError::Source {
+                        message: format!("missing source module {module}"),
+                    };
+                }
+            };
+            let node = snapshot
+                .module_graph()
+                .node(&module)
+                .expect("failed graph node");
+            let diagnostics = node
+                .imports
+                .diagnostics
+                .iter()
+                .map(|diagnostic| snapshot.diagnostic_record(node.file, diagnostic, &access))
+                .collect();
+            EmbeddingError::Diagnostics {
+                report: DiagnosticReport::capture(diagnostics, |id| snapshot.source(id)),
+            }
+        }
     }
 }

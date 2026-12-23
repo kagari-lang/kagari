@@ -1669,14 +1669,13 @@ Do not parallelize all projections to hide repeated preparation.
 
 **B/C · Diagnosis and checking.**
 
-- For a cold CLI check, test passing the existing project worker allowance
-  at [check dispatch](../crates/kagari-cli/src/checking.rs#L197) to the
-  [driver](../crates/kagari/src/engine/source/driver.rs#L203). It currently
-  falls back to one. Use the [ready-file scheduler](../crates/kagari-sema/src/db/views/schedule.rs#L17)
+- C passes the project worker allowance from [check dispatch](../crates/kagari-cli/src/checking.rs)
+  to the [driver](../crates/kagari/src/engine/source/driver/incremental.rs).
+  Keep the [ready-file scheduler](../crates/kagari-sema/src/db/views/schedule.rs)
   after imports, constants and environments settle. Compare the actual
   check command with one worker. A build's checking interval is only a
-  feasibility signal. Keep serial SDK defaults and Host control. Document
-  any CLI default or flag change in the tool contract before shipping it.
+  feasibility signal. Keep serial SDK defaults and Host control. The
+  [project contract](spec/toolchain-tools.md#project-checking) owns CLI flags.
 - In B/C assign source identities and discovery responsibilities once.
   Where capture and Sema can share a parse, remove duplicate work first.
   Parallelize remaining independent file parses and HIR lowering over
@@ -2231,16 +2230,78 @@ Structure, formatting, workspace all-targets Clippy with warnings denied
 and diff whitespace passed. Full workspace tests and platform matrices
 remain with CI.
 
-**Early feasibility controls for C and D.** Before adding any persistence,
-repeat the unchanged exact hit, real leaf edit and forced clean build
-under identical paths, profiles and worker counts. Separate acquisition,
-content validation, restoration, generation, admission and write costs.
-If the unchanged path exceeds the budget, isolate source reacquisition
-and independent output checks first. An artifact hit is a control only.
-Measure zero-use resident insertions in one-shot checks by comparing
-identical inputs and flags with optional retention disabled. Preserve
-within-request reuse and configured resource limits. Keep the change only
-if it removes work without raising peak memory or changing diagnostics.
+**C exit · fresh project checks.** The [fresh process controls](performance-baseline.md#fresh-project-checks)
+isolate discovery, optional body capture, parallel work, retained analysis
+and delivery verification. The [session contract](architecture.md#local-compiler-sessions)
+describes the ownership and lifetimes.
+
+- [Discovery](../crates/kagari-package/src/modules.rs) can yield a successful
+  physical parse once. [Sema](../crates/kagari-sema/src/db/source_preparation.rs)
+  checks exact text, options and exclusive ownership before rebinding.
+  Recovery, changed settings and independent source identities do not borrow
+  stale diagnostics. Parallelize independent physical lowerings and assign
+  inline identities in order. Do not hold speculative syntax for builds
+  eligible for a delivery hit. Even releasing it immediately before
+  verification left a measured peak regression. On a miss these builds
+  reparse immutable captured inputs on the lowering workers.
+- [Package requests](../crates/kagari/src/engine/source/driver/incremental.rs)
+  use the same root snapshot, supplier matching, body restoration and
+  diagnostic mapping for check and build. A later root needing this supplier
+  justifies a retained check. Otherwise workers can release checked tables
+  after collecting diagnostics. Skip replay capture, in-memory memo entries
+  and constant detachment with no consumer. Keep declaration uniqueness,
+  constant keys for disk reads, ordered errors, cancellation and the same
+  [export validation](../crates/kagari-sema/src/program/exports.rs).
+  Lint retains typed facts separately. There is no second evaluator.
+- [Managed histories](../crates/kagari-cli/src/project/store/sessions.rs)
+  have one scope per selected supplier and profile for both commands.
+  Keep toolchain, provider and dependency validation. Check opts in and
+  publishes successful hints only. It creates no executable or delivery
+  manifest. Sample new misses by stable key rank before recording reads.
+  Probe all prior candidates first. The bounded history still reaches
+  4,096 hits on the split edit. Low encodability can underfill the budget.
+- The [Rust parallel compiler guide](https://rustc-dev-guide.rust-lang.org/parallel-rustc.html)
+  describes parallel front-end work, and [Cargo check](https://doc.rust-lang.org/cargo/commands/cargo-check.html)
+  stops short of final code generation (online guides consulted alongside
+  the pinned [query precedent](architecture.md#local-compiler-sessions)).
+  Kagari already schedules ready modules. Reuse that worker allowance and
+  its ordered collection. A checked supplier is scoped to the current
+  acquisition. Persist only optional validated body records.
+
+Three independent reviews covered the store, input ownership and exports.
+Corrections preserved SDK error codes, allowed cleanup of previously claimed
+output-specific histories without reading them, moved cancellation ahead of
+root lookup, removed unconsumed replay capture and false HIR hits, and
+counted only eligible headers for sampling. The storage test interleaves
+two checks and clean with publication. A second review caught an early
+return on a per-root store error. Complete that unit and report later
+independent roots. A mismatched owner in a three-root workspace exercises
+an incomplete root, a source error and a success together. The parallel
+diagnostic oracle now uses discovery parses and two failing dependencies.
+
+Local selection covered 91 library cases across package inputs, CLI flags,
+root selection and storage, SDK supplier rebinding, Sema preparation,
+scheduling, persistence, root verdicts and updates. Five toolchain cases
+covered workspace diagnostics, lint scope, Host contracts, shifted body
+locations and application execution. A separate two-root process control
+shared one supplier, shifted a declaration, compared primed errors with a
+serial clean check, repaired truncated histories and ran simultaneous
+writers. Failed roots left their histories unchanged. Conflicting public
+globs failed at import resolution with E0106. The same code and positions
+appeared without reuse. These tests exercise cancellation and retry
+behavior. Cancellation latency was not timed. All selected tests, structure,
+formatting, workspace all-targets Clippy with warnings denied and diff
+whitespace passed. Full workspace tests and other platforms remain with
+CI. The 10M runs and statistical acceptance remain open.
+
+**D entry · measured constraints.** Source discovery alone exceeds the
+primed check budget on the reference split input. A fresh process still
+reconstructs the selected graph and checks tens of thousands of bodies.
+Reducing this requires evidence of unchanged inputs and reusable semantic
+results at package boundaries. Raising the worker count or history size
+does not establish that evidence. Both source acquisition and independent
+delivery admission also count against the build budget. Keep them visible
+beside lowering and emission. No executable reuse was added in C.
 
 For D, replay an existing immutable unit in memory across two builds
 before selecting any disk representation. Change `rules.private_bonus` from

@@ -264,14 +264,17 @@ pub(super) fn prepare_signatures(
         }
         None => None,
     };
-    let mut pending = (cache.is_some() && cached.is_none())
-        .then(|| -> Result<PureSignatures, Cancelled> {
-            Ok(PureSignatures {
-                types: surfaces.pure_surfaces(cancel)?,
-                modules: HashMap::default(),
-            })
+    let mut pending = (cache
+        .as_ref()
+        .is_some_and(|c| c.cache.limits().signatures != 0)
+        && cached.is_none())
+    .then(|| -> Result<PureSignatures, Cancelled> {
+        Ok(PureSignatures {
+            types: surfaces.pure_surfaces(cancel)?,
+            modules: HashMap::default(),
         })
-        .transpose()?;
+    })
+    .transpose()?;
     let mut callables = 0;
     let mut reuse = SignatureReuse {
         type_surfaces: cached.is_some(),

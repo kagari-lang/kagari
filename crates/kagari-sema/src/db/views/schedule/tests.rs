@@ -17,6 +17,7 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
+use kagari_syntax::parser::{ParseOptions, parse};
 #[cfg(not(target_family = "wasm"))]
 use rstest::rstest;
 use std::collections::BTreeMap;
@@ -343,6 +344,25 @@ fn parallel_program_checks_reuse_bodies_and_keep_serial_diagnostic_order() {
             .map(|e| (e.file, e.revision, e.diagnostic))
             .collect::<Vec<_>>()
     };
+    let mut batch = SemanticDb::default();
+    batch.configure_batch(
+        jobs,
+        failed
+            .files()
+            .map(|file| parse(file, ParseOptions::default(), &cancel).unwrap())
+            .collect(),
+    );
+    let streamed = batch.snapshot(failed.clone(), &cancel).unwrap();
+    let Err(ProgramCheckError::Diagnostics(streamed_errors)) =
+        streamed.check_diagnostics(root(&streamed), jobs, &cancel)
+    else {
+        panic!("expected streaming diagnostics");
+    };
+    assert!(
+        streamed
+            .modules()
+            .all(|module| module.checked_analysis().is_none())
+    );
     let parallel = errors(db.snapshot(failed.clone(), &cancel).unwrap(), jobs);
     let serial = errors(
         SemanticDb::default()
@@ -351,6 +371,13 @@ fn parallel_program_checks_reuse_bodies_and_keep_serial_diagnostic_order() {
         NonZeroUsize::MIN,
     );
     assert_eq!(parallel, serial);
+    assert_eq!(
+        streamed_errors
+            .into_iter()
+            .map(|e| (e.file, e.revision, e.diagnostic))
+            .collect::<Vec<_>>(),
+        serial
+    );
     assert!(parallel.iter().all(|(_, _, d)| matches!(
         &d.kind,
         DiagnosticKind::ReturnTypeMismatch { expected, found, .. } if expected == "i32" && found == "bool"

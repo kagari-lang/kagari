@@ -202,6 +202,21 @@ If checking fails only in [participating dependencies](packages.md#graph-resolut
 `KG_BLOCKED` names the blockers. The build omits the affected product even
 when a previous successful generation remains on disk.
 
+## Project checking
+
+Project `kg check` uses the available CPU count by default. Set
+`--jobs N` (or `-j N`) to a positive worker limit. One worker retains
+serial execution. The selected roots and diagnostic order are unchanged.
+Standalone and syntax-only checks reject these project options.
+
+Project checks do not open a product store by default. Use
+`--incremental` to read and refresh local checked-body hints, optionally
+with `--target-dir DIR`. Use `--no-incremental` to explicitly bypass
+the store. Only a successful root can advance its hints. Each request
+acquires current sources and checks its own closure. Checking never
+accepts an executable hit, emits code or publishes a build manifest.
+Lint still consumes the analysis it checked.
+
 ## Exact build reuse
 
 For a project, `kg build` reuses a verified generation by default in dev.
@@ -221,18 +236,18 @@ data triggers recomputation. Unsafe paths or invalid ownership can still
 fail the request. Failed builds supply no hits. Check and lint perform their
 own analysis. An executable hit supplies no SDK source replay state.
 
-After a project miss, incremental builds can rebind selected
+Incremental checks and builds that miss the exact delivery can rebind
 [checked functions](../architecture.md#local-compiler-sessions)
-from up to two successful generations per scope. A package can supply
-checked bodies across application roots in the same workspace, profile
-and output kind. The compiler must match its selection, dependencies,
-environment and recorded answers. Each root lowers its own concrete instances.
+from up to two successful generations per scope. The same package history
+can serve different application roots, checks and both build output kinds
+in the same workspace and profile. The compiler must match the package
+selection, dependencies, environment and recorded answers. Each root lowers its own concrete instances.
 Keep the target directory private to trusted local writers. Checksums
 detect corruption, which causes a miss. They do not authenticate a writer.
 Each package scope can own a `sessions.bin` with two bounded records
 (at most 16 MiB each) and a separate ownership claim. The CLI reads at
 most 64 MiB of prior query payload across packages per compilation.
-The manifest commits before session replacement.
+Builds commit the delivery manifest before session replacement.
 An interrupted replacement may lose reuse. A verified delivery remains
 available. Cleanup checks the claim even for a damaged session.
 

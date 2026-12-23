@@ -6,14 +6,18 @@ use crate::{
     compact::source_session,
     embedding_error,
     progress::Request,
-    project::{Acquisition, incomplete},
+    project::{Acquisition, incomplete, project_jobs, store::Target},
     read_source,
     report::Report,
     tool_config::ToolConfig,
+    toolchain::Toolchain,
 };
 use kagari::{
     engine::source::{
-        analysis::SourceAnalysis, driver::Driver, observer::CompileStage, standalone::SourceMode,
+        analysis::SourceAnalysis,
+        driver::{Driver, incremental::PackageBatch},
+        observer::CompileStage,
+        standalone::SourceMode,
     },
     error::EmbeddingError,
 };
@@ -175,7 +179,7 @@ fn project_into(
     request: &Request,
 ) -> Result<(), CliError> {
     let cancel = &request.cancel;
-    let acquired = Acquisition::load(args, cwd, request)?;
+    let acquired = Acquisition::load(args, cwd, request, true)?;
     let project = &acquired.project;
     let workspace = acquired.workspace();
     let config = ToolConfig::load(&workspace)?;
@@ -186,6 +190,25 @@ fn project_into(
     });
     let session = acquired.session(args, cwd, request)?;
     acquired.publish_lock(request)?;
+    let jobs = project_jobs(args.jobs);
+    let store = if args.incremental == Some(true) {
+        Some((
+            Target::open(
+                &workspace,
+                args.target_dir.as_ref().map(|path| cwd.join(path)),
+                args.script,
+            )?,
+            Toolchain::capture(cancel)?,
+        ))
+    } else {
+        None
+    };
+    let complete = project
+        .roots
+        .values()
+        .filter_map(|capture| capture.program.as_ref().filter(|_| policy.is_none()))
+        .collect::<Vec<_>>();
+    let mut batch = PackageBatch::new(complete.into_iter(), cancel).map_err(embedding_error)?;
     let total = project.roots.len();
     request.plan(total);
     for (index, (member, capture)) in project.roots.iter().enumerate() {
@@ -194,15 +217,47 @@ fn project_into(
         let succeeded = report.summary.succeeded;
         let mut cancelled = false;
         if let Some(inputs) = &capture.program {
-            let driver = unit.driver();
-            cancelled = analyze(
-                report,
-                member,
-                driver,
-                driver.analyze_package(&session, inputs, cancel),
-                policy.as_ref(),
-                cancel,
-            );
+            let driver = unit.driver().with_jobs(jobs);
+            if policy.is_some() {
+                cancelled = analyze(
+                    report,
+                    member,
+                    driver,
+                    driver.analyze_package(&session, inputs, cancel),
+                    policy.as_ref(),
+                    cancel,
+                );
+            } else {
+                let selected = batch.select(inputs);
+                let result = match &store {
+                    Some((target, toolchain)) => target.check(inputs, cancel, |previous| {
+                        let queries = toolchain.queries(args.script, previous, cancel);
+                        driver
+                            .check_package(&session, selected, Some(queries), cancel)
+                            .map(|generation| generation.expect("requested generation").suppliers)
+                    }),
+                    None => Ok(driver
+                        .check_package(&session, selected, None, cancel)
+                        .map(|_| ())),
+                };
+                match result {
+                    Ok(Ok(())) => report.summary.succeeded += 1,
+                    Err(_) if cancel.check().is_err() => {
+                        cancelled = true;
+                        report.summary.incomplete += 1;
+                        semantic_error(report, member, &EmbeddingError::Cancelled);
+                    }
+                    Err(error) => {
+                        report.summary.incomplete += 1;
+                        report.operational(member, "KG_INPUT", error.to_string());
+                    }
+                    Ok(Err(error)) => {
+                        report.summary.failed += 1;
+                        cancelled = matches!(error, EmbeddingError::Cancelled);
+                        semantic_error(report, member, &error);
+                    }
+                }
+            }
         } else {
             report.summary.incomplete += 1;
             incomplete(

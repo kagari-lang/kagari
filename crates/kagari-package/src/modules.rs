@@ -42,6 +42,9 @@ pub trait SourceInput {
         None
     }
 
+    /// Transfer a successful physical parse to a consumer in this acquisition.
+    fn parsed(&self, _parse: Parse) {}
+
     /// Optional syntax from a previous capture. Discovery still reads the
     /// current file and validates its bytes and parser settings before use.
     fn previous_parse(&self, _origin: &str) -> Option<&Parse> {
@@ -477,10 +480,14 @@ impl<T: SourceInput> Loader<'_, T> {
                 .push((parsed.source().clone(), parsed.diagnostics().to_vec()));
             ModuleDeclarations::default()
         };
+        let valid = parsed.diagnostics().is_empty();
+        if valid {
+            self.input.parsed(parsed);
+        }
         Ok(ModuleOutline {
             text: source.text.clone(),
             declarations,
-            valid: parsed.diagnostics().is_empty(),
+            valid,
         })
     }
 

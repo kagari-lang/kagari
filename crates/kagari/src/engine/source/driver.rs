@@ -12,6 +12,7 @@ use kagari_mir::program::VerifiedMirProgram;
 use kagari_package::snapshot::ProgramInputs;
 use kagari_sema::db::{ProjectView, persistence::BodySession, supplier::CheckedSupplier};
 use kagari_source::{
+    identity::FileId,
     source::SourceFile,
     source_database::{SourceLayer, SourceSnapshot},
 };
@@ -151,6 +152,24 @@ impl<'a> Driver<'a> {
         inputs: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
+        // Freeze the matching environment before any progress callback.
+        let provenance = PackageBuildInput::capture(session, inputs, cancel)?;
+        let (snapshot, file) = self.package_snapshot(session, inputs, cancel)?;
+        SourceAnalysis::capture(
+            snapshot,
+            file,
+            Some(provenance),
+            session.source_providers.clone(),
+            None,
+        )
+    }
+
+    fn package_snapshot(
+        self,
+        session: &SourceSession,
+        inputs: &ProgramInputs,
+        cancel: &CancellationToken,
+    ) -> CompileResult<(ProjectView, FileId)> {
         let _stage = observe::span("driver.analyze");
         let files = self
             .prior
@@ -175,17 +194,7 @@ impl<'a> Driver<'a> {
             .id();
         let recipients = inputs.default_import_recipients();
         let source = session.prepare_for_root(source, &recipients, Some(root.package()), cancel)?;
-        // Freeze the matching environment before any progress callback can
-        // change session settings for a later request.
-        let provenance = PackageBuildInput::capture(session, inputs, cancel)?;
-        let snapshot = session.analyze_inputs(source, true, self, cancel)?;
-        SourceAnalysis::capture(
-            snapshot,
-            file,
-            Some(provenance),
-            session.source_providers.clone(),
-            None,
-        )
+        Ok((session.analyze_inputs(source, true, self, cancel)?, file))
     }
 
     /// Require a fully checked graph before lowering or exporting the package.

@@ -53,3 +53,29 @@ fn preparing_a_large_snapshot_preserves_active_documents_until_eviction() {
         .unwrap();
     assert_eq!(cache.stats.misses, misses + 2);
 }
+
+#[test]
+fn transferred_syntax_requires_matching_bytes_limits_and_exclusive_ownership() {
+    let cancel = CancellationToken::default();
+    let old = SourceFile::new("old", "fn read() {}");
+    let current = SourceFile::new("current", old.text());
+    let options = ParseOptions::default();
+    let parsed = parse(&old, options, &cancel).unwrap();
+    let mut stricter = options;
+    stricter.limits.max_nesting = 1;
+    assert!(parsed.clone().into_source(&current, options).is_none());
+    assert!(
+        parse(&old, options, &cancel)
+            .unwrap()
+            .into_source(&current, stricter)
+            .is_none()
+    );
+    let moved = parsed.into_source(&current, options).unwrap();
+    assert_eq!(moved.source().id(), current.id());
+    let changed = SourceFile::new("current", "fn edit() {}");
+    assert!(moved.into_source(&changed, options).is_none());
+    let bad = SourceFile::new("bad", "fn {");
+    let recovery = parse(&bad, options, &cancel).unwrap();
+    assert!(!recovery.diagnostics().is_empty());
+    assert!(recovery.into_source(&bad, options).is_none());
+}

@@ -43,7 +43,7 @@ const MAX_OWNER_RECORD: usize = 1024 * 1024;
 const TAG: &[u8] =
     b"Signature: 8a477f597d28d172789f06886806bc55\n# Kagari managed build products\n";
 
-pub(super) struct Target {
+pub(crate) struct Target {
     store: Store,
     workspace: String,
     profile: &'static str,
@@ -92,13 +92,18 @@ impl Target {
         self.store.root().join(self.profile)
     }
 
-    pub fn begin<'a>(
+    pub(super) fn begin<'a>(
         &'a self,
         inputs: &'a ProgramInputs,
         kind: ArtifactKind,
         cancel: &CancellationToken,
     ) -> Result<Ticket<'a>, CliError> {
-        let owner = Owner::new(&self.workspace, self.profile, inputs.root(), kind);
+        let owner = Owner::new(
+            &self.workspace,
+            self.profile,
+            inputs.root(),
+            kind.extension(),
+        );
         let dir = self.profile_dir().join("roots").join(owner.scope()?);
         let _guard = self.store.read(cancel)?;
         let predecessor = revision_checked(&dir, &owner)?;
@@ -210,7 +215,7 @@ impl Ticket<'_> {
         let history = if revision == self.predecessor
             && let Some(blob) = session
         {
-            self.stage_sessions(blob, cancel)?
+            self.target.stage_sessions(&self.suppliers, blob, cancel)?
         } else {
             Vec::new()
         };

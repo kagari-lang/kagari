@@ -2,7 +2,7 @@
 //! against that derivation and never joined to a filesystem root directly.
 use super::{digest, failure, json, valid_digest};
 use crate::{CliError, delivery::Delivery, report::product::Product};
-use kagari_bytecode::artifact::{ArtifactKind, MAX_ENVELOPE_BYTES};
+use kagari_bytecode::artifact::MAX_ENVELOPE_BYTES;
 use kagari_package::identity::PackageSelection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,31 +23,15 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    pub fn new(
-        workspace: &str,
-        profile: &str,
-        selection: &PackageSelection,
-        kind: ArtifactKind,
-    ) -> Self {
+    pub fn new(workspace: &str, profile: &str, selection: &PackageSelection, kind: &str) -> Self {
         Self {
             workspace: workspace.into(),
             family: selection.family.package_id().as_str().to_owned(),
             name: selection.family.name().into(),
             selection: selection.fingerprint().to_string(),
             profile: profile.into(),
-            kind: kind.extension().into(),
+            kind: kind.into(),
         }
-    }
-
-    pub fn queries(
-        workspace: &str,
-        profile: &str,
-        selection: &PackageSelection,
-        kind: ArtifactKind,
-    ) -> Self {
-        let mut owner = Self::new(workspace, profile, selection, kind);
-        owner.kind.push_str(".queries");
-        owner
     }
 
     pub fn scope(&self) -> Result<String, CliError> {
@@ -56,10 +40,8 @@ impl Owner {
 
     pub fn validate(&self, profile: &str, scope: &str) -> Result<(), CliError> {
         if self.profile != profile
-            || !matches!(
-                self.kind.as_str(),
-                "kbc" | "kapp" | "kbc.queries" | "kapp.queries"
-            )
+            // Clean must still be able to remove claimed per-output histories.
+            || !matches!(self.kind.as_str(), "kbc" | "kapp" | "queries" | "kbc.queries" | "kapp.queries")
             || !valid_digest(&self.workspace)
             || !valid_digest(&self.selection)
             || !self

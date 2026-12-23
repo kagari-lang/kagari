@@ -1,6 +1,6 @@
 //! Project commands reuse package acquisition and the SDK compilation pipeline.
 
-mod store;
+pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
@@ -17,10 +17,7 @@ use crate::{
 };
 use kagari::engine::source::{
     SourceSession,
-    driver::{
-        Profile,
-        incremental::{PackageBatch, QueryInputs},
-    },
+    driver::{Profile, incremental::PackageBatch},
 };
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_package::{
@@ -44,6 +41,10 @@ use std::{
     path::{Path, PathBuf},
     thread::available_parallelism,
 };
+
+pub(crate) fn project_jobs(jobs: Option<NonZeroUsize>) -> NonZeroUsize {
+    jobs.unwrap_or_else(|| available_parallelism().unwrap_or(NonZeroUsize::MIN))
+}
 
 pub(crate) fn clean(args: &ProjectArgs, release: bool, cwd: &Path) -> Result<(), CliError> {
     store::clean_project(args, release, cwd, &CancellationToken::default())
@@ -97,7 +98,11 @@ fn run_from(
     report: &mut Report,
 ) -> Result<i32, CliError> {
     let cancel = &request.cancel;
-    let acquired = Acquisition::load(&args, cwd, request)?;
+    let reuse = matches!(action, ProjectAction::Build(_))
+        && args
+            .incremental
+            .unwrap_or(args.script.profile() == Profile::Dev);
+    let acquired = Acquisition::load(&args, cwd, request, !reuse)?;
     let project = &acquired.project;
     let total = project.roots.len();
     if (matches!(action, ProjectAction::Run) || args.output.is_some()) && total != 1 {
@@ -148,12 +153,7 @@ fn run_from(
         args.script,
     )?;
     let toolchain = Toolchain::capture(cancel)?;
-    let reuse = args
-        .incremental
-        .unwrap_or(args.script.profile() == Profile::Dev);
-    let jobs = args
-        .jobs
-        .unwrap_or_else(|| available_parallelism().unwrap_or(NonZeroUsize::MIN));
+    let jobs = project_jobs(args.jobs);
     let mut batch = PackageBatch::new(roots.clone(), cancel).map_err(embedding_error)?;
     build_roots(roots, request, report, |unit, inputs| {
         let selected = batch.select(inputs);
@@ -167,22 +167,7 @@ fn run_from(
         ticket.build(input, output.as_deref(), reuse, cancel, |previous| {
             let driver = unit.driver().with_jobs(jobs);
             let options = args.script.options(cancel);
-            let queries = reuse.then(|| QueryInputs {
-                // The driver adds exact package and root selections separately.
-                toolchain: *toolchain
-                    .key(
-                        "kagari CLI package queries v1",
-                        "workspace",
-                        args.script,
-                        kind.extension(),
-                        options.retain_source,
-                        cancel,
-                    )
-                    .finalize()
-                    .as_bytes(),
-                previous: Default::default(),
-                suppliers: previous,
-            });
+            let queries = reuse.then(|| toolchain.queries(args.script, previous, cancel));
             let product = driver
                 .build_package(&session, selected, options, queries)
                 .map_err(embedding_error)?;
@@ -287,10 +272,20 @@ pub(crate) struct Acquisition {
 }
 
 impl Acquisition {
-    pub fn load(args: &ProjectArgs, cwd: &Path, request: &Request) -> Result<Self, CliError> {
+    pub fn load(
+        args: &ProjectArgs,
+        cwd: &Path,
+        request: &Request,
+        need_syntax: bool,
+    ) -> Result<Self, CliError> {
         let _stage = observe::span("project.acquire");
         request.selecting();
-        let (source, directory) = locate(args, cwd)?;
+        let (mut source, directory) = locate(args, cwd)?;
+        // Delivery hits never enter Sema. Retaining the full syntax tree
+        // speculatively raises their peak even if dropped before verification.
+        if need_syntax {
+            source.collect_parses();
+        }
         let options = ProjectOptions {
             selection: if args.workspace {
                 MemberSelection::Workspace
@@ -331,6 +326,7 @@ impl Acquisition {
     ) -> Result<SourceSession, CliError> {
         let _stage = observe::span("project.providers");
         let mut session = compact::source_session(&request.cancel)?;
+        session.configure_batch(project_jobs(args.jobs), self.source.take_parses());
         let boundary = args.input_root.as_ref().map(|_| self.source.root());
         args.contracts
             .bind(&mut session, cwd, boundary, &request.cancel)?;

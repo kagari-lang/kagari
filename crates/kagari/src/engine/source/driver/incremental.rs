@@ -5,8 +5,12 @@ use super::{Driver, emit};
 use crate::{
     CompileResult,
     engine::source::{
-        ArtifactOptions, CheckedModule, SourceSession, analysis_error, exports::artifact,
-        inputs::source_error,
+        ArtifactOptions, CheckedModule, SourceSession,
+        analysis::program_error,
+        analysis_error,
+        exports::artifact,
+        inputs::{diagnostic_source, source_error},
+        observer::CompileStage,
     },
     error::EmbeddingError,
 };
@@ -25,6 +29,7 @@ use kagari_sema::db::{
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
     sync::{Arc, Weak},
 };
 
@@ -123,36 +128,49 @@ impl PackageRequest<'_> {
         mut self,
         driver: Driver<'_>,
         session: &SourceSession,
+        retain: bool,
         cancel: &CancellationToken,
-    ) -> CompileResult<CheckedModule> {
-        let Some(batch) = self
-            .batch
-            .as_deref_mut()
-            .filter(|batch| !batch.shared.is_empty())
-        else {
-            return driver.compile_package(session, self.inputs, cancel);
-        };
+    ) -> CompileResult<Option<CheckedModule>> {
         let mut suppliers = Vec::new();
         let mut pending = BTreeMap::new();
-        for (selection, package) in self.inputs.packages() {
-            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            let Some(slot) = batch
-                .shared
-                .get(selection)
-                .filter(|slot| slot.matches(package))
-            else {
-                continue;
-            };
-            if let Some(checked) = &slot.checked {
-                suppliers.push(checked);
-            } else if slot.remaining > 1 {
-                pending.insert(selection.family.package_id(), selection);
+        if let Some(batch) = self
+            .batch
+            .as_deref()
+            .filter(|batch| !batch.shared.is_empty())
+        {
+            for (selection, package) in self.inputs.packages() {
+                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                let Some(slot) = batch
+                    .shared
+                    .get(selection)
+                    .filter(|slot| slot.matches(package))
+                else {
+                    continue;
+                };
+                if let Some(checked) = &slot.checked {
+                    suppliers.push(checked);
+                } else if slot.remaining > 1 {
+                    pending.insert(selection.family.package_id(), selection);
+                }
             }
         }
-        let checked =
-            driver
-                .with_suppliers(&suppliers)
-                .compile_package(session, self.inputs, cancel)?;
+        let driver = driver.with_suppliers(&suppliers);
+        if !retain && pending.is_empty() {
+            let (snapshot, root) = driver.package_snapshot(session, self.inputs, cancel)?;
+            let _stage = observe::span("driver.check");
+            driver.stage(CompileStage::TypeChecking, cancel)?;
+            snapshot
+                .check_diagnostics(root, driver.jobs.unwrap_or(NonZeroUsize::MIN), cancel)
+                .map_err(|error| {
+                    let package = self.inputs.root().family.package_id();
+                    program_error(&snapshot, error, |file| {
+                        diagnostic_source(file, &package, &session.source_providers, None)
+                    })
+                })?;
+            return Ok(None);
+        }
+        let analysis = driver.analyze_package(session, self.inputs, cancel)?;
+        let checked = driver.check(&analysis, cancel)?;
         if !pending.is_empty() {
             let detached = CheckedSupplier::capture(
                 checked.program(),
@@ -162,6 +180,7 @@ impl PackageRequest<'_> {
             )
             .map_err(|_| EmbeddingError::Cancelled)?;
             observe::count("project.shared_packages", detached.len());
+            let batch = self.batch.as_deref_mut().expect("planned suppliers");
             for (owner, supplier) in detached {
                 batch
                     .shared
@@ -170,7 +189,7 @@ impl PackageRequest<'_> {
                     .checked = Some(supplier);
             }
         }
-        Ok(checked)
+        Ok(retain.then_some(checked))
     }
 }
 
@@ -255,6 +274,25 @@ impl QueryInputs<'_> {
     }
 }
 
+impl Generation {
+    fn finish(
+        bodies: Option<BodySession>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Option<Self>> {
+        let Some(bodies) = bodies else {
+            return Ok(None);
+        };
+        let frames = bodies
+            .encode(cancel)
+            .map_err(|_| EmbeddingError::Cancelled)?;
+        Ok(Some(Self {
+            bytes: frames.root,
+            suppliers: frames.suppliers,
+            bodies: bodies.stats(),
+        }))
+    }
+}
+
 impl Driver<'_> {
     /// Check the captured root, plan demands and emit verified Compact code.
     /// A query hit can avoid body work. It supplies no artifact, diagnostic
@@ -269,7 +307,43 @@ impl Driver<'_> {
     ) -> CompileResult<PackageProduct> {
         let _stage = observe::span("driver.build");
         let cancel = &options.lowering.cancel;
-        let request = inputs.into();
+        let (checked, bodies) =
+            self.prepare_package(session, inputs.into(), queries, true, cancel)?;
+        let checked = checked.expect("build requested checked program");
+        let fingerprint = checked
+            .package_fingerprint()
+            .ok_or_else(|| source_error("missing package fingerprint"))?
+            .to_owned();
+        let artifact = self.export_package(checked, &options)?;
+        let generation = Generation::finish(bodies, cancel)?;
+        Ok(PackageProduct {
+            artifact,
+            fingerprint,
+            generation,
+        })
+    }
+
+    /// Validate the same captured inputs and body candidates as a build.
+    /// Only a successful check may contribute a new local generation.
+    pub fn check_package<'a>(
+        self,
+        session: &SourceSession,
+        inputs: impl Into<PackageRequest<'a>>,
+        queries: Option<QueryInputs<'_>>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Option<Generation>> {
+        let (_, bodies) = self.prepare_package(session, inputs.into(), queries, false, cancel)?;
+        Generation::finish(bodies, cancel)
+    }
+
+    fn prepare_package(
+        self,
+        session: &SourceSession,
+        request: PackageRequest<'_>,
+        queries: Option<QueryInputs<'_>>,
+        retain: bool,
+        cancel: &CancellationToken,
+    ) -> CompileResult<(Option<CheckedModule>, Option<BodySession>)> {
         let bodies = queries
             .map(|query| query.start(session, request.inputs, cancel))
             .transpose()?;
@@ -277,29 +351,8 @@ impl Driver<'_> {
             bodies: bodies.as_ref(),
             ..self
         };
-        let checked = request.check(driver, session, cancel)?;
-        let fingerprint = checked
-            .package_fingerprint()
-            .ok_or_else(|| source_error("missing package fingerprint"))?
-            .to_owned();
-        let artifact = driver.export_package(checked, &options)?;
-        let generation = if let Some(bodies) = bodies {
-            let frames = bodies
-                .encode(cancel)
-                .map_err(|_| EmbeddingError::Cancelled)?;
-            Some(Generation {
-                bytes: frames.root,
-                suppliers: frames.suppliers,
-                bodies: bodies.stats(),
-            })
-        } else {
-            None
-        };
-        Ok(PackageProduct {
-            artifact,
-            fingerprint,
-            generation,
-        })
+        let checked = request.check(driver, session, retain, cancel)?;
+        Ok((checked, bodies))
     }
 
     fn export_package(

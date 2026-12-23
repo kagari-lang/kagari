@@ -16,9 +16,9 @@ use kagari_hir::{
 use kagari_source::{identity::FileId, source::SourceFile};
 use kagari_syntax::{
     ast::module::{ModuleLocation, ModuleSyntax},
-    parser::{ParseLimits, ParseOptions, parse},
+    parser::{Parse, ParseLimits, ParseOptions, parse},
 };
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 pub(super) const MIN_DOCUMENT_CAPACITY: usize = 4096;
 const SNAPSHOT_HEADROOM: usize = 256;
@@ -29,6 +29,7 @@ const LOWERINGS_PER_DOCUMENT: usize = 32;
 /// own the products they still need. Full preparations evict after the pass.
 #[derive(Debug, Default, Clone)]
 pub(super) struct SourceCache {
+    pub(super) batch: Option<(NonZeroUsize, HashMap<String, Parse>)>,
     documents: Recency<FileId, CachedDocument>,
     pub(super) stats: SourceCacheStats,
 }
@@ -60,21 +61,9 @@ impl SourceCache {
             self.stats.hits += 1;
         } else {
             self.stats.misses += 1;
-            let _stage = observe::span("syntax.parse");
-            let physical = Arc::new(PhysicalParse::new(parse(
-                source,
-                ParseOptions { limits },
-                cancel,
-            )?));
+            let document = CachedDocument::prepare(source, limits, None, cancel)?;
             cancel.check()?;
-            self.documents.insert(
-                key,
-                CachedDocument {
-                    source: source.clone(),
-                    physical,
-                    lowered: HashMap::default(),
-                },
-            );
+            self.documents.insert(key, document);
         }
         cancel.check()?;
         Ok((
@@ -99,6 +88,31 @@ pub(super) struct CachedLowering {
 }
 
 impl CachedDocument {
+    pub(super) fn prepare(
+        source: &Arc<SourceFile>,
+        limits: ParseLimits,
+        previous: Option<Parse>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        cancel.check()?;
+        let options = ParseOptions { limits };
+        let parsed = match previous.and_then(|p| p.into_source(source, options)) {
+            Some(parsed) => {
+                observe::count("syntax.handoff", 1);
+                parsed
+            }
+            None => {
+                let _stage = observe::span("syntax.parse");
+                parse(source, options, cancel)?
+            }
+        };
+        Ok(Self {
+            source: source.clone(),
+            physical: Arc::new(PhysicalParse::new(parsed)),
+            lowered: HashMap::default(),
+        })
+    }
+
     // Discovery derives inherited provenance, module identity and extent from the
     // exact supplied view and parse-local locator. The allocator supplies the logical
     // FileId separately, so match it as well before sharing the lowering.
@@ -118,6 +132,24 @@ impl CachedDocument {
             observe::count("hir.cache_hits", 1);
             return Ok(lowered.clone());
         }
+        let lowered = CachedLowering::new(source, syntax, stats, cancel)?;
+        // Larger documents still lower every logical module. Only the first
+        // modules fit the per-document budget.
+        if self.lowered.len() < LOWERINGS_PER_DOCUMENT {
+            self.lowered
+                .insert(file, (location.clone(), lowered.clone()));
+        }
+        Ok(lowered)
+    }
+}
+
+impl CachedLowering {
+    pub(super) fn new(
+        source: Arc<SourceFile>,
+        syntax: &ModuleSyntax,
+        stats: &mut SourceCacheStats,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
         stats.lowerings += 1;
         let _stage = observe::span("hir.lower");
         let lowered = Arc::new(lower_module_controlled(source, syntax, cancel));
@@ -147,12 +179,6 @@ impl CachedDocument {
             lowered,
         };
         cancel.check()?;
-        // Larger documents still lower every logical module. Only the first
-        // modules fit the per-document budget.
-        if self.lowered.len() < LOWERINGS_PER_DOCUMENT {
-            self.lowered
-                .insert(file, (location.clone(), lowered.clone()));
-        }
         Ok(lowered)
     }
 }

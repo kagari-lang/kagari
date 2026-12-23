@@ -2,8 +2,11 @@
 
 use crate::{CliError, args::ScriptBuild, embedding_error};
 use blake3::{Hash, Hasher};
-use kagari::{engine::source::driver::Profile, error::EmbeddingError};
-use kagari_base::{cancellation::CancellationToken, observe};
+use kagari::{
+    engine::source::driver::{Profile, incremental::QueryInputs},
+    error::EmbeddingError,
+};
+use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::snapshot::ProgramInputs;
 #[cfg(not(target_os = "linux"))]
@@ -13,6 +16,7 @@ use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::{
+    collections::BTreeMap,
     env::consts,
     fs::{self, OpenOptions},
     io::{self, Read},
@@ -99,6 +103,28 @@ impl Toolchain {
         ]);
 
         hash
+    }
+
+    pub(super) fn queries(
+        &self,
+        script: ScriptBuild,
+        suppliers: BTreeMap<PackageId, Vec<Vec<u8>>>,
+        cancel: &CancellationToken,
+    ) -> QueryInputs<'static> {
+        // The semantic domain is independent of the requested envelope.
+        let key = self.key(
+            "kagari CLI package queries v1",
+            "workspace",
+            script,
+            "source",
+            false,
+            cancel,
+        );
+        QueryInputs {
+            toolchain: *key.finalize().as_bytes(),
+            previous: Default::default(),
+            suppliers,
+        }
     }
 
     pub(super) fn fingerprint(

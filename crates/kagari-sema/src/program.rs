@@ -309,6 +309,7 @@ impl ProjectView {
         root: FileId,
         cancel: &CancellationToken,
     ) -> Result<Vec<ModuleIdentity>, ProgramCheckError> {
+        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
         let root_source = self
             .module(root)
             .ok_or(ProgramCheckError::MissingFile(root))?;
@@ -381,7 +382,6 @@ impl ProjectView {
         baseline: Option<&CheckedProgram>,
         cancel: &CancellationToken,
     ) -> Result<(CheckedProgram, SourceChanges), ProgramCheckError> {
-        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
         let _stage = observe::span("sema.program");
         let order = self.program_order(root, cancel)?;
         let plan = baseline
@@ -459,7 +459,13 @@ impl ProjectView {
             {
                 Arc::clone(&old.exports)
             }
-            _ => Arc::new(ProgramExports::collect(&program, plan.as_ref(), cancel)?),
+            _ => Arc::new(ProgramExports::collect(
+                self,
+                root,
+                |id| program.by_file.contains_key(&id),
+                plan.as_ref(),
+                cancel,
+            )?),
         };
         // A fresh authored impl arena needs header admission even with no
         // changed body. Generated methods borrow sealed signatures directly

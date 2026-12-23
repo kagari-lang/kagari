@@ -235,6 +235,7 @@ pub(crate) struct WorkspaceCache {
 pub(crate) struct BodyReuse<'a> {
     workspace: &'a WorkspaceCache,
     inputs: Fingerprint,
+    pub(crate) batch_functions: usize,
 }
 
 impl<'a> BodyReuse<'a> {
@@ -242,6 +243,7 @@ impl<'a> BodyReuse<'a> {
         workspace: &'a WorkspaceCache,
         required: &[Fingerprint],
         limits: ConstLimits,
+        batch_functions: usize,
     ) -> Self {
         let mut hash = SemanticHash::new("kagari sema body environment v1");
         hash.digest(&workspace.key);
@@ -253,6 +255,7 @@ impl<'a> BodyReuse<'a> {
         Self {
             workspace,
             inputs: hash.finish_digest(),
+            batch_functions,
         }
     }
 
@@ -279,12 +282,16 @@ impl<'a> BodyReuse<'a> {
         Ok(hash.finish_digest())
     }
 
+    pub(crate) fn resident(self) -> bool {
+        self.workspace.cache.limits.bodies != 0
+    }
+
     pub(crate) fn session(self) -> Option<&'a BodySession> {
         self.workspace.session.as_ref()
     }
 
     pub(crate) fn get(self, key: &Fingerprint) -> Option<Arc<CachedBody>> {
-        self.workspace.body(key)
+        self.resident().then(|| self.workspace.body(key)).flatten()
     }
 
     pub(crate) fn publish(
@@ -312,6 +319,9 @@ pub(crate) struct CachedBody {
 
 impl WorkspaceCache {
     pub(super) fn signatures(&self) -> Option<Arc<PureSignatures>> {
+        if self.cache.limits().signatures == 0 {
+            return None;
+        }
         self.cache
             .entries
             .lock()
@@ -350,6 +360,9 @@ impl WorkspaceCache {
     }
 
     pub(super) fn constants(&self, key: &Fingerprint) -> Option<Arc<PureConstants>> {
+        if self.cache.limits().constant_owners == 0 {
+            return None;
+        }
         self.cache
             .entries
             .lock()

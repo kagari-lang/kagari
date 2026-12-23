@@ -404,20 +404,18 @@ impl ProjectView {
         &self,
         demand: ModuleDemand,
         files: impl Iterator<Item = FileId>,
+        jobs: NonZeroUsize,
         cancel: &CancellationToken,
         consume: impl Fn(FileId, AnalysisResult<AnalyzedModule>) -> T + Sync,
     ) -> Result<HashMap<FileId, T>, AnalysisError> {
         let Some(claim) = self.0.claim_modules(demand, files, cancel)? else {
             return Ok(HashMap::default());
         };
-        let results = self.0.check_selected(
-            &claim.selected,
-            NonZeroUsize::MIN,
-            None,
-            false,
-            cancel,
-            |id, result| (result.diagnostics.is_empty(), consume(id, result)),
-        )?;
+        let results =
+            self.0
+                .check_selected(&claim.selected, jobs, None, false, cancel, |id, result| {
+                    (result.diagnostics.is_empty(), consume(id, result))
+                })?;
         Ok(results
             .into_iter()
             .map(|(id, (empty, value))| {
@@ -613,6 +611,7 @@ impl ProjectView {
         let mut staged = self.check_unopened(
             ModuleDemand::ClosedDiagnostics,
             pending,
+            NonZeroUsize::MIN,
             cancel,
             |_, result| result.diagnostics.into_vec(),
         )?;

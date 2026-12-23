@@ -483,6 +483,22 @@ struct CheckArgs {
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
 
+    /// Maximum concurrent project workers (defaults to available CPUs).
+    #[arg(short = 'j', long, value_name = "N", conflicts_with = "target")]
+    jobs: Option<NonZeroUsize>,
+
+    /// Reuse checked project bodies from the trusted local store.
+    #[arg(long, conflicts_with_all = ["target", "no_incremental"])]
+    incremental: bool,
+
+    /// Bypass local project hints (default).
+    #[arg(long, conflicts_with = "target")]
+    no_incremental: bool,
+
+    /// Use DIR/kagari/dev for project hints.
+    #[arg(long, value_name = "DIR", conflicts_with = "target")]
+    target_dir: Option<PathBuf>,
+
     /// Parse one file without resolving imports or checking types.
     #[arg(long, requires = "target")]
     syntax_only: bool,
@@ -747,6 +763,10 @@ impl CheckArgs {
         let Some(source) = self.target else {
             return Ok(Command::CheckProject {
                 project: ProjectArgs {
+                    jobs: self.jobs,
+                    incremental: (self.incremental || self.no_incremental)
+                        .then_some(self.incremental),
+                    target_dir: self.target_dir,
                     contracts: self.contracts,
                     ..self.selection.project(self.resolution)
                 },

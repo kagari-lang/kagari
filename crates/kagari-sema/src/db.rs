@@ -42,6 +42,7 @@ use source_cache::SourceCache;
 use source_preparation::PreparedSource;
 use std::{
     fmt,
+    num::NonZeroUsize,
     sync::{Arc, OnceLock, Weak},
 };
 
@@ -178,6 +179,23 @@ impl SemanticDb {
             semantic_cache: SemanticCache::default(),
             environment_fingerprint: OnceLock::new(),
         })
+    }
+
+    /// Configure a single project acquisition. Transfer discovery syntax
+    /// and skip inter-revision storage. Checked suppliers remain available.
+    pub fn configure_batch(&mut self, jobs: NonZeroUsize, parses: Vec<Parse>) {
+        self.set_semantic_cache_limits(SemanticCacheLimits {
+            signatures: 0,
+            constant_owners: 0,
+            bodies: 0,
+        });
+        self.source_cache.batch = Some((
+            jobs,
+            parses
+                .into_iter()
+                .map(|parse| (parse.source().name().to_owned(), parse))
+                .collect(),
+        ));
     }
 
     /// Sets the per-module semantic diagnostic budget for future snapshots.

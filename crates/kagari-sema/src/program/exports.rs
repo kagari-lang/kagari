@@ -1,7 +1,11 @@
 //! Checked public namespace edges, canonical types and authored function declarations.
 
 use crate::{
-    program::{CheckedProgram, ProgramCheckError, UpdatePlan},
+    db::{
+        ProjectView,
+        signatures::{SignatureFacts, SignedModule},
+    },
+    program::{ProgramCheckError, UpdatePlan, preparation_error},
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
 };
@@ -17,10 +21,12 @@ use kagari_hir::{
     collections::HashSet,
     hir::item::function::FunctionKind,
     imports::{
-        BindingOrigin, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem,
-        catalog::LookupResult, scope::NameTable,
+        BindingOrigin, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
+        catalog::{LookupResult, NamespaceCatalog},
+        scope::NameTable,
     },
 };
+use kagari_source::identity::FileId;
 use kagari_types::{names::NameNamespace, ty::Ty, visibility::Visibility};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -123,12 +129,20 @@ impl ProgramExports {
     }
 
     pub(super) fn collect(
-        program: &CheckedProgram,
+        view: &ProjectView,
+        root: FileId,
+        contains: impl Fn(FileId) -> bool,
         plan: Option<&UpdatePlan<'_>>,
         cancel: &CancellationToken,
     ) -> Result<Self, ProgramCheckError> {
-        let root = program.root();
-        let catalog = &root.names.catalog;
+        let catalog = &view.module_graph().catalog;
+        let facts = view.signature_facts(cancel).map_err(preparation_error)?;
+        let program = &Headers {
+            catalog,
+            facts,
+            contains: &contains,
+        };
+        let root = &facts.files[&root];
         let unit = catalog
             .unit_for_lowering(&root.lowered)
             .ok_or_else(|| ProgramCheckError::Exports("missing checked root source unit".into()))?;
@@ -147,8 +161,9 @@ impl ProgramExports {
                 .namespace_scope(&namespace)
                 .ok_or_else(|| ProgramCheckError::Exports("missing public namespace".into()))?;
             if let NamespaceId::Module(source) = namespace
+                && (program.contains)(source.file)
                 && let Some(previous) =
-                    plan.and_then(|plan| plan.shared_namespace(identity, source.file, program))
+                    plan.and_then(|plan| plan.shared_namespace(identity, source.file, names))
             {
                 for target in previous.modules.values() {
                     cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
@@ -236,9 +251,13 @@ impl ProgramExports {
                     unit,
                     item: SourceItem::Function(function.id),
                 };
-                let (_, signature) = program.source_function(&source).ok_or_else(|| {
-                    ProgramCheckError::Exports("missing checked entry signature".into())
-                })?;
+                let signature =
+                    root.signatures()
+                        .facts()
+                        .function(function.id)
+                        .ok_or_else(|| {
+                            ProgramCheckError::Exports("missing checked entry signature".into())
+                        })?;
                 if !matches!(signature.implementation, FunctionImplementation::Script) {
                     Err(EntryError::Native)
                 } else if !signature.generic_params.is_empty() {
@@ -291,8 +310,34 @@ fn public_target(
     }
 }
 
+// Export validation consumes checked declarations and the selected
+// closure. No expression tables or local bindings need to survive for it.
+struct Headers<'a> {
+    catalog: &'a NamespaceCatalog,
+    facts: &'a SignatureFacts,
+    contains: &'a dyn Fn(FileId) -> bool,
+}
+
+impl Headers<'_> {
+    fn source_module(&self, unit: SourceUnit) -> Option<&SignedModule> {
+        if !(self.contains)(unit.file) {
+            return None;
+        }
+        let module = self.facts.files.get(&unit.file)?;
+        unit.matches(module.lowered(), self.catalog)
+            .then_some(module)
+    }
+
+    fn declares(&self, id: &DefinitionId) -> bool {
+        self.catalog
+            .source_unit(id.module())
+            .and_then(|unit| self.source_module(unit))
+            .is_some_and(|module| module.declarations.owns_definition(id))
+    }
+}
+
 fn checked_type_export(
-    program: &CheckedProgram,
+    program: &Headers<'_>,
     source: &SourceDeclRef,
     cancel: &CancellationToken,
 ) -> Result<TypeExport, ProgramCheckError> {
@@ -317,8 +362,12 @@ fn checked_type_export(
                 arity: u32::try_from(alias.parameters.len()).map_err(|_| invalid())?,
             });
         }
-        let catalog = module
+        let visible = program
+            .facts
             .aggregates
+            .for_module(module.source().module_identity(), cancel)
+            .map_err(|_| ProgramCheckError::Cancelled)?;
+        let catalog = visible
             .scope(cancel)
             .map_err(|_| ProgramCheckError::Cancelled)?;
         let target = catalog.canonical_value_type(&catalog.normalize_type(&alias.target));
@@ -348,11 +397,15 @@ fn checked_type_export(
     }
 }
 
-fn script_function(program: &CheckedProgram, source: &SourceDeclRef) -> bool {
-    program
-        .source_function(source)
-        .is_some_and(|(module, signature)| {
-            module.lowered.module.headers.functions[signature.id.index()].kind == FunctionKind::User
-                && matches!(signature.implementation, FunctionImplementation::Script)
-        })
+fn script_function(program: &Headers<'_>, source: &SourceDeclRef) -> bool {
+    program.source_module(source.unit).is_some_and(|module| {
+        source
+            .function()
+            .and_then(|id| module.signatures().facts().function(id))
+            .is_some_and(|signature| {
+                module.lowered.module.headers.functions[signature.id.index()].kind
+                    == FunctionKind::User
+                    && matches!(signature.implementation, FunctionImplementation::Script)
+            })
+    })
 }

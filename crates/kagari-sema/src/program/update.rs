@@ -30,6 +30,7 @@ use kagari_hir::{
         ids::{BodyOwner, HirOwner, StaticId},
         item::function::{Function, FunctionKind},
     },
+    imports::scope::NameTable,
     lower::LoweredModule,
 };
 use kagari_source::identity::FileId;
@@ -306,15 +307,14 @@ impl<'a> UpdatePlan<'a> {
         &self,
         owner: &ModuleIdentity,
         file: FileId,
-        program: &CheckedProgram,
+        names: &NameTable,
     ) -> Option<&Arc<ExportNamespace>> {
         let previous = self.baseline.exports().namespaces().get(owner)?;
         if self.headers.as_ref()?.contains(&file) {
             let old = self.prior.get(&file)?;
-            let current = program.member(owner)?;
             // Public targets come from these candidates. A closed alias
             // additionally depends on normalization in its defining module.
-            if !Arc::ptr_eq(&old.names.items, &current.names.items)
+            if !ptr::eq(old.names.items.as_ref(), names)
                 || previous
                     .types
                     .values()

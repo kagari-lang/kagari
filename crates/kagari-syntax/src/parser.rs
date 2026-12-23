@@ -127,6 +127,20 @@ pub struct Parse {
 }
 
 impl Parse {
+    /// Move an unshared, successful parse to the final source identity.
+    /// Syntax sites use byte offsets. Diagnostics can carry foreign file
+    /// identities, so recovery requires an ordinary parse of the new input.
+    pub fn into_source(mut self, source: &SourceFile, options: ParseOptions) -> Option<Self> {
+        if self.options() != options
+            || !self.diagnostics().is_empty()
+            || self.source().text() != source.text()
+        {
+            return None;
+        }
+        Arc::get_mut(&mut self.file)?.source = source.clone();
+        Some(self)
+    }
+
     /// Resource settings under which this physical file was parsed.
     pub fn options(&self) -> ParseOptions {
         self.file.options

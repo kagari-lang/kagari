@@ -1,6 +1,7 @@
-use super::{MANIFEST, Owner, Sessions, Target, clean, digest, sessions};
+use super::{MANIFEST, OWNER, Owner, Sessions, Target, clean, digest, sessions};
 use crate::{
-    args::ScriptBuild,
+    args::{ProjectArgs, ScriptBuild},
+    checking,
     compact::{export_artifact, source_session},
     delivery::Delivery,
     progress::Request,
@@ -16,7 +17,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let workspace = fixture();
     let request = Request::new("Building", Default::default());
     let cancel = &request.cancel;
-    let acquired = Acquisition::load(&Default::default(), &workspace, &request).unwrap();
+    let acquired = Acquisition::load(&Default::default(), &workspace, &request, true).unwrap();
     let inputs = acquired.project.roots["app"].program.as_ref().unwrap();
     let session = source_session(cancel).unwrap();
     let checked = session.compile_package(inputs, cancel).unwrap();
@@ -29,7 +30,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let root = inputs.root().family.package_id();
     let frames = |bytes| Some(Sessions::from([(root.clone(), bytes)]));
     let history_path = |target: &Target| {
-        let owner = Owner::queries(&target.workspace, target.profile, inputs.root(), kind);
+        let owner = Owner::new(&target.workspace, target.profile, inputs.root(), "queries");
         target
             .profile_dir()
             .join("roots")
@@ -183,8 +184,48 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         })
         .unwrap();
     assert_eq!(begin().sessions(cancel).unwrap()[&root], [vec![4], vec![3]]);
+    let committed = fs::read(&manifest).unwrap();
     fs::write(&history, b"truncated").unwrap();
     assert!(begin().sessions(cancel).unwrap()[&root].is_empty());
+    target
+        .check(inputs, cancel, |previous| {
+            assert!(previous[&root].is_empty());
+            // This check finishes while the first one is still analyzing.
+            target
+                .check(inputs, cancel, |_| Ok(frames(vec![6]).unwrap()))
+                .unwrap()
+                .unwrap();
+            Ok(frames(vec![5]).unwrap())
+        })
+        .unwrap()
+        .unwrap();
+    let mut app = target
+        .begin(inputs, ArtifactKind::Application, cancel)
+        .unwrap();
+    assert_eq!(app.sessions(cancel).unwrap()[&root], [vec![5], vec![6]]);
+    assert_eq!(fs::read(&manifest).unwrap(), committed);
+
+    // An invalid store owner affects this root only. A later independent
+    // root still reports its own source error, and rules still succeeds.
+    let owner = history.with_file_name(OWNER);
+    let original = fs::read(&owner).unwrap();
+    fs::copy(manifest.with_file_name(OWNER), &owner).unwrap();
+    let report = checking::project_report(
+        &ProjectArgs {
+            workspace: true,
+            incremental: Some(true),
+            ..Default::default()
+        },
+        &workspace,
+        None,
+        &Request::new("Checking", Default::default()),
+    );
+    assert!(report.has_diagnostic("KG_INPUT", "owner mismatch"));
+    assert!(report.has_diagnostic("E0229", "return type mismatch"));
+    assert_eq!(report.summary.incomplete, 1);
+    assert_eq!(report.summary.succeeded, 1);
+    assert_eq!(report.summary.failed, 1);
+    fs::write(owner, original).unwrap();
 
     // A second workspace still claims the same delivery in the shared target.
     let peer = Target::open(
@@ -212,7 +253,14 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     fs::write(&foreign, b"unclaimed").unwrap();
     assert_eq!(published.product.path, a.product.path);
     let before_clean = begin();
-    clean::remove(&target.store, &target.workspace, None, false, cancel).unwrap();
+    target
+        .check(inputs, cancel, |_| {
+            // A check that started before clean cannot revive its query frames.
+            clean::remove(&target.store, &target.workspace, None, false, cancel).unwrap();
+            Ok(frames(vec![10]).unwrap())
+        })
+        .unwrap()
+        .unwrap();
     assert!(!manifest.exists());
     assert!(!history.exists());
     assert!(a.product.path.is_file());

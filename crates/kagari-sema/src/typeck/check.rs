@@ -830,7 +830,7 @@ pub(crate) fn check_bodies_controlled(
                 memo.record(key.resident, lowered, owner, &type_table, &[]);
                 continue;
             }
-            if let Some(session) = session {
+            if let Some((session, _)) = session {
                 session.checked();
             }
             #[cfg(test)]

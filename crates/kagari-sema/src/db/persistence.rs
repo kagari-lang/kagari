@@ -172,7 +172,19 @@ impl BodySession {
         self.0.bodies.promote(self.partition(owner), key);
     }
 
-    pub(crate) fn may_record(&self, key: &Fingerprint) -> bool {
+    pub(crate) fn may_record(&self, key: &Fingerprint, functions: usize) -> bool {
+        // Sample in the same stable order as final selection, before collecting
+        // reads. Allow two candidates per slot because some cannot be encoded.
+        // Always probe prior generations first. Exact byte and entry limits
+        // still apply regardless of the estimate or worker order.
+        const SAMPLE: usize = MAX_ENTRIES * 2;
+        if functions > SAMPLE {
+            let rank = u64::from_be_bytes(key[..8].try_into().unwrap());
+            if u128::from(rank) * functions as u128 >= (SAMPLE as u128) << 64 {
+                observe::count("session.skipped_before_capture", 1);
+                return false;
+            }
+        }
         self.0.bodies.may_record(key)
     }
 

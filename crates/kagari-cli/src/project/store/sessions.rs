@@ -3,7 +3,8 @@
 //! A claim independent of the bytes permits repair even after truncation.
 
 use super::{
-    OWNER, Owner, Sessions, Ticket, check, check_owner, claim, failure, install, json, read,
+    OWNER, Owner, Sessions, TAG, Target, Ticket, check, check_owner, claim, epoch, failure,
+    install, json, read,
 };
 use crate::{
     CliError,
@@ -11,7 +12,9 @@ use crate::{
     storage::{directory, file},
 };
 use blake3::{Hash, Hasher, hash};
+use kagari::CompileResult;
 use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_package::snapshot::ProgramInputs;
 use std::{
     fs::File,
     io::Read,
@@ -29,27 +32,71 @@ impl Ticket<'_> {
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<Sessions<Vec<Vec<u8>>>, CliError> {
-        let _stage = observe::span("session.read");
-        // A selected root can also supply a later application. Use the same
-        // package scope for both roles, and only prepare it on delivery misses.
-        for selection in self.inputs.packages().keys() {
-            check(cancel)?;
-            let owner = Owner::queries(
-                &self.target.workspace,
-                self.target.profile,
-                selection,
-                self.kind,
-            );
-            self.suppliers.insert(selection.family.package_id(), owner);
-        }
         let _guard = self.target.store.read(cancel)?;
         self.require_current()?;
+        self.target
+            .read_sessions(self.inputs, &mut self.suppliers, cancel)
+    }
+}
+
+impl Target {
+    /// Checks own no delivery. Share only validated histories and the clean
+    /// epoch with builds. Merge with the latest history under the writer lock.
+    pub(crate) fn check(
+        &self,
+        inputs: &ProgramInputs,
+        cancel: &CancellationToken,
+        analyze: impl FnOnce(Sessions<Vec<Vec<u8>>>) -> CompileResult<Sessions<Vec<u8>>>,
+    ) -> Result<CompileResult<()>, CliError> {
+        let mut suppliers = Sessions::new();
+        let (before, previous) = {
+            let _guard = self.store.read(cancel)?;
+            (
+                epoch(&self.store)?,
+                self.read_sessions(inputs, &mut suppliers, cancel)?,
+            )
+        };
+        let frames = match analyze(previous) {
+            Ok(frames) => frames,
+            Err(error) => return Ok(Err(error)),
+        };
+        if frames.is_empty() {
+            return Ok(Ok(()));
+        }
+        let _guard = self.store.write(cancel)?;
+        check(cancel)?;
+        if epoch(&self.store)? != before {
+            return Ok(Ok(()));
+        }
+        let profile = self.profile_dir();
+        directory(&profile, true)?;
+        install(&profile.join("CACHEDIR.TAG"), TAG)?;
+        let staged = self.stage_sessions(&suppliers, frames, cancel)?;
+        check(cancel)?;
+        for (path, file) in staged {
+            file.replace(&path)?;
+        }
+        Ok(Ok(()))
+    }
+
+    fn read_sessions(
+        &self,
+        inputs: &ProgramInputs,
+        suppliers: &mut Sessions<Owner>,
+        cancel: &CancellationToken,
+    ) -> Result<Sessions<Vec<Vec<u8>>>, CliError> {
+        let _stage = observe::span("session.read");
+        for selection in inputs.packages().keys() {
+            check(cancel)?;
+            let owner = Owner::new(&self.workspace, self.profile, selection, "queries");
+            suppliers.insert(selection.family.package_id(), owner);
+        }
         let mut remaining = READ_BUDGET;
         let mut histories = Sessions::default();
-        for (id, owner) in &self.suppliers {
+        for (id, owner) in suppliers {
             check(cancel)?;
             let scope = owner.scope()?;
-            let dir = self.target.profile_dir().join("roots").join(&scope);
+            let dir = self.profile_dir().join("roots").join(&scope);
             let mut previous = Vec::new();
             if directory(&dir, false)? {
                 check_owner(&dir, owner)?;
@@ -70,15 +117,16 @@ impl Ticket<'_> {
     // A supplier history advances with its own records, never a caller edit.
     pub(super) fn stage_sessions(
         &self,
+        suppliers: &Sessions<Owner>,
         frames: Sessions<Vec<u8>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<(PathBuf, Staged)>, CliError> {
         let mut pending = Vec::new();
         for (id, bytes) in frames {
             check(cancel)?;
-            let owner = &self.suppliers[&id];
+            let owner = &suppliers[&id];
             let scope = owner.scope()?;
-            let dir = self.target.profile_dir().join("roots").join(&scope);
+            let dir = self.profile_dir().join("roots").join(&scope);
             if directory(&dir, false)? {
                 check_owner(&dir, owner)?;
             } else {

@@ -1481,6 +1481,104 @@ glob and chain were 36.88, 38.32 and 39.21 in A and 36.34, 39.48 and
 is established for these two paths. Neither the setup sample nor the
 resident 1M results establish a fresh CLI build or 10M result.
 
+### Fresh project checks
+
+**C controls.** Compare B at `8907f708a` and the C implementation on
+Windows x64, i9-12900K, 24 logical CPUs, 64 GiB, rustc 1.100.1 MSVC.
+Build `cargo build --release -p kagari-cli --bin kg` with defaults.
+Time launch through exit of separate processes on the same local
+[split input](#input-and-controls). No pinning, OS cache flush or
+concurrent builds. CPU seconds include user and kernel time. Peak is CLI
+PeakWorkingSetSize in MiB. Use the dev script profile and run from the
+workspace root with `kg check --offline --manifest-path game/Kagari.toml --message-format=json`.
+Change only the first `11i64` in `rules/src/probe.kgr` to `19i64` or
+`true`. Give each measured binary its own target. A primed check follows
+a successful `--incremental --target-dir DIR --jobs 24` seed with 11.
+Use a new `KAGARI_OBSERVE` CSV per process for work attribution.
+These are single observations unless noted. They exclude Rust build
+time and script execution. The final multi-root store error reporting
+fix affects only the error branch outside the timed successful store I/O.
+
+| Traced check | Wall s | CPU s | Peak MiB | Checked functions |
+| --- | ---: | ---: | ---: | ---: |
+| B default, 19 | 17.303 | 17.000 | 2,204.3 | 48,288 |
+| C default, 19 | 6.231 | 67.312 | 1,338.2 | 48,288 |
+| C incremental, empty store, 11 | 5.910 | 58.906 | 1,347.1 | 48,288 |
+| C incremental, primed, 19 | 6.090 | 62.656 | 1,354.6 | 44,192 |
+| C explicit no-incremental, 19 | 6.090 | 62.766 | 1,340.0 | 48,288 |
+| B default, type error | 17.566 | 17.266 | 2,177.3 | 48,288 |
+| C incremental, primed, type error | 5.860 | 57.438 | 1,354.9 | 44,192 |
+
+**Worker control.** With observation disabled, repeat the same valid
+edit using `--no-incremental --jobs N` in order 1, 24, 8, 8, 24, 1.
+
+| Workers | Wall s | CPU s | Peak MiB |
+| ---: | --- | --- | --- |
+| 1 | 15.367 / 15.243 | 15.016 / 15.062 | 1,288 / 1,289 |
+| 8 | 5.744 / 5.812 | 24.641 / 25.094 | 1,315 / 1,315 |
+| 24 | 6.074 / 6.192 | 63.406 / 67.719 | 1,341 / 1,339 |
+
+Eight workers cost less CPU and elapsed time here. Keep the portable
+available-CPU default and the caller's limit. A machine-specific optimum
+cannot be inferred for other graphs. The traced primed edit acquired
+inputs in 1.195 s, prepared analysis in 0.915 s and spent 2.820 s checking.
+Within checking, environment setup took 58 ms and dispatch 2.569 s for
+2,495 files on 24 workers. Longest file took 105 ms. Worker times overlap.
+No separate ordered-join or cancellation latency measurement was made.
+
+**What changed.** The old fresh check evicted 46,175 resident entries
+with zero hits. Disabling retention alone with one worker still took
+16.853 s and 2,185 MiB. Allowing 24 workers at that point took 7.675 s
+and 2,231 MiB. Moving 2,435 project parses into Sema left 51 other
+physical parses there. Total parses fell from 4,921 to 2,486 with the
+same 2,495 HIR lowerings. Parallel preparation plus handoff reduced
+`syntax.prepare` from 1.413 to 0.141 s on default checks. Keeping every
+checked table until the end still used 2,311 MiB on an intermediate
+primed run. Returning diagnostics from workers instead reduced the live
+set while retaining the same export checks.
+
+The primed check found and rebound all 4,096 candidates. Before early
+selection an intermediate check started 12,332 recorders and discarded
+8,820 encodings (8,798 evicted, 22 skipped). C skipped 36,406 misses
+before read capture, started 3,617 recorders and discarded 1,975 encodings
+(1,973 evicted, two skipped). All retained records were unchanged.
+The stable digest order can differ across toolchain builds. A full frame
+does not imply a large speedup. The no-store and primed wall times tied
+here. Acquisition alone exceeded the one-second primed goal. The changed
+dependency still leaves 44,192 body checks and full graph preparation.
+
+**Delivery controls.** Start another empty target and replace `check`
+with `build --app --jobs 24 --target-dir DIR` using the same manifest
+and output options. Enable incremental mode for the first three rows.
+Use `--no-incremental` for the last. Compare the root KAPP bytes named
+by each JSON artifact record across binaries.
+
+| Traced build | B / C wall s | B / C CPU s | B / C peak MiB |
+| --- | --- | --- | --- |
+| Empty target, 11 | 35.798 / 34.796 | 93.922 / 104.578 | 4,652 / 4,670 |
+| Exact repeat, 11 | 2.838 / 2.700 | 2.766 / 2.578 | 711 / 711 |
+| Dependency edit, 19 | 36.466 / 34.948 | 94.156 / 94.562 | 4,666 / 4,692 |
+| Forced, 19 | 35.598 / 35.949 | 94.203 / 99.859 | 4,636 / 4,668 |
+
+Holding discovery syntax until exit raised exact-hit peak from 710.6 to
+1,088.1 MiB. Dropping it before verification still cost 799.9 MiB.
+Avoiding speculative retention restored 710.6 MiB. The hit spent 1.250 s
+on acquisition and 1.388 s validating the cache, including 1.344 s
+verifying delivery. A miss repeats parsing on workers. Preparation took
+0.204 s on the edited build. That build spent 1.227 s in acquisition,
+2.650 s checking, 16.548 s lowering, 7.334 s emitting, 1.649 s verifying
+delivery and 0.067 s in the writer. These selected intervals omit other
+costs. A separate build after only checks on that target restored 4,096
+bodies and compiled the delivery in a 35.026 s process.
+
+Both revisions matched B byte for byte, including the forced and
+check-primed builds of 19. The failing check's complete JSON diagnostic
+and summary matched B. The forced build cost 0.351 s more in this sample,
+and full builds used slightly more peak memory. No general build speedup
+or regression bound follows. KAPP generation still exceeds the 30 s cold,
+2 s primed and 4 GiB targets. The next investigation belongs to
+[phase D](implementation-roadmap.md#remediation-order-and-exit-conditions).
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

@@ -732,8 +732,27 @@ its concrete demands separately and retains its own execution contracts.
 
 ## Local compiler sessions
 
-[Incremental project builds](spec/toolchain-tools.md#exact-build-reuse)
-consult compiler records only after discovery and an exact delivery miss.
+[Project checks](spec/toolchain-tools.md#project-checking) and
+[incremental builds](spec/toolchain-tools.md#exact-build-reuse) start with
+current source discovery. A successful physical parse can move into Sema
+once if it is exclusively owned and the complete text and parser options
+agree. Rebind the source before lowering. Inline identities and diagnostics
+belong to the receiving snapshot. Workers lower physical roots independently.
+The coordinator assigns logical identities in source order. Commands guaranteed
+to enter analysis transfer discovery parses. Builds eligible for an exact
+delivery drop discovery syntax immediately. A miss parses the captured
+bytes alongside parallel lowering.
+
+CLI batches skip inter-revision memory caches. Selected roots can share
+checked suppliers only from the same immutable acquisition. For a check
+with no subsequent supplier consumer, workers return ordered diagnostics
+and release typed bodies. The same signed declarations validate public
+exports for checks and builds. Lint keeps the analysis it needs. Only builds
+can restore a delivery or proceed to code generation.
+
+Opt-in checks can consult compiler records directly. Builds consult them
+after an exact delivery miss. Neither the check action nor the requested
+output kind partitions the package history.
 The [driver](../crates/kagari/src/engine/source/driver/incremental.rs)
 binds the toolchain, compiler, settings and provider environment. The
 project CLI gives checked bodies a package history keyed by the selected
@@ -753,13 +772,18 @@ independent of worker completion. Successful rebindings are candidates
 for the next generation. Once eviction excludes a key, the ceiling can
 only decrease. The body codec excludes unsupported headers such as async
 functions before disk lookup. For eligible bodies Sema tries prior records
-before consulting the ceiling. A miss at or above the ceiling requires
-checking but skips read recording and encoding. Insertion rechecks the
+before deciding to record a miss. For large batches the digest rank
+limits expected capture attempts to twice the entry budget, scaled by
+eligible script functions in the selected owners. This leaves room for
+unsupported bodies. The estimate can underfill storage. It never excludes a
+prior lookup or a required check. A miss outside this sample or above the
+retention ceiling skips read recording and encoding. Insertion rechecks the
 current ceiling under the lock. Admission validates complete frames using
 borrowed records. Only the newest payload per key is materialized. The CLI
 releases input buffers at that point. Publication selects the predecessor again
-under the writer lock and skips unchanged frames. The delivery manifest
-commits before any history replacement.
+under the writer lock and skips unchanged frames. Builds commit the
+delivery manifest before replacing histories. A successful check can
+refresh histories only within the clean epoch in which it read them.
 The target directory requires trusted writers.
 
 The approach follows the selective persistence of

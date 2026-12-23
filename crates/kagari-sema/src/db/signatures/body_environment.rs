@@ -14,6 +14,7 @@ use crate::{
         check::{check_bodies_controlled, prepare_body_signatures},
         const_budget::ConstLimits,
         constant_facts::{CheckedConstants, OwnerConstants, PureConstants},
+        table::persistent,
     },
     typed_imports::{
         constants::ImportedConstants, functions::ImportedFunctions, statics::ImportedStatics,
@@ -73,6 +74,7 @@ impl SignedModule {
         }
         let mut hash = SemanticHash::new("kagari sema ordered constants v1");
         hash.number(module.headers.consts.len());
+        let mut seen = HashSet::default();
         for item in &module.headers.consts {
             cancel.check()?;
             let Some(id) = self.declarations.definition(ResolvedName::Const(item.id)) else {
@@ -81,6 +83,9 @@ impl SignedModule {
             let Some(body) = module.body_content_hash(BodyOwner::Const(item.id)) else {
                 return Ok(None);
             };
+            if workspace.cache.limits().constant_owners == 0 && !seen.insert(id) {
+                return Ok(None);
+            }
             hash.definition(id);
             hash.digest(&body);
         }
@@ -106,11 +111,25 @@ impl SignatureFacts {
         let _stage = observe::span("sema.environments");
         let mut owners = HashSet::default();
         let mut dependencies = HashMap::default();
+        let mut batch_functions = 0usize;
         // Both the namespace catalog and signed-file index use the project graph's
         // exact lowering addresses. Project contracts from those checked targets.
         for id in selected {
             cancel.check()?;
             let file = &self.files[id];
+            if self
+                .cache
+                .as_ref()
+                .and_then(|c| c.session.as_ref())
+                .is_some_and(|session| session.contains(file.source().module_identity().package()))
+            {
+                for function in &file.lowered.module.headers.functions {
+                    cancel.check()?;
+                    if persistent::eligible(function) {
+                        batch_functions = batch_functions.saturating_add(1);
+                    }
+                }
+            }
             let aggregates = self
                 .aggregates
                 .for_module(file.source().module_identity(), cancel)?;
@@ -152,8 +171,14 @@ impl SignatureFacts {
                 continue;
             };
             let key = match &self.cache {
-                Some(cache) => record.constant_key(cache, const_limits, cancel)?,
-                None => None,
+                Some(cache)
+                    if cache.session.is_some()
+                        || cache.cache.limits().constant_owners != 0
+                        || cache.cache.limits().bodies != 0 =>
+                {
+                    record.constant_key(cache, const_limits, cancel)?
+                }
+                _ => None,
             };
             if !selected.contains(id)
                 && let Some(typed) = supplied(*id)
@@ -211,10 +236,9 @@ impl SignatureFacts {
                 && dependencies
                     .get(id)
                     .is_some_and(|deps| deps.constants.is_empty())
-                && self
-                    .cache
-                    .as_ref()
-                    .is_some_and(|cache| cache.session.is_none())
+                && self.cache.as_ref().is_some_and(|cache| {
+                    cache.session.is_none() && cache.cache.limits().bodies != 0
+                })
             {
                 catalog.reads.replace(Some(CandidateReads::default()));
             }
@@ -253,11 +277,13 @@ impl SignatureFacts {
             } else {
                 let constants =
                     environment.check_constants(record, &catalog, const_limits, cancel)?;
-                if let Some((cache, key)) = self.cache.as_ref().zip(key)
-                    && let Some(pure) = PureConstants::detach(record, &constants, cancel)?
-                {
-                    cache.publish_constants(key, Arc::new(pure), cancel)?;
-                    owner_keys.insert(*id, key);
+                if let Some((cache, key)) = self.cache.as_ref().zip(key) {
+                    if cache.cache.limits().constant_owners == 0 {
+                        owner_keys.insert(*id, key);
+                    } else if let Some(pure) = PureConstants::detach(record, &constants, cancel)? {
+                        cache.publish_constants(key, Arc::new(pure), cancel)?;
+                        owner_keys.insert(*id, key);
+                    }
                 }
                 constants
             };
@@ -295,7 +321,8 @@ impl SignatureFacts {
                     .collect::<Option<Vec<_>>>()
             {
                 keys.sort_unstable();
-                environment.body_reuse = Some(BodyReuse::new(cache, &keys, const_limits));
+                environment.body_reuse =
+                    Some(BodyReuse::new(cache, &keys, const_limits, batch_functions));
             }
         }
         cancel.check()?;

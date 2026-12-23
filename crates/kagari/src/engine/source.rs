@@ -50,8 +50,8 @@ use kagari_source::{
         SourceAssemblyError, SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot,
     },
 };
-use kagari_syntax::parser::ParseLimits;
-use std::{cell::RefCell, collections::BTreeSet, env, sync::Arc};
+use kagari_syntax::parser::{Parse, ParseLimits};
+use std::{cell::RefCell, collections::BTreeSet, env, num::NonZeroUsize, sync::Arc};
 
 pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
     match error {
@@ -184,6 +184,12 @@ impl SourceSession {
             sources: RefCell::new(sources),
             analysis: RefCell::new(analysis),
         })
+    }
+
+    /// Use a single acquisition with no later interactive revisions.
+    /// Live snapshots and checked suppliers still share their results.
+    pub fn configure_batch(&mut self, jobs: NonZeroUsize, parses: Vec<Parse>) {
+        self.analysis.get_mut().configure_batch(jobs, parses);
     }
 
     /// Start with fresh source and query state at the same root and provider selection.

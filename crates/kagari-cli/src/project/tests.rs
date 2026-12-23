@@ -421,7 +421,7 @@ fn cancellation_after_admission_stops_the_remaining_roots() {
         ..Default::default()
     };
     let request = Request::new("Building", Default::default());
-    let acquired = Acquisition::load(&args, &directory, &request).unwrap();
+    let acquired = Acquisition::load(&args, &directory, &request, true).unwrap();
     let mut report = Report::new("build");
     let mut admitted = Vec::new();
     let roots = acquired

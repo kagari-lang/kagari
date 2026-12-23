@@ -58,10 +58,12 @@ impl<'a> BodyMemo<'a> {
         }
     }
 
-    pub(super) fn session(&self, lowered: &LoweredModule) -> Option<&'a BodySession> {
-        self.reuse?
-            .session()
-            .filter(|session| session.contains(lowered.source.module_identity().package()))
+    pub(super) fn session(&self, lowered: &LoweredModule) -> Option<(&'a BodySession, usize)> {
+        let reuse = self.reuse?;
+        let session = reuse.session()?;
+        session
+            .contains(lowered.source.module_identity().package())
+            .then_some((session, reuse.batch_functions))
     }
 
     pub(super) fn retain(&mut self, owner: BodyOwner, hash: Fingerprint) {
@@ -130,6 +132,9 @@ impl<'a> BodyMemo<'a> {
         table: &TypeTable,
         diagnostics: &[Diagnostic],
     ) {
+        if !self.reuse.is_some_and(BodyReuse::resident) {
+            return;
+        }
         let Some(facts) = table.detached_body(owner) else {
             return;
         };
@@ -309,6 +314,7 @@ fn direct_key(
 // A miss leaves the type table alone.
 pub(super) struct DiskBody<'a> {
     session: &'a BodySession,
+    batch_functions: usize,
     key: Fingerprint,
     lowered: &'a LoweredModule,
     owner: BodyOwner,
@@ -316,7 +322,7 @@ pub(super) struct DiskBody<'a> {
 
 impl<'a> DiskBody<'a> {
     pub(super) fn new(
-        session: Option<&'a BodySession>,
+        session: Option<(&'a BodySession, usize)>,
         key: Option<BodyKey>,
         lowered: &'a LoweredModule,
         function: &Function,
@@ -324,7 +330,7 @@ impl<'a> DiskBody<'a> {
         indexes: TypeIndexes<'_>,
     ) -> Option<Self> {
         let key = key?;
-        let session = session?;
+        let (session, batch_functions) = session?;
         if !persistent::eligible(function) {
             return None;
         }
@@ -332,6 +338,7 @@ impl<'a> DiskBody<'a> {
         let key = direct_key(lowered, owner, key.content, names, indexes).unwrap_or(key.resident);
         Some(Self {
             session,
+            batch_functions,
             key: session.scoped_key(lowered.source.module_identity().package(), key),
             lowered,
             owner,
@@ -386,7 +393,7 @@ impl<'a> DiskBody<'a> {
     }
 
     pub(super) fn may_record(&self) -> bool {
-        self.session.may_record(&self.key)
+        self.session.may_record(&self.key, self.batch_functions)
     }
 
     pub(super) fn save(
