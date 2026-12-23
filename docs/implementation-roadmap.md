@@ -1182,7 +1182,8 @@ reason for retaining a design here before starting 1M integration.
 **Step 20 in progress.** The [Windows integration sample](performance-baseline.md#step-20-on-windows)
 starts with the unchanged mixed generator and independent source-free
 execution for both roots. Keep the [10M targets](#proposed-operating-targets)
-separate from measured 1M results.
+separate from measured 1M results. Check [individual function and declaration
+limits](#large-functions-and-declaration-limits) independently.
 
 **Eager JIT startup investigation.** Separate image planning, entry selection,
 Kagari lowering, optional CLIF optimization, machine compilation, adapters
@@ -1500,6 +1501,135 @@ background completion and warm calls separately. Large deployments
 prioritize offline AOT. Keep eager JIT as a complete preparation control,
 with no workload-specific fast paths. A missed goal calls for diagnosis
 at the responsible stage. Never relax a safety check to hit a number.
+
+#### Large functions and declaration limits
+
+**Baseline `08d26683d`.** Preserve program behavior and keep the
+1M integration workload unchanged. Start with the affected cases in the
+[existing example](../fuzz/examples/torture/main.rs). Owner tests can
+proceed independently. Reduce analysis work in step 3 before lifting the
+temporary count limit in step 4. Use [quick measurements](#quick-measurements)
+at each step.
+
+1. **Check expected outcomes.** Today `SAFE` includes a rejected program
+   with both executions skipped. Use existing case definitions, child
+   isolation, timeout and JSON. Fail the campaign on an empty selection,
+   setup failure or missing, malformed or misidentified child result.
+   For fixed cases require the expected result or error at the right stage,
+   including each trap and recovery on one Actor. Check that a wrong
+   fault and an unexpected rejection each fail the parent. For KBC require
+   the valid seed to run and known framing errors to fail admission.
+   Compare admission, binding, values and fault kinds for mutations.
+   Report exploratory limits separately. Require exact results for the
+   two capacity probes below as each fix lands. Only claim GC or native
+   execution when observed.
+   Use [bounded polling](../crates/kagari/tests/sdk.rs) for tier-up.
+
+2. **Diagnose signature limits at their owner.** The [named check](../crates/kagari-exec/src/exec_types/named/verify.rs)
+   classifies a private function with 5,000 parameters as `Invalid`.
+   Return `Limit` there. MIR already forwards it. Keep cancellation and
+   malformed ABI errors distinct. At [source compilation](../crates/kagari/src/engine/source/compilation.rs)
+   reuse [CompileLimitExceeded](../crates/kagari-compiler/src/source/lower.rs)
+   before the error becomes text. Assert resource, limit and declaration
+   span through `Engine::compile`.
+   [F7](spec/bytecode/encoding.md#limits-and-invalidation) separately bounds
+   the [encoded function type](../crates/kagari-bytecode/src/wire/types.rs).
+   Its root, scalar result and 4,094 scalar parameters fill 4,096 nodes.
+   Check 4,094 and 4,095 scalar parameters. Replace one of 4,094 with
+   an array to cross the same bound. Compare source, KBC export and
+   [patchable installation](../crates/kagari-runtime/src/code/slots.rs).
+   Report the expanded size constraint where the complete type is needed.
+   Reuse existing size accounting including repeated edges. Keep independent
+   reader checks. Avoid a second walk in Sema or a language arity cap.
+
+3. **Omit local watches from Release source builds.** This changes
+   observable tooling behavior. Update the [debugger contract](spec/debugger.md#safe-debug-points)
+   before implementation. A named local, parameter or capture in a newly
+   compiled Release body is unavailable to both running and parked watches.
+   Keep fault, call, backtrace and cancellation origins, stepping at surviving
+   points, reflection and reload identities. Keep `None` and `Debug` local
+   inspection, including initialization, shadowing and edge copies.
+   Use the existing [optimization level](../crates/kagari-mir/src/passes.rs)
+   without another flag or profile.
+
+   * **Remove work at the producer.** Skip [local visibility](../crates/kagari-mir/src/verify/analysis.rs)
+     during initial Release verification and after edits or optimization.
+     Skip [Watch construction and observation](../crates/kagari-compiler/src/bytecode/compact_emit/debug.rs)
+     during emission. Delete Release-only demand comparisons and range
+     handling. Keep lexical inputs required by other passes, structural
+     validation, definite initialization, executable liveness, roots,
+     suspension checks, cancellation and resource accounting.
+   * **Preserve independent consumers.** Use the existing empty [F6 watch
+     list](spec/bytecode/encoding.md#optional-sections). Verify supplied KBC
+     watches as today, including malformed metadata handling. Invalidate
+     affected cached outputs. Compare fresh and reused Release builds.
+     Extend the [parked task test](../crates/kagari/tests/async_facade/scheduling.rs)
+     to require an unavailable Release `payload` and the original values
+     under `None` and `Debug`. Keep step, GC and reload assertions. Check
+     an active local and a fault location with the same source across levels.
+   * **Measure before further changes.** Require `locals_1024` and
+     `locals_4096` to return 523,776 and 8,386,560 in Release through VM,
+     actual JIT and reloaded KBC. Compare `mir.analysis_work`,
+     `mir.retained_bytes`, peak memory and build time with budgets unchanged.
+     Proceed to step 4 once these pass.
+
+   **Conditional work for steps 3–4.** Change point storage only if scans
+   or retained sets still block either workload. [Slot allocation](../crates/kagari-compiler/src/bytecode/compact_emit/liveness.rs)
+   already uses block boundaries and operands. Migrate affected await,
+   root and diagnostic queries before deleting any interior snapshots.
+   Reuse the existing backward transfer without replay per point. The
+   [rustc MIR guide](https://rustc-dev-guide.rust-lang.org/mir/dataflow.html)
+   (rolling edition) separates fixed points from point queries. Kagari
+   requires [exact facts](../crates/kagari-compiler/src/tests/analysis.rs)
+   on the verified revision. Only replace the [dense snapshot rejection](../crates/kagari-mir/src/verify/tests.rs)
+   if its allocation disappears, retaining independent exhaustion coverage.
+
+4. **Separate virtual temporaries from physical slots.** [TempId](../crates/kagari-mir/src/ids.rs)
+   is already u32. Before removing the [65,535 temporary check](../crates/kagari-mir/src/verify.rs),
+   check ID construction, combined slot offsets, pass growth and fallible
+   allocation. Keep [locals](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs)
+   plus [outgoing slots](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs)
+   within 65,535 per bank. Replace only the [obsolete count assertion](../crates/kagari-compiler/src/tests/verify.rs).
+   Require `long_jump_40k` to return 120,000 with reuse. Check dedicated
+   slots fail at the actual bank limit. Under the [scale plan](native-execution-architecture-design.md#large-project-acceptance)
+   check the emitted program and equivalent independent and split KBC
+   through VM and actual JIT. Test physical bank boundaries separately
+   with independent KBC at the limit and one slot over. Record stage
+   costs, peak memory and any blocker.
+
+**Step 1 locally checked.** The Release torture campaign at this step
+reported 73 passes and nine separate capacity probes. Temporary wrong
+fault, unexpected rejection, wrong child name and empty selection controls
+all failed the parent. Review added mandatory rejection of every truncated
+seed and resource checks for shared E0503 diagnostics. The generic expansion
+case hit instantiated type nodes first. Affected filters passed after
+correcting that expectation. An eager engine can fall back to the VM.
+Report the observed entry count. Structure, formatting, workspace and
+verification-example Clippy and diff checks passed.
+
+**Evidence for step 3.** An isolated Release probe on `08d26683d` used
+the [same locals generator](../fuzz/examples/torture/cases.rs), with origins,
+executable liveness and slot reuse unchanged. Compare normal compilation,
+skipping only Watch emission, and also skipping MIR visibility computation.
+At 4,096 locals the first two reached the 64 MiB retained payload limit.
+The third returned 8,386,560 on VM, actual JIT and VM after KBC reload.
+At 1,024 locals the median `Engine::compile` time including installation
+fell from 41.83 to 38.96 ms with both costs removed. Both packages were
+31,508 bytes. No consistent warm execution gain appeared.
+
+Windows x64, i9-12900K, rustc 1.100.1, Cargo release, default parallelism,
+`kagari-syntax-fuzz` with `verification`. For the 1,024 comparison use 11
+shuffled fresh processes per side, warmed binaries and a fresh Engine
+outside the timer. Check results after timing. This probe did not measure
+peak memory, attached observation, parked tasks or the 1M workload.
+
+Leave parser depth, declaration widths, Host limits and formats unchanged.
+Field and variant diagnostics still expose [private record limits](../crates/kagari-exec/src/exec_types/verify/private_types.rs).
+Wide tuples can lose detail at [admission](../crates/kagari-compiler/src/source/admission.rs).
+Keep these diagnostic gaps separate from the signature fix. Route
+`long_jump_15k` to the [existing JIT investigation](#scale-and-sustained-operation).
+Its JIT timer includes engine creation, a second compilation and execution.
+Separate these costs before changing policy. Full matrices stay in CI.
 
 #### Cross-package reuse after an exact miss
 

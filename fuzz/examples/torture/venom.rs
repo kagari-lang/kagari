@@ -5,14 +5,22 @@
 use std::fmt::Write as FmtWrite;
 
 use super::{
-    CaseKind, CaseSpec, CustomScenario, DEFAULT_HEAP, KbcMode, MICRO_HEAP, TIGHT_HEAP, TINY_HEAP,
+    CANCEL, CaseKind, CaseSpec, CustomScenario, DEFAULT_HEAP, DIV_ZERO,
+    Expected::{self, Reject, Value},
+    KbcMode, MICRO_HEAP, OVERFLOW, REM_ZERO, SHIFT, STACK, TIGHT_HEAP, TINY_HEAP,
 };
 
-const fn src(name: &'static str, category: &'static str, build: fn() -> String) -> CaseSpec {
+const fn src(
+    expected: Expected,
+    name: &'static str,
+    category: &'static str,
+    build: fn() -> String,
+) -> CaseSpec {
     CaseSpec {
         name,
         category,
         kind: CaseKind::Source {
+            expected,
             build,
             max_heap_bytes: DEFAULT_HEAP,
             watchdog_ms: None,
@@ -21,6 +29,7 @@ const fn src(name: &'static str, category: &'static str, build: fn() -> String) 
 }
 
 const fn src_heap(
+    expected: Expected,
     name: &'static str,
     category: &'static str,
     max_heap_bytes: usize,
@@ -30,6 +39,7 @@ const fn src_heap(
         name,
         category,
         kind: CaseKind::Source {
+            expected,
             build,
             max_heap_bytes,
             watchdog_ms: None,
@@ -47,6 +57,7 @@ const fn src_cancel(
         name,
         category,
         kind: CaseKind::Source {
+            expected: CANCEL,
             build,
             max_heap_bytes: DEFAULT_HEAP,
             watchdog_ms: Some(watchdog_ms),
@@ -73,34 +84,69 @@ pub(crate) const CASES: &[CaseSpec] = &[
         },
     },
     // --- B. Hardware-trap arithmetic & VM-vs-JIT divergence hunters ---
-    src("arith_i64_min_div_neg1", "arith", gen_i64_min_div_neg1),
-    src("arith_i64_min_rem_neg1", "arith", gen_i64_min_rem_neg1),
     src(
+        OVERFLOW,
+        "arith_i64_min_div_neg1",
+        "arith",
+        gen_i64_min_div_neg1,
+    ),
+    src(
+        OVERFLOW,
+        "arith_i64_min_rem_neg1",
+        "arith",
+        gen_i64_min_rem_neg1,
+    ),
+    src(
+        OVERFLOW,
         "arith_i32_min_div_rem_neg1",
         "arith",
         gen_i32_min_div_rem_neg1,
     ),
-    src("arith_div_zero_runtime", "arith", gen_div_zero_runtime),
-    src("arith_rem_zero_runtime", "arith", gen_rem_zero_runtime),
-    src("arith_shift_overflow_64", "arith", gen_shift_overflow_64),
-    src("arith_shift_negative", "arith", gen_shift_negative),
     src(
+        DIV_ZERO,
+        "arith_div_zero_runtime",
+        "arith",
+        gen_div_zero_runtime,
+    ),
+    src(
+        REM_ZERO,
+        "arith_rem_zero_runtime",
+        "arith",
+        gen_rem_zero_runtime,
+    ),
+    src(
+        Value(1),
+        "arith_shift_overflow_64",
+        "arith",
+        gen_shift_overflow_64,
+    ),
+    src(SHIFT, "arith_shift_negative", "arith", gen_shift_negative),
+    src(
+        OVERFLOW,
         "arith_checked_add_overflow",
         "arith",
         gen_checked_add_overflow,
     ),
-    src("arith_checked_neg_min", "arith", gen_checked_neg_min),
     src(
+        OVERFLOW,
+        "arith_checked_neg_min",
+        "arith",
+        gen_checked_neg_min,
+    ),
+    src(
+        Value(242),
         "arith_float_nan_inf_eq_vm_jit",
         "arith",
         gen_float_nan_inf_eq,
     ),
     src(
+        Value(0),
         "arith_float_nan_to_i64_vm_jit",
         "arith",
         gen_float_nan_to_i64,
     ),
     src(
+        Value(-1),
         "arith_float_huge_to_i64_vm_jit",
         "arith",
         gen_float_huge_to_i64,
@@ -115,30 +161,35 @@ pub(crate) const CASES: &[CaseSpec] = &[
     },
     // --- C. GC safepoint, mark-stack, cycle & write-barrier killers ---
     src_heap(
+        Value(5759527),
         "gc_deep_linked_list_120k",
         "gc",
         64 * 1024 * 1024,
         gen_gc_deep_linked_list,
     ),
     src_heap(
+        Value(18144),
         "gc_64_live_refs_jit_safepoint",
         "gc",
         TINY_HEAP,
         gen_gc_64_live_refs,
     ),
     src_heap(
+        Value(2000),
         "gc_cyclic_graph_churn_tight_heap",
         "gc",
         TINY_HEAP,
         gen_gc_cyclic_graph_churn,
     ),
     src_heap(
+        Value(6406),
         "gc_mutable_upvalue_closure_churn",
         "gc",
         TIGHT_HEAP,
         gen_gc_mutable_upvalue,
     ),
     src_heap(
+        Value(181500),
         "gc_ultra_tight_2mb_matrix_churn",
         "gc",
         MICRO_HEAP,
@@ -175,27 +226,41 @@ pub(crate) const CASES: &[CaseSpec] = &[
     },
     // --- E. Hostile lexer / parser / dispatch pathologies ---
     src(
+        Reject("E0012", ""),
         "patho_lexer_nulls_comments_digits",
         "patho",
         gen_patho_lexer_garbage,
     ),
     src(
+        Value(42),
         "patho_unicode_evil_escapes_100k",
         "patho",
         gen_patho_unicode_escapes,
     ),
-    src("patho_50k_open_braces", "patho", || {
-        format!("pub fn main() -> i64 {}", "{".repeat(50_000))
-    }),
-    src("patho_50k_postfix_chain", "patho", gen_patho_postfix_chain),
     src(
+        Reject("E0503", "parser nesting"),
+        "patho_50k_open_braces",
+        "patho",
+        || format!("pub fn main() -> i64 {}", "{".repeat(50_000)),
+    ),
+    src(
+        Reject("E0503", "syntax tree depth"),
+        "patho_50k_postfix_chain",
+        "patho",
+        gen_patho_postfix_chain,
+    ),
+    src(
+        STACK,
         "patho_mutual_recursion_overflow",
         "patho",
         gen_mutual_recursion_overflow,
     ),
-    src("patho_200_trait_impls_dyn_dispatch", "patho", || {
-        gen_many_trait_impls(200)
-    }),
+    src(
+        Value(79600),
+        "patho_200_trait_impls_dyn_dispatch",
+        "patho",
+        || gen_many_trait_impls(200),
+    ),
 ];
 
 fn gen_kbc_seed_program() -> String {

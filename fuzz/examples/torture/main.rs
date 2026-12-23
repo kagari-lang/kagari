@@ -13,13 +13,12 @@
 mod cases;
 mod venom;
 
-use kagari::{Engine, Error, Executable, Program};
+use kagari::{Engine, Executable, ExecutionError, Runtime, RuntimeErrorKind as Kind};
+use kagari_base::observe;
 use kagari_runtime::compact::RuntimeLimits;
 use serde_json::{Value, from_str, json};
 use std::{
-    env,
-    fmt::Debug,
-    fs,
+    env, fs,
     path::PathBuf,
     process::{Command, ExitCode, Stdio},
     thread,
@@ -44,6 +43,7 @@ pub(crate) enum CustomScenario {
 
 pub(crate) enum CaseKind {
     Source {
+        expected: Expected,
         build: fn() -> String,
         max_heap_bytes: usize,
         watchdog_ms: Option<u64>,
@@ -68,137 +68,105 @@ fn all_cases() -> Vec<&'static CaseSpec> {
     cases::CASES.iter().chain(venom::CASES.iter()).collect()
 }
 
-fn short_err(err: &impl Debug) -> String {
-    let raw = format!("{err:?}");
-    let one_line = raw.replace('\n', " ");
-    if one_line.len() > 700 {
-        format!("{}...", &one_line[..697])
-    } else {
-        one_line
+#[derive(Debug)]
+pub(crate) enum Expected {
+    Value(i64),
+    Fault(Kind, &'static str),
+    Reject(&'static str, &'static str),
+    Probe,
+}
+
+const OVERFLOW: Expected = Expected::Fault(Kind::ScriptTrap, "integer overflow");
+const DIV_ZERO: Expected = Expected::Fault(Kind::ScriptTrap, "integer division by zero");
+const REM_ZERO: Expected = Expected::Fault(Kind::ScriptTrap, "integer remainder by zero");
+const SHIFT: Expected = Expected::Fault(Kind::ScriptTrap, "integer shift out of range");
+const STACK: Expected = Expected::Fault(Kind::StackOverflow, "");
+const HEAP: Expected = Expected::Fault(
+    Kind::ResourceLimitExceeded,
+    "actor managed heap limit exceeded",
+);
+const ARRAY: Expected = Expected::Fault(
+    Kind::ResourceLimitExceeded,
+    "repeated array length exceeds the compact layout limit",
+);
+const CANCEL: Expected = Expected::Fault(Kind::Cancelled, "");
+
+type Run = Result<String, String>;
+
+fn check(expected: &Expected, actual: Result<i64, ExecutionError>) -> Run {
+    match (expected, actual) {
+        (Expected::Value(want), Ok(got)) if got == *want => Ok(format!("ok({got})")),
+        (Expected::Fault(kind, reason), Err(err))
+            if err.kind() == *kind && (reason.is_empty() || err.to_string() == *reason) =>
+        {
+            Ok(format!("trap({err})"))
+        }
+        (_, got) => Err(format!("expected {expected:?}, got {got:?}")),
     }
 }
 
-fn run_actor_main(
-    program: &Program,
+fn engine(limits: RuntimeLimits, jit: bool) -> Result<Engine, String> {
+    let b = Engine::builder().with_runtime_limits(limits);
+    if jit { b.with_jit() } else { b }
+        .build()
+        .map_err(|err| format!("engine: {err}"))
+}
+
+fn watchdog(actor: &mut Runtime, ms: u64) {
+    let wd = actor.arm_watchdog();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(ms));
+        wd.expire();
+    });
+}
+
+fn run_source(
+    source: &str,
+    expected: &Expected,
     limits: RuntimeLimits,
     watchdog_ms: Option<u64>,
-) -> Result<i64, Error> {
-    let mut actor = program.actor_with_limits(limits);
-    let _timer = watchdog_ms.map(|ms| {
-        let wd = actor.arm_watchdog();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(ms));
-            wd.expire();
-        })
-    });
-    let f = program.bind::<(), i64>("main")?;
-    Ok(actor.call(f, ())?)
-}
-
-fn run_source_case(
-    spec: &CaseSpec,
-    build: fn() -> String,
-    max_heap_bytes: usize,
-    watchdog_ms: Option<u64>,
-) -> ExitCode {
-    let source = build();
-    let limits = RuntimeLimits {
-        max_stack_bytes: 8 * 1024 * 1024,
-        max_heap_bytes,
-    };
-
-    let t_compile = Instant::now();
-    let vm_engine = match Engine::builder().with_runtime_limits(limits).build() {
-        Ok(e) => e,
+    jit: bool,
+) -> Run {
+    let e = engine(limits, jit)?;
+    let start = Instant::now();
+    let program = match e.compile(source) {
         Err(err) => {
-            println!(
-                "{}",
-                json!({
-                    "case": spec.name,
-                    "stage": "engine_init",
-                    "compile": format!("err: {}", short_err(&err)),
-                })
-            );
-            return ExitCode::SUCCESS;
-        }
-    };
-    let compiled = vm_engine.compile(&source);
-    let compile_ms = t_compile.elapsed().as_millis() as u64;
-
-    let (compile_str, vm_str, vm_ms, vm_val) = match compiled {
-        Err(err) => (
-            format!("reject: {}", short_err(&err)),
-            "skipped".to_owned(),
-            0u64,
-            None,
-        ),
-        Ok(program) => {
-            let t_vm = Instant::now();
-            let res = run_actor_main(&program, limits, watchdog_ms);
-            let elapsed = t_vm.elapsed().as_millis() as u64;
-            match res {
-                Ok(v) => ("ok".to_owned(), format!("ok({v})"), elapsed, Some(v)),
-                Err(err) => (
-                    "ok".to_owned(),
-                    format!("reject: {}", short_err(&err)),
-                    elapsed,
-                    None,
-                ),
+            if let Expected::Reject(code, reason) = expected
+                && let Some(diagnostic) = err
+                    .diagnostics()
+                    .and_then(|report| report.records().first())
+                && diagnostic.code == *code
+                && diagnostic.message.contains(reason)
+            {
+                return Ok(format!("reject({code} {})", diagnostic.message));
             }
+            return Err(format!("compile: {err:?}"));
         }
+        Ok(p) => p,
     };
-
-    let (jit_str, jit_ms, mismatch) = if compile_str == "ok" {
-        let t_jit = Instant::now();
-        let jit_engine = Engine::builder()
-            .with_jit()
-            .with_runtime_limits(limits)
-            .build();
-        match jit_engine.and_then(|e| e.compile(&source)) {
-            Err(err) => (
-                format!("reject: {}", short_err(&err)),
-                t_jit.elapsed().as_millis() as u64,
-                vm_val.is_some(),
-            ),
-            Ok(program) => {
-                let res = run_actor_main(&program, limits, watchdog_ms);
-                let elapsed = t_jit.elapsed().as_millis() as u64;
-                match res {
-                    Ok(v) => {
-                        let diff = vm_val != Some(v);
-                        (format!("ok({v})"), elapsed, diff)
-                    }
-                    Err(err) => {
-                        let diff = vm_val.is_some();
-                        (format!("reject: {}", short_err(&err)), elapsed, diff)
-                    }
-                }
-            }
-        }
-    } else {
-        ("skipped".to_owned(), 0u64, false)
-    };
-
-    println!(
-        "{}",
-        json!({
-            "case": spec.name,
-            "category": spec.category,
-            "src_bytes": source.len(),
-            "compile": compile_str,
-            "compile_ms": compile_ms,
-            "vm": vm_str,
-            "vm_ms": vm_ms,
-            "jit": jit_str,
-            "jit_ms": jit_ms,
-            "mismatch": mismatch,
-        })
-    );
-    if mismatch {
-        ExitCode::from(3)
-    } else {
-        ExitCode::SUCCESS
+    let compile_ms = start.elapsed().as_millis();
+    if matches!(expected, Expected::Reject(..)) {
+        return Err(format!("compiled, expected {expected:?}"));
     }
+    let mut actor = program.actor_with_limits(limits);
+    let f = program
+        .bind::<(), i64>("main")
+        .map_err(|err| format!("bind: {err}"))?;
+    if let Some(ms) = watchdog_ms {
+        watchdog(&mut actor, ms);
+    }
+    let now = Instant::now();
+    let value = check(expected, actor.call(f, ()))?;
+    Ok(format!(
+        "{value}{} (build={compile_ms}ms run={}ms entries={})",
+        if jit && actor.jit_entries() == 0 {
+            " [fallback]"
+        } else {
+            ""
+        },
+        now.elapsed().as_millis(),
+        actor.jit_entries()
+    ))
 }
 
 fn next_rng(state: &mut u64) -> u64 {
@@ -292,367 +260,229 @@ fn build_kbc_payloads(seed: &[u8], mode: &KbcMode) -> Vec<Vec<u8>> {
     payloads
 }
 
-fn run_kbc_bombardment(spec: &CaseSpec, build_seed: fn() -> String, mode: &KbcMode) -> ExitCode {
-    let source = build_seed();
-    let limits = RuntimeLimits {
-        max_stack_bytes: 8 * 1024 * 1024,
-        max_heap_bytes: TIGHT_HEAP,
-    };
-    let vm_engine = match Engine::builder().with_runtime_limits(limits).build() {
-        Ok(e) => e,
-        Err(err) => {
-            println!(
-                "{}",
-                json!({"case": spec.name, "compile": format!("err: {}", short_err(&err))})
-            );
-            return ExitCode::SUCCESS;
-        }
-    };
-    let jit_engine = match Engine::builder()
-        .with_jit()
-        .with_runtime_limits(limits)
-        .build()
-    {
-        Ok(e) => e,
-        Err(err) => {
-            println!(
-                "{}",
-                json!({"case": spec.name, "compile": format!("err: {}", short_err(&err))})
-            );
-            return ExitCode::SUCCESS;
-        }
-    };
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Rejected,
+    Bind(String),
+    Value(i64),
+    Fault(Kind, String),
+}
 
-    let t0 = Instant::now();
-    let seed_bytes = match vm_engine.export_app_bytes(&source) {
-        Ok(b) => b,
-        Err(err) => {
-            println!(
-                "{}",
-                json!({"case": spec.name, "compile": format!("seed_reject: {}", short_err(&err))})
-            );
-            return ExitCode::SUCCESS;
-        }
+fn load_and_run(engine: &Engine, bytes: &[u8], limits: RuntimeLimits) -> Outcome {
+    let Ok(program) = engine.load_bytes(bytes) else {
+        return Outcome::Rejected;
     };
-    let payloads = build_kbc_payloads(&seed_bytes, mode);
-    let mut vm_rejected = 0usize;
-    let mut vm_admitted = 0usize;
-    let mut jit_rejected = 0usize;
-    let mut jit_admitted = 0usize;
-    let mut parity_mismatches = 0usize;
-    let mut first_mismatch = String::new();
-
-    for (idx, payload) in payloads.iter().enumerate() {
-        let vm_loaded = vm_engine.load_bytes(payload);
-        let jit_loaded = jit_engine.load_bytes(payload);
-        match (&vm_loaded, &jit_loaded) {
-            (Err(_), Err(_)) => {
-                vm_rejected += 1;
-                jit_rejected += 1;
-            }
-            (Ok(vp), Ok(jp)) => {
-                vm_admitted += 1;
-                jit_admitted += 1;
-                let vr = run_actor_main(vp, limits, Some(100));
-                let jr = run_actor_main(jp, limits, Some(100));
-                let diff = match (&vr, &jr) {
-                    (Ok(a), Ok(b)) => a != b,
-                    (Err(_), Err(_)) => false,
-                    _ => true,
-                };
-                if diff {
-                    parity_mismatches += 1;
-                    if first_mismatch.is_empty() {
-                        first_mismatch = format!("blob#{idx}: vm={vr:?} vs jit={jr:?}");
-                    }
-                }
-            }
-            (Ok(_), Err(je)) => {
-                vm_admitted += 1;
-                jit_rejected += 1;
-                parity_mismatches += 1;
-                if first_mismatch.is_empty() {
-                    first_mismatch =
-                        format!("blob#{idx}: vm admitted, jit rejected ({})", short_err(je));
-                }
-            }
-            (Err(ve), Ok(_)) => {
-                vm_rejected += 1;
-                jit_admitted += 1;
-                parity_mismatches += 1;
-                if first_mismatch.is_empty() {
-                    first_mismatch =
-                        format!("blob#{idx}: vm rejected ({}), jit admitted", short_err(ve));
-                }
-            }
-        }
-    }
-
-    let elapsed = t0.elapsed().as_millis() as u64;
-    println!(
-        "{}",
-        json!({
-            "case": spec.name,
-            "category": spec.category,
-            "src_bytes": seed_bytes.len(),
-            "compile": format!("bombed({} blobs)", payloads.len()),
-            "compile_ms": elapsed,
-            "vm": format!("rej={vm_rejected}/adm={vm_admitted}"),
-            "vm_ms": 0,
-            "jit": format!("rej={jit_rejected}/adm={jit_admitted}"),
-            "jit_ms": 0,
-            "mismatch": parity_mismatches > 0,
-            "mismatch_detail": first_mismatch,
-        })
-    );
-    if parity_mismatches > 0 {
-        ExitCode::from(3)
-    } else {
-        ExitCode::SUCCESS
+    let main = match program.bind::<(), i64>("main") {
+        Ok(f) => f,
+        Err(err) => return Outcome::Bind(err.to_string()),
+    };
+    let mut actor = program.actor_with_limits(limits);
+    watchdog(&mut actor, 100);
+    match actor.call(main, ()) {
+        Ok(v) => Outcome::Value(v),
+        Err(e) => Outcome::Fault(e.kind(), e.to_string()),
     }
 }
 
-fn run_actor_trap_recovery(spec: &CaseSpec, source: &str) -> ExitCode {
-    let limits = RuntimeLimits {
-        max_stack_bytes: 8 * 1024 * 1024,
-        max_heap_bytes: TINY_HEAP,
-    };
-    let run_backend = |engine: Engine| -> Result<i64, String> {
-        let prog = engine.compile(source).map_err(|e| short_err(&e))?;
-        let mut actor = prog.actor_with_limits(limits);
-        let trap_fn = prog
-            .bind::<(i64,), i64>("trigger_trap")
-            .map_err(|e| short_err(&e))?;
-        let health_fn = prog
-            .bind::<(i64,), i64>("health_check")
-            .map_err(|e| short_err(&e))?;
-
-        let mut total = 0i64;
-        for kind in 0..6i64 {
-            let _wd = if kind == 5 {
-                let wd = actor.arm_watchdog();
-                Some(thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(60));
-                    wd.expire();
-                }))
-            } else {
-                None
-            };
-            let trap_res = actor.call(trap_fn, (kind,));
-            if trap_res.is_ok() {
-                return Err(format!("trap kind {kind} unexpectedly succeeded"));
-            }
-            // Immediately reuse the SAME actor for GC-allocating healthy work!
-            let ok = actor
-                .call(health_fn, (kind + 1,))
-                .map_err(|e| format!("post-trap-{kind} health_check failed: {}", short_err(&e)))?;
-            total += ok;
+fn bombard(source: &str, mode: &KbcMode, limits: RuntimeLimits) -> Run {
+    let vm = engine(limits, false)?;
+    let jit = engine(limits, true)?;
+    let seed = vm
+        .export_app_bytes(source)
+        .map_err(|e| format!("seed: {e:?}"))?;
+    for engine in [&vm, &jit] {
+        let result = load_and_run(engine, &seed, limits);
+        if result != Outcome::Value(62) {
+            return Err(format!("seed expected 62, got {result:?}"));
         }
-        Ok(total)
-    };
-
-    let vm_res = Engine::builder()
-        .with_runtime_limits(limits)
-        .build()
-        .map_err(|e| short_err(&e))
-        .and_then(&run_backend);
-    let jit_res = Engine::builder()
-        .with_jit()
-        .with_runtime_limits(limits)
-        .build()
-        .map_err(|e| short_err(&e))
-        .and_then(&run_backend);
-    let tiered_res = Engine::builder()
-        .with_tiered_jit()
-        .with_runtime_limits(limits)
-        .build()
-        .map_err(|e| short_err(&e))
-        .and_then(&run_backend);
-
-    let mismatch = vm_res != jit_res || vm_res != tiered_res;
-    let fmt_r = |r: &Result<i64, String>| match r {
-        Ok(v) => format!("ok({v})"),
-        Err(e) => format!("reject: {e}"),
-    };
-    println!(
-        "{}",
-        json!({
-            "case": spec.name,
-            "category": spec.category,
-            "compile": "ok(6 traps+recovery)",
-            "vm": fmt_r(&vm_res),
-            "jit": format!("eager={} tiered={}", fmt_r(&jit_res), fmt_r(&tiered_res)),
-            "mismatch": mismatch,
-        })
-    );
-    if mismatch {
-        ExitCode::from(3)
-    } else {
-        ExitCode::SUCCESS
     }
+    let blobs = build_kbc_payloads(&seed, mode);
+    let mut rejected = 0;
+    for (i, bytes) in blobs.iter().enumerate() {
+        let a = load_and_run(&vm, bytes, limits);
+        let b = load_and_run(&jit, bytes, limits);
+        if a != b
+            || ((matches!(mode, KbcMode::GarbageAndVarintBombs) || bytes.len() < seed.len())
+                && a != Outcome::Rejected)
+        {
+            return Err(format!("blob {i}: VM {a:?}, JIT {b:?}"));
+        }
+        rejected += usize::from(a == Outcome::Rejected);
+    }
+    Ok(format!("{} blobs, {rejected} rejected", blobs.len()))
 }
 
-fn run_tiered_jit_storm(spec: &CaseSpec, source: &str) -> ExitCode {
-    let limits = RuntimeLimits {
-        max_stack_bytes: 8 * 1024 * 1024,
-        max_heap_bytes: TINY_HEAP,
-    };
-    let vm_prog = match Engine::builder()
-        .with_runtime_limits(limits)
-        .build()
-        .and_then(|e| e.compile(source))
+fn recovery(engine: Engine, source: &str, limits: RuntimeLimits) -> Run {
+    let program = engine
+        .compile(source)
+        .map_err(|e| format!("compile: {e:?}"))?;
+    let mut actor = program.actor_with_limits(limits);
+    let trap = program
+        .bind::<(i64,), i64>("trigger_trap")
+        .map_err(|e| e.to_string())?;
+    let health = program
+        .bind::<(i64,), i64>("health_check")
+        .map_err(|e| e.to_string())?;
+    for (index, expected) in [OVERFLOW, DIV_ZERO, STACK, ARRAY, HEAP, CANCEL]
+        .iter()
+        .enumerate()
     {
-        Ok(p) => p,
-        Err(e) => {
-            println!(
-                "{}",
-                json!({"case": spec.name, "compile": format!("reject: {}", short_err(&e)), "vm": "skipped", "jit": "skipped"})
-            );
-            return ExitCode::SUCCESS;
+        if matches!(expected, Expected::Fault(Kind::Cancelled, _)) {
+            watchdog(&mut actor, 60);
         }
-    };
-    let tiered_prog = match Engine::builder()
+        let n = index as i64;
+        check(expected, actor.call(trap, (n,)))?;
+        check(
+            &Expected::Value(80 * (n + 1) + 1560),
+            actor.call(health, (n + 1,)),
+        )?;
+    }
+    Ok(format!(
+        "6 traps and recoveries, entries={}",
+        actor.jit_entries()
+    ))
+}
+
+fn tiered(source: &str, limits: RuntimeLimits) -> Run {
+    let vm = engine(limits, false)?
+        .compile(source)
+        .map_err(|e| format!("VM compile: {e:?}"))?;
+    let jit = Engine::builder()
         .with_tiered_jit()
         .with_runtime_limits(limits)
         .build()
         .and_then(|e| e.compile(source))
-    {
-        Ok(p) => p,
-        Err(e) => {
-            println!(
-                "{}",
-                json!({"case": spec.name, "compile": format!("reject: {}", short_err(&e)), "vm": "skipped", "jit": "skipped"})
-            );
-            return ExitCode::SUCCESS;
-        }
-    };
-
-    let mut vm_actor = vm_prog.actor_with_limits(limits);
-    let mut tiered_actor = tiered_prog.actor_with_limits(limits);
-    let vm_f = vm_prog.bind::<(i64,), i64>("work").expect("bind vm work");
-    let tiered_f = tiered_prog
-        .bind::<(i64,), i64>("work")
-        .expect("bind tiered work");
-
-    let mut sum_vm = 0i64;
-    let mut sum_tiered = 0i64;
-    let mut mismatch = false;
-    for round in 1..=400i64 {
-        if round == 100 || round == 200 {
-            thread::sleep(Duration::from_millis(25));
-        }
-        let rv = vm_actor.call(vm_f, (round,));
-        let rt = tiered_actor.call(tiered_f, (round,));
-        match (rv, rt) {
-            (Ok(a), Ok(b)) => {
-                sum_vm += a;
-                sum_tiered += b;
-                if a != b {
-                    mismatch = true;
-                    break;
-                }
+        .map_err(|e| format!("tiered compile: {e:?}"))?;
+    let mut a = vm.actor_with_limits(limits);
+    let mut b = jit.actor_with_limits(limits);
+    let f = vm.bind::<(i64,), i64>("work").map_err(|e| e.to_string())?;
+    let g = jit.bind::<(i64,), i64>("work").map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    for seed in 1i64.. {
+        let expected = Expected::Value(seed + 870 + 61 * (seed % 7));
+        check(&expected, a.call(f, (seed,)))?;
+        check(&expected, b.call(g, (seed,)))?;
+        if seed >= 400 {
+            if b.jit_entries() > 0 {
+                return Ok(format!("{seed} rounds, entries={}", b.jit_entries()));
             }
-            _ => {
-                mismatch = true;
-                break;
+            if start.elapsed() > Duration::from_secs(10) {
+                return Err("no tier-up".into());
             }
+            thread::yield_now();
         }
     }
-    let jit_entries = tiered_actor.jit_entries();
-    println!(
-        "{}",
-        json!({
-            "case": spec.name,
-            "category": spec.category,
-            "compile": "ok(400 rounds)",
-            "vm": format!("ok({sum_vm})"),
-            "jit": format!("ok({sum_tiered}, entries={jit_entries})"),
-            "mismatch": mismatch,
-        })
-    );
-    if mismatch {
-        ExitCode::from(3)
-    } else {
-        ExitCode::SUCCESS
-    }
+    unreachable!()
 }
 
-fn run_wrapping_mode_div_rem(spec: &CaseSpec, source: &str) -> ExitCode {
-    let limits = RuntimeLimits {
-        max_stack_bytes: 8 * 1024 * 1024,
-        max_heap_bytes: DEFAULT_HEAP,
-    };
-    let run_one = |jit: bool| -> Result<(i64, bool, bool), String> {
-        let mut b = Engine::builder()
-            .with_overflow_checks(false)
-            .with_runtime_limits(limits);
-        if jit {
-            b = b.with_jit();
-        }
-        let prog = b
-            .build()
-            .and_then(|e| e.compile(source))
-            .map_err(|e| short_err(&e))?;
-        let mut actor = prog.actor_with_limits(limits);
-        let wrap_f = prog
-            .bind::<(), i64>("wrap_ops")
-            .map_err(|e| short_err(&e))?;
-        let div_f = prog.bind::<(), i64>("min_div").map_err(|e| short_err(&e))?;
-        let rem_f = prog.bind::<(), i64>("min_rem").map_err(|e| short_err(&e))?;
-        let wrap_v = actor.call(wrap_f, ()).map_err(|e| short_err(&e))?;
-        let div_trapped = actor.call(div_f, ()).is_err();
-        let rem_trapped = actor.call(rem_f, ()).is_err();
-        Ok((wrap_v, div_trapped, rem_trapped))
-    };
-    let vm_r = run_one(false);
-    let jit_r = run_one(true);
-    let mismatch = vm_r != jit_r;
-    let fmt_r = |r: &Result<(i64, bool, bool), String>| match r {
-        Ok((w, d, m)) => format!("ok(w={w},div_t={d},rem_t={m})"),
-        Err(e) => format!("reject: {e}"),
-    };
-    println!(
-        "{}",
-        json!({
-            "case": spec.name,
-            "category": spec.category,
-            "compile": "ok(overflow=off)",
-            "vm": fmt_r(&vm_r),
-            "jit": fmt_r(&jit_r),
-            "mismatch": mismatch,
-        })
-    );
-    if mismatch {
-        ExitCode::from(3)
-    } else {
-        ExitCode::SUCCESS
+fn wrapping(source: &str, jit: bool, limits: RuntimeLimits) -> Run {
+    let b = Engine::builder()
+        .with_runtime_limits(limits)
+        .with_overflow_checks(false);
+    let p = if jit { b.with_jit() } else { b }
+        .build()
+        .and_then(|e| e.compile(source))
+        .map_err(|e| format!("compile: {e:?}"))?;
+    let mut actor = p.actor_with_limits(limits);
+    for (name, expected) in [
+        ("wrap_ops", Expected::Value(0)),
+        ("min_div", OVERFLOW),
+        ("min_rem", OVERFLOW),
+    ] {
+        let f = p.bind::<(), i64>(name).map_err(|e| e.to_string())?;
+        check(&expected, actor.call(f, ()))?;
     }
+    Ok(format!(
+        "wrapping and div/rem, entries={}",
+        actor.jit_entries()
+    ))
 }
 
-fn run_single_case(name: &str) -> ExitCode {
-    let cases = all_cases();
-    let Some(spec) = cases.into_iter().find(|c| c.name == name) else {
-        eprintln!("unknown torture case: {name}");
-        return ExitCode::from(2);
+fn run(spec: &CaseSpec) -> Run {
+    let limits = |max_heap_bytes| RuntimeLimits {
+        max_heap_bytes,
+        ..RuntimeLimits::default()
     };
     match &spec.kind {
         CaseKind::Source {
             build,
+            expected,
             max_heap_bytes,
             watchdog_ms,
-        } => run_source_case(spec, *build, *max_heap_bytes, *watchdog_ms),
+        } => {
+            let s = build();
+            let limits = limits(*max_heap_bytes);
+            if matches!(expected, Expected::Probe) {
+                let e = engine(limits, false)?;
+                return Ok(match e.compile(&s) {
+                    Err(err) => format!("compile: {err:?}"),
+                    Ok(_) => "compiled".into(),
+                });
+            }
+            let vm = run_source(&s, expected, limits, *watchdog_ms, false)
+                .map_err(|e| format!("VM: {e}"))?;
+            let jit = run_source(&s, expected, limits, *watchdog_ms, true)
+                .map_err(|e| format!("JIT: {e}"))?;
+            Ok(format!("VM {vm}, JIT {jit}"))
+        }
         CaseKind::KbcBombardment { build_seed, mode } => {
-            run_kbc_bombardment(spec, *build_seed, mode)
+            bombard(&build_seed(), mode, limits(TIGHT_HEAP))
         }
         CaseKind::Custom { build, scenario } => {
-            let source = build();
+            let s = build();
+            let limits = limits(TINY_HEAP);
             match scenario {
-                CustomScenario::ActorTrapRecovery => run_actor_trap_recovery(spec, &source),
-                CustomScenario::TieredJitStorm => run_tiered_jit_storm(spec, &source),
-                CustomScenario::WrappingModeDivRem => run_wrapping_mode_div_rem(spec, &source),
+                CustomScenario::ActorTrapRecovery => {
+                    let vm = recovery(engine(limits, false)?, &s, limits)?;
+                    let jit = recovery(engine(limits, true)?, &s, limits)?;
+                    let tiered = recovery(
+                        Engine::builder()
+                            .with_tiered_jit()
+                            .with_runtime_limits(limits)
+                            .build()
+                            .map_err(|e| e.to_string())?,
+                        &s,
+                        limits,
+                    )?;
+                    Ok(format!("VM {vm}, JIT {jit}, tiered {tiered}"))
+                }
+                CustomScenario::TieredJitStorm => tiered(&s, limits),
+                CustomScenario::WrappingModeDivRem => Ok(format!(
+                    "VM {}, JIT {}",
+                    wrapping(&s, false, limits)?,
+                    wrapping(&s, true, limits)?
+                )),
             }
         }
     }
+}
+
+fn probe(spec: &CaseSpec) -> bool {
+    matches!(
+        spec.kind,
+        CaseKind::Source {
+            expected: Expected::Probe,
+            ..
+        }
+    )
+}
+
+fn run_single_case(name: &str) -> ExitCode {
+    let _recording = observe::start();
+    let Some(spec) = all_cases().into_iter().find(|s| s.name == name) else {
+        return ExitCode::from(2);
+    };
+    let (status, mut detail, exit) = match run(spec) {
+        Ok(detail) => (
+            if probe(spec) { "PROBE" } else { "PASS" },
+            detail,
+            ExitCode::SUCCESS,
+        ),
+        Err(detail) => ("FAIL", detail, ExitCode::from(3)),
+    };
+    detail.truncate(detail.floor_char_boundary(700));
+    println!("{}", json!({"case":name,"status":status,"detail":detail}));
+    exit
 }
 
 fn save_repro(spec: &CaseSpec) {
@@ -668,24 +498,10 @@ fn save_repro(spec: &CaseSpec) {
 fn run_orchestrator(timeout_secs: u64, filter: Option<&str>, verbose: bool) -> ExitCode {
     let exe = env::current_exe().expect("current_exe");
     let timeout = Duration::from_secs(timeout_secs);
-    let cases = all_cases();
-    let mut crashes = 0usize;
-    let mut timeouts = 0usize;
-    let mut mismatches = 0usize;
-    let mut passed = 0usize;
-
-    println!(
-        "Running Kagari Adversarial Torture Suite ({} cases, timeout={}s/case, subprocess isolated)\n",
-        cases.len(),
-        timeout_secs
-    );
-    println!(
-        "{:<34} | {:<8} | {:>7} | {:<28} | {:<24} | {:<24}",
-        "CASE", "STATUS", "WALL", "COMPILE", "VM", "JIT"
-    );
-    println!("{}", "-".repeat(140));
-
-    for spec in cases {
+    let mut failed = 0;
+    let mut passed = 0;
+    let mut probes = 0;
+    for spec in all_cases() {
         if let Some(f) = filter
             && !spec.name.contains(f)
             && !spec.category.contains(f)
@@ -716,99 +532,47 @@ fn run_orchestrator(timeout_secs: u64, filter: Option<&str>, verbose: bool) -> E
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
 
-        if timed_out {
-            timeouts += 1;
-            save_repro(spec);
-            println!(
-                "{:<34} | {:<8} | {:>5}ms | KILLED after {}s (hang / O(2^n) / missing cancel poll) -> target/torture-failures/{}.kgr",
-                spec.name, "TIMEOUT", wall_ms, timeout_secs, spec.name
-            );
-            continue;
-        }
-
-        if !output.status.success() {
-            let code = output.status.code();
-            if code == Some(3) {
-                mismatches += 1;
-                save_repro(spec);
-                println!(
-                    "{:<34} | {:<8} | {:>5}ms | VM != JIT MISMATCH: {}",
-                    spec.name,
-                    "MISMATCH",
-                    wall_ms,
-                    stdout.trim()
-                );
+        let report = from_str::<Value>(&stdout).unwrap_or(Value::Null);
+        let detail = report["detail"].as_str().unwrap_or_default();
+        let expected = if probe(spec) { "PROBE" } else { "PASS" };
+        let valid = report["case"] == spec.name && !detail.is_empty();
+        let status = if timed_out {
+            "TIMEOUT"
+        } else if !output.status.success() {
+            if output.status.code() == Some(3) && valid && report["status"] == "FAIL" {
+                "FAIL"
             } else {
-                crashes += 1;
-                save_repro(spec);
-                let first_err = stderr
-                    .lines()
-                    .find(|l| {
-                        l.contains("panicked") || l.contains("overflow") || !l.trim().is_empty()
-                    })
-                    .unwrap_or("process crashed / aborted")
-                    .trim();
-                let clipped = if first_err.len() > 80 {
-                    &first_err[..80]
-                } else {
-                    first_err
-                };
-                println!(
-                    "{:<34} | {:<8} | {:>5}ms | exit={code:?} | {clipped}",
-                    spec.name, "CRASH!", wall_ms
-                );
+                "CRASH"
             }
-            continue;
-        }
-
-        passed += 1;
-        let last_line = stdout.lines().last().unwrap_or("");
-        if let Ok(v) = from_str::<Value>(last_line) {
-            let c = v["compile"].as_str().unwrap_or("-");
-            let vm = v["vm"].as_str().unwrap_or("-");
-            let jit = v["jit"].as_str().unwrap_or("-");
-            let clip = |s: &str, max: usize| -> String {
-                if s.len() > max {
-                    format!("{}..", &s[..max - 2])
-                } else {
-                    s.to_owned()
-                }
-            };
-            println!(
-                "{:<34} | {:<8} | {:>5}ms | {:<28} | {:<24} | {:<24}",
-                spec.name,
-                "SAFE",
-                wall_ms,
-                clip(c, 28),
-                clip(vm, 24),
-                clip(jit, 24),
-            );
-            if verbose
-                && (c.starts_with("reject:")
-                    || vm.starts_with("reject:")
-                    || jit.starts_with("reject:"))
-            {
-                println!("    detail: compile={c}");
-                if vm.starts_with("reject:") {
-                    println!("    detail: vm={vm}");
-                }
-                if jit.starts_with("reject:") {
-                    println!("    detail: jit={jit}");
-                }
-            }
+        } else if !valid || report["status"] != expected {
+            "INVALID"
         } else {
-            println!(
-                "{:<34} | {:<8} | {:>5}ms | {}",
-                spec.name, "SAFE", wall_ms, last_line
-            );
+            expected
+        };
+        let ok = status == expected;
+        if !ok {
+            failed += 1;
+            save_repro(spec);
+        } else if probe(spec) {
+            probes += 1;
+        } else {
+            passed += 1;
         }
+        let message = if !detail.is_empty() {
+            detail
+        } else {
+            stderr.trim()
+        };
+        let limit = if verbose || !ok { 700 } else { 112 };
+        println!(
+            "{:<38} {status:<8} {wall_ms:>6}ms {}",
+            spec.name,
+            &message[..message.floor_char_boundary(limit.min(message.len()))]
+        );
     }
-
-    println!(
-        "\nSummary: safe={passed}, crashes={crashes}, timeouts={timeouts}, mismatches={mismatches}"
-    );
-    if crashes > 0 || timeouts > 0 || mismatches > 0 {
-        ExitCode::from(1)
+    println!("Summary: passed={passed}, probes={probes}, failed={failed}");
+    if failed > 0 || passed + probes == 0 {
+        ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     }

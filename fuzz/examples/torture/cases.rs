@@ -2,13 +2,23 @@
 
 use std::fmt::Write as FmtWrite;
 
-use super::{CaseKind, CaseSpec, DEFAULT_HEAP, TIGHT_HEAP};
+use super::{
+    ARRAY, CaseKind, CaseSpec, DEFAULT_HEAP,
+    Expected::{self, Probe, Reject, Value},
+    HEAP, STACK, TIGHT_HEAP,
+};
 
-const fn src(name: &'static str, category: &'static str, build: fn() -> String) -> CaseSpec {
+const fn src(
+    expected: Expected,
+    name: &'static str,
+    category: &'static str,
+    build: fn() -> String,
+) -> CaseSpec {
     CaseSpec {
         name,
         category,
         kind: CaseKind::Source {
+            expected,
             build,
             max_heap_bytes: DEFAULT_HEAP,
             watchdog_ms: None,
@@ -18,112 +28,189 @@ const fn src(name: &'static str, category: &'static str, build: fn() -> String) 
 
 pub(crate) const CASES: &[CaseSpec] = &[
     // --- Parameter counts ---
-    src("params_255_scalar", "params", || gen_scalar_params(255)),
-    src("params_256_scalar", "params", || gen_scalar_params(256)),
-    src("params_1024_scalar", "params", || gen_scalar_params(1024)),
-    src("params_2048_scalar", "params", || gen_scalar_params(2048)),
-    src("params_4094_scalar", "params", || gen_scalar_params(4094)),
-    src("params_4095_scalar", "params", || gen_scalar_params(4095)),
-    src("params_4096_scalar", "params", || gen_scalar_params(4096)),
-    src("params_5000_scalar", "params", || gen_scalar_params(5000)),
-    src("params_300_refs", "params", || gen_ref_params(300)),
+    src(Value(254), "params_255_scalar", "params", || {
+        gen_scalar_params(255)
+    }),
+    src(Value(255), "params_256_scalar", "params", || {
+        gen_scalar_params(256)
+    }),
+    src(Value(1023), "params_1024_scalar", "params", || {
+        gen_scalar_params(1024)
+    }),
+    src(Value(2047), "params_2048_scalar", "params", || {
+        gen_scalar_params(2048)
+    }),
+    src(Value(4093), "params_4094_scalar", "params", || {
+        gen_scalar_params(4094)
+    }),
+    src(Probe, "params_4095_scalar", "params", || {
+        gen_scalar_params(4095)
+    }),
+    src(Probe, "params_4096_scalar", "params", || {
+        gen_scalar_params(4096)
+    }),
+    src(Probe, "params_5000_scalar", "params", || {
+        gen_scalar_params(5000)
+    }),
+    src(Value(299), "params_300_refs", "params", || {
+        gen_ref_params(300)
+    }),
     // --- Locals / register banks ---
-    src("locals_256_wide", "locals", || gen_many_locals(256)),
-    src("locals_1024", "locals", || gen_many_locals(1024)),
-    src("locals_4096", "locals", || gen_many_locals(4096)),
-    src("locals_66000_overflow", "locals", || {
+    src(Value(32640), "locals_256_wide", "locals", || {
+        gen_many_locals(256)
+    }),
+    src(Value(523776), "locals_1024", "locals", || {
+        gen_many_locals(1024)
+    }),
+    src(Probe, "locals_4096", "locals", || gen_many_locals(4096)),
+    src(Probe, "locals_66000_overflow", "locals", || {
         gen_many_locals(66_000)
     }),
     // --- Body size / jumps / CFG ---
-    src("huge_body_20k_stmts", "body", || gen_huge_body(20_000)),
-    src("long_jump_15k", "body", || gen_long_jump(15_000)),
-    src("long_jump_40k", "body", || gen_long_jump(40_000)),
-    src("huge_match_1500_arms", "body", || gen_huge_match(1500)),
-    src("huge_array_literal_4096", "body", || {
+    src(Value(79998), "huge_body_20k_stmts", "body", || {
+        gen_huge_body(20_000)
+    }),
+    src(Value(45000), "long_jump_15k", "body", || {
+        gen_long_jump(15_000)
+    }),
+    src(Probe, "long_jump_40k", "body", || gen_long_jump(40_000)),
+    src(Value(4498), "huge_match_1500_arms", "body", || {
+        gen_huge_match(1500)
+    }),
+    src(Value(4095), "huge_array_literal_4096", "body", || {
         gen_huge_array_literal(4096)
     }),
-    src("deep_call_chain_500", "body", || gen_deep_call_chain(500)),
-    src("diamond_cfg_32", "cfg", || gen_diamond_cfg(32)),
-    src("diamond_cfg_128", "cfg", || gen_diamond_cfg(128)),
+    src(Value(500), "deep_call_chain_500", "body", || {
+        gen_deep_call_chain(500)
+    }),
+    src(Value(225), "diamond_cfg_32", "cfg", || gen_diamond_cfg(32)),
+    src(Value(897), "diamond_cfg_128", "cfg", || {
+        gen_diamond_cfg(128)
+    }),
     // --- Aggregate & nominal types ---
-    src("struct_1024_fields", "types", || {
+    src(Value(1023), "struct_1024_fields", "types", || {
         gen_huge_struct(1024, false)
     }),
-    src("struct_4096_fields", "types", || {
+    src(Value(4095), "struct_4096_fields", "types", || {
         gen_huge_struct(4096, false)
     }),
-    src("struct_4097_fields_overflow", "types", || {
+    src(Probe, "struct_4097_fields_overflow", "types", || {
         gen_huge_struct(4097, false)
     }),
-    src("value_struct_512_fields", "types", || {
+    src(Value(511), "value_struct_512_fields", "types", || {
         gen_huge_struct(512, true)
     }),
-    src("value_struct_2048_fields", "types", || {
+    src(Value(2047), "value_struct_2048_fields", "types", || {
         gen_huge_struct(2048, true)
     }),
-    src("value_struct_4096_fields", "types", || {
+    src(Value(4095), "value_struct_4096_fields", "types", || {
         gen_huge_struct(4096, true)
     }),
-    src("value_struct_exp_bomb_14_live", "types", || {
+    src(Value(42), "value_struct_exp_bomb_14_live", "types", || {
         gen_value_struct_exp_bomb(14)
     }),
-    src("value_struct_exp_bomb_20_live", "types", || {
+    src(Value(42), "value_struct_exp_bomb_20_live", "types", || {
         gen_value_struct_exp_bomb(20)
     }),
-    src("value_struct_exp_bomb_30_live", "types", || {
+    src(HEAP, "value_struct_exp_bomb_30_live", "types", || {
         gen_value_struct_exp_bomb(30)
     }),
     src(
+        Reject("E0230", ""),
         "recursive_value_struct",
         "types",
         gen_recursive_value_struct,
     ),
-    src("enum_1024_variants", "types", || gen_huge_enum(1024)),
-    src("enum_4097_variants_overflow", "types", || {
+    src(Value(42), "enum_1024_variants", "types", || {
+        gen_huge_enum(1024)
+    }),
+    src(Probe, "enum_4097_variants_overflow", "types", || {
         gen_huge_enum(4097)
     }),
-    src("tuple_256_arity", "types", || gen_huge_tuple(256)),
-    src("tuple_4097_overflow", "types", || gen_huge_tuple(4097)),
+    src(Value(255), "tuple_256_arity", "types", || {
+        gen_huge_tuple(256)
+    }),
+    src(Probe, "tuple_4097_overflow", "types", || {
+        gen_huge_tuple(4097)
+    }),
     // --- Closures ---
-    src("closure_300_captures", "closure", || {
+    src(Value(44850), "closure_300_captures", "closure", || {
         gen_closure_captures(300)
     }),
-    src("closure_300_ref_captures", "closure", || {
+    src(Value(44850), "closure_300_ref_captures", "closure", || {
         gen_closure_ref_captures(300)
     }),
     // --- Type-system & monomorphization bombs ---
-    src("type_alias_bomb_24", "bomb", || gen_type_alias_bomb(24)),
-    src("cyclic_type_alias", "bomb", gen_cyclic_type_alias),
-    src("cyclic_trait_hierarchy", "bomb", gen_cyclic_trait_hierarchy),
-    src("generic_mono_bomb", "bomb", gen_generic_mono_bomb),
+    src(Reject("E0207", ""), "type_alias_bomb_24", "bomb", || {
+        gen_type_alias_bomb(24)
+    }),
+    src(
+        Reject("E0207", ""),
+        "cyclic_type_alias",
+        "bomb",
+        gen_cyclic_type_alias,
+    ),
+    src(
+        Reject("E0503", "trait assumption expansion"),
+        "cyclic_trait_hierarchy",
+        "bomb",
+        gen_cyclic_trait_hierarchy,
+    ),
+    src(
+        Reject("E0503", "instantiated type nodes"),
+        "generic_mono_bomb",
+        "bomb",
+        gen_generic_mono_bomb,
+    ),
     // --- Lexer / parser / nesting stress ---
-    src("deep_nesting_28_expr", "nesting", || gen_deep_nesting(28)),
-    src("deep_nesting_60_expr", "nesting", || gen_deep_nesting(60)),
-    src("long_add_chain_140", "nesting", || gen_long_add_chain(140)),
-    src("huge_ident_64kb", "lexer", || gen_huge_ident(65_536)),
-    src("huge_string_literal_8mb", "lexer", || {
+    src(Value(29), "deep_nesting_28_expr", "nesting", || {
+        gen_deep_nesting(28)
+    }),
+    src(
+        Reject("E0503", "parser nesting"),
+        "deep_nesting_60_expr",
+        "nesting",
+        || gen_deep_nesting(60),
+    ),
+    src(
+        Reject("E0503", "syntax tree depth"),
+        "long_add_chain_140",
+        "nesting",
+        || gen_long_add_chain(140),
+    ),
+    src(Value(42), "huge_ident_64kb", "lexer", || {
+        gen_huge_ident(65_536)
+    }),
+    src(Value(42), "huge_string_literal_8mb", "lexer", || {
         gen_huge_string_literal(8 * 1024 * 1024)
     }),
-    src("utf8_emoji_literal_1mb", "lexer", || {
+    src(Value(42), "utf8_emoji_literal_1mb", "lexer", || {
         gen_utf8_emoji_literal(250_000)
     }),
     // --- Runtime stack & heap OOM ---
     src(
+        STACK,
         "runtime_stack_overflow_vm_jit",
         "runtime",
         gen_stack_overflow,
     ),
-    src("runtime_fat_frame_stack_overflow", "runtime", || {
+    src(STACK, "runtime_fat_frame_stack_overflow", "runtime", || {
         gen_fat_frame_stack_overflow(128)
     }),
-    src("runtime_mega_frame_1024_overflow", "runtime", || {
+    src(STACK, "runtime_mega_frame_1024_overflow", "runtime", || {
         gen_fat_frame_stack_overflow(1024)
     }),
-    src("runtime_huge_array_oom", "runtime", gen_huge_array_oom),
+    src(
+        ARRAY,
+        "runtime_huge_array_oom",
+        "runtime",
+        gen_huge_array_oom,
+    ),
     CaseSpec {
         name: "runtime_heap_oom_loop",
         category: "runtime",
         kind: CaseKind::Source {
+            expected: HEAP,
             build: gen_heap_oom_loop,
             max_heap_bytes: TIGHT_HEAP,
             watchdog_ms: None,
