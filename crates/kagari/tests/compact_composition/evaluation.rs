@@ -184,6 +184,10 @@ enum Outcome {
 const OBSERVE: &str = "language/language_contract/observe-vector.kgr";
 
 #[rstest]
+#[case::collection_constructor("collection-constructor-traps", &["begin"], Outcome::Bounds)]
+#[case::collection_insertion("collection-insertion-traps", &["begin", "key", "value", "put", "key", "value", "put"], Outcome::Bounds)]
+#[case::collection_exit("collection-early-exit", &["begin", "item", "append", "item"], Outcome::Returned(42))]
+#[case::collection_repeat("collection-repeat", &["value", "count", "value", "count"], Outcome::Returned(42))]
 #[case::compound("assignment-evaluates-target-first", &["root","index","rhs"],Outcome::Returned(22))]
 #[case::plain("plain-assignment-evaluates-target-first", &["root","index","rhs"],Outcome::Returned(42))]
 #[case::nested("nested-location-evaluated-once", &["index","rhs"],Outcome::Returned(22))]

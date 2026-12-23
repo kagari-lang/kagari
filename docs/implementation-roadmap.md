@@ -5674,12 +5674,25 @@ load and staging targets. The [remaining small-input work](bytecode-size-and-loa
 is to locate the SDK and Runtime contribution to the Core and Host
 latency differences before changing caching or delivery policy.
 
-## Collection literal integration
+## Collection construction and large functions
 
-[Explicitly typed collection literals](collection-literals-plan.md) use four
-Core protocols and ordinary calls. CL01 and CL02 cover inference and compiler
-integration. CL03 checks behavior and cost independently of the native
-execution and resource policy tracks.
+[Typed literals](spec/collection-access.md#construction) use ordinary calls
+through four Core protocols. The [measurements](performance-baseline.md#typed-collection-literals-on-windows-x64)
+separate the cost of an extra Script call from the memory cost of staging
+an array. Keep explicit insertion semantics for arbitrary implementations,
+including callbacks, cancellation, partial effects and replacement across
+reload. There is no packed KBC column, public data handle or special Buffer
+initialization path. Revisit bulk construction only with separate evidence
+for the copy and a local ownership proof.
+
+The compiler follow-up belongs to the existing analysis owners. Reproduce
+10,000 pairs with identical inputs for a literal, repeated explicit calls
+and a pair array. Measure retained bytes and live slots per function before
+and after scalar CSE with a controlled pass comparison. Explicit calls hit
+the MIR budget at re-verification. The array fails earlier. Check the native
+SSA work budget separately for the 4,096-pair array. Preserve both guards.
+The focused source, stripped VM/JIT, split-package, KAPP and Windows AOT
+samples leave exhaustive platform and feature coverage to CI.
 
 ## Other queued designs
 

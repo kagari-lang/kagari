@@ -1,0 +1,38 @@
+use core::ops::{CollectionLiteral, FromElements};
+use std::io::print;
+use observe as test;
+
+static val MEMORY: [i32] = test::vector();
+
+pub fn committed() -> i32 {
+    MEMORY[0]
+}
+
+struct Log {}
+
+impl CollectionLiteral for Log {
+    fn begin_literal(hint: u64) -> Self {
+        print("begin");
+        MEMORY[0] = 42;
+        MEMORY[hint + 2u64];
+        Log {}
+    }
+}
+
+impl FromElements for Log {
+    type Element = i32;
+
+    fn append(self, item: i32) {
+        print("unexpected append");
+    }
+}
+
+fn main() {
+    val items =
+        Log::[
+            {
+                print("unexpected item");
+                1
+            },
+        ];
+}

@@ -1,0 +1,43 @@
+use core::future::Future;
+
+use core::ops::{CollectionLiteral, FromEntries};
+
+static var WRITES: i32 = 0;
+
+struct Tally {
+    var first: Weight,
+    var total: i32,
+}
+
+struct Weight {
+    val n: i32,
+}
+
+impl CollectionLiteral for Tally {
+    fn begin_literal(hint: u64) -> Self {
+        Tally { first: Weight { n: 0 }, total: hint as i32 }
+    }
+}
+
+impl FromEntries for Tally {
+    type Key = Weight;
+
+    type Value = i32;
+
+    fn put(self, key: Weight, value: i32) {
+        WRITES += 1;
+        if self.first.n == 0 {
+            self.first = key;
+        }
+        self.total = self.total * 10 + key.n + value;
+    }
+}
+
+pub fn writes() -> i32 {
+    WRITES
+}
+
+pub async fn build(input: Future<i32>) -> i32 {
+    val tally = Tally::[Weight { n: 1 }: 2, Weight { n: 4 }: input.await];
+    tally.total + 10 + tally.first.n
+}

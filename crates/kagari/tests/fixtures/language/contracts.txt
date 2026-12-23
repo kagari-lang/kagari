@@ -142,6 +142,10 @@ i32 language/iteration_traits/ordinary/returning_from_native_loop_does_not_block
 i32 language/iteration_traits/ordinary/short_circuit_terminals_share_progress_without_blocking_source_writes.kgr
 i32 language/iteration_traits/ordinary/string_cursors_use_iterable_adapters_without_prefetch.kgr
 evaluation language/language_contract/evaluation/assignment-evaluates-target-first.kgr
+evaluation language/language_contract/evaluation/collection-constructor-traps.kgr
+evaluation language/language_contract/evaluation/collection-early-exit.kgr
+evaluation language/language_contract/evaluation/collection-insertion-traps.kgr
+evaluation language/language_contract/evaluation/collection-repeat.kgr
 evaluation language/language_contract/evaluation/declaration-initializer-cancellation-preserves-earlier-write.kgr
 evaluation language/language_contract/evaluation/declaration-initializer-runs-once-including-ignored-fields.kgr
 evaluation language/language_contract/evaluation/declaration-initializer-trap-preserves-earlier-write.kgr

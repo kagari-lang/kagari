@@ -1528,6 +1528,22 @@ Neither is a library API inventory.
 
 ### Core traits and static declaration checks
 
+[Collection literals](spec/collection-access.md#construction) retain their
+written target as a type reference. HIR fingerprints include the form and
+ordered operand links, so an edit from `Dual::[a, b]` to `Dual::[a: b]`
+changes the operation. [Sema](../crates/kagari-sema/src/typeck/body/collections.rs)
+records one receiver and its checked constructor and optional insertion
+protocol per literal. Only reachable completed operands constrain the
+receiver. Selection is independent of the container name.
+
+[Lowering](../crates/kagari-compiler/src/source/lower/expr/collection.rs)
+keeps the receiver in one temporary and interleaves ordinary calls with
+evaluation. The existing liveness and suspension machinery retains that
+receiver and an evaluated key across an awaited value. Construction points
+at the target type and insertions at the item or entry. Repeat uses ordinary
+call completion. No intermediate array, pair object, privileged Buffer
+access or additional Compact instruction is needed for these operations.
+
 The 30 language roles refer to ordinary trait declarations in packaged Kagari
 source. Their signatures and documentation come from that source, not a Native
 registration or a generated view. The optional stdlib implements or re-exports

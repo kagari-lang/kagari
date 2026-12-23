@@ -311,7 +311,8 @@ and [signature inventory](standard-library-inventory.md).
 4. **Collection construction.** [Core array construction](../library/core/core/array.kgr)
    and `Vec::from_fn` create a distinct result per index when the callback
    constructs a fresh object. Repeating one reference aliases that object.
-   [Typed collection literals](collection-literals-plan.md) already have a plan.
+   [Typed collection literals](spec/collection-access.md#construction) use the
+   same shared-reference rule for `Vec::[value; count]`.
 5. **Callable, indexing, and control-flow asymmetries:**
    - Local `fn` is first-class, but module `fn` and `Some`/`Ok` constructors are
      not ([local_functions.rs](../crates/kagari-sema/src/typeck/body/local_functions.rs#L16-L39)).
