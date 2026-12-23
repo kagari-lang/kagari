@@ -35,7 +35,7 @@ impl FunctionLowerer<'_, '_> {
                 literal.push_str(" {}");
             }
             return Ok(Normal(
-                self.lower_constant(Constant::Str(literal), BuiltinType::String),
+                self.lower_constant(Constant::Str(literal), BuiltinType::String)?,
             ));
         }
 
@@ -66,7 +66,7 @@ impl FunctionLowerer<'_, '_> {
                 literal.push_str(": ");
             }
             parts.push(
-                this.lower_constant(Constant::Str(mem::take(&mut literal)), BuiltinType::String),
+                this.lower_constant(Constant::Str(mem::take(&mut literal)), BuiltinType::String)?,
             );
             parts.push(text);
             Ok(())
@@ -75,7 +75,7 @@ impl FunctionLowerer<'_, '_> {
             return Ok(Diverged);
         };
         let closing = if named { " }" } else { ")" };
-        parts.push(self.lower_constant(Constant::Str(closing.into()), BuiltinType::String));
-        Ok(Normal(self.join_string_parts(parts)))
+        parts.push(self.lower_constant(Constant::Str(closing.into()), BuiltinType::String)?);
+        Ok(Normal(self.join_string_parts(parts)?))
     }
 }

@@ -19,7 +19,7 @@ impl FunctionLowerer<'_, '_> {
         let Normal(elements) = self.lower_values(&elements)? else {
             return Ok(Diverged);
         };
-        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?)?;
         self.emit(Instruction::MakeTuple { dst, elements });
         Ok(Normal(dst))
     }
@@ -28,7 +28,7 @@ impl FunctionLowerer<'_, '_> {
         let Normal(elements) = self.lower_values(&elements)? else {
             return Ok(Diverged);
         };
-        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?)?;
         self.emit(Instruction::MakeArray {
             dst,
             element: self.array_element_type(expr_id)?,
@@ -55,7 +55,7 @@ impl FunctionLowerer<'_, '_> {
         let mut values = values.into_iter();
         let first = start.and_then(|_| values.next());
         let last = end.and_then(|_| values.next());
-        let dst = self.alloc_temp(ty.clone());
+        let dst = self.alloc_temp(ty.clone())?;
         self.emit(Instruction::MakeRange {
             dst,
             start: first,
@@ -116,7 +116,7 @@ impl FunctionLowerer<'_, '_> {
             }
         }
         let structure = owner.clone();
-        let dst = self.alloc_temp(ty);
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::MakeStruct {
             dst,
             structure,
@@ -160,7 +160,7 @@ impl FunctionLowerer<'_, '_> {
         if ty.is_never() {
             return Ok(self.diverge());
         }
-        let value = self.alloc_temp(self.planner.encode_type(&ty));
+        let value = self.alloc_temp(self.planner.encode_type(&ty))?;
         let slot = signature.slot;
         self.emit(Instruction::ReadAggregateField {
             dst: value,
@@ -183,7 +183,7 @@ impl FunctionLowerer<'_, '_> {
         };
         let ty = self.expr_semantic_type(expr_id)?;
         self.planner.verify_host_field(&checked.field, &ty, false)?;
-        let dst = self.alloc_temp(ty);
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::HostGetField {
             dst,
             receiver,
@@ -227,7 +227,7 @@ impl FunctionLowerer<'_, '_> {
         if ty.is_never() {
             return Ok(self.diverge());
         }
-        let dst = self.alloc_temp(ty);
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::ReadAggregateField { dst, base, field });
         Ok(Normal(Some(dst)))
     }
@@ -253,7 +253,7 @@ impl FunctionLowerer<'_, '_> {
         if ty.is_never() {
             return Ok(self.diverge());
         }
-        let dst = self.alloc_temp(ty);
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::ReadAggregateIndex { dst, base, index });
         Ok(Normal(Some(dst)))
     }

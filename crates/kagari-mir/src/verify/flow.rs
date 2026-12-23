@@ -6,7 +6,7 @@ use crate::{
     instruction::Instruction,
     verify::{
         Context, MirVerificationError, MirVerificationErrorKind as Error,
-        analysis::{Budget, try_capacity},
+        analysis::{Budget, scratch_row, try_capacity},
     },
 };
 
@@ -138,7 +138,7 @@ pub(super) fn initialize(
         },
         outputs,
     };
-    let mut state = vec![0; words];
+    let mut state = scratch_row(words, context)?;
     let mut visited = vec![false; function.blocks.len()];
     while let Some(index) = queue.pop_front() {
         queued[index] = false;

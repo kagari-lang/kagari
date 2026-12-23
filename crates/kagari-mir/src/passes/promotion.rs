@@ -72,7 +72,7 @@ impl Effort<'_, '_> {
     }
 }
 
-fn prepare(function: &MirFunction, effort: &mut Effort<'_, '_>) -> Result<Plan, Stop> {
+fn prepare(function: &mut MirFunction, effort: &mut Effort<'_, '_>) -> Result<Plan, Stop> {
     let tree = BlockDominance::compute(function.entry, &function.blocks, || effort.check())?;
     // SCCP can leave unreachable evidence blocks with uninitialized inputs.
     // Edge arity applies even to those blocks; never invent a filler value.
@@ -258,7 +258,7 @@ impl Plan {
 
     fn assign_ids(
         &mut self,
-        function: &MirFunction,
+        function: &mut MirFunction,
         effort: &mut Effort<'_, '_>,
     ) -> Result<(), Stop> {
         // Close aliases in the original namespace before recycling any IDs.
@@ -286,7 +286,10 @@ impl Plan {
         }
         // Never widen the verifier's dense per-point or per-block bitsets.
         let words = |temps: usize| (temps + function.locals.len()).div_ceil(64);
-        if next > usize::from(u16::MAX) || words(next) > words(base) {
+        if next > u32::MAX as usize - function.locals.len()
+            || words(next) > words(base)
+            || function.temps.try_reserve(next - base).is_err()
+        {
             return Err(Stop::Skip);
         }
         for value in self.aliases.iter_mut().flatten() {

@@ -25,12 +25,12 @@ impl FunctionLowerer<'_, '_> {
         }
         let upcast = plan.construction.is_none() || plan.source != plan.target;
         if let Some(target) = plan.construction {
-            let dst = self.alloc_temp(Ty::interface(plan.source.clone()));
+            let dst = self.alloc_temp(Ty::interface(plan.source.clone()))?;
             self.emit(Instruction::MakeInterface { dst, value, target });
             value = dst;
         }
         if upcast {
-            let dst = self.alloc_temp(Ty::interface(plan.target.clone()));
+            let dst = self.alloc_temp(Ty::interface(plan.target.clone()))?;
             self.emit(Instruction::UpcastInterface {
                 dst,
                 value,

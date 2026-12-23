@@ -285,8 +285,8 @@ impl FunctionLowerer<'_, '_> {
                 ))?;
                 let start_ty = start.ty();
                 let end_ty = end.ty();
-                let start = self.lower_typed_constant(lower_scalar(start), start_ty);
-                let end = self.lower_typed_constant(lower_scalar(end), end_ty);
+                let start = self.lower_typed_constant(lower_scalar(start), start_ty)?;
+                let end = self.lower_typed_constant(lower_scalar(end), end_ty)?;
                 for (op, bound) in [
                     (BinaryOp::Ge, start),
                     (
@@ -298,7 +298,7 @@ impl FunctionLowerer<'_, '_> {
                         end,
                     ),
                 ] {
-                    let cond = self.alloc_builtin(BuiltinType::Bool);
+                    let cond = self.alloc_builtin(BuiltinType::Bool)?;
                     self.emit(Instruction::Binary {
                         dst: cond,
                         op,
@@ -322,8 +322,8 @@ impl FunctionLowerer<'_, '_> {
                     "literal pattern failure continuation",
                 ))?;
                 let ty = scalar.ty();
-                let literal = self.lower_typed_constant(lower_scalar(scalar), ty);
-                let cond = self.alloc_builtin(BuiltinType::Bool);
+                let literal = self.lower_typed_constant(lower_scalar(scalar), ty)?;
+                let cond = self.alloc_builtin(BuiltinType::Bool)?;
                 self.emit(Instruction::Binary {
                     dst: cond,
                     op: BinaryOp::Eq,
@@ -354,12 +354,12 @@ impl FunctionLowerer<'_, '_> {
                     }
                     let index = i32::try_from(index)
                         .map_err(|_| MirLoweringError::MissingBinding("tuple pattern index"))?;
-                    let index = self.lower_constant(Constant::I32(index), BuiltinType::I32);
+                    let index = self.lower_constant(Constant::I32(index), BuiltinType::I32)?;
                     let ty_concrete = self.semantic_type(ty)?;
                     if ty_concrete.is_never() {
                         return Ok(self.diverge());
                     }
-                    let field = self.alloc_temp(ty_concrete);
+                    let field = self.alloc_temp(ty_concrete)?;
                     self.emit(Instruction::ReadAggregateIndex {
                         dst: field,
                         base: value,
@@ -467,7 +467,7 @@ impl FunctionLowerer<'_, '_> {
                     }
 
                     let semantic = self.semantic_type(&binding.ty)?;
-                    let merged = self.alloc_temp(semantic);
+                    let merged = self.alloc_temp(semantic)?;
                     canonical.insert(binding.name.clone(), merged);
                     bindings.push(PatternBinding {
                         binding,
@@ -586,7 +586,7 @@ impl FunctionLowerer<'_, '_> {
             let local = self.alloc_local(binding.name, semantic.clone(), binding.span, carrier);
             self.locals.insert(binding.id, local);
             let value = if carrier.is_some() {
-                let cell = self.alloc_carried_temp(semantic, carrier);
+                let cell = self.alloc_carried_temp(semantic, carrier)?;
                 self.emit(Instruction::MakeCell { dst: cell, value });
                 cell
             } else {

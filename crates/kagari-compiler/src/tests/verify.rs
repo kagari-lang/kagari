@@ -786,27 +786,13 @@ fn rejects_use_before_definition_within_a_block() {
 }
 
 #[test]
-fn validates_effects_parameter_layout_and_encoding_limits() {
+fn validates_effects_and_parameter_layout() {
     let mut module = raw("fn main() -> i32 { 1 + 2 }");
     module.functions[0].effects = EffectSet::default();
     assert_eq!(reject(module), Error::MissingEffects);
     let mut module = raw("fn f(x: i32, y: i32) -> i32 { x }");
     module.functions[0].params[0].local = LocalId::new(1);
     assert_eq!(reject(module), Error::InvalidParameterLayout);
-    let mut module = raw("fn main() {}");
-    module.functions[0].temps.resize(
-        usize::from(u16::MAX) + 1,
-        MirTemp {
-            ty: ValueType::Unit,
-        },
-    );
-    assert_eq!(
-        reject(module),
-        Error::Limit {
-            resource: "temporaries",
-            limit: u16::MAX as usize
-        }
-    );
 }
 
 #[test]

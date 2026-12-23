@@ -1504,162 +1504,62 @@ at the responsible stage. Never relax a safety check to hit a number.
 
 #### Large functions and declaration limits
 
-**Baseline `08d26683d`.** Preserve program behavior and keep the
-1M integration workload unchanged. Start with the affected cases in the
-[existing example](../fuzz/examples/torture/main.rs). Owner tests can
-proceed independently. Reduce analysis work in step 3 before lifting the
-temporary count limit in step 4. Use [quick measurements](#quick-measurements)
-at each step.
+The [compiler and verifier](architecture.md) own logical frame and signature
+bounds. The [debugger](spec/debugger.md#safe-debug-points) defines Release
+inspection. Invalidate previous source products when upgrading. CLI toolchain
+identity includes the compiler executable and SDK hosts supply their own
+compiler identity.
 
-1. **Check expected outcomes.** Today `SAFE` includes a rejected program
-   with both executions skipped. Use existing case definitions, child
-   isolation, timeout and JSON. Fail the campaign on an empty selection,
-   setup failure or missing, malformed or misidentified child result.
-   For fixed cases require the expected result or error at the right stage,
-   including each trap and recovery on one Actor. Check that a wrong
-   fault and an unexpected rejection each fail the parent. For KBC require
-   the valid seed to run and known framing errors to fail admission.
-   Compare admission, binding, values and fault kinds for mutations.
-   Report exploratory limits separately. Require exact results for the
-   two capacity probes below as each fix lands. Only claim GC or native
-   execution when observed.
-   Use [bounded polling](../crates/kagari/tests/sdk.rs) for tier-up.
-
-2. **Diagnose signature limits at their owner.** The [named check](../crates/kagari-exec/src/exec_types/named/verify.rs)
-   classifies a private function with 5,000 parameters as `Invalid`.
-   Return `Limit` there. MIR already forwards it. Keep cancellation and
-   malformed ABI errors distinct. At [source compilation](../crates/kagari/src/engine/source/compilation.rs)
-   reuse [CompileLimitExceeded](../crates/kagari-compiler/src/source/lower.rs)
-   before the error becomes text. Assert resource, limit and declaration
-   span through `Engine::compile`.
-   [F7](spec/bytecode/encoding.md#limits-and-invalidation) separately bounds
-   the [encoded function type](../crates/kagari-bytecode/src/wire/types.rs).
-   Its root, scalar result and 4,094 scalar parameters fill 4,096 nodes.
-   Check 4,094 and 4,095 scalar parameters. Replace one of 4,094 with
-   an array to cross the same bound. Compare source, KBC export and
-   [patchable installation](../crates/kagari-runtime/src/code/slots.rs).
-   Report the expanded size constraint where the complete type is needed.
-   Reuse existing size accounting including repeated edges. Keep independent
-   reader checks. Avoid a second walk in Sema or a language arity cap.
-
-3. **Omit local watches from Release source builds.** This changes
-   observable tooling behavior. Update the [debugger contract](spec/debugger.md#safe-debug-points)
-   before implementation. A named local, parameter or capture in a newly
-   compiled Release body is unavailable to both running and parked watches.
-   Keep fault, call, backtrace and cancellation origins, stepping at surviving
-   points, reflection and reload identities. Keep `None` and `Debug` local
-   inspection, including initialization, shadowing and edge copies.
-   Use the existing [optimization level](../crates/kagari-mir/src/passes.rs)
-   without another flag or profile.
-
-   * **Remove work at the producer.** Skip [local visibility](../crates/kagari-mir/src/verify/analysis.rs)
-     during initial Release verification and after edits or optimization.
-     Skip [Watch construction and observation](../crates/kagari-compiler/src/bytecode/compact_emit/debug.rs)
-     during emission. Delete Release-only demand comparisons and range
-     handling. Keep lexical inputs required by other passes, structural
-     validation, definite initialization, executable liveness, roots,
-     suspension checks, cancellation and resource accounting.
-   * **Preserve independent consumers.** Use the existing empty [F6 watch
-     list](spec/bytecode/encoding.md#optional-sections). Verify supplied KBC
-     watches as today, including malformed metadata handling. Invalidate
-     affected cached outputs. Compare fresh and reused Release builds.
-     Extend the [parked task test](../crates/kagari/tests/async_facade/scheduling.rs)
-     to require an unavailable Release `payload` and the original values
-     under `None` and `Debug`. Keep step, GC and reload assertions. Check
-     an active local and a fault location with the same source across levels.
-   * **Measure before further changes.** Require `locals_1024` and
-     `locals_4096` to return 523,776 and 8,386,560 in Release through VM,
-     actual JIT and reloaded KBC. Compare `mir.analysis_work`,
-     `mir.retained_bytes`, peak memory and build time with budgets unchanged.
-     Proceed to step 4 once these pass.
-
-   **Conditional work for steps 3–4.** Change point storage only if scans
-   or retained sets still block either workload. [Slot allocation](../crates/kagari-compiler/src/bytecode/compact_emit/liveness.rs)
-   already uses block boundaries and operands. Migrate affected await,
-   root and diagnostic queries before deleting any interior snapshots.
-   Reuse the existing backward transfer without replay per point. The
-   [rustc MIR guide](https://rustc-dev-guide.rust-lang.org/mir/dataflow.html)
-   (rolling edition) separates fixed points from point queries. Kagari
-   requires [exact facts](../crates/kagari-compiler/src/tests/analysis.rs)
-   on the verified revision. Only replace the [dense snapshot rejection](../crates/kagari-mir/src/verify/tests.rs)
-   if its allocation disappears, retaining independent exhaustion coverage.
-
-4. **Separate virtual temporaries from physical slots.** [TempId](../crates/kagari-mir/src/ids.rs)
-   is already u32. Before removing the [65,535 temporary check](../crates/kagari-mir/src/verify.rs),
-   check ID construction, combined slot offsets, pass growth and fallible
-   allocation. Keep [locals](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs)
-   plus [outgoing slots](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs)
-   within 65,535 per bank. Replace only the [obsolete count assertion](../crates/kagari-compiler/src/tests/verify.rs).
-   Require `long_jump_40k` to return 120,000 with reuse. Check dedicated
-   slots fail at the actual bank limit. Under the [scale plan](native-execution-architecture-design.md#large-project-acceptance)
-   check the emitted program and equivalent independent and split KBC
-   through VM and actual JIT. Test physical bank boundaries separately
-   with independent KBC at the limit and one slot over. Record stage
-   costs, peak memory and any blocker.
-
-**Step 1 locally checked.** The Release torture campaign at this step
-reported 73 passes and nine separate capacity probes. Temporary wrong
-fault, unexpected rejection, wrong child name and empty selection controls
-all failed the parent. Review added mandatory rejection of every truncated
-seed and resource checks for shared E0503 diagnostics. The generic expansion
-case hit instantiated type nodes first. Affected filters passed after
-correcting that expectation. An eager engine can fall back to the VM.
-Report the observed entry count. Structure, formatting, workspace and
-verification-example Clippy and diff checks passed.
-
-**Step 2 locally checked.** Named declarations share the vector bound
-between lowering with a span and independent validation. The writer
-reports the owner of the expanded signature. Patchable installation maps
-this structured cause back to the candidate on failure only. No new
-restriction applies to a path that never encodes a full signature.
-Nine Release parameter cases passed. Focused SDK, independent declaration
-and repeated type edge tests passed, including a nested array at unchanged
-arity. Review extended the writer to native imports and interface views
-and added the independent declaration test. Structure, formatting,
-workspace Clippy and diff checks passed.
-
-**Step 3 locally checked.** Both required locals cases returned their
-expected values on VM, actual JIT and reloaded KBC. Compared with step 2
-on the machine below, one fresh process per case with KAGARI_OBSERVE
-before adding the KBC round trip gave these totals over successful MIR
-analyses at 1,024 locals. Work fell from 3,769,964 to 1,327,914 and
-retained bytes from 11,010,744 to 9,786,752 at 16,394 reachable points.
-Sampled process peak working set fell from 35.4 to 33.6 MB. VM / JIT
-build times including installation were 97 / 109 and 40 / 44 ms. At
-4,096 locals a compile-only probe went from rejection (108.7 MB peak)
-to success (99.5 MB, 10,520,133 work, 77,573,824 cumulative bytes).
-Separate VM / JIT builds took 287 / 343 ms and calls 91 / 62 us.
-Concurrent builds make these timings unsuitable for speedup estimates.
-
-Focused MIR, compiler, debugger, reload and incremental fresh versus
-reused delivery tests passed after updating two outdated watch expectations.
-CLI toolchain identity includes the compiler executable. SDK hosts must
-change their supplied compiler identity when upgrading. Review corrected
-emission Rustdoc. Structure, formatting, workspace Clippy and diff checks passed.
-
-**Evidence for step 3.** An isolated Release probe on `08d26683d` used
-the [same locals generator](../fuzz/examples/torture/cases.rs), with origins,
-executable liveness and slot reuse unchanged. Compare normal compilation,
-skipping only Watch emission, and also skipping MIR visibility computation.
-At 4,096 locals the first two reached the 64 MiB retained payload limit.
-The third returned 8,386,560 on VM, actual JIT and VM after KBC reload.
-At 1,024 locals the median `Engine::compile` time including installation
-fell from 41.83 to 38.96 ms with both costs removed. Both packages were
-31,508 bytes. No consistent warm execution gain appeared.
+**Remaining cost.** Include the 15k and 40k long branches in the
+[eager JIT investigation](#scale-and-sustained-operation). In the 40k case,
+the initial 65,535 temporary rejection hid a second limit of 100 million
+MIR analysis work units. Updating small live sets directly removed enough
+row scans to pass with unchanged budgets. Eager native definition now
+dominates. The following single samples separate compilation including
+installation from calls. They do not establish a portable capacity limit.
 
 Windows x64, i9-12900K, rustc 1.100.1, Cargo release, default parallelism,
-`kagari-syntax-fuzz` with `verification`. For the 1,024 comparison use 11
-shuffled fresh processes per side, warmed binaries and a fresh Engine
-outside the timer. Check results after timing. This probe did not measure
-peak memory, attached observation, parked tasks or the 1M workload.
+warmed binaries, fresh process per case, first VM then JIT. Build with
+`cargo build --release -p kagari-syntax-fuzz --features verification --example torture`.
+Use [the example](../fuzz/examples/torture/main.rs) with `--case long_jump_40k`
+and a fresh `KAGARI_OBSERVE` path. Sample PeakWorkingSet64 for the whole
+child. Work and retained counters sum completed analyses across builds.
 
-Leave parser depth, declaration widths, Host limits and formats unchanged.
-Field and variant diagnostics still expose [private record limits](../crates/kagari-exec/src/exec_types/verify/private_types.rs).
+* Source returned 120,000 in VM and actual JIT. VM build and call took
+  679 ms and 124 us. Export took 661 ms, reloading and running the
+  383,378-byte KBC took 7.98 ms. JIT build took 18.77 s including 17.70 s
+  in `jit.define`, the call 83 us. Peak working set was 6.50 GB.
+* An independent source-free control used 40,000 AddI64 operations, two
+  forward long branches and a backedge in a 40,019-word body. In the
+  `kagari` release `compact_jit` test target with `jit`, single and split
+  packages both returned 120,000 on VM and native execution. Omitting the
+  dependency failed. Verification and packing took 5.7 ms, reading took
+  6–7 ms, VM linking under 1 ms and JIT linking 16.15–16.16 s. Calls
+  including runtime creation took 115–134 us and 62–70 us respectively.
+  Both processes peaked at 6.47 GB. This isolates the cost from source
+  analysis. The precise cause inside native compilation is still open.
+* With the same locals generator before adding KBC reload, skipping Release
+  visibility and watches reduced 1,024-local MIR work from 3,769,964 to
+  1,327,914 and cumulative retained bytes from 11.01 to 9.79 MB. Process
+  peak changed from 35.4 to 33.6 MB. At 4,096 locals a compile-only probe
+  went from rejection at 64 MiB retained per function to success, with
+  process peaks of 108.7 and 99.5 MB. The final VM, actual JIT and reloaded
+  KBC returned 523,776 and 8,386,560 at these sizes.
+
+The local campaign had 78 checked outcomes and four distinct exploratory
+rejections, with no failed checks. The default child timeout is now 60 s
+to accommodate eager JIT installation. The focused compiler and verifier
+tests covered inline spill and recovery above u16, dense exhaustion, and
+dedicated slot failure. Independent KBC with 65,534 locals plus one outgoing
+slot per bank passed and returned 42 on VM and actual JIT. One extra slot
+in either bank failed verification. Structure, formatting, workspace and
+example Clippy, and diff checks passed. No 32-bit capacity claim is made.
+
+**Open diagnostics.** The 66,000-local probe still reports a MIR limit.
+Fields and variants still expose
+[private record limits](../crates/kagari-exec/src/exec_types/verify/private_types.rs).
 Wide tuples can lose detail at [admission](../crates/kagari-compiler/src/source/admission.rs).
-Keep these diagnostic gaps separate from the signature fix. Route
-`long_jump_15k` to the [existing JIT investigation](#scale-and-sustained-operation).
-Its JIT timer includes engine creation, a second compilation and execution.
-Separate these costs before changing policy. Full matrices stay in CI.
+The 1M workload was unchanged. Full platform and backend matrices remain in CI.
 
 #### Cross-package reuse after an exact miss
 

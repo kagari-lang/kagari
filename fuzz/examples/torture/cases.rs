@@ -84,7 +84,9 @@ pub(crate) const CASES: &[CaseSpec] = &[
     src(Value(45000), "long_jump_15k", "body", || {
         gen_long_jump(15_000)
     }),
-    src(Probe, "long_jump_40k", "body", || gen_long_jump(40_000)),
+    src(Capacity(120_000), "long_jump_40k", "body", || {
+        gen_long_jump(40_000)
+    }),
     src(Value(4498), "huge_match_1500_arms", "body", || {
         gen_huge_match(1500)
     }),

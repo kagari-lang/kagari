@@ -73,9 +73,9 @@ impl FunctionLowerer<'_, '_> {
                 .expression_type(expr_id)
                 .ok_or(MirLoweringError::MissingExprType(expr_id))?;
             let future = self.semantic_type(&ty)?;
-            return Ok(self.make_future(function, captures, future));
+            return self.make_future(function, captures, future);
         }
-        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?)?;
         self.emit(Instruction::MakeClosure {
             dst,
             function,
@@ -95,15 +95,18 @@ impl FunctionLowerer<'_, '_> {
         Ok(Normal(values))
     }
 
-    pub(super) fn join_string_parts(&mut self, elements: ValueBuffer) -> MirValue {
+    pub(super) fn join_string_parts(
+        &mut self,
+        elements: ValueBuffer,
+    ) -> Result<MirValue, MirLoweringError> {
         let element = Ty::builtin(BuiltinType::String);
-        let array = self.alloc_temp(Ty::array(Box::new(element.clone())));
+        let array = self.alloc_temp(Ty::array(Box::new(element.clone())))?;
         self.emit(Instruction::MakeArray {
             element,
             dst: array,
             elements,
         });
-        let separator = self.lower_constant(Constant::Str(String::new()), BuiltinType::String);
+        let separator = self.lower_constant(Constant::Str(String::new()), BuiltinType::String)?;
         self.emit_intrinsic(RuntimePrimitive::StringPartsJoin, &[array, separator])
     }
 
@@ -191,10 +194,10 @@ impl FunctionLowerer<'_, '_> {
     ) -> Lowered<Option<MirValue>> {
         let value = match kind {
             CheckedExprKind::Constant(ScalarValue::Unit) => {
-                return Ok(Normal(self.implicit_unit(demand)));
+                return Ok(Normal(self.implicit_unit(demand)?));
             }
             CheckedExprKind::Constant(value) => Ok(Normal(
-                self.lower_typed_constant(lower_scalar(value), self.semantic_type(ty)?),
+                self.lower_typed_constant(lower_scalar(value), self.semantic_type(ty)?)?,
             )),
             CheckedExprKind::Read(binding) => self.lower_binding(binding).map(Normal),
             CheckedExprKind::FunctionValue {
@@ -205,7 +208,7 @@ impl FunctionLowerer<'_, '_> {
                 let arguments =
                     self.planner
                         .arguments(&arguments, &self.instance.substitution, span)?;
-                let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+                let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?)?;
                 let instruction =
                     self.planner
                         .function_value(dst, &declaration, arguments, span)?;
@@ -222,7 +225,7 @@ impl FunctionLowerer<'_, '_> {
                 Ok(Normal(self.lower_typed_constant(
                     lower_scalar(value),
                     self.semantic_type(ty)?,
-                )))
+                )?))
             }
             CheckedExprKind::Call(call) | CheckedExprKind::Format { call, .. } => {
                 return self.lower_call(expr_id, call, demand);
@@ -255,7 +258,7 @@ impl FunctionLowerer<'_, '_> {
                                 span: self.expression_span(expr_id),
                             },
                         )?;
-                        let dst = self.alloc_temp(self.semantic_type(ty)?);
+                        let dst = self.alloc_temp(self.semantic_type(ty)?)?;
                         self.emit(Instruction::MakeClosure {
                             dst,
                             function,
@@ -275,7 +278,7 @@ impl FunctionLowerer<'_, '_> {
                 let (_, result) = conversion
                     .contract()
                     .ok_or(MirLoweringError::MissingBinding("numeric cast"))?;
-                let dst = self.alloc_temp(result);
+                let dst = self.alloc_temp(result)?;
                 self.emit(Instruction::Convert {
                     dst,
                     src,
@@ -351,7 +354,7 @@ impl FunctionLowerer<'_, '_> {
                 if !negate {
                     return Ok(Normal(Some(equal)));
                 }
-                let dst = self.alloc_builtin(BuiltinType::Bool);
+                let dst = self.alloc_builtin(BuiltinType::Bool)?;
                 self.emit(Instruction::Unary {
                     dst,
                     op: UnaryOp::Not,
@@ -407,7 +410,7 @@ impl FunctionLowerer<'_, '_> {
                 } else {
                     fields
                 };
-                let dst = self.alloc_temp(self.semantic_type(ty)?);
+                let dst = self.alloc_temp(self.semantic_type(ty)?)?;
                 self.emit(Instruction::MakeEnum {
                     dst,
                     enumeration: self.expr_nominal_instance(expr_id)?,
@@ -417,7 +420,7 @@ impl FunctionLowerer<'_, '_> {
                 Ok(Normal(dst))
             }
             CheckedExprKind::Tuple(elements) if elements.is_empty() => {
-                return Ok(Normal(self.implicit_unit(demand)));
+                return Ok(Normal(self.implicit_unit(demand)?));
             }
             CheckedExprKind::Tuple(elements) => self.lower_tuple(expr_id, elements),
             CheckedExprKind::Array(elements) => self.lower_array(expr_id, elements),
@@ -425,7 +428,7 @@ impl FunctionLowerer<'_, '_> {
                 let Normal(values) = self.lower_values(&[value, count])? else {
                     return Ok(Diverged);
                 };
-                let dst = self.alloc_temp(self.semantic_type(ty)?);
+                let dst = self.alloc_temp(self.semantic_type(ty)?)?;
                 self.emit(Instruction::RepeatArray {
                     element: self.array_element_type(expr_id)?,
                     dst,
@@ -443,7 +446,7 @@ impl FunctionLowerer<'_, '_> {
                 let Normal(elements) = self.lower_values(&parts)? else {
                     return Ok(Diverged);
                 };
-                Ok(Normal(self.join_string_parts(elements)))
+                Ok(Normal(self.join_string_parts(elements)?))
             }
             CheckedExprKind::Await { future } => return self.lower_await(expr_id, future, demand),
             CheckedExprKind::Propagate { value, protocol } => {

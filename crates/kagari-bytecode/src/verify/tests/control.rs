@@ -121,3 +121,27 @@ fn a_local_initialized_on_only_one_branch_is_not_readable_at_the_join() {
         })
     );
 }
+
+#[test]
+fn each_bank_includes_its_outgoing_window_at_the_encoding_limit() {
+    let cancel = CancellationToken::default();
+    let mut program = fixture(&[], &[], BuiltinType::Unit);
+    let body = &mut program.functions[0];
+    body.scalars = vec![SlotType::Value(Ty::builtin(BuiltinType::I32)); 65_534];
+    body.refs = vec![SlotType::Value(Ty::builtin(BuiltinType::String)); 65_534];
+    body.max_out_scalars = 1;
+    body.max_out_refs = 1;
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    let admitted = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    for bank in [SlotBank::Scalar, SlotBank::Ref] {
+        let mut invalid = admitted.program().clone();
+        match bank {
+            SlotBank::Ref => invalid.functions[0].max_out_refs += 1,
+            SlotBank::Scalar => invalid.functions[0].max_out_scalars += 1,
+        }
+        assert_matches!(
+            VerifiedCompactProgram::new(invalid, &cancel),
+            Err(VerifyError::Limit("compact slot bank"))
+        );
+    }
+}

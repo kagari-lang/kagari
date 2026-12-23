@@ -56,7 +56,7 @@ impl FunctionLowerer<'_, '_> {
             ),
             _ => return Err(MirLoweringError::MissingBinding("built-in ordering domain")),
         };
-        let dst = self.alloc_temp(self.semantic_type(&result)?);
+        let dst = self.alloc_temp(self.semantic_type(&result)?)?;
         let join = self.new_block();
         for (operation, variant) in [(BinaryOp::Lt, 0), (BinaryOp::Gt, 2), (BinaryOp::Eq, 1)] {
             // Only floating-point comparison can be unordered. Integers and
@@ -66,7 +66,7 @@ impl FunctionLowerer<'_, '_> {
                 self.jump_with_arguments(join, &[(dst, equal)]);
                 break;
             }
-            let cond = self.alloc_builtin(BuiltinType::Bool);
+            let cond = self.alloc_builtin(BuiltinType::Bool)?;
             self.emit(Instruction::Binary {
                 dst: cond,
                 op: operation,
@@ -104,7 +104,7 @@ impl FunctionLowerer<'_, '_> {
         ordering: Option<&Ty>,
     ) -> Result<MirValue, MirLoweringError> {
         let join = self.new_block();
-        let dst = self.alloc_builtin(BuiltinType::I32);
+        let dst = self.alloc_builtin(BuiltinType::I32)?;
         let ranks = if ordering.is_some() { 3 } else { 2 };
         for rank in 0..ranks {
             let next = if rank + 1 == ranks {
@@ -130,7 +130,7 @@ impl FunctionLowerer<'_, '_> {
                 self.switch_to_block(selected);
                 Some(next)
             };
-            let ordinal = self.lower_constant(Constant::I32(rank as i32), BuiltinType::I32);
+            let ordinal = self.lower_constant(Constant::I32(rank as i32), BuiltinType::I32)?;
             self.jump_with_arguments(join, &[(dst, ordinal)]);
             if let Some(next) = next {
                 self.switch_to_block(next);
@@ -167,7 +167,7 @@ impl FunctionLowerer<'_, '_> {
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
-        let dst = self.alloc_temp(self.semantic_type(ty)?);
+        let dst = self.alloc_temp(self.semantic_type(ty)?)?;
         self.emit(Instruction::MakeEnum {
             dst,
             enumeration,
@@ -189,7 +189,7 @@ impl FunctionLowerer<'_, '_> {
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
-        let dst = self.alloc_builtin(BuiltinType::Bool);
+        let dst = self.alloc_builtin(BuiltinType::Bool)?;
         self.emit(Instruction::TestEnumVariant {
             dst,
             value,
@@ -236,7 +236,7 @@ impl FunctionLowerer<'_, '_> {
         if ty.is_never() {
             return Ok(self.diverge());
         }
-        let dst = self.alloc_temp(ty);
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::ReadEnumPayload {
             dst,
             value,

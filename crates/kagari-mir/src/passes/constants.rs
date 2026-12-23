@@ -417,6 +417,7 @@ impl Sccp {
                         &self.facts,
                         &mut function.semantic,
                         &mut function.temps,
+                        function.locals.len(),
                     )
                 {
                     work.check()?;
@@ -446,6 +447,7 @@ fn strict_comparison(
     facts: &[Fact],
     semantic: &mut SemanticSlots,
     temps: &mut Vec<MirTemp>,
+    locals: usize,
 ) -> Option<Instruction> {
     let Instruction::Binary { dst, op, lhs, rhs } = *instruction else {
         return None;
@@ -460,7 +462,8 @@ fn strict_comparison(
     };
     let ty = semantic.registers.get(&limit.temp.index())?;
     if !matches!(ty.kind(), TyKind::Builtin(BuiltinType::I32))
-        || temps.len() >= usize::from(u16::MAX)
+        || temps.len() >= u32::MAX as usize - locals
+        || temps.try_reserve(1).is_err()
     {
         return None;
     }

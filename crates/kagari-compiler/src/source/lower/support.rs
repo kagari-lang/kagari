@@ -174,17 +174,25 @@ impl FunctionLowerer<'_, '_> {
         self.nominal_instance(&ty)
     }
 
-    pub(crate) fn lower_constant(&mut self, constant: Constant, ty: BuiltinType) -> MirValue {
+    pub(crate) fn lower_constant(
+        &mut self,
+        constant: Constant,
+        ty: BuiltinType,
+    ) -> Result<MirValue, MirLoweringError> {
         self.lower_typed_constant(constant, Ty::builtin(ty))
     }
 
-    pub(crate) fn lower_typed_constant(&mut self, constant: Constant, ty: Ty) -> MirValue {
-        let dst = self.alloc_temp(ty);
+    pub(crate) fn lower_typed_constant(
+        &mut self,
+        constant: Constant,
+        ty: Ty,
+    ) -> Result<MirValue, MirLoweringError> {
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::LoadConst { dst, constant });
-        dst
+        Ok(dst)
     }
 
-    pub(crate) fn lower_unit(&mut self) -> MirValue {
+    pub(crate) fn lower_unit(&mut self) -> Result<MirValue, MirLoweringError> {
         self.lower_constant(Constant::Unit, BuiltinType::Unit)
     }
 
@@ -210,7 +218,7 @@ impl FunctionLowerer<'_, '_> {
     pub(crate) fn load_local(&mut self, local: LocalId) -> Result<MirValue, MirLoweringError> {
         let ty = self.local_type(local)?.clone();
         let carrier = self.function.carriers.locals.get(&local.index()).copied();
-        let dst = self.alloc_carried_temp(ty, carrier);
+        let dst = self.alloc_carried_temp(ty, carrier)?;
         self.emit(Instruction::LoadLocal { dst, local });
         Ok(dst)
     }
@@ -225,7 +233,7 @@ impl FunctionLowerer<'_, '_> {
     }
 
     pub(crate) fn read_cell(&mut self, cell: MirValue) -> Result<MirValue, MirLoweringError> {
-        let dst = self.alloc_temp(self.register_type(cell)?.clone());
+        let dst = self.alloc_temp(self.register_type(cell)?.clone())?;
         self.emit(Instruction::ReadCell { dst, cell });
         Ok(dst)
     }
@@ -235,7 +243,7 @@ impl FunctionLowerer<'_, '_> {
         elements: ValueBuffer,
     ) -> Result<MirValue, MirLoweringError> {
         if elements.is_empty() {
-            return Ok(self.lower_unit());
+            return self.lower_unit();
         }
         self.make_tuple(elements)
     }
@@ -251,16 +259,16 @@ impl FunctionLowerer<'_, '_> {
                 .map(|&value| self.register_type(value).cloned())
                 .collect::<Result<_, _>>()?,
         );
-        let dst = self.alloc_temp(ty);
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::MakeTuple { dst, elements });
         Ok(dst)
     }
 
-    pub(super) fn load_static(&mut self, slot: ModuleSlotId) -> MirValue {
+    pub(super) fn load_static(&mut self, slot: ModuleSlotId) -> Result<MirValue, MirLoweringError> {
         let ty = self.planner.static_slots[slot.index()].contract.ty.clone();
-        let dst = self.alloc_temp(ty);
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::LoadModule { dst, slot });
-        dst
+        Ok(dst)
     }
 
     pub(crate) fn lower_binding(
@@ -270,7 +278,7 @@ impl FunctionLowerer<'_, '_> {
         let binding = match binding {
             ValueBinding::Static(declaration) => {
                 let slot = self.planner.static_slot(declaration)?;
-                return Ok(self.load_static(slot));
+                return self.load_static(slot);
             }
             ValueBinding::Lexical(binding) => binding,
         };
@@ -284,7 +292,7 @@ impl FunctionLowerer<'_, '_> {
         operand: MirValue,
         result: Ty,
     ) -> Result<MirValue, MirLoweringError> {
-        let dst = self.alloc_temp(result);
+        let dst = self.alloc_temp(result)?;
         let instruction = match (op, self.register_type(operand)?.kind()) {
             (PrefixOp::Not, TyKind::Builtin(input)) if input.integer_layout().is_some() => {
                 Instruction::Numeric {
@@ -352,7 +360,7 @@ impl FunctionLowerer<'_, '_> {
                 HirBinaryOp::OrOr => BinaryOp::OrOr,
             }
         };
-        let dst = self.alloc_temp(result);
+        let dst = self.alloc_temp(result)?;
         self.emit(Instruction::Binary { dst, op, lhs, rhs });
         Ok(dst)
     }

@@ -255,7 +255,7 @@ pub(crate) fn lower_protocol<'a>(
                 RuntimePrimitive::ValueDisplay
             },
             &args,
-        )),
+        )?),
         _ => Some(lowerer.lower_protocol_body(protocol, &receiver, &args, 0)?),
     };
     lowerer.set_terminator(Terminator::Return(value));

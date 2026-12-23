@@ -68,6 +68,15 @@ pub(super) fn try_capacity<T>(
     Ok(result)
 }
 
+pub(super) fn scratch_row(
+    words: usize,
+    context: Context<'_>,
+) -> Result<Vec<u64>, MirVerificationError> {
+    let mut row = try_capacity(words, context)?;
+    row.resize(words, 0);
+    Ok(row)
+}
+
 pub(super) fn build(
     function: &MirFunction,
     inspect_locals: bool,
@@ -97,16 +106,16 @@ fn build_points(
 ) -> Result<Vec<BlockAnalysis>, MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
     let empty = SlotSet::empty(function.temps.len(), function.locals.len());
-    let mut state = vec![0; words];
+    let mut state = scratch_row(words, context)?;
     let has_debug_locals = inspect_locals && !function.debug.locals.is_empty();
     let debug_words = if has_debug_locals { words } else { 0 };
-    let mut params = vec![0; debug_words];
+    let mut params = scratch_row(debug_words, context)?;
     if has_debug_locals {
         for param in &function.params {
             flow::insert(&mut params, function.temps.len() + param.local.index());
         }
     }
-    let mut visible = vec![0; debug_words];
+    let mut visible = scratch_row(debug_words, context)?;
     let unavailable = Arc::new(empty.clone());
     let mut blocks = try_capacity(function.blocks.len(), context)?;
     let entry = function.entry.index();
@@ -206,7 +215,7 @@ fn live_entries(
     budget: &mut Budget,
 ) -> Result<(), MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
-    let mut state = vec![0; words];
+    let mut state = scratch_row(words, context)?;
     let mut queue: VecDeque<_> = control
         .order
         .into_iter()
@@ -225,7 +234,7 @@ fn live_entries(
             transfer(
                 function,
                 instruction,
-                &mut state,
+                |index, live| set(&mut state, index, live),
                 context,
                 repeat.then_some(&mut *budget),
             )?;
@@ -260,9 +269,8 @@ fn record_liveness(
     budget: &mut Budget,
 ) -> Result<(), MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
-    let mut heap = try_capacity(words, context)?;
-    heap.resize(words, 0);
-    let mut state = vec![0; words];
+    let mut heap = scratch_row(words, context)?;
+    let mut state = scratch_row(words, context)?;
     for (index, temp) in function.temps.iter().enumerate() {
         if temp.ty == ValueType::HeapObject {
             flow::insert(&mut heap, index);
@@ -289,21 +297,32 @@ fn record_liveness(
         live_at_terminator(
             function, index, &entries, &mut state, context, budget, false,
         )?;
-        save(
-            block.points.last_mut().expect("terminator"),
-            &state,
-            &heap,
-            context,
-            budget,
-        )?;
-        for (instruction, point) in function.blocks[index]
-            .instructions
-            .iter()
-            .zip(&mut block.points)
-            .rev()
-        {
-            transfer(function, instruction, &mut state, context, None)?;
-            save(point, &state, &heap, context, budget)?;
+        let (mut next, points) = block.points.split_last_mut().expect("terminator");
+        next.heap.clone_from(&heap);
+        budget.work(words, context)?;
+        budget.save(&mut next.live, &state, context)?;
+        for (instruction, point) in function.blocks[index].instructions.iter().zip(points).rev() {
+            // Small live sets can follow the transfer directly. The dense
+            // row remains authoritative across spills and block boundaries.
+            let mut inline = point.live.copy_inline(&next.live);
+            transfer(
+                function,
+                instruction,
+                |index, live| {
+                    set(&mut state, index, live);
+                    inline = inline && point.live.update_inline(index, live);
+                },
+                context,
+                None,
+            )?;
+            point.heap.clone_from(&heap);
+            if inline {
+                budget.work(1, context)?;
+            } else {
+                budget.work(words, context)?;
+                budget.save(&mut point.live, &state, context)?;
+            }
+            next = point;
         }
     }
     Ok(())
@@ -357,7 +376,7 @@ fn live_at_terminator(
 fn transfer(
     function: &MirFunction,
     instruction: &Instruction,
-    state: &mut [u64],
+    mut update: impl FnMut(usize, bool),
     context: Context<'_>,
     revisit: Option<&mut Budget>,
 ) -> Result<(), MirVerificationError> {
@@ -368,35 +387,31 @@ fn transfer(
         context.check_cancel()?;
     }
     if let Some(output) = instruction.output() {
-        remove(state, output.temp.index());
+        update(output.temp.index(), false);
     }
     if let Instruction::StoreLocal { local, .. } = instruction {
-        remove(state, function.temps.len() + local.index());
+        update(function.temps.len() + local.index(), false);
     }
     for value in inputs {
-        flow::insert(state, value.temp.index());
+        update(value.temp.index(), true);
     }
     if let Instruction::LoadLocal { local, .. } = instruction {
-        flow::insert(state, function.temps.len() + local.index());
+        update(function.temps.len() + local.index(), true);
     }
 
     Ok(())
 }
 
-fn remove(state: &mut [u64], index: usize) {
-    state[index / 64] &= !(1 << (index % 64));
+fn set(state: &mut [u64], index: usize, live: bool) {
+    if live {
+        flow::insert(state, index);
+    } else {
+        remove(state, index);
+    }
 }
 
-fn save(
-    point: &mut PointAnalysis,
-    state: &[u64],
-    heap: &Option<Arc<Vec<u64>>>,
-    context: Context<'_>,
-    budget: &mut Budget,
-) -> Result<(), MirVerificationError> {
-    budget.work(state.len(), context)?;
-    point.heap.clone_from(heap);
-    budget.save(&mut point.live, state, context)
+fn remove(state: &mut [u64], index: usize) {
+    state[index / 64] &= !(1 << (index % 64));
 }
 
 #[cfg(test)]
@@ -445,9 +460,9 @@ mod tests {
                 );
             }
         }
-        let mut wide = SlotSet::empty(65535, 2);
+        let mut wide = SlotSet::empty(65_537, 2);
         let mut words = vec![0; 1025];
-        words[1024] = 1;
+        words[1024] = 4;
         budget.save(&mut wide, &words, context).unwrap();
         assert_eq!(wide.temps().next(), None);
         assert_eq!(wide.locals().collect::<Vec<_>>(), [LocalId::new(1)]);
@@ -458,10 +473,11 @@ mod tests {
         // lower neighbours exactly once, including the local beyond u16.
         words[0] = 0b111_0101;
         words[1023] = 1 << 63;
+        words[1024] |= 3;
         budget.save(&mut wide, &words, context).unwrap();
         assert_eq!(
             wide.temps().map(TempId::index).collect::<Vec<_>>(),
-            [0, 2, 4, 5, 6]
+            [0, 2, 4, 5, 6, 65_535, 65_536]
         );
         assert_eq!(
             wide.locals().map(LocalId::index).collect::<Vec<_>>(),
@@ -471,7 +487,7 @@ mod tests {
         assert!(!wide.contains_temp(TempId::new(1)));
         assert_eq!(
             budget.retained_bytes,
-            3 * size_of::<u64>() + 7 * size_of::<u32>()
+            3 * size_of::<u64>() + 9 * size_of::<u32>()
         );
     }
 

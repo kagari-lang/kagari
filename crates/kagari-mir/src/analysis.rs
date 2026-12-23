@@ -3,7 +3,7 @@ use crate::ids::{BlockId, LocalId, TempId};
 use std::sync::Arc;
 
 // Spend at most the old Vec header on the snapshot. Slots are indexed
-// across two independently verified u16 domains, so their sum fits u32.
+// across the combined temporary and local domain checked by verify_frame.
 const INLINE: usize = size_of::<[usize; 2]>() / size_of::<u32>();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,7 +14,6 @@ enum Slots {
 }
 
 impl Slots {
-    /// The two checked u16 domains bound the slot count and both byte products.
     /// Stop counting as soon as an ID list would cost as much as the bitmap.
     fn spill<E>(
         words: &[u64],
@@ -25,12 +24,12 @@ impl Slots {
     ) -> Result<Self, E> {
         let dense_bytes = size_of_val(words);
         for word in &words[next_word..] {
-            if count * size_of::<u32>() >= dense_bytes {
+            if count >= dense_bytes / size_of::<u32>() {
                 break;
             }
             count += word.count_ones() as usize;
         }
-        if count * size_of::<u32>() >= dense_bytes {
+        if count >= dense_bytes / size_of::<u32>() {
             charge(dense_bytes)?;
             let mut dense = Vec::new();
             dense
@@ -74,6 +73,40 @@ impl SlotSet {
             temps,
             locals,
         }
+    }
+
+    pub(crate) fn copy_inline(&mut self, previous: &Self) -> bool {
+        if matches!(previous.slots, Slots::Inline { .. }) {
+            self.slots.clone_from(&previous.slots);
+            return true;
+        }
+        false
+    }
+
+    /// Apply the same kill or use as the dense row. On overflow the caller
+    /// replaces this partial snapshot from that row.
+    pub(crate) fn update_inline(&mut self, index: usize, live: bool) -> bool {
+        let Slots::Inline { ids, len } = &mut self.slots else {
+            return false;
+        };
+        let end = usize::from(*len);
+        match (ids[..end].binary_search(&(index as u32)), live) {
+            (Ok(pos), false) => {
+                ids.copy_within(pos + 1..end, pos);
+                ids[end - 1] = 0;
+                *len -= 1;
+            }
+            (Err(pos), true) => {
+                if end == INLINE {
+                    return false;
+                }
+                ids.copy_within(pos..end, pos + 1);
+                ids[pos] = index as u32;
+                *len += 1;
+            }
+            _ => {}
+        }
+        true
     }
 
     /// Keep small sets inline. Beyond that point a full frame bitmap

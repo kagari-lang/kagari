@@ -87,8 +87,10 @@ impl FunctionLowerer<'_, '_> {
             let output = if else_branch.is_some() {
                 self.lower_block(then_branch, demand)?
             } else {
-                self.lower_block(then_branch, &mut Demand::Discard)?
-                    .map(|_| self.implicit_unit(demand))
+                match self.lower_block(then_branch, &mut Demand::Discard)? {
+                    Normal(_) => Normal(self.implicit_unit(demand)?),
+                    Diverged => Diverged,
+                }
             };
             self.join_arm(&mut join, demand, output)?;
         }
@@ -97,7 +99,7 @@ impl FunctionLowerer<'_, '_> {
             self.switch_to_block(block);
             let output = match else_branch {
                 Some(expr) => self.lower_into(expr, demand)?,
-                None => Normal(self.implicit_unit(demand)),
+                None => Normal(self.implicit_unit(demand)?),
             };
             self.join_arm(&mut join, demand, output)?;
         }
@@ -156,9 +158,11 @@ impl FunctionLowerer<'_, '_> {
                 Demand::Discard if self.can_skip_arm_jump(demand) => join = Join::Block(block),
                 Demand::Discard | Demand::Value => {
                     self.switch_to_block(block);
-                    let value = matches!(demand, Demand::Value).then(|| {
-                        self.lower_constant(Constant::Bool(short_value), BuiltinType::Bool)
-                    });
+                    let value = matches!(demand, Demand::Value)
+                        .then(|| {
+                            self.lower_constant(Constant::Bool(short_value), BuiltinType::Bool)
+                        })
+                        .transpose()?;
                     self.join_arm(&mut join, demand, Normal(value))?;
                 }
             }
@@ -216,7 +220,7 @@ impl FunctionLowerer<'_, '_> {
             };
             value
         } else {
-            self.implicit_unit(&demand)
+            self.implicit_unit(&demand)?
         };
         self.loops.last_mut().expect("active loop").reachable = true;
         if let Some(value) = value {
@@ -258,7 +262,7 @@ impl FunctionLowerer<'_, '_> {
         if self.current_block_terminated() {
             return Ok(Diverged);
         }
-        Ok(Normal(self.implicit_unit(demand)))
+        Ok(Normal(self.implicit_unit(demand)?))
     }
 
     /// Conditional loops have an exit edge already. An unconditional loop
@@ -352,6 +356,6 @@ impl FunctionLowerer<'_, '_> {
             self.switch_to_block(exit);
         }
         self.current_scope = outer_scope;
-        Ok(Normal(self.implicit_unit(demand)))
+        Ok(Normal(self.implicit_unit(demand)?))
     }
 }

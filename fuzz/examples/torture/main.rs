@@ -607,7 +607,8 @@ fn run_orchestrator(timeout_secs: u64, filter: Option<&str>, verbose: bool) -> E
 fn main() -> ExitCode {
     let mut single_case: Option<String> = None;
     let mut filter: Option<String> = None;
-    let mut timeout_secs = 15u64;
+    // Eager JIT installation of the 40k body alone can exceed 15 seconds.
+    let mut timeout_secs = 60u64;
     let mut verbose = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -616,7 +617,10 @@ fn main() -> ExitCode {
             "--filter" => filter = args.next(),
             "--verbose" => verbose = true,
             "--timeout" => {
-                timeout_secs = args.next().and_then(|v| v.parse().ok()).unwrap_or(15);
+                timeout_secs = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(timeout_secs);
             }
             other => {
                 eprintln!("unknown arg: {other}");

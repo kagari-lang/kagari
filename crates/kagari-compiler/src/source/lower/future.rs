@@ -34,7 +34,7 @@ impl FunctionLowerer<'_, '_> {
             .result
             .clone()
             .ok_or(MirLoweringError::MissingBinding("Future factory result"))?;
-        let dst = self.make_future(function, arguments, future);
+        let dst = self.make_future(function, arguments, future)?;
         self.set_terminator(Terminator::Return(Some(dst)));
         Ok(())
     }
@@ -44,15 +44,15 @@ impl FunctionLowerer<'_, '_> {
         function: InstanceId,
         arguments: ValueBuffer,
         future: Ty,
-    ) -> MirValue {
-        let dst = self.alloc_temp(future.clone());
+    ) -> Result<MirValue, MirLoweringError> {
+        let dst = self.alloc_temp(future.clone())?;
         self.emit(Instruction::MakeFuture {
             dst,
             function,
             arguments,
             future,
         });
-        dst
+        Ok(dst)
     }
 
     pub(super) fn lower_await(
@@ -72,12 +72,10 @@ impl FunctionLowerer<'_, '_> {
             .ok_or(MirLoweringError::MissingExprType(operand))?;
         let future = self.semantic_type(&ty)?;
         let result = self.expr_semantic_type(site)?;
-        Ok(
-            self.emit_operation(result, demand, |dst| Instruction::Await {
-                dst,
-                value,
-                future,
-            }),
-        )
+        self.emit_operation(result, demand, |dst| Instruction::Await {
+            dst,
+            value,
+            future,
+        })
     }
 }

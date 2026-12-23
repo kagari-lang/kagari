@@ -577,7 +577,7 @@ fn sparse_points_do_not_allocate_dense_snapshots_for_a_wide_frame() {
     let mut module = module();
     let function = &mut module.functions[0];
     function.temps.resize(
-        u16::MAX as usize,
+        65_537,
         MirTemp {
             ty: ValueType::Unit,
         },
@@ -597,21 +597,6 @@ fn sparse_points_do_not_allocate_dense_snapshots_for_a_wide_frame() {
             .insert(index, Ty::builtin(BuiltinType::Unit));
         append(function, load(index));
     }
-    let sparse = verify_mir(module.clone(), &Default::default()).unwrap();
-    let facts = sparse
-        .analysis(InstanceId::new(0))
-        .unwrap()
-        .block(BlockId::new(0))
-        .unwrap();
-    assert_eq!(facts.terminator().logical_offset(), SPARSE_END - 1);
-    assert_eq!(
-        facts.terminator().live().temps().collect::<Vec<_>>(),
-        [value(0).temp, value(1).temp, value(2).temp]
-    );
-
-    // Defining and then reading thousands of values makes the same frame
-    // actually retain dense snapshots over thousands of points.
-    let function = &mut module.functions[0];
     let sink = LocalId::new(0);
     function.locals.push(MirLocal {
         name: "sink".into(),
@@ -621,6 +606,55 @@ fn sparse_points_do_not_allocate_dense_snapshots_for_a_wide_frame() {
         .semantic
         .locals
         .insert(sink.index(), Ty::builtin(BuiltinType::Unit));
+    // Cross the inline snapshot boundary in both directions with a live
+    // operand whose logical ID cannot be represented by a physical slot.
+    let first = function.blocks[0].instructions.len();
+    for index in [65_535, 65_536] {
+        function
+            .semantic
+            .registers
+            .insert(index, Ty::builtin(BuiltinType::Unit));
+        append(function, load(index));
+    }
+    for index in [65_535, 65_536] {
+        append(
+            function,
+            Instruction::StoreLocal {
+                local: sink,
+                src: unit(index),
+            },
+        );
+    }
+    let sparse = verify_mir(module.clone(), &Default::default()).unwrap();
+    let facts = sparse
+        .analysis(InstanceId::new(0))
+        .unwrap()
+        .block(BlockId::new(0))
+        .unwrap();
+    assert_eq!(facts.terminator().logical_offset(), SPARSE_END + 3);
+    for (offset, expected) in [
+        &[0, 1, 2][..],
+        &[0, 1, 2, 65_535],
+        &[0, 1, 2, 65_535, 65_536],
+        &[0, 1, 2, 65_536],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let point = facts.instruction(first + offset).unwrap();
+        assert_eq!(
+            point.live().temps().map(TempId::index).collect::<Vec<_>>(),
+            expected
+        );
+    }
+    assert_eq!(
+        facts.terminator().live().temps().collect::<Vec<_>>(),
+        [value(0).temp, value(1).temp, value(2).temp]
+    );
+
+    // Defining and then reading thousands of values makes the same frame
+    // actually retain dense snapshots over thousands of points.
+    let function = &mut module.functions[0];
     for index in SPARSE_END..DENSE_END {
         function
             .semantic

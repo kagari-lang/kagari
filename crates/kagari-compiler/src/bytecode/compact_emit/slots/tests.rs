@@ -1,9 +1,12 @@
-use crate::{bytecode::compact_emit::emit_with_level, tests::common};
+use crate::{
+    bytecode::compact_emit::{EmitError, FunctionError, emit_with_level},
+    tests::common,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
-    word::{Opcode, Operands},
+    word::{EncodeError, Opcode, Operands},
 };
 use kagari_exec::{
     abi::representation::{SlotType, ValueType},
@@ -184,4 +187,49 @@ fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values(
             ..
         }
     );
+}
+
+#[test]
+fn dedicated_slots_reject_a_bank_overflow_after_verifying_wide_mir() {
+    let cancel = CancellationToken::default();
+    let checked = common::bare_program("pub fn main() -> i32 { 42 }");
+    let mut module = common::lower_root(&checked, &Default::default())
+        .unwrap()
+        .into_unverified();
+    let function = &mut module.functions[0];
+    let block = &mut function.blocks[0];
+    let count = usize::from(u16::MAX) + 1;
+    let ty = Ty::builtin(BuiltinType::I32);
+    function.temps = vec![MirTemp { ty: ValueType::I32 }; count];
+    function.semantic.registers = (0..count).map(|index| (index, ty.clone())).collect();
+    let value = |index| MirValue {
+        temp: TempId::new(index),
+        ty: ValueType::I32,
+    };
+    block.instructions = (0..count)
+        .map(|index| Instruction::LoadConst {
+            dst: value(index),
+            constant: Constant::I32(42),
+        })
+        .collect();
+    block
+        .instruction_spans
+        .resize(count, function.debug.source_span);
+    block.instruction_scopes.resize(count, 0);
+    block.terminator = Some(Terminator::Return(Some(value(count - 1))));
+    let module = common::verify_edited(module).unwrap();
+    let mir = common::mir_with_edited_root(&checked, &module);
+    assert_matches!(
+        emit_with_level(&mir, OptLevel::None, &cancel),
+        Err(EmitError::Function {
+            problem: FunctionError::Encoding(EncodeError::CompileLimitExceeded {
+                resource: "compact local bank slots",
+                limit: 65_535,
+                ..
+            }),
+            ..
+        })
+    );
+    let compact = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
+    VerifiedCompactProgram::new(compact, &cancel).unwrap();
 }

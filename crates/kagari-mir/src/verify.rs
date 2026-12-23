@@ -491,10 +491,15 @@ fn verify_frame(function: &MirFunction, context: Context<'_>) -> Result<(), MirV
     for (count, name) in [
         (function.params.len(), "parameters"),
         (function.locals.len(), "locals"),
-        (function.temps.len(), "temporaries"),
     ] {
         context.limit(count, u16::MAX as usize, name)?;
     }
+    // Point sets number locals immediately after the logical temporaries.
+    context.limit(
+        function.temps.len(),
+        u32::MAX as usize - function.locals.len(),
+        "temporaries",
+    )?;
     context.limit(function.blocks.len(), u32::MAX as usize, "blocks")?;
     if function.entry.index() >= function.blocks.len() {
         return Err(context.error(MirVerificationErrorKind::InvalidBlock(function.entry)));

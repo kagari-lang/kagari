@@ -43,7 +43,7 @@ impl FunctionLowerer<'_, '_> {
         }
         match block.tail {
             Some(expr) => self.lower_into(expr, demand),
-            None => Ok(Normal(self.implicit_unit(demand))),
+            None => Ok(Normal(self.implicit_unit(demand)?)),
         }
     }
 
@@ -141,7 +141,7 @@ impl FunctionLowerer<'_, '_> {
                     && self.function.blocks[entry.index()].instructions.len() == start
                 {
                     // A standalone `();` still owns a debugger stop when it has no other code.
-                    self.with_debug_span(span, |this| this.lower_unit());
+                    self.with_debug_span(span, |this| this.lower_unit())?;
                 }
                 Ok(())
             }

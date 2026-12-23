@@ -85,7 +85,7 @@ impl FunctionLowerer<'_, '_> {
                     ValueBinding::Static(declaration) => {
                         let slot = self.planner.static_slot(declaration)?;
                         // Initialize before indexes and RHS, even for a plain store.
-                        let value = self.load_static(slot);
+                        let value = self.load_static(slot)?;
                         if projected && capture(self.register_type(value)?) {
                             Root::Value(value)
                         } else {
@@ -248,7 +248,7 @@ impl FunctionLowerer<'_, '_> {
 
     fn read_place_root(&mut self, root: &Root) -> Result<MirValue, MirLoweringError> {
         match *root {
-            Root::Static(slot) => Ok(self.load_static(slot)),
+            Root::Static(slot) => self.load_static(slot),
             Root::Value(value) => Ok(value),
             Root::Local(local) => self.read_local(local),
         }
@@ -427,13 +427,13 @@ impl FunctionLowerer<'_, '_> {
                 }
                 let index = i32::try_from(item)
                     .map_err(|_| MirLoweringError::MissingBinding("valid tuple index"))?;
-                let index = self.lower_constant(Constant::I32(index), BuiltinType::I32);
-                let dst = self.alloc_temp(item_ty.clone());
+                let index = self.lower_constant(Constant::I32(index), BuiltinType::I32)?;
+                let dst = self.alloc_temp(item_ty.clone())?;
                 self.emit(Instruction::ReadAggregateIndex { dst, base, index });
                 elements.push(dst);
             }
         }
-        let dst = self.alloc_temp(ty);
+        let dst = self.alloc_temp(ty)?;
         self.emit(Instruction::MakeTuple { dst, elements });
         Ok(Normal(dst))
     }
@@ -457,7 +457,7 @@ impl FunctionLowerer<'_, '_> {
         if projection.ty.is_never() {
             return Ok(self.diverge());
         }
-        let dst = self.alloc_temp(projection.ty.clone());
+        let dst = self.alloc_temp(projection.ty.clone())?;
         match &projection.kind {
             ProjectionKind::AppliedIndex { .. } => unreachable!("handled applied projection"),
             ProjectionKind::Field(field) => self.emit(Instruction::ReadAggregateField {

@@ -83,7 +83,9 @@ pub(super) fn apply(
         growth += added;
         plans.push(plan);
     }
-    if function.temps.len().saturating_add(growth) > usize::from(u16::MAX) {
+    if growth > u32::MAX as usize - function.locals.len() - function.temps.len()
+        || function.temps.try_reserve(growth).is_err()
+    {
         return Ok(());
     }
     // All decisions use one immutable CFG. Rewrite the original uses before

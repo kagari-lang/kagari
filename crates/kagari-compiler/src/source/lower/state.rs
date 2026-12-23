@@ -4,7 +4,7 @@ use crate::source::{
     lower::{
         MirLoweringError,
         debug::capture_origin,
-        instances::{Instance, InstancePlanner},
+        instances::{Instance, InstancePlanner, limit_diagnostic},
         value_types::{slot_representation, verify_exact_types},
     },
 };
@@ -21,6 +21,7 @@ use kagari_mir::{
     },
     ids::{BlockId, LocalId, TempId},
     instruction::{Instruction, MirValue, Terminator},
+    verify::{MirVerificationError, MirVerificationErrorKind},
 };
 use kagari_sema::{
     aggregates::CatalogView,
@@ -339,11 +340,11 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             values.into_iter().map(|(_, argument)| argument).collect();
     }
 
-    pub(crate) fn alloc_temp(&mut self, semantic: Ty) -> MirValue {
+    pub(crate) fn alloc_temp(&mut self, semantic: Ty) -> Result<MirValue, MirLoweringError> {
         self.alloc_carried_temp(semantic, None)
     }
 
-    pub(crate) fn alloc_builtin(&mut self, ty: BuiltinType) -> MirValue {
+    pub(crate) fn alloc_builtin(&mut self, ty: BuiltinType) -> Result<MirValue, MirLoweringError> {
         self.alloc_temp(Ty::builtin(ty))
     }
 
@@ -351,8 +352,26 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         &mut self,
         semantic: Ty,
         carrier: Option<MirCarrier>,
-    ) -> MirValue {
-        let id = TempId::new(self.function.temps.len());
+    ) -> Result<MirValue, MirLoweringError> {
+        let index = self.function.temps.len();
+        if index >= u32::MAX as usize {
+            return Err(MirLoweringError::diagnostic(limit_diagnostic(
+                "MIR temporaries",
+                u32::MAX as usize,
+                self.operation_span(),
+            )));
+        }
+        self.function
+            .temps
+            .try_reserve(1)
+            .map_err(|_| MirVerificationError {
+                function: Some(self.function.id),
+                block: Some(self.current_block),
+                instruction: None,
+                span: Some(self.operation_span()),
+                kind: MirVerificationErrorKind::Allocation,
+            })?;
+        let id = TempId::new(index);
         let ty = slot_representation(&semantic, carrier);
         self.function.temps.push(MirTemp { ty });
         self.function
@@ -362,7 +381,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         if let Some(carrier) = carrier {
             self.function.carriers.registers.insert(id.index(), carrier);
         }
-        MirValue { temp: id, ty }
+        Ok(MirValue { temp: id, ty })
     }
 
     pub(crate) fn alloc_local(

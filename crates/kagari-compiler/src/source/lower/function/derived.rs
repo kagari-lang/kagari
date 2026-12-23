@@ -66,27 +66,28 @@ impl DerivedCase<'_> {
             }
             lowerer.with_debug_span(member.span, |this| {
                 let semantic = this.planner.encode_type(&member.ty);
-                let values = receivers.map(|base| {
-                    let dst = this.alloc_temp(semantic.clone());
+                let mut values = receivers;
+                for base in &mut values {
+                    let dst = this.alloc_temp(semantic.clone())?;
                     this.emit(match variant {
                         Some(variant) => Instruction::ReadEnumPayload {
                             dst,
-                            value: base,
+                            value: *base,
                             enumeration: self.owner.clone(),
                             variant,
                             index: slot,
                         },
                         None => Instruction::ReadAggregateField {
                             dst,
-                            base,
+                            base: *base,
                             field: AggregateFieldRef {
                                 owner: self.owner.clone(),
                                 slot,
                             },
                         },
                     });
-                    dst
-                });
+                    *base = dst;
+                }
                 visit(this, &member.ty, member.label, values)
             })?;
         }
@@ -177,12 +178,13 @@ impl FunctionLowerer<'_, '_> {
                     };
                     let next = self.new_block();
                     self.with_debug_span(method.variant_span(variant.slot), |this| {
-                        this.derived_variant(nominal, variant.slot, args[0], next);
+                        this.derived_variant(nominal, variant.slot, args[0], next)?;
                         if method.request.protocol == Protocol::PartialEq {
                             let fail = *failure.get_or_insert_with(|| this.new_block());
-                            this.derived_variant(nominal, variant.slot, args[1], fail);
+                            this.derived_variant(nominal, variant.slot, args[1], fail)?;
                         }
-                    });
+                        Ok::<_, MirLoweringError>(())
+                    })?;
                     let result = self.derived_case(&case, args, &mut failure)?;
                     self.join_arm(&mut join, &Demand::Value, result.map(Some))?;
                     self.switch_to_block(next);
@@ -194,7 +196,7 @@ impl FunctionLowerer<'_, '_> {
         }
         if let Some(failure) = failure {
             self.switch_to_block(failure);
-            let no = self.lower_constant(Constant::Bool(false), BuiltinType::Bool);
+            let no = self.lower_constant(Constant::Bool(false), BuiltinType::Bool)?;
             self.join_arm(&mut join, &Demand::Value, Normal(Some(no)))?;
         }
         self.finish_join(join).value()
@@ -226,8 +228,8 @@ impl FunctionLowerer<'_, '_> {
         variant: usize,
         value: MirValue,
         mismatch: BlockId,
-    ) {
-        let cond = self.alloc_builtin(BuiltinType::Bool);
+    ) -> Result<(), MirLoweringError> {
+        let cond = self.alloc_builtin(BuiltinType::Bool)?;
         self.emit(Instruction::TestEnumVariant {
             dst: cond,
             value,
@@ -235,6 +237,7 @@ impl FunctionLowerer<'_, '_> {
             variant,
         });
         self.derived_branch(cond, mismatch);
+        Ok(())
     }
 
     fn derived_branch(&mut self, cond: MirValue, mismatch: BlockId) {
@@ -265,7 +268,7 @@ impl FunctionLowerer<'_, '_> {
                     return Ok(Diverged);
                 };
                 Ok(Normal(
-                    self.lower_constant(Constant::Bool(true), BuiltinType::Bool),
+                    self.lower_constant(Constant::Bool(true), BuiltinType::Bool)?,
                 ))
             }
             (Protocol::Hash, &[receiver]) => self.derived_hash(case, receiver),

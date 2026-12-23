@@ -93,8 +93,13 @@ impl FunctionLowerer<'_, '_> {
         }
     }
 
-    pub(super) fn implicit_unit(&mut self, demand: &Demand<'_>) -> Option<MirValue> {
-        matches!(demand, Demand::Value).then(|| self.lower_unit())
+    pub(super) fn implicit_unit(
+        &mut self,
+        demand: &Demand<'_>,
+    ) -> Result<Option<MirValue>, MirLoweringError> {
+        matches!(demand, Demand::Value)
+            .then(|| self.lower_unit())
+            .transpose()
     }
 
     /// The operation itself can perform effects or suspend, even when it cannot return.
@@ -103,17 +108,17 @@ impl FunctionLowerer<'_, '_> {
         result: Ty,
         demand: &Demand<'_>,
         build: impl FnOnce(OperationResult) -> Instruction,
-    ) -> Completion<Option<MirValue>> {
-        if result.is_never() {
+    ) -> Lowered<Option<MirValue>> {
+        Ok(if result.is_never() {
             self.emit(build(OperationResult::Diverges));
             self.diverge()
         } else if matches!(demand, Demand::Discard) && result == Ty::builtin(BuiltinType::Unit) {
             self.emit(build(OperationResult::DiscardUnit));
             Completion::Normal(None)
         } else {
-            self.emit_value(result, |dst| build(OperationResult::Value(dst)))
+            self.emit_value(result, |dst| build(OperationResult::Value(dst)))?
                 .map(Some)
-        }
+        })
     }
 
     /// For checked operations that always define a result on success.
@@ -121,10 +126,10 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         result: Ty,
         build: impl FnOnce(MirValue) -> Instruction,
-    ) -> Completion {
-        let dst = self.alloc_temp(result);
+    ) -> Lowered {
+        let dst = self.alloc_temp(result)?;
         self.emit(build(dst));
-        Completion::Normal(dst)
+        Ok(Completion::Normal(dst))
     }
 
     pub(super) fn diverge<T>(&mut self) -> Completion<T> {
@@ -140,7 +145,7 @@ impl FunctionLowerer<'_, '_> {
     ) -> Result<(), MirLoweringError> {
         let parameter = match self.function.blocks[join.index()].parameters.first() {
             Some(&parameter) => parameter,
-            None => self.alloc_temp(self.register_type(value)?.clone()),
+            None => self.alloc_temp(self.register_type(value)?.clone())?,
         };
         self.jump_with_arguments(join, &[(parameter, value)]);
         self.planner.check()

@@ -26,17 +26,15 @@ impl FunctionLowerer<'_, '_> {
     ) -> Lowered<Option<MirValue>> {
         let return_type = self.value_type(result)?;
         let result = self.semantic_type(result)?;
-        Ok(
-            self.emit_operation(result, demand, |dst| Instruction::Call {
-                dst,
-                callee: CallTarget::Closure {
-                    value: callback,
-                    params: args.iter().map(|v| v.ty).collect(),
-                    return_type,
-                },
-                args: args.iter().copied().collect(),
-            }),
-        )
+        self.emit_operation(result, demand, |dst| Instruction::Call {
+            dst,
+            callee: CallTarget::Closure {
+                value: callback,
+                params: args.iter().map(|v| v.ty).collect(),
+                return_type,
+            },
+            args: args.iter().copied().collect(),
+        })
     }
 
     pub(super) fn lower_call(
@@ -109,12 +107,10 @@ impl FunctionLowerer<'_, '_> {
             }
         };
         let result = self.expr_semantic_type(expr)?;
-        Ok(
-            self.emit_operation(result, demand, |dst| Instruction::Call {
-                dst,
-                callee: target,
-                args: values,
-            }),
-        )
+        self.emit_operation(result, demand, |dst| Instruction::Call {
+            dst,
+            callee: target,
+            args: values,
+        })
     }
 }

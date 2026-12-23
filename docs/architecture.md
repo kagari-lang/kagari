@@ -1097,6 +1097,13 @@ instructions, roles and edges from the delivered program. The optional [reload c
 preserves direct commitments and additional obligations absent from executable
 operands. Cancellation and errors discard private work.
 
+The named ABI checks parameter counts before lowering. Encoding a complete
+function type separately charges the root, result and each expanded parameter
+under [F7](spec/bytecode/encoding.md#limits-and-invalidation). With a scalar
+result, 4,094 scalar parameters fit exactly. Replacing one with an array of
+that scalar adds one node. The writer identifies the declaration on failure
+so patchable source installation can report E0503 at its span.
+
 **Current compiler.** The scheduler deduplicates concrete requests in
 discovery order. Recursive descendants share a growth guard for the
 active declaration. Independent roots have separate scopes. Earlier
@@ -1164,13 +1171,23 @@ locations on its own bounded optimization exhaustion; verification never falls b
 to unchecked code. Construction overhead can exceed a scan for tiny inputs; see
 [bounded measurements](performance-baseline.md#bounded-analysis-and-mir-compaction-2026-10-21).
 
+MIR uses u32 logical temporary IDs. [Frame verification](../crates/kagari-mir/src/verify.rs)
+checks that temporaries followed by locals fit one u32 index space.
+Only physical [slot allocation](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs)
+and Compact admission apply the [bank limit](spec/bytecode/encoding.md#limits-and-invalidation).
+For example, 65,536 sequential scalar definitions can reuse a slot, while
+dedicated allocation exhausts the bank.
+
 MIR keeps dense working rows during verification and [seals each
-point set](../crates/kagari-mir/src/analysis.rs) by population. A few
-live temporary and local IDs fit inside the set header. Denser points
-own a word slice. The original domain lengths disambiguate namespaces,
-and verifier limits still cover the dense worst case. The verifier charges
-one shared heap-slot mask per function with managed slots. Root queries
-filter the live set through that mask. Suspension checks read liveness
+point set](../crates/kagari-mir/src/analysis.rs) by population. After
+the fixed point, one backward transfer updates the row and, when it fits,
+an inline copy of the next point's live IDs. On overflow or after a larger
+set, rebuild from the row and charge the scan. Larger sets use sorted IDs
+or a bitmap, whichever takes fewer bytes. The original domain lengths
+disambiguate namespaces and verifier limits still cover the dense worst
+case. The verifier charges one shared heap-slot mask per function with
+managed slots. Root queries filter the live set through that mask.
+Suspension checks read liveness
 directly. Debug availability and execution roots stay independent.
 [Release source compilation](spec/debugger.md#safe-debug-points) skips the
 lexical visibility snapshots and Compact watch ranges. Execution liveness
