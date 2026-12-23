@@ -83,7 +83,7 @@ impl FunctionLowerer<'_, '_> {
             },
             &self.instance.substitution,
             &self.implementation_bounds,
-            self.function.debug.source_span,
+            self.operation_span(),
         )?;
         let result = self.planner.encode_type(&plan.result);
         Ok(match plan.operation {

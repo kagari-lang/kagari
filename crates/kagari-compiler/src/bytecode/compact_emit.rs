@@ -16,7 +16,9 @@ use self::{
     function::Optimization,
     metadata::{Links, ModuleTables, Origins},
 };
-use kagari_base::{cancellation::CancellationToken, observe, span::Span};
+use kagari_base::{
+    cancellation::CancellationToken, observe, parallel::try_for_each_ordered, span::Span,
+};
 use kagari_bytecode::{
     patch::{Directory, Patch},
     program::{CompactProgram, ModuleRef},
@@ -28,8 +30,7 @@ use kagari_mir::{
     passes::OptLevel,
     program::{MirChanges, VerifiedMirProgram},
 };
-use kagari_types::ty::Ty;
-use std::mem;
+use std::{mem, num::NonZeroUsize};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -86,22 +87,22 @@ pub fn emit_with_level(
     level: OptLevel,
     cancel: &CancellationToken,
 ) -> Result<CompactProgram, EmitError> {
-    emit_with_roots(mir, level, &[], cancel)
+    emit_with_jobs(mir, level, NonZeroUsize::MIN, cancel)
 }
 
-/// Retain closed types required by a live installation even if they have
-/// no current operand. Resolve all layouts from the new compilation.
-pub fn emit_with_roots(
+/// Emit a complete application with a caller-supplied worker bound.
+/// Number shared wrappers before workers build independent module tables.
+pub fn emit_with_jobs(
     mir: &VerifiedMirProgram,
     level: OptLevel,
-    roots: &[Ty],
+    jobs: NonZeroUsize,
     cancel: &CancellationToken,
 ) -> Result<CompactProgram, EmitError> {
     check_cancel(cancel)?;
     let _stage = observe::span("compact.emit");
     let mut links = Links::new(mir, None, cancel)?;
-    let mut program = lower(&links, level, cancel)?;
-    links.close(&mut program, roots, cancel)?;
+    let mut program = lower(&links, level, jobs, cancel)?;
+    links.close(&mut program, cancel)?;
     Ok(program)
 }
 
@@ -126,8 +127,8 @@ pub fn emit_patch(
     check_cancel(cancel)?;
     let _stage = observe::span("compact.patch");
     let mut links = Links::new(mir, Some(base), cancel)?;
-    let mut fragment = lower(&links, level, cancel)?;
-    links.close(&mut fragment, &[], cancel)?;
+    let mut fragment = lower(&links, level, NonZeroUsize::MIN, cancel)?;
+    links.close(&mut fragment, cancel)?;
     links.finish_patch(fragment, cancel)
 }
 
@@ -136,43 +137,62 @@ pub fn emit_patch(
 fn lower(
     links: &Links<'_>,
     level: OptLevel,
+    jobs: NonZeroUsize,
     cancel: &CancellationToken,
 ) -> Result<CompactProgram, EmitError> {
     let _stage = observe::span("compact.lower");
     let mir = links.mir;
     let origins = Origins::new(mir.update_evidence().source_manifest.as_ref(), cancel)?;
-    let mut functions = Vec::new();
+    let mut functions = Vec::with_capacity(*links.first_slots.last().expect("end slot"));
     let mut modules = Vec::with_capacity(mir.modules().len());
     let mut foreign = Vec::new();
-    for (index, module) in mir.modules().iter().enumerate() {
-        check_cancel(cancel)?;
-        let mut tables = ModuleTables::new(module, cancel)?;
-        for function in &module.functions {
+    let workers = try_for_each_ordered(
+        jobs,
+        mir.modules().iter().enumerate(),
+        |_: &mut (), (index, module)| {
             check_cancel(cancel)?;
-            if links.function_ref(index, function.id).index() < functions.len() {
-                continue;
+            let mut tables = ModuleTables::new(module, cancel)?;
+            let first = links.first_slots[index];
+            let mut local = Vec::with_capacity(links.first_slots[index + 1] - first);
+            for function in &module.functions {
+                check_cancel(cancel)?;
+                // A shared wrapper may already belong to an earlier module or
+                // an earlier function of this same module.
+                let slot = links.function_ref(index, function.id).index();
+                if slot.checked_sub(first) != Some(local.len()) {
+                    continue;
+                }
+                let optimization = match level {
+                    OptLevel::None => Optimization::None,
+                    OptLevel::Debug | OptLevel::Release => Optimization::Reuse {
+                        fuse: level == OptLevel::Release,
+                    },
+                };
+                local.push(function::lower(
+                    function,
+                    index,
+                    links,
+                    &origins,
+                    &mut tables,
+                    optimization,
+                    cancel,
+                )?);
             }
-            let optimization = match level {
-                OptLevel::None => Optimization::None,
-                OptLevel::Debug | OptLevel::Release => Optimization::Reuse {
-                    fuse: level == OptLevel::Release,
-                },
-            };
-            functions.push(function::lower(
-                function,
-                index,
-                links,
-                &origins,
-                &mut tables,
-                optimization,
-                cancel,
-            )?);
-        }
-        if !tables.foreign.is_empty() {
-            foreign.push((index, mem::take(&mut tables.foreign)));
-        }
-        modules.push(links.module(module, tables, cancel)?);
-    }
+            let refs = mem::take(&mut tables.foreign);
+            let module = links.module(module, tables, cancel)?;
+            Ok::<_, EmitError>((index, local, module, refs))
+        },
+        |(index, local, module, refs)| {
+            check_cancel(cancel)?;
+            if !refs.is_empty() {
+                foreign.push((index, refs));
+            }
+            functions.extend(local);
+            modules.push(module);
+            Ok(())
+        },
+    )?;
+    observe::peak("compact.workers", workers);
     links.direct_edges(&mut modules, &mut functions, foreign, cancel)?;
     if observe::enabled() {
         observe::count("compact.functions", functions.len());

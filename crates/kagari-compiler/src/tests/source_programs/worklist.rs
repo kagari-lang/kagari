@@ -9,11 +9,12 @@
 //! an external runner also includes checking, encoding and allocator
 //! retention; it cannot be attributed to lowering or an individual sample here.
 
-use super::{checked, compact, insert, stripped};
+use super::{artifact_bytes, checked, compact, insert, stripped};
+use crate::bytecode::compact_emit::emit_with_jobs;
 use crate::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
-    program::lower_program,
+    program::{SourceProgramError, lower_program, prepare_program},
     work_metrics::{self, Snapshot},
 };
 use crate::tests::common::{bare_compilation, compilation};
@@ -22,7 +23,10 @@ use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem},
     updates::BodyClassification,
 };
-use kagari_mir::program::VerifiedMirProgram;
+use kagari_mir::{
+    passes::OptLevel,
+    program::{ProgramError, ProgramErrorKind, VerifiedMirProgram},
+};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
 use kagari_types::{
@@ -32,6 +36,7 @@ use kagari_types::{
 use std::{
     collections::HashSet,
     fmt::Write,
+    num::NonZeroUsize,
     time::{Duration, Instant},
 };
 
@@ -234,6 +239,7 @@ fn has_late_body(program: &VerifiedMirProgram) -> bool {
 fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     let mut sources = SourceDatabase::default();
     let provider = "pub fn late<T>(value: T) -> T { value }";
+    let shared = "use std::hash::Hash; use pkg::provider; pub fn also() -> Hash { (8, false) }";
     insert(
         &mut sources,
         "provider",
@@ -242,7 +248,7 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     let root = insert(
         &mut sources,
         "root",
-        "use pkg::provider; fn main() -> i32 { 0 }",
+        &format!("{shared} fn main() -> i32 {{ 0 }}"),
     );
     let source = checked(&sources, root);
     let early = lower_program(&compilation(&source), &Default::default()).unwrap();
@@ -257,12 +263,39 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     insert(
         &mut sources,
         "root",
-        "use pkg::provider; fn main() -> i32 { provider::late(7) }",
+        &format!("{shared} fn main() -> i32 {{ provider::late(7) }}"),
     );
     let source = checked(&sources, root);
+    let input = compilation(&source);
+    let options = MirLoweringOptions::default();
+    let cancel = &options.cancel;
+    let serial = lower_program(&input, &options).unwrap();
+    let jobs = NonZeroUsize::new(4).unwrap();
+    // All initial workers finished but no candidate may escape if a host
+    // cancels at the optimization boundary. Retry with the same checked input.
+    let stop = MirLoweringOptions::default();
+    assert!(matches!(
+        prepare_program(&input, &stop, jobs, Some(&|| stop.cancel.cancel())),
+        Err(SourceProgramError::Verification(ProgramError {
+            kind: ProgramErrorKind::Cancelled,
+            ..
+        }))
+    ));
     work_metrics::reset();
-    let candidate = lower_program(&compilation(&source), &Default::default()).unwrap();
+    let candidate = prepare_program(&input, &options, jobs, None)
+        .unwrap()
+        .verify(jobs, cancel)
+        .unwrap();
     let counts = work_metrics::snapshot();
+    let emitted = emit_with_jobs(&candidate, OptLevel::None, jobs, cancel).unwrap();
+    assert_eq!(wrapper_count(&candidate, "root"), wrappers);
+    assert_eq!(body_count(&candidate) - emitted.functions.len(), wrappers);
+    let verified = VerifiedCompactProgram::new(emitted, cancel).unwrap();
+    let bytes = CompactArtifact::from_verified(verified, cancel)
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap();
+    assert_eq!(bytes, artifact_bytes(&serial, cancel));
     assert!(has_late_body(&candidate));
     assert_eq!(wrapper_count(&candidate, "provider"), wrappers);
     assert_eq!(body_count(&candidate), body_count(&early) + 1);

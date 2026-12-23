@@ -248,7 +248,7 @@ pub(crate) fn verify_local(
     let mut interfaces = HashSet::new();
     for instance in &module.interface_instances {
         context.check_cancel()?;
-        if !interfaces.insert(instance.clone())
+        if !interfaces.insert(instance)
             || !instance.arguments.iter().all(Ty::is_concrete)
             || !instance.key.valid()
         {
@@ -432,7 +432,7 @@ fn verify_function(
     context: Context<'_>,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
     if !executable_signature_matches(
-        &checked.inherent,
+        &checked.methods.inherent,
         &function.instance,
         &function.semantic,
         context.cancel,

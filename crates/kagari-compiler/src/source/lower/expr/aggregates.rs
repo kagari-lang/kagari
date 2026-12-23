@@ -72,7 +72,7 @@ impl FunctionLowerer<'_, '_> {
         base: Option<ExprId>,
         base_fields: Vec<DefinitionId>,
     ) -> Lowered {
-        let mut lowered_fields = SmallVec::new();
+        let mut lowered_fields = SmallVec::with_capacity(fields.len() + base_fields.len());
         for (target, expression) in fields {
             let Normal(value) = self.lower_expr(expression)? else {
                 return Ok(Diverged);

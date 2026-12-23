@@ -166,7 +166,6 @@ impl Links<'_> {
     pub(super) fn definitions(
         &self,
         program: &mut CompactProgram,
-        roots: &[Ty],
         cancel: &CancellationToken,
     ) -> Result<(), EmitError> {
         let mut types = Types::default();
@@ -187,10 +186,6 @@ impl Links<'_> {
             }
         }
         types.roots(program, cancel)?;
-        for ty in roots {
-            check_cancel(cancel)?;
-            types.add(ty);
-        }
         self.public_roots(&mut types, cancel)?;
         let mut exact = HashMap::new();
         let mut dispatch = HashMap::new();

@@ -14,6 +14,7 @@ use crate::source::{
 use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
     observe,
+    parallel::try_for_each_ordered,
 };
 use kagari_bytecode::patch::Directory;
 use kagari_exec::{
@@ -25,8 +26,15 @@ use kagari_mir::{
 };
 use kagari_sema::program::update::SourceChanges;
 
+#[cfg(test)]
+use crate::source::work_metrics;
 use kagari_types::ty::NominalTy;
-use std::collections::BTreeMap;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
+};
 
 #[cfg(test)]
 mod tests;
@@ -95,7 +103,7 @@ impl<'a> Scheduler<'a> {
             )
             .map_err(|e| lowering_error(self.root, e))?;
         loop {
-            self.close()?;
+            self.close(NonZeroUsize::MIN)?;
             let exports = exports::for_changes(
                 self.compilation,
                 self.states.values().map(|module| module.state.products()),
@@ -120,6 +128,7 @@ impl<'a> Scheduler<'a> {
     pub fn close_program(
         &mut self,
         exports: ProgramExports,
+        jobs: NonZeroUsize,
     ) -> Result<CandidateInputs<'a>, SourceProgramError> {
         self.initialize_modules()?;
         let cancel = &self.options.cancel;
@@ -142,7 +151,7 @@ impl<'a> Scheduler<'a> {
                 .values()
                 .map(AsRef::as_ref),
         );
-        self.close()?;
+        self.close(jobs)?;
         Ok(inputs)
     }
 
@@ -164,16 +173,19 @@ impl<'a> Scheduler<'a> {
     }
 
     /// Reach a local product fixed point without making candidates or rescanning old MIR.
-    fn close(&mut self) -> Result<(), SourceProgramError> {
+    fn close(&mut self, mut jobs: NonZeroUsize) -> Result<(), SourceProgramError> {
         loop {
             #[cfg(test)]
-            crate::source::work_metrics::round();
+            work_metrics::round();
             self.options.cancel.check().map_err(|_| ProgramError {
                 module: Box::new(self.root.clone()),
                 kind: ProgramErrorKind::Cancelled,
             })?;
             let _stage = observe::span("instances.round");
-            let processed = self.process_pending()?;
+            let processed = self.process_pending(jobs)?;
+            // Discovery can propagate the same recursive application counter
+            // to several owners. Charge all later deltas in compilation order.
+            jobs = NonZeroUsize::MIN;
             self.discovery.scan(
                 &mut self.states,
                 &processed,
@@ -210,7 +222,7 @@ impl<'a> Scheduler<'a> {
         }
     }
 
-    fn process_pending(&mut self) -> Result<Vec<usize>, SourceProgramError> {
+    fn process_pending(&mut self, jobs: NonZeroUsize) -> Result<Vec<usize>, SourceProgramError> {
         // Compilation indices, not arrival order, determine processing order.
         // A request can wake a dormant owner or extend a ready one.
         let modules = self.compilation.modules();
@@ -234,18 +246,21 @@ impl<'a> Scheduler<'a> {
         for owner in declarations.iter().flat_map(|items| items.keys()) {
             batch.insert(self.compilation.module_index(owner).expect("checked owner"));
         }
-        let mut processed = Vec::with_capacity(batch.len());
         observe::count("instances.owner_visits", batch.len());
+        observe::peak("instances.ready", batch.len());
+        // Only the initial full-program roots are independent. They are
+        // initialized, have no inherited origins and need no ABI extension.
+        if jobs.get() > 1 && batch.len() > 1 && declarations.is_none() {
+            return self.process_initial(batch, jobs);
+        }
+        let mut processed = Vec::with_capacity(batch.len());
         for index in batch {
             if !self.states.contains_key(&index) {
                 self.initialize(index)?;
             }
             let retained = self.states.get_mut(&index).expect("initialized module");
             let identity = retained.identity;
-            let delta = self
-                .requests
-                .take_pending(identity)
-                .map_err(|error| lowering_error(identity, error))?;
+            let delta = self.requests.take_pending(index);
             if let Some(pending) = &mut declarations {
                 let mut items = pending.remove(identity).unwrap_or_default();
                 if !retained.state.is_ready() || !items.is_empty() {
@@ -271,6 +286,57 @@ impl<'a> Scheduler<'a> {
                 .map_err(|error| lowering_error(retained.state.failure_module(), error))?;
             processed.push(index);
         }
+        Ok(processed)
+    }
+
+    fn process_initial(
+        &mut self,
+        batch: BTreeSet<usize>,
+        jobs: NonZeroUsize,
+    ) -> Result<Vec<usize>, SourceProgramError> {
+        let mut processed = Vec::with_capacity(batch.len());
+        let mut tasks = Vec::with_capacity(batch.len());
+        for index in batch {
+            self.options
+                .cancel
+                .check()
+                .map_err(|_| lowering_error(self.root, MirLoweringError::Cancelled))?;
+            let module = self.states.remove(&index).expect("initialized root");
+            tasks.push((index, module, self.requests.take_pending(index)));
+        }
+        let compilation = self.compilation;
+        let options = self.options;
+        #[cfg(test)]
+        let total = AtomicUsize::new(0);
+        let workers = try_for_each_ordered(
+            jobs,
+            tasks.into_iter(),
+            |local: &mut Option<ModuleLoweringInputs<'a>>, (index, mut module, delta)| {
+                if local.is_none() {
+                    *local = Some(
+                        ModuleLoweringInputs::new(compilation, &options.cancel)
+                            .map_err(|e| lowering_error(compilation.root(), e))?,
+                    );
+                }
+                #[cfg(test)]
+                let before = work_metrics::snapshot().bodies;
+                module
+                    .state
+                    .process(&delta, local.as_ref().unwrap(), options)
+                    .map_err(|e| lowering_error(module.state.failure_module(), e))?;
+                #[cfg(test)]
+                total.fetch_add(work_metrics::take_bodies_since(before), Ordering::Relaxed);
+                Ok::<_, SourceProgramError>((index, module))
+            },
+            |(index, module)| {
+                self.states.insert(index, module);
+                processed.push(index);
+                Ok(())
+            },
+        )?;
+        #[cfg(test)]
+        work_metrics::add_bodies(total.into_inner());
+        observe::peak("instances.workers", workers);
         Ok(processed)
     }
 

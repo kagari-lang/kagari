@@ -34,14 +34,16 @@ impl Budget {
     ) -> Result<(), MirVerificationError> {
         slots.save(
             words,
-            |payload| {
-                let bytes = self.retained_bytes.saturating_add(payload);
-                context.limit(bytes, MAX_RETAINED_BYTES, "MIR retained analysis bytes")?;
-                self.retained_bytes = bytes;
-                Ok(())
-            },
+            |payload| self.retain(payload, context),
             || context.error(MirVerificationErrorKind::Allocation),
         )
+    }
+
+    fn retain(&mut self, payload: usize, context: Context<'_>) -> Result<(), MirVerificationError> {
+        let bytes = self.retained_bytes.saturating_add(payload);
+        context.limit(bytes, MAX_RETAINED_BYTES, "MIR retained analysis bytes")?;
+        self.retained_bytes = bytes;
+        Ok(())
     }
 
     pub(super) fn work(
@@ -180,7 +182,7 @@ fn build_points(
             points.push(PointAnalysis {
                 logical_offset: start + offset,
                 live: empty.clone(),
-                roots: empty.clone(),
+                heap: None,
                 debug_available: debug_available.clone(),
                 safepoint,
                 tuple_field: None,
@@ -253,8 +255,8 @@ fn record_liveness(
     budget: &mut Budget,
 ) -> Result<(), MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
-    let mut heap = vec![0; words];
-    let mut roots = vec![0; words];
+    let mut heap = try_capacity(words, context)?;
+    heap.resize(words, 0);
     let mut state = vec![0; words];
     for (index, temp) in function.temps.iter().enumerate() {
         if temp.ty == ValueType::HeapObject {
@@ -266,19 +268,18 @@ fn record_liveness(
             flow::insert(&mut heap, function.temps.len() + index);
         }
     }
-    let heap = heap.iter().any(|&word| word != 0).then_some(&heap[..]);
+    let heap = if heap.iter().any(|&word| word != 0) {
+        budget.retain(size_of_val(heap.as_slice()), context)?;
+        Some(Arc::new(heap))
+    } else {
+        None
+    };
     for (index, block) in blocks.iter_mut().enumerate() {
         if !block.reachable {
             continue;
         }
         if observe::enabled() {
             observe::count("mir.reachable_points", block.points.len());
-            if heap.is_some() {
-                observe::count(
-                    "mir.intersection_words",
-                    block.points.len().saturating_mul(words),
-                );
-            }
         }
         live_at_terminator(
             function, index, &entries, &mut state, context, budget, false,
@@ -286,8 +287,7 @@ fn record_liveness(
         save(
             block.points.last_mut().expect("terminator"),
             &state,
-            heap,
-            &mut roots,
+            &heap,
             context,
             budget,
         )?;
@@ -298,7 +298,7 @@ fn record_liveness(
             .rev()
         {
             transfer(function, instruction, &mut state, context, None)?;
-            save(point, &state, heap, &mut roots, context, budget)?;
+            save(point, &state, &heap, context, budget)?;
         }
     }
     Ok(())
@@ -385,21 +385,13 @@ fn remove(state: &mut [u64], index: usize) {
 fn save(
     point: &mut PointAnalysis,
     state: &[u64],
-    heap: Option<&[u64]>,
-    roots: &mut [u64],
+    heap: &Option<Arc<Vec<u64>>>,
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<(), MirVerificationError> {
     budget.work(state.len(), context)?;
-    budget.save(&mut point.live, state, context)?;
-    if let Some(heap) = heap {
-        budget.work(state.len() * 2, context)?;
-        for ((root, &live), &heap) in roots.iter_mut().zip(state).zip(heap) {
-            *root = live & heap;
-        }
-        budget.save(&mut point.roots, roots, context)?;
-    }
-    Ok(())
+    point.heap.clone_from(heap);
+    budget.save(&mut point.live, state, context)
 }
 
 #[cfg(test)]

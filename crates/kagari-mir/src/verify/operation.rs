@@ -14,7 +14,7 @@ use kagari_exec::{
     call_contracts::interface::slot_template,
     contracts::{self, ContractError},
     declarations::{FieldDef, TypeDefKind, host::HostFieldRef, native::NativeStorageLayout},
-    exec_types::{PublicItem, trait_contract, type_contract},
+    exec_types::{trait_contract, type_contract},
     native_import::foundation::FoundationNative,
     numeric_exec::NumericSignature,
     operations::{self, BinaryOp, UnaryOp, range_operands_valid},
@@ -621,10 +621,7 @@ pub(super) fn verify(
             if !matches!(value_ty(*dst)?.kind(), TyKind::Trait(_)) {
                 return Err(context.error(Error::InvalidInterfaceTable));
             }
-            let table = module.abi.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if &table.key == implementation => Some(table),
-                _ => None,
-            });
+            let table = checked.methods.tables.get(implementation);
             let Some(table) = table else {
                 if implementation.module() != &module.identity {
                     // The complete program verifier proves imported table identity,

@@ -18,9 +18,9 @@ use kagari_exec::{
 use kagari_mir::program::MirChanges;
 use kagari_types::{callable::Signature, ty::Ty};
 use std::{
-    cell::RefCell,
     collections::{HashMap, HashSet},
     mem,
+    sync::Mutex,
 };
 
 pub(super) struct Delta<'a> {
@@ -31,7 +31,7 @@ pub(super) struct Delta<'a> {
     grant_rows: Vec<(Row, &'a DefinitionId)>,
     // Instructions and ABI bindings request references during emission. The
     // keys are the canonical identities used by this directory.
-    references: RefCell<HashMap<ConcreteFunctionIdentity, FunctionRef>>,
+    references: Mutex<HashMap<ConcreteFunctionIdentity, FunctionRef>>,
 }
 
 impl<'a> Delta<'a> {
@@ -46,12 +46,12 @@ impl<'a> Delta<'a> {
             cells: Vec::with_capacity(mir.modules().len()),
             supplied,
             grant_rows: Vec::new(),
-            references: RefCell::default(),
+            references: Mutex::default(),
         }
     }
 
     fn reference(&self, key: ConcreteFunctionIdentity) -> Result<FunctionRef, EmitError> {
-        let mut refs = self.references.borrow_mut();
+        let mut refs = self.references.lock().unwrap();
         if let Some(&id) = refs.get(&key) {
             return Ok(id);
         }
@@ -301,12 +301,15 @@ impl<'a> Links<'a> {
     ) -> Result<EmittedPatch, EmitError> {
         // P3 numbers references after supplied bodies. Use that final order
         // for both edge collection and the portable function directory.
-        let refs = self
-            .delta
-            .as_ref()
-            .expect("patch emission")
-            .references
-            .take();
+        let refs = mem::take(
+            &mut *self
+                .delta
+                .as_ref()
+                .expect("patch emission")
+                .references
+                .lock()
+                .unwrap(),
+        );
         let mut ordered = vec![None; refs.len()];
         for (key, id) in refs {
             check_cancel(cancel)?;

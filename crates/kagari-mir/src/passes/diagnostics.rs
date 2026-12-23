@@ -182,13 +182,18 @@ fn write_analysis(out: &mut impl Write, analysis: &FunctionAnalysis) -> io::Resu
     let mut points = 0;
     let mut peak_live = 0;
     let mut peak_roots = 0;
-    let mut point_payload_bytes = 0;
+    let mut point_payload_bytes = analysis
+        .blocks
+        .iter()
+        .flat_map(|block| &block.points)
+        .find_map(|point| point.heap.as_deref())
+        .map_or(0, |heap| size_of_val(heap.as_slice()));
     let mut previous_scope = None;
     for block in &analysis.blocks {
         reachable += usize::from(block.reachable());
         points += block.points.len();
         for point in &block.points {
-            point_payload_bytes += point.live().retained_bytes() + point.roots().retained_bytes();
+            point_payload_bytes += point.live().retained_bytes();
             // A lexical scope snapshot is shared across its consecutive points.
             let scope = point.debug_available();
             if previous_scope.is_none_or(|prior| !ptr::eq(prior, scope)) {
@@ -197,7 +202,8 @@ fn write_analysis(out: &mut impl Write, analysis: &FunctionAnalysis) -> io::Resu
             }
             if block.reachable() {
                 peak_live = peak_live.max(population(point.live()));
-                peak_roots = peak_roots.max(population(point.roots()));
+                let roots = point.roots();
+                peak_roots = peak_roots.max(roots.temps().count() + roots.locals().count());
             }
         }
     }

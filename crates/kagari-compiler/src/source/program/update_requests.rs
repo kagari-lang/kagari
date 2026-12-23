@@ -68,14 +68,10 @@ impl<'a> RequestQueue<'a> {
     }
 
     /// Deliver only newly appended requests; retain the inventory for deduplication.
-    pub fn take_pending(
-        &mut self,
-        owner: &ModuleIdentity,
-    ) -> Result<LoweringRequests, MirLoweringError> {
-        let index = self.index(owner)?;
+    pub fn take_pending(&mut self, index: usize) -> LoweringRequests {
         self.pending.remove(&index);
         let Some(module) = self.modules.get_mut(&index) else {
-            return Ok(LoweringRequests::default());
+            return LoweringRequests::default();
         };
         let cursor = &module.delivered;
         let delta = LoweringRequests {
@@ -98,7 +94,7 @@ impl<'a> RequestQueue<'a> {
             function_origins: mem::take(&mut module.function_origins),
         };
         module.delivered = RequestCursor::at(module);
-        Ok(delta)
+        delta
     }
 
     pub fn has_pending(&self) -> bool {

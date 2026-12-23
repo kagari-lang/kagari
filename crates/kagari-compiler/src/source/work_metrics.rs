@@ -47,8 +47,20 @@ pub(crate) fn initialize() {
 
 /// Count generation of one MIR body, including generated adapters and bridges.
 pub(crate) fn body() {
+    add_bodies(1);
+}
+
+pub(crate) fn take_bodies_since(before: usize) -> usize {
     let mut counts = snapshot();
-    counts.bodies += 1;
+    let delta = counts.bodies - before;
+    counts.bodies = before;
+    COUNTS.set(counts);
+    delta
+}
+
+pub(crate) fn add_bodies(n: usize) {
+    let mut counts = snapshot();
+    counts.bodies += n;
     COUNTS.set(counts);
 }
 

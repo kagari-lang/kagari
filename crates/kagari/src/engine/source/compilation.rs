@@ -10,26 +10,31 @@ use crate::{
 use kagari_compiler::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
-    program::{SourceProgramError, lower_program_observed},
+    program::{SourceProgramError, prepare_program},
 };
 use kagari_exec::updates::UpdateError;
-use kagari_mir::program::{ProgramErrorKind, VerifiedMirProgram};
+use kagari_mir::program::{PreparedProgram, ProgramError, ProgramErrorKind};
 use std::num::NonZeroUsize;
 
-pub(super) fn lower_mir(
-    checked: &CheckedModule,
-    compilation: &CheckedCompilation<'_>,
+pub(super) fn prepare_mir<'a>(
+    checked: &'a CheckedModule,
     options: &MirLoweringOptions,
     jobs: NonZeroUsize,
     observer: Option<&dyn CompileObserver>,
-) -> CompileResult<VerifiedMirProgram> {
+) -> CompileResult<(CheckedCompilation<'a>, PreparedProgram)> {
+    options
+        .cancel
+        .check()
+        .map_err(|_| EmbeddingError::Cancelled)?;
+    let compilation = checked.compilation_input(&options.cancel)?;
     if let Some(libraries) = &checked.inputs().libraries {
         libraries.check_policy(options.overflow)?;
     }
     let notify = observer.map(|sink| move || sink.observe(CompileStage::MirOptimization));
     let hook = notify.as_ref().map(|f| f as &dyn Fn());
-    lower_program_observed(compilation, options, jobs, hook)
-        .map_err(|error| lowering_error(checked, error))
+    let prepared = prepare_program(&compilation, options, jobs, hook)
+        .map_err(|error| lowering_error(checked, error))?;
+    Ok((compilation, prepared))
 }
 
 pub(super) fn lowering_error(checked: &CheckedModule, error: SourceProgramError) -> EmbeddingError {
@@ -50,12 +55,16 @@ pub(super) fn lowering_error(checked: &CheckedModule, error: SourceProgramError)
                 message: format!("{stage}: {error}"),
             },
         },
-        SourceProgramError::Verification(error) => match error.kind {
-            ProgramErrorKind::Cancelled => EmbeddingError::Cancelled,
-            kind => EmbeddingError::Compilation {
-                phase: CompilationPhase::MirLowering,
-                message: format!("{}: {kind:?}", error.module),
-            },
+        SourceProgramError::Verification(error) => verification_error(error),
+    }
+}
+
+pub(super) fn verification_error(error: ProgramError) -> EmbeddingError {
+    match error.kind {
+        ProgramErrorKind::Cancelled => EmbeddingError::Cancelled,
+        kind => EmbeddingError::Compilation {
+            phase: CompilationPhase::MirLowering,
+            message: format!("{}: {kind:?}", error.module),
         },
     }
 }

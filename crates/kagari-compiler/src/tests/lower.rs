@@ -9,7 +9,7 @@ use crate::{
             MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
             optimize_module,
         },
-        program::{SourceProgramError, lower_program},
+        program::{SourceProgramError, lower_program, prepare_program},
     },
     tests::{common, standard},
 };
@@ -31,6 +31,8 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+
+use std::num::NonZeroUsize;
 
 const STANDARD_VEC_EFFECTS: &str = include_str!("../../tests/fixtures/standard-vec-effects.kgr");
 
@@ -550,6 +552,115 @@ fn recursive_specialization_scope_follows_foreign_calls() {
         Some("a") => assert!(call.starts_with("crate::b::apply_b(") || call.starts_with("route(")),
         Some("b") => assert!(call.starts_with("crate::a::apply_a(")),
         _ => panic!("diagnostic must identify the authored call module"),
+    }
+}
+
+#[test]
+fn foreign_fork_charges_shared_scope_in_order_after_deduplication() {
+    // Two implementations inherit the same authored method. The initial
+    // application and both foreign branches share its recursive allowance.
+    for split in [17, 1006] {
+        let mut source = String::from(
+            "pub trait Walk { fn enter<T>(self, x: T) { crate::b::left(0); crate::c::right(0); } }
+             struct A {} impl Walk for A {}
+             mod b { use crate::Walk; struct B {} impl Walk for B {} pub fn left<T>(x: T) {",
+        );
+        let append = |s: &mut String, owner: &str, i: usize| {
+            s.push_str(owner);
+            s.push_str(" {}.enter((");
+            for j in 0..10 {
+                if j != 0 {
+                    s.push(',');
+                }
+                s.push_str(if i & (1 << j) == 0 { "false" } else { "1" });
+            }
+            s.push_str("));");
+        };
+        for i in 0..split {
+            append(&mut source, "B", i);
+        }
+        // An exact repeated key costs no additional admission.
+        append(&mut source, "B", 0);
+        source.push_str(
+            "} } mod c { use crate::Walk; struct C {} impl Walk for C {} pub fn right<T>(x: T) {",
+        );
+        for i in split..1023 {
+            append(&mut source, "C", i);
+        }
+        let start = source.len();
+        for overflow in [false, true] {
+            let mut input = source.clone();
+            if overflow {
+                append(&mut input, "C", 1023);
+            }
+            let end = input.len();
+            input.push_str("} } fn main() { A {}.enter(0); }");
+            let analyzed = common::bare_program(&input);
+            let program = compilation(&analyzed);
+            for jobs in [1, 4] {
+                let result = prepare_program(
+                    &program,
+                    &Default::default(),
+                    NonZeroUsize::new(jobs).unwrap(),
+                    None,
+                );
+                if !overflow {
+                    result.unwrap();
+                    continue;
+                }
+                let Err(SourceProgramError::Lowering {
+                    module,
+                    error: MirLoweringError::Diagnostic(diagnostic),
+                }) = result
+                else {
+                    panic!("application 1,025 must fail");
+                };
+                assert_eq!(module.last_segment(), Some("c"));
+                assert_eq!(
+                    diagnostic.kind,
+                    DiagnosticKind::CompileLimitExceeded {
+                        resource: "recursive specialization applications",
+                        limit: 1024
+                    }
+                );
+                let span = diagnostic.span.unwrap();
+                assert_eq!(span.start..span.end, start..end - 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn independent_lowering_failures_select_the_first_module() {
+    // Both non-generic roots start a failing local expansion. The first
+    // needs more steps, so accepting the first worker to fail can pick b.
+    let source = "mod a { fn grow<T>(x:T){ grow((x, x)); } pub fn run(){ grow(0); } }
+                  mod b { fn grow<T>(x:T){ grow((x, x, x, x)); } pub fn run(){ grow(0); } }
+                  fn main(){ a::run(); b::run(); }";
+    let analyzed = common::bare_program(source);
+    let program = compilation(&analyzed);
+    let options = MirLoweringOptions {
+        max_type_nodes: 31,
+        ..Default::default()
+    };
+    for jobs in [1, 4] {
+        let Err(SourceProgramError::Lowering {
+            module,
+            error: MirLoweringError::Diagnostic(diagnostic),
+        }) = prepare_program(&program, &options, NonZeroUsize::new(jobs).unwrap(), None)
+        else {
+            panic!("both modules exceed the type node limit")
+        };
+        assert_eq!(module.last_segment(), Some("a"));
+        assert_eq!(
+            diagnostic.kind,
+            DiagnosticKind::CompileLimitExceeded {
+                resource: "instantiated type nodes",
+                limit: 31
+            }
+        );
+        let span = diagnostic.span.unwrap();
+        assert_eq!(&source[span.start..span.end], "(x, x)");
     }
 }
 

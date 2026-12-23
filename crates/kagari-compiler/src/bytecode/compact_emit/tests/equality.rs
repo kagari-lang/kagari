@@ -1,9 +1,8 @@
 use super::source::function_index;
 use crate::{
     bytecode::compact_emit::emit_with_level,
-    source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
-    },
+    source::{lower::instances::MirLoweringOptions, program::lower_program},
+    tests::common,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
@@ -32,25 +31,9 @@ fn ordinary_structural_equality_roundtrips_compact() {
     ));
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), &cancel).unwrap();
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some("cmp" | "default" | "iter" | "ops" | "option")
-                        ))
-                .then(|| module.clone())
-            },
-            sources.packages().clone(),
-            &cancel,
-        )
-        .unwrap();
     let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
-    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    let input = common::compilation(&checked);
     let mut options = MirLoweringOptions::default();
 
     for level in [OptLevel::None, OptLevel::Release] {
@@ -96,7 +79,8 @@ fn ordinary_structural_equality_roundtrips_compact() {
         assert_eq!(identity.declaration.name(), Some("eq"));
         assert!(identity.generated.is_none());
 
-        CompactProviders::default()
+        CompactProviders::core(&cancel)
+            .unwrap()
             .run_units([(verified, "check")], &cancel)
             .unwrap();
     }

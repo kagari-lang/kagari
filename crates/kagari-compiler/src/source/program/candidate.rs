@@ -11,8 +11,8 @@ use crate::source::{
 };
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::exports::ProgramExports;
-use kagari_mir::program::{VerifiedMirProgram, compile_program, records::MirProgram, updates};
-use std::{collections::HashSet, num::NonZeroUsize};
+use kagari_mir::program::{PreparedProgram, prepare_program, records::MirProgram, updates};
+use std::collections::HashSet;
 
 pub(super) struct CandidateInputs<'a> {
     pub root: &'a ModuleIdentity,
@@ -25,9 +25,8 @@ pub(super) struct CandidateInputs<'a> {
 pub(super) fn build(
     mut frozen: FrozenProgram,
     inputs: CandidateInputs<'_>,
-    jobs: NonZeroUsize,
     before_optimization: Option<&dyn Fn()>,
-) -> Result<VerifiedMirProgram, SourceProgramError> {
+) -> Result<PreparedProgram, SourceProgramError> {
     #[cfg(test)]
     crate::source::work_metrics::candidate();
     let options = inputs.options;
@@ -66,7 +65,7 @@ pub(super) fn build(
         .into_iter()
         .filter(|record| owners.contains(record.declaration.module()))
         .collect();
-    compile_program(
+    prepare_program(
         MirProgram {
             overflow: options.overflow,
             root: root.clone(),
@@ -81,7 +80,6 @@ pub(super) fn build(
             },
         },
         &options.optimization,
-        jobs,
         &source_bodies,
         |evidence| {
             boxing_evidence::attach(evidence, &boxing_proofs, cancel)?;

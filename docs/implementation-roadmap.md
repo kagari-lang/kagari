@@ -1696,7 +1696,7 @@ and find each last reader. Compare serial and parallel, growing unrelated
 owners and skewing one job. Shorten unnecessary overlap before adding
 workers. Preserve cancellation and atomic visibility.
 
-**D · Start with MIR lowering.** In the traced 24-worker control,
+**D · MIR lowering.** In the traced 24-worker control,
 instance planning consumed 14.19 s and emission 7.92 s. Function optimization
 consumed 0.27 s. Concentrate on the serial owners. Use the same queue for
 new bodies and missing dependencies discovered on restored units.
@@ -1741,9 +1741,9 @@ new bodies and missing dependencies discovered on restored units.
 
 **D/E · Emit and admit.** [Global numbering](../crates/kagari-compiler/src/bytecode/compact_emit/metadata.rs#L110)
 selects shared wrappers. Assign each function's canonical emitter there.
-The current [append loop](../crates/kagari-compiler/src/bytecode/compact_emit.rs#L146)
-tests the length already published. That test cannot be copied into
-independent workers. Borrow frozen full-image references, move one
+The [emitter](../crates/kagari-compiler/src/bytecode/compact_emit.rs#L146)
+uses the starting slot assigned to each module. The length published by
+earlier workers cannot decide ownership. Borrow frozen full-image references, move one
 [ModuleTables](../crates/kagari-compiler/src/bytecode/compact_emit/metadata.rs#L645)
 per job and preserve local constant, field and foreign-reference order.
 Assemble by assigned positions with checked bounds. The optional patch
@@ -2294,7 +2294,7 @@ formatting, workspace all-targets Clippy with warnings denied and diff
 whitespace passed. Full workspace tests and other platforms remain with
 CI. The 10M runs and statistical acceptance remain open.
 
-**D entry · measured constraints.** Source discovery alone exceeds the
+**D · Fresh output and lifetime boundaries.** Source discovery alone exceeds the
 primed check budget on the reference split input. A fresh process still
 reconstructs the selected graph and checks tens of thousands of bodies.
 Reducing this requires evidence of unchanged inputs and reusable semantic
@@ -2303,37 +2303,105 @@ does not establish that evidence. Both source acquisition and independent
 delivery admission also count against the build budget. Keep them visible
 beside lowering and emission. No executable reuse was added in C.
 
-For D, replay an existing immutable unit in memory across two builds
-before selecting any disk representation. Change `rules.private_bonus` from
-11 to 19. [The pool comparison](performance-baseline.md#distinguishing-relocation-from-code-changes)
-shows why equal words cannot certify meaning. Validate owner, substitution,
-selected evidence, capture layout, constants, options, effects, debug
-locations and erased commitments. On a miss follow normal demand discovery.
-On a hit replay admission after exact deduplication in the current ancestry.
-[Discovery](../crates/kagari-compiler/src/source/program/discovery.rs#L255)
-consumes call origins and [requests](../crates/kagari-compiler/src/source/program/update_requests.rs#L122)
-retain only the first origin. Old edges alone cannot recover that order.
-Treat missing proof as a miss before mutating counters. Extend a previously
-valid recursive chain at its tail with the cross-module prefix cached.
-Require the same boundary and first error as a clean build.
-A reusable unit must avoid more preparation than restoring and rebinding
-cost. If reuse needs a duplicate IR, a second scheduler or a new portable
-contract, stop and reconsider the boundary. Keep a complete artifact
-independent of a live installation.
+The [fresh-output measurements](performance-baseline.md#fresh-output-after-a-dependency-edit)
+separate worker scheduling, cross-thread destruction and the cost of a
+second representation. Follow the [same Go and LLD precedents](#parallel-execution-across-the-pipeline)
+for independent jobs and deterministic placement. The
+[Rust monomorphization collector](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
+also separates reachability from codegen partitioning. Kagari additionally
+charges recursive expansion in first-demand order, including inherited
+methods. The [mimalloc design](https://github.com/microsoft/mimalloc#readme)
+uses per-page free lists for remote frees. The Windows kg binary selects
+it via mimalloc 0.1.52 and libmimalloc-sys 0.1.49. No SDK, allocator ABI,
+VM or GC policy depends on that choice. Check-only and exact-hit peak
+working sets increased. Keep those controls visible.
 
-**Deletion decisions.** No additional whole verifier, semantic store or
-update evidence subsystem was proven dead. Remove redundant enumeration
-directly where an index covers selection. The remaining deletions above
-require consumer migration. Do not weaken
-[checked library admission](spec/artifacts.md#checked-library-admission),
-early failure, scope authorization, cancellation or recursive expansion
-bounds. The 0.309 s verifier difference remains unresolved. Replay identical
-MIR and compare suspension point consumers and root maps before removing
-any unused snapshots. Measure the interface-table scan per request in
-[linking](../crates/kagari-mir/src/program.rs#L583) and associated-family
-lookup separately under width growth. Keep [multi-root evidence](scale-audit/g-libraries.md#step-19--shared-diamond)
-separate from a single-root miss. Do not share root-specific placements.
-JIT and AOT execution policies are outside this compiler remediation.
+**Implemented boundary.** Only independent initial owners of a complete
+application use scoped workers. The scheduler moves existing states, gives
+each worker a local view of shared checked declarations and publishes in
+compilation order. Later rounds and patch plans stay serial. An inherited
+default method can consume a shared counter in two different modules.
+The [fork test](../crates/kagari-compiler/src/tests/lower.rs) varies the
+work split, repeats an exact key and checks the 1,024/1,025 boundary
+and authored failing call. It exposed a function-wide diagnostic span in
+method planning. The active operation now supplies that location and
+the location for semantic type growth. Simultaneous local failures use
+the earliest module even if the later expansion fails in fewer steps.
+
+- Remove the second owner lookup on delivery, a duplicate concrete key
+  clone, repeated ABI searches and an unused supplementary root list
+  whose callers always passed an empty slice. Keep public roots, layout
+  commitments from removed calls and installed references in their owners.
+  Validation retains module-local interface lookups. Complete linking
+  indexes the exact checked keys in the export walk and still checks
+  owner visibility, instantiation, retained demands and operands.
+- Move source-independent MIR and matching pass options across the
+  [prepared boundary](../crates/kagari-mir/src/program.rs). An output
+  without source documents releases checked inputs before verification.
+  Parallel original validation publishes in order and finishes before
+  any pass. Preserve both original and transformed checks. The optimizer
+  can delete invalid instructions or introduce new ones. Suspension
+  requires the original liveness. A shared function mask replaces per-point
+  root snapshots. Charge the mask once, retain the liveness and debug
+  budgets and project roots at inspection. No serialized root, GC,
+  access, cancellation or independent verifier changes.
+- Release instruction, span and scope growth capacity once the block
+  terminates. Size the inline field list to fit the other large MIR
+  variants and preallocate wider literals. Four fields now spill.
+  The focused construction control showed overlapping timings. Keep
+  both upcast types after a separate trial failed to reduce peak.
+- Assign canonical wrapper slots and module ranges before lowering
+  Compact bodies. Local pools and foreign edges remain ordered. The
+  assembler reserves the final function count and joins by module.
+  Patch reference numbering stays serial. Full builds have no patch map.
+  The [worklist contract](../crates/kagari-compiler/src/tests/source_programs/worklist.rs)
+  requests the same bridge from two modules, adds a late generic body,
+  cancels before optimization and retries. Count distinct lowered and
+  scanned bodies and compare serial and parallel artifacts.
+
+**Reuse decision and remaining D gate.** A controlled replay of 2,435
+first-wave planner states saved about two seconds on the second build
+but raised peak memory by about 1.5 GiB. Reject the duplicate planner
+snapshot. No extra IR, cache schema, special-case workload or second
+scheduler ships. Stop before a disk representation if a proposal needs
+a duplicate IR, a second scheduler or a new portable contract. Reconsider
+the ownership boundary first. Production reuse remains an exact complete
+artifact or a checked semantic body. After a miss, even unchanged concrete
+bodies still run through lowering and passes. This does not meet the
+[unit reuse target](incremental-compilation-model.md#new-process-existing-build-products).
+
+The next admissible boundary must transfer ownership of a proven result
+and its ordered requests without cloning live planner state. Require
+owner, substitution, selected evidence, captures, policy, effects,
+constants, debug positions and erased commitments before any reuse.
+[Pool relocation](performance-baseline.md#distinguishing-relocation-from-code-changes)
+prevents using equal words as that proof. The current
+[discovery](../crates/kagari-compiler/src/source/program/discovery.rs)
+consumes origins and [requests](../crates/kagari-compiler/src/source/program/update_requests.rs)
+retain only first origins. Final edges cannot reproduce admission order.
+Missing evidence is a miss before mutating ancestry. Recheck the fork
+with a reused prefix when a reusable supplier exists. Measure acquisition
+and delivery separately because together they already exceed the 2 s
+goal on exact hits. Do not increase worker counts or retain more history
+to cover that cost. Keep [multi-root evidence](scale-audit/g-libraries.md#step-19--shared-diamond)
+separate. Peak memory, statistical acceptance and 10M remain open.
+
+**D local validation.** The final layout passed 87 selected compiler
+cases, 34 ordered-worker, executable ABI and MIR cases, four artifact
+cases and the SDK retained-graph case. These exercise original and
+transformed verification, first-error ordering, canonical encoding,
+suspension, erased demands, native rejection and installed references.
+The independent Compact composition control, incremental driver and
+observer checks and five CLI toolchain cases also passed during D.
+The compiler controls now select actual foundation providers including
+result and alloc, and disambiguate a same-name function by its module.
+Regenerate the local mixed artifact with
+`uv run python scripts/check_features.py --emit-mixed` before the
+source-free tests. No carried build failures. Structure, formatting,
+workspace all-targets Clippy with warnings denied and diff whitespace
+passed. Full tests and other platforms remain with CI. Queue delay and
+cancellation latency were not measured. The boundary tests exercise
+cancellation and retry, not responsiveness.
 
 **Existing regression owners.** Extend the closest cases rather than copying
 their matrices. Use [semantic cache](../crates/kagari-sema/src/db/semantic_cache/tests.rs),

@@ -54,6 +54,7 @@ fn call_operands_but_not_watch_only_heap_locals_are_program_roots() {
                     assert!(!point.live().contains_local(local));
                     assert!(!point.roots().contains_local(local));
                     assert!(args.iter().all(|arg| point.roots().contains_temp(arg.temp)));
+                    assert!(point.roots().temps().eq(args.iter().map(|arg| arg.temp)));
                     assert!(!point.live().contains_temp(dst.temp));
                     assert!(!point.roots().contains_temp(dst.temp));
                     assert!(facts.terminator().roots().contains_temp(dst.temp));
@@ -105,6 +106,7 @@ fn loops_keep_heap_values_live_and_do_not_root_scalar_slots() {
             let point = facts.block(BlockId::new(id)).unwrap().terminator();
             assert!(point.live().contains_local(keep));
             assert!(point.roots().contains_local(keep));
+            assert!(point.roots().locals().any(|id| id == keep));
             assert!(!point.roots().contains_local(LocalId::new(0)));
             assert_eq!(point.safepoint(), SafepointKind::ControlFlow);
         }

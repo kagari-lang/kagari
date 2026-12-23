@@ -1579,6 +1579,145 @@ or regression bound follows. KAPP generation still exceeds the 30 s cold,
 2 s primed and 4 GiB targets. The next investigation belongs to
 [phase D](implementation-roadmap.md#remediation-order-and-exit-conditions).
 
+### Fresh output after a dependency edit
+
+**D controls.** Repeat the [C delivery controls](#fresh-project-checks)
+on the same split 1M tree. Windows x64, i9-12900K, 24 logical CPUs,
+64 GiB, rustc 1.100.1 MSVC. Use default features and Cargo parallelism,
+`cargo build --release -p kagari-cli --bin kg`, dev script profile,
+fresh processes, warm filesystem, no pinning and no simultaneous builds.
+C is the successful-I/O control above. Each executable gets a separate
+initially empty output directory. Traced samples use KAGARI_OBSERVE.
+Time launch through exit. CPU includes user and kernel, peak is the
+CLI working set. No script execution or Cargo time is in these numbers.
+
+| Traced operation, 24 workers | C / D wall s | C / D CPU s | C / D peak MiB |
+| --- | ---: | ---: | ---: |
+| Empty target, 11 | 34.796 / 15.014 | 104.578 / 121.297 | 4,670 / 4,086 |
+| Exact hit, 11 | 2.700 / 2.242 | 2.578 / 2.219 | 711 / 842 |
+| Changed dependency, 19 | 34.948 / 15.060 | 94.562 / 114.000 | 4,692 / 4,105 |
+| No incremental, 19 | 35.949 / 14.899 | 99.859 / 117.109 | 4,668 / 4,080 |
+| Check only, no incremental, 19 | 6.090 / 4.741 | 62.766 / 60.578 | 1,340 / 1,387 |
+| Primed check, type error | 5.860 / 4.549 | 57.438 / 53.031 | 1,355 / 1,406 |
+
+Both versions produced identical root KAPP bytes on each respective
+input (27,648,269 bytes for 11 and 27,648,264 for 19). The E0229 JSON
+matched byte for byte. Execute each D artifact with the release
+`mega_scale artifact FILE --broad` VM host (stdlib) in a directory
+without source. Main returned 1,526,563,063 in both. The broad checksum
+changed from 563,366,227,646 to 563,366,227,662 as expected.
+The error in D followed the edited build. The
+C error followed a successful check. An exact hit in D spent 1.041 s
+acquiring inputs and 1.054 s verifying delivery. Together these exceed
+the entire 2 s budget even before changed code.
+
+**Where the time went.** The edit still took five rounds, 2,815 owner
+visits, 71,499 source body lowerings, 71,509 discovery scans and 71,509
+emitted functions with 5,319,927 words. Up to 2,445 owners were ready.
+The initial wave, original verification and emission each used 24 workers.
+The longest owner took 212 ms. Owner processing summed to 40.368 s
+inside 2.944 s of rounds. Intervals nest and worker sums overlap.
+
+| Edit stage | C wall s | D wall s |
+| --- | ---: | ---: |
+| Driver checking | 2.651 | 2.455 |
+| Driver lowering | 16.548 | 7.052 |
+| Instance planning | 10.147 | 3.110 |
+| Discovery | 0.527 | 0.388 |
+| Original verification | 2.243 | 0.301 |
+| Passes | 0.224 | 0.175 |
+| Driver emission including destruction and admission | 7.334 | 1.915 |
+| Compact emission alone | 2.033 | 0.562 |
+| Delivery encoding | 0.632 | 0.321 |
+| Independent delivery verification | 1.649 | 1.043 |
+
+D lowering includes 0.395 s releasing checked inputs just before the
+linker. Compact emission excludes MIR destruction (0.445 s). Both MIR
+verification passes still run, 143,018 functions and 8,075,411 reachable
+points in total. Eliminating 16,230,671 root bitmap word intersections
+reduced charged analysis work from 72,445,381 to 39,984,039. Separately
+charged payload rose from 52,233,152 to 53,597,512 bytes with shared
+masks. This counter excludes inline point headers, whose second slot
+set was removed. Do not interpret it as process memory.
+
+**Worker control.** Repeat the final forced build without tracing in
+order 1, 24, 8, 8, 24, 1. Each pair below is in execution order.
+All six root hashes matched the traced 19 build.
+
+| Workers | Wall s | CPU s | Peak MiB |
+| ---: | ---: | ---: | ---: |
+| 1 | 31.557 / 31.861 | 31.203 / 31.375 | 4,028 / 4,035 |
+| 8 | 14.775 / 15.128 | 50.766 / 51.312 | 4,060 / 4,064 |
+| 24 | 14.843 / 15.395 | 118.422 / 123.344 | 4,069 / 4,070 |
+
+Eight workers used less than half the CPU time of 24 with overlapping
+wall times. These pairs do not establish an optimal default or a p95.
+
+**Controls for ownership.** With the Windows system allocator and
+parallel lowering, input verification and emission, forced output took
+29.592 s with 24 workers and 24.709 s with eight. MIR destruction alone
+took 5.743 s at 24. Distributing destruction gave 5.990 s, so discard
+that change. Using mimalloc only in the Windows kg executable gave
+15.073 s and 0.517 s respectively at 24, peak 4,532 MiB. Releasing
+checked source before verification reduced peak to 4,292 MiB on the
+next run. The exact-hit and check-only working sets above increased.
+No comparable SDK allocator change or other-platform speedup is inferred.
+
+**MIR retention.** Sample the process working set every 25 ms against
+the phase intervals during forced output. Peak was 4,305 MiB near the
+end of lowering with both source and MIR resident. Before trimming,
+unused capacity at block termination summed to 265,468,608 bytes for
+instructions, 29,496,512 for spans and 14,748,256 for scopes. This
+295 MiB is cumulative capacity, not a predicted working set reduction.
+Shrinking the three vectors on block completion gave 4,143 MiB.
+Eliding the two types on interface upcasts gave 4,146 MiB, so retain them.
+
+With three inline field initializers instead of four, an instruction
+on this target takes 136 bytes instead of 144. Preallocate wider
+initializers and parameter buffers, and trim finished block lists.
+The sampled forced build peaked at 4,082 MiB. The traced edit above
+still reached 4,104.7 MiB, exceeding 4 GiB. To isolate the new spill,
+build one file containing 2,000 functions constructing a four-field
+struct, standalone `kg build FILE --app -o OUTPUT`, no tracing. Compare
+before all trimming against the final layout in three ABBA blocks.
+Medians were 204 and 202 ms with identical bytes. The samples overlap.
+
+**Attempted reuse.** Before changing the source release boundary, run
+two forced builds inside one process with eight workers. Keep all
+options, declarations and package inputs fixed except the same-width
+private literal edit. Copy initial module state after processing and
+before discovery. Restore only unchanged owners with no incoming delta
+or outstanding foreign origins, keeping the new checked owner. Replay
+normal discovery, later work, verification, assignment and admission.
+This controlled experiment assumes the fixed semantic environment.
+Matching source text alone would be insufficient in production.
+
+The seeded and edited builds took 14.874 and 12.787 s. Replaying 2,435
+owners and 65,781 bodies reduced the second lowering count to 5,718.
+Planning fell from 2.972 to 0.827 s and driver lowering from 6.598 to
+4.537 s. Both outputs matched independent cold builds. Peak over both
+was 6,081 MiB versus 4,523 MiB for a single forced build at eight.
+The duplicate planner was discarded. These timings include neither
+a general validity proof nor persistence. The production edit still
+rebuilds the reachable image.
+
+**Width controls.** Generate a standalone module with N distinct
+empty structs and implementations of a single one-method trait. Give
+each type a separate function returning its boxed interface. Separately
+scale the [associated family](../crates/kagari-compiler/tests/fixtures/lowering/identity_type_family_specializes_static_generic_calls.kgr)
+by adding N distinct receiver types and calling make on each. Use
+`kg build FILE.kgr --app -o OUTPUT` with standalone defaults.
+For N of 16, 64, 256 and 1,024, count visited public items until each
+matching interface table. The request checks examined 136, 2,080,
+32,896 and 524,800 items in each case. Declared construction repeated
+the same counts in the boxing case only. A borrowed checked-key lookup
+now serves each request or construction. All eight application byte
+streams matched. Diagnostic link samples at 1,024 were 67.49 / 37.42
+ms for boxing and 42.60 / 40.77 ms for families. The old construction
+probe counted each visited item, so these are instrumented samples.
+The independent family planning interval was 39.85 / 38.46 ms.
+No family-solving speedup is established.
+
 ### Multicore builds at 1M
 
 **Targeted control for the [parallel plan](implementation-roadmap.md#parallel-execution-across-the-pipeline).**

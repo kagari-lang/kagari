@@ -8,6 +8,7 @@ use crate::{
         ArtifactOptions, CheckedModule, SourceSession,
         analysis::program_error,
         analysis_error,
+        compilation::{prepare_mir, verification_error},
         exports::artifact,
         inputs::{diagnostic_source, source_error},
         observer::CompileStage,
@@ -360,14 +361,22 @@ impl Driver<'_> {
         checked: CheckedModule,
         options: &ArtifactOptions,
     ) -> CompileResult<CompactArtifact> {
-        let lowered = self.lower(&checked, &options.lowering)?;
         if options.retain_source {
-            // Exact document attachment still borrows the admitted inputs.
-            return lowered.into_artifact(true);
+            return self.lower(&checked, &options.lowering)?.into_artifact(true);
         }
-        let mir = lowered.mir;
-        drop(lowered.compilation);
-        drop(checked);
+        let _stage = observe::span("driver.lower");
+        let jobs = self.jobs.unwrap_or(NonZeroUsize::MIN);
+        let (compilation, prepared) =
+            prepare_mir(&checked, &options.lowering, jobs, self.observer)?;
+        {
+            let _release = observe::span("driver.release_checked");
+            drop(compilation);
+            drop(checked);
+        }
+        let mir = prepared
+            .verify(jobs, &options.lowering.cancel)
+            .map_err(verification_error)?;
+        drop(_stage);
         let verified = emit(mir, &options.lowering, self)?;
         artifact(verified, None, &options.lowering.cancel)
     }

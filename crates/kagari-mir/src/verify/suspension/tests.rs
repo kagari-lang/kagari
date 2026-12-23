@@ -199,7 +199,7 @@ fn only_the_edge_source_is_live_before_await() {
     let checked = layout::ModuleIndex {
         module: &module,
         named: Default::default(),
-        inherent: Default::default(),
+        methods: Default::default(),
         structures: Default::default(),
         enumerations: Default::default(),
     };

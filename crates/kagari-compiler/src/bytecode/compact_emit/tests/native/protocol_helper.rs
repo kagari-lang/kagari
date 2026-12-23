@@ -1,8 +1,5 @@
 use super::function_index;
-use crate::{
-    bytecode::compact_emit::emit,
-    source::{admission::CheckedCompilation, program::lower_program},
-};
+use crate::{bytecode::compact_emit::emit, source::program::lower_program, tests::common};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
@@ -58,22 +55,6 @@ fn compile(cancel: &CancellationToken) -> CompactProgram {
         .child(DefinitionKind::Function, "check", 0)
         .unwrap();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some("cmp" | "default" | "iter" | "ops" | "option")
-                        ))
-                .then(|| module.clone())
-            },
-            sources.packages().clone(),
-            cancel,
-        )
-        .unwrap();
     let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
     let signature = checked_native_signature(snapshot.module(root).unwrap(), &declaration, cancel)
         .unwrap()
@@ -97,12 +78,7 @@ fn compile(cancel: &CancellationToken) -> CompactProgram {
         host_fields: vec![],
     };
     let checked = snapshot.check_program(root, cancel).unwrap();
-    let input = CheckedCompilation::from_program_with_provider_evidence(
-        &checked,
-        &[(&owner, &provider)],
-        cancel,
-    )
-    .unwrap();
+    let input = common::compilation_with(&checked, &[provider]);
     let mir = lower_program(&input, &Default::default()).unwrap();
     emit(&mir, cancel).unwrap()
 }

@@ -92,7 +92,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     assert!(queue.construction(construction.clone()).unwrap());
     assert!(queue.layout(layout.clone()).unwrap());
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
-    let delta = queue.take_pending(owner).unwrap();
+    let delta = queue.take_pending(input.module_index(owner).unwrap());
     assert_eq!(delta.functions, [function.clone(), read.clone()]);
     assert_eq!(delta.constructions, slice::from_ref(&construction));
     assert_eq!(delta.layouts, slice::from_ref(&layout));

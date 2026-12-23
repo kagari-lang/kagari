@@ -1,4 +1,4 @@
-use super::source::{function_index, replace};
+use super::source::replace;
 use crate::{
     bytecode::compact_emit::{
         emit_with_level,
@@ -6,9 +6,8 @@ use crate::{
         liveness::intervals,
         slots::{Edges, Slots},
     },
-    source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
-    },
+    source::{lower::instances::MirLoweringOptions, program::lower_program},
+    tests::common,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -46,26 +45,9 @@ fn lower_branches(text: &str, level: OptLevel, cancel: &CancellationToken) -> Ve
     let file = Arc::new(SourceFile::new("compact-branches.kgr", text));
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    // `<` uses the authored comparison declarations even for primitive inputs.
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some("cmp" | "option" | "default" | "ops" | "iter" | "future")
-                        ))
-                .then(|| module.clone())
-            },
-            sources.packages().clone(),
-            cancel,
-        )
-        .unwrap();
     let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
-    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
+    let input = common::compilation(&checked);
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
     lower_program(&input, &options).unwrap()
@@ -925,7 +907,17 @@ fn reject_forward_loop(
 }
 
 fn function(program: &CompactProgram, name: &str) -> FunctionRef {
-    FunctionRef::new(function_index(&program.functions, name))
+    let root = &program.modules[program.root.index()].identity;
+    FunctionRef::new(
+        program
+            .functions
+            .iter()
+            .position(|f| {
+                f.identity.declaration.module() == root
+                    && f.identity.declaration.name() == Some(name)
+            })
+            .expect("root function"),
+    )
 }
 
 fn instruction(code: &[DecodedInstruction], opcode: Opcode) -> &DecodedInstruction {

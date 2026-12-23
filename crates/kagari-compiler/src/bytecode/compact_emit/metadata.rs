@@ -95,6 +95,8 @@ pub(super) struct Links<'a> {
     local_grants: HashMap<&'a DefinitionId, Vec<FunctionRef>>,
     modules: HashMap<&'a ModuleIdentity, usize>,
     functions: Vec<Vec<FunctionRef>>,
+    // The next global slot on entering each module, before wrapper sharing.
+    pub(super) first_slots: Vec<usize>,
     layouts: Vec<Layouts<'a>>,
     captures: Vec<Vec<Option<usize>>>,
     natives: Vec<NativeImports<'a>>,
@@ -121,6 +123,7 @@ impl<'a> Links<'a> {
         let mut scopes = Scopes::default();
         let mut modules = HashMap::new();
         let mut functions = Vec::new();
+        let mut first_slots = Vec::with_capacity(mir.modules().len() + 1);
         let mut wrappers = HashMap::new();
         let mut layouts = Vec::new();
         let mut captures = Vec::new();
@@ -142,6 +145,7 @@ impl<'a> Links<'a> {
                 }
             }
             modules.insert(&module.identity, index);
+            first_slots.push(next);
             let mut local_functions = Vec::with_capacity(module.functions.len());
             for body in &module.functions {
                 check_cancel(cancel)?;
@@ -192,6 +196,7 @@ impl<'a> Links<'a> {
             captures.push(closure_captures(module, cancel)?);
             natives.push(native_imports(module, cancel)?);
         }
+        first_slots.push(next);
         // MIR preserves exact call requirements even if optimization removed
         // their last instruction. Those witnesses do not create new call sites.
         let evidence = mir.update_evidence();
@@ -214,6 +219,7 @@ impl<'a> Links<'a> {
             local_grants: HashMap::new(),
             modules,
             functions,
+            first_slots,
             layouts,
             captures,
             natives,
@@ -529,12 +535,11 @@ impl Links<'_> {
     pub(super) fn close(
         &mut self,
         program: &mut CompactProgram,
-        roots: &[Ty],
         cancel: &CancellationToken,
     ) -> Result<(), EmitError> {
         self.publish(program, cancel)?;
         self.members(program, cancel)?;
-        self.definitions(program, roots, cancel)?;
+        self.definitions(program, cancel)?;
         self.exports(program, cancel)?;
         if self.delta.is_none() {
             self.dependencies(program, &[], cancel)?;

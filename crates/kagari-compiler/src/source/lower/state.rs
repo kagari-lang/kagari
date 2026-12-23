@@ -115,7 +115,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             } else {
                 format!("{}#{}", signature.name, instance.id.index())
             },
-            params: ParameterBuffer::new(),
+            params: ParameterBuffer::with_capacity(signature.params.len()),
             return_type: semantic_representation(&result),
             locals: Vec::new(),
             temps: Vec::new(),
@@ -218,16 +218,15 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
     }
 
     pub(crate) fn semantic_type(&self, ty: &Ty) -> Result<Ty, MirLoweringError> {
-        let concrete = self.planner.argument(
-            ty,
-            &self.instance.substitution,
-            self.function.debug.source_span,
-        )?;
+        let concrete =
+            self.planner
+                .argument(ty, &self.instance.substitution, self.operation_span())?;
         Ok(self.planner.encode_type(&concrete))
     }
 
     pub(crate) fn finish(mut self) -> Result<MirFunction, MirLoweringError> {
         verify_exact_types(&self.function, &self.planner.options.cancel)?;
+        self.function.blocks.shrink_to_fit();
         self.function.effects = self.effects;
         self.function
             .debug
@@ -295,6 +294,11 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             block.terminator.is_none(),
             "cannot extend a terminated MIR block"
         );
+        // No further emission can extend this block. Release growth slack
+        // before retaining its three aligned columns through demand closure.
+        block.instructions.shrink_to_fit();
+        block.instruction_spans.shrink_to_fit();
+        block.instruction_scopes.shrink_to_fit();
         block.terminator = Some(terminator);
         block.terminator_span = self.current_debug_span;
         block.terminator_scope = Some(self.current_scope);
@@ -416,12 +420,13 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         result
     }
 
+    pub(super) fn operation_span(&self) -> Span {
+        self.current_debug_span
+            .unwrap_or(self.function.debug.source_span)
+    }
+
     pub(crate) fn value_type(&self, ty: &Ty) -> Result<ValueType, MirLoweringError> {
-        self.planner.value_type(
-            ty,
-            &self.instance.substitution,
-            self.current_debug_span
-                .unwrap_or(self.function.debug.source_span),
-        )
+        self.planner
+            .value_type(ty, &self.instance.substitution, self.operation_span())
     }
 }

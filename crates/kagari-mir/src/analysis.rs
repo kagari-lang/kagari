@@ -153,6 +153,41 @@ impl SlotSet {
     }
 }
 
+/// Borrowed roots at one program point. The mask is shared by every
+/// reachable point in this function and absent for scalar-only frames.
+pub struct RootSlots<'a> {
+    live: &'a SlotSet,
+    heap: &'a [u64],
+}
+
+impl RootSlots<'_> {
+    fn heap_slot(&self, index: usize) -> bool {
+        self.heap
+            .get(index / 64)
+            .is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+
+    pub fn contains_temp(&self, temp: TempId) -> bool {
+        self.live.contains_temp(temp) && self.heap_slot(temp.index())
+    }
+
+    pub fn contains_local(&self, local: LocalId) -> bool {
+        self.live.contains_local(local) && self.heap_slot(self.live.temps + local.index())
+    }
+
+    pub fn temps(&self) -> impl Iterator<Item = TempId> + '_ {
+        self.live
+            .temps()
+            .filter(|temp| self.heap_slot(temp.index()))
+    }
+
+    pub fn locals(&self) -> impl Iterator<Item = LocalId> + '_ {
+        self.live
+            .locals()
+            .filter(|local| self.heap_slot(self.live.temps + local.index()))
+    }
+}
+
 /// Every logical point has a GC/cancellation boundary before its operation.
 /// Runtime operations additionally keep operand roots published during their calls;
 /// a newly allocated result must be published before the next boundary.
@@ -172,7 +207,7 @@ pub struct PointAnalysis {
     pub(crate) logical_offset: usize,
 
     pub(crate) live: SlotSet,
-    pub(crate) roots: SlotSet,
+    pub(crate) heap: Option<Arc<Vec<u64>>>,
     pub(crate) debug_available: Arc<SlotSet>,
     pub(crate) safepoint: SafepointKind,
     pub(crate) tuple_field: Option<usize>,
@@ -188,8 +223,12 @@ impl PointAnalysis {
         &self.live
     }
 
-    pub fn roots(&self) -> &SlotSet {
-        &self.roots
+    /// Project live slots onto the function's immutable heap-slot mask.
+    pub fn roots(&self) -> RootSlots<'_> {
+        RootSlots {
+            live: &self.live,
+            heap: self.heap.as_deref().map_or(&[], Vec::as_slice),
+        }
     }
 
     /// Definitely initialized locals whose lexical scopes contain this point.

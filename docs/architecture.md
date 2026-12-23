@@ -954,9 +954,13 @@ Dispatch, slot contracts, inherited origins and Native authorization remain
 independent of construction discovery.
 
 [Candidate assembly](../crates/kagari-compiler/src/source/program/candidate.rs)
-snapshots unoptimized products only after demand closure, completes dependencies
-and private traits, captures checked call commitments and original static
-recipes, optimizes candidate copies and obtains fresh verification seals.
+takes ownership of unoptimized products after demand closure. It completes
+dependencies and private traits, captures checked call commitments and
+original static recipes, then releases checked source when a package needs
+no document attachment. The [prepared input](../crates/kagari-mir/src/program.rs)
+binds the matching pass policy. It carries no verification seal. All original
+modules must pass verification before optimization starts. Transformed
+bodies need fresh seals.
 [Frame records](../crates/kagari-mir/src/program/updates/canonical/frame.rs)
 describe the entry and result, parameter bindings, local and temporary slots
 with ordered typed operands. Compiler-local comparisons can use the
@@ -971,6 +975,23 @@ active declaration. Independent roots have separate scopes. Earlier
 modules consume no allowance from later modules. Closed generated
 bridge tables introduce no new module-local layout roots. Explicit
 layout demands still do.
+
+The [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs)
+may distribute the initial independent owners of a complete application.
+Each worker borrows checked inputs, opens a local catalog view and owns
+one module planner at a time. Ordered publication restores compilation
+order before discovery. Later waves may charge one inherited method
+across modules and run serially, as do changes against an installation.
+Original MIR verification uses the same worker bound. The linker indexes
+validated interface keys during export collection and still requires a
+visible owner, exact arguments and matching construction operands.
+
+[Compact emission](../crates/kagari-compiler/src/bytecode/compact_emit.rs)
+assigns dense function slots and the first owner of each shared wrapper
+before parallel lowering. Each owner builds its own pools in local order.
+Ordered assembly joins the assigned ranges before resolving direct edges.
+Patch references keep first-use order on the calling thread. Independent
+Compact admission remains required for both paths.
 
 During editing the [checked capture](../crates/kagari-sema/src/program/update.rs)
 identifies affected definitions. The compiler seeds changed applications
@@ -1019,8 +1040,10 @@ MIR keeps dense working rows during verification and [seals each
 point set](../crates/kagari-mir/src/analysis.rs) by population. A few
 live temporary and local IDs fit inside the set header. Denser points
 own a word slice. The original domain lengths disambiguate namespaces,
-and verifier limits still cover the dense worst case. Debug availability
-and execution roots stay independent.
+and verifier limits still cover the dense worst case. The verifier charges
+one shared heap-slot mask per function with managed slots. Root queries
+filter the live set through that mask. Suspension checks read liveness
+directly. Debug availability and execution roots stay independent.
 
 MIR dead-operation policy stays in `passes::dead`. Its grouped descending decisions
 feed one stable compaction of each affected block's instructions, spans and scopes.

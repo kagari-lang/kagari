@@ -1,9 +1,8 @@
 use super::source::{function_index, mir, mir_with_level, replace};
 use crate::{
     bytecode::compact_emit::emit_with_level,
-    source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
-    },
+    source::{lower::instances::MirLoweringOptions, program::lower_program},
+    tests::common,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
@@ -175,28 +174,9 @@ fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {
     let file = Arc::new(SourceFile::new("compact-result.kgr", RESULT));
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    // Compile the authored Result protocol with the imports of core::ops, including
-    // core::option's Default dependency and the iterator's Native declarations.
-    let modules = [
-        "result", "convert", "ops", "cmp", "iter", "option", "default",
-    ];
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                let dependency = module.package().as_str() == "kagari-core"
-                    && module
-                        .segment(0)
-                        .is_some_and(|name| modules.contains(&name));
-                (file.id() == root || dependency).then(|| module.clone())
-            },
-            sources.packages().clone(),
-            cancel,
-        )
-        .unwrap();
     let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
-    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
+    let input = common::compilation(&checked);
     let mut options = MirLoweringOptions::default();
     options.optimization.level = OptLevel::None;
     lower_program(&input, &options).unwrap()

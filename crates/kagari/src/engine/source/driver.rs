@@ -5,7 +5,7 @@ pub mod incremental;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
-    bytecode::compact_emit::emit_with_level,
+    bytecode::compact_emit::emit_with_jobs,
     source::{admission::CheckedCompilation, lower::instances::MirLoweringOptions},
 };
 use kagari_mir::program::VerifiedMirProgram;
@@ -25,7 +25,7 @@ use super::{
     ArtifactOptions, CheckedModule, SourceSession,
     analysis::SourceAnalysis,
     analysis_error,
-    compilation::lower_mir,
+    compilation::{prepare_mir, verification_error},
     exports::{artifact, compact_error, source_documents},
     inputs::{self, CheckedInputs},
     observer::{CompileObserver, CompileStage},
@@ -275,18 +275,11 @@ impl<'a> Lowered<'a> {
         options: &'a MirLoweringOptions,
         driver: Driver<'a>,
     ) -> CompileResult<Self> {
-        options
-            .cancel
-            .check()
-            .map_err(|_| EmbeddingError::Cancelled)?;
-        let compilation = checked.compilation_input(&options.cancel)?;
-        let mir = lower_mir(
-            checked,
-            &compilation,
-            options,
-            driver.jobs.unwrap_or(NonZeroUsize::MIN),
-            driver.observer,
-        )?;
+        let jobs = driver.jobs.unwrap_or(NonZeroUsize::MIN);
+        let (compilation, prepared) = prepare_mir(checked, options, jobs, driver.observer)?;
+        let mir = prepared
+            .verify(jobs, &options.cancel)
+            .map_err(verification_error)?;
         Ok(Self {
             compilation,
             mir,
@@ -332,9 +325,17 @@ fn emit(
     let _stage = observe::span("driver.emit");
     let cancel = &options.cancel;
     driver.stage(CompileStage::BytecodeEmission, cancel)?;
-    let program = emit_with_level(&mir, options.optimization.level, cancel)
-        .map_err(|error| compact_error("emission", error, cancel))?;
-    drop(mir);
+    let program = emit_with_jobs(
+        &mir,
+        options.optimization.level,
+        driver.jobs.unwrap_or(NonZeroUsize::MIN),
+        cancel,
+    )
+    .map_err(|error| compact_error("emission", error, cancel))?;
+    {
+        let _release = observe::span("driver.release_mir");
+        drop(mir);
+    }
     VerifiedCompactProgram::new(program, cancel)
         .map_err(|error| compact_error("verification", error, cancel))
 }

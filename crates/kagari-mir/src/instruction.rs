@@ -490,7 +490,9 @@ pub type InstructionBuffer = Vec<Instruction>;
 
 pub type ValueBuffer = SmallVec<[MirValue; 4]>;
 
-pub type StructFieldInitBuffer = SmallVec<[StructFieldInit; 4]>;
+// Keep this payload within the existing upcast variant's footprint.
+// Wider initializers spill without expanding every MIR instruction.
+pub type StructFieldInitBuffer = SmallVec<[StructFieldInit; 3]>;
 
 /// Unlinked declaration contract. It cannot be encoded as an executable call.
 #[derive(Debug, Clone, PartialEq, Eq)]

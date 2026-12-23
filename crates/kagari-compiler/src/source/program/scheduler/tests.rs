@@ -14,6 +14,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
+use std::num::NonZeroUsize;
 
 use crate::tests::common::source_free_compact;
 use kagari_base::{
@@ -374,7 +375,9 @@ fn requested_bridge_products_materialize_in_the_exact_supplying_module() {
         Default::default(),
     )
     .unwrap();
-    scheduler.close_program(Default::default()).unwrap();
+    scheduler
+        .close_program(Default::default(), NonZeroUsize::new(4).unwrap())
+        .unwrap();
     assert!(
         scheduler.states[&provider]
             .state
@@ -384,7 +387,7 @@ fn requested_bridge_products_materialize_in_the_exact_supplying_module() {
             .all(|function| function.instance != closed)
     );
     assert!(scheduler.requests.function(closed.clone()).unwrap());
-    scheduler.close().unwrap();
+    scheduler.close(NonZeroUsize::MIN).unwrap();
     let products = scheduler.states[&provider].state.products();
     let closed = products
         .functions
@@ -433,7 +436,7 @@ fn requested_bridge_products_materialize_in_the_exact_supplying_module() {
             .construction(applications[1].clone())
             .unwrap()
     );
-    scheduler.close().unwrap();
+    scheduler.close(NonZeroUsize::MIN).unwrap();
     let provider = scheduler.states[&provider].state.products();
     for application in applications {
         assert!(provider.interface_instances.contains(&application));
@@ -459,7 +462,7 @@ fn requested_bridge_products_materialize_in_the_exact_supplying_module() {
     };
     assert!(scheduler.requests.construction(unhashable).unwrap());
     assert!(matches!(
-        scheduler.close(),
+        scheduler.close(NonZeroUsize::MIN),
         Err(SourceProgramError::Lowering {
             module,
             error: MirLoweringError::MissingBinding("requested interface table"),

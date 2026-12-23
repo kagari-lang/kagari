@@ -34,11 +34,18 @@ use std::{
     iter,
 };
 
+/// Borrowed lookup results for this exact, checked public ABI.
+#[derive(Debug, Default)]
+pub struct Methods<'a> {
+    pub inherent: InherentMethods<'a>,
+    pub tables: HashMap<&'a InterfaceTableKey, &'a InterfaceTable>,
+}
+
 pub fn validate<'a>(
     items: &'a [PublicItem],
     module: &ModuleIdentity,
     cancel: &CancellationToken,
-) -> Result<InherentMethods<'a>, LayoutValidationError> {
+) -> Result<Methods<'a>, LayoutValidationError> {
     let mut inherent = InherentMethods::new();
     let invalid = || LayoutValidationError::Invalid;
     let root = DefinitionId::root((module).clone())
@@ -47,7 +54,7 @@ pub fn validate<'a>(
     let mut aggregate_names = HashSet::new();
     let mut traits = HashMap::new();
     let mut interface_identities = HashSet::new();
-    let mut bridge_keys = HashSet::new();
+    let mut tables = HashMap::new();
     let receivers = ReceiverOwners::from_types(items.iter().filter_map(|item| match item {
         PublicItem::Type(ty) => Some((module, ty)),
         _ => None,
@@ -147,9 +154,9 @@ pub fn validate<'a>(
                         }
                         InterfaceTableKey::Intrinsic(key) => {
                             closed_bridge_valid(table, &key.receiver, &key.interface, cancel)
-                                && bridge_keys.insert(&table.key)
                         }
                     }
+                    && tables.insert(&table.key, table.as_ref()).is_none()
             }
         };
         if !valid {
@@ -193,7 +200,7 @@ pub fn validate<'a>(
             return Err(invalid());
         }
     }
-    Ok(inherent)
+    Ok(Methods { inherent, tables })
 }
 
 fn interface_placement_valid(owner: &DefinitionId) -> bool {

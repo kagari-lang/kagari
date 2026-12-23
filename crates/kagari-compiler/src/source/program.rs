@@ -8,7 +8,7 @@ use crate::source::{
 use kagari_base::{identity::ModuleIdentity, observe};
 use kagari_bytecode::patch::Directory;
 use kagari_exec::updates::UpdateError;
-use kagari_mir::program::{MirChanges, ProgramError, VerifiedMirProgram};
+use kagari_mir::program::{MirChanges, PreparedProgram, ProgramError, VerifiedMirProgram};
 use kagari_sema::program::update::SourceChanges;
 
 use std::num::NonZeroUsize;
@@ -65,16 +65,22 @@ pub fn lower_program(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
-    lower_program_observed(program, options, NonZeroUsize::MIN, None)
+    let prepared = prepare_program(program, options, NonZeroUsize::MIN, None)?;
+    #[cfg(test)]
+    let started = Instant::now();
+    let result = prepared.verify(NonZeroUsize::MIN, &options.cancel)?;
+    #[cfg(test)]
+    crate::source::work_metrics::candidate_work(started.elapsed());
+    Ok(result)
 }
 
-/// As [lower_program], with a MIR worker limit and optional notification before optimization.
-pub fn lower_program_observed(
+/// Finish all source-dependent work before verifying and linking owned MIR.
+pub fn prepare_program(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
     jobs: NonZeroUsize,
     before_optimization: Option<&dyn Fn()>,
-) -> Result<VerifiedMirProgram, SourceProgramError> {
+) -> Result<PreparedProgram, SourceProgramError> {
     let _stage = observe::span("instances.plan");
     let root = program.root().clone();
     let exports =
@@ -101,7 +107,7 @@ pub fn lower_program_observed(
     let mut scheduler = Scheduler::new(program, &root, options, requests, Default::default())?;
     #[cfg(test)]
     let collection_start = Instant::now();
-    let inputs = scheduler.close_program(exports)?;
+    let inputs = scheduler.close_program(exports, jobs)?;
     #[cfg(test)]
     crate::source::work_metrics::collection_work(collection_start.elapsed());
     #[cfg(test)]
@@ -109,7 +115,7 @@ pub fn lower_program_observed(
     let frozen = scheduler.finish()?;
     drop(_stage);
     let _candidate = observe::span("mir.candidate");
-    let candidate = candidate::build(frozen, inputs, jobs, before_optimization)?;
+    let candidate = candidate::build(frozen, inputs, before_optimization)?;
     #[cfg(test)]
     crate::source::work_metrics::candidate_work(candidate_start.elapsed());
     Ok(candidate)

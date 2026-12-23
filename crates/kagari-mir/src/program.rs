@@ -39,6 +39,7 @@ use kagari_base::{
         references::DefinitionReferenceError,
     },
     observe,
+    parallel::try_for_each_ordered,
 };
 use kagari_exec::{
     abi::representation::semantic_representation,
@@ -193,16 +194,32 @@ pub fn optimize_program(
     )
 }
 
-/// Compile source-owned MIR. Capture pre-optimization requirements from the
-/// same owned bodies that will be verified and optimized.
-pub fn compile_program(
+/// Owned source evidence and its matching pass policy. No checked source
+/// borrows survive this boundary. Only verification can admit the result.
+pub struct PreparedProgram {
+    input: MirProgram<UpdateEvidence>,
+    optimization: Option<PassOptions>,
+}
+
+impl PreparedProgram {
+    /// Verify the original bodies, apply the selected passes and link.
+    pub fn verify(
+        self,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> Result<VerifiedMirProgram, ProgramError> {
+        link_program(self.input, self.optimization.as_ref(), None, jobs, cancel)
+    }
+}
+
+/// Capture requirements from the same owned bodies that will be optimized.
+pub fn prepare_program(
     input: MirProgram<updates::EvidenceInputs>,
     options: &PassOptions,
-    jobs: NonZeroUsize,
     associations: &[(DefinitionId, ConcreteFunctionIdentity)],
     complete: impl FnOnce(&mut updates::Completion<'_>) -> Result<(), UpdateError>,
     cancel: &CancellationToken,
-) -> Result<VerifiedMirProgram, ProgramError> {
+) -> Result<PreparedProgram, ProgramError> {
     let MirProgram {
         overflow,
         root,
@@ -225,9 +242,8 @@ pub fn compile_program(
         cancel,
     )
     .map_err(evidence_error)?;
-    drop(_stage);
-    link_program(
-        MirProgram {
+    Ok(PreparedProgram {
+        input: MirProgram {
             overflow,
             root,
             modules,
@@ -235,11 +251,8 @@ pub fn compile_program(
             exports,
             update_evidence,
         },
-        (options.level != OptLevel::None).then_some(options),
-        None,
-        jobs,
-        cancel,
-    )
+        optimization: (options.level != OptLevel::None).then(|| options.clone()),
+    })
 }
 
 fn update_error(cause: UpdateError) -> ProgramErrorKind {
@@ -330,26 +343,38 @@ fn link_program(
     }
     let _stage = observe::span("mir.inputs");
     let mut pending = Vec::new();
-    for module in inputs {
-        cancel
-            .check()
-            .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
-        if module
-            .dependencies
-            .iter()
-            .any(|dependency| !indices.contains_key(dependency))
-        {
-            return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
-        }
-        let identity = module.identity.clone();
-        let invalid = |cause| error(&identity, ProgramErrorKind::Verification(cause));
-        if let Some(options) = optimization {
-            let checked = verify_mir(module, cancel).map_err(invalid)?;
-            pending.push(OptimizationInput::new(checked, options));
-        } else {
-            modules.push(verify_module(module, cancel).map_err(invalid)?.seal());
-        }
-    }
+    let workers = try_for_each_ordered(
+        jobs,
+        inputs.into_iter(),
+        |_: &mut (), module| {
+            cancel
+                .check()
+                .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
+            if module
+                .dependencies
+                .iter()
+                .any(|dependency| !indices.contains_key(dependency))
+            {
+                return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
+            }
+            let identity = module.identity.clone();
+            let invalid = |cause| error(&identity, ProgramErrorKind::Verification(cause));
+            if optimization.is_some() {
+                verify_mir(module, cancel).map_err(invalid)
+            } else {
+                Ok(verify_module(module, cancel).map_err(invalid)?.seal())
+            }
+        },
+        |checked| {
+            if let Some(options) = optimization {
+                pending.push(OptimizationInput::new(checked, options));
+            } else {
+                modules.push(checked);
+            }
+            Ok(())
+        },
+    )?;
+    observe::peak("mir.input_workers", workers);
     drop(_stage);
     // Validate every original module and any editable evidence before
     // transforming the first body. Only the original records are needed here.
@@ -406,7 +431,7 @@ fn link_program(
             cancel
                 .check()
                 .map_err(|_| error(identity, ProgramErrorKind::Cancelled))?;
-            let instance = function.instance.clone();
+            let instance = &function.instance;
             if bindings
                 .insert(
                     instance.clone(),
@@ -516,6 +541,47 @@ fn link_program(
             }
         }
     }
+    // Local ABI validation has already proved key uniqueness and ownership.
+    // Use the same public-item walk for exports and all visible table uses.
+    let mut tables = HashMap::new();
+    let mut generic_declarations = HashSet::new();
+    let mut public_data = HashSet::new();
+    let mut public_functions = Vec::with_capacity(modules.len());
+    for module in &modules {
+        let mut functions = HashMap::new();
+        for item in &module.abi.public_items {
+            cancel
+                .check()
+                .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
+            let kind = match item {
+                PublicItem::InterfaceTable(table) => {
+                    tables.insert(&table.key, table.as_ref());
+                    continue;
+                }
+                PublicItem::Const(_) => DefinitionKind::Const,
+                PublicItem::Static(_) => DefinitionKind::Static,
+                PublicItem::Function(function) => {
+                    functions.insert(function.signature.name.as_str(), function);
+                    continue;
+                }
+                _ => continue,
+            };
+            public_data.insert((&module.identity, kind, item.name()));
+        }
+        for record in &module.abi.named_declarations {
+            cancel
+                .check()
+                .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
+            let public = record
+                .declaration
+                .name()
+                .and_then(|name| functions.get(name).copied());
+            if public_generic_function_matches(record, &module.identity, public) {
+                generic_declarations.insert(&record.declaration);
+            }
+        }
+        public_functions.push(functions);
+    }
     let mut demands = ConstructionDemands::default();
     let mut retained = HashSet::new();
     let invalid_construction = |_| error(&root, ProgramErrorKind::InvalidGraph);
@@ -585,14 +651,10 @@ fn link_program(
             if request.key.module() == &module.identity {
                 retained.insert(request);
             }
-            let valid = visible_module(request.key.module()).is_some_and(|owner| {
-                owner.abi.public_items.iter().any(|item| {
-                    let PublicItem::InterfaceTable(table) = item else {
-                        return false;
-                    };
-                    table.key == request.key && table.instantiate(&request.arguments, &[]).is_some()
-                })
-            });
+            let valid = visible_module(request.key.module()).is_some()
+                && tables
+                    .get(&request.key)
+                    .is_some_and(|table| table.instantiate(&request.arguments, &[]).is_some());
             if !valid {
                 return Err(error(
                     &module.identity,
@@ -701,14 +763,8 @@ fn link_program(
                         cancel,
                     )
                     .map_err(invalid_construction)?;
-                let table = visible_module(implementation.module()).and_then(|target| {
-                    target.abi.public_items.iter().find_map(|item| match item {
-                        PublicItem::InterfaceTable(table) if table.key == *implementation => {
-                            Some(table)
-                        }
-                        _ => None,
-                    })
-                });
+                let table = visible_module(implementation.module())
+                    .and_then(|_| tables.get(implementation));
                 let valid = table.is_some_and(|table| {
                     let (Some(MirTy::Value(view)), Some(MirTy::Value(receiver))) =
                         (caller.temp_type(dst.temp), caller.temp_type(value.temp))
@@ -817,6 +873,7 @@ fn link_program(
             .validate_scoped_evidence(evidence, visible, cancel)
             .map_err(|cause| evidence_error(&module.identity, cause))?;
     }
+    drop(tables);
     drop(named);
     cancel
         .check()
@@ -828,40 +885,6 @@ fn link_program(
         if !retained.contains(demand) {
             return Err(error(&root, ProgramErrorKind::InvalidGraph));
         }
-    }
-    let mut generic_declarations = HashSet::new();
-    let mut public_data = HashSet::new();
-    let mut public_functions = Vec::with_capacity(modules.len());
-    for module in &modules {
-        let mut functions = HashMap::new();
-        for item in &module.abi.public_items {
-            cancel
-                .check()
-                .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-            let kind = match item {
-                PublicItem::Const(_) => DefinitionKind::Const,
-                PublicItem::Static(_) => DefinitionKind::Static,
-                PublicItem::Function(function) => {
-                    functions.insert(function.signature.name.as_str(), function);
-                    continue;
-                }
-                _ => continue,
-            };
-            public_data.insert((&module.identity, kind, item.name()));
-        }
-        for record in &module.abi.named_declarations {
-            cancel
-                .check()
-                .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-            let public = record
-                .declaration
-                .name()
-                .and_then(|name| functions.get(name).copied());
-            if public_generic_function_matches(record, &module.identity, public) {
-                generic_declarations.insert(&record.declaration);
-            }
-        }
-        public_functions.push(functions);
     }
     exports
         .validate(

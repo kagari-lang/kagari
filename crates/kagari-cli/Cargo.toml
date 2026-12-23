@@ -47,6 +47,7 @@ aot = ["kagari/aot-build"]
 jit = ["kagari/jit"]
 
 [target.'cfg(windows)'.dependencies]
+mimalloc = "0.1.48"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console"] }
 
 [dev-dependencies]
