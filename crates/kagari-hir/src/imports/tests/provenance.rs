@@ -274,7 +274,19 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
         "same",
         "fn right() -> i32 { 2 } use missing::two;",
     ));
-    let graph = ModuleGraph::build([&left, &right], &Default::default()).unwrap();
+    let cancel = Default::default();
+    let source = SourceFile::new("other", "fn f() -> i32 { 1 }");
+    let other = lower_module(&source);
+    let next = lower_module(&source);
+    let repeated = ModuleGraph::build([&other, &left, &left], &cancel).unwrap();
+    assert!(
+        repeated
+            .rebind_bodies([(&other, &next)], &cancel)
+            .unwrap()
+            .is_none()
+    );
+
+    let graph = ModuleGraph::build([&left, &right], &cancel).unwrap();
     for (lowered, own, other) in [(&left, "left", "right"), (&right, "right", "left")] {
         let unit = graph.catalog.unit_for_lowering(lowered).unwrap();
         let facts = graph.imports_for(&unit).unwrap();

@@ -930,7 +930,7 @@ in both runs. Keep contention and rebind costs open in the
 
 ### Resident map reuse
 
-Compare `c86a5af1f` and the working tree using the
+Compare `c86a5af1f` and `90f15f31f` using the
 [resident protocol](#resident-edit-checkpoint-a) with the same
 Windows x64 i9-12900K host (24 logical CPUs, 64 GiB), rustc 1.100.1
 MSVC, release defaults, normal worker allowance, lint on and no OS
@@ -1021,6 +1021,94 @@ three baseline runs took 14.86, 14.73 and 17.27 s. B took 15.80,
 15.70 s. The last adjacent pair differs by 3.3%. Keep the outlier and
 leave cold regression open. These samples cannot establish a stable
 percentage. They exclude the fixed wait used by the stdio client.
+
+### Cold import preparation
+
+Repeat the [resident map comparison](#resident-map-reuse) on the same
+host with the same release settings. Use the game root with one
+`pub mod group;`, 2,048 public child modules under group, one constant
+`i64` function per child and the private bonus overlay. Keep the OS
+cache warm. Prepare the projected inputs once. For each sample start
+a fresh `SemanticDb`, time `snapshot`, force signatures through
+`declarations_eligible`, request open diagnostics and check the game
+root for zero errors. The clean total covers this sequence, excluding
+discovery, projection, database creation and teardown. Cold unopened
+body checks here use one worker. No code generation or execution.
+
+Run seven samples per block in order D, C, B, A, D. Pool both D blocks.
+Milliseconds below are medians except for the two nested observer
+columns, which are total span time divided by sample count. Imports
+are inside snapshot and validation is inside signatures. Do not add
+nested spans or separate medians.
+
+| Build | Snapshot | Mean imports | Signatures | Mean validation | Clean total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A · before sharing `c86a5af1f` | 134.59 | 107.26 | 76.58 | 59.32 | 319.14 |
+| B · shared maps `90f15f31f` | 150.49 | 121.89 | 76.79 | 59.34 | 332.05 |
+| C · HIR changes only | 128.41 | 100.04 | 83.30 | 65.87 | 316.75 |
+| D · HIR and local signature iteration | 130.01 | 102.34 | 29.26 | 10.90 | 268.19 |
+
+All four averaged 2,167 solver module visits, 75,831 candidates and
+2,527 body checks per run. A separate 12-snapshot breakdown of B
+with temporary timers measured 127.90 ms mean imports. Within it,
+indexing took 6.67 ms, solving 72.62 ms (56.21 ms adding the prelude)
+and finishing 41.57 ms (26.65 ms walking scope bindings and 8.46 ms
+recording reverse readers). These are inclusive costs, not estimates
+of the regression per component. Removing redundant maps alone still
+gave a 161.09 ms snapshot median in an earlier run. Reuse the selected
+namespace for bulk reads and skip unused provenance during reachability.
+Keep the reverse readers for edits. Independently, restrict four
+signature validation loops to the declarations of their owner module.
+The higher validation time in C alone does not establish a HIR cause.
+
+As a separate check, run traced stdio with one error/repair pair per
+fresh process in order DAB ABD BDA. With 2,102 misses, first
+`semanticPreparation` medians were 127.91 ms (A), 152.42 ms (B) and
+129.92 ms (D). The residual 2.01 ms difference from A falls within the
+observed spread. This event excludes subsequent signature and body work.
+
+**Million-line cross-check.** Repeat the direct cold sequence on the
+split game projection without observers, one sample per process.
+Clean totals were 14.32 and 13.92 s (A), 14.38 and 14.34 s (B), 14.61 s
+(C) and 14.10 s (D). D spent 1.85 s in snapshot, 0.19 s in signatures
+and 12.05 s in the root check. The sample is too small to establish a
+stable 1M cold speedup. Most of this workload is outside preparation.
+
+**Resident edits.** Repeat the same stdio protocol for 100 error/repair
+pairs per session. Check the diagnostic version, type, line and error
+code as well as the root revision and error count. Traced growth runs
+with D gave these P95 values in milliseconds. Preparation covers all
+200 edits. Compare the [earlier shared runs](#resident-map-reuse).
+
+| Unrelated children | First E0229 | Clean root | Preparation |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.30 | 0.30 | 0.084 |
+| 128 | 0.30 | 0.37 | 0.095 |
+| 2,048 | 0.50 | 0.42 | 0.109 |
+
+On the split 1M project with tracing off, the game edit in D gave
+P95 of 1.00 ms to E0229, 1.42 ms to the failing root, 0.93 ms to a
+clean root and 2.29 ms for the pair. Peak working set was 3.31 GiB.
+Repeat rules edits across independent sessions. Report each session
+instead of pooling tail latencies.
+
+| Build | First E0229 | Root with error | Clean game root | Paired cycle | Peak GiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| D | 5.50 | 10.90 | 8.18 | 18.35 | 3.75 |
+| B | 5.40 | 10.06 | 8.02 | 18.17 | 3.75 |
+| D | 5.10 | 9.69 | 7.92 | 17.17 | 3.75 |
+| B | 5.20 | 10.17 | 7.80 | 17.73 | 3.75 |
+
+The higher first-session error and pair P95 in D did not recur in the
+second session. The two clean P95 values for D are slightly higher
+than the following B runs (0.16 and 0.12 ms). These runs preserve the
+large benefit over A but cannot exclude small tail regressions.
+
+The separate seven-edit rules probe matched B exactly for work
+counts. It replaced 70 units, rebound 42 other address readers,
+bound 161 rows, visited 70 root modules, checked 6 bodies and reused
+162 cached bindings. It never reran full import preparation or rebuilt
+the aggregate catalog. The seven HIR rebindings totaled 4.40 ms.
 
 ### Multicore builds at 1M
 

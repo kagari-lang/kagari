@@ -365,7 +365,8 @@ fn expand_glob(
     let mut pending = !closed && !ctx.pending_globs(&ns).is_empty();
     for name in members {
         for namespace in NameNamespace::ALL {
-            let lookup = catalog.lookup_member(ctx, &ns, name, namespace, cancel)?;
+            cancel.check()?;
+            let lookup = catalog.lookup_in_table(ctx, &ns, table, name, namespace);
             if matches!(lookup, LookupResult::Unresolved) {
                 pending |= !closed;
             }
@@ -526,10 +527,12 @@ fn add_prelude(
     let ctx = ctx.public_only();
     // Even an empty draft can gain exports when a re-export or glob settles.
     catalog.observe_member(&ctx, ns, None);
-    for name in catalog.namespace_names(&ns, &catalog.namespaces[&ns].names) {
+    let table = &catalog.namespaces[&ns];
+    for name in catalog.namespace_names(&ns, &table.names) {
         for namespace in NameNamespace::ALL {
+            cancel.check()?;
             if let Some(hit) = catalog
-                .lookup_member(&ctx, &ns, name, namespace, cancel)?
+                .lookup_in_table(&ctx, &ns, table, name, namespace)
                 .hit()
             {
                 let mut binding = candidate(

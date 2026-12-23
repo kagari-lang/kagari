@@ -7,9 +7,11 @@ use crate::{
     imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName,
-        ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
+        ModuleImportFacts, ModuleNode, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem,
+        SourceUnit,
         bindings::LookupOutcome,
         builder::candidate,
+        project::AddressReaders,
         solver::{ImportSolveError, Observation, PendingGlobs},
     },
     lower::LoweredModule,
@@ -79,13 +81,14 @@ pub struct NamespaceCatalog {
     /// All exact source units grouped by logical module identity; multiple entries remain ambiguous.
     pub(crate) modules: RedBlackTreeMapSync<ModuleIdentity, Vec<SourceUnit>>,
     pub(super) prefixes: Arc<HashMap<ModuleIdentity, NamespaceId>>,
-    unit_owners: PersistentMap<SourceUnit, ModuleIdentity>,
     /// Namespace identity to owner, shared name table and glob policy.
     pub(crate) namespaces: PersistentMap<NamespaceId, NamespaceTable>,
     /// One package projection, shared with the solver's draft catalog.
     pub(super) packages: Arc<PackageEnvironment>,
-    /// Published once after solving. Draft catalogs contain no finished facts.
-    pub(super) source_facts: PersistentMap<SourceUnit, Arc<ModuleImportFacts>>,
+    /// One node per exact lowering. Reused nodes may already exist during solving.
+    pub(super) nodes: PersistentMap<SourceUnit, ModuleNode>,
+    /// Only a published catalog with unambiguous owners can be relocated.
+    pub(super) readers: Option<Arc<AddressReaders>>,
 }
 
 /// A canonical target plus the selected binding origins along its lookup path.
@@ -280,7 +283,18 @@ impl NamespaceCatalog {
 
     /// Imports belonging to this exact lowering in the published graph.
     pub fn imports_for_unit(&self, unit: &SourceUnit) -> Option<&Arc<ModuleImportFacts>> {
-        self.source_facts.get(unit)
+        self.nodes.get(unit).map(|node| &node.imports)
+    }
+
+    pub(super) fn publish_unit(&mut self, unit: SourceUnit, imports: Arc<ModuleImportFacts>) {
+        self.nodes.insert_mut(
+            unit,
+            ModuleNode {
+                file: unit.file,
+                revision: unit.revision,
+                imports,
+            },
+        );
     }
 
     /// Borrow the immutable scoped declaration table retained by this catalog.
@@ -298,7 +312,7 @@ impl NamespaceCatalog {
     /// Whether a binding or qualified path in this importer already resolved
     /// to the foreign definition. Other accessible paths need not be used.
     pub fn references_definition(&self, importer: &SourceUnit, definition: &DefinitionId) -> bool {
-        let Some(facts) = self.source_facts.get(importer) else {
+        let Some(facts) = self.imports_for_unit(importer) else {
             return false;
         };
         let Some(unit) = self.source_unit(definition.module()) else {
@@ -345,29 +359,29 @@ impl NamespaceCatalog {
             id: CatalogId::fresh(),
             declarations: Default::default(),
             modules: Default::default(),
-            unit_owners: Default::default(),
             prefixes: Arc::default(),
             namespaces: Default::default(),
             packages: Arc::new(packages.clone()),
-            source_facts: Default::default(),
+            nodes: Default::default(),
+            readers: None,
         }
     }
 
     pub(super) fn index_unit(
         &mut self,
         unit: SourceUnit,
-        name: &ModuleIdentity,
         records: Arc<SourceDeclarations>,
     ) -> bool {
-        self.declarations.insert_mut(unit, records);
-        self.unit_owners.insert_mut(unit, name.clone());
-        if let Some(units) = self.modules.get_mut(name) {
+        let name = records.root().module();
+        let first = if let Some(units) = self.modules.get_mut(name) {
             units.push(unit);
             false
         } else {
             self.modules.insert_mut(name.clone(), vec![unit]);
             true
-        }
+        };
+        self.declarations.insert_mut(unit, records);
+        first
     }
 
     pub fn unit_for_lowering(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
@@ -391,17 +405,15 @@ impl NamespaceCatalog {
         unit: SourceUnit,
         declarations: Arc<SourceDeclarations>,
     ) {
-        let owner = self.unit_owners[&old].clone();
-        self.modules.get_mut(&owner).expect("unique module")[0] = unit;
-        self.unit_owners.remove_mut(&old);
-        self.unit_owners.insert_mut(unit, owner);
+        let owner = declarations.root().module();
+        self.modules.get_mut(owner).expect("unique module")[0] = unit;
         self.declarations.remove_mut(&old);
         self.declarations.insert_mut(unit, declarations);
     }
 
     /// Resolves a source key only if this catalog contains the exact owning unit.
     pub fn module_for_unit(&self, unit: &SourceUnit) -> Option<&ModuleIdentity> {
-        self.unit_owners.get(unit)
+        Some(self.source_declarations(unit)?.root().module())
     }
 
     /// Returns the logical owner of an existing namespace, including installed prefixes.
@@ -459,7 +471,7 @@ impl NamespaceCatalog {
     }
 
     pub(crate) fn valid(&self, unit: &SourceUnit) -> bool {
-        self.module_for_unit(unit).is_some()
+        self.declarations.contains_key(unit)
     }
 
     // A consumer can keep its physical slots across changes to its imports.
@@ -467,8 +479,7 @@ impl NamespaceCatalog {
     fn current_scope(&self, unit: &SourceUnit, names: &NameTable) -> bool {
         self.valid(unit)
             && self
-                .source_facts
-                .get(unit)
+                .imports_for_unit(unit)
                 .is_none_or(|facts| ptr::eq(names, facts.scope.as_ref()))
     }
 
@@ -545,11 +556,22 @@ impl NamespaceCatalog {
         let Some(table) = self.namespaces.get(ns) else {
             return Ok(LookupResult::NotNamespace);
         };
-        Ok(
-            self.select_member(ctx, ns, table, name, namespace, |outcome, candidates| {
-                NameTable::describe(outcome, candidates.iter().copied())
-            }),
-        )
+        Ok(self.lookup_in_table(ctx, ns, table, name, namespace))
+    }
+
+    // Whole-namespace imports have already selected a current table and
+    // recorded a read of all its names. Keep selection and visibility here.
+    pub(super) fn lookup_in_table(
+        &self,
+        ctx: &LookupContext<'_>,
+        ns: &NamespaceId,
+        table: &NamespaceTable,
+        name: &str,
+        namespace: NameNamespace,
+    ) -> LookupResult {
+        self.select_member(ctx, ns, table, name, namespace, |outcome, candidates| {
+            NameTable::describe(outcome, candidates.iter().copied())
+        })
     }
 
     fn select_member<T>(
@@ -1178,18 +1200,13 @@ impl NamespaceCatalog {
         Some(tier)
     }
 
-    pub(super) fn scope_hit(
-        &self,
-        names: &NameTable,
-        name: &str,
-        namespace: NameNamespace,
-    ) -> LookupResult {
+    fn scope_hit(&self, names: &NameTable, name: &str, namespace: NameNamespace) -> LookupResult {
         self.select_scope(names, name, namespace, |outcome, candidates| {
             NameTable::describe(outcome, candidates.iter())
         })
     }
 
-    fn select_scope<T>(
+    pub(super) fn select_scope<T>(
         &self,
         names: &NameTable,
         name: &str,

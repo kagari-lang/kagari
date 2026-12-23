@@ -159,16 +159,16 @@ pub(super) fn add_scope_bindings(
     for name in facts.scope.entries.keys() {
         cancel.check()?;
         for namespace in NameNamespace::ALL {
-            if let Some(hit) = catalog
-                .scope_hit(&facts.scope, name.as_str(), namespace)
-                .hit()
-                && let ResolvedTarget::Source(source) = hit.target
-            {
+            let selected =
+                catalog.select_scope(&facts.scope, name.as_str(), namespace, |outcome, _| {
+                    outcome.target().copied()
+                });
+            if let Some(target @ ResolvedTarget::Source(source)) = selected {
                 if Some(&source.unit) != unit {
                     facts.foreign_sources.insert(source);
                 }
                 if namespace == NameNamespace::Type {
-                    add_trait(hit.target);
+                    add_trait(target);
                 }
             }
         }

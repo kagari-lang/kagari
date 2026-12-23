@@ -927,6 +927,16 @@ impl<'a> CatalogView<'a> {
             .flat_map(|(_, module)| module.native_types.values().map(Arc::as_ref))
     }
 
+    /// Visible Native contracts declared by one module, in definition order.
+    pub(crate) fn native_types_in(
+        &self,
+        owner: &ModuleIdentity,
+    ) -> impl Iterator<Item = &'a NativeTypeSignature> {
+        self.module_indexes(owner)
+            .into_iter()
+            .flat_map(|index| index.native_types.values().map(Arc::as_ref))
+    }
+
     /// Borrows a Native type contract by canonical definition identity.
     pub fn native_type(&self, id: &DefinitionId) -> Option<&'a NativeTypeSignature> {
         self.module_indexes(id.module())?

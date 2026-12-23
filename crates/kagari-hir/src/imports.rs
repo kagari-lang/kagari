@@ -18,7 +18,6 @@ use kagari_source::{
     identity::{FileId, FileSpan, Revision},
 };
 use kagari_types::{names::NameNamespace, visibility::Visibility};
-use rpds::RedBlackTreeMapSync;
 use std::{borrow::Borrow, collections::BTreeSet, sync::Arc};
 
 pub mod bindings;
@@ -406,9 +405,10 @@ impl ModuleNode {
 ///
 /// ```text
 /// ModuleGraph
-/// +-- nodes: ModuleIdentity -> ModuleNode -> Arc<ModuleImportFacts>
 /// `-- catalog: Arc<NamespaceCatalog>
-///     +-- source_facts: SourceUnit -> Arc<ModuleImportFacts>
+///     +-- readers: reverse lowering address references when owners are unique
+///     +-- modules: ModuleIdentity -> source units in file order
+///     +-- nodes: SourceUnit -> ModuleNode -> Arc<ModuleImportFacts>
 ///     `-- namespaces: NamespaceId -> NamespaceTable -> Arc<NameTable>
 ///                                                    ^ same Arc as facts.scope
 /// ```
@@ -418,9 +418,6 @@ impl ModuleNode {
 /// are not silently merged. The graph is an analysis input set, not a Rust crate.
 #[derive(Debug, Clone, Default)]
 pub struct ModuleGraph {
-    /// One representative node per logical identity, with duplicates diagnosed.
-    nodes: RedBlackTreeMapSync<ModuleIdentity, ModuleNode>,
-    readers: Arc<project::AddressReaders>,
     /// Shared canonical namespace tables used by all lookup consumers.
     pub catalog: Arc<catalog::NamespaceCatalog>,
     #[cfg(test)]

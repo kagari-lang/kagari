@@ -5,7 +5,7 @@ use crate::{
     imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, DirectiveResolution, LocalName,
-        ModuleImportFacts, NamespaceId, SourceUnit,
+        ModuleImportFacts, NamespaceId,
         bindings::LookupOutcome,
         builder::{candidate, source_location},
         catalog::NamespaceCatalog,
@@ -113,7 +113,8 @@ pub struct SolverWork {
 
 pub(super) struct SolvedImports {
     pub catalog: NamespaceCatalog,
-    pub facts: HashMap<SourceUnit, ModuleImportFacts>,
+    /// Aligned with the supplied sources throughout the fixed point.
+    pub facts: Vec<Arc<ModuleImportFacts>>,
     pub work: SolverWork,
 }
 
@@ -151,30 +152,31 @@ pub(super) fn solve(
     limits: Option<SolverLimits>,
 ) -> Result<SolvedImports, ImportSolveError> {
     let limits = limits.unwrap_or_else(|| SolverLimits::for_inputs(sources, &base));
-    let units = sources
-        .iter()
-        .map(|module| {
-            base.unit_for_lowering(module)
-                .expect("indexed source module")
-        })
-        .collect::<Vec<_>>();
     let seed = ImportSeed::new(&base, cancel)?;
     let mut catalog = base.clone();
     let mut pending_globs = PendingGlobs::default();
     let mut facts = Vec::with_capacity(sources.len());
-    for (module, unit) in sources.iter().zip(&units) {
+    for &module in sources {
         cancel.check()?;
-        let ns = NamespaceId::Module(*unit);
-        let mut scope = catalog.namespaces[&ns].names.clone();
+        let unit = base
+            .unit_for_lowering(module)
+            .expect("indexed source module");
+        let ns = NamespaceId::Module(unit);
+        let table = &catalog.namespaces[&ns];
+        let mut scope = table.names.clone();
         let reserved = reserve(module, &mut scope, cancel)?;
         if !reserved.is_empty() {
             pending_globs.insert(ns, reserved.into());
         }
-        catalog
-            .namespaces
-            .get_mut(&ns)
-            .expect("seeded module")
-            .names = scope.clone();
+        // Only a named reservation can change the initial scope. Avoid
+        // copying the persistent path for modules without such imports.
+        if !Arc::ptr_eq(&table.names, &scope) {
+            catalog
+                .namespaces
+                .get_mut(&ns)
+                .expect("seeded module")
+                .names = scope.clone();
+        }
         facts.push(Arc::new(ModuleImportFacts {
             scope,
             ..Default::default()
@@ -208,7 +210,7 @@ pub(super) fn solve(
                     pending_globs: &pending_globs,
                 },
             )?;
-            let ns = NamespaceId::Module(units[index]);
+            let ns = NamespaceId::Module(*next.scope.source_unit().expect("resolved module"));
             // Releasing a barrier can change lookup even when no named entry changed.
             let barriers_changed = pending_globs.get(&ns).map_or(&[][..], Arc::as_ref) != pending;
             if barriers_changed {
@@ -289,8 +291,9 @@ pub(super) fn solve(
         }
         if pending_owners.is_empty() {
             // Directive settlement must agree with the actual published tiers.
-            if let Some((index, _)) = facts.iter().enumerate().find(|(index, module)| {
-                pending_globs.contains_key(&NamespaceId::Module(units[*index]))
+            if let Some((index, _)) = facts.iter().enumerate().find(|(_, module)| {
+                let unit = *module.scope.source_unit().expect("resolved module");
+                pending_globs.contains_key(&NamespaceId::Module(unit))
                     || module
                         .scope
                         .entries
@@ -322,10 +325,7 @@ pub(super) fn solve(
     drop(history);
     Ok(SolvedImports {
         catalog,
-        facts: units
-            .into_iter()
-            .zip(facts.into_iter().map(Arc::unwrap_or_clone))
-            .collect(),
+        facts,
         work,
     })
 }

@@ -848,9 +848,9 @@ pub(crate) fn validate_signatures(
     }
     let identity = lowered.source.module_identity();
     for (id, bounds, fields, native_storage) in catalog
-        .structures()
+        .structures_in(identity)
         .map(|s| (&s.id, &s.bounds, &s.fields, false))
-        .chain(catalog.native_types().map(|s| {
+        .chain(catalog.native_types_in(identity).map(|s| {
             (
                 &s.id,
                 &s.bounds,
@@ -858,7 +858,6 @@ pub(crate) fn validate_signatures(
                 !s.is_host && s.generic_params.is_empty(),
             )
         }))
-        .filter(|(id, _, _, _)| id.module() == identity)
     {
         for field in fields {
             if native_storage && !catalog.normalize_type(&field.ty).is_concrete() {
@@ -889,7 +888,7 @@ pub(crate) fn validate_signatures(
             );
         }
     }
-    for enumeration in catalog.enumerations().filter(|s| s.id.module() == identity) {
+    for enumeration in catalog.enumerations_in(identity) {
         for variant in &enumeration.variants {
             for payload in &variant.payload {
                 interfaces::validate_type(

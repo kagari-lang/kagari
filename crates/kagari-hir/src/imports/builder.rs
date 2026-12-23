@@ -28,7 +28,6 @@ use kagari_source::{
     package::PackageEnvironment,
 };
 use kagari_types::{names::NameNamespace, visibility::Visibility};
-use rpds::RedBlackTreeMapSync;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -74,7 +73,7 @@ impl ModuleGraph {
         {
             units.sources.retain(|module| {
                 let unit = base.unit_for_lowering(module).expect("indexed module");
-                !base.source_facts.contains_key(&unit)
+                !base.nodes.contains_key(&unit)
             });
             if units.sources.is_empty() {
                 return publish(base, Default::default(), cancel).map_err(Into::into);
@@ -98,12 +97,16 @@ impl ModuleGraph {
 
     /// Finds the representative graph node for a logical identity, or `None` if absent.
     pub fn node(&self, module: &ModuleIdentity) -> Option<&ModuleNode> {
-        self.nodes.get(module)
+        let unit = self.catalog.modules.get(module)?.first()?;
+        self.catalog.nodes.get(unit)
     }
 
     /// Visits representative nodes in ordered logical-identity order.
     pub fn modules(&self) -> impl ExactSizeIterator<Item = (&ModuleIdentity, &ModuleNode)> {
-        self.nodes.iter()
+        self.catalog
+            .modules
+            .iter()
+            .map(|(name, units)| (name, &self.catalog.nodes[&units[0]]))
     }
 
     /// Collects the root and transitive dependencies in sorted identity order.
@@ -129,8 +132,7 @@ impl ModuleGraph {
                 continue;
             }
             let node = self
-                .nodes
-                .get(module)
+                .node(module)
                 .ok_or_else(|| ModuleOrderError::Missing(module.clone()))?;
             if !node.imports.diagnostics.is_empty() {
                 return Err(ModuleOrderError::InvalidImports(module.clone()));
@@ -183,7 +185,7 @@ fn index_modules<'a>(
                 module, requests, order, cancel,
             )?),
         };
-        if catalog.index_unit(unit, identity, records) {
+        if catalog.index_unit(unit, records) {
             members
                 .entry(identity.package().clone())
                 .or_default()
@@ -223,16 +225,14 @@ fn finish_graph(
     let IndexedModules { sources, members } = units;
     let SolvedImports {
         mut catalog,
-        facts: mut resolved,
+        facts: resolved,
         work: _work,
     } = solved;
-    for module in sources {
+    for (module, mut row) in sources.into_iter().zip(resolved) {
         cancel.check()?;
-        let unit = catalog
-            .unit_for_lowering(module)
-            .expect("indexed source module");
-        let mut facts = resolved.remove(&unit).expect("solved module");
-        participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
+        let facts = Arc::make_mut(&mut row);
+        let unit = *facts.scope.source_unit().expect("solved module");
+        participation::add_references(module, facts, &catalog, &members, cancel)?;
         // A package hub avoids a quadratic clique. Rootless packages use their
         // first logical module rather than requiring a physical root source.
         let identity = module.source.module_identity();
@@ -251,7 +251,7 @@ fn finish_graph(
             .and_then(|declarations| declarations.derived_impls().next())
             .and_then(|(_, request)| members.get(request.protocol.module().package()))
             .map(|core| &core[0]);
-        participation::add_scope_bindings(&mut facts, &catalog, derive_hub, cancel)?;
+        participation::add_scope_bindings(facts, &catalog, derive_hub, cancel)?;
         let units = &catalog.modules[identity];
         if units.len() > 1 {
             facts
@@ -260,36 +260,19 @@ fn finish_graph(
                     name: identity.to_string(),
                 }));
         }
-        catalog.source_facts.insert_mut(unit, Arc::new(facts));
+        catalog.publish_unit(unit, row);
     }
     publish(catalog, _work, cancel)
 }
 
 fn publish(
-    catalog: NamespaceCatalog,
+    mut catalog: NamespaceCatalog,
     _work: SolverWork,
     cancel: &CancellationToken,
 ) -> Result<ModuleGraph, Cancelled> {
-    let mut nodes = RedBlackTreeMapSync::default();
-    let mut readers = AddressReaders::default();
-    for (identity, units) in &catalog.modules {
-        cancel.check()?;
-        let unit = units[0];
-        readers.record(identity, unit, &catalog, cancel)?;
-        nodes.insert_mut(
-            identity.clone(),
-            ModuleNode {
-                file: unit.file,
-                revision: unit.revision,
-                imports: catalog.source_facts[&unit].clone(),
-            },
-        );
-    }
+    catalog.readers = AddressReaders::collect(&catalog, cancel)?;
     cancel.check()?;
-
     Ok(ModuleGraph {
-        nodes,
-        readers: Arc::new(readers),
         catalog: Arc::new(catalog),
         #[cfg(test)]
         work: _work,

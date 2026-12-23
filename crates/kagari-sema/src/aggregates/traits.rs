@@ -13,7 +13,7 @@ use crate::{
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::definition::DefinitionId,
+    identity::{ModuleIdentity, definition::DefinitionId},
     observe,
 };
 use kagari_hir::{
@@ -347,6 +347,16 @@ impl<'a> CatalogView<'a> {
     /// Visits trait contracts in definition-key order.
     pub fn traits(&self) -> impl Iterator<Item = &'a TraitSignature> {
         indexed_items(self.visible_modules(), |module| &module.traits)
+    }
+
+    /// Visible trait contracts declared by one module, in definition order.
+    pub(crate) fn traits_in(
+        &self,
+        owner: &ModuleIdentity,
+    ) -> impl Iterator<Item = &'a TraitSignature> {
+        self.module_indexes(owner)
+            .into_iter()
+            .flat_map(|index| index.traits.values().map(Arc::as_ref))
     }
 
     /// Borrows a trait contract by canonical identity, or `None` if absent.

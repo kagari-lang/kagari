@@ -55,7 +55,7 @@ pub(super) fn reuse(
             return Ok(false);
         };
         let unit = new.source_unit(name).expect("unique indexed module");
-        let Some(facts) = old.source_facts.get(&prior) else {
+        let Some(facts) = old.imports_for_unit(&prior) else {
             return Ok(false);
         };
         if !facts.diagnostics.is_empty() {
@@ -142,9 +142,9 @@ pub(super) fn reuse(
         }
         let mut retained = table.clone();
         if matches!(ns, NamespaceId::Module(_)) {
-            let facts = projection.rebind(&old.source_facts[&prior], cancel)?;
+            let facts = projection.rebind(&old.nodes[&prior].imports, cancel)?;
             retained.names = facts.scope.clone();
-            new.source_facts.insert_mut(prior, facts);
+            new.publish_unit(prior, facts);
         }
         new.namespaces.insert_mut(ns, retained);
     }
@@ -160,8 +160,8 @@ pub(super) fn reuse(
             .get_mut(&NamespaceId::Module(unit))
             .expect("seeded module");
         let facts =
-            projection.project(module, &old.source_facts[&prior], &mut table.names, cancel)?;
-        new.source_facts.insert_mut(unit, Arc::new(facts));
+            projection.project(module, &old.nodes[&prior].imports, &mut table.names, cancel)?;
+        new.publish_unit(unit, Arc::new(facts));
     }
     Ok(true)
 }
@@ -245,7 +245,8 @@ impl Changes {
         pending.extend(self.0.keys().cloned());
         let mut users = HashMap::<_, Vec<_>>::default();
         let mut queue = Vec::new();
-        for (unit, facts) in &old.source_facts {
+        for (unit, node) in &old.nodes {
+            let facts = &node.imports;
             cancel.check()?;
             let reader = old.module_for_unit(unit).expect("indexed reader");
             for (reads, propagates) in
@@ -570,7 +571,23 @@ impl Projection {
 pub(super) struct AddressReaders(HashMap<FileId, Vec<ModuleIdentity>>);
 
 impl AddressReaders {
-    pub(super) fn record(
+    pub(super) fn collect(
+        catalog: &NamespaceCatalog,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Arc<Self>>, Cancelled> {
+        let mut readers = Self::default();
+        for (name, units) in &catalog.modules {
+            cancel.check()?;
+            // The same lowering can occur twice, yielding just one exact key.
+            let [unit] = units.as_slice() else {
+                return Ok(None);
+            };
+            readers.record(name, *unit, catalog, cancel)?;
+        }
+        Ok(Some(Arc::new(readers)))
+    }
+
+    fn record(
         &mut self,
         name: &ModuleIdentity,
         unit: SourceUnit,
@@ -585,7 +602,7 @@ impl AddressReaders {
                 }
             }
         };
-        let facts = &catalog.source_facts[&unit];
+        let facts = &catalog.nodes[&unit].imports;
         for slots in facts.scope.entries.values() {
             cancel.check()?;
             for binding in slots.iter().flat_map(|(_, entry)| {
@@ -653,10 +670,9 @@ impl ModuleGraph {
     ) -> Result<Option<Self>, ImportSolveError> {
         let _stage = observe::span("hir.rebind_bodies");
         cancel.check()?;
-        // A duplicate logical module cannot acquire a unique current address.
-        if self.catalog.modules.size() != self.catalog.source_facts.size() {
+        let Some(index) = &self.catalog.readers else {
             return Ok(None);
-        }
+        };
         let mut graph = self.clone();
         let next = Arc::make_mut(&mut graph.catalog);
         next.id = CatalogId::fresh();
@@ -677,7 +693,7 @@ impl ModuleGraph {
                     .is_none_or(|d| d.reordered_impls() || d.derived_impls().next().is_some())
                 || iter::successors(name.parent(), ModuleIdentity::parent)
                     .any(|parent| self.catalog.installed_prefix(&parent).is_some())
-                || !self.catalog.source_facts[&old].diagnostics.is_empty()
+                || !self.catalog.nodes[&old].imports.diagnostics.is_empty()
                 || !same_headers(before, after, cancel)?
                 || !before.same_references(after, cancel)?
             {
@@ -689,7 +705,7 @@ impl ModuleGraph {
             }
             let declarations = SourceDeclarations::collect(after, None, None, cancel)?;
             next.replace_unit(old, new, Arc::new(declarations));
-            next.source_facts.remove_mut(&old);
+            next.nodes.remove_mut(&old);
             next.namespaces.remove_mut(&NamespaceId::Module(old));
             let headers = &before.module.headers;
             let associated = headers
@@ -709,7 +725,7 @@ impl ModuleGraph {
                     .remove_mut(&NamespaceId::Associated(SourceDeclRef { unit: old, item }));
             }
             changed.push((old, new, after));
-            for reader in self.readers.0.get(&old.file).into_iter().flatten() {
+            for reader in index.0.get(&old.file).into_iter().flatten() {
                 cancel.check()?;
                 readers.insert(reader);
             }
@@ -730,14 +746,11 @@ impl ModuleGraph {
                 .expect("new module");
             let facts = Arc::new(projection.project(
                 module,
-                &self.catalog.source_facts[&old],
+                &self.catalog.nodes[&old].imports,
                 &mut table.names,
                 cancel,
             )?);
-            next.source_facts.insert_mut(new, facts.clone());
-            let node = graph.nodes.get_mut(name).expect("edited node");
-            node.revision = new.revision;
-            node.imports = facts;
+            next.publish_unit(new, facts);
         }
         observe::count("hir.address_readers", readers.len());
         for name in readers {
@@ -745,13 +758,12 @@ impl ModuleGraph {
             let Some(unit) = next.source_unit(name) else {
                 return Ok(None);
             };
-            let facts = projection.rebind(&self.catalog.source_facts[&unit], cancel)?;
+            let facts = projection.rebind(&self.catalog.nodes[&unit].imports, cancel)?;
             next.namespaces
                 .get_mut(&NamespaceId::Module(unit))
                 .expect("reader")
                 .names = facts.scope.clone();
-            graph.nodes.get_mut(name).expect("reader node").imports = facts.clone();
-            next.source_facts.insert_mut(unit, facts);
+            next.publish_unit(unit, facts);
         }
         Ok(Some(graph))
     }

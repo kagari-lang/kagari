@@ -1946,14 +1946,67 @@ for structure, formatting, workspace all-targets Clippy with warnings
 denied and diff whitespace. Full workspace and platform matrices
 remain CI-only.
 
-**Remaining A work.** Cold preparation still costs more on the small
-module growth control. Separate construction of persistent maps and
-reverse address readers under a matched cold profile before adding
-another optimization. A wide edited module or reader can still require
+**A · cold preparation with shared maps.** The [matched comparison](performance-baseline.md#cold-import-preparation)
+isolates the cost of HIR import preparation. With one module declaring
+2,048 children, every child also receives the configured prelude.
+Observing the entire imported namespace already covers names that are
+missing or appear later. Repeating exact-handle checks, observations
+and map lookups for each spelling and each namespace amplified the cost
+of persistent lookups. The reverse reader index also has a measurable
+cold cost. Keep it for localized edits.
+
+- [Catalog](../crates/kagari-hir/src/imports/catalog.rs) owns one node
+  for each exact source unit. Derive its logical owner from the indexed
+  declaration root. Ordered graph iteration selects representatives
+  through the existing module index. Remove the parallel node tree and
+  unit-owner map. Source identity, revision and lowering arena must
+  still match at independent lookup boundaries.
+- [Solver](../crates/kagari-hir/src/imports/solver.rs) keeps facts aligned
+  with solver inputs. Publish that vector in order, reusing the same
+  allocations after fixed-point history drops. No extra unit vector or
+  temporary result map. Unchanged reservations never request a mutable
+  path in the shared namespace tree. Reachability needs selected targets,
+  so it skips constructing diagnostic provenance for those selections.
+- Compare Rust 1.85.0 [glob imports](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_resolve/src/imports.rs#L1318-L1374).
+  The resolver selects a module before walking its resolutions. Rust
+  tracks glob importers and retains a prelude module. Kagari keeps
+  explicit weak bindings and its existing fixed-point observations.
+  [Bulk lookups](../crates/kagari-hir/src/imports/resolve.rs) borrow the
+  already selected table and observe the full namespace once per walk.
+  Keep cancellation, visibility, alias precedence, barriers, ambiguity
+  and cycle filtering for each selection.
+- Red review found that two occurrences of the very same lowering
+  can occupy one exact key. Map sizes cannot prove unique ownership.
+  Build the optional reverse address index only when each logical
+  identity has one unit. Keep the index with its catalog through
+  body edits. This extends its lifetime for catalog-only borrowers
+  without retaining a chain of old views. Exercise duplicate occurrences
+  separately from two distinct lowerings with the same module name.
+- Signature validation used to enumerate every visible trait, struct,
+  native type and enum once per module and discard other owners.
+  [Supertraits](../crates/kagari-sema/src/typeck/supertraits.rs) and
+  [applications](../crates/kagari-sema/src/typeck/applications.rs) now
+  select local declarations from the existing visible module indexes.
+  Proofs still use the entire visible catalog. Re-exports do not move a
+  declaration to another owner. This removes four repeated scans with
+  no new cache, scheduling policy or invalidation rule.
+
+**Local evidence.** Across the change, 43 distinct focused tests passed
+(12 HIR, 25 Sema, 4 Analyzer workspace and 2 protocol). One opt-in
+solver measurement was ignored. The sample covers wildcard and late
+prelude exports, cancellation, duplicate and stale units, source
+rebinding, visibility, native storage, inherited and applied bounds,
+overlay navigation and closed-consumer verdicts. The index test compares
+native and trait iteration against a whole-catalog filter and checks
+isolation. Follow-up review found no further blocking issue. Structure,
+formatting, workspace all-targets Clippy with warnings denied and diff
+whitespace passed. Full tests and platform matrices remain with CI.
+
+**Remaining A work.** A wide edited module or reader can still require
 a large local scan. Recheck sustained saves, admission and retention
-under contention before closing A. Changes to participation,
-declaration inputs and edits inside an inline body still take ordinary
-preparation. No 10M or all-layout acceptance claim.
+under contention before closing A. Changes to participation, declaration
+inputs and edits inside an inline body still take ordinary preparation.
+No 10M or all-layout acceptance claim.
 
 **Early feasibility controls for C and D.** Before adding any persistence,
 repeat the unchanged exact hit, real leaf edit and forced clean build

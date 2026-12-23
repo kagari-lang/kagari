@@ -68,10 +68,7 @@ pub(crate) fn validate(
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let identity = lowered.source.module_identity();
-    for contract in catalog
-        .traits()
-        .filter(|contract| contract.id.module() == identity)
-    {
+    for contract in catalog.traits_in(identity) {
         let applied = NominalTy {
             declaration: contract.id.clone(),
             arguments: contract

@@ -101,6 +101,20 @@ fn shared_indexes_keep_owner_member_and_impl_queries_reachable() {
         .traits()
         .find(|item| item.id.module() == &owner)
         .unwrap();
+    // Use independent whole-catalog iteration as the owner-selection oracle.
+    assert!(
+        importing.native_types_in(&owner).eq(workspace
+            .native_types()
+            .filter(|item| item.id.module() == &owner))
+    );
+    assert!(
+        importing
+            .traits_in(&owner)
+            .eq(workspace.traits().filter(|item| item.id.module() == &owner))
+    );
+    assert!(isolated.native_types_in(&owner).next().is_none());
+    assert!(isolated.traits_in(&owner).next().is_none());
+
     let implementation = workspace
         .implementations()
         .find(|item| item.id.module() == &owner)
