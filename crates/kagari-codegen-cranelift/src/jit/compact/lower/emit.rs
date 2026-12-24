@@ -80,7 +80,7 @@ impl Emit for BodyLowering<'_> {
     }
 
     fn guards(&self) -> &Guards {
-        &self.plan.summary.guards
+        &self.plan.guards
     }
 
     fn overflow(&self) -> OverflowPolicy {

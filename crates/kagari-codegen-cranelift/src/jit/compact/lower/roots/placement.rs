@@ -21,7 +21,7 @@ pub(super) fn costs(
         let site = match op {
             // General entries replay even sealed operations.
             JitInstruction::Primitive { pc, .. } if !lower.plan.installed => Some(*pc as u32),
-            _ => lower.plan.summary.guards.transfer_pc(op),
+            _ => lower.plan.guards.transfer_pc(op),
         };
         if let Some(pc) = site {
             points.extend([Point::before(pc), Point::after(pc)]);

@@ -124,6 +124,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                                     fallback.map_or(plan.has_polls, |source| {
                                         Poll::sites(source).next().is_some()
                                     }),
+                                    Default::default(),
                                 )
                             },
                             &mut context,

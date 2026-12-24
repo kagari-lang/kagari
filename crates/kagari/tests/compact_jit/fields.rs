@@ -10,10 +10,7 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot, encode},
 };
-use kagari_codegen::compact::{
-    effects,
-    graph::{Binding, Graph},
-};
+use kagari_codegen::compact::graph::{Binding, Graph};
 use kagari_exec::{
     ids::FunctionRef,
     jit::{CallTarget, JitBody, JitInstruction, Transfer},
@@ -979,8 +976,7 @@ fn checked_uses_survive_the_call_expansion_budget() {
             .collect::<Vec<_>>();
         assert_eq!(calls, expected);
         let graph = Graph::new(&image, Default::default(), &cancel).unwrap();
-        let summaries = effects::summarize(&graph, &cancel).unwrap().bodies;
-        let guards = &summaries[id.index()].guards;
+        let guards = &graph.analysis(id.index()).unwrap().guards;
         assert!(guards.in_range(guarded));
         assert!(!guards.in_range(unguarded));
         assert!(guards.selected(payload));

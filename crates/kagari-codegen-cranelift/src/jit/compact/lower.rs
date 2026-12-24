@@ -75,7 +75,7 @@ pub(crate) fn compile_object_body(
     cancel: &CancellationToken,
 ) -> Result<(ir::Function, CompiledCode, ObjectBody), BackendCompileError> {
     let _stage = observe::span("aot.compile");
-    let mut plan = Plan::new(Plan::direct_heap(module), has_polls);
+    let mut plan = Plan::new(Plan::direct_heap(module), has_polls, Default::default());
     plan.installed = installed;
     let mut context = module.make_context();
     lower_context(
@@ -591,18 +591,20 @@ impl<'a> BodyLowering<'a> {
             ScalarTerminator::Branch { condition, yes, no } => {
                 let (yes, no) = (self.edge(from, yes)?, self.edge(from, no)?);
                 let condition = self.condition(condition)?;
-                let (condition, yes, no) =
-                    self.plan
-                        .summary
-                        .guards
-                        .branch(from, condition, yes, no, |test, change| match change {
-                            BranchChange::Constant(value) => {
-                                self.builder.ins().iconst(types::I8, i64::from(value))
-                            }
-                            BranchChange::Invert => {
-                                self.builder.ins().icmp_imm_u(IntCC::Equal, test, 0)
-                            }
-                        });
+                let (condition, yes, no) = self.plan.guards.branch(
+                    from,
+                    condition,
+                    yes,
+                    no,
+                    |test, change| match change {
+                        BranchChange::Constant(value) => {
+                            self.builder.ins().iconst(types::I8, i64::from(value))
+                        }
+                        BranchChange::Invert => {
+                            self.builder.ins().icmp_imm_u(IntCC::Equal, test, 0)
+                        }
+                    },
+                );
                 Edge::branch(&mut self.builder, condition, &yes, &no);
             }
             ScalarTerminator::Switch {

@@ -816,10 +816,9 @@ Kagari private lowering, Windows execution and CI are still open.
 
 ### LA03 direct scalar calls in a Static image
 
-**Decision.** From scratch, retain one call relation from the shared
-[effect analysis](../crates/kagari-codegen/src/compact/effects.rs).
-For a fixed image, [schedule](../crates/kagari-codegen/src/compact/physical/call.rs)
-local, root-free callers only after all their callees have emitted. Leave
+**Decision.** Use the [shared schedule](../crates/kagari-codegen/src/compact/physical/call.rs)
+and read guards from the final SSA analysis. For a fixed image, emit
+local, root-free cores only after all their callees have emitted. Leave
 cycles and unresolved callers out of this convention. A target with
 incoming local edges gets an internal fastcc body and a public adapter.
 Standalone entries keep their direct exits. A potential caller that

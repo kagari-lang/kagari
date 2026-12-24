@@ -10,8 +10,8 @@ use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
-        effects::Summary,
         graph::Graph,
+        guards::Guards,
         physical::call::{Admission, Schedule},
     },
     diagnostic::BackendCompileError,
@@ -21,11 +21,13 @@ use kagari_exec::jit::{BlockParams, DirectCall, JitBody, JitInstruction, ScalarT
 use kagari_exec::jit::{diagnostics::DirectDecision, working::WorkingSet};
 #[cfg(feature = "jit-dump")]
 use std::collections::HashMap;
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 
 pub(super) struct Call(pub(super) Target, pub(super) Admission);
 
-#[derive(Default)]
 pub(super) struct Plan {
     pub(super) has_polls: bool,
     pub(super) folded_switches: BTreeSet<usize>,
@@ -34,7 +36,7 @@ pub(super) struct Plan {
     /// Only a linked current entry can receive a reservation callback.
     pub(super) may_reserve: bool,
     pub(super) installed: bool,
-    pub(super) summary: Summary,
+    pub(super) guards: Arc<Guards>,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
 }
@@ -49,11 +51,17 @@ impl Plan {
         isa.pointer_bytes() == 8 && isa.endianness() == Endianness::Little
     }
 
-    pub(super) fn new(direct_heap: bool, has_polls: bool) -> Self {
+    pub(super) fn new(direct_heap: bool, has_polls: bool, guards: Arc<Guards>) -> Self {
         Self {
             has_polls,
             direct_heap,
-            ..Self::default()
+            guards,
+            folded_switches: BTreeSet::new(),
+            skip_egraph: false,
+            may_reserve: false,
+            installed: false,
+            core: None,
+            calls: Vec::new(),
         }
     }
 
@@ -181,18 +189,21 @@ pub(super) fn prepare<'a>(
     let bodies = graph.bodies();
     let mut tables = Tables::default();
     let direct_heap = Plan::direct_heap(module);
-    let mut plans: Vec<_> = (0..bodies.len())
-        .map(|index| Plan {
+    let mut plans = Vec::with_capacity(bodies.len());
+    for (i, body) in bodies.iter().enumerate() {
+        check_cancel(cancel)?;
+        let facts = graph.analysis(i);
+        let guards = facts
+            .filter(|_| direct_heap)
+            .map(|f| Arc::clone(&f.guards))
+            .unwrap_or_default();
+        plans.push(Plan {
             may_reserve: direct_heap,
             skip_egraph: !optimize,
-            ..Plan::new(
-                direct_heap,
-                graph.analysis(index).is_some_and(|facts| facts.has_polls),
-            )
-        })
-        .collect();
-    for (i, body) in bodies.iter().enumerate() {
+            ..Plan::new(direct_heap, facts.is_some_and(|f| f.has_polls), guards)
+        });
         let Some(body) = body else { continue };
+        let facts = facts.expect("analyzed native body");
         let folded = &mut plans[i].folded_switches;
         for (id, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
@@ -200,7 +211,6 @@ pub(super) fn prepare<'a>(
                 && matches!(block.terminator, ScalarTerminator::Switch { .. })
                 && !folded.contains(&id)
             {
-                let facts = graph.analysis(i).expect("analyzed native body");
                 switch_chain(body, &facts.dominance.predecessors, id, folded, cancel)?;
             }
             // Only the defining switch owns data. Inline scopes are local
@@ -232,7 +242,6 @@ pub(super) fn prepare<'a>(
     }
     for (i, f) in schedule.functions.into_iter().enumerate() {
         check_cancel(cancel)?;
-        plans[i].summary = f.summary;
         plans[i].installed = f.installed;
         for edge in f.calls {
             check_cancel(cancel)?;

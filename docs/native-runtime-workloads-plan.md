@@ -735,7 +735,7 @@ private calls, Runtime transfers, frame publication and root traffic. The
 default-off Java comparison cannot benefit from an opt-in-only fix.
 
 Coordinate with [NA05-C](native-execution-architecture-design.md#na05-c-shared-call-effects-and-binding).
-Trace [effects](../crates/kagari-codegen/src/compact/effects.rs),
+Trace [operation effects](../crates/kagari-codegen/src/compact/guards.rs),
 [frame planning](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs),
 [direct calls](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
 and [Runtime admission](../crates/kagari-runtime/src/vm/jit.rs) together.
@@ -843,22 +843,13 @@ here. Cross-module and publication controls remain acceptance work.
 
 #### Five decisions from the audit
 
-1. **Effects and frame planning.** [Effects](../crates/kagari-codegen/src/compact/effects.rs)
-   propagate Local, Store and Runtime up ordinary calls. The production
-   [scheduler](../crates/kagari-codegen/src/compact/physical/call.rs) consumes
-   only the Runtime distinction for frames, scans the final instructions
-   again and resolves leaf order. Merge local classification and reverse
-   edge collection into that final scan. Start leaves with no local
-   Runtime barrier and no unresolved call. Peel only after every actual
-   child is proven frame-free. Defer only a plain Direct with no capture
-   prefix and a present target. Otherwise apply `guards.effect(op)` before
-   opcode-specific early exits. A filtered dispatch with zero arms and a
-   capturing direct call to a leaf can still require Runtime. Absence of
-   a transfer PC does not prove locality for `StageRoot` or `BindArrayLength`.
-   Missing bodies and cycles stay framed. Build reverse edges from existing
-   pending sites only for locally eligible parents, once per site even
-   with duplicate targets. Preserve cancellation, installed-operation flags
-   and independent stack bounds. Keep Local/Store for transformations.
+1. **Effects and frame planning.** The [scheduler](../crates/kagari-codegen/src/compact/physical/call.rs)
+   needs only the Runtime distinction. Classify each final operation
+   before any arm filtering. A capturing direct call, even to a leaf,
+   and a dispatch with zero usable arms both retain a possible miss.
+   `StageRoot` and `BindArrayLength` still require a frame without a
+   transfer PC. Defer only an ordinary call without captures and with
+   a present target. Keep Local and Store distinct for transformations.
 2. **Expansion.** In `821cabf11` a ninth candidate exposed a
    [missing guarded closure call](native-execution-architecture-design.md#na05-optimization-stability).
    Today's straight-line case hides the literal miss until expansion
@@ -946,20 +937,63 @@ here. Cross-module and publication controls remain acceptance work.
   pair. Review the deliberate private-entry increase before refreshing
   the strict baseline. P0 still needs equal-index, once-only effect and
   lifetime checks. Gate first-use work separately at the capacity trial.
-* **Simplify scheduling independently.** Pass final `Guards` directly to
-  Cranelift, LLVM and the [guard test](../crates/kagari/tests/compact_jit/fields.rs).
-  Retire the transitive summary and its queue after migration. A temporary
-  shadow run rebuilt local barriers and reverse edges and reused the
-  existing leaf ordering. Frame decisions and order matched across 372
-  schedules in the matrix, scan and 35 generated inputs (9,465 body
-  visits including repeats). All 1,872 saved work series matched.
-  This checks the classification without establishing a cost win or
-  independently proving the shared resolver. Compare full handoffs,
-  selected edges and stack bounds on cycles, missing bodies, captures,
-  duplicate calls, stripped AOT and tiered batches before deleting it.
-  Keep conservative defaults on general and unsupported heap layouts.
-  Preserve the full scheduler as a temporary differential oracle. Check
-  planning time, scratch and code size independently of execution.
+* **Simplify scheduling (implemented).** Removed the image-wide effect
+  summaries, propagation queue and second instruction walk. Reuse final
+  SSA guards in [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs),
+  [LLVM](../crates/kagari-codegen-llvm/src/function.rs) and the
+  [guard test](../crates/kagari/tests/compact_jit/fields.rs). General
+  Cranelift entries and unsupported heap layouts keep empty guards.
+  The scheduler records one reverse edge per pending site of locally
+  eligible parents. A leaf discharges one count per edge. If A calls B
+  twice, B releases both counts. If B needs Runtime or belongs to a
+  cycle, neither count is released and A keeps its frame. The final
+  stack check still charges the maximum simultaneous child path.
+
+  [LLVM 18.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-18.1.8/llvm/lib/CodeGen/MachineScheduler.cpp#L639-L672)
+  releases predecessors after the last required successor. Its nodes
+  are machine instructions. Kagari already had the same ordering for
+  calls, with unresolved nodes conservatively framed.
+  [Go 1.24.0](https://github.com/golang/go/blob/go1.24.0/src/cmd/link/internal/ld/stackcheck.go#L133-L153)
+  treats a recursive unsplit path as unbounded. Kagari can retain
+  checked calls and admit them individually. No separate cycle pass.
+
+  **Measurement against `29ed755e4`.** Same Windows host, release
+  verification build, default jobs and warmed dependencies as above.
+  Temporarily run both schedulers on each final graph in `verify cliff-scan`.
+  Time construction and drop only, including the old summary Arc traffic.
+  Use five old/new/new/old groups per graph, repeating each leg
+  `clamp(384 / max(1, slots), 2, 64)` times. Sum per-graph median costs
+  for 124 schedules. Three scans under ambient load gave 418–422 µs
+  before and 220–221 µs after (medians 422 and 221 µs, down 47.7%).
+  This excludes graph construction, backend setup including Cranelift's
+  guard references, emission and execution.
+
+  A temporary thread-local System allocator counter around schedule
+  construction measured peak live requested bytes **including output**.
+  In a 4,096-body chain with two calls to each next body, peak fell from
+  1,707,808 to 1,281,920 bytes (24.9%). Live output fell from 1,146,720
+  to 1,081,184 bytes. This excludes the graph and allocator overhead.
+  Review merged Cranelift plan initialization with its body walk and
+  released pending lists per caller. Holding them all had cost another
+  131,008 peak bytes. Cycle, terminal barrier, every-body barrier,
+  missing target, capture prefix and empty dispatch controls agreed.
+
+  The scan, `verify cliff 3 1 13` and focused JIT and LLVM cases matched
+  on 379 schedules including repeats, 2,059 handoffs and 3,951 selected
+  edges. Compare order, frame, guards, installed flags, literal owner,
+  physical inputs, PC, target, reservation and debit. Feeding each
+  schedule to the same backend gave identical per-entry stack bounds
+  and code sizes across 10,164 JIT entries. Machine bytes were not
+  compared. The selected sets and LLVM IR matched byte for byte
+  for whole stripped `mixed-calls`, `reserved-prefix` and `checked-ranges`
+  fixtures. LLVM linking was not exercised. The old scheduler and
+  probes were removed after comparison.
+
+  The clean build preserved all 2,016 work series. Local release tests
+  covered 19 Compact JIT cases with `jit-entry-counts,aot-build,cancellation`
+  including recursive cutoffs, traps, reload, tiered batches and closures,
+  three Cranelift ABI and stack cases, and the stripped Cranelift AOT
+  cross-module control. Full workspace and platform tests remain in CI.
 * **Then implement P0.** Require zero literal-caused call transfers,
   no per-read helper growth in one frame, VM parity on the taken path
   and the lifecycle controls below. A first-call frame miss remains

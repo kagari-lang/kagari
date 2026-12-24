@@ -296,6 +296,7 @@ fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [Jit
         let plan = Plan::new(
             Plan::direct_heap(module),
             Poll::sites(&body).next().is_some(),
+            Default::default(),
         );
         lower::define_linked(
             module,

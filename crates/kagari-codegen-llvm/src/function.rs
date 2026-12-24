@@ -59,7 +59,6 @@ impl<'a> Function<'a> {
         index: u32,
         graph: &'a Graph<'_>,
         placement: Offline<'a>,
-        guards: &'a Guards,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
         let bodies = graph.bodies();
@@ -73,7 +72,7 @@ impl<'a> Function<'a> {
             floats: false,
             data: String::new(),
             placement,
-            guards,
+            guards: &facts.guards,
             scalar_result: false,
             frame: Frame::default(),
             bank_uses: 0,

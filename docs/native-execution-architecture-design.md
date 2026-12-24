@@ -5657,17 +5657,19 @@ deciding where to commit. Keep physical frame admission separate.
 combines memory effects across a recursive group only with exact
 definitions. An overridable implementation cannot grant that proof.
 Kagari can bind an exact current image but may later adopt a different
-one. [Summarize](../crates/kagari-codegen/src/compact/effects.rs) its
-installed graph afresh, propagating stronger requirements back to
-callers until stable. No assumption crosses a change of binding.
-This first bound distinguishes local operations, visible writes and
-possible Runtime transfers. It grants no alias or retention proof.
-Unresolved bodies, capture guards and polls remain conservative.
+one. The [scheduler](../crates/kagari-codegen/src/compact/physical/call.rs)
+uses the final SSA guards for that binding. A caller can omit the
+Runtime frame only if it has no local barrier and every remaining
+ordinary call has a frame-free target. Process leaves first, counting
+each site once. A cycle, a missing body or a guarded capture prevents
+that proof for the caller and its ancestors. Recompute on rebinding.
+Local reads and visible writes remain distinct for transformations.
+Neither grants an alias or retention proof.
 
 A complete expansion of exact fields and fixed arrays stores in
 program order. A fault preserves the prefix and reports the failing
-body and word through the outer call. A visible writer still needs
-a frame on private machine entry. Only speculative expansions stage
+body and word through the outer call. A visible write alone does
+not force a Runtime frame. Only speculative expansions stage
 writes and forward possible aliases. Even a nested writer inherits
 the outer recovery point. Existing growth and depth budgets apply.
 
@@ -6155,7 +6157,7 @@ payload as a potential transfer back to Runtime.
 **From scratch** use the same [incoming edge proof](../crates/kagari-codegen/src/compact/guards.rs)
 for the selected carrier as for array limits. A matching scalar ordinal
 or the only nonempty direct variant permits local extraction. Keep the
-wrong-variant path for every other case. Both the effect summary and
+wrong-variant path for every other case. Both the scheduler and
 emission consume the proof from the defining body. No layout inference
 from a tag number alone.
 
@@ -6379,7 +6381,7 @@ effects. Go 1.27.3 [resolves during inlining](https://github.com/golang/go/blob/
 and [follows static values](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/inline/inl.go#L920-L949)
 to generated functions subject to closure frame constraints. Kagari
 has live installation selection and explicit rooted capture prefixes.
-The [installed summary](../crates/kagari-codegen/src/compact/effects.rs)
+The [expander](../crates/kagari-codegen/src/compact/graph/inline.rs)
 binds only exact argument definitions from generated allocations.
 Every dispatched body must itself qualify under the same growth
 budget. Record choices per occurrence in expansion order. Two visits
@@ -6810,7 +6812,7 @@ may rely on the selected callee. KBC is unchanged.
 generates 129 pairs of a checked increment and a field store. Project the
 same product twice, compare all 258 ordinary targets and word PCs against
 decoded calls and check that some eligible calls survive substitution.
-Both effect summaries retain the range and selected payload proofs after
+Both projections retain the range and selected payload proofs after
 the calls and reject the same unguarded access. Observed execution entered
 259 native bodies with no interpreter entries. Unobserved execution entered
 one after graph expansion, or 131 with polling. Both returned 140 and 2
@@ -6862,7 +6864,7 @@ and [Go 1.25 component phis](https://github.com/golang/go/blob/go1.25.0/src/cmd/
 Kagari has the constructor and guard in the projected graph. Use the
 [caller proof](../crates/kagari-codegen/src/compact/guards.rs) only when
 the call result is immediately tested and branched on with empty outgoing
-windows. Require exact [normal exits](../crates/kagari-codegen/src/compact/effects.rs)
+windows. Require exact [normal exits](../crates/kagari-codegen/src/compact/graph/inline/splice.rs)
 in the selected callee. Only a complete expansion uses these facts.
 The original operations up to each return still execute, including stores
 and checks after construction. Each arm commits the canonical root,
@@ -6945,7 +6947,7 @@ allocation, publication and full diagnostics.
 passes a captured mutable variable by address on direct literal calls.
 Here an installed closure has its own identity and retained environment.
 Keep allocation and Host checks. Carry the outer SSA receiver through
-[argument binding](../crates/kagari-codegen/src/compact/effects.rs).
+[argument binding](../crates/kagari-codegen/src/compact/graph/inline/splice.rs).
 Read the selected prefixes once on entry to the complete expansion.
 It cannot collect or reenter. This can read a prefix on an empty
 iteration, but never advances a cell read or a write. No heap address
@@ -12154,8 +12156,8 @@ at 1, 8 and 9 candidates and after an earlier cold site spends the budget.
 Measure surviving Runtime transfers and code growth. Test a different
 live tag, mutable captures and pre-reload closures with current inner calls.
 
-**Binding checkpoint.** [Shared summaries](../crates/kagari-codegen/src/compact/effects.rs)
-now preserve the installed generated constructor, exact SSA receiver and
+**Binding checkpoint.** [Expansion](../crates/kagari-codegen/src/compact/graph/inline.rs)
+preserves the installed generated constructor, exact SSA receiver and
 capture layout independently of the number of dispatch candidates.
 Both a generic callback and a guarded group retain their call site and
 operands. Only a fully qualified expansion may use this contextual target.
@@ -12324,7 +12326,7 @@ old executable bodies while their ordinary inner calls select current code.
 Start with verified summaries of direct scalar helpers.
 Keep [MIR's call barrier](../crates/kagari-mir/src/passes/memory.rs) when
 purity depends on the current body. Separate [semantic effects](#calls-and-effects)
-from [native transfer requirements](../crates/kagari-codegen/src/compact/effects.rs).
+from [native transfer requirements](../crates/kagari-codegen/src/compact/guards.rs).
 Feed the same proven effect to [VM call preparation](../crates/kagari-runtime/src/code/control.rs)
 and native planning. First handle a straight-line scalar reread with the
 same receiver, field and still-live result. Preserve the original operation
@@ -12549,7 +12551,7 @@ Suppressing expansion exposed it even in the smaller body at PC 5.
 The verified SSA constructor and argument were already available.
 
 Use [one input mapping](../crates/kagari-exec/src/jit.rs) for exact
-[expansion bindings](../crates/kagari-codegen/src/compact/effects.rs)
+[expansion bindings](../crates/kagari-codegen/src/compact/graph/inline.rs)
 and speculative arms. For overfull signatures, keep bounded predictions
 per receiving body, signature and formal SSA input. Local joins still
 use the pooled group. The [planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
@@ -14779,8 +14781,8 @@ per caller. Leave projection, 128 recovery and 128 recursion allowances,
 A captured lambda passed as a local lost its target even before planning.
 In stripped Compact the generated allocation at root definition 3 was
 copied to 4 before the direct call at PC 18. The summary only indexed 3.
-[Effects](../crates/kagari-codegen/src/compact/effects.rs) now follows
-exact root copies in a sparse worklist, recording 4 as the receiver.
+[Expansion](../crates/kagari-codegen/src/compact/graph/inline.rs) follows
+exact SSA copies back to the constructor, keeping 4 as the live receiver.
 The constructor slot may have been reused. The proof lasts for that
 body and its selected dependencies. It does not follow opaque loads or
 assume that a predicted arm is exact. An inline literal avoided the copy

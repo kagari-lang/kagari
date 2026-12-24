@@ -2470,7 +2470,7 @@ independent. Only after Cranelift discards dead projections can some
 arms be seen to compute pure integers. Looking only before that cleanup
 kept branches even with the right representation.
 
-The [existing summary](../crates/kagari-codegen/src/compact/effects.rs)
+The [expansion analysis](../crates/kagari-codegen/src/compact/graph/inline.rs)
 joins the consumer's verified layout to the existing constructor table
 only for parameters with immediate constructors on every input. Actual
 outgoing snapshots are separate values. [CLIF flow](../crates/kagari-codegen-cranelift/src/jit/compact/lower/flow.rs)
