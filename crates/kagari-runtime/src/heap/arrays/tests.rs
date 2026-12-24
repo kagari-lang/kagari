@@ -515,9 +515,15 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
 
         // 1,025 slots need 17 card bytes before rounding to pointer alignment.
         let bytes = (8 + 1025 * size_of::<GcSlot>() + 17).next_multiple_of(align_of::<GcSlot>());
-        heap.set_min_gc_threshold(baseline + bytes);
+        let target = if cfg!(feature = "gc-generational") {
+            bytes
+        } else {
+            baseline + bytes
+        };
+        heap.set_min_gc_threshold(target);
         let rejected = heap.init_array(init, |heap, upcoming| {
             assert_eq!(upcoming, bytes);
+            assert!(!heap.collection_due_for(upcoming - 1));
             assert!(heap.collection_due_for(upcoming));
             heap.collect(&[source])?;
             Err(Fault::Cancelled)
@@ -587,14 +593,14 @@ fn committed_reference_ranges_survive_log_and_mark_failure() {
         heap.array_swap(buffer, 0, 128).unwrap();
         assert_eq!(cards(), [1, 0, 1]);
         assert_eq!(heap.dirty.parents.len(), 1);
-        heap.collect(&[buffer]).unwrap();
+        heap.minor(&[buffer]).unwrap();
         heap.array_shift_right(buffer, 63, 1, ArrayValue::Ref(child))
             .unwrap();
         assert_eq!(cards(), [1, 1, 0]);
-        heap.collect(&[buffer]).unwrap();
+        heap.minor(&[buffer]).unwrap();
         heap.array_copy(buffer, 126, buffer, 127, 2).unwrap();
         assert_eq!(cards(), [0, 1, 1]);
-        heap.collect(&[buffer]).unwrap();
+        heap.minor(&[buffer]).unwrap();
         heap.array_shift_left(buffer, 63, 2, false).unwrap();
         assert_eq!(cards(), [1, 1, 0]);
         let next = heap.alloc_leaf(0, &[95]).unwrap();
@@ -625,7 +631,7 @@ fn committed_reference_ranges_survive_log_and_mark_failure() {
         assert!(heap.dirty.full_required);
         assert_eq!(cards(), [0, 1, 1]);
         let before = heap.live_bytes();
-        heap.collect(&[buffer]).unwrap();
+        poll_heap(&mut heap, &[buffer], 0).unwrap();
         assert_eq!(heap.live_bytes(), before);
         assert!(!heap.dirty.full_required);
         assert_eq!(cards(), [0; 3]);

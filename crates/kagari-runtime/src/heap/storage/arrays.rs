@@ -265,17 +265,18 @@ impl GcPtr {
     }
 
     /// Keep the live parent stopped. No concurrent card mutation or reset.
-    #[cfg(any(test, feature = "gc-stress"))]
     pub(in crate::heap) unsafe fn card_bytes<'a>(self) -> Option<&'a [u8]> {
         let (bytes, count) = unsafe { self.card_tail()? };
         Some(unsafe { slice::from_raw_parts(bytes, count) })
     }
 
     /// The stopped heap owns the live parent and all its metadata.
-    pub(in crate::heap) unsafe fn clear_cards(self) {
+    pub(in crate::heap) unsafe fn clear_cards(self) -> usize {
         if let Some((bytes, count)) = unsafe { self.card_tail() } {
             unsafe { bytes.write_bytes(0, count) };
+            return count;
         }
+        0
     }
 }
 

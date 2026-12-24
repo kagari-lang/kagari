@@ -218,6 +218,11 @@ impl GcHeap {
 
 impl LoadedLiterals {
     #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) fn check_unmarked(&self) {
+        assert!(self.leaves.values().all(|(_, marked)| !*marked));
+    }
+
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn owns(&self, ptr: GcPtr) -> bool {
         self.leaves
             .get(&ptr)

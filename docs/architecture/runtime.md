@@ -100,6 +100,23 @@ such as `Array::from_fn`, uses the ordinary setter after each return.
 Moving a root or clearing a capture introduces no managed edge in an
 old object. There is no root log.
 
+The [stopped collector](../../crates/kagari-runtime/src/heap/collection.rs)
+shares root discovery, edge tracing, retirement and storage commit across
+both generations. In a young collection the roots and remembered parents
+seed the young graph. For an old array of 129 references, a write to slot
+128 selects a one-element final card. A successful stop promotes every
+survivor in place. Only [activated pages](../../crates/kagari-runtime/src/heap/page.rs)
+and newly allocated blocks need young sweep. A full trace ignores ages
+and processes current roots afresh, including escaped literal ownership
+and closure binding selection. See the [rollout and invariants](../gc-implementation-design.md#target-and-evidence).
+
+[Raw weak keys](../../crates/kagari-runtime/src/heap/weak.rs) remain valid
+until internal detachment. Each table reserves young registration space
+with the entry. A Future claim can remove the value earlier. Native Drop
+finishes before any affected slot can be reused. Awaitable and code lease
+destruction runs after all raw indices and storage agree, even if a
+previous release unwound.
+
 A [value struct](../architecture.md#value-struct-layout-and-execution)
 can occupy several scalar words behind one logical field. Prepared field
 offsets use 32 bits independently of the field ordinal. Array addressing
@@ -274,7 +291,10 @@ heaps, keep the prior threshold if it lies between that target and
 drop from 256 to 192 KiB, an unlimited heap keeps a 512 KiB threshold
 while a finite heap resets to 384 KiB. This avoids chasing small
 fluctuations at the cost of potentially retaining more garbage at idle.
-The threshold governs when to collect. Every allocation still passes
+The G2 `gc-generational` build uses `L + M` after either committed
+collection and schedules full collection from retained growth and total
+allocation volume. The [W6 trial](../native-runtime-workloads-plan.md#g2-young-collection-and-synchronous-major)
+owns the experimental settings. Every allocation still passes
 [quota admission](../spec/runtime.md#collection-pressure-and-failure).
 
 `Opcode::Poll` is permanently retired and its tag is not reused. Bytecode remains
@@ -325,10 +345,12 @@ Allocate from the end of the available prefix so existing holes come
 first. Keep a newly vacant page only if it was full, this class has
 already shown at least 4 KiB of surviving slots, and the actor has
 another 4 KiB of surviving small slots to cover it. Count each stride
-once, including a protected unpublished string slot if present.
-Subtract the protected reservation from the live charge as usual.
-A spare that did not fill and has no remaining objects goes back to
-the pool or allocator at the next sweep. A retained page stays in its
+once. A full sweep recomputes this allowance from live slots. A Minor
+can spend only new promotions and adds no spares ahead of untouched
+holes. Private string reservations keep their slot without contributing
+to the live charge or allowance. A spare that did not fill and has no
+remaining objects returns to the pool or allocator when next swept.
+Untouched pages can remain until the next full sweep. A retained page stays in its
 original class. No dead payload is read or charged. Initialization,
 root publication and the first allocation failure keep their usual order.
 

@@ -7,7 +7,7 @@ use kagari_exec::heap::{CLEAN_OLD, LARGE, OLD};
 #[cfg(test)]
 use std::mem;
 
-use super::{GcHeap, storage::GcPtr};
+use super::{GcHeap, collection::Collection, storage::GcPtr};
 
 #[derive(Default)]
 pub(super) struct Remembered {
@@ -69,13 +69,16 @@ impl Remembered {
 
     /// Full sweep rewrites individual survivors' flags and cards in place.
     /// Page sweep only touches promoted headers, so reset queued page slots here.
-    pub(super) fn consume_full(&mut self) {
+    pub(super) fn consume(&mut self, collection: Collection) {
         for parent in self.parents.drain(..) {
             // SAFETY: until consumption, all logged parents remain allocated.
             unsafe {
-                if parent.flags() & LARGE == 0 {
-                    parent.toggle_remembered();
+                if collection == Collection::Minor {
+                    parent.clear_cards();
+                } else if parent.flags() & LARGE != 0 {
+                    continue;
                 }
+                parent.toggle_remembered();
             }
         }
     }

@@ -23,10 +23,10 @@ state before invoking Rust destruction. See [managed graph and access](spec/runt
 ## Target and evidence
 
 **Design for [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc).**
-The [collector](../crates/kagari-runtime/src/heap.rs) now records reference
-writes and publishes age at synchronous full collection (G1). Only full
-collection may reclaim objects at this checkpoint. Later activation depends
-on correctness, throughput, memory and latency evidence.
+The [collector](../crates/kagari-runtime/src/heap/collection.rs) implements
+one-survival young collection and synchronous Major behind the G2 Runtime
+build feature `gc-generational`. Normal builds retain synchronous full
+collection until G3 acceptance. Incremental work remains a target.
 
 Keep one nonmoving heap per actor. Stop that actor for each collection step.
 Use a young collection (Minor) to avoid retracing stable graphs and split a
@@ -114,7 +114,7 @@ because a phase, work limit or queue length changed.
 | Dirty parents | One heap vector and header `REMEMBERED` (bit 0) for **all** queued old parents. Large reference arrays additionally keep card bytes. Membership lasts through all reads until a successful consuming commit. |
 | Trace work | One reusable old worklist with optional continuation index for a sliced object, plus a local young worklist drained before resumption. A work item owns no borrow into a payload or vector. |
 | Roots | VM, scopes, statics, parked state and [RootSlab](../crates/kagari-runtime/src/heap/roots.rs) retain authority. Scan current roots at every Minor, Major start and final closure. No young-root log, root cursors or insertion barriers. |
-| Weak metadata | Existing tables own keys and values. One list of newly registered raw keys bounds Minor pruning. Shared closure bindings and literal leases are pruned only by Major. |
+| Weak metadata | Existing tables own keys and values. One shared map implementation logs newly registered keys per table to bound Minor pruning. Shared closure bindings and literal leases are pruned only by Major. |
 | Native payloads | One finalizer vector partitioned into old prefix and young suffix. Detach and drain synchronously while storage is pinned. |
 | Pressure | `live_bytes` charges unreclaimed managed storage. A baseline after each collection measures new allocation. The previous Major's retained charge determines old growth. |
 
@@ -388,8 +388,9 @@ the empty block. Finish all unswept storage before starting another Major.
 - [Futures](../crates/kagari-runtime/src/heap/futures.rs),
   [untagged closures](../crates/kagari-runtime/src/heap/callables.rs) and
   [overflow structure origins](../crates/kagari-runtime/src/heap/structure_origins.rs)
-  use raw weak keys. Record each newly registered key with its table kind
-  before another collection. Reserve capacity before publication. For an
+  use raw weak keys. Record each newly registered key in its own table
+  before another collection. Table membership supplies the kind without a
+  per-key tag. Reserve capacity before publication. For an
   untagged closure include log capacity in the existing `reserve_closure`
   space check before consuming a slot. A miss here has no effects. A
   claimed Future may already be absent when pruning. Skip its stale log
@@ -424,7 +425,7 @@ the empty block. Finish all unswept storage before starting another Major.
 
 Each collection has a fallible trace and preparation phase followed by a
 commit with no required allocation or unchecked user callback. Keep the
-existing [MarkCycle guard](../crates/kagari-runtime/src/heap.rs) responsible
+existing [MarkCycle guard](../crates/kagari-runtime/src/heap/collection.rs) responsible
 for precommit cleanup. Replace its unconditional whole-heap mark reset with
 the phase rules below. A committed Minor is a separate transaction even when
 it occurred inside a Major. Rollback never resurrects objects it reclaimed.

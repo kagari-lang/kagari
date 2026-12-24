@@ -124,10 +124,12 @@ impl ObjHeader {
         }
     }
 
-    fn first_visit(&self, callables: &mut CallableTable) -> bool {
+    fn first_visit(&self, callables: Option<&mut CallableTable>) -> bool {
         // Even a zero-capture closure must retain its code on first visit.
-        if self.gc_color & SHARED_CLOSURE != 0 {
-            callables.mark(self.layout_tag);
+        if self.gc_color & SHARED_CLOSURE != 0
+            && let Some(table) = callables
+        {
+            table.mark(self.layout_tag);
         }
         match self.kind {
             ObjKind::Native => self.aux != 0,
@@ -637,7 +639,7 @@ impl GcPtr {
     /// shared immutable leaves may be visited without exclusive heap access.
     // Keep the discovery check inside the edge walk.
     #[inline(always)]
-    pub(super) unsafe fn mark(self, callables: &mut CallableTable) -> bool {
+    pub(super) unsafe fn mark(self, callables: Option<&mut CallableTable>) -> bool {
         // SAFETY: the caller already handled shared immutable leaves.
         let header = unsafe { &*self.0.as_ptr() };
         debug_assert_eq!(header.gc_color & GC_IMMORTAL, 0);
@@ -678,11 +680,7 @@ impl GcPtr {
         unsafe { (*self.0.as_ptr()).gc_color }
     }
 
-    #[cfg(any(
-        test,
-        feature = "gc-stress",
-        all(feature = "gc-stats", feature = "jit-dump")
-    ))]
+    #[inline]
     pub(super) unsafe fn is_old(self) -> bool {
         unsafe { self.flags() & OLD != 0 }
     }
@@ -699,21 +697,23 @@ impl GcPtr {
         unsafe { (*self.0.as_ptr()).gc_color ^= OLD };
     }
 
-    pub(super) unsafe fn sweep_individual(self, reset_cards: bool) -> bool {
+    /// Return the card bytes cleared on a survivor, or None for dead storage.
+    pub(super) unsafe fn sweep_individual(self, reset_cards: bool) -> Option<usize> {
         // SAFETY: caller keeps the initialized individual block live and exclusive.
         let color = unsafe { &mut (*self.0.as_ptr()).gc_color };
         debug_assert_eq!(*color & (GC_IMMORTAL | GC_LARGE), GC_LARGE);
-        let keep = *color & GC_MARKED != 0;
-        if keep {
-            let remembered = *color & REMEMBERED != 0;
-            *color = (*color & !(GC_MARKED | REMEMBERED)) | CLEAN_OLD;
-            if remembered || reset_cards {
-                // SAFETY: a failed append can leave unlogged card writes.
-                // Only survivors need a clean card table on resumption.
-                unsafe { self.clear_cards() };
-            }
+        if *color & GC_MARKED == 0 {
+            return None;
         }
-        keep
+        let remembered = *color & REMEMBERED != 0;
+        *color = (*color & !(GC_MARKED | REMEMBERED)) | CLEAN_OLD;
+        // SAFETY: a failed append can leave unlogged card writes.
+        // Only survivors need a clean card table on resumption.
+        Some(if remembered || reset_cards {
+            unsafe { self.clear_cards() }
+        } else {
+            0
+        })
     }
 
     pub(super) unsafe fn clear_individual_mark(self) {

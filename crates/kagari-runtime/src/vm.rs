@@ -1069,7 +1069,7 @@ unsafe fn poll_with<'a>(
     let stress = false;
     if stress || heap.collection_due_for(upcoming_bytes) {
         // SAFETY: the caller established that this is a valid safepoint.
-        unsafe { heap.collect(roots()) }?;
+        unsafe { heap.collect_due(roots(), upcoming_bytes) }?;
         #[cfg(feature = "gc-stress")]
         if stress && let Some(stress) = &mut heap.stress {
             stress.completed();

@@ -74,7 +74,7 @@ impl RootSlab {
 
     #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn check_handles(&self) {
-        assert_eq!(self.leases, self.slots().count());
+        assert_eq!(self.leases, self.live_handles().count());
         if let Some(release) = &self.release {
             for id in release.lock().iter() {
                 let entry = &self.entries[id.index];
@@ -190,9 +190,14 @@ impl RootSlab {
     }
 
     pub(super) fn slots(&self) -> impl Iterator<Item = GcSlot> + '_ {
-        self.entries.iter().filter_map(|entry| match entry.state {
-            State::Live(slot) => Some(slot),
-            State::Free(_) | State::Retired => None,
-        })
+        // Released entries may form a long vacant suffix. The slab owns
+        // the live count until the next registration or release drain.
+        self.entries
+            .iter()
+            .filter_map(|entry| match entry.state {
+                State::Live(slot) => Some(slot),
+                State::Free(_) | State::Retired => None,
+            })
+            .take(self.leases)
     }
 }

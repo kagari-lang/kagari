@@ -36,13 +36,15 @@ use super::{
     strings::StringLiteralPool,
 };
 
+mod generations;
+
 #[test]
 #[ignore = "repeated half-live chain stress"]
 fn heap_stress() {
     const ROUNDS: usize = 100;
     const NODES: usize = 4096;
     let mut heap = GcHeap::new();
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         let mut head = GcSlot::NULL;
         let mut survivor = GcSlot::NULL;
         for index in 0..NODES {
@@ -52,8 +54,16 @@ fn heap_stress() {
                 survivor = head;
             }
         }
-        // SAFETY: a live half-chain survives; all other nodes may be reclaimed.
-        unsafe { heap.collect(&[survivor]) }.unwrap();
+        // SAFETY: a live half-chain survives. A full trace every fourth
+        // round also checks old garbage from the preceding Minor stops.
+        unsafe {
+            if round % 4 == 3 {
+                heap.collect(&[survivor])
+            } else {
+                heap.minor(&[survivor])
+            }
+        }
+        .unwrap();
         assert_eq!(
             unsafe { heap.scalars(survivor) }.unwrap(),
             [(NODES / 2 - 1) as u64]
@@ -436,7 +446,7 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     drop(lease);
     assert!(code.upgrade().is_some());
     // SAFETY: only the anchor is retained. Sweep must drop all weak owners.
-    unsafe { heap.collect(&[anchor]) }.unwrap();
+    unsafe { heap.minor(&[anchor]) }.unwrap();
     assert_eq!(heap.live_bytes(), stride);
     assert!(code.upgrade().is_none());
 }
@@ -710,7 +720,7 @@ fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
         drop(selected);
         assert!(old_code.upgrade().is_none());
 
-        heap.collect(&vm_roots).unwrap();
+        heap.minor(&vm_roots).unwrap();
         assert_eq!(heap.scalars(capture), Ok(&[23][..]));
         heap.collect_with_weak(&[alias], |marked| assert!(!marked.is_marked(capture)))
             .unwrap();
@@ -1140,7 +1150,7 @@ fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
 }
 
 #[test]
-fn only_unlimited_heaps_keep_a_nearby_collection_target() {
+fn collection_targets_follow_the_committed_charge_and_heap_policy() {
     for (limit, after_one_drop) in [(usize::MAX, 224), (256, 192)] {
         let mut heap = GcHeap::with_limit(limit);
         heap.set_min_gc_threshold(32);
@@ -1152,7 +1162,11 @@ fn only_unlimited_heaps_keep_a_nearby_collection_target() {
             // SAFETY: each retained prefix is a subset of the last live roots.
             unsafe { heap.collect(&roots[..count]).unwrap() };
             assert_eq!(heap.live_bytes(), 16 * count);
-            let room = target - heap.live_bytes();
+            let room = if cfg!(feature = "gc-generational") {
+                32
+            } else {
+                target - heap.live_bytes()
+            };
             assert!(!heap.collection_due_for(room - 1));
             assert!(heap.collection_due_for(room));
         }

@@ -6,49 +6,60 @@ use std::{
     time::Instant,
 };
 
-use super::GcHeap;
+use super::{GcHeap, collection::Collection};
 
 #[derive(Default)]
 pub(super) struct Metrics {
+    pub(super) pages: usize,
+    pub(super) blocks: usize,
+    pub(super) parents: usize,
+    pub(super) cards: usize,
+    pub(super) dirty_cards: usize,
+    pub(super) cleared: usize,
     pub(super) edges: usize,
     pub(super) revisited: usize,
     pub(super) roots: usize,
     pub(super) roots_end: Option<Instant>,
     #[cfg(feature = "jit-dump")]
-    census: [usize; 3],
+    pub(super) census: [usize; 3],
 }
 
 impl GcHeap {
     // The age projection is still intact. Count fresh objects without
     // maintaining a second set of every address from the last collection.
     #[cfg(feature = "jit-dump")]
-    pub(super) fn census(&mut self) {
-        let [mut live, mut promoted, mut allocated] = self.classes.census();
+    pub(super) fn census(&mut self, kind: Collection) {
+        let [mut live, mut promoted, mut allocated] = self.classes.census(kind);
         allocated -= usize::from(self.reserved_string.is_some());
         for block in &self.individual {
             let ptr = block.object_ptr();
             // SAFETY: the stopped heap owns all initialized blocks until sweep.
             let (marked, young) = unsafe { (ptr.is_marked(), !ptr.is_old()) };
-            live += usize::from(marked);
+            live += usize::from(marked || (kind == Collection::Minor && !young));
             promoted += usize::from(young && marked);
             allocated += usize::from(young);
         }
         self.metrics.census = [live, promoted, allocated];
     }
 
-    pub(super) fn record_full(
+    pub(super) fn record_stop(
         &mut self,
+        kind: Collection,
         before: usize,
         start: Instant,
         mark: Instant,
         sweep: Instant,
     ) {
         let end = Instant::now();
+        let phase = match kind {
+            Collection::Full => "full",
+            Collection::Minor => "minor",
+        };
         let m = &mut self.metrics;
         let roots = m.roots_end.take().unwrap();
         let _ = writeln!(
             io::stderr().lock(),
-            "GC,full,{},{},{},{},{},{},{},{},{},{},{}",
+            "GC,{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             (end - start).as_nanos(),
             (roots - start).as_nanos(),
             (mark - roots).as_nanos(),
@@ -59,7 +70,13 @@ impl GcHeap {
             m.roots,
             m.edges,
             m.revisited,
-            self.classes.attached_bytes()
+            self.classes.attached_bytes(),
+            m.pages,
+            m.blocks,
+            m.parents,
+            m.cards,
+            m.dirty_cards,
+            m.cleared
         );
         #[cfg(feature = "jit-dump")]
         {

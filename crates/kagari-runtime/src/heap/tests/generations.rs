@@ -1,0 +1,267 @@
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use crate::{
+    heap::{
+        GcError, GcHeap, GcSlot,
+        arrays::ArrayInit,
+        collection::Collection,
+        page::{DATA_OFFSET, PAGE_BYTES, SLOT_SIZES},
+    },
+    task::{PendingFuture, ProducerOwner},
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+#[test]
+fn minor_cannot_fund_spare_pages_twice_from_old_holes() {
+    let mut heap = GcHeap::new();
+    let mut roots = Vec::new();
+    let fill =
+        |heap: &mut GcHeap, roots: &mut Vec<GcSlot>, class: usize, count: usize, retain: bool| {
+            let words = SLOT_SIZES[class] / 8 - 1;
+            for _ in 0..count {
+                let slot = heap.alloc_leaf(0, &[0; 5][..words]).unwrap();
+                if retain {
+                    roots.push(slot);
+                }
+            }
+        };
+    // A nearly full 16 B page and a partial 32 B page remain active.
+    // Their credit already covers unused 32 B pages after the full stop.
+    fill(&mut heap, &mut roots, 0, 247, true);
+    for (class, partial) in [(1, 9), (2, 4)] {
+        let slots = (PAGE_BYTES - DATA_OFFSET) / SLOT_SIZES[class];
+        fill(&mut heap, &mut roots, class, slots, true);
+        fill(&mut heap, &mut roots, class, slots * 2, false);
+        fill(&mut heap, &mut roots, class, partial, true);
+        // SAFETY: all retained slots are rooted before each stop.
+        unsafe {
+            if class == 1 {
+                heap.collect(&roots).unwrap();
+            } else {
+                heap.minor(&roots).unwrap();
+            }
+        }
+        let used = 1 + class * 2;
+        let spare = heap.classes.work_pages(Collection::Full) - used;
+        assert!(
+            spare * PAGE_BYTES <= heap.live_bytes(),
+            "{spare} spare pages at {} bytes",
+            heap.live_bytes()
+        );
+    }
+}
+
+#[test]
+fn dirty_parents_cover_partial_cards_and_unrooted_old_owners_after_abort() {
+    let mut heap = GcHeap::new();
+    // SAFETY: all stores use live same-heap allocations. Only the array
+    // is rooted through the young trace. We compare charges for garbage
+    // retained by old parents without dereferencing those raw pointers.
+    unsafe {
+        let leaf = heap.alloc_leaf(0, &[1]).unwrap();
+        let white = heap.alloc_edge(0, leaf).unwrap();
+        let array = heap
+            .init_array(ArrayInit::RepeatRef(leaf, 129), |h, n| {
+                h.check_allocation(n)
+            })
+            .unwrap();
+        heap.collect(&[array, white]).unwrap();
+        let base = heap.live_bytes();
+        let floating = heap.alloc_leaf(0, &[11; 80]).unwrap();
+        heap.set_ref(white, 0, floating).unwrap();
+        let first = heap.alloc_leaf(0, &[13]).unwrap();
+        let last = heap.alloc_leaf(0, &[17]).unwrap();
+        let chain = heap.alloc_edge(0, last).unwrap();
+        heap.array_set_ref(array, 63, first).unwrap();
+        heap.array_set_ref(array, 128, chain).unwrap();
+        let expected = heap.live_bytes();
+        heap.alloc_leaf(0, &[42; 81]).unwrap();
+        heap.alloc_leaf(0, &[29]).unwrap();
+        let before = heap.live_bytes();
+        heap.fail_mark_growth = true;
+        assert_eq!(heap.minor(&[array]), Err(GcError::AllocationFailure));
+        assert_eq!(heap.live_bytes(), before);
+        assert_eq!(heap.dirty.parents.len(), 2);
+        assert_eq!(array.ptr().unwrap().card_bytes().unwrap(), [1, 0, 1]);
+        heap.minor(&[array]).unwrap();
+        assert_eq!(heap.live_bytes(), expected);
+        assert_eq!(heap.array_ref(array, 63), Ok(first));
+        assert_eq!(heap.array_ref(array, 128), Ok(chain));
+        assert_eq!(heap.refs(chain).unwrap(), [last]);
+        assert_eq!(heap.scalars(last).unwrap(), [17]);
+        assert_eq!(array.ptr().unwrap().card_bytes().unwrap(), [0, 0, 0]);
+        heap.collect(&[array]).unwrap();
+        // White and its large-only target die. The original leaf remains
+        // in the other cells and three additional page slots survive.
+        assert_eq!(heap.live_bytes(), base + 2 * SLOT_SIZES[0]);
+    }
+}
+
+#[test]
+fn minor_only_visits_activated_pages_including_holes_and_private_reservations() {
+    let mut heap = GcHeap::new();
+    let stride = SLOT_SIZES[0];
+    let slots = (PAGE_BYTES - DATA_OFFSET) / stride;
+    let mut roots = Vec::new();
+    for i in 0..4 * slots {
+        roots.push(heap.alloc_leaf(0, &[i as u64]).unwrap());
+    }
+    // Leave two sparse holes among clean full pages.
+    roots.remove(slots);
+    roots.remove(0);
+    // SAFETY: only explicitly retained slots and fresh inputs are read.
+    unsafe {
+        heap.collect(&roots).unwrap();
+        let old_charge = heap.live_bytes();
+        assert_eq!(heap.classes.work_pages(Collection::Minor), 1);
+        // Take the last free slot, then the next during the private fill.
+        let class = heap.page_string_class(8).unwrap();
+        let mut extra = GcSlot::NULL;
+        let failed = heap.build_page_string(class, |heap, writer| {
+            writer.push("private!");
+            extra = heap.alloc_leaf(0, &[71])?;
+            roots.push(extra);
+            heap.alloc_leaf(0, &[73])?;
+            assert_eq!(heap.classes.work_pages(Collection::Minor), 3);
+            heap.minor(&roots)?;
+            assert_eq!(heap.live_bytes(), old_charge + stride);
+            Err(GcError::InvalidSlot)
+        });
+        assert_eq!(failed, Err(GcError::InvalidSlot));
+        let replacement = heap.alloc_leaf(0, &[77]).unwrap();
+        assert_eq!(heap.classes.work_pages(Collection::Minor), 1);
+        roots.push(replacement);
+        heap.minor(&roots).unwrap();
+        assert_eq!(heap.live_bytes(), 4 * slots * stride);
+        assert_eq!(heap.scalars(extra).unwrap(), [71]);
+        assert_eq!(heap.scalars(replacement).unwrap(), [77]);
+        assert_eq!(heap.classes.work_pages(Collection::Minor), 0);
+    }
+}
+
+struct UnwindOnDrop(Arc<AtomicUsize>);
+
+impl Drop for UnwindOnDrop {
+    fn drop(&mut self) {
+        let ordinal = self.0.fetch_add(1, Ordering::Relaxed);
+        panic!("cold producer drop {ordinal}");
+    }
+}
+
+fn unpublished_producer(drops: &Arc<AtomicUsize>) -> PendingFuture {
+    let capture = UnwindOnDrop(Arc::clone(drops));
+    PendingFuture::cold(
+        ProducerOwner::Worker,
+        Ty::builtin(BuiltinType::I32),
+        None,
+        CancellationToken::default(),
+        move |_| {
+            drop(capture);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn failed_retirement_preserves_weak_owners_and_drain_propagates_after_commit() {
+    let mut heap = GcHeap::new();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let survivor = heap.alloc_leaf(0, &[19]).unwrap();
+    let live = heap.live_bytes();
+    let (claimed, _completion) = PendingFuture::new(Ty::builtin(BuiltinType::I32)).unwrap();
+    let slot = heap.alloc_pending_future(claimed).unwrap();
+    // SAFETY: claim is synchronous while the slot and log entry are fresh.
+    let _claimed = unsafe { heap.claim_pending_future(slot) }.unwrap();
+    let a = heap
+        .alloc_pending_future(unpublished_producer(&drops))
+        .unwrap();
+    let b = heap
+        .alloc_pending_future(unpublished_producer(&drops))
+        .unwrap();
+    let before = heap.live_bytes();
+    // SAFETY: neither aborted trace reclaims anything. After success only
+    // survivor is inspected. Claimed metadata is held outside the heap.
+    unsafe {
+        heap.fail_retirement = true;
+        assert_eq!(
+            heap.collect_with_weak(&[survivor], |_| panic!("premature weak callback")),
+            Err(GcError::AllocationFailure)
+        );
+        heap.fail_retirement = true;
+        assert_eq!(heap.minor(&[survivor]), Err(GcError::AllocationFailure));
+        assert_eq!(heap.live_bytes(), before);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        assert!(heap.pending_future(a).is_some());
+        assert!(heap.pending_future(b).is_some());
+        let error = catch_unwind(AssertUnwindSafe(|| heap.minor(&[survivor]))).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<String>().map(String::as_str),
+            Some("cold producer drop 0")
+        );
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
+        assert_eq!(heap.live_bytes(), live);
+        assert_eq!(heap.scalars(survivor).unwrap(), [19]);
+        heap.collect(&[]).unwrap();
+        assert_eq!(heap.live_bytes(), 0);
+    }
+    drop(heap);
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
+
+#[cfg(feature = "gc-generational")]
+#[test]
+fn major_preparation_failure_keeps_the_committed_minor() {
+    let mut heap = GcHeap::new();
+    heap.set_min_gc_threshold(64);
+    let (pending, _completion) = PendingFuture::new(Ty::builtin(BuiltinType::I32)).unwrap();
+    let old = heap.alloc_pending_future(pending).unwrap();
+    // SAFETY: only old and the new survivor will be read after each step.
+    // No young weak entry can consume the retirement failure injection.
+    unsafe {
+        heap.collect(&[old]).unwrap();
+        let survivor = heap.alloc_leaf(0, &[7; 100]).unwrap();
+        let retained = heap.live_bytes();
+        heap.alloc_leaf(0, &[1]).unwrap();
+        heap.fail_retirement = true;
+        assert_eq!(
+            heap.collect_due(&[old, survivor], 0),
+            Err(GcError::AllocationFailure)
+        );
+        assert_eq!(heap.live_bytes(), retained);
+        assert!(heap.pending_future(old).is_some());
+        assert!(survivor.ptr().unwrap().is_old());
+        heap.collect(&[survivor]).unwrap();
+        assert_eq!(heap.scalars(survivor).unwrap(), [7; 100]);
+        heap.collect(&[]).unwrap();
+        assert_eq!(heap.live_bytes(), 0);
+    }
+}
+
+#[cfg(feature = "gc-generational")]
+#[test]
+fn continuing_with_zero_survival_releases_a_dropped_old_graph() {
+    let mut heap = GcHeap::new();
+    heap.set_min_gc_threshold(64);
+    let large = heap.alloc_leaf(0, &[3; 256]).unwrap();
+    // SAFETY: the first collection owns all roots. None remain afterwards.
+    unsafe { heap.collect(&[large]).unwrap() };
+    let old = heap.live_bytes();
+    for _ in 0..1024 {
+        if heap.collection_due() {
+            unsafe { heap.collect_due(&[], 0) }.unwrap();
+            if heap.live_bytes() == 0 {
+                return;
+            }
+            assert_eq!(heap.live_bytes(), old);
+        }
+        heap.alloc_leaf(0, &[7]).unwrap();
+    }
+    panic!("continued allocation left an unreachable old block indefinitely");
+}

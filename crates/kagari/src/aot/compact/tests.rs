@@ -2,6 +2,8 @@ use super::verify_deployment;
 #[cfg(feature = "aot-build")]
 use crate::aot::AotPolicy;
 use crate::aot::{BUILD_CONTRACT, TestDirectory, image_digest};
+#[cfg(feature = "jit")]
+use crate::engine::{with_jit, with_tiered_jit};
 #[cfg(feature = "aot-build")]
 use crate::program::aot::{AotBackend, AotBuild};
 use blake3::hash;
@@ -30,12 +32,18 @@ use kagari_mir::passes::OptLevel;
 #[cfg(feature = "aot-build")]
 use kagari_runtime::compact::LinkError;
 use kagari_runtime::{
-    compact::{Engine, RuntimeLimits, SharedProgram, jit::BackendCounts},
+    compact::{Engine, RuntimeLimits, SharedProgram, gc_stress::Schedule, jit::BackendCounts},
     error::RuntimeErrorKind,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    num::NonZeroU64,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 const ROOT: &str = include_str!("../../../tests/fixtures/aot/root.kgr");
 const MATH: &str = include_str!("../../../tests/fixtures/aot/math.kgr");
@@ -282,7 +290,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     full.publish(&complete, &cancel).unwrap();
     let all = verify_deployment(&complete, &cancel).unwrap();
     assert_eq!(all.updates, UpdateMode::Static);
-    assert_eq!(all.bodies.len(), 8);
+    assert_eq!(all.bodies.len(), 9);
     assert_eq!(fs::read(complete.join(BYTECODE_FILE)).unwrap(), bytes);
     assert!(!build.has_normal_entry());
     build.publish(&output, &cancel).unwrap();
@@ -305,7 +313,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
             })
             .unwrap()
     };
-    assert_eq!(deployment.bodies.len(), 4);
+    assert_eq!(deployment.bodies.len(), 5);
     assert!(admitted("shifted").metadata.code_bytes > 0);
     assert!(admitted("consume").local_roots.is_some());
     let body = &admitted("answer").metadata;
@@ -434,6 +442,14 @@ fn run_package(
 }
 
 fn check_handoff(program: &SharedProgram, allocation: usize, read: usize, expected: BackendCounts) {
+    check_cards(
+        program,
+        BackendCounts {
+            aot: u64::from(expected.aot > 0),
+            interpreted: u64::from(expected.aot == 0),
+            jit: 0,
+        },
+    );
     let pressure = program.bind::<(u64,), i32>("pressure").unwrap();
     // Three 4 KiB payloads fit. The child requires the last-use argument
     // and the suspended caller's kept array, but expired must be dead.
@@ -471,6 +487,69 @@ fn check_handoff(program: &SharedProgram, allocation: usize, read: usize, expect
     actor.start_backend_observation();
     assert_eq!(actor.call(advance, (1, 3)).unwrap(), 42);
     assert_eq!(actor.take_backend_observation(), Some(expected));
+}
+
+fn check_cards(program: &SharedProgram, expected: BackendCounts) {
+    let cards = program.bind::<(u64,), i32>("cards").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 8704,
+        ..Default::default()
+    });
+    actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    if program.tiered_stats().is_some() {
+        let start = Instant::now();
+        while actor.jit_entries() == 0 {
+            assert_eq!(actor.call(cards, (128,)).unwrap(), 42);
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{:?}",
+                program.tiered_stats()
+            );
+            thread::yield_now();
+        }
+    }
+    // Only one wide child fits. Keep enough room for the partial result
+    // and four 520-byte children on retry, so hard pressure cannot hide
+    // a missed card behind a full trace.
+    actor.start_backend_observation();
+    let failed = actor.call(cards, (1024,)).unwrap_err();
+    assert_eq!(failed.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(
+        failed.location().unwrap().function().declaration.name(),
+        Some("cards")
+    );
+    assert_eq!(actor.take_backend_observation(), Some(expected));
+    let before = actor.gc_stress_statistics().unwrap();
+    actor.start_backend_observation();
+    assert_eq!(actor.call(cards, (128,)).unwrap(), 42);
+    assert_eq!(actor.take_backend_observation(), Some(expected));
+    let after = actor.gc_stress_statistics().unwrap();
+    let minors = after.minors - before.minors;
+    assert!(minors >= 4);
+    assert_eq!(after.completed - before.completed, minors);
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn native_cards_survive_quota_failure_and_tier_transition() {
+    let cancel = CancellationToken::default();
+    let bytes = compile(&cancel).to_bytes(&cancel).unwrap();
+    for engine in [
+        with_jit(Engine::default()).unwrap(),
+        with_tiered_jit(Engine::default()).unwrap(),
+    ] {
+        let (product, _) = CompactArtifact::from_bytes(&bytes, &cancel)
+            .unwrap()
+            .into_parts();
+        let program = engine.link(product, &cancel).unwrap().into_shared();
+        check_cards(
+            &program,
+            BackendCounts {
+                jit: 1,
+                ..Default::default()
+            },
+        );
+    }
 }
 
 #[cfg(all(

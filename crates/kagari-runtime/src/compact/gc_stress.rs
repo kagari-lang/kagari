@@ -16,6 +16,8 @@ pub struct Statistics {
     pub requested: u64,
     pub deferred: u64,
     pub completed: u64,
+    /// Committed young collections, including stops below a Major trigger.
+    pub minors: u64,
     /// Rolling digest of realized stress collection opportunity ordinals.
     pub decisions: u64,
 }
@@ -54,6 +56,10 @@ impl Stress {
         self.pending = false;
         self.statistics.completed += 1;
         self.statistics.decisions = mix(self.statistics.decisions ^ self.statistics.opportunities);
+    }
+
+    pub(crate) fn committed_minor(&mut self) {
+        self.statistics.minors += 1;
     }
 
     pub(crate) fn statistics(&self) -> Statistics {

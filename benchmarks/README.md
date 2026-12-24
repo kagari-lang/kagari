@@ -1004,11 +1004,14 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   RSS includes installation, actor setup and worker buffers.
 - `gc-stats` writes one row per committed stop after reading the clock.
   Aborted traces provide no sample. Its fields
-  are kind, stop, root preparation and scan, edge traversal, weak processing
+  are kind, stop, heap root preparation and scan, edge traversal, weak processing
   including finalizers, sweep, bytes before and after, root slots, edge slots,
-  revisited slots and page backing bytes. Revisit counts require a separate
-  `gc-stats,jit-dump` build. Its extra `GC_SURVIVORS` row counts all survivors,
-  fresh survivors and allocations since the previous full collection. Use
+  slots visited in previously promoted parents, page backing bytes, pages
+  and individual blocks processed, logged parents, card bytes examined,
+  dirty cards scanned and card bytes cleared. Old-parent counts require
+  a separate `gc-stats,jit-dump` build. Its extra `GC_SURVIVORS` row counts
+  all survivors (including old objects retained by a Minor), fresh survivors
+  and allocations since the previous committed collection. Use
   that build only for work counts. `KAGARI_JIT_METRICS=1` adds allocation
   counts including direct JIT slots. Repeat official AWFY with the same
   precompiled KBC and the [existing pair runner](tools/awfy_pair.py).

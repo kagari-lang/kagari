@@ -1,6 +1,6 @@
 #[cfg(any(test, feature = "gc-stress"))]
 use std::ptr;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use kagari_exec::abi::representation::SlotBank;
 
@@ -11,16 +11,16 @@ use crate::{
 };
 
 #[cfg(any(test, feature = "gc-stress"))]
-use super::verify::{Owner, Owners};
-use super::{GcError, GcHeap, GcSlot, ObjectLayout};
+use super::verify::{Occupied, Owner, Owners};
+use super::{GcError, GcHeap, GcSlot, ObjectLayout, weak::WeakTable};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ScriptAdmission {
+pub(super) enum ScriptAdmission {
     Unqueued,
     Queued,
 }
 
-enum Awaitable {
+pub(super) enum Awaitable {
     Script {
         lease: Arc<CodeLease>,
         body: BodyIndex,
@@ -37,13 +37,13 @@ enum Awaitable {
 
 /// Weak keys own awaitable metadata, never GC edges. Managed tails trace
 /// cold Future captures and cached Task reference results.
-#[derive(Default)]
-pub(super) struct FutureTable(HashMap<GcSlot, Awaitable>);
+pub(super) type FutureTable = WeakTable<Awaitable>;
 
 #[cfg(any(test, feature = "gc-stress"))]
 impl FutureTable {
-    pub(super) fn check_owners(&self, owners: &mut Owners) {
-        for (&slot, entry) in &self.0 {
+    pub(super) fn check_owners(&self, owners: &mut Owners, occupied: &Occupied) {
+        self.check_keys(occupied);
+        for (&slot, entry) in &self.entries {
             let id = match entry {
                 Awaitable::Script {
                     lease,
@@ -68,23 +68,12 @@ impl FutureTable {
 }
 
 impl FutureTable {
-    fn reserve(&mut self) -> Result<(), GcError> {
-        self.0
-            .try_reserve(1)
-            .map_err(|_| GcError::AllocationFailure)
-    }
-
-    fn insert_new(&mut self, slot: GcSlot, awaitable: Awaitable) {
-        let previous = self.0.insert(slot, awaitable);
-        debug_assert!(previous.is_none(), "sweep must prune a prior awaitable key");
-    }
-
     fn script(
         &self,
         slot: GcSlot,
         expected: ScriptAdmission,
     ) -> Option<(Arc<CodeLease>, BodyIndex)> {
-        match self.0.get(&slot)? {
+        match self.entries.get(&slot)? {
             Awaitable::Script {
                 lease,
                 body,
@@ -92,14 +81,6 @@ impl FutureTable {
             } if *admission == expected => Some((lease.clone(), *body)),
             _ => None,
         }
-    }
-
-    /// Process only after complete marking and before reclaiming allocations.
-    pub(super) unsafe fn prune_marked(&mut self) {
-        // SAFETY: these keys were registered live in this heap and are pruned
-        // before any sweep allows their addresses to be reused.
-        self.0
-            .retain(|&slot, _| unsafe { slot.ptr().expect("awaitable allocation").is_marked() });
     }
 }
 
@@ -112,7 +93,7 @@ impl GcHeap {
     }
 
     pub(crate) fn task_scope_capability(&self, slot: GcSlot) -> Option<&ScopeCapability> {
-        match self.futures.0.get(&slot)? {
+        match self.futures.entries.get(&slot)? {
             Awaitable::Scope(scope) => Some(scope),
             _ => None,
         }
@@ -136,7 +117,7 @@ impl GcHeap {
 
     /// Look up a live Task without claiming it. Only this heap can mint its key.
     pub(crate) fn script_task(&self, slot: GcSlot) -> Option<&Arc<ScriptTask>> {
-        match self.futures.0.get(&slot)? {
+        match self.futures.entries.get(&slot)? {
             Awaitable::Task(task) => Some(task),
             _ => None,
         }
@@ -163,7 +144,7 @@ impl GcHeap {
     }
 
     pub(crate) fn pair_future(&self, slot: GcSlot) -> Option<(&Arc<PairPlan>, &TaskOrigin)> {
-        match self.futures.0.get(&slot)? {
+        match self.futures.entries.get(&slot)? {
             Awaitable::Pair { plan, origin } => Some((plan, origin)),
             _ => None,
         }
@@ -176,7 +157,7 @@ impl GcHeap {
     /// `slot` is a live, rooted pair in this heap.
     pub(crate) unsafe fn reserve_pair_future(&mut self, slot: GcSlot) {
         assert!(matches!(
-            self.futures.0.remove(&slot),
+            self.futures.entries.remove(&slot),
             Some(Awaitable::Pair { .. })
         ));
     }
@@ -235,7 +216,7 @@ impl GcHeap {
     }
 
     pub(crate) fn pending_future(&self, slot: GcSlot) -> Option<&PendingFuture> {
-        match self.futures.0.get(&slot)? {
+        match self.futures.entries.get(&slot)? {
             Awaitable::Pending(pending) => Some(pending),
             _ => None,
         }
@@ -248,10 +229,10 @@ impl GcHeap {
     /// An object slot must designate its original live object. Foreign
     /// objects have no entry in this heap's table.
     pub(crate) unsafe fn claim_pending_future(&mut self, slot: GcSlot) -> Option<PendingFuture> {
-        if !matches!(self.futures.0.get(&slot), Some(Awaitable::Pending(_))) {
+        if !matches!(self.futures.entries.get(&slot), Some(Awaitable::Pending(_))) {
             return None;
         }
-        let Some(Awaitable::Pending(pending)) = self.futures.0.remove(&slot) else {
+        let Some(Awaitable::Pending(pending)) = self.futures.entries.remove(&slot) else {
             unreachable!("pending Future checked before removal");
         };
         Some(pending)
@@ -287,7 +268,7 @@ impl GcHeap {
     /// An object slot must refer to its original live object. The queue must
     /// keep a successfully reserved Future reachable until entry or discard.
     pub(crate) unsafe fn reserve_script_future(&mut self, slot: GcSlot) -> bool {
-        let Some(Awaitable::Script { admission, .. }) = self.futures.0.get_mut(&slot) else {
+        let Some(Awaitable::Script { admission, .. }) = self.futures.entries.get_mut(&slot) else {
             return false;
         };
         if *admission != ScriptAdmission::Unqueued {
@@ -322,12 +303,15 @@ impl GcHeap {
     /// reservation or claim may run between lookup and this commit. A canceled
     /// queue entry may instead discard the captures without transferring them.
     pub(crate) unsafe fn claim_script_future(&mut self, slot: GcSlot) {
-        if !matches!(self.futures.0.get(&slot), Some(Awaitable::Script { .. })) {
+        if !matches!(
+            self.futures.entries.get(&slot),
+            Some(Awaitable::Script { .. })
+        ) {
             return;
         }
         let (key, _) = self
             .futures
-            .0
+            .entries
             .remove_entry(&slot)
             .expect("cold script Future");
         // SAFETY: a cold-table key is a live Future owned by this heap.

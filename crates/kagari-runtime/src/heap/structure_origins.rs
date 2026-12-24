@@ -2,11 +2,11 @@
 //! weak side table. A struct never uses its tag to select a variant.
 
 use kagari_exec::layout::storage::Product;
-use std::{collections::HashMap, slice};
+use std::slice;
 
 #[cfg(any(test, feature = "gc-stress"))]
-use super::verify::{Owner, Owners};
-use super::{GcError, GcHeap, GcSlot, ObjectLayout};
+use super::verify::{Occupied, Owner, Owners};
+use super::{GcError, GcHeap, GcSlot, ObjectLayout, collection::Collection, weak::WeakTable};
 
 const OVERFLOW: u16 = u16::MAX;
 
@@ -15,17 +15,14 @@ pub(super) fn inline_epoch(epoch: u64) -> Option<u16> {
 }
 
 #[derive(Default)]
-#[expect(
-    clippy::box_collection,
-    reason = "Keep the per-actor field pointer-sized until the first overflowing epoch"
-)]
-pub(super) struct StructureOrigins(Option<Box<HashMap<GcSlot, u64>>>);
+pub(super) struct StructureOrigins(Option<Box<WeakTable<u64>>>);
 
 #[cfg(any(test, feature = "gc-stress"))]
 impl StructureOrigins {
-    pub(super) fn check_owners(&self, owners: &mut Owners) {
+    pub(super) fn check_owners(&self, owners: &mut Owners, occupied: &Occupied) {
         if let Some(origins) = &self.0 {
-            for (&slot, &epoch) in origins.iter() {
+            origins.check_keys(occupied);
+            for (&slot, &epoch) in &origins.entries {
                 assert!(owners.insert(slot, Owner::Origin(epoch)).is_none());
             }
         }
@@ -37,12 +34,12 @@ impl StructureOrigins {
     ///
     /// # Safety
     /// The owning heap has marked all live objects and has yet to reclaim any.
-    pub(super) unsafe fn prune_marked(&mut self) {
+    pub(super) unsafe fn prune(&mut self, collection: Collection) {
         if let Some(origins) = &mut self.0 {
             // SAFETY: entries were inserted on allocation and every earlier
             // sweep removed its dead keys before recycling their storage.
-            origins.retain(|slot, _| unsafe { slot.ptr().expect("struct allocation").is_marked() });
-            if origins.is_empty() {
+            unsafe { origins.prune(collection, |_| {}) };
+            if origins.entries.is_empty() {
                 self.0 = None;
             }
         }
@@ -77,14 +74,12 @@ impl GcHeap {
             self.structure_origins
                 .0
                 .get_or_insert_with(Box::default)
-                .try_reserve(1)
-                .map_err(|_| GcError::AllocationFailure)?;
+                .reserve()?;
         }
         let slot = allocate(self, tag)?;
         if tag == OVERFLOW {
             let origins = self.structure_origins.0.as_mut().expect("reserved origins");
-            let previous = origins.insert(slot, epoch);
-            debug_assert!(previous.is_none(), "reused struct retained an origin");
+            origins.insert_new(slot, epoch);
         }
         Ok(slot)
     }
@@ -167,7 +162,7 @@ impl GcHeap {
         self.structure_origins
             .0
             .as_ref()
-            .and_then(|origins| origins.get(&slot))
+            .and_then(|origins| origins.entries.get(&slot))
             .copied()
             .ok_or(GcError::InvalidSlot)
     }
@@ -188,7 +183,7 @@ mod tests {
             let small = heap.alloc_struct(limit - 1, &[], &[12]).unwrap();
             let large = heap.alloc_struct(u64::MAX, &[], &[22]).unwrap();
             assert_eq!(heap.structure_generation(old), Ok(limit));
-            heap.collect(&[small, large]).unwrap();
+            heap.minor(&[small, large]).unwrap();
             assert_eq!(heap.structure_generation(small), Ok(limit - 1));
             assert_eq!(heap.structure_generation(large), Ok(u64::MAX));
 

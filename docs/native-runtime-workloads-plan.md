@@ -2925,8 +2925,11 @@ arithmetic, cancellation off, ordinary unbounded heap, eager JIT unless
 specified. Separate compilation, linking, actor setup and warmup. Use
 ordinary workers for elapsed time and RSS, timer workers for pauses,
 separate intrusive counts for survival and repeated visits. A root slot can
-be null. Revisited edge slots count a parent scanned in the prior cycle,
-regardless of changes to its children. Keep maxima and all emergency stops.
+be null. In G0–G1 revisited edge slots count a parent scanned in the prior
+cycle, regardless of changes to its children. G2 counts visits from an
+old parent. It may have gone untouched through many Minors. G0–G2 clocks
+start on heap entry after VM local liveness preparation. Keep maxima and
+all emergency stops.
 SHA-256 prefixes for the graph KBC and arena source are
 `27d39b09ab564dd1` and `88e07ed259b894b3`. For checked full AWFY in
 the order below they are `9c5c21cba4fe85d0`, `e0ac53582d1b8ae1`,
@@ -3190,3 +3193,138 @@ Native Windows execution, full workspace tests and exhaustive matrices
 remain with CI. Structure, format, workspace and diagnostic Clippy,
 links and diff checks passed. G2 may now reclaim young objects under
 controlled activation.
+
+### G2. Young collection and synchronous Major
+
+Use the G1 ages and log. For a rooted old array with a write at slot 128,
+visit its last card and the young graph from that card. Do not enqueue the
+other old elements. Preserve a young chain even when only an unreachable
+old parent points to it. Reclaim that floating graph on a fresh full trace.
+
+[Lua 5.4.9 youngcollection](https://www.lua.org/source/5.4/lgc.c.html#youngcollection)
+bounds nursery sweeping and keeps a separate finalizable list. Use old
+boundaries within the existing individual and Native vectors. Lua can
+relink objects, while Kagari must keep page addresses and generated slot
+projections stable. Like [Go 1.24 span sweep](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgcsweep.go#L612-L645)
+turn mark results into allocator state while storage is exclusively owned.
+Union the old bitmap for a Minor and exclude the uninitialized string
+reservation. Bound page work by the range around the allocation boundary,
+including a sparse page from the instant its bitmap is exposed to JIT.
+
+Before changing storage, a bounded partition model enumerated all ordered
+boundaries through six owners. Check identities, membership and availability
+against independent sets for allocation/advance (336), releasing a private
+slot (798), retaining a partial or full page or removing it during Minor
+(71,264 including private cases), and taking one frozen owner (546).
+This checks the swaps only. The heap oracle and direct tests own the
+physical and lifecycle evidence.
+
+[Go 1.24 finalizers](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgcmark.go#L299-L312)
+need their dependencies retained. Kagari detaches all affected Native
+payloads first and never lends their edges to script during destruction.
+Keep weak metadata alive until indices and storage agree. Use
+[Rust 1.100 HashMap extraction](https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/collections/hash/map.rs#L779-L823)
+to detach values without invoking Drop in the middle of removal. Preflight
+retirement capacity before the external weak callback. Drain after commit,
+containing each unwind and preserving the first for propagation.
+
+One weak table implementation owns both its map and its new-key list.
+Keep key kind implicit in the table. A mixed vector needs a discriminant
+and padding for each slot and has to dispatch a second time to remove it.
+Per-table lists use one word per registration and permit a tight upper
+bound on each retirement buffer, at the cost of two additional vector
+headers when all three tables exist. The closure leaf's existing space
+check covers the log. No post-publication logging failure is needed.
+Use a temporary Runtime build feature `gc-generational` for G2 comparison.
+Keep the synchronous full fallback and remove the rollout switch in G3
+after acceptance.
+
+The G2 trial uses 256 KiB from the last committed charge, derived at
+safepoints including direct allocation. After each Minor, run a fresh
+synchronous Major at old growth of max(last retained, 1 MiB) or total
+allocation of max(4 × last retained, 2 MiB). This finite volume releases
+an abandoned graph under continued zero survival. Hard pressure, explicit
+requests, image literal pressure and missing dirty records go straight
+to full collection. G3 owns calibration and default activation.
+
+
+
+**G2 review.** Independent safety and architecture reviews identified
+duplicate spare-page credit. After one full sweep, 8,208 bytes in the
+16 B and 32 B classes covered two spare pages. A Minor with 4,128 new
+live bytes in the 48 B class counted the same old active slots again.
+The regression reproduced four spare pages (16,384 B) for 12,336 B
+of live payload slots. Minor now credits only promotions. A private
+reservation holds its page without contributing credit. Keep existing
+holes ahead of spare pages. This preserves the bound without tracking a
+separate balance. The case now passes. Four alternating pre/post pairs
+at loads 11.8–17.6 gave mixed elapsed +0.96% (+0.01 to +1.19%) and
+short churn +1.26% (−1.46 to +1.64%). No added reuse state.
+
+Clear surviving shared binding marks during reverse removal. This deletes
+the successful path's next whole-table reset and retains rollback cleanup.
+Stop root enumeration at the slab's live count. A released high-water
+suffix no longer needs a walk once all live handles have been seen.
+The independent handle count still scans every entry. Compare exact
+precommit ages, charges, owners, log order, flags and card contents on
+abort. Check all retained queued parents after commit, even if no root
+reaches them. Both reviewers checked the fixes.
+
+The [card scenario](../crates/kagari/tests/fixtures/aot/root.kgr) uses
+an 8,704-byte limit. A second wide allocation cannot fit. Reuse the
+same actor and write new arrays at slots 63, 64 and 128 on three cards,
+then allocate and read all results. Even retaining the partial first call,
+the retry fits in 8,312 bytes. Check native entries and actual Minor commits
+at every stress request. The SDK test dependency activates the G2 rollout
+for Windows deployment tests too. Counting only scheduled opportunities
+would let an all-full build pass. The intrusive object census now includes
+retained old objects and separates card search, dirty cards and clearing.
+For example, the mixed probe (24 warmups, 150 frames) scanned six roots,
+one logged parent and 1,024 old-parent slots per Minor. Each examined and
+cleared 16 card bytes. The final census retained 449,880 objects including
+1,024 promotions from 16,384 allocations.
+
+**Paired G1 → G2 after review.** Same G0 machine, toolchain, checked KBC,
+warm cache, probes and alternating order. Four fresh processes per side
+per mode, 25,000 JIT frames after 256 warmups (2,048 at 150 MiB).
+Compare elapsed time without diagnostic instrumentation. Host one-minute
+load ranged from 4.0 to 12.1. No project builds overlapped these runs.
+
+| Workload | Median B/A (range) | Peak RSS MiB A → B | Frame P99 µs A → B |
+| --- | --- | --- | --- |
+| Short churn | 0.997 (0.990–1.003) | 16.70 → 16.81 | 60.625 → 60.292 |
+| Mixed 8 MiB | 0.776 (0.774–0.781) | 33.06 → 27.19 | 922.833 → 60.291 |
+| Retained 150 MiB | 0.734 (0.728–0.739) | 330.02 → 210.53 | 69.583 → 57.750 |
+| VM 1 MiB, 1,500 frames after 128 | 0.978 (0.977–0.980) | 14.39 → 14.05 | 270.333 → 297.333 |
+| Tiered, same | 0.836 (0.834–0.844) | 17.30 → 16.88 | 117.208 → 146.292 |
+
+The 150 MiB install took 5.40 → 5.41 ms and setup 63.15 → 107.16 ms.
+Separate timers saw 100,000 Minors with P50/P99/P99.9/max
+6.292/6.667/8.916/44.917 µs.
+Full stops fell from 164 to 40, median 17.676 → 19.649 ms,
+max 19.393 → 22.167 ms. No Major tail estimate. Peak charge at
+stops 300.24 → 187.89 MiB. For 100,000 mixed frames GC P99 was
+871.084 → 7.375 µs, P99.9 923.041 → 1043.166 µs and max
+1097.875 → 1178.333 µs. 776 full stops remain.
+
+Before the spare fix a 150 MiB Minor reached 6.330 ms (6.327 in
+sweep, 130 pages, 1,024 edges). Keep this outlier distinct from the
+steady distribution. After the fix, setup allocated a 6,553,600-element
+array and took a 6.12–6.17 ms Minor followed immediately by a full retrace. The next
+400 Minors examined and cleared 40,960,000 card bytes each way for
+102,400 dirty cards. G3 must investigate guaranteed duplicate traces,
+the large clean search and churn relative to G0. Include VM preparation
+and aggregate contiguous stops within each rooted poll in the next timer.
+
+Local acceptance passed. Runtime selections covered 74 cases under
+rollout and 72 under full control. The 100 × 4,096 chain alternated
+three young stops and a full trace. The G0 verification runs completed
+753 scheduled collections. Eight strict-provenance Miri cases passed
+before credit and verifier fixes and six focused retries afterwards.
+The selected 30 Compact JIT, two Cranelift, three LLVM example tests and
+four deployment/route cases passed. LLVM 22.1.8 linked Windows images
+locally. Real Cranelift and LLVM Windows DLL execution, workspace tests
+and exhaustive matrices remain CI-only. Structure, fmt, workspace and
+diagnostic Clippy, fixture formatting, changed links and diff checks
+passed. Independent native payload projection still depends on the
+provider, with a trace-unwind test through an unrooted old owner.
