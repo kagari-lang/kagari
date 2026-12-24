@@ -719,6 +719,13 @@ fn retained_loop_recovers_cross_module_expansion_after_replacement() {
     // Once warm, no public or private per-iteration calls may remain.
     for increment in [2, 1] {
         if increment == 1 {
+            // The intervening callee has a nested call, so the exact
+            // loop must decline without losing its next pure target.
+            let nested = SOURCE.replace("i + 1", "fixed(i).points + 3");
+            install("score", &compile(URI, &nested, &cancel));
+            for _ in 0..32 {
+                assert_eq!(actor.call(direct, (64,)).unwrap(), 2016 + 64 * 3);
+            }
             install("score", &compile(URI, SOURCE, &cancel));
         }
         for (handle, bias, entries) in [(invoke, 7, 2), (direct, 0, 1)] {
@@ -734,6 +741,26 @@ fn retained_loop_recovers_cross_module_expansion_after_replacement() {
                 seen.jit == entries && actor.jit_entries() - before == entries
             });
         }
+    }
+
+    // The active loop calls through a non-leaf. Its unchanged sibling
+    // returns a managed object and cannot be supplied by the leaf table.
+    let rows = program.bind::<(i32,), i32>("rows").unwrap();
+    let mut other = program.runtime(Default::default());
+    for bonus in [5, 3] {
+        let source = SOURCE.replace("        3\n", &format!("        {bonus}\n"));
+        install("bonus", &compile(URI, &source, &cancel));
+        let expected = 2016 + 64 * bonus;
+        until(|| {
+            actor.start_backend_observation();
+            assert_eq!(actor.call(rows, (64,)).unwrap(), expected);
+            let seen = actor.take_backend_observation().unwrap();
+            assert_eq!((seen.interpreted, seen.aot), (0, 0));
+            seen.jit == 1
+        });
+        other.start_backend_observation();
+        assert_eq!(other.call(rows, (64,)).unwrap(), expected);
+        assert_eq!(other.take_backend_observation().unwrap().jit, 1);
     }
 }
 

@@ -537,6 +537,109 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
 }
 
 #[test]
+fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entries() {
+    let cancel = CancellationToken::default();
+    let entry = |dependencies: &[u32]| {
+        // SAFETY: all four bodies return Unit. Conservative assumptions
+        // model different optimizer choices for the static test function.
+        Some(unsafe {
+            JitEntry::new(unit, 16384, 4)
+                .with_current(unit, 16384, 4, false)
+                .with_assumptions(dependencies.into())
+        })
+    };
+    // Removing 3 invalidates only 0. The original had absorbed 2 directly.
+    // In the new batch only the private copy of 1 still depends on 2.
+    let rows = vec![entry(&[2, 1, 3]), entry(&[]), entry(&[]), entry(&[])];
+    // SAFETY: one static function per empty projection, in wire order.
+    let original = unsafe { JitImage::new(rows, Arc::new(Code)) };
+    let changes = Changes::prepare(
+        4,
+        vec![],
+        vec![Some(empty()); 4],
+        1,
+        Some(original),
+        &cancel,
+    )
+    .unwrap();
+    let (mut snapshot, _) = changes.apply(Snapshot::default(), &cancel).unwrap();
+    snapshot.invalidate(&[3], &cancel).unwrap();
+    let selection = super::selection::Selection::new(&snapshot, snapshot.body(0).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(&*selection.origins, &[0, 1, 2]);
+    let mut raced = snapshot.clone();
+    raced.invalidate(&[2], &cancel).unwrap();
+    assert!(selection.stale(&raced));
+    assert!(!selection.stale(&snapshot));
+
+    // A borrowed projection that cannot fit must not produce a truncated
+    // graph. The original directory and both borrowed entries survive.
+    let root = snapshot.body(0).unwrap();
+    let sibling = snapshot.body(2).unwrap();
+    sibling.input.lock().unwrap().as_mut().unwrap().body.slots =
+        vec![ValueType::I32; RECOVERY_WORK];
+    assert!(super::selection::Selection::new(&snapshot, root).is_err());
+    assert!(snapshot.index.get(0).is_none());
+    assert_eq!(snapshot.index.count, 2);
+    sibling
+        .input
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .body
+        .slots
+        .clear();
+
+    // A rejected group with just one public root already has a safe
+    // general entry. Do not discard its inputs or hot-loop every call.
+    let (queue, receiver) = Queue::channel(1);
+    let tier = Tiered::new(queue.clone(), vec![]);
+    *tier.state.latest.lock().unwrap() = Arc::new(snapshot.clone());
+    let sample = || {
+        let view = tier.capture(tier.epoch());
+        for _ in 0..LOOP {
+            tier.sample_body(root, Some(&view), false);
+        }
+        receiver.try_recv().ok()
+    };
+    selection.retry();
+    sample()
+        .unwrap()
+        .run(&ProjectionOnly::default(), &queue.published);
+    assert!(sample().is_none());
+    assert!(tier.image(0, tier.epoch()).is_none());
+    let mut successor = snapshot.clone();
+    successor.cutoff += 1;
+    *tier.state.latest.lock().unwrap() = Arc::new(successor);
+    let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    sample().unwrap().run(&compiler, &queue.published);
+    assert!(tier.image(0, tier.epoch()).is_some());
+
+    // Private 1 and 2 form a cycle. Live 1 still owns its original
+    // entry. Replacing 0 must not revoke that independent implementation.
+    // SAFETY: same static Unit bodies, with conservative dependency sets.
+    let image = unsafe {
+        JitImage::new(
+            vec![entry(&[1]), entry(&[0, 2]), entry(&[1])],
+            Arc::new(Code),
+        )
+    };
+    let mut batch = Batch::new(image, selection.origins, 1);
+    batch.published = selection.selected.len();
+    snapshot.install(&Arc::new(batch), &cancel).unwrap();
+    assert_eq!(snapshot.index.get(1).unwrap().batch.generation, 0);
+    let mut branch = snapshot.clone();
+    branch.invalidate(&[0], &cancel).unwrap();
+    assert!(branch.index.get(1).is_some());
+    snapshot.invalidate(&[2], &cancel).unwrap();
+    assert!(snapshot.index.get(0).is_none());
+    assert!(snapshot.index.get(1).is_some());
+    assert_eq!(snapshot.index.count, 1);
+}
+
+#[test]
 fn retained_sampling_waits_for_actual_dependency_invalidation() {
     let cancel = CancellationToken::default();
     let (queue, receiver) = Queue::channel(1);

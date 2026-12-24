@@ -2167,6 +2167,121 @@ cases without private counters, 2 AOT samples, 7 cliff tests and
 Structure, workspace Clippy, Rust and fixture formatting and diff checks
 passed. Other platforms and full suites remain in CI.
 
+#### NA05 · Restore active call graphs after a dependency edit
+
+**Why one loop is insufficient.** In card-server, editing the damage
+constant in `echo` detached 20 entries, including `bot` and its nested
+table operations. The original plan had used both private transfers and
+absorbed code. Exact-loop selection correctly refused nested callees.
+The ordinary compiler excluded already installed definitions, so even
+two unchanged neighbours could no longer see each other. A fresh actor
+shared the same broken call paths. Unchanged text did not trigger this.
+
+**Decision.** Reuse the affected callers identified by the reverse index,
+as in [.NET's ReJITWithInliners](https://learn.microsoft.com/en-us/dotnet/core/unmanaged-api/profiling/icorprofilerinfo10-requestrejitwithinliners-method)
+(.NET Core 3.0+). Check selected definitions again before installation, as in
+[OpenJDK 25 ciEnv](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/ci/ciEnv.cpp#L940-L977).
+Kagari owns immutable code batches. Actors continue with their frozen
+view. No executing frame changes implementation.
+
+- The next hot request can use a bounded list of invalidated addresses.
+  It follows actual initial assumptions within the original group. An
+  address from another group cannot become a local call, even if reused.
+  The ordinary slot or Runtime still selects the current implementation.
+- Publish only missing entries. Installed siblings can supply private
+  compiler inputs. A private copy may use different optimizations, so
+  include its actual dependencies up to the next published entry in
+  the existing reverse index. Check borrowed identity and installation
+  at publication. Only the new batch owns its copies.
+- Keep exact-frame permissions separate. Classify eligible loops once
+  from the original plan. A transient nested replacement cannot disable
+  later independent expansion. Retain a bounded terminal input only
+  when consumed. A declined recovery keeps the general entry and
+  its projection. A cold group may still retry alone.
+- The 128-entry / 8,192-unit publication budget remains. A coalesced
+  job may spend up to 32,768 total work units including private inputs.
+  Cutting the read-only suffix at 8,192 made the winch probe worse
+  (372 to 508 entries). Its 27 destinations cost 7,203 and its 250
+  private inputs cost 19,712. The arena used 22 + 320 and cost 19,009.
+  Refuse a borrowed graph on work exhaustion. Keep the existing shared
+  text/table budgets, cancellation and stale-worker checks.
+
+**Controls.** On the card replay, regrouping only missing definitions
+left 83,250 public entries per 1,024 ticks. Importing one level left
+86,634 and separate deep groups left 18,996. Rebuilding their shared
+closure once reached 4,096. These are Runtime entries, not counts of
+interpreter execution or of inlined calls.
+
+
+**Replay.** Windows x64, i9-12900K, Rust 1.100.1, Cranelift 0.139.1,
+release JIT, default allocator and Cargo parallelism, serial processes on
+logical CPUs 4 and 6. Use kagari-demos at `2896e9e`, local SDK and the
+workspace Cranelift resolution. Run each deterministic replay twice,
+apply the demo's change in memory, replay on the changed rule where
+indicated and restore without relinking. Match outputs by rule and count
+public JIT entries separately. The stock ThinLTO drivers on `180588c74`
+left 166,758 / 16,006 / 18,017 entries after restoration on the first
+three workloads, 372 on the winch probe and 13,051 / 57,988 in the
+arena. Timing comparisons below are **within** the new build using
+the same replay functions and SDK bindings in optimized drivers linked
+against release libraries without ThinLTO.
+
+Median of three process P50s in µs per tick. The first pass can overlap
+publication. For the last three rows, apply both edits before sampling.
+Compare the final column with the before-edit counts in parentheses.
+
+| Replay | Before | First pass | Warm change | Warm restore | Restored entries (before) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Card, 16 tables × 1,024 ticks | 12.9 | 58.8 | 13.4 | 12.9 | 4,096 (4,096) |
+| Forge, 4 players × 1,200 ticks | 2.8 | 5.9 | 2.9 | 3.1 | 7,201 (7,201) |
+| Bot, 128 × 180 ticks | 79.3 | 166.1 | 82.3 | 78.8 | 362 (362) |
+| Planck winch, 435 ticks, probe only for entries | 74.5 | 168.3 | — | 75.5 | 2 (2) |
+| Arena 120, 360 ticks, probe at 391 | 527 | 643 | — | 614 | 1,007 (753) |
+| Arena 360, same probe | 1,850 | 2,092 | — | 2,077 | 2,534 (1,939) |
+
+Space card passes by 120 ms, winch by 300 ms, take the last three
+of four. For Forge and bot allow 600 ms after editing and take the
+last three of five restored passes spaced by 200 ms. Repeat the arena
+pair after 700 ms. These delays exist only in the measurement. In four
+extra card runs, the first fully recovered pass began 392–402 ms after
+the first edited pass began, including replay, idle and scheduling time.
+A fresh compilation measured 13.1 µs. No deadline is guaranteed.
+
+**Residual.** Arena 360 still costs 12.3% more. At tick 391 all 595
+extra entries were 573 calls from the behaviour tree into saved closures
+and 22 from those closures into actions. Changing only the unit cap
+180 → 181 → 180 reproduced the counts. The 120-unit split was 232 + 22.
+This accounts for entry counts only. The closure image guard preserves
+the selected implementation of the old callable. Investigate a safe
+exact-closure transfer separately. Never grant it active-frame authority
+merely because a body looks unchanged.
+
+**Other paths.** Interleave the previous and new releases on identical
+prebuilt KBC, checked AWFY JIT, CPU 6, four warmups and nine samples.
+Median of four process medians in ms for JSON 168.44 → 166.99 and
+Storage 137.42 → 138.39. Repeat the more variable cases with eight
+processes each. DeltaBlue 36.73 → 36.39, Mandelbrot 31.70 → 31.73,
+CD 66.89 → 67.19 (+0.45%). No entry count changed. Keep CD under
+observation. Across four interleaved game-tick processes (128 players,
+512 ticks, batches 5–10), saved/current after editing measured
+1,173/893 → 1,182/873 ns, restored 1,163/861 → 1,162/869 ns.
+
+Four warm-filesystem processes per build linking preverified JSON, CD
+and Mandelbrot took 75.34/107.63/4.95 → 75.30/108.40/5.06 ms.
+Native bytes were unchanged. Retaining inputs added 30,638/59,288/13,739
+net live bytes on the linking thread. This excludes worker allocations
+and executable mappings.
+
+**Review and coverage.** Check single-root group refusal and retry on
+a new cutoff, borrowed dependency cycles, stale publication and a
+pure → nested → pure replacement. Cache the initial loop classification
+once. The SDK guarded-write control had a stale physical count on prior
+binaries too. Keep exact counts of two on the straight path and three
+when calling the extra helper, with the existing effect and trap checks.
+Release tests passed for `-p kagari-runtime --lib compact::jit` (16)
+and `-p kagari --features jit-entry-counts,aot-build,cancellation,stdlib
+--test compact_jit` (85). Full suites and other platforms remain in CI.
+
 ## W5. Materialize escaping keys once
 
 In [CD](../benchmarks/suites/awfy/macro/cd.kgr), a rejected voxel needs only

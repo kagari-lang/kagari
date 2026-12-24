@@ -477,9 +477,10 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     assert_eq!((seen.interpreted, seen.jit, seen.aot), (0, 4, 0));
 
     // A possible initializer after a committed write keeps both frames.
-    // The extra arm reads the linked static for add_eight.
+    // Only the extra arm calls add_eight. The straight path needs two
+    // physical entries, even when the caller has no spare scratch.
     for (extra, expected, entries) in [
-        (false, 29, counted_entries(1, 3)),
+        (false, 29, counted_entries(1, 2)),
         (true, 40, counted_entries(1, 3)),
     ] {
         let before = actor.jit_entries();
@@ -513,7 +514,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     actor.call_with_cancel(finish, (0, false), &cancel).unwrap();
-    assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 43);
 
     // A miss at the store forces a real call. If only the forwarder fits,
@@ -543,7 +544,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
                     .unwrap(),
                 19
             );
-            assert_eq!(shallow.jit_entries() - before, counted_entries(1, 3));
+            assert_eq!(shallow.jit_entries() - before, counted_entries(1, 2));
             shallow.set_public_jit_entries(true);
             shallow.start_backend_observation();
         }

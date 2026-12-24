@@ -28,6 +28,10 @@ impl Entries {
         self.pages.get(&(address / WIDTH as u32))?[address as usize % WIDTH].as_ref()
     }
 
+    pub(super) fn consumed(&self, address: u32) -> bool {
+        self.consumers.contains_key(&address)
+    }
+
     pub(super) fn batches(&self) -> usize {
         self.allocations.size()
     }
@@ -162,7 +166,7 @@ impl Snapshot {
         cancel: &CancellationToken,
     ) -> Result<(), &'static str> {
         let exports = Arc::make_mut(self.exports.get_or_insert_with(Arc::default));
-        for (local, &address) in batch.origins.iter().enumerate() {
+        for (local, &address) in batch.origins[..batch.published].iter().enumerate() {
             cancel.check().map_err(|_| "cancelled")?;
             let Some(entry) = batch.image.entry(local) else {
                 continue;

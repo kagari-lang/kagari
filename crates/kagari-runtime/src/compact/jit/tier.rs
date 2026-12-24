@@ -3,6 +3,7 @@
 //! nor a compiling job keeps its publication alive.
 use std::{
     cmp::Reverse,
+    collections::HashSet,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -34,6 +35,9 @@ mod tests;
 const QUEUE: usize = 8;
 const BODY_LIMIT: usize = 128;
 const WORK_LIMIT: usize = 8192;
+// A recovery job can merge several formerly independent requests.
+// Include the read-only closure in one bounded worker allocation.
+const RECOVERY_WORK: usize = 4 * WORK_LIMIT;
 const TEXT_LIMIT: usize = 8 << 20;
 const TABLE_LIMIT: usize = 8 << 20;
 
@@ -185,6 +189,8 @@ struct Snapshot {
     retained: Retained,
     exports: Option<Arc<Exports>>,
     cutoff: u64,
+    // Bounded hints for the next hot request. Never retain retired definitions.
+    affected: Arc<[u32]>,
 }
 
 impl Snapshot {
@@ -313,6 +319,8 @@ pub(crate) struct Batch {
     pub(crate) image: JitImage,
     live: Option<Arc<Live>>,
     origins: Box<[u32]>,
+    // Only the prefix has directory entries. Private copies belong to this batch.
+    published: usize,
     generation: u64,
     text: usize,
     tables: usize,
@@ -342,6 +350,7 @@ impl Batch {
             text: image.code_bytes(),
             tables: image.table_bytes(),
             image,
+            published: origins.len(),
             live: None,
             origins,
             generation,
@@ -386,10 +395,32 @@ impl Installed {
     }
 
     fn dependencies(&self) -> impl Iterator<Item = u32> + '_ {
-        self.entry()
-            .assumptions()
+        let direct = self.entry().assumptions();
+        let mut extra = Vec::new();
+        if direct.iter().any(|&i| i as usize >= self.batch.published) {
+            // The installed sibling can have different assumptions. Follow
+            // only this image's private copies. A published row already
+            // owns its reverse edges, including edges back into a cycle.
+            let mut seen = HashSet::<u32>::from_iter(direct.iter().copied());
+            let mut pending = direct.to_vec();
+            while let Some(i) = pending.pop() {
+                if i as usize >= self.batch.published
+                    && let Some(child) = self.batch.image.entry(i as usize)
+                {
+                    for &j in child.assumptions() {
+                        if seen.insert(j) {
+                            extra.push(j);
+                            pending.push(j);
+                        }
+                    }
+                }
+            }
+        }
+        direct
             .iter()
-            .map(|&index| self.batch.origins[index as usize])
+            .copied()
+            .chain(extra)
+            .map(|index| self.batch.origins[index as usize])
     }
 }
 
@@ -500,8 +531,21 @@ impl Changes {
             next.install(batch, cancel)?;
             for body in &self.added {
                 cancel.check().map_err(|_| "cancelled")?;
-                body.finish(next.index.get(body.address), &mut next.retained);
+                body.finish(&mut next);
             }
+        }
+        if !reset.active.is_empty() {
+            let mut affected = reset
+                .active
+                .iter()
+                .map(|b| b.address)
+                .chain(next.affected.iter().copied())
+                .filter(|&i| next.body(i).is_some() && next.index.get(i).is_none())
+                .take(BODY_LIMIT)
+                .collect::<Vec<_>>();
+            affected.sort_unstable();
+            affected.dedup();
+            next.affected = affected.into();
         }
         Ok((next, reset))
     }
@@ -552,11 +596,18 @@ impl Body {
         }
     }
 
-    fn finish(self: &Arc<Self>, entry: Option<&Installed>, retained: &mut Retained) {
+    fn finish(self: &Arc<Self>, snapshot: &mut Snapshot) {
+        let entry = snapshot.index.get(self.address);
         let mut input = self.input.lock().expect("projection");
         if let Some(entry) = entry {
             let _ = self.initial.set(entry.clone());
-            if retained.bind(self, input.as_deref().map(|p| &p.body))
+            if snapshot
+                .retained
+                .bind(self, input.as_deref().map(|p| &p.body))
+                || (snapshot.index.consumed(self.address)
+                    && input
+                        .as_ref()
+                        .is_some_and(|p| charge(&p.body, RECOVERY_WORK).is_some()))
                 || !entry.entry().assumptions().is_empty()
                 || self.hot.get().is_some()
             {
@@ -654,10 +705,10 @@ impl Tiered {
 
     pub(crate) fn sample_body(&self, body: &Arc<Body>, view: Option<&View>, exact: bool) {
         let Some(queue) = &self.queue else { return };
-        // Invalidating an installed loop resets its ordinary counter.
-        // Both entry routes then share the exact loop's single request.
+        // Only a loop with independent targets can share its exact
+        // expansion. A nested active graph needs ordinary frame authority.
         let retained = body.initial.get().is_some()
-            && (exact || (body.hot.get().is_some() && body.sample.load(Ordering::Relaxed) != SKIP));
+            && (exact || (body.sample.load(Ordering::Relaxed) != SKIP && body.exact_loop()));
         let slot = if retained {
             let Some(hot) = body.hot.get() else { return };
             &hot.sample
@@ -672,11 +723,12 @@ impl Tiered {
         // Skip the job before charging the shared queue. The counter is
         // shared across generations, so a later invalidation must retry.
         if n == 1
-            && retained
+            && body.initial.get().is_some()
             && let Some(view) = view
-            && (view
-                .entry(body, !exact)
-                .is_some_and(|current| current.entry().allows_retained_current())
+            && ((retained
+                && view
+                    .entry(body, !exact)
+                    .is_some_and(|current| current.entry().allows_retained_current()))
                 || body.declined(&self.state, view.cutoff))
         {
             let _ = slot.compare_exchange(n, LOOP, Ordering::Relaxed, Ordering::Relaxed);
@@ -767,6 +819,9 @@ impl Commit<'_> {
                 .store(LOOP, Ordering::Relaxed);
         }
         for body in self.reset.active {
+            if let Some(hot) = body.hot.get() {
+                hot.sample.store(LOOP, Ordering::Relaxed);
+            }
             body.sample.store(LOOP, Ordering::Relaxed);
         }
         self.pending.take();
@@ -881,7 +936,15 @@ impl Job {
                 self.decline(&state, previous.cutoff);
             } else {
                 for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                    if selection.selected.len() > 1 {
+                    if body.initial.get().is_some() {
+                        // The exact general entry already implements a
+                        // standalone retry. Preserve its projection for a
+                        // later activation with different dependencies.
+                        body.retry(
+                            Retry::Declined(Arc::downgrade(&state), previous.cutoff),
+                            &body.sample,
+                        );
+                    } else if selection.grouped() {
                         body.retry(Retry::Alone, &body.sample);
                     } else {
                         body.input.lock().expect("failed projection").take();
@@ -914,14 +977,17 @@ impl Job {
         let Some(generation) = clock.load(Ordering::Relaxed).checked_add(1) else {
             return fail("tiered publication counter exhausted");
         };
-        let batch = Batch::new(image, selection.origins.clone(), generation);
+        let mut batch = Batch::new(image, selection.origins.clone(), generation);
+        if !selection.borrowed.is_empty() {
+            batch.published = selection.selected.len();
+        }
         // Temporary pressure does not invalidate a projection. Avoid
         // invoking the backend again until there is room for the observed
         // single-body cost. A smaller independent batch may still fit.
         let text = batch.text;
         let tables = batch.table_bytes();
         let postpone = |reason: &str, growth: usize| {
-            if (!selection.retained && selection.selected.len() > 1)
+            if (!selection.retained && selection.grouped())
                 || text > state.text_limit
                 || tables > state.table_limit
             {
@@ -980,8 +1046,8 @@ impl Job {
             }
         } else {
             for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                if let Some(entry) = next.index.get(body.address) {
-                    body.finish(Some(entry), &mut next.retained);
+                if next.index.get(body.address).is_some() {
+                    body.finish(&mut next);
                 } else {
                     // An optional sibling may have been omitted even though
                     // the selected root received a valid entry.

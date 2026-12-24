@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     mem,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU8, Ordering},
     },
 };
@@ -35,6 +35,7 @@ struct Pin {
 #[derive(Debug)]
 pub(super) struct Hot {
     pub(super) sample: AtomicU8,
+    nested: OnceLock<bool>,
     versions: Mutex<HashMap<u64, Pin>>,
     // Multiple live loops can use one ordinary slot. Keep its template
     // demand alive without retaining any implementation or publication.
@@ -45,6 +46,7 @@ impl Hot {
     fn new(uses: Box<[(u32, Arc<()>)]>) -> Box<Self> {
         Box::new(Self {
             sample: AtomicU8::new(LOOP),
+            nested: OnceLock::new(),
             versions: Mutex::default(),
             uses,
         })
@@ -279,6 +281,24 @@ impl Retained {
 }
 
 impl Body {
+    // Classify the original plan, never a transient replacement. A loop
+    // over independent inputs must remain eligible after an intervening
+    // non-inlineable edit. Never walk the graph on each actor invocation.
+    pub(super) fn exact_loop(&self) -> bool {
+        let (Some(hot), Some(initial)) = (self.hot.get(), self.initial.get()) else {
+            return false;
+        };
+        !*hot.nested.get_or_init(|| {
+            initial.entry().assumptions().iter().any(|&i| {
+                initial
+                    .batch
+                    .image
+                    .entry(i as usize)
+                    .is_some_and(|child| !child.assumptions().is_empty())
+            })
+        })
+    }
+
     fn key(&self) -> Key {
         (self.group, self.address)
     }
@@ -321,6 +341,7 @@ impl Selection {
             origins: Box::new([root.address, u32::MAX]),
             bodies: vec![Some(caller), None],
             slots: snapshot.slots,
+            borrowed: vec![],
             retained: true,
         })
     }
@@ -377,6 +398,7 @@ impl Selection {
             origins: origins.into_boxed_slice(),
             bodies,
             slots: snapshot.slots,
+            borrowed: vec![],
             retained: true,
         })
     }

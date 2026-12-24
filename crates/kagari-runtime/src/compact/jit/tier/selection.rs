@@ -1,12 +1,12 @@
 //! A worker request visits only the bounded set of direct inputs. The
 //! caller's linked instructions continue to own the ordinary fallback.
-use super::{BODY_LIMIT, Body, LOOP, Retry, SKIP, Snapshot, WORK_LIMIT, charge};
+use super::{BODY_LIMIT, Body, LOOP, RECOVERY_WORK, Retry, SKIP, Snapshot, WORK_LIMIT, charge};
 use kagari_exec::{
     ids::FunctionRef,
     jit::{CallTarget, Constructor, ConstructorKind, JitBody, JitInstruction, ScalarTerminator},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Weak, atomic::Ordering},
 };
 
@@ -57,6 +57,7 @@ pub(super) fn relocate(
 pub(super) struct Selection {
     pub(super) bodies: Vec<Option<JitBody>>,
     pub(super) selected: Vec<Weak<Body>>,
+    pub(super) borrowed: Vec<Weak<Body>>,
     pub(super) origins: Box<[u32]>,
     pub(super) slots: usize,
     pub(super) retained: bool,
@@ -67,30 +68,44 @@ impl Selection {
         if !snapshot.matches(root) || snapshot.index.get(root.address).is_some() {
             return Ok(None);
         }
-        let mut pending = vec![root.address];
+        let recover = root.initial.get().is_some();
+        let mut pending = Vec::new();
+        let mut imports = VecDeque::new();
+        let mut visited = HashSet::new();
+        let mut borrowed = Vec::new();
         let mut selected = Vec::new();
         let mut origins = Vec::new();
         let mut bodies = Vec::new();
         let mut locals = HashMap::new();
         let mut budget = WORK_LIMIT;
+        pending.push(root.address);
         while let Some(i) = pending.pop() {
             if selected.len() == BODY_LIMIT {
                 break;
             }
-            if locals.contains_key(&i) || snapshot.index.get(i).is_some() {
+            if !visited.insert(i) {
+                continue;
+            }
+            if snapshot.index.get(i).is_some() {
+                if recover {
+                    imports.push_back(i);
+                }
                 continue;
             }
             let Some(body) = snapshot.body(i) else {
                 continue;
             };
-            if body.group != root.group {
+            if body.group != root.group
+                || (recover
+                    && (body.initial.get().is_none() || (i != root.address && body.exact_loop())))
+            {
                 continue;
             }
             let mut input = body.input.lock().expect("private projection");
             let Some(projection) = input.as_deref() else {
                 continue;
             };
-            let isolated = !matches!(projection.retry, Retry::Group);
+            let isolated = matches!(projection.retry, Retry::Alone | Retry::Waiting(_));
             if i != root.address && isolated {
                 continue;
             }
@@ -104,12 +119,26 @@ impl Selection {
                 continue;
             };
             budget = left;
-            for op in projected.blocks.iter().flat_map(|b| &b.instructions) {
-                if !isolated
-                    && let JitInstruction::Direct(site) = op
-                    && site.target != u32::MAX as usize
-                {
-                    pending.push(site.target as u32);
+            if !isolated {
+                if let Some(initial) = body.initial.get() {
+                    if i == root.address {
+                        pending.extend(
+                            snapshot
+                                .affected
+                                .iter()
+                                .copied()
+                                .filter(|&address| snapshot.index.get(address).is_none()),
+                        );
+                    }
+                    pending.extend(initial.dependencies());
+                } else {
+                    for op in projected.blocks.iter().flat_map(|b| &b.instructions) {
+                        if let JitInstruction::Direct(site) = op
+                            && site.target != u32::MAX as usize
+                        {
+                            pending.push(site.target as u32);
+                        }
+                    }
                 }
             }
             // Even if the last representable address is the root, no
@@ -125,7 +154,41 @@ impl Selection {
         if selected.is_empty() {
             return Ok(None);
         }
-        let missing = selected.len() as u32;
+        // Several invalidated callers can share a much wider set of
+        // already-installed inputs. Bound their combined work separately
+        // from the number of entries the worker can publish. A truncated
+        // private graph can lose more direct calls than it recovers.
+        budget += RECOVERY_WORK - WORK_LIMIT;
+        while let Some(i) = imports.pop_front() {
+            let Some(body) = snapshot.body(i) else {
+                continue;
+            };
+            if i == u32::MAX || body.group != root.group {
+                continue;
+            }
+            let input = body.input.lock().expect("private input");
+            let Some(input) = input.as_ref() else {
+                continue;
+            };
+            let Some(left) = charge(&input.body, budget) else {
+                // No partial installation. Active definitions still have
+                // their general code. A later edit can request them again.
+                return Err("tiered recovery exceeds the work budget");
+            };
+            budget = left;
+            if let Some(initial) = body.initial.get() {
+                imports.extend(
+                    initial
+                        .dependencies()
+                        .filter(|&j| visited.insert(j) && snapshot.index.get(j).is_some()),
+                );
+            }
+            locals.insert(i, bodies.len() as u32);
+            borrowed.push(Arc::downgrade(body));
+            origins.push(i);
+            bodies.push(Some(input.body.clone()));
+        }
+        let missing = bodies.len() as u32;
         let mut used = false;
         for (local, input) in bodies.iter_mut().enumerate() {
             relocate(input.as_mut().unwrap(), local, |i| {
@@ -142,14 +205,22 @@ impl Selection {
         Ok(Some(Self {
             bodies,
             selected,
+            borrowed,
             origins: origins.into_boxed_slice(),
             slots: snapshot.slots,
             retained: false,
         }))
     }
 
+    pub(super) fn grouped(&self) -> bool {
+        self.selected.len() > 1 || !self.borrowed.is_empty()
+    }
+
     pub(super) fn stale(&self, snapshot: &Snapshot) -> bool {
-        self.selected.iter().enumerate().any(|(i, target)| {
+        self.borrowed.iter().any(|b| {
+            b.upgrade()
+                .is_none_or(|b| !snapshot.matches(&b) || snapshot.index.get(b.address).is_none())
+        }) || self.selected.iter().enumerate().any(|(i, target)| {
             target.upgrade().is_none_or(|body| {
                 if self.retained && i == 0 {
                     return false;

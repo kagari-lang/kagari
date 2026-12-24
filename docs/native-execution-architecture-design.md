@@ -7051,6 +7051,14 @@ inside the new helper names the adopted body. Never publish a pending
 child from the mixed unit. A declined expansion can retry on a later
 installation or after publication of new native code in the same one.
 
+For [nested active calls](native-runtime-workloads-plan.md#na05--restore-active-call-graphs-after-a-dependency-edit),
+the ordinary worker can rebuild missing entries together with private
+copies of installed definitions from the same group. Publish only the
+missing entries. Validate the borrowed definitions against the active
+snapshot and record dependencies through the copies using their actual
+machine-code assumptions. A private copy lives with its batch and grants
+no new permission to an exact frame or a saved closure.
+
 **Evidence.** Repeat the [baseline](#na05-selected-frame-layout-and-retained-baseline)
 protocol with the same toolchain, default GC, one driver and the optional
 worker. With fresh processes and installations, calibrate to 10 ms, warm
