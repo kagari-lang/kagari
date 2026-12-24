@@ -1446,6 +1446,10 @@ pub struct JitBanks {
     /// Only the immediately successful ordinary literal effect may supply
     /// the executing frame's attached constant rows. Null on renewal.
     pub literal_base: *const u8,
+    /// Result of the immediately preceding successful banked call.
+    /// Only the original active frame may receive a new physical budget.
+    /// INACTIVE leaves the caller's private credit unchanged.
+    pub renewed_capacity: JitCapacity,
     /// One count per size class. Only a diagnostic layout supplies offsets.
     #[cfg(feature = "jit-entry-counts")]
     pub inline_hits: [usize; 7],
@@ -1465,7 +1469,7 @@ pub struct JitClosureRow {
 /// Active inputs use only 15 bits per lane. The lowest insufficient lane
 /// sets its high bit. Higher lanes may borrow on this rejected path.
 /// Only a difference with all high bits clear is usable as child credit.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct JitCapacity(u64);
 
@@ -1857,7 +1861,11 @@ impl JitCode {
     /// Initialize the trap origin to zero. The selection
     /// must match the context's active capacity. Active
     /// capacity requires a matching current image. Machine calls need
-    /// initialized JitBanks with no pending calls, a valid finish callback
+    /// initialized JitBanks with no pending calls. Successful banked calls
+    /// must set [JitBanks::renewed_capacity] to INACTIVE or to the current
+    /// headroom of the same active outer frame with its original machine
+    /// credit. Private children cannot borrow the caller's budget.
+    /// Machine calls require a valid finish callback
     /// and enough space for the stated number of largest machine frames.
     /// Starting at the current outgoing bases, each bank must be exclusively
     /// writable through its capacity lane. For a nonzero scalar lane,

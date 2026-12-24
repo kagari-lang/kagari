@@ -605,7 +605,7 @@ impl BodyLowering<'_> {
         let Call(target, demand) = *route;
         let function = self.direct_calls.imports[&target.id];
         let credit = if let Admission::Check { need, cost } = demand {
-            let available = self.calls.credit()?;
+            let available = self.admission_credit(site.target)?;
             let ready = capacity(&mut self.builder, available, need);
             self.require(ready, miss);
             Some(self.builder.ins().iadd_imm_s(available, -(cost as i64)))

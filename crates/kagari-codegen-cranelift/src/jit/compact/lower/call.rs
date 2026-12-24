@@ -10,7 +10,7 @@ use cranelift_frontend::{FunctionBuilder, Variable};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::graph::Poll, diagnostic::BackendCompileError};
 use kagari_exec::jit::{
-    CallArgs, JIT_STATUS_TAIL, JitBody, JitCapacity, JitSlot, JitVmCtx, ScalarSnapshot,
+    CallArgs, JIT_STATUS_TAIL, JitBanks, JitBody, JitCapacity, JitSlot, JitVmCtx, ScalarSnapshot,
     origins::Transition,
 };
 use std::mem::{offset_of, size_of};
@@ -19,6 +19,7 @@ const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
     credit: Option<ir::Value>,
+    renewed: Option<Variable>,
     banked: bool,
     restarted: Variable,
     signature: Option<ir::SigRef>,
@@ -38,6 +39,7 @@ impl CallLowering {
         builder: &mut FunctionBuilder<'_>,
         credit: Option<ir::Value>,
         body: &JitBody,
+        renews: bool,
     ) -> Result<Self, BackendCompileError> {
         if body.outgoing_scalars > i32::MAX as usize / SCALAR_BYTES {
             return Err(internal_error(
@@ -48,10 +50,16 @@ impl CallLowering {
         let restarted = builder.declare_var(types::I8);
         let initial = builder.ins().iconst(types::I8, 0);
         builder.def_var(restarted, initial);
+        let renewed = credit.filter(|_| renews && body.banked()).map(|initial| {
+            let var = builder.declare_var(types::I64);
+            builder.def_var(var, initial);
+            var
+        });
         Ok(Self {
             banked: body.banked(),
             restarted,
             credit,
+            renewed,
             signature: None,
             param_count: body.param_count,
             outgoing_scalars: body.outgoing_scalars,
@@ -87,6 +95,21 @@ pub(super) fn fits(builder: &mut FunctionBuilder<'_>, balance: ir::Value) -> ir:
 }
 
 impl BodyLowering<'_> {
+    // Only the outer physical frame can renew. Opening a private chain
+    // with a partial budget would move repeated misses into its children.
+    // Reserved edges spend no credit and do not constrain renewal.
+    pub(super) fn admission_credit(
+        &mut self,
+        child: usize,
+    ) -> Result<ir::Value, BackendCompileError> {
+        if let Some(var) = self.calls.renewed
+            && !self.compilation.plans[child].checks_capacity
+        {
+            return Ok(self.builder.use_var(var));
+        }
+        self.calls.credit()
+    }
+
     /// Root-free Runtime calls borrow an explicit snapshot. The private ABI
     /// consumes values directly and never enters this path.
     fn spill_arguments(
@@ -233,6 +256,15 @@ impl BodyLowering<'_> {
         self.publish_roots(pc)?;
         let status = self.invoke_call(pc, args, out);
         self.resume(pc, status)?;
+        if let Some(var) = self.calls.renewed {
+            let old = self.builder.use_var(var);
+            let next = self.header_word(self.runtime, offset_of!(JitBanks, renewed_capacity));
+            // Runtime returns either available credit or JitCapacity::INACTIVE
+            // (all bits set). No per-lane admission check is needed here.
+            let inactive = self.builder.ins().icmp_imm_s(IntCC::Equal, next, -1);
+            let credit = self.builder.ins().select(inactive, old, next);
+            self.builder.def_var(var, credit);
+        }
         self.load_result(result, out)
     }
 

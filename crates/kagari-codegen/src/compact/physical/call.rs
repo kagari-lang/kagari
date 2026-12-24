@@ -154,6 +154,7 @@ pub struct Edge {
     pub pc: usize,
     pub target: usize,
     pub admission: Admission,
+    pub repeated: bool,
 }
 
 #[derive(Default)]
@@ -161,6 +162,8 @@ pub struct Function {
     pub handoff: Option<Handoff>,
     pub frame: FrameExposure,
     pub installed: bool,
+    /// A private caller cannot renew its own checked descendants.
+    pub checks_capacity: bool,
     pub calls: Vec<Edge>,
 }
 
@@ -183,13 +186,14 @@ impl Schedule {
             check_cancel(cancel)?;
             functions.push(Function::default());
             let Some(body) = body else { continue };
-            let guards = &graph.analysis(i).expect("scheduled SSA body").guards;
+            let facts = graph.analysis(i).expect("scheduled SSA body");
+            let guards = &facts.guards;
             let function = &mut functions[i];
             function.frame = FrameExposure::Never;
             if *policy.get_or_insert(body.overflow) != body.overflow {
                 return Err(invalid("mixed integer policies in one native image"));
             }
-            for block in &body.blocks {
+            for (id, block) in body.blocks.iter().enumerate() {
                 check_cancel(cancel)?;
                 if matches!(block.terminator, ScalarTerminator::NativeFailure { .. }) {
                     function.installed = true;
@@ -221,7 +225,7 @@ impl Schedule {
                             continue;
                         }
                         if bodies.get(site.target).is_some_and(Option::is_some) {
-                            pending[i].push(site);
+                            pending[i].push((site, facts.dominance.repeated.contains(&id)));
                         } else {
                             function.frame = FrameExposure::DuringCall;
                         }
@@ -237,7 +241,7 @@ impl Schedule {
             check_cancel(cancel)?;
             let Some(body) = &bodies[i] else { continue };
             declared[i] |= body.export_leaf.is_some() && functions[i].frame == FrameExposure::Never;
-            for site in edges {
+            for (site, repeated) in edges {
                 check_cancel(cancel)?;
                 let target = site.target;
                 let child = bodies[target].as_ref().expect("scheduled target");
@@ -261,6 +265,7 @@ impl Schedule {
                     let Some((need, cost)) = JitCapacity::frame(body, site, child) else {
                         continue;
                     };
+                    functions[i].checks_capacity = true;
                     Admission::Check { need, cost }
                 };
                 declared[target] = true;
@@ -268,6 +273,7 @@ impl Schedule {
                     pc: site.pc,
                     target,
                     admission,
+                    repeated,
                 });
             }
             let calls = &mut functions[i].calls;
@@ -295,7 +301,7 @@ impl Schedule {
 /// finite stack peak, including for an otherwise local operation.
 fn resolve(
     functions: &mut [Function],
-    pending: &[Vec<&DirectCall>],
+    pending: &[Vec<(&DirectCall, bool)>],
     cancel: &CancellationToken,
 ) -> Result<Vec<usize>, BackendCompileError> {
     let mut order = Vec::with_capacity(functions.len());
@@ -306,7 +312,7 @@ fn resolve(
         if f.frame == FrameExposure::Never {
             // Count sites, including repeated targets. Framed parents
             // never become ready and need no reverse edges.
-            for site in &pending[i] {
+            for (site, _) in &pending[i] {
                 check_cancel(cancel)?;
                 callers[site.target].push(i);
             }

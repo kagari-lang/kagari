@@ -61,7 +61,7 @@ use crate::{
 };
 
 use super::{
-    Execution, Fault, FaultOrigin, Location, Returned, Vm, aggregate::value::Components,
+    CallFrame, Execution, Fault, FaultOrigin, Location, Returned, Vm, aggregate::value::Components,
     call::Reply, text::compare_utf8, valid_scalar,
 };
 
@@ -304,8 +304,6 @@ impl<'drive> Execution<'drive> {
             .saturating_sub(2 * POLL_STACK_MARGIN);
         body.lease_literals(self.heap)?;
         self.enter_native_window(frame, body)?;
-        let ref_out = frame.ref_base as usize + body.local_refs;
-        let outgoing_base = frame.scalar_base as usize + body.native_locals();
         let constants = body.constants_ptr();
         let constant_owner = body.constant_owner();
         let state = self.native.as_mut().expect("synchronous native activation");
@@ -329,29 +327,8 @@ impl<'drive> Execution<'drive> {
             *count = count.saturating_add(1);
         }
         let no_host_handles = self.no_host_handles();
-        // Every admitted frame already owns its byte-checked allocation.
-        // A pending call needs one spare CallFrame for both its temporary
-        // PC and eventual publication. Expansion uses neither.
-        let spare = self.scratch.frames.capacity() - self.scratch.frames.len();
-        let cap = |n: usize| n.min(u32::MAX as usize);
-        let slots = cap(self.scratch.scalars.capacity()) - outgoing_base;
-        let refs = cap(self.scratch.refs.capacity()) - ref_out;
         let mut state = Invocation::new(self.jit_banks(), self);
         let args = state.banks.scalars.cast_const();
-        let mut context = JitVmCtx::new(
-            ptr::from_mut(&mut state).cast(),
-            native_poll,
-            native_call,
-            effect::native_effect,
-        );
-        #[cfg(feature = "jit-dump")]
-        {
-            context.move_bytes = measured_move;
-        }
-        if EXECUTION_CANCELLATION {
-            // The synchronous execution borrows this token across nested calls.
-            context.cancel_flag = state.execution.cancel.flag();
-        }
         let bindings = if private {
             state
                 .execution
@@ -366,6 +343,36 @@ impl<'drive> Execution<'drive> {
         } else {
             None
         };
+        // Freeze the outer frame before lending the Invocation to callbacks.
+        // Terminal calls already fit. Pending edges spend machine credit.
+        let capacity = if active {
+            let largest = image
+                .largest_frame()
+                .max(bindings.map_or(0, |code| code.peak));
+            let machine = headroom
+                .checked_div(largest)
+                .unwrap_or(0)
+                .min(u32::MAX as usize) as u32;
+            state.outer = Some((state.execution.scratch.frames.len(), frame.body, machine));
+            state.execution.jit_capacity(frame, body, machine)
+        } else {
+            JitCapacity::INACTIVE
+        };
+        let mut context = JitVmCtx::new(
+            ptr::from_mut(&mut state).cast(),
+            native_poll,
+            native_call,
+            effect::native_effect,
+        );
+        #[cfg(feature = "jit-dump")]
+        {
+            context.move_bytes = measured_move;
+        }
+        if EXECUTION_CANCELLATION {
+            // The synchronous execution borrows this token across nested calls.
+            context.cancel_flag = state.execution.cancel.flag();
+        }
+        context.capacity = capacity;
         context.constants = constants;
         context.constant_owner = constant_owner;
         if active {
@@ -377,26 +384,6 @@ impl<'drive> Execution<'drive> {
             context.native_leaf = Some(native_leaf);
         }
         context.finish = Some(direct::finish);
-        // Terminal edges already fit in the selected entry. Recursive
-        // and other pending edges spend the remaining machine credit.
-        let stack_credit = if active {
-            let largest = image
-                .largest_frame()
-                .max(bindings.map_or(0, |code| code.peak));
-            headroom
-                .checked_div(largest)
-                .unwrap_or(0)
-                .min(u32::MAX as usize) as u32
-        } else {
-            0
-        };
-        if active {
-            context.capacity = JitCapacity::available(
-                cap(spare) as u32,
-                stack_credit,
-                [refs as u32, slots as u32],
-            );
-        }
         if let Some(code) = bindings {
             context.bindings = code.leaves.as_ptr();
             state.execution.image.bind_method_rows(&mut context);
@@ -681,6 +668,19 @@ pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
 }
 
 impl Execution<'_> {
+    // Scratch has already charged the physical allocations. One spare frame
+    // holds a pending PC and later its publication. Machine credit belongs
+    // to the invocation and cannot grow when Scratch moves.
+    fn jit_capacity(&self, frame: CallFrame, body: &PreparedFunc, machine: u32) -> JitCapacity {
+        let scratch = &self.scratch;
+        let spare = scratch.frames.capacity() - scratch.frames.len();
+        let cap = |n: usize| n.min(u32::MAX as usize);
+        let refs = cap(scratch.refs.capacity()) - (frame.ref_base as usize + body.local_refs);
+        let slots =
+            cap(scratch.scalars.capacity()) - (frame.scalar_base as usize + body.native_locals());
+        JitCapacity::available(cap(spare) as u32, machine, [refs as u32, slots as u32])
+    }
+
     fn jit_banks(&mut self) -> JitBanks {
         let mut banks = JitBanks::default();
         self.refresh_jit_banks(&mut banks);
@@ -728,6 +728,8 @@ impl Execution<'_> {
 struct Invocation<'run, 'vm> {
     banks: JitBanks,
     execution: &'run mut Execution<'vm>,
+    // Frozen at active entry only. A rebound entry can also have zero credit.
+    outer: Option<(usize, BodyIndex, u32)>,
     stopped: Option<Stopped>,
     #[cfg(feature = "jit-dump")]
     first_call: Option<usize>,
@@ -743,6 +745,7 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
         Self {
             banks,
             execution,
+            outer: None,
             stopped: None,
             #[cfg(feature = "jit-dump")]
             first_call: None,
@@ -1020,9 +1023,24 @@ unsafe extern "C" fn native_call(
     if state.banks.pending == 0 && state.execution.scratch.frames.len() == 1 {
         state.first_call.get_or_insert(pc);
     }
-    state.helper(|execution, origin| {
+    let outer = state.outer;
+    let mut renewed = JitCapacity::INACTIVE;
+    let status = state.helper(|execution, origin| {
         // SAFETY: this PC identifies the verified caller's live scalar window.
-        match unsafe { execution.call_from_jit(pc, args, origin) }? {
+        let reply = unsafe { execution.call_from_jit(pc, args, origin) }?;
+        // A published child shares this Invocation and has zero pending
+        // depth, but cannot pop the outer frame. Banked calls never restart.
+        if args.is_null()
+            && let Some((depth, body, machine)) = outer
+            && execution.scratch.frames.len() == depth
+            && execution.scratch.reentry_failure.is_none()
+            && let Some(&frame) = execution.scratch.frames.last()
+            && frame.image == 0
+            && frame.body == body
+        {
+            renewed = execution.jit_capacity(frame, execution.body(frame), machine);
+        }
+        match reply {
             None => Ok(JIT_STATUS_TAIL),
             Some(Reply::Value(Returned::Unit | Returned::Ref(_))) => Ok(JIT_STATUS_OK),
             Some(Reply::Value(Returned::Scalar(bits))) => {
@@ -1042,7 +1060,9 @@ unsafe extern "C" fn native_call(
                 Ok(JIT_STATUS_OK)
             }
         }
-    })
+    });
+    state.banks.renewed_capacity = renewed;
+    status
 }
 
 #[cfg(test)]

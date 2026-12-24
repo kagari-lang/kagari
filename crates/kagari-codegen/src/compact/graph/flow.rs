@@ -68,7 +68,7 @@ pub struct Dominance {
     parent: Vec<usize>,
     interval: Vec<(usize, usize)>,
     pub(super) loops: Vec<(usize, BTreeSet<usize>)>,
-    pub(super) repeated: BTreeSet<usize>,
+    pub(in crate::compact) repeated: BTreeSet<usize>,
 }
 
 impl Dominance {

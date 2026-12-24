@@ -234,6 +234,18 @@ pub fn cold_calls(profile: &mut Value) {
             for (phase, row) in PHASES.into_iter().zip(work) {
                 for (n, sample) in SIZES.into_iter().zip(row) {
                     let site = sample.direct.expect("expected kernel -> step direct site");
+                    if phase == "first" && site.route == "checked" {
+                        // The first bridge makes room for this fixed callee.
+                        assert!(sample.helpers <= 1, "{case} n={n} {sample:?}");
+                        let misses = sample.helpers as u64;
+                        assert_eq!(sample.runtime_entries, 1 + misses, "{case} n={n}");
+                        if site.expansion == "none" {
+                            assert_eq!(sample.private_entries + misses, n as u64, "{case} n={n}");
+                        } else if site.expansion == "partial" {
+                            // A stale prefix check would still enter the residual core.
+                            assert_eq!(sample.private_entries, 0, "{case} n={n}");
+                        }
+                    }
                     if phase == "warm" && site.expansion == "none" {
                         assert_eq!(
                             (

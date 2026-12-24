@@ -10,6 +10,12 @@ use std::{
 
 static QUIET: AtomicBool = AtomicBool::new(false);
 
+impl Default for JitCapacity {
+    fn default() -> Self {
+        Self::INACTIVE
+    }
+}
+
 impl JitVmCtx {
     pub fn new(
         runtime: *mut c_void,
@@ -34,7 +40,7 @@ impl JitVmCtx {
             closure_image: 0,
             method_rows: ptr::null(),
             method_slot: None,
-            capacity: JitCapacity::INACTIVE,
+            capacity: JitCapacity::default(),
             no_host_handles: 0,
             struct_epoch: u16::MAX,
             constant_owner: u64::MAX,

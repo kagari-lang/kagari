@@ -30,6 +30,10 @@ pub(super) struct Call(pub(super) Target, pub(super) Admission);
 
 pub(super) struct Plan {
     pub(super) has_polls: bool,
+    /// At least one outgoing edge can spend pending frame capacity.
+    pub(super) checks_capacity: bool,
+    /// One eligible loop justifies a single updated budget in this caller.
+    pub(super) renews: bool,
     pub(super) folded_switches: BTreeSet<usize>,
     pub(super) skip_egraph: bool,
     pub(super) direct_heap: bool,
@@ -54,6 +58,8 @@ impl Plan {
     pub(super) fn new(direct_heap: bool, has_polls: bool, guards: Arc<Guards>) -> Self {
         Self {
             has_polls,
+            checks_capacity: false,
+            renews: false,
             direct_heap,
             guards,
             folded_switches: BTreeSet::new(),
@@ -76,15 +82,13 @@ impl Plan {
     /// A partial expansion retains one direct call at this PC, never a
     /// multi-target dispatch. Its prefix uses the same admission as that
     /// call. Without a private route the original frame demand still applies.
-    pub(super) fn prefix_demand(&self, pc: usize, original: u64) -> Option<u64> {
-        let Ok(index) = self.calls.binary_search_by_key(&pc, |((word, _), _)| *word) else {
-            return Some(original);
-        };
-        let Call(_, admission) = &self.calls[index].1;
-        match admission {
-            Admission::Reserved => None,
-            Admission::Check { need, .. } => Some(*need),
-        }
+    pub(super) fn prefix_route(&self, pc: usize) -> Option<(usize, Admission)> {
+        let index = self
+            .calls
+            .binary_search_by_key(&pc, |((word, _), _)| *word)
+            .ok()?;
+        let ((_, child), Call(_, admission)) = &self.calls[index];
+        Some((*child, *admission))
     }
 
     /// Compare original direct sites with committed fragments and the final
@@ -230,6 +234,7 @@ pub(super) fn prepare<'a>(
     let schedule = Schedule::derive(graph, cancel)?;
     for (i, f) in schedule.functions.iter().enumerate() {
         check_cancel(cancel)?;
+        plans[i].checks_capacity = f.checks_capacity;
         if let Some(handoff) = f.handoff {
             let body = bodies[i].as_ref().expect("declared body");
             plans[i].core = Some(abi::declare_core(module, body, handoff, cancel)?);
@@ -241,6 +246,12 @@ pub(super) fn prepare<'a>(
         for edge in f.calls {
             check_cancel(cancel)?;
             let target = plans[edge.target].core.expect("scheduled core");
+            if edge.repeated
+                && matches!(edge.admission, Admission::Check { .. })
+                && !plans[edge.target].checks_capacity
+            {
+                plans[i].renews = true;
+            }
             plans[i]
                 .calls
                 .push(((edge.pc, edge.target), Call(target, edge.admission)));

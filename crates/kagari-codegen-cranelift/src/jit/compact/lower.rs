@@ -37,7 +37,7 @@ use kagari_codegen::{
         guards::BranchChange,
         physical::{
             access,
-            call::{self as handoff, Environment},
+            call::{self as handoff, Admission, Environment},
             enumeration, numeric,
         },
     },
@@ -219,7 +219,7 @@ fn lower_context(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, credit, body)?;
+    let calls = CallLowering::new(&mut builder, credit, body, plan.renews)?;
 
     let root_base = credit.map(|_| builder.declare_var(pointer));
     let pending = declared.filter(|core| core.framed()).map(|_| {
@@ -571,9 +571,13 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::FrameFits { pc, dst, need } => {
-                let ready = match self.plan.prefix_demand(pc, need) {
-                    Some(demand) => call::capacity(&mut self.builder, self.calls.credit()?, demand),
-                    None => self.builder.ins().iconst(types::I8, 1),
+                let ready = match self.plan.prefix_route(pc) {
+                    Some((_, Admission::Reserved)) => self.builder.ins().iconst(types::I8, 1),
+                    Some((child, Admission::Check { need, .. })) => {
+                        let available = self.admission_credit(child)?;
+                        call::capacity(&mut self.builder, available, need)
+                    }
+                    None => call::capacity(&mut self.builder, self.calls.credit()?, need),
                 };
                 self.write(dst, ValueType::Bool, ready)?;
             }

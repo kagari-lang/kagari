@@ -233,19 +233,127 @@ mod tests {
     use std::ptr;
 
     use kagari_base::cancellation::CancellationToken;
-    use kagari_bytecode::word::{Opcode, Operands, encode};
-    use kagari_exec::{abi::native_call::JIT_STATUS_ENGINE_FAULT, jit::JitTrapOrigin};
+    use kagari_bytecode::{
+        program::{ConstantOperand, TypedConstant},
+        word::{Opcode, Operands, ResultSlot, encode},
+    };
+    use kagari_exec::{
+        abi::{
+            native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
+            representation::SlotType,
+        },
+        jit::{JitCapacity, JitTrapOrigin},
+    };
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
 
     use super::{JitTrap, ScalarBank, ScalarWindow, finish, publish_scalars};
     use crate::{
         code::tests::{
-            calling_product, i32_constant, patch, projection::link_projected, verify, wire_draft,
+            calling_product, emit, i32_constant, patch, projection::link_projected, verify,
+            wire_draft,
         },
         vm::{
             Fault, RuntimeLimits, Vm,
-            jit::{Invocation, Stopped},
+            jit::{Invocation, Stopped, effect::native_effect, native_call},
         },
     };
+
+    #[test]
+    fn a_published_recursive_child_cannot_renew_the_outer_budget() {
+        let cancel = CancellationToken::default();
+        let mut product = calling_product(i32_constant(7), false);
+        product.modules[0].constants.push(TypedConstant {
+            ty: BuiltinType::String,
+            value: ConstantOperand::Str("published".into()),
+        });
+        let body = &mut product.functions[0];
+        body.refs
+            .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
+        body.words.clear();
+        emit(
+            body,
+            Opcode::LoadString,
+            Operands::Index { reg: 0, index: 1 },
+        );
+        let helper = body.words.len();
+        emit(
+            body,
+            Opcode::CallDirect,
+            Operands::CallDirect {
+                ref_base: 0,
+                scalar_base: 0,
+                result: ResultSlot::Scalar(0),
+                target: 1,
+            },
+        );
+        let recurse = body.words.len();
+        emit(
+            body,
+            Opcode::CallDirect,
+            Operands::CallDirect {
+                ref_base: 0,
+                scalar_base: 0,
+                result: ResultSlot::Unit,
+                target: 0,
+            },
+        );
+        emit(body, Opcode::ReturnUnit, Operands::None);
+        let linked = link_projected(verify(product), &cancel).unwrap();
+        let entry = linked.image.entry().unwrap();
+        let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+        vm.with_execution([1, 1], &cancel, |execution| {
+            execution.enter(entry, &[]).unwrap();
+            execution
+                .scratch
+                .reserve_chain([2, 2], 2, 0, execution.limits)
+                .unwrap();
+            let outer = execution.scratch.frames[0];
+            let mut state = Invocation::new(execution.jit_banks(), execution);
+            state.outer = Some((1, outer.body, 1));
+            // Drive two levels of the same body. The literal publishes the
+            // child before its call, leaving both pending counts at zero.
+            for depth in [1, 2] {
+                if depth == 2 {
+                    // SAFETY: capacity for the child was reserved above.
+                    unsafe {
+                        state.banks.sites.write(recurse as u32);
+                        state.banks.roots.add(1).write(ptr::null_mut());
+                    }
+                    state.banks.pending = 1;
+                }
+                let mut out = 0;
+                // SAFETY: both PCs belong to this frame. The helper takes
+                // no arguments and writes one scalar to the local output.
+                unsafe {
+                    assert_eq!(
+                        native_effect(ptr::from_mut(&mut state).cast(), 0),
+                        JIT_STATUS_OK
+                    );
+                    assert_eq!(state.banks.pending, 0);
+                    assert!(!state.banks.literal_base.is_null());
+                    assert_eq!(
+                        native_call(
+                            ptr::from_mut(&mut state).cast(),
+                            helper,
+                            ptr::null(),
+                            &mut out
+                        ),
+                        JIT_STATUS_OK
+                    );
+                }
+                assert_eq!(out, 7);
+                assert_eq!(state.execution.scratch.frames.len(), depth);
+                let expected = if depth == 1 {
+                    state
+                        .execution
+                        .jit_capacity(outer, state.execution.body(outer), 1)
+                } else {
+                    JitCapacity::INACTIVE
+                };
+                assert_eq!(state.banks.renewed_capacity, expected);
+            }
+        });
+    }
 
     #[test]
     fn private_trap_uses_the_renumbered_body_and_keeps_the_caller_live() {

@@ -933,7 +933,7 @@ here. Cross-module and publication controls remain acceptance work.
   both outer sites are reserved even though private work changes inside.
   Keep nested attribution open in CV04-D. P0 now checks one warm entry,
   N private entries, zero helpers and zero VM entries for the unexpanded
-  pair. Gate first-use work separately at the capacity trial.
+  pair. The capacity gate below also checks first-use work.
 * **Simplify scheduling (implemented).** Removed the image-wide effect
   summaries, propagation queue and second instruction walk. Reuse final
   SSA guards in [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs),
@@ -996,7 +996,7 @@ here. Cross-module and publication controls remain acceptance work.
   no per-read helper growth in one frame, VM parity on the taken path
   and the lifecycle controls below. A first-call frame miss remains
   separately attributable.
-* **Trial capacity renewal separately.** Limit the trial to an ordinary
+* **Capacity renewal (implemented).** Limit updates to an ordinary
   successful [banked call](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
   returning to the same outer physical frame. Runtime must prove frozen
   active authority, original invocation depth, frame identity and absence
@@ -1010,10 +1010,10 @@ here. Cross-module and publication controls remain acceptance work.
   `FrameFits` and the residual call. Keep the old credit on no result.
   No credit from generic refresh, P0 effects, completion, poll, restart
   or failure. No eager reservation. Require at most one capacity miss
-  on a repeated fixed edge once room suffices. Exercise a published child
+  on an eligible fixed loop edge once room suffices. Exercise a published child
   reading a literal then calling a grandchild, rebound entry, reentry
   failure, moving banks, cancellation, fault order and tight limits.
-  Reject the trial if proof or steady-state cost fails.
+  See [measured boundaries](#na05--renew-capacity-after-a-banked-loop-call).
 * **Integration.** Follow the [consolidated review](architecture-review-consolidated.md#systematic-jit-engineering-guardrails-preventing-performance-cliffs)
   on cold edits, cross-module placement, unrelated reload and target
   replacement. Hold admission resources and binding eligibility fixed
@@ -1243,7 +1243,7 @@ Rebuild separately with `--features jit-dump`, set `KAGARI_JIT_METRICS=1`
 and point `KAGARI_JIT_DUMP` at a fresh directory. Both workloads remained
 fully native. Private entries rose from 2,394,301 to 6,774,401 for JSON
 and from 5,452,196 to 6,497,067 for CD. First invocation capacity misses
-(1,116 and 668 call helpers) remain for the next trial. Summed diagnostic
+(1,116 and 668 call helpers) predate capacity renewal. Summed diagnostic
 function extents changed from 259,616 to 262,549 bytes and 319,398 to
 319,253 bytes respectively. Eager peak retained heap backing stayed at
 278,444 and 422,928 bytes. These figures exclude external literal storage.
@@ -1788,6 +1788,123 @@ The `cliff-scan` configuration, 112 sources, 224 sites and 2,016 work
 records matched placement alone. Workspace and dump-feature Clippy,
 formatting, structure and diff checks passed. Timing covers Windows x64.
 Other platforms and full workspace tests remain in CI.
+
+#### NA05 · Renew capacity after a banked loop call
+
+The first call can grow the frame, reference and scalar banks. The
+old lowering reloaded their addresses on return but still subtracted
+each subsequent demand from the entry budget. For example, 0/1/3
+spare frames/refs/scalars became 1/3/12 on return. The same demand
+of 1/3/4 then missed on every iteration until the next invocation.
+
+[Lua 5.4.7](https://github.com/lua/lua/blob/v5.4.7/ldo.c#L168-L178)
+repairs stack-relative positions after growth and
+[restores the caller base](https://github.com/lua/lua/blob/v5.4.7/lvm.c#L1017-L1021).
+[Go 1.24](https://github.com/golang/go/blob/go1.24.0/src/runtime/stack.go#L810-L886)
+updates the stack guard and walks frames when copying a goroutine
+stack. Reuse their rule that the storage owner reestablishes usable
+bounds. Kagari moves Scratch independently of the native stack.
+
+* [Runtime](../crates/kagari-runtime/src/vm/jit.rs) remembers the
+  original active depth, body and machine credit for one invocation.
+  A banked call cannot restart the caller. Only a successful return to
+  that same active frame without sticky reentry failure can supply
+  updated Scratch headroom. Use the same outgoing bases, bounds and
+  lane saturation as entry. A published recursive child can match
+  both the body and zero pending depth, but cannot match physical
+  depth. A retained or rebound entry has no authority to renew.
+* [Lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
+  reads that one result only on normal banked return. Inactive leaves
+  the local SSA value unchanged. Prefix and residual use the same
+  scheduled admission. Effects, polls, scalar callbacks and completion
+  never read a previous result. No new reservation, retry or cache.
+* [Scheduling](../crates/kagari-codegen/src/compact/physical/call.rs)
+  records existing natural-loop membership and whether a function has
+  any checked private calls. A banked caller needs one mutable budget
+  only if a loop calls a checked target with no further checked edges.
+  All such targets in that caller can then use the same value, including
+  straight-line calls. Reserved calls already fit. Nested checked calls
+  keep entry credit. Missing loop information, insufficient room and
+  deeper chains can still cause repeated bridges.
+
+**Why both restrictions matter.** Admitting a child before its own
+chain fits moves the miss into a private frame that cannot renew.
+Tracing the unrestricted trial showed Havlak growing from 3,340
+to 1,513,464 Runtime entries (178 to 743 ms first use) and CD from
+1,046 to 79,174 (67 to 90 ms). Gating only on the child still
+changed generated code in unrelated loops. Long equality went from
+1.87 to 2.18 ms and a 97-ball Bounce variant from 13.87 to 17.94 ms
+in reverse order. Avoid generating the update for callers without
+a qualifying loop edge.
+
+**Measurement.** Windows x64, i9-12900K, rustc 1.100.1 MSVC,
+`cargo build --locked --release -p kagari-bench`, default features
+and jobs, warm build cache, other machine load. Compare `cf4dfeef0`
+with renewal in ABBA order twice on logical CPU 6. Run
+`kagari-bench awfy jit full 0 N 0 false CASE 0 FILE.kbc` on the
+same checked products. N is 4 for JSON, CD, Storage and Havlak,
+9 otherwise. The separate native check supplies Runtime entry counts.
+Report the median first sample on a fresh Actor and the median of
+per-process medians of subsequent samples, in ms. Exclude compilation
+and linking. For the [fixed loop](../fuzz/tests/fixtures/jit_cliff/cold_call.kgr)
+use the Sieve return oracle, replacing main with
+`kernel(40000, 3, false) - 800099999`. Compare the cold panic
+literal with its argument form. Siblings and collection use the
+literal-loop controls above.
+
+| Workload | Runtime entries | First | Subsequent |
+| --- | ---: | ---: | ---: |
+| Fixed loop, literal | 40,002 → 3 | 7.867 → 0.092 | 0.098 → 0.090 |
+| Fixed loop, argument | 40,002 → 3 | 7.668 → 0.092 | 0.086 → 0.082 |
+| Siblings | 300,005 → 8 | 58.85 → 37.27 | 36.60 → 36.98 |
+| Collection | 200,006 → 8 | 63.36 → 48.61 | 48.73 → 48.62 |
+| Long equality | 5 → 5 | 2.19 → 1.86 | 1.85 → 1.85 |
+| Bounce, 97 balls | 1,599 → 1,599 | 13.48 → 13.39 | 12.94 → 13.05 |
+| JSON | 1,118 → 1,019 | 162.52 → 173.62 | 163.77 → 169.18 |
+| CD | 1,046 → 1,046 | 68.57 → 70.46 | 65.89 → 66.50 |
+| Havlak | 3,340 → 3,340 | 177.52 → 180.16 | 184.36 → 187.03 |
+| 14 AWFY, geometric mean | — | 39.54 → 40.07 | 37.23 → 37.74 |
+
+The fixed loop has two other entries (main and kernel). The improvement
+is in repeated first-use misses. Across builds the AWFY means rose
+1.35% and 1.37%. JSON, Storage and DeltaBlue rose 3.3%, 4.1% and
+2.8% after first use. Four processes per build cannot establish small
+timing changes. Use work counts for the regression gate.
+
+**Control.** Replacing the lane check on the returned value with the
+single ABI sentinel comparison was sufficient for correctness but did
+not by itself explain JSON timing. To isolate generated code, use
+one temporary worker that switches only `Plan.renews` off at compile
+time or leaves it unchanged. Runtime headroom calculation, executable
+layout and helper addresses relative to the image stay the same.
+The 40,000-call first-use control switched from 40,002 to 3 entries
+(9.66 to 0.096 ms, one ABBA). With 3 warmups and 9 timed samples,
+three ABBAs on CPU 6 gave JSON 172.93 → 171.15 ms, CD 68.74 → 69.60
+and DeltaBlue 37.52 → 38.09. Storage took 138.85 → 139.77 in two
+ABBAs. The JSON loss did not reproduce in this control. The cross-build
+difference remains unattributed and the smaller steady increases
+remain visible. No timing guarantee or production switch.
+
+**Validation.** `verify cliff-scan` kept 112 sources, 224 site records
+and all warm counts unchanged. Only 34 of 2,016 work records changed.
+All eight cold-call and six deferred-adds variants went from 16/64/256
+helpers to 1/1/1. The fixed-edge gate checks the number of bridges,
+Runtime entries and private entries. A stale partial prefix could still
+run N−1 private calls even with just one bridge. Require zero such calls.
+`verify cliff 3 1 13` passed 162 pairs and 2,202 native runs.
+
+Two reviewers checked lifetime and scheduling. Freeze the original
+frame before exporting the callback pointer. Derive eligibility while
+already scheduling and declaring calls, with no extra pass over edges. The Runtime test publishes a
+recursive child at a literal read and calls a grandchild. Despite zero
+pending depth and the same body, only the outer call gets new credit.
+The initial fixture used nonzero unused call bases and failed word
+verification. Corrected both zero-argument bases to zero and reran it.
+Selected release coverage passed (31 backend, 27 SDK JIT, 2 AOT,
+2 Runtime and 7 cliff tests), including reload, reentry, GC, cancellation,
+trap and depth limits. Nine debug controls, workspace and dump-feature
+Clippy, structure, format and diff checks passed. Other platforms and
+full suites remain in CI.
 
 ## W5. Materialize escaping keys once
 
