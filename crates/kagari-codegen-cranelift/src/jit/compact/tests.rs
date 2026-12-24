@@ -725,6 +725,23 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
             },
         ],
     };
+    // Use the real image too. Placement labels must never turn the
+    // loop's non-faulting instructions into extra trap origins.
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(callee.clone())], &CancellationToken::default())
+        .unwrap();
+    let mut faults = image
+        .functions()
+        .iter()
+        .flat_map(|f| f.faults.iter().map(move |r| f.start + r.start as usize))
+        .peekable();
+    assert!(faults.peek().is_some());
+    for addr in faults {
+        let (trap, frames) = image.fault_path(addr).unwrap();
+        assert_eq!(trap, JitTrap::Overflow);
+        assert!(frames.map(|p| (p.body, p.word)).eq([(0, 4)]));
+    }
     bindings::check_inlined_edge(callee.clone());
     let [counted, aliased] = compile(
         &mut owner,

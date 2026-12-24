@@ -99,17 +99,15 @@ fn backend(error: io::Error) -> ModuleError {
     ModuleError::Backend(error.into())
 }
 
-impl Module for Recording<'_> {
-    fn define_function_with_control_plane(
+impl Recording<'_> {
+    pub(crate) fn record(
         &mut self,
         id: FuncId,
         ctx: &mut Context,
-        control: &mut ControlPlane,
-    ) -> ModuleResult<()> {
+        define: impl FnOnce(&mut JITModule, &mut Context) -> Result<(), Box<ModuleError>>,
+    ) -> Result<(), Box<ModuleError>> {
         let Some(dir) = &self.dir else {
-            return self
-                .module
-                .define_function_with_control_plane(id, ctx, control);
+            return define(self.module, ctx);
         };
         let path = dir.join(format!("{id:?}"));
         let name = self
@@ -123,8 +121,7 @@ impl Module for Recording<'_> {
         )
         .map_err(backend)?;
         ctx.set_disasm(true);
-        self.module
-            .define_function_with_control_plane(id, ctx, control)?;
+        define(self.module, ctx)?;
         let code = ctx.compiled_code().expect("defined function");
         let vcode = code
             .vcode
@@ -134,6 +131,22 @@ impl Module for Recording<'_> {
         fs::write(path.with_extension("vcode"), vcode).map_err(backend)?;
         self.sizes.push((id, code.code_buffer().len()));
         Ok(())
+    }
+}
+
+impl Module for Recording<'_> {
+    fn define_function_with_control_plane(
+        &mut self,
+        id: FuncId,
+        ctx: &mut Context,
+        control: &mut ControlPlane,
+    ) -> ModuleResult<()> {
+        self.record(id, ctx, |module, ctx| {
+            module
+                .define_function_with_control_plane(id, ctx, control)
+                .map_err(Box::new)
+        })
+        .map_err(|error| *error)
     }
 
     fn isa(&self) -> &dyn TargetIsa {

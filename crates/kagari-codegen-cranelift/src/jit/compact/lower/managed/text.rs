@@ -1,6 +1,6 @@
 //! Reads borrow immutable flat text only until this operation returns.
 use super::{BodyLowering, abi};
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, condcodes::IntCC, types};
+use cranelift_codegen::ir::{Block, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types};
 use kagari_codegen::{
     compact::physical::{Emit, access},
     diagnostic::BackendCompileError,
@@ -164,9 +164,10 @@ impl BodyLowering<'_> {
         let compare = self.builder.create_block();
         let done = self.builder.create_block();
         self.builder.append_block_param(done, types::I8);
+        let no = self.builder.ins().iconst(types::I8, 0);
         self.builder
             .ins()
-            .brif(fits, compare, &[], done, &[fits.into()]);
+            .brif(fits, compare, &[], done, &[no.into()]);
         self.enter_local(compare);
         let source = if suffix {
             let offset = self.builder.ins().isub(len, size);
@@ -174,6 +175,86 @@ impl BodyLowering<'_> {
         } else {
             bytes
         };
+        self.bytes_equal(source, pattern, size, done)
+    }
+
+    pub(super) fn text_equal(&mut self, a: Value, b: Value, miss: Block) -> Value {
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, types::I8);
+        // Keep predicates on their branches. Passing the identity test to
+        // the join forces a boolean to stay live across the header loads.
+        let compare = self.builder.create_block();
+        let lengths = self.builder.create_block();
+        let identical = self.builder.ins().icmp(IntCC::Equal, a, b);
+        let yes = self.builder.ins().iconst(types::I8, 1);
+        self.builder
+            .ins()
+            .brif(identical, done, &[yes.into()], lengths, &[]);
+        self.enter_local(lengths);
+        let [alen, blen] = [a, b].map(|ptr| access::length(self, ptr));
+        let different = self.builder.ins().icmp(IntCC::NotEqual, alen, blen);
+        let no = self.builder.ins().iconst(types::I8, 0);
+        self.builder
+            .ins()
+            .brif(different, done, &[no.into()], compare, &[]);
+        self.enter_local(compare);
+        // Literal and sliced text can have distinct addresses. Equal lengths
+        // of exactly one permit a byte load from each initialized tail.
+        let single = self.builder.create_block();
+        // Favor the one-byte path. Keep the wider poll check out of line.
+        let other = self.miss_block();
+        let byte = self.builder.ins().icmp_imm_u(IntCC::Equal, alen, 1);
+        self.builder.ins().brif(byte, single, &[], other, &[]);
+        self.enter_local(single);
+        let [left, right] = [a, b].map(|ptr| {
+            self.builder
+                .ins()
+                .load(types::I8, MemFlagsData::trusted(), ptr, heap::HEADER)
+        });
+        let same = self.builder.ins().icmp(IntCC::Equal, left, right);
+        self.builder.ins().jump(done, &[same.into()]);
+        self.enter_local(other);
+        // Long equal-length strings retain the Runtime poll schedule.
+        let short = self.builder.ins().icmp_imm_u(
+            IntCC::UnsignedLessThanOrEqual,
+            alen,
+            heap::TEXT_BATCH_BYTES as i64,
+        );
+        self.require(short, miss);
+        let [left, right] =
+            [a, b].map(|ptr| self.builder.ins().iadd_imm_u(ptr, i64::from(heap::HEADER)));
+        self.bytes_equal(left, right, alen, done)
+    }
+
+    // Both callers have proved that each pointer covers size bytes.
+    // Keep the non-collecting call off the inline comparison path.
+    fn bytes_equal(&mut self, source: Value, pattern: Value, size: Value, done: Block) -> Value {
+        // Unsigned (size - 8) <= 8 admits exactly 8..=16. The two
+        // words can overlap. Suffix starts and tails can be unaligned.
+        let words = self.builder.create_block();
+        let general = self.miss_block();
+        let tail = self.builder.ins().iadd_imm_s(size, -8);
+        let pair = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, tail, 8);
+        self.builder.ins().brif(pair, words, &[], general, &[]);
+        self.enter_local(words);
+        let [a, b] = [source, pattern].map(|ptr| {
+            let end = self.builder.ins().iadd(ptr, tail);
+            [ptr, end].map(|addr| {
+                self.builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::new().with_notrap(), addr, 0)
+            })
+        });
+        let first = self.builder.ins().bxor(a[0], b[0]);
+        let last = self.builder.ins().bxor(a[1], b[1]);
+        let diff = self.builder.ins().bor(first, last);
+        let same = self.builder.ins().icmp_imm_u(IntCC::Equal, diff, 0);
+        self.builder.ins().jump(done, &[same.into()]);
+
+        self.enter_local(general);
         let sig = abi::import_callback(
             self.module,
             &mut self.builder,

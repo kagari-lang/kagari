@@ -16,7 +16,7 @@ use self::{
     roots::Root,
 };
 use super::{
-    abi, banks, check_cancel,
+    Link, abi, banks, check_cancel,
     origins::{Maps, Output},
     plan::{Compilation, Plan},
 };
@@ -105,7 +105,7 @@ pub(super) struct Definition {
 }
 
 pub(super) fn define_linked(
-    module: &mut impl Module,
+    module: &mut impl Link,
     mut output: Output<'_>,
     body: &JitBody,
     cancel: &CancellationToken,
@@ -239,6 +239,7 @@ fn lower_context(
         )
     });
     let mut lower = BodyLowering {
+        header: None,
         attached: None,
         cancel_flag,
         pending,
@@ -272,6 +273,7 @@ fn lower_context(
         error,
     };
     lower.emit_body(body, ingress, cancel)?;
+    let header = lower.header;
     lower.builder.finalize(target);
     check_cancel(cancel)?;
     if !plan.skip_egraph
@@ -281,6 +283,9 @@ fn lower_context(
         optimize_graph(context, module.isa())
             .map_err(|e| internal_error(format!("Cranelift e-graph: {e}")))?;
         check_cancel(cancel)?;
+    }
+    if let (Some(maps), Some(block)) = (output.maps(), header) {
+        maps.mark_header(&mut context.func, block);
     }
     Ok(())
 }
@@ -305,6 +310,7 @@ enum Ingress {
 }
 
 struct BodyLowering<'a> {
+    header: Option<ir::Block>,
     cancel_flag: Option<ir::Value>,
     output: Output<'a>,
     plan: &'a Plan,
@@ -415,6 +421,14 @@ impl<'a> BodyLowering<'a> {
             self.instructions(&block.instructions, cancel)?;
             self.initialize_to(outgoing)?;
             self.terminator(index, &block.terminator, cancel)?;
+            // One placement per function. Prefer the later header of
+            // nested loops in projected order, without a loop-tree pass.
+            if cfg!(target_arch = "x86_64")
+                && block.terminator.is_latch()
+                && let Some(target) = block.terminator.successors().next()
+            {
+                self.header = self.header.max(Some(self.flow.blocks[target]));
+            }
         }
         self.enter_local(self.error);
         let status = self.builder.block_params(self.error)[0];

@@ -124,6 +124,11 @@ fn native_text_comparison_respects_nul_and_the_complete_tail() {
     let different = program
         .bind::<(StringRoot, StringRoot), bool>("different")
         .unwrap();
+    let [starts, ends] = ["prefix", "suffix"].map(|name| {
+        program
+            .bind::<(StringRoot, StringRoot), bool>(name)
+            .unwrap()
+    });
     let mut actor = program.runtime(RuntimeLimits::default());
     let prefix = "x".repeat(TEXT_BATCH_BYTES);
     let left_tail = format!("{prefix}a");
@@ -135,6 +140,17 @@ fn native_text_comparison_respects_nul_and_the_complete_tail() {
         ("b", "a"),
         ("a\0b", "a\0c"),
         ("é", "é"),
+        // Word boundaries, overlapping tails and an unaligned suffix.
+        ("1234567", "1234567"),
+        ("12345678", "12345678"),
+        ("123456789", "12345678x"),
+        ("123456789", "x23456789"),
+        // The same difference after NUL must survive both overlapping loads.
+        ("a\0cdefghi", "a\0cdxfghi"),
+        ("é1234567!", "é1234567"),
+        ("!é1234567", "é1234567"),
+        ("1234567890123456", "12345678x0123456"),
+        ("12345678901234567", "12345678x01234567"),
         (prefix.as_str(), prefix.as_str()),
         (left_tail.as_str(), left_tail.as_str()),
         (left_tail.as_str(), right_tail.as_str()),
@@ -142,10 +158,16 @@ fn native_text_comparison_respects_nul_and_the_complete_tail() {
     for (a, b) in inputs {
         let left = actor.root_string(a, &cancel).unwrap();
         let right = actor.root_string(b, &cancel).unwrap();
-        assert_eq!(actor.call(different, (&left, &right)).unwrap(), a != b);
+        for (op, expected) in [
+            (different, a != b),
+            (starts, a.starts_with(b)),
+            (ends, a.ends_with(b)),
+        ] {
+            assert_eq!(actor.call(op, (&left, &right)).unwrap(), expected);
+        }
     }
     // The same handle can decide inequality before even a multi-batch scan.
     let shared = actor.root_string(&left_tail, &cancel).unwrap();
     assert!(!actor.call(different, (&shared, &shared)).unwrap());
-    assert_eq!(actor.jit_entries(), inputs.len() as u64 + 1);
+    assert_eq!(actor.jit_entries(), 3 * inputs.len() as u64 + 1);
 }

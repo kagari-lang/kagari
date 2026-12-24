@@ -267,6 +267,17 @@ KAGARI_JIT_DUMP=target/inspect/raw target/release/examples/raw_cranelift speed -
 KAGARI_JIT_DUMP=target/inspect/jit target/release/kagari-bench --check --micro-ops --only=array_i32_rw
 ```
 
+For placement and offsets, omit private entry counters. Counting inserts
+instructions after calls and can shift a later loop. Build the same worker
+with only the backend dump feature and its diagnostic controls. Use the
+same checked artifact and leave inline overrides unset.
+
+```sh
+cargo build --locked --release -p kagari-bench --features jit-call-controls,kagari-codegen-cranelift/jit-dump
+target/release/kagari-bench awfy compile full 0 0 0 false bounce 0 target/bounce.kbc
+KAGARI_JIT_DUMP=target/inspect/layout target/release/kagari-bench awfy jit full 0 0 0 false bounce 0 target/bounce.kbc
+```
+
 An image gets its own directory. Its `perf.map` lists the hexadecimal
 start address, hexadecimal length and compiler ID of each finalized
 definition. Use only with a sample of that process, before code unload.

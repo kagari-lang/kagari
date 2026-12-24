@@ -11,11 +11,16 @@ use kagari_exec::jit::{
     JitTrap,
     origins::{FaultRange, Function, Part, Position, ReturnSite, Transition},
 };
-use std::mem;
+use std::{
+    mem,
+    sync::{Arc, atomic::AtomicU32},
+};
 
 #[derive(Default)]
 pub(super) struct Maps {
     pub(super) body: u32,
+    pub(super) header: Arc<AtomicU32>,
+    pub(super) label: Option<SourceLoc>,
     tags: Vec<Transition>,
     positions: Vec<Position>,
     faults: Vec<(JitTrap, u32)>,
@@ -23,6 +28,26 @@ pub(super) struct Maps {
 }
 
 impl Maps {
+    // Allocate one optional source label after the last fault label.
+    // Only annotate the unlabelled prefix. Never replace a fault site.
+    pub(super) fn mark_header(&mut self, f: &mut ir::Function, block: ir::Block) {
+        if !f.layout.is_block_inserted(block)
+            || self.faults.len() >= SourceLoc::default().bits() as usize
+        {
+            return;
+        }
+        let label = SourceLoc::new(self.faults.len() as u32);
+        let mut next = f.layout.first_inst(block);
+        while let Some(inst) = next {
+            if !f.srcloc(inst).is_default() {
+                break;
+            }
+            f.set_srcloc(inst, label);
+            self.label = Some(label);
+            next = f.layout.next_inst(inst);
+        }
+    }
+
     pub(super) fn tag(&mut self, f: &mut ir::Function, call: ir::Inst, site: Transition) {
         let index = self.tags.len() as u32;
         self.tags.push(site);
@@ -47,7 +72,7 @@ impl Maps {
         let mut ranges = Vec::new();
         for span in code.buffer.get_srclocs_sorted() {
             let loc = span.loc.as_abs();
-            if loc.is_default() {
+            if loc.is_default() || Some(loc) == self.label {
                 continue;
             }
             let &(trap, position) = self
@@ -98,6 +123,7 @@ impl Maps {
             }
         }
         let faults = self.fault_ranges(code)?;
+        self.label = None;
         self.tags.clear();
         self.faults.clear();
         if faults.is_empty() {

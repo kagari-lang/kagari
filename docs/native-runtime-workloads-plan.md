@@ -1540,9 +1540,8 @@ eight placements (function 5, offsets 0x2a3f through 0x2b94).
 With the original dynamic bound, +8 took 20.39 → 15.87 ms at 97
 but 16.31 → 20.75 ms at 100. Placement alone can swamp the effect
 of fewer instructions. This does not identify a specific hardware
-counter or explain every regression. Keep text packing unchanged.
-Do not tune global padding to one loop. For further NA05 work compare
-placement distributions before changing layout at the backend.
+counter or explain every regression. Compare placement distributions
+before changing layout at the backend.
 
 **Validation.** Two independent reviews found no blocking issue.
 Create both ordinary and shared child-return blocks in the parent
@@ -1557,6 +1556,238 @@ cases exercised block sealing with assertions enabled.
 records and configuration matched the previous baseline. Workspace
 Clippy, formatting, structure and diff checks passed. Other platforms,
 the full workspace test suite and exhaustive matrices remain in CI.
+
+#### NA05 · x64 loop placement
+
+**Why placement matters.** Extract the Bounce step loop into
+`advance(balls: [Ball])`. Immediately before it put a function reached
+only for a negative run count. Vary that function from one to twelve
+checked statements `x = x * (q + 2) + (q + 5)` with increasing constants
+starting at q = 0. Use the same 100 balls, 1,500 runs and 1,331 oracle
+in every case. No invocation visits the edited function. All 24
+counter-free dumps contain identical 792-byte `advance` code. In the
+old packer the inner target at offset 43 lands at byte 3, 11, 19 or
+27 within a 32-byte region. The new packer places it at byte 3 for
+all twelve edits. No branch or instruction was removed in that loop.
+
+**Design.** [HotSpot 21](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/block.cpp#L72-L101)
+distinguishes method entries from loop heads and considers backedge
+frequency. [Go 1.24](https://github.com/golang/go/blob/go1.24.0/src/cmd/compile/internal/ssagen/ssa.go#L6008-L6043)
+can bound padding for PGO-hot x86 loop heads. Kagari lacks execution
+profiles here. Use the [x64 ISA preference](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/isa/x64/inst/mod.rs)
+of 32 bytes as a placement hint. [JITModule](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/jit/src/backend.rs)
+enforces the required function and symbol alignments. Cranelift 0.139.1
+does not expose independent loop padding through CLIF.
+
+- While lowering verified latches, choose one header per definition,
+  the latest in projected order. This favors inner headers for ordered
+  nests but makes no claim about hotness across sibling loops. Tag the
+  unlabelled instruction prefix after optimization. Reserve a source
+  label after the fault labels and exclude it from fault ranges.
+  The first surviving span approximates the header. Tags can disappear
+  or move during lowering. Missing hints leave normal packing intact.
+- Compile once. For marked definitions pass the complete original
+  bytes, alignment and relocations to `define_function_bytes`. Preserve
+  verification, constant-pool rejection and final frame checks.
+  The serial linker lends one offset to the image's text provider
+  during the definition and clears it on return. No invocation reads it.
+  Kagari uses its own ranges and explicit traps. This path does not
+  register Wasmtime exception tables.
+- Move the whole function so the required alignment unit containing
+  the offset starts at the preferred boundary. Use at most 31 extra
+  bytes if they fit the current allocation. Exact fits keep mandatory
+  alignment. Large direct mappings, AArch64 and AOT retain ordinary placement.
+  All code, return and fault offsets stay relative to the true entry.
+  No instruction patching, fork, new cache or runtime option.
+
+**Controls.** In one temporary x64 emitter vary minimum function
+alignment and, independently, pad hot backward targets before binding
+their labels. Use identical checked inputs and forward/reverse order.
+Forcing 32-byte entries left a four-edit screen at 21.37–21.69 ms
+versus 14.54–21.71 ms. Padding loop blocks to 32 bytes reduced the
+96–104 geometric mean by 15% but slowed the 100 case and List.
+An IR sequence point alone took one long comparison from 2.54 to
+2.81 ms. Capping extra packing at half the preferred alignment helped
+the differing-tail case but left one slow neighbor at 21.69 ms
+and slowed a fast one by 23%. Keep the stable placement rule.
+These experiments do not isolate branch prediction from instruction
+fetch or decoding.
+
+**Release results.** Compare `ffe3a57c9` and the new linker with the
+same machine, Cargo defaults, release worker, checked KBC and timing
+command above, ABBA process order. Use 5/21 warmups/samples except
+JSON, CD and Storage (5/9), Havlak (2/5) and the two variant sets
+(4/13). Use medians of process medians. All probes ran fully native.
+
+| Control | Before → after, ms | Elapsed change |
+| --- | ---: | ---: |
+| 12 unrelated edits, geometric mean | 18.69 → 17.66 | −5.52% |
+| 12 edits, fastest to slowest | 14.45–22.01 → 16.71–18.42 | Spread 52.34% → 10.19% |
+| 96–104 balls, geometric mean | 19.12 → 17.41 | −8.96% |
+| 97 / 99 / 100 balls | 20.81 → 14.16 / 16.68 → 18.08 / 16.41 → 14.76 | −32.0% / +8.4% / −10.1% |
+| List / Bounce | 26.78 → 22.01 / 16.46 → 14.90 | −17.8% / −9.5% |
+| Richards / Sieve | 37.92 → 35.64 / 21.08 → 19.98 | −6.0% / −5.2% |
+| JSON / CD | 172.37 → 169.56 / 68.74 → 68.87 | −1.63% / +0.18% |
+| Long identity / differing last byte | 2.478 → 2.489 / 12.04 → 13.92 | +0.43% / +15.61% |
+| Length / prefix | 1.734 → 1.657 / 10.37 → 11.06 | −4.45% / +6.60% |
+
+The geometric mean of elapsed time across 14 AWFY cases fell 3.42%.
+Permute (+0.40%) and CD rose slightly. The 12 focused string, call
+and GC controls had a 1.24% higher geometric mean. Reverse order confirmed
+the differing-tail (+13.1%) and prefix (+6.2%) losses and a slowdown
+on a previously favorable neighbor (+17.2%). Changing
+the ball count also changes work and loop bytes. Its spread went
+from 36.05% to 37.73%. Placement cannot guarantee a per-input win.
+
+With the same zero-sample process protocol as above, Sieve took
+72.87 → 70.29 ms, Permute 69.16 → 69.19 ms, CD 226.24 → 226.18 ms
+and JSON 293.34 → 293.03 ms. Across 21 paired counter-free dumps
+all function lengths matched. Summing the high-water offsets in
+64 KiB address groups grew by 672 bytes for JSON and 631 for CD.
+One five-statement neighbor gained a group. Its 24 bytes of padding
+pushed the following definition past an 8 KiB chunk, implying one
+extra 16 KiB request. This is not an RSS measurement.
+
+**Validation.** The two independent reviews found no blocking issues.
+Check mandatory alignment and exact tail reuse when padding cannot fit.
+Run the fused loop through a real image and verify that all fault
+paths still identify the checked step. The selected release suites
+cover native origins and allocation (31), SDK JIT including reload,
+cancellation and collection (27), AOT (2) and cliff controls (7).
+Use separate [counter-free dumps](../benchmarks/README.md#inspect-jit-code)
+to check addresses. Counting private calls can shift downstream loops.
+The final review changes preserved all 1,370 function lengths and
+entry offsets modulo 64 in the 21 dumps. `verify cliff 3 1 13` passed
+162 pairs and 2,202 JIT runs. The counter-free layout checks are
+independent of `verify cliff-scan`, whose configuration, 112 sources,
+224 sites and 2,016 work records matched the baseline. Workspace and
+dump-feature Clippy, formatting, structure and diff checks passed.
+The placement study covers Windows x64 only. Other platforms and the
+full test suite remain in CI.
+
+#### NA05 · Keep short equality in the loop
+
+The placement loss above involved **the same operations at new addresses**.
+The differing-tail loop compares `"long text"` with `"long texu"`.
+The prefix case uses `key.starts_with("long text")`. Both call the
+noncollecting host `memcmp` three million times. In counter-free dumps,
+the calls stay at offsets 299 and 262 while the entries move from
+0 to 24 and 8 to 48 modulo 64. No extra Runtime dispatch or allocation
+is needed to explain a change. Moving the old code in eight-byte steps
+alone varied both times. This does not identify a specific CPU event.
+
+Keep one linker rule. In the inline comparison experiment, turning off
+loop placement raised List from 23.0 to 27.6 ms. Skipping the hint
+on fresh chunks raised the 97-ball case from 15.3 to 23.0 ms.
+[HotSpot 21](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/block.cpp#L72-L101)
+can use backedge profiles. Kagari has no such evidence to choose
+different padding for particular operations.
+
+Use the bounded head and tail loads of
+[LLVM libc 20.1](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.0/libc/src/string/memory_utils/x86_64/inline_memcmp.h#L58-L80)
+and the equality-only reduction of
+[.NET 9](https://github.com/dotnet/runtime/blob/v9.0.0/src/libraries/System.Private.CoreLib/src/System/SpanHelpers.Byte.cs#L683-L765).
+The caller establishes equal readable byte counts by checking lengths
+or fitting the pattern before subtracting a suffix offset. A single
+unsigned test on `size - 8` admits 8 through 16 bytes. The first
+and last eight bytes can overlap. Neither load assumes alignment,
+reads outside the range or retains an interior pointer across a call.
+Only equality needs the XOR/OR reduction. Ordering stays separate.
+Keep the existing identity shortcut and long equality poll boundary.
+
+Keep the existing single-byte shortcut local to equality. In a matched
+screen, extending it to affixes helped a one-byte prefix but slowed
+4/17/64-byte prefixes from 11.54/11.85/12.38 to 12.61/13.67/14.12 ms.
+With just the word test those three took 10.97/11.27/12.05 ms.
+Emit the general call in a cold block as a layout hint. A temporary
+host-only head/tail helper retained call overhead and took 10.12 ms
+for the differing tail and 7.99 ms for the prefix. In an inline
+control, moving just the general call out of line improved the identity
+case from 2.87 to 1.99 ms. Leave polling with its existing equality owner.
+No extra linker flags, size profiles, ABI fields or per-literal rules.
+
+**Measurement.** Same Windows x64 release worker and checked KBC
+protocol as above. Compare the placement change alone against placement
+plus shared equality in ABBA order, pinning the worker to logical CPU 4
+to reduce migration. Keep default build parallelism. Use the same
+sample counts as above and 4/13 for additional text probes. Vary the
+case using three million comparisons of equal-length inputs differing
+in the last byte, or append/prepend one byte to a matching pattern.
+Check the result and full native entry in every process. Other host
+work was active. Use cold process wall time separately.
+
+| Workload | Before → after, ms | Elapsed change |
+| --- | ---: | ---: |
+| Nine bytes, unequal last byte | 14.624 → 6.006 | −58.9% |
+| Nine bytes, full prefix | 12.069 → 3.257 | −73.0% |
+| Same reference / different lengths | 2.548 → 1.949 / 3.191 → 2.701 | −23.5% / −15.3% |
+| Short / two comparisons | 7.435 → 6.812 / 3.494 → 3.490 | −8.4% / −0.1% |
+| JSON / CD | 177.225 → 178.243 / 72.432 → 70.601 | +0.6% / −2.5% |
+| List / Bounce | 23.313 → 22.671 / 15.131 → 14.606 | −2.8% / −3.5% |
+| Havlak / Permute | 205.299 → 203.827 / 18.971 → 18.930 | −0.7% / −0.2% |
+| 14 AWFY, geometric mean | 39.102 → 38.669 | −1.1% |
+| 12 focused controls, geometric mean | 5.892 → 4.731 | −19.7% |
+| Nine-byte pattern, longer input, prefix / suffix | 11.545 → 3.343 / 15.410 → 3.595 | −71.0% / −76.7% |
+| One-byte pattern, prefix / suffix | 9.029 → 9.774 / 8.613 → 9.474 | +8.3% / +10.0% |
+
+**Trade-off.** Layout alone cannot remove the call. Favor single-byte
+equality by placing the wider poll check out of line. In a
+three-way screen this cost 5.40 versus 3.72 ms for a nine-byte mismatch.
+The alternative raised JSON from 166.79 to 170.88 ms and from 170.50
+to 187.07 ms in two paired rounds. Favoring single-byte equality
+gave 167.03 and 173.38 ms. The scalar path also matters outside JSON.
+
+Across 8/9/12/15/16-byte mismatches the geometric mean fell 65.9%.
+Across 1/2/4/7/17/32/64/256-byte mismatches it rose 3.9%. A two-byte
+mismatch rose 5.7% and 256 bytes rose 6.6%. Outside the inline widths
+the extra range check and changed block layout can cost time.
+The same zero-sample process protocol gave Sieve 66.51 → 67.60,
+Permute 68.16 → 67.21, JSON 292.66 → 294.71 and CD 226.35 → 223.89 ms.
+
+Force the start of the aligned unit containing the selected header
+to each multiple of eight modulo 64 in a temporary packer. Repeat in
+reverse (4/11 per process). The final differing-tail loop took
+5.32–5.78 ms, prefix 3.17–3.29 ms, longer-input prefix 3.18–3.34 ms
+and suffix 3.44–3.72 ms. Disabling the hint alone gave 5.46, 3.17,
+3.09 and 3.56 ms respectively. This comparison no longer depends on
+finding one favorable entry address.
+
+The two x64 loops read four words using two MOVs and two XORs
+with memory operands followed by OR and a zero test. The wider equality
+path jumps out to the poll limit check and back, with register
+moves that the prefix path avoids. The measured cost includes them.
+The two hot definitions each grew by 80 bytes. JSON grew from
+242,396 to 247,855 bytes of code across 270 definitions, 15 of which
+changed length. All 13 other AWFY cases and all twelve unrelated
+edits retained their definition sizes and entry offsets modulo 64.
+With only `jit-call-controls,kagari-codegen-cranelift/jit-dump`
+and `KAGARI_JIT_PLAN_TIMES=1` (no dump, six processes per build),
+median total JIT times for the mismatch, prefix, JSON, CD and List
+were 4.18 → 4.15, 38.29 → 39.35, 72.64 → 73.99, 104.90 → 104.67
+and 7.21 → 7.14 ms respectively. These are separate from execution.
+
+**Reverse order.** In BAAB order the differing tail took 14.02 → 5.46 ms
+and prefix 10.98 → 3.09 ms. JSON went from 164.97 to 163.66 ms and CD
+from 66.51 to 65.94 ms. The initial increases on Mandelbrot (+3.5%),
+length (+3.9%) and empty (+14.4%) shrank to 0.3% or less. The hot
+length and empty definitions retained size and placement modulo 64.
+The two-byte mismatch and one-byte prefix and suffix still rose by
+4.0%, 3.6% and 9.9%. Treat small differences under load cautiously.
+
+**Validation.** Two independent reviews found no blocker. Strengthen
+the existing native comparison test with Rust equality and affix
+oracles at the word boundaries, an unaligned UTF-8 suffix and a
+difference after NUL in the overlap. XORing the two differences
+instead of ORing them would lose that mismatch. The long pattern
+also exercises the existing [finite work rule](spec/execution.md).
+The same selected release suites as above passed (31 backend, 27 SDK
+JIT, 2 AOT and 7 cliff tests). The extra overlap case passed on rerun.
+The AOT sample covers linkage and reload, not a second text matrix.
+`verify cliff 3 1 13` passed 162 pairs and 2,202 native runs.
+The `cliff-scan` configuration, 112 sources, 224 sites and 2,016 work
+records matched placement alone. Workspace and dump-feature Clippy,
+formatting, structure and diff checks passed. Timing covers Windows x64.
+Other platforms and full workspace tests remain in CI.
 
 ## W5. Materialize escaping keys once
 

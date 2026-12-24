@@ -18,9 +18,9 @@ use super::{CodeMemory, text::TextMemory};
 #[cfg(feature = "jit-dump")]
 use crate::dump::Recording;
 use crate::{CraneliftBackend, internal_error, with_inline_stack_probes};
-use cranelift_codegen::isa::TargetIsa;
+use cranelift_codegen::{CodegenError, Context, isa::TargetIsa};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Module, default_libcall_names};
+use cranelift_module::{FuncId, Module, ModuleError, ModuleReloc, default_libcall_names};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::graph::{Binding, Graph, OptConfig, Poll},
@@ -32,7 +32,7 @@ use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitLeafFn};
 use std::{env, time::Instant};
 use std::{
     mem,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 // SAFETY: both entry and helper calls use the host C convention. The lowering
@@ -58,8 +58,10 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let projected = bodies;
         let bodies = graph.bodies();
         let isa = compact_isa(&self.isa)?;
+        let mut maps = Maps::default();
+        let text = TextMemory::new(isa.function_alignment().preferred, maps.header.clone());
         let mut jit = JITBuilder::with_isa(isa, default_libcall_names());
-        jit.memory_provider(Box::new(TextMemory::new()));
+        jit.memory_provider(Box::new(text));
         let mut owner = CodeMemory(Mutex::new(Some(JITModule::new(jit))));
         let module = owner
             .0
@@ -77,7 +79,6 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let compilation = plan::prepare(module, &graph, self.optimize_jit, cancel)?;
         #[cfg(feature = "jit-call-controls")]
         let planned = planning.map(|clock| clock.elapsed());
-        let mut maps = Maps::default();
         // Definitions are serial. Reset between bodies and adapters, then
         // release allocator storage before finalizing the image.
         let mut context = module.make_context();
@@ -229,6 +230,60 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         // SAFETY: entries are in body order. Each range uses the finalized
         // address and exact text and return offsets of its own definition.
         Ok(unsafe { JitImage::new(entries, Arc::new(owner)).with_functions(functions) })
+    }
+}
+
+// For a loop the linker needs the final label offset before the
+// synchronous text allocation. Leave every other definition to JITModule.
+trait Link: Module {
+    fn define_loop(
+        &mut self,
+        id: FuncId,
+        ctx: &mut Context,
+        maps: &Maps,
+    ) -> Result<(), Box<ModuleError>> {
+        ctx.compile(self.isa(), &mut Default::default())
+            .map_err(ModuleError::from)?;
+        let code = ctx.compiled_code().expect("just compiled");
+        // Match JITModule's rejection before publishing raw bytes.
+        if code.constants.is_some() {
+            return Err(ModuleError::Compilation(CodegenError::Unsupported(
+                "JIT requires an inline constant pool".into(),
+            ))
+            .into());
+        }
+        let buffer = &code.buffer;
+        let offset = buffer
+            .get_srclocs_sorted()
+            .iter()
+            .find(|span| Some(span.loc.as_abs()) == maps.label)
+            .map_or(0, |span| span.start);
+        let relocs = buffer
+            .relocs()
+            .iter()
+            .map(|reloc| ModuleReloc::from_mach_reloc(reloc, &ctx.func, id))
+            .collect::<Vec<_>>();
+        maps.header.store(offset, Ordering::Relaxed);
+        // Raw definitions omit Wasmtime exception tables. Kagari uses
+        // explicit statuses and resolves its own relocated ranges.
+        let result =
+            self.define_function_bytes(id, u64::from(buffer.min_alignment), buffer.data(), &relocs);
+        maps.header.store(0, Ordering::Relaxed);
+        result.map_err(Box::new)
+    }
+}
+
+impl Link for JITModule {}
+
+#[cfg(feature = "jit-dump")]
+impl Link for Recording<'_> {
+    fn define_loop(
+        &mut self,
+        id: FuncId,
+        ctx: &mut Context,
+        maps: &Maps,
+    ) -> Result<(), Box<ModuleError>> {
+        self.record(id, ctx, |module, ctx| module.define_loop(id, ctx, maps))
     }
 }
 

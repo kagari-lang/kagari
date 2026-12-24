@@ -1,6 +1,6 @@
 //! Internal machine entries use Cranelift Fast with
 //! two word results. Rust only calls the ordinary C entry adapter.
-use super::{banks, check_cancel, origins::Output};
+use super::{Link, banks, check_cancel, origins::Output};
 use crate::internal_error;
 use cranelift_codegen::{
     CompiledCode, Context, RelocTarget,
@@ -240,7 +240,7 @@ fn root_bank(b: &mut FunctionBuilder, ctx: ir::Value) -> ir::Value {
 }
 
 pub(super) fn adapter(
-    module: &mut impl Module,
+    module: &mut impl Link,
     body: &JitBody,
     core: Target,
     inner: ObjectBody,
@@ -354,7 +354,7 @@ pub(super) fn adapter(
 }
 
 pub(super) fn emit(
-    module: &mut impl Module,
+    module: &mut impl Link,
     context: &mut Context,
     id: FuncId,
     output: &mut Output<'_>,
@@ -367,9 +367,14 @@ pub(super) fn emit(
             .verify(module.isa())
             .map_err(|error| internal_error(format!("verify Compact native body: {error}")))?;
     }
-    module
-        .define_function(id, context)
-        .map_err(|e| internal_error(format!("define Compact native body: {e:?}")))?;
+    if let Some(maps) = output.maps()
+        && maps.label.is_some()
+    {
+        module.define_loop(id, context, maps)
+    } else {
+        module.define_function(id, context).map_err(Box::new)
+    }
+    .map_err(|e| internal_error(format!("define Compact native body: {e:?}")))?;
     let code = context
         .compiled_code()
         .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;

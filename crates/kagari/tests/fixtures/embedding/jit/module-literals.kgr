@@ -38,3 +38,11 @@ pub fn select(local: bool, fail: bool) -> String {
 pub fn different(left: String, right: String) -> bool {
     left != right
 }
+
+pub fn prefix(text: String, pattern: String) -> bool {
+    text.starts_with(pattern)
+}
+
+pub fn suffix(text: String, pattern: String) -> bool {
+    text.ends_with(pattern)
+}

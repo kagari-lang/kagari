@@ -1575,7 +1575,8 @@ pub struct JitVmCtx {
     /// Immutable 16-byte tagged entries on 64-bit targets. A verified
     /// string index selects the live, leased slot at byte eight.
     pub constants: *const u8,
-    /// Noncollecting leaf for equal-length string tails within one poll batch.
+    /// Noncollecting comparison of equal-length byte ranges. String equality
+    /// limits calls to one poll batch. Affix queries can compare a whole pattern.
     /// Both pointers must address the supplied byte count. Zero means equal.
     pub compare_bytes: unsafe extern "C" fn(*const c_void, *const c_void, usize) -> c_int,
     /// No Host capability has been issued in this actor. Required when
