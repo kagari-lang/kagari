@@ -336,11 +336,7 @@ impl<'drive> Execution<'drive> {
         let cap = |n: usize| n.min(u32::MAX as usize);
         let slots = cap(self.scratch.scalars.capacity()) - outgoing_base;
         let refs = cap(self.scratch.refs.capacity()) - ref_out;
-        let mut state = Invocation {
-            banks: self.jit_banks(),
-            execution: self,
-            stopped: None,
-        };
+        let mut state = Invocation::new(self.jit_banks(), self);
         let args = state.banks.scalars.cast_const();
         let mut context = JitVmCtx::new(
             ptr::from_mut(&mut state).cast(),
@@ -440,11 +436,15 @@ impl<'drive> Execution<'drive> {
         // The disjoint answer holds up to three words plus a group marker.
         // The entry never retains pointers or unwinds through the ABI.
         #[cfg(feature = "jit-dump")]
-        jit_metrics::entered(match tier {
+        let first = jit_metrics::entered(match tier {
             NativeTier::Jit => InvocationEntry::Jit,
             NativeTier::Aot => InvocationEntry::Aot,
         });
         let status = unsafe { native.invoke(&mut context, args, result.as_mut_ptr()) };
+        #[cfg(feature = "jit-dump")]
+        if first && active {
+            jit_metrics::completed(frame.body.index(), entry, &context, state.first_call);
+        }
         #[cfg(feature = "jit-dump")]
         GcHeap::record_inline(state.banks.inline_hits);
         #[cfg(feature = "jit-dump")]
@@ -728,6 +728,8 @@ struct Invocation<'run, 'vm> {
     banks: JitBanks,
     execution: &'run mut Execution<'vm>,
     stopped: Option<Stopped>,
+    #[cfg(feature = "jit-dump")]
+    first_call: Option<usize>,
 }
 
 enum Stopped {
@@ -735,7 +737,17 @@ enum Stopped {
     Panic(Box<dyn Any + Send>),
 }
 
-impl Invocation<'_, '_> {
+impl<'run, 'vm> Invocation<'run, 'vm> {
+    fn new(banks: JitBanks, execution: &'run mut Execution<'vm>) -> Self {
+        Self {
+            banks,
+            execution,
+            stopped: None,
+            #[cfg(feature = "jit-dump")]
+            first_call: None,
+        }
+    }
+
     fn helper(
         &mut self,
         run: impl FnOnce(&mut Execution<'_>, &mut FaultOrigin) -> Result<i32, Fault>,
@@ -1001,6 +1013,12 @@ unsafe extern "C" fn native_call(
     // SAFETY: as for `native_poll`. The caller retains its own native stack
     // window and out pointer without exposing either to a nested call.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    // Reentry on this thread has a different Invocation. A published
+    // or pending private child shares this one but has separate credit.
+    #[cfg(feature = "jit-dump")]
+    if state.banks.pending == 0 && state.execution.scratch.frames.len() == 1 {
+        state.first_call.get_or_insert(pc);
+    }
     state.helper(|execution, origin| {
         // SAFETY: this PC identifies the verified caller's live scalar window.
         match unsafe { execution.call_from_jit(pc, args, origin) }? {
@@ -1028,11 +1046,7 @@ unsafe extern "C" fn native_call(
 
 #[cfg(test)]
 pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite) -> i32 {
-    let mut state = Invocation {
-        banks: execution.jit_banks(),
-        execution,
-        stopped: None,
-    };
+    let mut state = Invocation::new(execution.jit_banks(), execution);
     // SAFETY: the test supplies a verified PC in its live admitted frame.
     unsafe {
         native_poll(
@@ -1077,11 +1091,7 @@ pub(super) unsafe fn invoke_effect_for_test(
     };
     // SAFETY: the test admits the scalar input in the active frame.
     unsafe { scalars.add(usize::from(slot)).write(value) };
-    let mut state = Invocation {
-        banks,
-        execution,
-        stopped: None,
-    };
+    let mut state = Invocation::new(banks, execution);
     // SAFETY: test inputs and any pending windows stay live until publication.
     let status = unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc) };
     assert_eq!(state.banks.inputs, [ScalarWindow::default(); 2]);

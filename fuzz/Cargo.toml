@@ -26,9 +26,13 @@ differential = [
     "dep:kagari-source", "dep:kagari-compiler", "dep:kagari-stdlib",
 ]
 metamorphic_jit = ["differential"]
-verification = ["syntax", "formatter", "frontend", "differential", "metamorphic_jit"]
+verification = [
+    "syntax", "formatter", "frontend", "differential", "metamorphic_jit",
+    "dep:kagari-codegen-cranelift",
+]
 
 [dependencies]
+kagari-codegen-cranelift = { workspace = true, optional = true, features = ["jit-call-controls", "jit-dump"] }
 kagari-base.workspace = true
 kagari-bytecode = { workspace = true, optional = true }
 kagari-compiler = { workspace = true, features = ["source"], optional = true }

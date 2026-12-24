@@ -8,6 +8,7 @@ license.workspace = true
 default = []
 cancellation = []
 jit-entry-counts = []
+jit-dump = []
 
 [dependencies]
 blake3 = "1"

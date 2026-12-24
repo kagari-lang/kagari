@@ -17,6 +17,10 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::jit::{BlockParams, DirectCall, JitBody, JitInstruction, ScalarTerminator};
+#[cfg(feature = "jit-dump")]
+use kagari_exec::jit::{diagnostics::DirectDecision, working::WorkingSet};
+#[cfg(feature = "jit-dump")]
+use std::collections::HashMap;
 use std::collections::{BTreeSet, HashSet};
 
 pub(super) struct Call(pub(super) Target, pub(super) Admission);
@@ -73,6 +77,64 @@ impl Plan {
             Admission::Reserved => None,
             Admission::Check { need, .. } => Some(*need),
         }
+    }
+
+    /// Compare original direct sites with committed fragments and the final
+    /// schedule. Never expose compilation-local scope keys as wire words.
+    #[cfg(feature = "jit-dump")]
+    pub(super) fn decisions(
+        &self,
+        input: &[Option<JitBody>],
+        index: usize,
+        body: &JitBody,
+    ) -> Box<[DirectDecision]> {
+        let original = input[index].as_ref().expect("compiled input");
+        let work = &body.ssa.working;
+        let mut expansions: HashMap<_, _> =
+            work.scopes.iter().map(|s| (s.call, Some("full"))).collect();
+        expansions.extend(work.fragments.iter().map(|f| (f.call, Some("partial"))));
+        // Recursive copies can fall back at the same physical word. The
+        // callback carries no scope key, so decline ambiguous attribution.
+        for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+            if let JitInstruction::Direct(site) = op
+                && work.scope(site.pc).is_some()
+            {
+                expansions.insert(WorkingSet::word(site.pc), None);
+            }
+        }
+        original
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter_map(|op| {
+                let JitInstruction::Direct(site) = op else {
+                    return None;
+                };
+                let pc = site.pc;
+                if site.captures.is_some() {
+                    return None;
+                }
+                let expansion = expansions.get(&pc).copied().unwrap_or(Some("none"))?;
+                let (route, demand, literals) = match self.route(site) {
+                    Some(Call(_, Admission::Reserved)) => ("reserved", None, None),
+                    Some(Call(target, Admission::Check { need, .. })) => {
+                        ("checked", Some(*need), target.literals)
+                    }
+                    None if expansion == "full" => ("eliminated", None, None),
+                    None => ("no-local-route", None, None),
+                };
+                Some(DirectDecision {
+                    pc,
+                    target: input
+                        .get(site.target)
+                        .map(|_| JitBody::runtime_origin(input, site.target)),
+                    expansion,
+                    route,
+                    demand,
+                    literals,
+                })
+            })
+            .collect()
     }
 
     pub(super) fn reserved_children(&self) -> impl Iterator<Item = usize> + '_ {

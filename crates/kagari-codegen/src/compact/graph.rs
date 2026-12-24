@@ -18,6 +18,12 @@ use kagari_exec::{
     },
 };
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
+#[cfg(feature = "jit-dump")]
+use std::{
+    env,
+    fmt::Debug,
+    io::{self, Write},
+};
 
 /// Limits are per candidate. Optional work never borrows another body's quota.
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +176,17 @@ impl Budget {
     }
 }
 
+#[cfg(feature = "jit-dump")]
+fn remark(input: &[Option<JitBody>], index: usize, stage: &str, reason: impl Debug) {
+    if env::var_os("KAGARI_JIT_METRICS").is_some() {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "JIT_DECLINE,body={},stage={stage},reason={reason:?}",
+            JitBody::runtime_origin(input, index)
+        );
+    }
+}
+
 fn exhausted() -> BackendCompileError {
     BackendCompileError::unsupported("native SSA work budget exhausted")
 }
@@ -296,7 +313,11 @@ impl<'a> Graph<'a> {
                     .and_then(|()| Analysis::derive(body, input, index, &mut budget, cancel));
                 match result {
                     Ok(facts) => Some(facts),
-                    Err(error) if error.is_unsupported() => None,
+                    Err(error) if error.is_unsupported() => {
+                        #[cfg(feature = "jit-dump")]
+                        remark(input, index, "initial-analysis", &error);
+                        None
+                    }
                     Err(error) => return Err(error),
                 }
             } else {
@@ -419,6 +440,13 @@ impl<'a> Graph<'a> {
                 )
                 .is_err()
         {
+            #[cfg(feature = "jit-dump")]
+            remark(
+                self.input,
+                index,
+                "optional-edit",
+                "growth, depth or work budget",
+            );
             return Ok(false);
         }
         let mut candidate = body.clone();
@@ -432,14 +460,27 @@ impl<'a> Graph<'a> {
         let (new, size) = footprint(&candidate);
         let growth = new.saturating_sub(old);
         if growth > cost.growth || size.saturating_sub(bytes) > cost.bytes {
+            #[cfg(feature = "jit-dump")]
+            remark(
+                self.input,
+                index,
+                "optional-edit",
+                "actual growth exceeds reservation",
+            );
             return Ok(false);
         }
         let facts = match Analysis::derive(&candidate, self.input, index, budget, cancel) {
             Ok(facts) => facts,
-            Err(error) if error.is_unsupported() => return Ok(false),
+            Err(error) if error.is_unsupported() => {
+                #[cfg(feature = "jit-dump")]
+                remark(self.input, index, "optional-edit", &error);
+                return Ok(false);
+            }
             Err(error) => return Err(error),
         };
         if !facts.recoverable(&candidate, index) {
+            #[cfg(feature = "jit-dump")]
+            remark(self.input, index, "optional-edit", "unrecoverable frame");
             return Ok(false);
         }
         budget.growth -= growth;

@@ -9,6 +9,7 @@ use std::{
     num::NonZeroUsize,
     panic,
     path::Path,
+    process::{Command, Stdio},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -698,7 +699,25 @@ fn cliff_scan(mut options: impl Iterator<Item = String>) -> io::Result<()> {
     let prior = baseline
         .map(|path| -> io::Result<Value> { Ok(from_slice(&fs::read(path)?)?) })
         .transpose()?;
-    let (profile, mut report) = scan::scan();
+    if env::var_os("KAGARI_JIT_NO_INLINE").is_some()
+        || env::var_os("KAGARI_JIT_INLINE_BUDGET").is_some()
+    {
+        return Err(IoError::other(
+            "cliff-scan controls its own expansion policy",
+        ));
+    }
+    let control = Command::new(env::current_exe()?)
+        .arg("cliff-call-control")
+        .env("KAGARI_JIT_NO_INLINE", "1")
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !control.status.success() {
+        return Err(IoError::other(format!(
+            "cliff control exited with {}",
+            control.status
+        )));
+    }
+    let (profile, mut report) = scan::scan(from_slice(&control.stdout)?);
     if let Some(path) = save {
         let file = File::create_new(path)?;
         to_writer_pretty(file, &profile)?;
@@ -782,6 +801,12 @@ fn main() -> io::Result<()> {
             .as_deref()
             .map(|s| s.parse::<usize>().expect("invalid thread count"));
         return async_campaign(count, threads);
+    }
+    if target == "cliff-call-control" {
+        let mut control = json!({});
+        scan::cold_calls(&mut control);
+        emit(control);
+        return Ok(());
     }
     if target == "cliff-scan" {
         return cliff_scan(path.into_iter().chain(args));

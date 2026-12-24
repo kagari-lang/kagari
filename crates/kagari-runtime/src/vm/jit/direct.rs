@@ -265,11 +265,7 @@ mod tests {
         vm.with_execution([0, 1], &cancel, |execution| {
             execution.enter(entry, &[]).unwrap();
             let caller = execution.scratch.frames[0];
-            let mut state = Invocation {
-                banks: execution.jit_banks(),
-                execution,
-                stopped: None,
-            };
+            let mut state = Invocation::new(execution.jit_banks(), execution);
             let control = (JitTrap::Trap.status(4).unwrap() as u64) << 32;
             let site = JitTrapOrigin::encode(0, 0).unwrap();
             // SAFETY: the exact active caller is published and the helper

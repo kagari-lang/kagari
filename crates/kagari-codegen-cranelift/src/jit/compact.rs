@@ -54,6 +54,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         } else {
             Graph::new(bodies, config, cancel)?
         };
+        #[cfg(feature = "jit-dump")]
+        let projected = bodies;
         let bodies = graph.bodies();
         let isa = compact_isa(&self.isa)?;
         let mut jit = JITBuilder::with_isa(isa, default_libcall_names());
@@ -200,6 +202,12 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         JitEntry::new(base, bound, text).with_current(function, stack, bytes)
                     } else {
                         JitEntry::new(function, stack, bytes)
+                    };
+                    #[cfg(feature = "jit-dump")]
+                    let entry = {
+                        let mut entry = entry;
+                        entry.direct_decisions = plan.decisions(projected, index, body);
+                        entry
                     };
                     entry
                         .with_linkage(local_roots, leaf)

@@ -1,5 +1,7 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
 mod context;
+#[cfg(feature = "jit-dump")]
+pub mod diagnostics;
 pub mod directory;
 mod image;
 pub mod origins;
@@ -1688,6 +1690,8 @@ pub struct JitLeafBinding {
 /// calls still select the implementations from this compilation.
 #[derive(Debug)]
 pub struct JitEntry {
+    #[cfg(feature = "jit-dump")]
+    pub direct_decisions: Box<[diagnostics::DirectDecision]>,
     general: JitCode,
     current: JitCode,
     assumptions: Box<[u32]>,
@@ -1718,6 +1722,8 @@ impl JitEntry {
             stack_bytes,
         };
         Self {
+            #[cfg(feature = "jit-dump")]
+            direct_decisions: Box::default(),
             general,
             current: general,
             assumptions: Box::default(),

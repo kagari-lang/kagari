@@ -120,11 +120,19 @@ Use the resulting `target/release/examples/verify` executable.
   A completed discovery run can have findings. A comparison exits nonzero
   on increased work, mismatched inputs or an invalid profile. Use fresh
   output paths. The writer refuses to replace an existing file.
+  Cold-call pairs vary the error operand with and without a skipped
+  loop. Leave `KAGARI_JIT_NO_INLINE` and `KAGARI_JIT_INLINE_BUDGET` unset.
+  The scan disables expansion in a child process for the control.
+  `changes` compares argument to literal. `calls` shows all three sizes.
+  The first changed sample includes outer call and first helper evidence,
+  which can differ from the inner site responsible for a change. A route
+  change increasing any counter requires review even if transfers fall.
 * `smith 300 0` counts rejected routes in `jit_fallback_reasons`.
   `fallback_seeds` counts each affected seed once. Source features show
   co-occurrence only. The optimized and unoptimized routes may differ.
 * Set `KAGARI_JIT_METRICS=1` for a diagnostic run. Look for `JIT_REJECT`
-  on stderr. A resume body remaining with the scheduler is expected.
+  for projection refusals and `JIT_DECLINE` for compiler declines on
+  stderr. A resume body remaining with the scheduler is expected.
   `controls` includes an intentionally oversized entry so the rejection
   path stays exercised even when all generated programs compile.
 

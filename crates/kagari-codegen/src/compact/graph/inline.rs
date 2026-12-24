@@ -514,7 +514,10 @@ impl Graph<'_> {
                     self.facts[index] = Some(facts);
                 }
                 Ok(None) => {}
-                Err(e) if e.is_unsupported() => {}
+                Err(e) if e.is_unsupported() => {
+                    #[cfg(feature = "jit-dump")]
+                    super::remark(self.input, index, "optional-expansion", &e);
+                }
                 Err(e) => return Err(e),
             }
         }

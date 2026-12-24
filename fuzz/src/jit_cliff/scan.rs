@@ -4,13 +4,17 @@
 
 use super::{KernelProgram, Work, matrix};
 use crate::{
-    execution::Outcome,
+    execution::{Outcome, kernel_calls},
     metamorphic::work::{PHASES, SIZES, counters},
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::Opcode;
 use kagari_runtime::compact::jit::InvocationWork;
 use serde_json::{Value, json};
-use std::{env::consts, fmt::Write};
+use std::{
+    env::{self, consts},
+    fmt::Write,
+};
 
 #[derive(Clone, Copy)]
 enum Axis {
@@ -156,8 +160,11 @@ fn transition(before: &Work, after: &Work) -> Option<Value> {
         for (i, (metric, _)) in counters(a[0]).into_iter().enumerate() {
             let left = series(a, i);
             let right = series(b, i);
-            if left != right {
-                return Some(json!({"phase":phase,"metric":metric,"before":left,"after":right}));
+            if let Some(at) = left.iter().zip(right).position(|(&x, y)| x != y) {
+                return Some(
+                    json!({"phase":phase,"metric":metric,"before":left,"after":right,
+                    "size":SIZES[at], "before_site":evidence(a[at]), "after_site":evidence(b[at])}),
+                );
             }
         }
     }
@@ -169,6 +176,7 @@ fn transition(before: &Work, after: &Work) -> Option<Value> {
 fn record(profile: &mut Value, case: &str, source: &str, work: &Work) {
     profile["sources"][case] = json!(source);
     for (phase, row) in PHASES.into_iter().zip(work) {
+        profile["sites"][format!("{case}/{phase}")] = json!(row.map(evidence));
         for (index, (metric, _)) in counters(row[0]).into_iter().enumerate() {
             let key = format!("{case}/{phase}/{metric}");
             profile["work"][key] = json!(series(row, index));
@@ -176,14 +184,112 @@ fn record(profile: &mut Value, case: &str, source: &str, work: &Work) {
     }
 }
 
+fn evidence(sample: InvocationWork) -> Value {
+    let helper = sample
+        .first_helper
+        .map(|(body, pc, op)| json!({"body":body, "word":pc, "opcode":op.to_string()}));
+    let direct = sample.direct.map(|site| {
+        json!({
+            "body":site.body,"word":site.pc,"target":site.target,
+            "expansion":site.expansion,"route":site.route,"miss":site.miss
+        })
+    });
+    json!({"direct":direct,"first_helper":helper})
+}
+
+const COLD_CALL: &str = include_str!("../../tests/fixtures/jit_cliff/cold_call.kgr");
+
+/// Hold the call signature and inputs fixed. The skipped loop can prevent
+/// expansion, independently of where the cold operand is defined.
+pub fn cold_calls(profile: &mut Value) {
+    let cancel = CancellationToken::default();
+    let disabled = env::var_os("KAGARI_JIT_NO_INLINE").is_some();
+    let mode = if disabled { "no-inline" } else { "normal" };
+
+    let (start, _) = COLD_CALL.split_once("    var r = x;").expect("step input");
+    let (_, end) = COLD_CALL.split_once("    if fail {").expect("cold guard");
+    let straight = format!("{start}    if fail {{{end}").replace("r + k", "x + k");
+    for (shape, source) in [("loop", COLD_CALL.to_owned()), ("straight", straight)] {
+        let mut before = None;
+        for (operand, source) in [
+            (
+                "argument",
+                source.replace("panic(\"bounds\")", "panic(msg)"),
+            ),
+            ("literal", source),
+        ] {
+            assert_eq!(source.contains("panic(\"bounds\")"), operand == "literal");
+            let case = format!("cold-call/{mode}/{shape}/{operand}");
+            let program = KernelProgram::new(&source, &cancel);
+            let expected = program.reference(3, &cancel);
+            for (n, run) in SIZES.into_iter().zip(&expected) {
+                assert_eq!(
+                    run.outcome,
+                    Outcome::Return(json!({"i32": n*(n-1)/2+3*n})),
+                    "{case}"
+                );
+            }
+            let work = program.measure(&case, 3, &expected, &cancel);
+            record(profile, &case, &source, &work);
+            for (phase, row) in PHASES.into_iter().zip(work) {
+                for sample in row {
+                    let site = sample.direct.expect("expected kernel -> step direct site");
+                    if disabled {
+                        assert_eq!(site.expansion, "none", "{case} {phase}");
+                    }
+                    // The single direct edge is the only possible call helper on this path.
+                    if let Some((body, pc, Opcode::CallDirect)) = sample.first_helper {
+                        assert_eq!((body, pc), (site.body, site.pc), "{case} {phase}");
+                        if site.route == "checked" {
+                            assert!(site.miss.is_some(), "{case} {phase}");
+                        }
+                    } else {
+                        assert_eq!(site.miss, None, "{case} {phase}");
+                    }
+                }
+                profile["calls"][&case][phase] = json!({
+                    "sites":profile["sites"][format!("{case}/{phase}")],
+                    "runtime":row.map(|w| w.runtime_entries),
+                    "private":row.map(|w| w.private_entries),
+                    "helpers":row.map(|w| w.helpers),
+                });
+            }
+            if let Some(control) = &before {
+                profile["changes"][format!("{mode}/{shape}")] = json!(transition(control, &work));
+            }
+            before = Some(work);
+            check_panic(&program, 3, "bounds", &cancel);
+        }
+    }
+}
+
+fn check_panic(program: &KernelProgram, k: i32, text: &str, cancel: &CancellationToken) {
+    let args = (2, k, true);
+    let [expected] = kernel_calls(&program.vm, args, cancel);
+    assert!(
+        matches!(&expected.outcome, Outcome::Fault {
+        code: "KG_RUNTIME_SCRIPT_PANIC", message, location: Some(_)
+    } if message.contains(text)),
+        "{:?}",
+        expected.outcome
+    );
+    for actual in kernel_calls::<2>(&program.jit, args, cancel) {
+        assert!(
+            actual.actual_native && actual.events["vm"] == 0 && actual.equivalent(&expected),
+            "{:?} {}",
+            actual.outcome,
+            actual.events
+        );
+    }
+}
+
 /// Include the fixed seed controls alongside the independent width sweep.
 /// Changed adjacent costs are findings, not an implicit language limit.
-pub fn scan() -> (Value, Value) {
+pub fn scan(mut profile: Value) -> (Value, Value) {
     let cancel = CancellationToken::default();
-    let mut profile = json!({
-        "config":{"sizes":SIZES,"arch":consts::ARCH,"os":consts::OS,"debug":cfg!(debug_assertions)},
-        "sources":{}, "work":{}
-    });
+    profile["config"] =
+        json!({"sizes":SIZES,"arch":consts::ARCH,"os":consts::OS,"debug":cfg!(debug_assertions)});
+    cold_calls(&mut profile);
     matrix(0, |case, source, work| {
         record(&mut profile, case, source, work)
     });
@@ -232,7 +338,9 @@ pub fn scan() -> (Value, Value) {
             previous = Some((width, work));
         }
     }
-    let report = json!({"sizes":SIZES,"width_samples":measurements,"boundaries":boundaries});
+    let fields = profile.as_object_mut().expect("scan profile");
+    let report = json!({"sizes":SIZES,"width_samples":measurements,"boundaries":boundaries,
+        "calls":fields.remove("calls"), "changes":fields.remove("changes")});
     (profile, report)
 }
 
@@ -257,15 +365,28 @@ pub fn compare(baseline: &Value, current: &Value) -> Result<Vec<Value>, &'static
         if previous.len() != SIZES.len() || previous.iter().any(|v| !v.is_u64()) {
             return Err("invalid baseline series");
         }
-        if previous
+        if let Some(at) = previous
             .iter()
             .enumerate()
-            .any(|(i, v)| values[i].as_u64().unwrap() > v.as_u64().unwrap())
+            .position(|(i, v)| values[i].as_u64().unwrap() > v.as_u64().unwrap())
         {
-            changes.push(json!({"case":key,"before":previous,"after":values}));
+            let phase = key.rsplit_once('/').expect("generated metric").0;
+            let mut change = json!({"case":key,"before":previous,"after":values,"size":SIZES[at]});
+            change["before_site"] = baseline["sites"][phase][at].clone();
+            change["after_site"] = current["sites"][phase][at].clone();
+            changes.push(change);
         }
     }
     Ok(changes)
+}
+
+#[test]
+fn taken_exit_distinguishes_the_argument_from_the_callee_literal() {
+    let cancel = CancellationToken::default();
+    let source = COLD_CALL.replace("panic(\"bounds\")", "panic(\"callee-only\")");
+    let program = KernelProgram::new(&source, &cancel);
+    check_panic(&program, 3, "callee-only", &cancel);
+    check_panic(&program, -3, "bounds", &cancel);
 }
 
 #[test]
@@ -291,14 +412,19 @@ fn comparison_separates_first_use_and_refuses_unmatched_inputs() {
     let prior = json!({
         "config": {"sizes": SIZES},
         "sources": {"case":"source"},
+        "sites":{"case/first":[null,null,{"word":7}]},
         "work":{"case/first/helper":[0,0,0],"case/warm/helper":[0,0,0]}
     });
     let mut next = prior.clone();
     assert!(compare(&prior, &next).unwrap().is_empty());
+    next["sites"]["case/first"][2] = json!({"word":9});
     next["work"]["case/first/helper"] = json!([0, 0, 256]);
     assert_eq!(
         compare(&prior, &next).unwrap(),
-        vec![json!({"case":"case/first/helper","before":[0,0,0],"after":[0,0,256]})]
+        vec![
+            json!({"case":"case/first/helper","before":[0,0,0],"after":[0,0,256],"size":256,
+                "before_site":{"word":7},"after_site":{"word":9}})
+        ]
     );
     assert!(compare(&next, &prior).unwrap().is_empty());
     next["sources"]["case"] = json!("changed");

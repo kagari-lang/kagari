@@ -1,9 +1,12 @@
 //! Diagnostic counts for one synchronous native or interpreted invocation.
 //! Nested calls, reentry and collections on its thread share the scope.
 //! Use a separate ordinary build to measure steady execution.
-use crate::compact::jit::{InvocationEntry, InvocationWork};
+use crate::compact::jit::{CallDecision, InvocationEntry, InvocationWork};
 use kagari_bytecode::{native::scalar::Rejection, program::CompactFunction, word::Opcode};
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::{JitEntry, JitVmCtx},
+};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -19,6 +22,8 @@ thread_local! {
 #[derive(Default)]
 pub(crate) struct Counters {
     first_entry: Option<InvocationEntry>,
+    first_helper: Option<(u32, usize, Opcode)>,
+    direct_site: Option<CallDecision>,
     pub(crate) entered: u64,
     pub(crate) direct: u64,
     pub(crate) published: usize,
@@ -91,6 +96,8 @@ pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWork>)
     let work = scope.as_ref().and_then(|_| {
         ACTIVE.with(RefCell::take).map(|c| InvocationWork {
             first_entry: c.first_entry,
+            first_helper: c.first_helper,
+            direct: c.direct_site,
             runtime_entries: c.entered,
             private_entries: c.direct,
             helpers: c.sites.values().map(|(_, n)| n).sum(),
@@ -106,9 +113,41 @@ pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWork>)
     (result, work)
 }
 
-pub(crate) fn entered(entry: InvocationEntry) {
+pub(crate) fn entered(entry: InvocationEntry) -> bool {
+    let mut first = false;
     record(|c| {
+        first = c.first_entry.is_none();
         c.first_entry.get_or_insert(entry);
+    });
+    first
+}
+
+/// Only the outer current frame received this exact credit and table.
+/// A nested callback can have different capacity even at the same PC.
+pub(crate) fn completed(
+    body: u32,
+    entry: &JitEntry,
+    context: &JitVmCtx,
+    first_call: Option<usize>,
+) {
+    record(|c| {
+        let site = match first_call {
+            Some(pc) => entry.direct_decisions.iter().find(|s| s.pc == pc),
+            None => match &*entry.direct_decisions {
+                [only] => Some(only),
+                _ => None,
+            },
+        };
+        if let Some(s) = site {
+            c.direct_site = Some(CallDecision {
+                body,
+                pc: s.pc,
+                target: s.target,
+                expansion: s.expansion,
+                route: s.route,
+                miss: first_call.and_then(|_| s.miss(context.capacity, context.constant_owner)),
+            });
+        }
     });
 }
 
@@ -125,6 +164,7 @@ pub(crate) fn record(f: impl FnOnce(&mut Counters)) {
 
 pub(crate) fn helper(image: u64, body: u32, pc: usize, op: Opcode) {
     record(|c| {
+        c.first_helper.get_or_insert((body, pc, op));
         let (_, count) = c.sites.entry((image, body, pc)).or_insert((op, 0));
         *count += 1;
     });
@@ -217,6 +257,9 @@ impl Drop for Scope {
                 "JIT_SPACE,live={},reserved={},retained={},peak_retained={},peak_slack={}",
                 c.last_live, c.last_reserved, c.last_retained, c.peak_retained, c.peak_slack
             );
+        }
+        if let Some(site) = c.direct_site {
+            let _ = writeln!(out, "JIT_DIRECT,{site:?}");
         }
         let mut helpers = BTreeMap::new();
         for ((image, body, pc), (op, n)) in c.sites {

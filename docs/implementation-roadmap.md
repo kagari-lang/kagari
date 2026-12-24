@@ -3248,7 +3248,7 @@ build time, steady execution, retained callers and publication results separate.
 | Step | Work and evidence | Existing owner |
 | --- | --- | --- |
 | **27 · Interpreter and shared execution** | With JIT off, isolate frame transfers, calls, collection operations, JSON, field loops and cancellation costs. Recheck retained bindings, actual work, code size and matched VM timings. Preserve required polls and report individual regressions. | [NA05](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance), [W4](native-runtime-workloads-plan.md#w4-separate-cancellation-from-collection-and-dispatch) |
-| **28 · Synchronous JIT** | Isolate current and retained calls, closure and interface dispatch, and actual native coverage. Compare matched hand-written Cranelift and warmed HotSpot controls. Include sustained ticks, tiered publication and reload latency. Evaluate young collections separately using 26. | [NA07 scorecard](native-execution-architecture-design.md#scorecard), [W6 study](native-runtime-workloads-plan.md#w6-evaluate-young-collections-in-na07) |
+| **28 · Synchronous JIT** | Isolate current and retained calls, closure and interface dispatch, and actual native coverage. Compare matched hand-written Cranelift and warmed HotSpot controls. Include sustained ticks, tiered publication and reload latency. Evaluate young collections separately using 26. | [NA07 scorecard](native-execution-architecture-design.md#scorecard), [JIT stability and P0](native-runtime-workloads-plan.md#step-28-jit-performance-stability), [W6 study](native-runtime-workloads-plan.md#w6-evaluate-young-collections-in-na07) |
 | **29 · Async JIT** | Deliver shared continuations and compiled entry and resume. Observe native execution through real suspension, GC, cancellation, traps and reload on stripped bytecode. Keep synchronous calls free of suspension bookkeeping. | [NA08](native-execution-architecture-design.md#async-native-lowering) |
 | **30 · Integrated acceptance** | Combine interpreter and native results, recheck affected scale cases from 20–23, run the sustained server and retained-update scenarios, and require independent review and platform CI. Keep misses visible by workload and platform. | [NA09](native-execution-architecture-design.md#closing-the-plan), [reload](native-execution-architecture-design.md#hot-reload-acceptance) |
 
@@ -7224,7 +7224,9 @@ are implemented locally. Preserve the seed 13 guard regression in CI.
 Follow up the four-to-five helper transition and first-use cost of a
 deferred checked operation with the synchronous JIT work in 28. Preserve
 the existing physical admission and fault rules while evaluating changes.
-CV04-D and E own decision attribution and reduced replay. CV04-F and G
+CV04-D covers the controlled direct edge in
+[28](native-runtime-workloads-plan.md#implementation-order-and-gates).
+Nested attribution and CV04-E reduced replay remain open. CV04-F and G
 own fixed-host workloads and cross-engine integration alongside 27–30.
 Keep their timing samples separate from compiler measurements.
 

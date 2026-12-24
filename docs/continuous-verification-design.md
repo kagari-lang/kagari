@@ -356,7 +356,7 @@ tests and platform matrices remain in CI.
 
 | Step | Owner and acceptance |
 | --- | --- |
-| CV04-D | Attribute the first changed metric to the responsible call site and optimization decision in diagnostic builds. Distinguish missing proofs, exhausted analysis and dynamic admission. |
+| CV04-D | [Step 28](native-runtime-workloads-plan.md#implementation-order-and-gates) attributes the controlled direct call in diagnostic builds. Other cases report outer call and helper evidence at the first changed sample. Nested causes and missing proof attribution remain open. |
 | CV04-E | Use the existing [reduction path](#finding-bundle-and-reduction) to minimize a real equivalent pair. Independently replay each source and preserve the failing phase, metric, route and three sizes. |
 | CV04-F | On a fixed machine compare paired revisions on real demos and matched standard library workloads. Separate build, first call and steady-state timings. Record machine, flags, variance and retained memory. |
 | CV04-G | Extend to reload, AOT and compiler costs with separate route contracts. Compare retained and current calls before and after adoption. Keep compilation, runtime and deployment memory separate. |

@@ -10,7 +10,7 @@ license.workspace = true
 default = []
 gc-stress = []
 jit-call-controls = []
-jit-dump = ["kagari-exec/jit-entry-counts"]
+jit-dump = ["kagari-exec/jit-entry-counts", "kagari-exec/jit-dump"]
 cancellation = ["kagari-exec/cancellation"]
 serde = ["dep:serde"]
 

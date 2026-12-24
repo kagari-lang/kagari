@@ -12,6 +12,8 @@ use std::{
 use crate::jit_metrics;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::native::{jit::ProjectionRequest, scalar::Rejection};
+#[cfg(feature = "jit-dump")]
+use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     ids::FunctionRef,
     jit::{JitBody, JitImage, LeafExport},
@@ -29,11 +31,28 @@ pub struct BackendCounts {
     pub aot: u64,
 }
 
+/// Original direct site in the observed current entry. A static decision
+/// does not establish execution. Only a matching bridge reports a miss.
+#[cfg(feature = "jit-dump")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallDecision {
+    pub body: u32,
+    pub pc: usize,
+    pub target: Option<usize>,
+    pub expansion: &'static str,
+    pub route: &'static str,
+    pub miss: Option<&'static str>,
+}
+
 /// Deterministic invocation work reported by the diagnostic JIT instrumentation.
 #[cfg(feature = "jit-dump")]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InvocationWork {
     pub first_entry: Option<InvocationEntry>,
+    /// First helper in execution order, including nested calls.
+    pub first_helper: Option<(u32, usize, Opcode)>,
+    /// First outer call bridge if directly attributable, or the sole planned site without a bridge.
+    pub direct: Option<CallDecision>,
     pub runtime_entries: u64,
     pub private_entries: u64,
     /// Transfers through a Runtime helper site, excluding raw callbacks.
