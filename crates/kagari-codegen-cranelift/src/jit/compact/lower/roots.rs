@@ -75,7 +75,10 @@ impl BodyLowering<'_> {
 
     pub(super) fn pending_depth(&mut self) -> ir::Value {
         match self.pending {
-            Some(depth) => self.builder.use_var(depth),
+            Some(depth) => self
+                .builder
+                .ins()
+                .stack_load(self.pointer, self.pointer, depth, 0),
             None => self.builder.ins().iconst(self.pointer, 0),
         }
     }
@@ -83,7 +86,7 @@ impl BodyLowering<'_> {
     pub(super) fn reset_depth(&mut self) {
         if let Some(depth) = self.pending {
             let zero = self.builder.ins().iconst(self.pointer, 0);
-            self.builder.def_var(depth, zero);
+            self.builder.ins().stack_store(self.pointer, zero, depth, 0);
         }
     }
 
@@ -91,27 +94,21 @@ impl BodyLowering<'_> {
     // entry can have opaque callback state, so it can only project
     // a pending frame admitted by its private caller.
     fn with_frame_banks(&mut self, emit: impl FnOnce(&mut Self, ir::Value)) {
-        let Some(depth) = self.pending else { return };
-        let pending = self.builder.use_var(depth);
+        if self.pending.is_none() {
+            return;
+        }
+        let pending = self.pending_depth();
         if self.flow.body.banked() {
             emit(self, pending);
             return;
         }
-        let expose = self.builder.create_block();
-        let next = self.builder.create_block();
-        if self
-            .builder
-            .current_block()
-            .is_some_and(|b| self.builder.func.layout.is_cold(b))
-        {
-            self.builder.set_cold_block(expose);
-            self.builder.set_cold_block(next);
-        }
+        let expose = self.continuation();
+        let next = self.continuation();
         self.builder.ins().brif(pending, expose, &[], next, &[]);
-        self.builder.switch_to_block(expose);
+        self.enter_local(expose);
         emit(self, pending);
         self.builder.ins().jump(next, &[]);
-        self.builder.switch_to_block(next);
+        self.enter_local(next);
     }
 
     fn set_frame(&mut self, pending: ir::Value, roots: ir::Value) {

@@ -422,7 +422,7 @@ pub(super) fn bounds(
     })
 }
 
-// Cranelift 0.137 charges spills, callee saves, slots and outgoing arguments
+// Cranelift 0.139 charges spills, callee saves, slots and outgoing arguments
 // (including Win64 home space) to this frame. The caller owns incoming
 // arguments. No machine tail calls grow that area. Both supported targets
 // use at most two linkage words, including the x64 return address.

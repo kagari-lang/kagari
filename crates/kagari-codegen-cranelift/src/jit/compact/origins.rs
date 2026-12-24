@@ -73,7 +73,7 @@ impl Maps {
         let bytes = code.code_info().total_size;
         let mut returns = Vec::new();
         for item in code.buffer.debug_tags() {
-            if item.pos != MachDebugTagPos::Post {
+            if item.pos != MachDebugTagPos::PostCall {
                 continue;
             }
             let [DebugTag::User(index)] = item.tags else {

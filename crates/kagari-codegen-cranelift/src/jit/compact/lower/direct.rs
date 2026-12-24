@@ -176,7 +176,7 @@ impl BodyLowering<'_> {
     ) -> Result<ir::Value, BackendCompileError> {
         let table = self.builder.ins().load(
             self.pointer,
-            MemFlagsData::trusted().with_readonly(),
+            MemFlagsData::trusted().with_readonly(true),
             self.vmctx,
             offset as i32,
         );
@@ -195,7 +195,7 @@ impl BodyLowering<'_> {
     fn binding_page(&mut self, address: ir::Value) -> ir::Value {
         self.builder.ins().load(
             self.pointer,
-            MemFlagsData::trusted().with_readonly(),
+            MemFlagsData::trusted().with_readonly(true),
             address,
             0,
         )
@@ -277,7 +277,7 @@ impl BodyLowering<'_> {
         let binding = self.indexed_binding(table, slot, miss);
         let actual = self.builder.ins().load(
             types::I32,
-            MemFlagsData::trusted().with_readonly(),
+            MemFlagsData::trusted().with_readonly(true),
             binding,
             offset_of!(JitLeafBinding, signature) as i32,
         );
@@ -321,19 +321,19 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .ushr_imm_u(slot, i64::from(PAGE_SIZE.trailing_zeros()));
-        let low = self.builder.create_block();
-        let high = self.builder.create_block();
-        let join = self.builder.create_block();
+        let low = self.continuation();
+        let high = self.continuation();
+        let join = self.continuation();
         self.builder.append_block_param(join, self.pointer);
         let direct =
             self.builder
                 .ins()
                 .icmp_imm_u(IntCC::UnsignedLessThan, index, DIRECT_PAGES as i64);
         self.builder.ins().brif(direct, low, &[], high, &[]);
-        self.builder.switch_to_block(high);
+        self.enter_local(high);
         let page = self.high_page(table, PageIndex::Dynamic(index), miss);
         self.builder.ins().jump(join, &[page.into()]);
-        self.builder.switch_to_block(low);
+        self.enter_local(low);
         let page_offset = self
             .builder
             .ins()
@@ -341,7 +341,7 @@ impl BodyLowering<'_> {
         let address = self.builder.ins().iadd(table, page_offset);
         let page = self.binding_page(address);
         self.builder.ins().jump(join, &[page.into()]);
-        self.builder.switch_to_block(join);
+        self.enter_local(join);
         let page = self.builder.block_params(join)[0];
         let within = self.builder.ins().band_imm_u(slot, (PAGE_SIZE - 1) as i64);
         let offset = self
@@ -360,7 +360,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let function = self.builder.ins().load(
             self.pointer,
-            MemFlagsData::trusted().with_readonly(),
+            MemFlagsData::trusted().with_readonly(true),
             binding,
             offset_of!(JitLeafBinding, function) as i32,
         );
@@ -468,9 +468,8 @@ impl BodyLowering<'_> {
         {
             return self.ordinary_call(call, cancel);
         }
-        let miss = self.builder.create_block();
+        let miss = self.miss_block();
         let done = self.builder.create_block();
-        self.builder.set_cold_block(miss);
         // A verified callable is a live object. Its weak entry pins
         // the lease. Expanded arms already have a current binding.
         // Machine arms check active capacity before transferring.
@@ -506,7 +505,7 @@ impl BodyLowering<'_> {
                 .ins()
                 .icmp_imm_u(IntCC::Equal, actual, i64::from(expected));
             self.builder.ins().brif(hit, matched, &[], next, &[]);
-            self.builder.switch_to_block(matched);
+            self.enter_local(matched);
             if let Some(words) = self.route(site, route, miss, cancel, site.pc)? {
                 // A verified group has one original caller, argument window
                 // and result. Only ingress and the callee depend on the arm.
@@ -521,7 +520,7 @@ impl BodyLowering<'_> {
             } else {
                 self.builder.ins().jump(done, &[]);
             }
-            self.builder.switch_to_block(next);
+            self.enter_local(next);
         }
         if let Some(signature) = indirect {
             let binding = self.closure_binding(actual, signature, miss)?;
@@ -540,7 +539,7 @@ impl BodyLowering<'_> {
             self.builder.ins().jump(miss, &[]);
         }
         if let Some(exit) = returned {
-            self.builder.switch_to_block(exit);
+            self.enter_local(exit);
             let words = *self
                 .builder
                 .block_params(exit)
@@ -549,10 +548,10 @@ impl BodyLowering<'_> {
             self.complete_child(call.pc as usize, call.result, words)?;
             self.builder.ins().jump(done, &[]);
         }
-        self.builder.switch_to_block(miss);
+        self.enter_local(miss);
         self.ordinary_call(call, cancel)?;
         self.builder.ins().jump(done, &[]);
-        self.builder.switch_to_block(done);
+        self.enter_local(done);
         Ok(())
     }
 
@@ -586,7 +585,11 @@ impl BodyLowering<'_> {
         if matches!(route.1, Admission::Reserved) {
             return Ok(());
         }
-        self.recover(miss, |this| this.fallback_call(site, cancel))
+        // Only a framed local call can fail admission here. That core has
+        // no leaf export. Replay the evaluated arguments at the original PC.
+        self.recover(miss, |this| {
+            this.replay(site.pc, site.args, site.result, false, cancel)
+        })
     }
 
     /// No failure after a machine call can replay the original call.
@@ -650,9 +653,9 @@ impl BodyLowering<'_> {
         // parent for publication and send the child's origin on this exit.
         let failed = abi::failed(&mut self.builder, terminal);
         let fault = self.miss_block();
-        let done = self.builder.create_block();
+        let done = self.continuation();
         self.builder.ins().brif(failed, fault, &[], done, &[]);
-        self.builder.switch_to_block(fault);
+        self.enter_local(fault);
         let origin = JitTrapOrigin::encode(
             match target {
                 LeafTarget::Local(index) => JitBody::runtime_origin(self.bodies, index),
@@ -668,7 +671,7 @@ impl BodyLowering<'_> {
         let origin = if let LeafTarget::Bound(binding) = target {
             let body = self.builder.ins().load(
                 types::I32,
-                MemFlagsData::trusted().with_readonly(),
+                MemFlagsData::trusted().with_readonly(true),
                 binding,
                 offset_of!(JitLeafBinding, body) as i32,
             );
@@ -688,7 +691,7 @@ impl BodyLowering<'_> {
         let origin = self.builder.ins().select(bits, rebased, origin);
         let status = abi::high_word(&mut self.builder, terminal);
         self.terminal_failure(pc, status, origin)?;
-        self.builder.switch_to_block(done);
+        self.enter_local(done);
         self.commit_machine_root(result, bits)?;
         self.commit_machine_scalars(result, bits)?;
         self.retire_staged()
@@ -730,14 +733,14 @@ impl BodyLowering<'_> {
         result: JitSlot,
         [bits, terminal]: [ir::Value; 2],
     ) -> Result<(), BackendCompileError> {
-        let ordinary = self.builder.create_block();
-        let publish = self.builder.create_block();
-        self.builder.set_cold_block(publish);
+        let ordinary = self.continuation();
+        let completed = self.continuation();
+        let publish = self.miss_block();
         self.builder
             .ins()
             .brif(terminal, publish, &[], ordinary, &[]);
 
-        self.builder.switch_to_block(publish);
+        self.enter_local(publish);
         let terminal = abi::runtime_control(&mut self.builder, terminal);
         // Published references are read from their original rooted source.
         // On failure all result types can carry an expanded trap origin.
@@ -755,10 +758,9 @@ impl BodyLowering<'_> {
             self.builder.ins().select(failed, bits, success)
         };
         self.finish_child(pc, terminal, reply)?;
-        let completed = self.builder.create_block();
         self.builder.ins().jump(completed, &[]);
 
-        self.builder.switch_to_block(ordinary);
+        self.enter_local(ordinary);
         // Only this edge guarantees the caller root base is still live.
         self.commit_machine_root(result, bits)?;
         // A core can defer the entire suffix until a stateful transfer
@@ -767,7 +769,7 @@ impl BodyLowering<'_> {
             self.clear_outgoing()?;
         }
         self.builder.ins().jump(completed, &[]);
-        self.builder.switch_to_block(completed);
+        self.enter_local(completed);
         self.commit_machine_scalars(result, bits)
     }
 

@@ -26,7 +26,7 @@ impl BodyLowering<'_> {
             // needs weak metadata, so check before consuming a page slot.
             let epoch = self.builder.ins().uload16(
                 types::I64,
-                flags.with_readonly(),
+                flags.with_readonly(true),
                 self.vmctx,
                 offset_of!(JitVmCtx, struct_epoch) as i32,
             );
@@ -126,13 +126,12 @@ impl BodyLowering<'_> {
         self.builder
             .ins()
             .brif(slot, ready, &[slot.into()], miss, &[]);
-        self.builder.switch_to_block(ready);
+        self.enter_local(ready);
         self.builder.block_params(ready)[0]
     }
 
     fn take_bit(&mut self, layout: BitmapSlot, ready: Block, miss: Block) {
-        let slow = self.builder.create_block();
-        self.builder.set_cold_block(slow);
+        let slow = self.miss_block();
         let flags = MemFlagsData::trusted();
         let heap = self.header_word(self.runtime, offset_of!(JitBanks, heap));
         let free = self.header_word(heap, usize::from(layout.free));
@@ -151,7 +150,7 @@ impl BodyLowering<'_> {
         let (next, overflow) = self.builder.ins().uadd_overflow(live, stride);
         let check = self.builder.create_block();
         self.builder.ins().brif(overflow, miss, &[], check, &[]);
-        self.builder.switch_to_block(check);
+        self.enter_local(check);
         let fits = self
             .builder
             .ins()
@@ -175,6 +174,6 @@ impl BodyLowering<'_> {
                 .store(flags, count, self.runtime, i32::from(index));
         }
         self.builder.ins().jump(ready, &[slot.into()]);
-        self.builder.switch_to_block(slow);
+        self.enter_local(slow);
     }
 }

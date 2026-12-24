@@ -223,17 +223,17 @@ fn lower_context(
 
     let root_base = credit.map(|_| builder.declare_var(pointer));
     let pending = declared.filter(|core| core.framed()).map(|_| {
-        let depth = builder.declare_var(pointer);
+        let depth = call::stack_words(&mut builder, 1);
         let params = builder.block_params(prologue);
         let (base, count) = (params[2], params[3]);
         builder.def_var(root_base.expect("framed entry"), base);
-        builder.def_var(depth, count);
+        builder.ins().stack_store(pointer, count, depth, 0);
         depth
     });
     let cancel_flag = plan.has_polls.then(|| {
         builder.ins().load(
             pointer,
-            MemFlagsData::trusted().with_readonly(),
+            MemFlagsData::trusted().with_readonly(true),
             vmctx,
             offset_of!(JitVmCtx, cancel_flag) as i32,
         )
@@ -286,7 +286,7 @@ fn lower_context(
 }
 
 fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
-    // Follow Cranelift 0.137's e-graph preconditions before machine lowering.
+    // Follow Cranelift 0.139's e-graph preconditions before machine lowering.
     context.flowgraph();
     context.eliminate_unreachable_code(isa)?;
     context.remove_constant_phis(isa)?;
@@ -315,7 +315,9 @@ struct BodyLowering<'a> {
     // Only the current physical frame may spend a successful literal attachment.
     attached: Option<Variable>,
     root_base: Option<Variable>,
-    pending: Option<Variable>,
+    // Private frame metadata. Only ingress and publication change the
+    // depth. Keeping it in SSA threads it through every recovery join.
+    pending: Option<ir::StackSlot>,
     root_bindings: Vec<Root>,
     sync_masks: Vec<u64>,
     outgoing_refs: Range<u32>,
@@ -337,6 +339,14 @@ struct BodyLowering<'a> {
 }
 
 impl<'a> BodyLowering<'a> {
+    // Lowering has emitted all incoming edges of a local block. Seal
+    // before reading variables so identical inputs need no temporary phi.
+    // Source blocks can still receive loop, switch or restart edges.
+    fn enter_local(&mut self, block: ir::Block) {
+        self.builder.seal_block(block);
+        self.builder.switch_to_block(block);
+    }
+
     fn emit_body(
         &mut self,
         body: &JitBody,
@@ -406,7 +416,7 @@ impl<'a> BodyLowering<'a> {
             self.initialize_to(outgoing)?;
             self.terminator(index, &block.terminator, cancel)?;
         }
-        self.builder.switch_to_block(self.error);
+        self.enter_local(self.error);
         let status = self.builder.block_params(self.error)[0];
         if self.out.is_some() {
             self.builder.ins().return_(&[status]);
@@ -667,7 +677,7 @@ impl<'a> BodyLowering<'a> {
                 if let Some(site) = Poll::edge(terminator).and_then(Poll::enabled) {
                     let taken = Edge::plain(self.builder.create_block());
                     Edge::branch(&mut self.builder, again, &taken, &exit);
-                    self.builder.switch_to_block(taken.block);
+                    self.enter_local(taken.block);
                     self.poll(site)?;
                     back.jump(&mut self.builder);
                 } else {
@@ -926,18 +936,17 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn poll(&mut self, site: PollSite) -> Result<(), BackendCompileError> {
-        // CLIF 0.137 exposes only SC atomic loads. Keep the pointer in
+        // CLIF 0.139 exposes only SC atomic loads. Keep the pointer in
         // the prologue and issue a single byte load at each dynamic site.
         let flag = self.cancel_flag.expect("enabled poll");
         let requested = self
             .builder
             .ins()
             .atomic_load(types::I8, MemFlagsData::trusted(), flag);
-        let slow = self.builder.create_block();
-        let resume = self.builder.create_block();
-        self.builder.set_cold_block(slow);
+        let slow = self.miss_block();
+        let resume = self.continuation();
         self.builder.ins().brif(requested, slow, &[], resume, &[]);
-        self.builder.switch_to_block(slow);
+        self.enter_local(slow);
         let (PollSite::Instruction(pc) | PollSite::ForLoopBackEdge(pc)) = site;
         let working = &self.flow.body.ssa.working;
         self.publish_roots(working.physical(pc))?;
@@ -968,20 +977,33 @@ impl<'a> BodyLowering<'a> {
         let saved = self.expose_poll();
         let status = self.transfer(origin, signature, callback, &[self.runtime, encoded]);
         if let Some(raw) = nested {
-            let exit = self.builder.create_block();
-            self.builder.set_cold_block(exit);
+            let exit = self.miss_block();
             self.builder.ins().brif(status, exit, &[], resume, &[]);
-            self.builder.switch_to_block(exit);
+            self.enter_local(exit);
             let origin = self.builder.ins().iconst(types::I64, raw as i64);
             self.return_failure(status, origin);
-            self.builder.switch_to_block(resume);
+            self.enter_local(resume);
             return Ok(());
         }
         self.check_status(status);
         self.restore_poll(saved);
         self.builder.ins().jump(resume, &[]);
-        self.builder.switch_to_block(resume);
+        self.enter_local(resume);
         Ok(())
+    }
+
+    // A nested guard or callback cannot turn a cold fallback hot.
+    // Create shared joins in the parent path before entering either arm.
+    fn continuation(&mut self) -> ir::Block {
+        let next = self.builder.create_block();
+        if self
+            .builder
+            .current_block()
+            .is_some_and(|b| self.builder.func.layout.is_cold(b))
+        {
+            self.builder.set_cold_block(next);
+        }
+        next
     }
 
     fn check_status(&mut self, status: ir::Value) {
@@ -990,20 +1012,11 @@ impl<'a> BodyLowering<'a> {
                 .ins()
                 .icmp_imm_s(IntCC::NotEqual, status, i64::from(JIT_STATUS_OK));
 
-        let next = self.builder.create_block();
-        // A successful slow callback still needs to restore its result
-        // before joining the hot path. Keep that private continuation cold.
-        if self
-            .builder
-            .current_block()
-            .is_some_and(|block| self.builder.func.layout.is_cold(block))
-        {
-            self.builder.set_cold_block(next);
-        }
+        let next = self.continuation();
         self.builder
             .ins()
             .brif(failed, self.error, &[status.into()], next, &[]);
-        self.builder.switch_to_block(next);
+        self.enter_local(next);
     }
 
     // A successful poll preserves the activation. A stateful continuation
@@ -1063,8 +1076,8 @@ impl<'a> BodyLowering<'a> {
                 .builder
                 .ins()
                 .iconst(types::I64, handoff::success(pc, source) as i64);
-            let code = if let Some(depth) = self.pending {
-                let pending = self.builder.use_var(depth);
+            let code = if self.pending.is_some() {
+                let pending = self.pending_depth();
                 let private = self
                     .builder
                     .ins()

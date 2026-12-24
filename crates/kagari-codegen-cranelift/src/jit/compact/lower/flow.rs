@@ -193,7 +193,9 @@ impl<'a> Flow<'a> {
                     base,
                     usize::from(home),
                     ty,
-                    MemFlagsData::trusted().with_readonly().with_can_move(),
+                    MemFlagsData::trusted()
+                        .with_readonly(true)
+                        .with_can_move(true),
                 )?,
             )),
             Binding::Scalar { ty, var, .. } => Ok((ty, builder.use_var(var))),
@@ -347,7 +349,7 @@ impl SwitchEdges {
     pub(super) fn finish(self, lower: &mut BodyLowering<'_>) -> Result<(), BackendCompileError> {
         for (block, edge) in self.0.into_values() {
             check_cancel(lower.cancel)?;
-            lower.builder.switch_to_block(block);
+            lower.enter_local(block);
             edge.jump(&mut lower.builder);
         }
         Ok(())

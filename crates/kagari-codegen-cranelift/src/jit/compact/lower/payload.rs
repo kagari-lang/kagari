@@ -23,15 +23,15 @@ impl<'a> BodyLowering<'a> {
         miss: ir::Block,
         fallback: impl FnOnce(&mut Self) -> Result<(), BackendCompileError>,
     ) -> Result<(), BackendCompileError> {
-        let join = self.builder.create_block();
+        let join = self.continuation();
         self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(miss);
+        self.enter_local(miss);
         // Clear before reconstructing the original call or constructor
         // operands. A later effect must preserve every staged argument.
         self.prepare_outgoing()?;
         fallback(self)?;
         self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(join);
+        self.enter_local(join);
         Ok(())
     }
 }
@@ -138,11 +138,11 @@ impl Memory for BodyLowering<'_> {
         self.builder
             .ins()
             .brif(condition, read, &[], join, &[other.into()]);
-        self.builder.switch_to_block(read);
+        self.enter_local(read);
         let raw = self.load(ptr, load);
         let word = self.resize(raw, 64, false);
         self.builder.ins().jump(join, &[word.into()]);
-        self.builder.switch_to_block(join);
+        self.enter_local(join);
         self.builder.block_params(join)[0]
     }
 

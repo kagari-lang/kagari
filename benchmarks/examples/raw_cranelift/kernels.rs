@@ -572,7 +572,7 @@ fn decode_pixel(b: &mut FunctionBuilder, code: Value, switch: bool) -> Value {
             .iadd_imm_s(offset, PALETTE.as_ptr().expose_provenance() as i64);
         let byte = b
             .ins()
-            .load(I8, MemFlagsData::trusted().with_readonly(), address, 0);
+            .load(I8, MemFlagsData::trusted().with_readonly(true), address, 0);
         return b.ins().uextend(I32, byte);
     }
     let mut dispatch = Switch::new();

@@ -61,7 +61,7 @@ impl CallLowering {
     }
 }
 
-fn stack_words(builder: &mut FunctionBuilder<'_>, words: usize) -> ir::StackSlot {
+pub(super) fn stack_words(builder: &mut FunctionBuilder<'_>, words: usize) -> ir::StackSlot {
     debug_assert!(words > 0);
     builder.create_sized_stack_slot(StackSlotData::new(
         StackSlotKind::ExplicitSlot,
@@ -273,20 +273,20 @@ impl BodyLowering<'_> {
         if let Some(site) = Poll::Call(pc).enabled() {
             let poll = self.builder.create_block();
             self.builder.ins().brif(resumed, poll, &[], select, &[]);
-            self.builder.switch_to_block(poll);
+            self.enter_local(poll);
             self.poll(site)?;
             self.builder.ins().jump(restart, &[]);
         } else {
             self.builder.ins().brif(resumed, restart, &[], select, &[]);
         }
-        self.builder.switch_to_block(select);
+        self.enter_local(select);
         let status = self.invoke_call(pc, args, out);
         let tail = self
             .builder
             .ins()
             .icmp_imm_s(IntCC::Equal, status, i64::from(JIT_STATUS_TAIL));
         self.builder.ins().brif(tail, restart, &[], ordinary, &[]);
-        self.builder.switch_to_block(restart);
+        self.enter_local(restart);
         let yes = self.builder.ins().iconst(types::I8, 1);
         self.builder.def_var(self.calls.restarted, yes);
         self.reset_depth();
@@ -300,7 +300,7 @@ impl BodyLowering<'_> {
             self.builder.def_var(var, value);
         }
         self.entry()?;
-        self.builder.switch_to_block(ordinary);
+        self.enter_local(ordinary);
         Ok(status)
     }
 }

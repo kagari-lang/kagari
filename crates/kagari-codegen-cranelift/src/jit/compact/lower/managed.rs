@@ -296,9 +296,9 @@ impl BodyLowering<'_> {
 
 impl BodyLowering<'_> {
     pub(super) fn require(&mut self, condition: ir::Value, miss: ir::Block) {
-        let next = self.builder.create_block();
+        let next = self.continuation();
         self.builder.ins().brif(condition, next, &[], miss, &[]);
-        self.builder.switch_to_block(next);
+        self.enter_local(next);
     }
 
     pub(super) fn write_bits(
@@ -533,21 +533,21 @@ impl BodyLowering<'_> {
         self.builder
             .ins()
             .brif(identical, done, &[yes.into()], lengths, &[]);
-        self.builder.switch_to_block(lengths);
+        self.enter_local(lengths);
         let [alen, blen] = [a, b].map(|ptr| access::length(self, ptr));
         let different = self.builder.ins().icmp(IntCC::NotEqual, alen, blen);
         let no = self.builder.ins().iconst(types::I8, 0);
         self.builder
             .ins()
             .brif(different, done, &[no.into()], compare, &[]);
-        self.builder.switch_to_block(compare);
+        self.enter_local(compare);
         // Literal and sliced text can have distinct addresses. Equal lengths
         // of exactly one permit a byte load from each initialized tail.
         let single = self.builder.create_block();
         let other = self.builder.create_block();
         let byte = self.builder.ins().icmp_imm_u(IntCC::Equal, alen, 1);
         self.builder.ins().brif(byte, single, &[], other, &[]);
-        self.builder.switch_to_block(single);
+        self.enter_local(single);
         let [left, right] = [a, b].map(|ptr| {
             self.builder
                 .ins()
@@ -555,7 +555,7 @@ impl BodyLowering<'_> {
         });
         let same = self.builder.ins().icmp(IntCC::Equal, left, right);
         self.builder.ins().jump(done, &[same.into()]);
-        self.builder.switch_to_block(other);
+        self.enter_local(other);
         // Long equal-length strings retain the Runtime poll schedule.
         let short = self.builder.ins().icmp_imm_u(
             IntCC::UnsignedLessThanOrEqual,
@@ -575,7 +575,7 @@ impl BodyLowering<'_> {
         let result = self.invoke(sig, function, &[left, right, alen]);
         let value = self.builder.ins().icmp_imm_u(IntCC::Equal, result, 0);
         self.builder.ins().jump(done, &[value.into()]);
-        self.builder.switch_to_block(done);
+        self.enter_local(done);
         self.builder.block_params(done)[0]
     }
 }

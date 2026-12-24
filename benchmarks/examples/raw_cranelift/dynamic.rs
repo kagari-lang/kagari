@@ -45,7 +45,7 @@ fn dispatch(
         b.switch_to_block(hit);
     };
     let mem = MemFlagsData::trusted();
-    let pinned = mem.with_readonly();
+    let pinned = mem.with_readonly(true);
     let directory = b
         .ins()
         .load(I64, pinned, ctx, offset_of!(JitVmCtx, closures) as i32);

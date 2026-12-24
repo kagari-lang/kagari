@@ -212,9 +212,9 @@ impl Emit for BodyLowering<'_> {
         let failed = self.miss_block();
         let next = self.builder.create_block();
         self.builder.ins().brif(fault, failed, &[], next, &[]);
-        self.builder.switch_to_block(failed);
+        self.enter_local(failed);
         self.trap(trap, pc)?;
-        self.builder.switch_to_block(next);
+        self.enter_local(next);
         Ok(())
     }
 }

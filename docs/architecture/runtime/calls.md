@@ -86,9 +86,14 @@ declares local targets before emitting calls, including recursive edges.
 One finalized module owns the graph. The active invocation pins that
 module. A different image, exclusion or sticky reentry failure prevents these same-image calls. A Host scope does not by itself
 change script call admission. Host operations still publish pending
-callers and use the original field or Native adapter. A target requiring its own literal table
-or outside this compilation uses Runtime selection unless eligible for
-the retained leaf route below.
+callers and use the original field or Native adapter. A private target
+can attach its own literal table on first read.
+
+Only unframed cores export leaves. When a checked local call lacks
+capacity, its framed target cannot supply a leaf. Go directly to
+ordinary Runtime admission at the original PC with the evaluated
+arguments. Without a local route, including in a retained general
+entry, the caller can still consult the current leaf directory.
 
 Before committing a reserved call, require room for at least one
 eligible [entry and its stack bound](../../../crates/kagari-exec/src/jit.rs).
@@ -654,6 +659,8 @@ The first observable Runtime transition
 oldest first. Runtime reserves one word PC per spare frame at the high
 end of the same allocation. A framed call appends its PC there.
 Pass the child root base and incremented depth as private arguments.
+Each framed private core keeps the count in one native stack word
+included in its machine frame bound. The count holds no root.
 The public adapter starts at depth zero. A scalar-only public entry
 may have opaque callback state, so it borrows a root base only when
 an admitted operation needs one.
@@ -690,7 +697,7 @@ match that exact target in the current image.
 
 At a dynamic call, candidates share the original PC, user argument
 window and result destination. Each arm loads its own captures and
-checks its target's capacity and constant table. All pre-call misses
+checks its target's capacity before entry. All pre-call misses
 share the same ordinary call. Machine arms that entered with a pending
 frame share a completion block. Expanded arms and unframed arms handle their own results. No return or failure
 of an actual child can retry the call.

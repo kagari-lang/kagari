@@ -1394,13 +1394,169 @@ closures, tiered reload and Core AOT. The same verification commands
 as above passed all 162 pairs and 2,202 runs. All 2,016 work series,
 sources, sites and configuration match P0. Full matrices remain in CI.
 
-**NA05 follow-up.** The guarded base still costs work outside equality.
+**NA05 baseline.** The guarded base also costs work outside equality.
 Replacing the first condition by `"long text".len() > 1u64`,
 `!"long text".is_empty()` or `key.starts_with("long text")` gave
 2.51 / 2.49 / 9.82 ms before P0, 2.77 / 2.79 / 11.45 ms at P0 and
-2.76 / 2.77 / 11.28 ms now (one process each, four warmups, 19 samples).
-Keep these controls for general loop register pressure. Do not assume
+2.76 / 2.77 / 11.28 ms after short-circuiting equality (one process
+each, four warmups, 19 samples). Retain these controls. Do not assume
 an attached table on a skipped path or after a missing callback result.
+
+#### NA05 · Loop register pressure and recovery edges
+
+A cold capacity check inside a loop can change the register assignment
+at every iteration even when the loop never calls Runtime. Count the
+instructions on the taken path. Helper totals and code size alone miss
+this effect.
+
+**Backend boundary.** Cranelift 0.137.5 used cold blocks for layout but
+its [VCode](https://github.com/bytecodealliance/wasmtime/blob/94edd127436184ea11bcbb0173830481ef2b9813/cranelift/codegen/src/machinst/vcode.rs)
+left the allocator's cold-block query at its default of false.
+[Cranelift 0.139.1](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/machinst/vcode.rs#L1686-L1688)
+forwards the classification to the same regalloc2 0.15.4.
+[Ion](https://github.com/bytecodealliance/regalloc2/blob/1d49a549294b242255e3fac949d410b1612f72a2/src/ion/process.rs)
+can split live ranges at cold conflicts. Keep register allocation there.
+The new memory flag API preserves the original load permissions. Only
+`PostCall` tags provide return PCs. Keep final machine stack bounds,
+inline probes and the independent offset check.
+
+**Controlled experiment.** Use one temporary 0.139.1 release binary
+with two independent compile-time choices during JIT lowering. Return
+false from VCode's allocator query while retaining cold layout, or
+forward the actual bit. Independently propagate the parent's cold bit
+through nested guards and callback continuations, or keep the old
+marking. Run each combination in forward and reverse order on identical
+checked KBC (four warmups, 13 samples). No experiment flags ship.
+
+| Loop, ms | Old marks, bit off | Old marks, bit on | Inherited, bit off | Inherited, bit on |
+| --- | ---: | ---: | ---: | ---: |
+| Length | 2.50 | 2.26 | 2.82 | 2.41 |
+| Two comparisons | 3.75 | 5.01 | 3.77 | 3.48 |
+| Mixed | 0.74 | 0.69 | 0.70 | 0.65 |
+| Richards | 41.39 | 37.41 | 41.54 | 37.01 |
+
+In the two-comparison loop the first predicate hits identity and the
+second fails on length. Follow non-recursive iterations in the emitted
+x64 core with counters off. With the bit on, inheritance alone reduces
+52 instructions to 40 and 14 stack accesses to four. Mixed hot and
+cold paths need accurate boundaries. Propagation alone also regressed
+Permute from 20.5 to 31.1 ms in a separate seven-sample screen.
+
+**Ownership and deletions.**
+
+- A checked local call already selected a framed core. Only unframed
+  cores export leaves. On capacity failure replay the original evaluated
+  call through Runtime at the same word, without generating a second
+  directory lookup. Keep leaf selection for calls without a local
+  route, including retained general entries. A started call never
+  replays. This cut took Permute to 17.6 ms in isolation.
+- A local guard, bank exposure or callback continuation inherits the
+  parent path. Allocate a shared join before entering a cold arm. Keep
+  actual faults, publication and cancellation edges cold. These hints
+  grant no authority and never suppress admission or root renewal.
+- The pending depth belongs to the private physical frame. Store one
+  native word at ingress, clear it on publication or tail restart and
+  read it only at consumers. This replaces a mutable SSA variable that
+  crossed recovery joins and backedges. It contains no pointer and
+  never replaces the collector's root map or the shared bank used for
+  handoff. Account for the slot in the final machine frame as usual.
+- Follow [Wasmtime 52's Wasm translator](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/crates/cranelift/src/translate/code_translator.rs#L345-L353)
+  and seal local blocks once their last incoming edge exists. Cranelift
+  can resolve equal inputs before creating temporary block parameters.
+  Source blocks wait for all switch, loop and self-restart edges.
+  Early sealing alone on 0.137.5 barely moved timing. On the combined
+  candidate it took Bounce from 21.1 to 16.4 ms. Neither loop cloning
+  nor an extra graph pass is necessary.
+
+**Final timing.** Compare release `kagari-bench` at `96cd1c9e2` and
+the combined change on the same Windows x64 i9-12900K host (24 logical
+processors, rustc 1.100.1 MSVC, default Cargo jobs). Reuse checked KBC
+from `awfy compile full 0 0 0 false <case> 0 <case>.kbc` in fresh
+processes. Run `awfy jit full <warmups> <samples> 0 false <case> 0 <case>.kbc`
+in BAAB order (B is the new build). Use the median of process medians.
+Five warmups and 21 samples, except JSON/CD (5/9) and Havlak (2/5).
+All probes reported full native execution. These times exclude
+compilation and the initial probe.
+
+| Workload | Before → after, ms |
+| --- | ---: |
+| One / two comparisons | 3.167 → 2.498 / 4.227 → 3.266 |
+| Mixed / short | 0.750 → 0.590 / 8.171 → 7.365 |
+| Length / empty | 2.760 → 1.716 / 2.782 → 1.706 |
+| Unequal lengths / last byte | 3.754 → 3.122 / 13.117 → 12.371 |
+| Prefix | 11.559 → 10.853 |
+| Repeated calls / siblings / collection | 13.72 → 13.82 / 38.25 → 38.12 / 50.16 → 55.37 |
+| JSON / CD | 171.30 → 169.97 / 71.34 → 68.48 |
+| Permute / Storage / Bounce | 22.90 → 18.16 / 138.10 → 138.37 / 18.51 → 16.51 |
+| Sieve / Richards / Havlak | 24.32 → 21.49 / 40.27 → 37.62 / 196.48 → 186.91 |
+| Queens / DeltaBlue / List | 20.96 → 20.36 / 39.18 → 37.58 / 27.34 → 26.68 |
+| Mandelbrot / NBody / Towers | 31.50 → 31.68 / 14.74 → 14.92 / 19.43 → 19.72 |
+
+Geometric mean elapsed time across 14 AWFY cases fell 4.85%.
+Storage, Mandelbrot, NBody and Towers rose 0.19%, 0.57%, 1.24% and
+1.49%. An earlier ABBA run before moving the return join's creation
+to the parent gave −4.49% overall. Small differences remain uncertain
+under load. In two additional ABBA rounds Mandelbrot, NBody and Towers
+changed by −0.19%, +0.50% and +0.40%. The collection control had one
+60.10 ms process. The same repeat protocol gave 50.22 → 50.00 ms.
+Prefix remains slower than the earlier 9.82 ms pre-P0 single-process
+observation.
+
+With zero warmups and samples, measure wall time through process exit
+including KBC loading, compilation and one checked invocation (three
+ABBA rounds, warm file cache). Sieve took 73.9 → 70.6 ms, Permute
+75.1 → 70.4 ms, CD 240.2 → 228.6 ms and JSON 299.4 → 293.2 ms.
+This does not isolate compilation cost.
+
+**Machine evidence.** In separate `jit-dump` builds, disassemble the
+`KAGARI_JIT_DUMP` function bytes with `objdump -D -b binary -mi386:x86-64 -Mintel`.
+Follow a steady iteration after the recursive call. Length dropped
+from 34 to 21 instructions and 11 to four stack accesses. One long
+comparison dropped from 37 to 29 instructions and 13 to nine stack
+accesses. Jump counts stayed at seven and eight. These counts include
+explicit slots as well as allocator traffic. Total emitted function
+bytes fell from 262,461 to 242,643 for JSON and 319,253 to 298,626
+for CD. With `KAGARI_JIT_METRICS=1`, both still had zero CallDirect
+helpers. Private entries remained 6,774,401 / 6,497,067 and LoadString
+helpers 100 / zero. Collection kept 300,004 LoadString helpers.
+
+**Remaining sensitivity.** Change Bounce's initializer count from
+96 to 104, regenerate the expected bounce totals independently using
+the same random stream and wall reflections, and run 1,500 iterations.
+After a four-warmup, 11-sample screen, two ABBA rounds (5/21) gave
++2.51%, +2.64%, −11.57%, +1.26% for 97, 98, 100 and 104 balls.
+Across 97 and 100 the emitted inner loop from header through backedge
+has 79 → 76 instructions and no stack reference in either build.
+Holding the loop bound at 97 while varying the number of constructors
+still gave +9.98% at 97 and −24.70% at 100 in one ABBA round.
+
+Isolate placement in one temporary release executable. Overallocate
+each new text chunk and shift its usable start by 0 through 56 bytes
+in aligned eight-byte steps. Preserve the original usable capacity
+and change no lowering. Run forward and reverse (4/13). For fixed
+bound and count 97, the zero and +16 offsets took 20.30 and 13.92 ms.
+In corresponding diagnostic dumps the same 342 bytes ran at all
+eight placements (function 5, offsets 0x2a3f through 0x2b94).
+With the original dynamic bound, +8 took 20.39 → 15.87 ms at 97
+but 16.31 → 20.75 ms at 100. Placement alone can swamp the effect
+of fewer instructions. This does not identify a specific hardware
+counter or explain every regression. Keep text packing unchanged.
+Do not tune global padding to one loop. For further NA05 work compare
+placement distributions before changing layout at the backend.
+
+**Validation.** Two independent reviews found no blocking issue.
+Create both ordinary and shared child-return blocks in the parent
+before entering publication, so a future change cannot accidentally
+mark a normal return cold. Reran the affected checks after this change.
+Release tests covered 30 compact backend cases, 24 selected SDK JIT
+cases (including cancellation, stack pressure, collection, reload and
+synchronous reentry), two AOT cases and seven cliff checks. Six debug
+cases exercised block sealing with assertions enabled.
+`verify cliff 3 1 13` passed 162 pairs and 2,202 JIT runs. With
+`verify cliff-scan --save`, all 112 sources, 224 sites, 2,016 work
+records and configuration matched the previous baseline. Workspace
+Clippy, formatting, structure and diff checks passed. Other platforms,
+the full workspace test suite and exhaustive matrices remain in CI.
 
 ## W5. Materialize escaping keys once
 

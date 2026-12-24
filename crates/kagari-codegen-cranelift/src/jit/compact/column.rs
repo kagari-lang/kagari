@@ -151,7 +151,7 @@ impl Tables {
                 }
                 let pointer = b.ins().iadd(base, offset);
                 // Validity depends on the in-range edge. Leave can_move off.
-                let flags = MemFlagsData::trusted().with_readonly();
+                let flags = MemFlagsData::trusted().with_readonly(true);
                 if byte {
                     let lane = b.ins().load(types::I8, flags, pointer, 0);
                     b.ins().uextend(types::I32, lane)

@@ -126,14 +126,14 @@ impl BodyLowering<'_> {
                     self.builder
                         .ins()
                         .brif(outside, done, &[end.into()], inside, &[]);
-                    self.builder.switch_to_block(inside);
+                    self.enter_local(inside);
                     let byte = self.text_byte(bytes, index);
                     let boundary =
                         self.builder
                             .ins()
                             .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, byte, -64);
                     self.builder.ins().jump(done, &[boundary.into()]);
-                    self.builder.switch_to_block(done);
+                    self.enter_local(done);
                     self.builder.block_params(done)[0]
                 }
             }
@@ -167,7 +167,7 @@ impl BodyLowering<'_> {
         self.builder
             .ins()
             .brif(fits, compare, &[], done, &[fits.into()]);
-        self.builder.switch_to_block(compare);
+        self.enter_local(compare);
         let source = if suffix {
             let offset = self.builder.ins().isub(len, size);
             self.builder.ins().iadd(bytes, offset)
@@ -184,7 +184,7 @@ impl BodyLowering<'_> {
         let cmp = self.invoke(sig, leaf, &[source, pattern, size]);
         let same = self.builder.ins().icmp_imm_u(IntCC::Equal, cmp, 0);
         self.builder.ins().jump(done, &[same.into()]);
-        self.builder.switch_to_block(done);
+        self.enter_local(done);
         self.builder.block_params(done)[0]
     }
 }
