@@ -1,6 +1,8 @@
 //! Keep real Cranelift output suspended across publication. The channels
 //! control ordering independently of compiler speed and machine load.
-use super::{AFTER, BEFORE, URI, compile, counted_entries, function_ref, opcode_pc, scratch_for};
+use super::{
+    AFTER, BEFORE, URI, compile, counted_entries, function_ref, link_jit, opcode_pc, scratch_for,
+};
 #[cfg(feature = "stdlib")]
 use super::{effect_calls::unused_host_engine, release_lowering};
 use crate::patch::replacement;
@@ -610,6 +612,97 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     install(OLD);
     assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 39);
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(3));
+}
+
+#[test]
+fn retained_loop_keeps_cross_module_expansion_until_its_target_changes() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/retained-score.kgr");
+    let cancel = CancellationToken::default();
+    let original = compile(URI, SOURCE, &cancel);
+    let program = link_jit(original, &cancel).into_shared();
+    let save = program.bind::<(i32,), ()>("save").unwrap();
+    let invoke = program.bind::<(i32,), i32>("invoke").unwrap();
+    let version = program.bind::<(bool,), i32>("version").unwrap();
+    let mut actor = program.runtime(Default::default());
+    actor.call(save, (7,)).unwrap();
+
+    // A nested closure's trap belongs to its own body. Obtain the exact
+    // source location from the public path before retaining the caller.
+    let mut nested = program.runtime(Default::default());
+    let division = program.bind::<(i32,), ()>("save_division").unwrap();
+    nested.call(division, (42,)).unwrap();
+    nested.set_public_jit_entries(true);
+    let oracle = nested.call(invoke, (0,)).unwrap_err();
+    nested.set_public_jit_entries(false);
+    let at = oracle.location().unwrap();
+
+    // Publish the unrelated edit and the real dependency separately.
+    let edited = SOURCE.replace("41", "42").replace("i + 1", "i + 2");
+    let next = compile(URI, &edited, &cancel);
+    let product = next.program();
+    let install = |name: &str| {
+        let index = product
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some(name))
+            .unwrap();
+        let (patch, owners) = replacement(product, index, &cancel);
+        let base = program.patch_base();
+        let bytes = patch
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        program
+            .publish(base.prepare_bytes(&bytes, &owners, &cancel).unwrap())
+            .unwrap();
+    };
+
+    for (edit, tag, increment) in [
+        (None, 41, 1),
+        (Some("version"), 42, 1),
+        (Some("score"), 42, 2),
+    ] {
+        if let Some(name) = edit {
+            install(name);
+        }
+        assert_eq!(actor.call(version, (true,)).unwrap(), tag);
+        let error = nested.call(invoke, (0,)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(error.to_string(), "integer division by zero");
+        let site = error.location().unwrap();
+        assert_eq!(
+            (site.function(), site.word_pc()),
+            (at.function(), at.word_pc())
+        );
+        assert_eq!(nested.call(invoke, (2,)).unwrap(), 21);
+        for n in [16, 64, 256] {
+            let expected = 7 + n * (n - 1) / 2 + n * increment;
+            actor.start_backend_observation();
+            let before = actor.jit_entries();
+            assert_eq!(actor.call(invoke, (n,)).unwrap(), expected);
+            let seen = actor.take_backend_observation().unwrap();
+            assert_eq!((seen.interpreted, seen.aot), (0, 0));
+            // An old closure needs its own frame. Its unchanged expansion
+            // must still avoid one ordinary call per iteration.
+            if increment == 1 {
+                let public = if edit.is_none() { 1 } else { 2 };
+                assert_eq!(seen.jit, public);
+                assert_eq!(actor.jit_entries() - before, counted_entries(public, 2));
+            } else {
+                // A new scoring rule must take effect even in the old loop.
+                // Allow a future valid expansion of the replacement.
+                assert!((2..=n as u64 + 2).contains(&seen.jit));
+                actor.set_public_jit_entries(true);
+                actor.start_backend_observation();
+                assert_eq!(actor.call(invoke, (n,)).unwrap(), expected);
+                let public = actor.take_backend_observation().unwrap();
+                actor.set_public_jit_entries(false);
+                assert_eq!(
+                    (public.jit, public.interpreted, public.aot),
+                    (n as u64 + 2, 0, 0)
+                );
+            }
+        }
+    }
 }
 
 #[test]

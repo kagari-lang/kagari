@@ -179,7 +179,7 @@ impl<'drive> Execution<'drive> {
             && let Some(&frame) = self.scratch.frames.last()
             && let Some(body) = entry.unwrap_or_else(|| self.body(frame)).machine.get()
         {
-            tiered.sample_body(body, frame.image != 0);
+            tiered.sample_body(body, state.view.filter(|_| frame.image != 0));
         }
         state.publication != 0 && code.dispatch_enabled()
     }
@@ -200,8 +200,8 @@ impl<'drive> Execution<'drive> {
         }
         let body = prepared.machine.get()?;
         let view = state.view;
-        let current =
-            view.and_then(|view| view.entry(body, ptr::eq(lease, self.image.code.as_ref())));
+        let adopted = ptr::eq(lease, self.image.code.as_ref());
+        let current = view.and_then(|view| view.entry(body, adopted));
         let tier = if view.is_some() {
             NativeTier::Jit
         } else {
@@ -211,7 +211,8 @@ impl<'drive> Execution<'drive> {
         let entry = NativeEntry {
             tier,
             code,
-            current: current.is_some(),
+            // Both reservation and entry must consider the same alternatives.
+            current: current.is_some() && (adopted || code.entry().allows_retained_current()),
         };
         if entry.tier == NativeTier::Jit
             && !state.actor.exclusions.is_empty()
@@ -277,11 +278,13 @@ impl<'drive> Execution<'drive> {
         // general implementation from the start, before any effects.
         let image = &code.batch.image;
         let entry = code.entry();
-        let active = private
-            && current
-            && frame.image == 0
-            && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
-        let rebound = if private && frame.image != 0 {
+        // The frozen view already checked exact body identity and removed
+        // any invalidated dependency. A retained frame still owns its original
+        // generation and cannot publish pending children under the new root.
+        let optimized =
+            private && current && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
+        let active = optimized && frame.image == 0;
+        let rebound = if private && frame.image != 0 && !optimized {
             self.native_state()
                 .and_then(|state| state.view)
                 .and_then(|view| view.rebound(body.machine.get()?))
@@ -292,10 +295,10 @@ impl<'drive> Execution<'drive> {
             None
         };
         let native = rebound.as_ref().map_or_else(
-            || entry.select(active),
+            || entry.select(optimized),
             |candidate| candidate.entry().select(true),
         );
-        if !active && rebound.is_none() {
+        if !optimized && rebound.is_none() {
             check_stack(native.stack_bytes(), remaining)?;
         }
         let headroom = remaining
@@ -329,7 +332,8 @@ impl<'drive> Execution<'drive> {
         let no_host_handles = self.no_host_handles();
         let mut state = Invocation::new(self.jit_banks(), self);
         let args = state.banks.scalars.cast_const();
-        let bindings = if private {
+        let retained_expansion = rebound.is_some() || (optimized && !active);
+        let bindings = if private && !retained_expansion {
             state
                 .execution
                 .native
@@ -403,8 +407,8 @@ impl<'drive> Execution<'drive> {
                 context.capacity = JitCapacity::RETAINED;
             }
         }
-        if rebound.is_some() {
-            // This expansion contains only independent unframed leaves.
+        if retained_expansion {
+            // Retained expansions cannot lend the outer physical frame.
             context.capacity = JitCapacity::available(0, 0, [0, 0]);
         }
         // All payload bits may be valid. An external group entry publishes

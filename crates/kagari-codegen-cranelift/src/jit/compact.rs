@@ -195,13 +195,20 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     )
                 });
                 // SAFETY: each bound includes that entry's adapter. Only
-                // active invocations may reach an unguarded expansion.
+                // invocations with current bindings may use an expansion.
                 // The graph and final routes cover the entire private core.
                 Ok(Some(unsafe {
                     let (function, stack, bytes) = resolve(current);
                     let entry = if let Some(general) = general {
                         let (base, bound, text) = resolve(general);
-                        JitEntry::new(base, bound, text).with_current(function, stack, bytes)
+                        // A retained frame cannot publish private children or
+                        // attribute an inlined receiver trap to the adopted image.
+                        let scopes = &body.ssa.working.scopes;
+                        let retained = plan.calls.is_empty()
+                            && !scopes.is_empty()
+                            && scopes.iter().all(|scope| scope.inputs.is_none());
+                        JitEntry::new(base, bound, text)
+                            .with_current(function, stack, bytes, retained)
                     } else {
                         JitEntry::new(function, stack, bytes)
                     };

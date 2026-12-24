@@ -1,0 +1,50 @@
+use core::cmp::PartialOrd;
+use core::option::Option;
+
+mod rules {
+    pub struct Score {
+        pub val points: i32,
+    }
+
+    pub fn score(i: i32) -> Score {
+        Score { points: i + 1 }
+    }
+}
+
+static var SAVED: Option<fn(i32) -> i32> = Option::None;
+
+pub fn save(bias: i32) {
+    SAVED =
+        Option::Some(|n| {
+            var i = 0;
+            var total = bias;
+            while i < n {
+                total += rules::score(i).points;
+                i += 1;
+            };
+            total
+        });
+}
+
+pub fn save_division(bias: i32) {
+    SAVED =
+        Option::Some(|n| {
+            val divide: fn(i32) -> i32 = |d| bias / d;
+            divide(n)
+        });
+}
+
+pub fn invoke(n: i32) -> i32 {
+    match SAVED {
+        Option::Some(f) => f(n),
+        Option::None => -1,
+    }
+}
+
+pub fn version(cold: bool) -> i32 {
+    if cold {
+        41
+    } else {
+        0
+    }
+}

@@ -23,7 +23,7 @@ use kagari_exec::{
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::sync::atomic::AtomicUsize;
+use std::sync::{atomic::AtomicUsize, mpsc::TryRecvError};
 
 #[derive(Debug, Default)]
 struct UnitCompiler(AtomicUsize, Mutex<Vec<Weak<Code>>>);
@@ -537,6 +537,41 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
 }
 
 #[test]
+fn retained_sampling_waits_for_actual_dependency_invalidation() {
+    let cancel = CancellationToken::default();
+    let (queue, receiver) = Queue::channel(1);
+    // SAFETY: both Unit bodies return at word zero. The optimized entry
+    // can execute alone and conservatively depends on its sibling.
+    let image = unsafe {
+        let unit_entry = JitEntry::new(unit, 16384, 4);
+        let caller = JitEntry::new(unit, 16384, 4)
+            .with_current(unit, 16384, 4, true)
+            .with_assumptions(Box::new([1]));
+        JitImage::new(vec![Some(caller), Some(unit_entry)], Arc::new(Code))
+    };
+    let changes =
+        Changes::prepare(2, vec![], vec![Some(empty()); 2], 0, Some(image), &cancel).unwrap();
+    let tier = Tiered::build(Some(queue), None, changes, &cancel).unwrap();
+    let mut view = tier.capture(tier.epoch());
+    let saved = view.snapshot.body(0).unwrap().clone();
+    // A previous retained installation leaves the sample counter on the
+    // body even after its own version has gone away.
+    Retained::default().install(&saved, &saved.initial.get().unwrap().batch, false);
+    for _ in 0..2 * LOOP {
+        tier.sample_body(&saved, Some(&view));
+    }
+    assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+
+    Arc::make_mut(&mut view.snapshot)
+        .invalidate(&[1], &cancel)
+        .unwrap();
+    for _ in 0..LOOP {
+        tier.sample_body(&saved, Some(&view));
+    }
+    assert!(receiver.try_recv().unwrap().retained);
+}
+
+#[test]
 fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     let (queue, receiver) = Queue::channel(1);
     let clock = queue.published.clone();
@@ -552,7 +587,7 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     let cold = next.capture(next.epoch());
     let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     for _ in 0..COLD {
-        next.sample_body(&escaped, true);
+        next.sample_body(&escaped, Some(&cold));
     }
     receiver.try_recv().unwrap().run(&compiler, &clock);
     assert!(escaped.general(cold.cutoff).is_none());

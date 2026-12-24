@@ -636,8 +636,9 @@ impl Tiered {
         self.queue.is_some()
     }
 
-    pub(crate) fn sample_body(&self, body: &Arc<Body>, exact: bool) {
+    pub(crate) fn sample_body(&self, body: &Arc<Body>, retained_view: Option<&View>) {
         let Some(queue) = &self.queue else { return };
+        let exact = retained_view.is_some();
         let retained = exact && body.initial.get().is_some();
         let slot = if retained {
             let Some(hot) = body.hot.get() else { return };
@@ -648,6 +649,16 @@ impl Tiered {
         let n = slot.load(Ordering::Relaxed);
         if (QUEUED..u8::MAX).contains(&n) {
             let _ = slot.compare_exchange(n, n + 1, Ordering::Relaxed, Ordering::Relaxed);
+            return;
+        }
+        // Skip the job before charging the shared queue. The counter is
+        // shared across generations, so a later invalidation must retry.
+        if n == 1
+            && retained
+            && let Some(current) = retained_view.and_then(|view| view.entry(body, false))
+            && current.entry().allows_retained_current()
+        {
+            let _ = slot.compare_exchange(n, LOOP, Ordering::Relaxed, Ordering::Relaxed);
             return;
         }
         if !(1..=COLD).contains(&n)
@@ -962,7 +973,7 @@ impl Tiered {
     }
 
     fn sample(&self, i: usize) {
-        self.sample_body(self.state.read().body(i as u32).unwrap(), false);
+        self.sample_body(self.state.read().body(i as u32).unwrap(), None);
     }
 
     fn image(&self, index: usize, cutoff: u64) -> Option<Arc<Batch>> {

@@ -7014,7 +7014,16 @@ Full suites and platform matrices remain in CI.
 
 ### NA05 hot retained loop binding
 
-**Decision.** From scratch specialize the exact retained caller on actual
+**Reuse before rebinding.** An exact retained body can use its
+[installed expansion](native-runtime-workloads-plan.md#na05--integration-across-publication)
+when the frozen dependency index still authorizes it and the backend
+certifies an ordinary expansion without receiver inputs or private
+child transfers. Suppress redundant worker requests at the sampling
+threshold while this remains true. The frame keeps its original lease
+with zero credit and no active binding tables. This
+does not authorize selecting a replacement caller or stale callee.
+
+**Decision.** Otherwise specialize the exact retained caller on actual
 execution demand. Reuse the ordinary compilation planner and bounded
 worker. Compiling all old bodies on every update or recognizing an
 unchanged fresh closure would couple the wrong lifetimes. OpenJDK 25

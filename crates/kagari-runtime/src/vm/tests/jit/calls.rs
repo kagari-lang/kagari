@@ -141,8 +141,9 @@ unsafe impl JitPreparation for RetainedCallShim {
         };
         // SAFETY: both implementations use the verified shim. The inflated
         // bounds only make admission more conservative.
-        entries[index] =
-            Some(unsafe { JitEntry::new(entry, general, 0).with_current(entry, current, 0) });
+        entries[index] = Some(unsafe {
+            JitEntry::new(entry, general, 0).with_current(entry, current, 0, false)
+        });
         // SAFETY: Entries follow verified body order and the shims live in the test binary.
         Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
     }

@@ -1703,117 +1703,11 @@ pub struct JitEntry {
     pub direct_decisions: Box<[diagnostics::DirectDecision]>,
     general: JitCode,
     current: JitCode,
+    retained_current: bool,
     assumptions: Box<[u32]>,
     local_roots: Option<Arc<roots::LocalRoots>>,
     leaf: Option<(JitLeafFn, usize)>,
     code_bytes: usize,
-}
-
-impl JitEntry {
-    /// # Safety
-    /// The function must implement the JIT ABI for its exact projected body,
-    /// report its word PCs and bound its own machine frame by `stack_bytes`.
-    /// Direct calls must reserve machine and publication storage before entry,
-    /// keep the selected target alive and initialize all physical root
-    /// locals before entry. Initialize arguments before use and the youngest
-    /// outgoing roots before publication. The publisher must initialize
-    /// skipped parent slots before extending the root bank. Stage scalar
-    /// operands and restore the parent only on success. Include each
-    /// unconditionally reserved child's peak in the caller's stack bound.
-    /// A pure subtree may prepay all capacity at once if it cannot exit
-    /// to Runtime before success or a terminal native trap. No pending
-    /// frame or raw address may escape the invocation.
-    /// `code_bytes` includes private implementations and entry adapters.
-    /// The general entry must permit rebinding every ordinary call.
-    pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
-        let general = JitCode {
-            function,
-            stack_bytes,
-        };
-        Self {
-            #[cfg(feature = "jit-dump")]
-            direct_decisions: Box::default(),
-            general,
-            current: general,
-            assumptions: Box::default(),
-            local_roots: None,
-            leaf: None,
-            code_bytes,
-        }
-    }
-
-    /// Install a distinct current implementation for the same body.
-    ///
-    /// # Safety
-    /// All [Self::new] obligations apply with the additional guarantee
-    /// that this invocation has active capacity, even if every lane is zero.
-    /// The bound and text size cover this implementation independently.
-    pub unsafe fn with_current(
-        mut self,
-        function: JitEntryFn,
-        stack_bytes: usize,
-        code_bytes: usize,
-    ) -> Self {
-        self.current = JitCode {
-            function,
-            stack_bytes,
-        };
-        self.code_bytes += code_bytes;
-        self
-    }
-
-    /// Attach the current implementation's dependencies before publication.
-    ///
-    /// # Safety
-    /// The list must cover [Self::assumptions] for this entry and its export.
-    pub unsafe fn with_assumptions(mut self, inputs: Box<[u32]>) -> Self {
-        self.assumptions = inputs;
-        self
-    }
-
-    /// Sorted unique compilation input indices used by the current entry
-    /// or its exported leaf. Includes absorbed implementations even without
-    /// a standalone entry. Follow linked dependencies in this same image
-    /// through cycles, independent of each target's public eligibility.
-    /// The general entry needs none of these bindings.
-    pub fn assumptions(&self) -> &[u32] {
-        &self.assumptions
-    }
-
-    /// Attach local root maps and an optional private export.
-    ///
-    /// # Safety
-    /// All ordinary binding indices must be stable slots with the
-    /// linked signatures. Null bindings preserve the original call.
-    /// The export must implement [JitLeafFn] for this body with the supplied
-    /// stack bound, no frame publication, literals or stateful transitions.
-    /// These guarantees cover every nested private call in the export.
-    /// An attached map must match the exact local prefix and cover every
-    /// root readable before replacement, including active operands until
-    /// the callee owns the arguments and any receiver prefix.
-    pub unsafe fn with_linkage(
-        mut self,
-        local_roots: Option<Arc<roots::LocalRoots>>,
-        leaf: Option<(JitLeafFn, usize)>,
-    ) -> Self {
-        self.local_roots = local_roots;
-        self.leaf = leaf;
-        self
-    }
-
-    /// Absent for entries without local root maps.
-    pub fn local_roots(&self) -> Option<&Arc<roots::LocalRoots>> {
-        self.local_roots.as_ref()
-    }
-
-    pub fn leaf(&self) -> Option<(JitLeafFn, usize)> {
-        self.leaf
-    }
-
-    /// Select once for the invocation, before checking machine headroom.
-    pub fn select(&self, active: bool) -> &JitCode {
-        if active { &self.current } else { &self.general }
-    }
 }
 
 impl JitCode {
@@ -1860,7 +1754,9 @@ impl JitCode {
     /// must cover every present private export's peak.
     /// Initialize the trap origin to zero. The selection
     /// must match the context's active capacity. Active
-    /// capacity requires a matching current image. Machine calls need
+    /// capacity requires the exact current binding. An explicitly allowed
+    /// retained invocation uses zero credit and its original generation.
+    /// Machine calls need
     /// initialized JitBanks with no pending calls. Successful banked calls
     /// must set [JitBanks::renewed_capacity] to INACTIVE or to the current
     /// headroom of the same active outer frame with its original machine

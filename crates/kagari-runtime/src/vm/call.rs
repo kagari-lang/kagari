@@ -133,7 +133,7 @@ impl<'image> Execution<'image> {
             .map(|(selected, private)| {
                 let entry = selected.code.entry();
                 let general = entry.select(false).stack_bytes();
-                if private && selected.current && frame.image == 0 {
+                if private && selected.current {
                     general.min(entry.select(true).stack_bytes())
                 } else {
                     general

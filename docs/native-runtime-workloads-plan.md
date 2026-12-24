@@ -753,7 +753,7 @@ reuse. Verify default-off machine code and matching AOT policy independently.
 
 ### Step 28. JIT performance stability
 
-**Remediation in progress.** Apply [NA05 stability](native-execution-architecture-design.md#na05-optimization-stability)
+**Integration measured.** Apply [NA05 stability](native-execution-architecture-design.md#na05-optimization-stability)
 to calls that survive optimization. A cold branch can require a frame.
 That requirement alone does not justify a Runtime transfer on every call.
 A missed expansion leaves a callable body. Only an operation that actually
@@ -1014,7 +1014,8 @@ here. Cross-module and publication controls remain acceptance work.
   reading a literal then calling a grandchild, rebound entry, reentry
   failure, moving banks, cancellation, fault order and tight limits.
   See [measured boundaries](#na05--renew-capacity-after-a-banked-loop-call).
-* **Integration.** Follow the [consolidated review](architecture-review-consolidated.md#systematic-jit-engineering-guardrails-preventing-performance-cliffs)
+* **Integration (verified locally).** See [publication measurements](#na05--integration-across-publication).
+  Follow the [consolidated review](architecture-review-consolidated.md#systematic-jit-engineering-guardrails-preventing-performance-cliffs)
   on cold edits, cross-module placement, unrelated reload and target
   replacement. Hold admission resources and binding eligibility fixed
   when claiming route equivalence. Test the required bridge separately.
@@ -1905,6 +1906,153 @@ Selected release coverage passed (31 backend, 27 SDK JIT, 2 AOT,
 trap and depth limits. Nine debug controls, workspace and dump-feature
 Clippy, structure, format and diff checks passed. Other platforms and
 full suites remain in CI.
+
+#### NA05 · Integration across publication
+
+**Keep an expansion while its premises hold.** A saved closure kept
+the same body and its inlined callee after an unrelated publication.
+The frozen index still held both, but Runtime chose the general entry
+solely because the frame retained its original lease. A loop of N
+ordinary calls went back through Runtime N times. Even an eager JIT
+can start an optional worker on publication. Rebinding needs eligible
+independent exports, which an allocating helper need not provide.
+
+Reuse the installed expansion only when the frozen view identifies
+that exact caller, its dependencies remain valid, the private path
+is allowed and the current stack bound fits. Cranelift opts in only
+for ordinary expansions with no receiver inputs or final private calls.
+Reservation and execution share the eligibility decision. The
+original generation still owns the physical frame, captures and type
+environment. Use the retained expansion's zero credit and no active
+binding tables or frame lending. General entry, explicit public calls,
+stack checks and dependency invalidation remain authoritative. No new
+code copy, cache, invalidation pass or per-iteration guard.
+
+[OpenJDK 25](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/prims/jvmtiRedefineClasses.cpp#L3764-L3783)
+can invalidate dependent compiled code selectively with complete
+[dependency information](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/code/codeCache.cpp#L1200-L1225).
+[Erlang/OTP 27.3](https://github.com/erlang/otp/blob/OTP-27.3/system/doc/reference_manual/code_loading.md#L72-L91)
+separates retained execution from fully qualified calls into current
+code. Kagari uses a frozen activation and exact body identity, with
+all ordinary calls following the adopted installation. It needs
+neither a global safepoint nor Erlang's local call rule.
+
+**Integration guard.** The [saved score loop](../crates/kagari/tests/fixtures/embedding/jit/retained-score.kgr)
+captures bias 7 and calls an allocating helper in another module.
+Run `cargo test --release -p kagari --features jit-entry-counts,aot-build,cancellation,stdlib --test compact_jit retained_loop_`.
+Change a cold return in an unrelated function and then replace the
+helper, publishing each definition separately. At N = 16/64/256,
+check the sum and native routes. Public JIT entries stay at one before
+publication and two after the unrelated edit (previously 18/66/258).
+Force public entry independently after replacement to check the bridge.
+No timing threshold in CI.
+
+**Measurement.** Windows x64, i9-12900K, rustc 1.100.1 MSVC, default
+Cargo parallelism, warm build cache, release benchmark dependencies,
+eager JIT without diagnostic counters, other machine load. Compare
+`f8e1ddf8f` and this change on logical CPU 6, three ABBA blocks,
+six process medians per side. Temporary SDK drivers used the same
+verified bytecode inputs and separate timing and observation calls.
+
+Extend [game tick](../benchmarks/examples/game_tick/main.rs) with
+a saved copy of the tick loop and an independent version function.
+Replay 128 players from seed 271, checking Rust scores and final
+player state per route. Measure eight unobserved batches of 512 ticks
+after first entry. Times in µs, before → after this change.
+
+| Publication | Saved loop | Ordinary tick | Public entries, saved / ordinary |
+|---|---:|---:|---:|
+| Original | 0.84 → 0.87 | 0.85 → 0.85 | 1 / 1 |
+| Version only | 26.32 → 1.15 | 0.88 → 0.86 | 130 → 2 / 1 |
+| Resolve +1 per player | 26.10 → 26.68 | 28.38 → 28.47 | 130 / 129 |
+| Restore source as new code | 26.28 → 26.65 | 28.20 → 28.37 | 130 / 129 |
+
+Version patch preparation took 458 → 460 µs, publication 25.0 → 25.3 µs,
+first saved call including adoption 53 → 18 µs. For the real replacement
+these were 751 → 745, 17.8 → 21.0 and 45 → 52 µs respectively. Separate
+4,375-byte tick export and load medians were 63.64 → 62.31 ms and
+8.15 → 8.43 ms. Do not infer adoption alone from a first call.
+
+For JSON / CD / Mandelbrot, independent KBC verification took about
+1.2 / 2.0 / 0.11 ms. Cold eager link including compilation took
+76.60 → 78.64 / 107.28 → 107.45 / 4.99 → 5.12 ms. Native text stayed
+246,959 / 299,208 / 5,641 bytes. The opt-in bit grows a release entry
+80 → 88 bytes here. Median net thread allocations during link rose
+856 / 1,144 / 32 bytes, peak net stayed near 4.13 / 4.46 / 0.45 MB.
+These include releases of verified storage and exclude executable pages
+and other threads. They do not measure process RSS.
+
+**Placement and order control.** Move the score helper into the
+same module or keep it separate, each with and without another
+exported function containing a cold branch. Exercise that branch as
+a control. All four variants had the same entry counts.
+At N = 256 (500 calls per phase) the unrelated edit fell from
+48.63–51.39 µs to 0.52–0.55 µs per call. Original calls took
+0.23–0.26 µs and real replacements 50–53 µs.
+
+**Red team findings.** In the initial reuse experiment only the
+first program in a process ran at 0.54 µs after the unrelated edit.
+The others took about 2.3 µs, even with repeated identical input.
+Reversing order moved the advantage and separate processes removed it.
+At the sample threshold the worker could still receive redundant jobs
+for an already usable expansion. Check the frozen index before queue
+admission and reset the countdown for later invalidation. This removed
+the order effect in the four-program test above. Reuse the existing
+worker when a dependency really changes.
+
+Reusing a local closure expansion could also turn divide by zero into
+InvalidEntry because a retained CallClosure trap cannot use the adopted
+image's origin. Keep receiver expansions on the existing route and
+verify both fault and location against public execution across edits.
+The additional nested closure in the regression fixture exercises this
+boundary separately from the timing input.
+
+**Steady regression tracking.** On logical CPU 4 use the release
+`kagari-bench awfy jit full 4 9 0 false CASE 0 FILE.kbc` worker with
+warm bytecode files. Each column compares its own interleaved process
+medians (four warmups, nine timed executions, time delta). Six processes
+per side for the first two columns, four for the final integration build.
+The matched worker changes only generation of the renewal path as
+in the [capacity control](#na05--renew-capacity-after-a-banked-loop-call).
+
+| Workload | Phase 4 vs `cf4dfeef0` | Renewal on vs off | Integration vs phase 4 | Integration public entries |
+|---|---:|---:|---:|---:|
+| JSON | +1.08% | +0.10% | +0.28% | 1,019 |
+| Storage | +4.08% | +0.88% | −3.62% | 1,039 |
+| DeltaBlue | +2.74% | −1.00% | +3.74% | 96,080 |
+| CD | −1.03% | — | +1.70% | 1,046 |
+| Mandelbrot | +0.43% | — | −0.95% | 1 |
+
+The 40,000-call literal loop held at 3 entries and 90.3 µs with
+and without the integration change. Public entries were unchanged
+across all five AWFY rows as well. The matched worker does not explain
+the full Storage or DeltaBlue differences. Comparing integration to
+phase 4 on CPU 6 (six processes per side), DeltaBlue was flat
+(36.58 → 36.57 ms) but CD rose 66.69 → 67.74 ms (+1.58%), consistent
+with CPU 4 (70.12 → 71.31 ms). CD has no retained edit, so the new
+expansion is never taken there. Unchanged text size and entry counts
+do not rule out helper or layout costs. Track CD as a repeated
+cross-build regression. Keep DeltaBlue open given the CPU split.
+
+**Local acceptance.** The Runtime queue test crosses the sample
+threshold twice without enqueuing and requires a retained request
+after invalidating the dependency. Both reviewers rechecked the fixes.
+Selected release tests passed (31 backend, 28 SDK JIT, 2 AOT, 7 Runtime,
+7 cliff), plus both retained SDK tests without private entry counting
+and two debug backend checks. This covers admission, reload, GC,
+cancellation, trap attribution and reentry. `verify cliff-scan` matched
+the phase 4 snapshot byte for byte. `verify cliff 3 1 13` passed
+162 pairs and 2,202 native runs. Structure, formatting, workspace and
+dump-feature Clippy and diff checks passed. Full suites and other
+platforms remain in CI.
+
+**Remaining boundary.** Replacing the actual helper revokes the
+expansion. The saved and ordinary tick both perform one call per
+player even after restoring identical source under a new identity.
+Keep this separate from unrelated edits. Recovering that cost needs
+a valid expansion against the new dependency, including its allocation
+and generation semantics. Do not extend retained binding eligibility
+or reuse retired assumptions on the strength of matching text.
 
 ## W5. Materialize escaping keys once
 

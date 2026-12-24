@@ -1,6 +1,6 @@
 //! Storage for one compiled unit. Compaction preserves the original body IDs.
-use super::{JitEntry, JitImage};
-use crate::abi::native::NativeCodeOwner;
+use super::{JitCode, JitEntry, JitEntryFn, JitImage, JitLeafFn};
+use crate::{abi::native::NativeCodeOwner, roots};
 use std::{mem::size_of_val, sync::Arc};
 
 #[derive(Debug)]
@@ -10,6 +10,125 @@ pub(super) enum Entries {
         body_count: usize,
         by_body: Box<[(usize, JitEntry)]>,
     },
+}
+
+impl JitEntry {
+    /// # Safety
+    /// The function must implement the JIT ABI for its exact projected body,
+    /// report its word PCs and bound its own machine frame by `stack_bytes`.
+    /// Direct calls must reserve machine and publication storage before entry,
+    /// keep the selected target alive and initialize all physical root
+    /// locals before entry. Initialize arguments before use and the youngest
+    /// outgoing roots before publication. The publisher must initialize
+    /// skipped parent slots before extending the root bank. Stage scalar
+    /// operands and restore the parent only on success. Include each
+    /// unconditionally reserved child's peak in the caller's stack bound.
+    /// A pure subtree may prepay all capacity at once if it cannot exit
+    /// to Runtime before success or a terminal native trap. No pending
+    /// frame or raw address may escape the invocation.
+    /// `code_bytes` includes private implementations and entry adapters.
+    /// The general entry must permit rebinding every ordinary call.
+    pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
+        let general = JitCode {
+            function,
+            stack_bytes,
+        };
+        Self {
+            #[cfg(feature = "jit-dump")]
+            direct_decisions: Box::default(),
+            general,
+            current: general,
+            retained_current: false,
+            assumptions: Box::default(),
+            local_roots: None,
+            leaf: None,
+            code_bytes,
+        }
+    }
+
+    /// Install a distinct current implementation for the same body.
+    ///
+    /// # Safety
+    /// All [Self::new] obligations apply with the additional guarantee
+    /// that this invocation has active capacity, even if every lane is zero.
+    /// With `retained_current`, the same definition and bindings may also
+    /// execute under the original generation with zero credit, no binding
+    /// tables or active-only callbacks, and no private child transfers.
+    /// The bound and text size cover this implementation independently.
+    pub unsafe fn with_current(
+        mut self,
+        function: JitEntryFn,
+        stack_bytes: usize,
+        code_bytes: usize,
+        retained_current: bool,
+    ) -> Self {
+        self.retained_current = retained_current;
+        self.current = JitCode {
+            function,
+            stack_bytes,
+        };
+        self.code_bytes += code_bytes;
+        self
+    }
+
+    /// Attach the current implementation's dependencies before publication.
+    ///
+    /// # Safety
+    /// The list must cover [Self::assumptions] for this entry and its export.
+    pub unsafe fn with_assumptions(mut self, inputs: Box<[u32]>) -> Self {
+        self.assumptions = inputs;
+        self
+    }
+
+    /// Sorted unique compilation input indices used by the current entry
+    /// or its exported leaf. Includes absorbed implementations even without
+    /// a standalone entry. Follow linked dependencies in this same image
+    /// through cycles, independent of each target's public eligibility.
+    /// The general entry needs none of these bindings.
+    pub fn assumptions(&self) -> &[u32] {
+        &self.assumptions
+    }
+
+    /// Attach local root maps and an optional private export.
+    ///
+    /// # Safety
+    /// All ordinary binding indices must be stable slots with the
+    /// linked signatures. Null bindings preserve the original call.
+    /// The export must implement [JitLeafFn] for this body with the supplied
+    /// stack bound, no frame publication, literals or stateful transitions.
+    /// These guarantees cover every nested private call in the export.
+    /// An attached map must match the exact local prefix and cover every
+    /// root readable before replacement, including active operands until
+    /// the callee owns the arguments and any receiver prefix.
+    pub unsafe fn with_linkage(
+        mut self,
+        local_roots: Option<Arc<roots::LocalRoots>>,
+        leaf: Option<(JitLeafFn, usize)>,
+    ) -> Self {
+        self.local_roots = local_roots;
+        self.leaf = leaf;
+        self
+    }
+
+    /// Absent for entries without local root maps.
+    pub fn local_roots(&self) -> Option<&Arc<roots::LocalRoots>> {
+        self.local_roots.as_ref()
+    }
+
+    pub fn leaf(&self) -> Option<(JitLeafFn, usize)> {
+        self.leaf
+    }
+
+    /// The current entry can run under a retained generation if its exact
+    /// definition and all compiled dependencies are still installed.
+    pub fn allows_retained_current(&self) -> bool {
+        self.retained_current
+    }
+
+    /// Select once for the invocation, before checking machine headroom.
+    pub fn select(&self, active: bool) -> &JitCode {
+        if active { &self.current } else { &self.general }
+    }
 }
 
 impl JitImage {
