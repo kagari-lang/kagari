@@ -2651,23 +2651,11 @@ evidence for a broader proof.
 
 ## W6. Evaluate young collections in NA07
 
-Remeasure after W3 and W5. Historical Havlak traced 4.56M objects and
-scanned 15.26M slots. Measure survival and repeated old-graph scans under
-[sustained server load](native-execution-architecture-design.md#sustained-server-run)
-before prototyping a nonmoving young collection. A study can conclude
-that the current collector should stay.
-
-First inventory every path that can create an old-to-young edge. Cover VM,
-JIT and AOT field and array stores, [bulk copies and shifts](../crates/kagari-runtime/src/heap/arrays.rs),
-Buffer moves, initialization in reused slots, promotion, Native-owned edges
-and root publication. [Large objects](../crates/kagari-runtime/src/heap/storage.rs)
-have individual allocations. Only page-owned objects support page masking.
-Handle large reference arrays separately and exclude immortal storage.
-Specify when dirty metadata survives a young collection and when reuse,
-rollback or full sweeping clears it.
-
-Compare reachability with full tracing across forced collections, including
-survivors referenced solely from an old large array after bulk copy. Check
-weak references, finalization and failed marking. Weigh barrier cost on
-Richards, List and DeltaBlue against Havlak scans, pause tails and memory.
-Defer compressed references and collector replacement pending measured need.
+The [collector design](gc-implementation-design.md#target-and-evidence)
+owns the mutation inventory, lifetime and rollback rules and
+[G0–G6 gates](gc-implementation-design.md#implementation-and-acceptance).
+The current full collector remains active. After W3 and W5, start G0
+with matched AWFY and [sustained server load](native-execution-architecture-design.md#sustained-server-run).
+Measure survival and dirty destinations before enabling young collections.
+Evaluate incremental marking and sweep separately against synchronous
+Major with the same Minor policy. Keep compressed references out of scope.

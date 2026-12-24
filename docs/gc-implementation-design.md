@@ -20,82 +20,552 @@ loan and release the loan before collecting. Required initializer roots and call
 scratch are published at safe points. Native finalization detaches traceable
 state before invoking Rust destruction. See [managed graph and access](spec/runtime.md#managed-graph-and-access).
 
-## Future evolution: nonmoving generational GC and fragmentation control
+## Target and evidence
 
-> [!NOTE]
-> Design notes for a deferred, evidence-gated runtime evolution. The shipped
-> collector remains a per-actor nonmoving stop-the-world mark-sweep heap.
+**Design for [W6](native-runtime-workloads-plan.md#w6-evaluate-young-collections-in-na07).**
+The shipped [collector](../crates/kagari-runtime/src/heap.rs) still performs
+synchronous full collections. The following design and gates describe proposed
+work. Activation depends on correctness, throughput, memory and latency evidence.
 
-### Why generational collection will eventually matter
+Keep one nonmoving heap per actor. Stop that actor for each collection step.
+Use a young collection (Minor) to avoid retracing stable graphs and split a
+whole-heap collection (Major) across safepoints to reduce long pauses. Reuse the
+same edge visitor, mark storage, write barrier and commit rules. Explicit full
+collection remains an independent synchronous operation.
 
-The current per-actor nonmoving mark-sweep heap (`GcHeap`, 4 KiB size-class
-`PagePool`, and individual large `Block`s) is well suited to small heaps and
-allocation-light loops. Under mixed-lifetime workloads — large persistent state
-(in-memory tables/indexes or long-lived game-server state) combined with high-rate
-short-lived allocations (tokens, AST nodes, intermediate query rows, temporary
-strings) — every collection re-traces the full persistent old set, making pause
-time proportional to live old bytes rather than newly allocated survivors.
+**Central rule.** Only Minor traces young objects during an incremental Major.
+Major queues only old objects. Minor finishes the young graph and hands its
+old targets to Major before clearing any mutation record. Every survivor becomes
+old at commit. This removes early promotion, a promoted-object log, separate
+incremental write barriers and destructive pre-draining of dirty records.
 
-### Preferred model: nonmoving generational mark-sweep
+### Measurements that motivate the split
 
-Rather than adopting a general moving/copying collector — which requires
-relocating StackMaps, derived-pointer tracking, and writable register/frame
-rewriting across Cranelift and LLVM backends — the preferred direction for
-Kagari's per-actor heaps is **nonmoving generational (sticky) mark-sweep**:
+Windows 11 x64, i9-12900K, Rust 1.100.1 MSVC release, Cranelift 0.139.1,
+`eb632e59c` with local array and frame publication changes. Default Cargo
+parallelism, eager JIT, checked arithmetic, normal GC, warm precompiled KBC.
+Serial fresh processes pinned to logical CPU 6 under uncontrolled machine load.
+Exclude compilation, setup and a separate probe actor. Verify native coverage
+and results. Time inside `collect_with_weak` over seven invocations per process,
+report the median of four processes. In a separate run after three warmups,
+count visited slots whose parent address was also scanned last cycle.
 
-- **Stable object addresses:** Promotion flips age metadata rather than moving
-  objects, preserving existing JIT, AOT, and Host pointer invariants.
-- **Ref-bank-only write barriers:** Because Kagari already separates managed
-  reference slots (`GcSlot`) from scalar banks, write barriers (card table or
-  remembered set) apply only to reference writes. Scalar-heavy loops (`f64`,
-  `i64`) pay zero barrier cost.
-- **Scoped minor pauses:** Minor GC traces only roots plus the remembered set
-  into young objects; major pause tails can later be bounded with incremental
-  tri-color marking if large actors require it.
+| AWFY | GC share | Revisited slots | Total time change at 2 MiB vs 256 KiB floor |
+| --- | ---: | ---: | ---: |
+| Havlak | 25.1% | 76.8% | +4.2% |
+| Storage | 28.3% | 0% | +13.1% |
+| CD | 14.1% | 61.6% | +8.5% |
+| DeltaBlue | 13.4% | 61.0% | +1.7% |
+| JSON | 3.9% | 16.5% | +5.1% |
 
-### Fragmentation control without general moving GC
+The last column is the median paired change over four alternating pairs on
+the current full collector. A revisited parent can have different children.
+Measure dirty cards and survival directly before projecting savings. Keep
+Storage as a control for churn and Richards and List for barrier overhead.
 
-1. **Finer size classes:** Refine `SLOT_SIZES` (currently
-   `[16, 32, 48, 64, 128, 256, 512]`, where 2x steps above 64 B allow up to
-   ~50% internal waste) toward ~12.5%–25% steps to bound internal fragmentation
-   around ~15%.
-2. **Most-full-first page selection:** After sweep, prioritize allocating from
-   the fullest available pages so sparse pages are not refilled with fresh
-   allocations and can drain naturally back to `PagePool` / OS memory.
-3. **Lifetime page segregation:** Separating freshly allocated young pages from
-   promoted/old pages prevents a single long-lived object from pinning an
-   otherwise dead 4 KiB page.
+A separate JIT control retained 6,553,600 distinct 16-byte objects in a
+reference array and overwrote a 1,024-entry ring with 64 million new objects.
+Across three processes, 18 full collections with at least twice the retained
+charge before GC and at least the retained charge afterwards took a median
+25.60 ms at 150.02 MiB retained (14.02 ms marking, 11.56 ms sweeping, 31.75 ms
+maximum). Validate the retained graph and ring. Both phases matter. This sample
+is too small for a tail claim. Rebaseline each gate on its own workload.
 
-### Fallback compaction at actor quiescent boundaries
+### Prior art and scope
 
-Relocating objects at inner script call boundaries still breaks live caller JIT
-frames and callee-saved registers. However, at **top-level Host ↔ Actor
-quiescent boundaries** (between top-level invocations, when the script call
-stack is empty), no JIT frame or CPU register holds a raw `GcPtr`: every live
-root sits in explicit runtime-owned tables (`static_roots`, `RootSlab`,
-`FutureTable`, `CallableTable`, `scoped`), and Hosts interact through handles
-rather than raw addresses.
+- [Lua 5.4.9, `luaC_barrierback_` and `correctgraylist`](https://www.lua.org/source/5.4/lgc.c.html)
+  record modified parents and retain touched objects across collection work.
+  Kagari uses one promotion age and a stopped actor to consume both obligations
+  together. Lua's age transitions do not establish safety for interleaved Minor
+  and Major steps here.
+- [OpenJDK 21, Generational ZGC](https://openjdk.org/jeps/439) combines work in
+  store barriers and separates remembered-set recording from consumption.
+  Kagari has exact reference stores and no concurrent mutator during a step.
+  It can keep one log until commit without colored pointers, load barriers or
+  concurrent bitmap exchange.
+- [Go 1.24.0, `mgcsweep.go`](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgcsweep.go)
+  separates unswept spans from reusable storage and finishes sweep before the
+  next mark. Kagari has one owner and uses a partition in the existing storage
+  vectors. No background workers, atomics or sweep in unpublished JIT calls.
 
-This allows an optional **partial sparse-page evacuation** with no compiler
-StackMap support and negligible hot-path cost:
+## State and ownership
 
-- **Zero extra scanning to detect fragmentation:** During the existing Major GC
-  `sweep()`, pages are already walked and live/reserved bytes are known. At
-  sweep end, evaluate one integer check (e.g., `total_pages >= 64`,
-  `live_bytes * 5 < reserved_bytes * 2` [<40% utilization], and
-  `sparse_pages >= 8` [<25% filled]) and latch a 1-bit `compact_pending` flag.
-- **Zero-cost runtime trigger:** Fold `compact_pending` into the existing
-  top-level epilogue status bitmask (or expose an explicit Host idle-window hook
-  such as `compact_if_needed()` so hot invocation paths have no extra branch).
-- **Bounded work and hysteresis:** Evacuate only the sparsest pages into
-  partially filled pages, rewrite heap `GcSlot` edges and explicit root tables,
-  and release emptied pages. Apply a hysteresis stop threshold (e.g., >=65%
-  utilization) plus a major-GC epoch cooldown to prevent thrashing.
+Only three phases persist across execution. Minor, final remark and synchronous
+full GC run with the actor stopped. They never suspend halfway through a commit.
 
-### Activation gate
+| Phase | Meaning of marks outside a stop | Allowed work | Exit |
+| --- | --- | --- | --- |
+| Idle | All clear | Allocate, log, Minor, start Major after Minor | Mark or synchronous full GC |
+| Mark | Old objects discovered by the current Major | Allocate, log, trace old slices, Minor | Final remark to Sweep, or abandon to synchronous full GC |
+| Sweep | Frozen liveness of unswept old storage only | Allocate in swept storage, log, Minor, reclaim old storage | Idle after drain |
 
-Reduce avoidable allocation first (escape analysis / scalar replacement,
-container and lowering efficiency). Implement write barriers, generational
-marking, or quiescent sparse-page evacuation only when realistic long-running
-workloads demonstrate measured GC pause ratio, P99 tail latency, or sustained
-heap fragmentation that justifies the added runtime complexity.
+`full_required` means some information needed for a Minor or an incremental
+commit is unavailable. It overrides **all** three phases. Stop incremental
+work at the next collecting safepoint, discard tentative marking or finish
+committed sweep as appropriate, then use the synchronous full path. Only a
+successful full commit clears the flag. No dirty entry may be dropped merely
+because a phase, work limit or queue length changed.
+
+| Fact | Owner and lifetime |
+| --- | --- |
+| Committed age | Object header `OLD` (bit 1) for generated stores. Page `old[4]` is the sweep projection of exactly those occupied slots. Individual blocks use the existing owner vector with an old prefix and young suffix. Only collection commit publishes age. |
+| Discovery | Existing page `marked[4]` and large-object `GC_MARKED`. Young marks exist only inside a stopped trace. Old marks survive Minor during Mark. Unswept marks belong exclusively to Sweep. |
+| Dirty parents | One heap vector and header `REMEMBERED` (bit 7) for **all** queued old parents. Large reference arrays additionally keep card bytes. Membership lasts through all reads until a successful consuming commit. |
+| Trace work | One reusable old worklist with optional continuation index for a sliced object, plus a local young worklist drained before resumption. A work item owns no borrow into a payload or vector. |
+| Roots | VM, scopes, statics, parked state and [RootSlab](../crates/kagari-runtime/src/heap/roots.rs) retain authority. Scan current roots at every Minor, Major start and final closure. No young-root log, root cursors or insertion barriers. |
+| Weak metadata | Existing tables own keys and values. One list of newly registered raw keys bounds Minor pruning. Shared closure bindings and literal leases are pruned only by Major. |
+| Native payloads | One finalizer vector partitioned into old prefix and young suffix. Detach and drain synchronously while storage is pinned. |
+| Pressure | `live_bytes` charges unreclaimed managed storage. A baseline after each collection measures new allocation. The previous Major's retained charge determines old growth. |
+
+Use [the existing header](../crates/kagari-runtime/src/heap/storage.rs) and
+[page geometry](../crates/kagari-runtime/src/heap/page.rs). Add the old bitmap
+inside the 128-byte header and assert size, alignment, offsets, disjoint bit masks
+and class bounds at the layout owner. Export shared flags from
+[kagari-exec](../crates/kagari-exec/src/heap.rs). Keep the 8-byte object header,
+closure tag, tuple, struct, immortal and large flags. Immortal leaves have no
+page or age. Fresh allocation and reuse initialize both new bits to zero.
+Commit the active allocation word before reading occupancy. Restore or rebuild
+the active word before any return to generated code, including failure.
+
+## One write barrier
+
+A successful mutable reference store to an old parent records that parent.
+No child-age test is needed. During Mark a new edge to a white old object or
+an escaped literal also matters. A parent can still be white when modified.
+For example, in `root → A → B → Y`, B may await discovery through A. Dropping
+B's record because B is white frees Y at the next Minor. Always examine the
+dirty destinations for young children, regardless of the parent's mark.
+
+```text
+after a committed mutable reference write, before any exit or safepoint
+    if parent is young, return
+    if parent is a large reference array, dirty every destination card
+    if parent is already remembered, return
+    if the queue cannot grow, set full_required and return
+    append parent
+    set REMEMBERED
+```
+
+There is no safepoint, callback or unwinding transfer between the store and
+recording. Reserve queue space fallibly. Failure leaves the store committed.
+Suppress further failed growth attempts while full GC is required. On this
+path a card may be dirty without a queued parent. A successful full collection
+must reset the card state of **all surviving large reference arrays** before
+resumption. Clear queued bits while every listed parent is still allocated.
+
+### Arrays and generated stores
+
+[ArrayLayout](../crates/kagari-runtime/src/heap/storage/arrays.rs) determines
+large storage from the checked payload layout before adding metadata. Only an
+individually allocated `ArrayKind::Ref` array or Buffer gets a zero-initialized
+byte per 64 physical slots after its payload. For the current 64-bit layout
+the transition is 63 to 64 elements. Derive offsets and sizes at the layout
+owner, include padding and cards in overflow checks, predicted pressure,
+admission and reclamation. Preserve element offsets. All constructors,
+including generated reservations, must initialize the tail or use the checked
+Runtime path. Never infer a card tail from `ObjKind::Array` alone.
+
+For ordinary objects test age and membership together. For large reference
+arrays dirty the destination even when already queued. A single parent bit
+replaces a second queued byte in the tail. Mark every card touched by the
+committed destination range, including both sides of swaps, overlapping moves
+and writes across 63/64. Pre-dirtying a range covers only the writes up to the
+next possible collection. After a poll or reentry recheck age and record the
+remaining destinations again. Cover each committed chunk before any exit.
+Scan each dirty card up to the true end and clear it only at commit.
+Charge the search and reset of card bytes as well
+as the scanned edges. A single dirty card can still require walking a large
+card table.
+
+Coalesce ordinary writes only for the same proven parent. For arrays require
+the same proven card or cover the union of destinations. Stores to slots 0
+and 128 require two card marks. A later trap must never bypass the barrier
+for an earlier store. End coalescing at a safepoint, reentry or ownership
+change. Scalar, stack, proven null/inline and fresh initialization stores
+need no barrier if they cannot introduce a heap or literal edge into an old
+object. A constructor that can collect must recheck age on subsequent writes.
+
+### Mutation inventory
+
+| Producer | Required owner action |
+| --- | --- |
+| [VM fields](../crates/kagari-runtime/src/vm/aggregate.rs), cells, script results, DTO and reflection | Route reference updates through `GcHeap::set_ref` after validation. |
+| [Array helpers](../crates/kagari-runtime/src/heap/arrays.rs) and [Native operations](../crates/kagari-runtime/src/vm/native/array_access.rs) | Cover set-ref, set-value, shifts in both directions, swap, copy, fill, Buffer and reentrant `Array::from_fn`. Check actual physical destinations including vacant slots. |
+| [Shared lowering](../crates/kagari-codegen/src/compact/physical/access.rs), [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/payload.rs) and [LLVM](../crates/kagari-codegen-llvm/src/function/memory.rs) | Carry the parent and destination through the existing memory operations. Use the same semantics in direct field, array and Buffer writes. Model metadata writes as effects. |
+| [ARM64 assembly](../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s) | Route mutable reference stores to the ordinary interpreter before execution until the independent path is retired or proved equivalent. Never replay a store. |
+| [Native edges](../crates/kagari-runtime/src/heap/storage/native.rs) | Protect the displaced value, update through `edit_traced`, record the owner and end the exclusive loan before collection. Keep trace and drop non-reentrant. |
+| Futures, continuations, statics and root publication | Audit capture clearing, fresh parked chains and cached result writes. Root changes are covered by fresh root scans. Preserve complete outer roots across synchronous reentry. |
+
+Use the existing [JIT leaf boundary](../crates/kagari-runtime/src/vm/jit.rs)
+for noncollecting recording, including pending calls. The recorder has no
+miss result. A failed log append after a store must never return the ordinary
+leaf miss that would replay that store. Use a matching native
+ABI on both sides. Declaring an ordinary Rust C helper as Cranelift
+`PreserveAll` would let it corrupt live registers. Measure actual generated
+code and spills. Invalidate affected native artifacts when layouts or helper
+contracts change. No portable bytecode change is needed.
+
+## Tracing and commit
+
+**Discovery order.** At every root and edge, including resumed slices, dirty
+cards and Native traces, discard vacant and inline values, then handle
+immortals **before** testing age or locating a page. During any Major trace
+or a Minor inside Mark, call `literals.mark` for an immortal and return.
+Only managed objects reach age dispatch. A clean old container can be the
+sole owner of a literal from a retired table throughout an entire Major.
+
+### Minor in any phase
+
+1. At a fully published safepoint drain released handles, commit active words
+   and reject Minor if `full_required`. Prepare any retirement storage before
+   irreversible work. Walk every current root and every dirty destination.
+   Use the same rule recursively on young objects. Skip vacant and inline slots.
+2. First visit of a young object sets its mark and schedules its reference
+   edges on the young stack. Leave age unchanged. Drain this stack completely.
+   An old target ends young traversal. **During Mark only**, discover that old
+   target for Major, including targets from dirty white parents, and mark
+   encountered literal leases. Preserve the [first-visit hook](../crates/kagari-runtime/src/heap/storage.rs)
+   for shared closure tags even on zero-capture objects. Outside Mark, young
+   tracing needs no shared lease pruning or changes to old marks.
+3. After all fallible work, prune dead young raw keys and detach dead young
+   Native payloads. Finish synchronous destruction. Clear the consumed dirty
+   records and cards. Promote all marked young objects, including individual
+   blocks. Clear young weak-key indices. Reset the allocation baseline and
+   rebuild allocation state. Return to the incoming phase.
+4. In Mark, each promoted object stays marked and fully scanned. Its young
+   children were traced in this stop and its old children were submitted to
+   Major. In Sweep, leave every unswept mark intact. Never inspect a frozen
+   mark to decide whether an old parent can keep a young child alive.
+
+For each touched page word, exclude the private reservation bit `R` from
+object operations. The update uses `O` for committed age and `M` for marks.
+
+```text
+promoted = M & !O & !R
+set OLD on exactly the promoted initialized headers
+old      = O | promoted
+occupied = old | R
+marked   = M if phase is Mark, otherwise 0
+```
+
+Visit set bits at commit. The extra header writes buy simple rollback without
+undoing age changes. Individual young survivors use the same rule and move
+the old boundary in their vector. The [string reservation](../crates/kagari-runtime/src/heap/strings.rs)
+remains occupied, uncharged, unmarked, unaged and readable only by its writer.
+Keep its page available to the reservation guard through all phases. Success
+publishes a newly charged young string. Failure releases the private slot.
+Test collection during fill, even if ordinary pacing avoids it.
+
+### Incremental Major
+
+**Start.** From Idle, finish a Minor and enter Mark in the same stop. All
+initialized managed objects are now old. Clear cycle-local state, begin shared
+binding marks and initialize counters **before** discovering roots. Discover
+all current roots, handling immortals through the actor literal table. On
+failure abandon only the new cycle. A completed Minor stays committed.
+
+**Step.** Trace only old objects. Discover each unmarked old target once and
+run the same first-visit hook. Keep a work item only if edges remain. Skip
+young targets here. They can occur only behind a logged old write or a
+current root, or inside a young graph reached through one of those paths.
+Never retain a pointer to a young object across stops. Slice large reference
+arrays and ordinary or extended reference tails by physical index. Reacquire
+each slice from its live owner on resume, respecting cleared Future captures.
+Scalar tails require no scan. An arbitrary Native trace callback is indivisible.
+
+**Intervening Minor.** Run the ordinary algorithm above when young pressure
+requires it. It also consumes writes to already scanned portions of sliced
+old objects. All old targets from the dirty locations are discovered before
+their records are cleared. This can retain garbage reached from a white
+parent until the next Major. It avoids a second mutation history. A white
+parent discovered later is still scanned in full. No step drains the dirty
+log in isolation.
+
+**Finish.** When old work empties, run a closing Minor even if allocation
+pressure is low. This includes a fresh root scan and all outstanding writes.
+If it creates substantial old work, resume Mark and repeat the closing check
+after draining that work. Bound repeated attempts by the measured pacing
+policy and remaining heap headroom. When progress stalls, finish the remaining
+work synchronously and count the pause. A closing Minor can commit separately.
+Never allow a mutator interval between the last successful closing check,
+draining residual old work and deciding Major liveness.
+
+At that point all initialized objects are old, no dirty record remains, all
+root targets are marked, and every marked object's current edges have been
+visited. Edges installed after scanning are covered by the last consuming
+Minor. This establishes reachability by induction, including paths alternating
+between generations. No mutation can change a queued old pointer's address.
+Only now prune remaining weak state, finalize dead old payloads and freeze
+liveness for sweep. Reset all cycle worklists. The synchronous sweep at G4
+and sliced sweep at G5 consume the same decision.
+
+### Explicit and emergency full GC
+
+An explicit `collect` or `collect_with_weak` requires a fresh synchronous
+trace of both generations. Abandon tentative Mark first, or drain an already
+committed Sweep. Do **not** insert a Minor between the request and its weak
+callback. Visit the complete current roots, ignoring ages and dirty records.
+Finish all fallible preparation, including retirement capacity, before the
+external callback. Invoke it once after tracing and before internal pruning
+or reclaiming any storage from this trace. The caller may supply only keys
+still valid at entry. Earlier successful collections already invalidated dead
+keys. A successful full commit promotes every initialized survivor and
+returns to Idle with clean logs, marks and counters.
+
+For hard pressure, drain committed sweep, then use the same fresh full path
+if reclaiming storage could let the request fit. A partial incremental mark
+can contain floating garbage and cannot justify `LimitExceeded`. Preserve
+checked admission after collection, including card bytes. An oversized request
+that cannot fit even on an empty heap keeps the existing failure behavior.
+Never start tracing from `admit_bytes`, an unpublished frame or a leaf helper.
+Return to the rooted poll before required reclamation. Keep the fast miss
+free of committed allocation or repeated script effects.
+
+## Storage lifetime and rollback
+
+### Page and block ownership
+
+Use the existing [Class](../crates/kagari-runtime/src/heap/page.rs) page owners.
+A page containing old objects can still receive young allocations. Occupancy
+percentage cannot identify pages touched since Minor. Keep the available
+prefix within swept pages and extend it with a contiguous touched range that
+straddles the available/full boundary. The active page is included from
+activation, even when JIT takes slots without a Runtime call.
+
+```text
+[ unswept | clean available | touched available | touched full | clean full ]
+[ unswept individual | swept old individual | young individual ]
+```
+
+Only `[unswept_end, available_end)` may supply an active page. Empty means
+equal boundaries, even when both are nonzero. Publish a zero free mask then.
+The first allocation after freezing must never reactivate the last unswept
+page. Apply this rule to new pages, advancement after the last free bit,
+reservation release and the stress verifier. A frozen page can still have
+free slots and nonzero marks.
+
+Minor visits only the touched range and young suffix. A full active page
+crosses the available boundary within the touched range. Activating a clean
+page extends the range. At Minor, compact surviving partial and full page
+owners against their respective clean regions and reset the touched range.
+Reinclude the active page and a page with an outstanding string reservation.
+Reservation release must restore availability even for a full page. No list
+of unstable vector indices survives swaps. Count pages actually visited,
+including sparsely reused pages. Allocated bytes alone cannot bound them.
+
+At Major commit clear active words after publishing their occupancy. Freeze
+preexisting owners as unswept prefixes by setting boundaries in place.
+Immediately sweep any reservation page into the swept partition with its
+private slot preserved. Keep all other unswept storage unavailable for
+allocation. A sweep step takes the last unswept owner, reclaims dead slots,
+clears surviving marks and classifies the page or block into the swept
+partition. Use boundary swaps within the same vector. Vector relocation
+never moves payloads. New allocations and Minor promotions belong only to
+the swept portion. Keep live remembered bits, cards and new allocations
+intact. Apply the following update to each swept page.
+
+```text
+survivors = occupied & marked & !R
+publish OLD on newly old survivors if this was a synchronous full trace
+old = survivors
+occupied = survivors | R
+marked = 0
+```
+
+This includes old objects on partially occupied pages. No allocation of a
+second owner vector or capacity transfer by swap is necessary. Test each
+boundary transition, removal of an empty owner with a nonempty young suffix,
+and preserving the active word when moving owners. Only a new allocation
+may grow the owner vector. A failed optional pool insertion simply releases
+the empty block. Finish all unswept storage before starting another Major.
+
+### Weak state, leases and destruction
+
+- [Futures](../crates/kagari-runtime/src/heap/futures.rs),
+  [untagged closures](../crates/kagari-runtime/src/heap/callables.rs) and
+  [overflow structure origins](../crates/kagari-runtime/src/heap/structure_origins.rs)
+  use raw weak keys. Record each newly registered key with its table kind
+  before another collection. Reserve capacity before publication. For an
+  untagged closure include log capacity in the existing `reserve_closure`
+  space check before consuming a slot. A miss here has no effects. A
+  claimed Future may already be absent when pruning. Skip its stale log
+  entry without releasing it again. Force full GC if a published key ever
+  escapes logging. Remove dead keys before address reuse. Major checks
+  the entire tables. Shared binding
+  marks are independent of per-object keys. Repair moved rows and refresh
+  projected JIT tables before reentry.
+- [LoadedLiterals](../crates/kagari-runtime/src/heap/strings.rs) keeps every
+  attached running table and each individually marked escaped leaf. Run the
+  existing complete table and leaf sweep at each successful Major, clearing
+  marks and growth. A previously escaped string may die without another
+  table retirement. Minor never prunes these leases. Keep old closure and
+  Future bodies pinned according to [call selection](spec/module-activation.md#live-installations-and-call-selection).
+- Replace inline drops during `prune_marked` in CallableTable and FutureTable.
+  Treat removal of the last code lease, awaitable or provider-owned value as
+  potentially unwinding. Reserve space for detached values before irreversible
+  work, or use existing in-place ownership. Keep their owners valid until
+  indices and heap state are coherent. Release detached values after commit,
+  catching individual unwinds so cleanup completes before propagating the
+  first failure. Do not let an unwind reenter precommit rollback.
+- [Native finalization](../crates/kagari-runtime/src/heap/storage/native.rs)
+  partitions the applicable registrations, detaches **all** dead payloads in
+  that collection, then runs each Drop once before any affected slot is freed.
+  This includes small old objects on allocation pages and over-aligned blocks.
+  A panic finishes the drain, quarantines the actor, completes reclamation and
+  reports `NativeFinalizerPanicked`. Shutdown abandons tracing and finalizes
+  remaining registrations once before freeing any storage. There is no
+  pending list of raw pointers into reusable pages.
+
+### Failure boundaries
+
+Each collection has a fallible trace and preparation phase followed by a
+commit with no required allocation or unchecked user callback. Keep the
+existing [MarkCycle guard](../crates/kagari-runtime/src/heap.rs) responsible
+for precommit cleanup. Replace its unconditional whole-heap mark reset with
+the phase rules below. A committed Minor is a separate transaction even when
+it occurred inside a Major. Rollback never resurrects objects it reclaimed.
+
+| Failure | Required state before another collection |
+| --- | --- |
+| Dirty or weak-key logging fails after a store or registration | Latch `full_required`. Never attempt Minor or commit the partial Major, even during Sweep. Keep the script effect. |
+| Minor preparation or trace fails in Idle or Sweep | Clear only young marks on touched pages and young blocks. Keep ages, all logs, charges, weak owners and any frozen sweep marks. Retry safely or report the error. |
+| Mark, Minor inside Mark, or final remark fails before its commit | Clear all tentative marks, including literal and binding marks, worklists and cursors. Return to Idle. Retain unconsumed records. Earlier committed Minors left no outstanding young edges from their interval. Restart any later Major from fresh roots. Keep a latched `full_required`. |
+| Synchronous trace fails or the external weak callback panics | No pruning or reclamation from this trace. Clear temporary marks. Keep logs and any required-full latch across retry. The callback owns its own external effects. |
+| Destructor fails after commit starts | Finish mandatory cleanup and commit. Never roll back a detached entry. Apply Native quarantine above or propagate the captured non-Native failure after cleanup. |
+
+Discarding a Mark never clears an unconsumed dirty entry. Conversely, a
+successful closing Minor may consume the log even if the subsequent Major
+aborts. All survivors are then old and a fresh Major will re-read their
+current edges. This is why abort needs no age undo list or reconstruction
+of an earlier dirty log.
+
+## Pacing and resource limits
+
+- Derive young pressure from charged bytes since the last committed baseline,
+  including JIT allocations. Compare the current 256 KiB floor against 512 KiB,
+  1 MiB and 2 MiB under matched conditions. Start Major from **post-Minor**
+  old growth relative to the last completed Major with a measured minimum
+  increment. Also trigger a Major after a finite allocation volume since the
+  last Major, scaled to retained charge with a floor of several young budgets.
+  Sum pre-reclamation allocation deltas once per committed Minor with
+  saturating arithmetic. Reset that sum at Major commit. Even if no
+  young object survives, dropping a large old root must eventually release
+  that storage under continued allocation. Avoid a Major on every small fill.
+  Keep hard admission independent.
+- Preserve the synchronous full collection on literal pressure at
+  [image adoption](../crates/kagari-runtime/src/vm.rs#L535), before argument
+  decoding, with parked and external roots registered. Repeated literal-only
+  reloads must make progress without waiting for script allocations. Charge
+  literal growth separately from managed heap admission as today.
+- Count unswept garbage until reclaimed. On reclaim subtract exactly the
+  released charge from both current usage and the allocation baseline.
+  Recompute thresholds from the adjusted baseline and outstanding step work.
+  At sweep completion the adjusted baseline includes any intervening Minor
+  promotions. Track the previous Major's retained charge separately by
+  subtracting only its sweep reclamation from the charge frozen at commit.
+  A decrease due to sweep must never hide new allocation or defer the next
+  wakeup indefinitely.
+- Use one next poll decision for [Runtime](../crates/kagari-runtime/src/vm.rs),
+  [JIT allocation](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
+  and AOT. Take the earliest of young pressure and mark or sweep work, bounded
+  by the hard limit. Respect quarantine, literal pressure, forced collection,
+  logging failure and GC stress. Refresh cached ceilings on stateful transfers.
+  When a leaf latches `full_required`, zero the running `banks.ceiling` and
+  return zero from `reservation_ceiling()` until full commit. Refresh suspended
+  invocations on return so neither inline allocation nor `reserve_existing`
+  can bypass the next rooted poll. Publish pending frames before collection.
+- Begin with fixed work slices at allocation safepoints. Measure 128 KiB
+  allocation quanta, 1,024-slot continuations and separate scanned-slot,
+  page and deallocation budgets as experiments. Count actual work, including
+  card searches, rescans and unfinished slices. Report debt and catch-up
+  pauses when a slot or deallocation cap binds first. Progress under churn
+  and tight headroom is a gate. Allow synchronous completion for explicit
+  requests, hard pressure or failed convergence. Outside adoption, an idle
+  actor with no allocation pressure may leave work pending.
+- Measure root scanning, dirty destinations, closing passes, weak pruning,
+  literal retention, Native callbacks, code release and allocator stalls
+  separately. A byte budget cannot bound arbitrary Rust callbacks, a huge
+  allocation, repeated modifications or a final root reaching an unvisited
+  graph. Report whole-frame GC time as well as individual stops, including
+  emergency pauses. Do not claim hard real-time bounds.
+
+## Implementation and acceptance
+
+These checkpoints build one model. Keep measurements and unresolved gates
+in [W6](native-runtime-workloads-plan.md#w6-evaluate-young-collections-in-na07).
+Use the same programs, KBC, backend flags, heap limits, affinity and warmup
+on both sides. Record machine load, toolchain, feature set, cache state,
+process and pause counts, paired variation, retained and peak bytes, and
+separate compilation from execution. Keep probes out of throughput binaries.
+
+| Checkpoint | Scope and exit evidence |
+| --- | --- |
+| G0 | Establish reproducible workloads in the existing performance harness. Include AWFY above, Richards, List, a retained graph with churn at 1–150 MiB, a pointer graph, sustained server ticks and an arena frame loop with reload. Measure survival, old revisits, root count and pause tails. |
+| G1 | Centralize reference writes and storage layout. Audit every producer above, route assembly stores through checked paths and inspect generated code. Compare barrier-only cost with synchronous full GC on both sides. Force a full promotion before timing a separate old-parent control and count first versus repeated dirty writes. |
+| G2 | Enable one-cycle nonmoving Minor with synchronous Major under controlled rollout. Compare independent full reachability and forced failures on VM, eager and tiered JIT, Cranelift and LLVM AOT. Keep the existing full path available for explicit requests and recovery. |
+| G3 | Select a threshold from paired tests. Target Minor P99 below 2 ms at 150 MiB retained, at least 5× lower frame GC P99 on the mixed-lifetime workload, under 3% JIT barrier overhead on Richards, List and DeltaBlue and under 5% churn regression. Report full Major spikes separately. Check Storage, CD, JSON, Havlak, fragmentation and sustained RSS before default activation. |
+| G4 | Interleave old-only marking with Minor. Close the graph with a final Minor, retain synchronous sweep. Force every phase transition and abort. Measure root and remark tails, convergence and promoted garbage. |
+| G5 | Slice sweep in place. Verify frozen owners, reservation rollback, active pages, accounting, quarantine and exact limit retries under allocation and intervening Minor. Compare peak memory and pauses against G4. |
+| G6 | Calibrate pacing. Target Major-related individual pause P99 below 3 ms at 150 MiB retained, frame GC P99.9 below 2 ms and under 8% throughput overhead versus synchronous Major with the same Minor. Report maxima, emergency finishes and hard-limit failures. Collect enough samples for each percentile and compare to a matched baseline. |
+
+### Independent checks
+
+**Bounded design check.** Enumerate three managed slots with one nullable
+edge each and one immutable literal. Start Mark with two old objects A → B,
+only A rooted and queued. Explore allocation, root changes, writes from
+reachable parents, single old scans, Minor, abort with restart through Minor,
+and closing checks. Compare each Minor and closure with graph reachability
+from current roots. Allowing pre-drain of a white B loses the sole young
+target of B. The joint consumption rule preserved reachability in 769,416
+distinct states including 78,200 closing checks. This model omits allocation
+failure, physical storage, weak metadata, callbacks and generated code.
+
+Under tests and GC stress compute full reachability **before reclamation**
+from the actual published roots, independent of age, dirty records and mark
+bits. Record identities and expected edges while headers are valid. Verify
+that every reachable managed object survives, every live literal and code
+lease remains owned and no freed address is dereferenced. Compare exact
+reclamation with a fresh synchronous full trace. Allow unreachable old
+objects and conservative survivors until that trace. Check occupied slots,
+age agreement, clean consumed logs, valid raw keys, charges, active words
+and frozen boundaries after commit and rollback.
+
+Use the following cases for owner tests and sampled cross-backend integration.
+
+1. A white old parent is the only path to a young chain. A scanned parent
+   acquires a white old target. Move the sole edge across a scanned array
+   slice, then run Minor before the next Major step. Repeat with no
+   intervening Minor and force the closing pass to discover work.
+2. Exercise 63/64 elements, cross-card writes in one basic block, overlap,
+   swaps, shifts, fill, Buffer, a trap following a completed store and
+   collection during array initialization. Check the exact result and quota.
+3. Reuse a released root index, change a static and park or reenter a frame
+   during Mark. Retain an escaped literal across reload, drop the last script
+   reference without another reload, and verify reclamation. Include a
+   clean old holder and repeated reloads with zero managed allocations.
+   Exercise shared and untagged closures, a retained Future, a claimed
+   Future with an outstanding log entry and overflow origin keys.
+4. Inject failed log growth, mark-stack and retirement reservation failures,
+   trace unwind and a panicking weak callback. Immediately retry Minor or
+   full collection as permitted. Test after a committed Minor and while
+   Sweep holds both live and dead frozen objects.
+5. Destroy small old Native payloads on partially filled pages, over-aligned
+   blocks and young payloads. Include panic, shutdown and reservation release
+   during all phases. Check detachment before Drop, exactly-once destruction,
+   quarantine and address reuse.
+6. Under a tight quota mix inline JIT allocations, large arrays and delayed
+   reclamation. Check exact fit and one byte short, repeated low survival,
+   tiny sparse writes, high mutation and emergency synchronous collection.
+   Drop the only large root, continue with zero young survival and require
+   eventual old reclamation. Verify pending calls and cancellation.
+
+### Deliberate exclusions
+
+Remove independent root logs, temporary age rollback, a second large-array
+queue flag, pre-draining, delayed Native destruction and double-buffered
+owner vectors from the proposed design. Retain generation, Host, checked
+layout, safepoint and explicit weak-callback checks. Migrate all writers
+before Minor can reclaim anything. Leave page-pool growth, finer size classes,
+evacuation, multiple survival ages, adaptive heuristics, extra SDK surface,
+division tuning and compiler optimization settings outside these gates.
+Reopen a specific mechanism only with measured need and a lifetime proof.
