@@ -21,6 +21,244 @@ Run [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regress
 at each affected checkpoint. Apply [NA06](native-execution-architecture-design.md#na06-llvm-integration)
 to affected LLVM consumers within existing coverage.
 
+## JIT performance priorities
+
+The intermediate target for each case is a warmed JIT / HotSpot time
+ratio below 2.0 on unchanged full AWFY. Report the median of paired ratios
+here. The [final scorecard](native-execution-architecture-design.md#scorecard)
+uses ratios of median process medians and keeps its group requirements.
+Both engines ran with ordinary GC on Windows. The last column comes from
+a separate Kagari collector timer over seven invocations per actor, four
+fresh processes, CPU 6. Keep that diagnostic separate from paired ratios.
+
+| Workload | JIT ms | HotSpot ms | Paired ratio | Kagari collection share |
+| --- | ---: | ---: | ---: | ---: |
+| Havlak | 178.654 | 25.620 | 6.973× | 25.1% |
+| JSON | 164.506 | 44.194 | 3.723× | 3.9% |
+| Storage | 115.302 | 32.465 | 3.552× | 28.3% |
+| DeltaBlue | 36.578 | 10.349 | 3.547× | 13.4% |
+| CD | 67.329 | 22.334 | 3.015× | 14.1% |
+
+Before attributing the gap to one operation, divide the required time
+saving by the number of eligible events. Using the displayed medians,
+JSON needs about 76.1 ms to reach twice Java's time. Short slices alone
+would need to save 29.2 ns on each of 2,607,300 hits. Havlak would need
+77.6 ns per same-image binding hit and Storage 12.3 ns per dynamic repeat
+if each change had to close its gap alone. These are break-even estimates
+with all other work held fixed. Measure the actual change independently.
+
+Apply the [execution cost model](native-execution-architecture-design.md#jit-execution-cost-model)
+within [NA05](native-execution-architecture-design.md#na05-execution-order).
+JB and JI label evidence in two reviews. This table owns their disposition.
+P0 here means investigate the surviving cost first. Keep the roadmap
+dependencies for production changes, including VL work and NA07.
+
+| Decision | Owner and smallest change | Evidence required to proceed |
+| --- | --- | --- |
+| P0 · JB2, scalar selection | [General Native calls](native-execution-architecture-design.md#general-native-calls). Generalize NI07 on the same binding path. First compare an ordinary scalar callback with an existing direct call. | Require reusable lowering, a measured gain on a new operation and no unexplained regression on the old path. No bulk migration by declaration count. |
+| P0 · JB2, managed selection | [Installed operations](jit-boundary-and-publication-tables-design.md#jb2-preserve-installed-native-operations). Remove repeated lookup on measured families before testing reduced operands and inline short slices separately. | Keep the callback ABI fixed for the lookup control where possible. Report combined effects explicitly. This work proceeds independently of scalar coverage. |
+| P0 · Keep JB1 and merge allocation work with JI3 | [Shared closure binding](jit-boundary-and-publication-tables-design.md#jb1-reuse-an-existing-shared-closure-binding). Test the actor binding before taking a new lease. Share the heap reservation path for eligible small objects. | First remove redundant resolutions on proven hits. Only inline if the remaining helper cost is material. Count weak registration and refill separately. |
+| P0 · Keep JI1 and merge framed JI3 work | [Physical calls](jit-inlining-escape-and-call-abi-design.md#ji1-keep-closure-dispatch-independent-of-expansion-budget). Keep a usable call when expansion is declined. Separate dispatch misses from frame preparation. | Eliminate the budget-induced fallback without changing legitimate misses. Inspect the surviving ABI with expansion disabled. |
+| P0 · Split JI3 measurement across those two owners | [Storage](jit-inlining-escape-and-call-abi-design.md#ji3-separate-array-construction-from-recursive-call-costs). Measure a dynamic repeat without recursion and recursion without allocation, then both together. | Attribute changes in allocation, root traffic and elapsed time independently. Retain stack, Host, heap and overflow admission. |
+| Step 24 · NI08 with VL3 and JI2 | [One value across Native and Script](value-layout-design.md#one-value-across-native-and-script). Keep JB2 selection independent of the result carrier. | [Compare surviving packaging, calls and allocation separately](#ni08-value-flow-and-deletion-gates). Keep Steps 25–26 for stored results and GC. |
+| P1 · Merge JI2 and JI4 diagnosis with W5 and NI03 | [Final consumer](jit-inlining-escape-and-call-abi-design.md#ji2-follow-temporary-objects-through-the-final-graph) and [residual calls](jit-inlining-escape-and-call-abi-design.md#ji4-determine-which-nested-calls-need-recoverable-state). Preserve legal partial expansion. | A committed reduction in physical work after retry. Classify remaining failures before expanding recovery scope. |
+| Drop from implementation | Blanket JB3 migration, arbitrary budget increases, blind extra escape passes, blanket guard removal, a separate framed dispatch system and benchmark-sized allocation policies. | Reopen only a specific measured problem at its existing owner. General virtual frames require a separate recovery decision. |
+
+Exercise a positive case, a counterexample and an unrelated workload.
+Inspect the final machine code. Select controls by risk under NA05-E.
+For a call change vary substitution, cold branches and publication.
+For an ownership change cover bounded heaps, collection and saved
+closures through a real dependency edit. Sample VM, stripped input and
+affected LLVM consumers. Compare all 14 cases at integration. Record cold
+preparation, code size, patch cost and regressions. Recount surviving work
+after each accepted change. Drop extra machinery without an isolated gain.
+
+### JB2 implementation and deletion gates
+
+1. **Establish the controls first.** Extend the [NI01 driver](../benchmarks/examples/intrinsics/measure.rs#L150)
+   with `asin` alongside `sin`, directly and through a script wrapper.
+   Hold KBC, values, provider, call count and cancellation mode fixed
+   within each pair. For asin use the [existing permutation](../benchmarks/examples/intrinsics/scalar.kgr#L439)
+   with `x = (z - 256) / 256.0` in floating arithmetic. The sin scale would
+   put 503 of 512 inputs outside the asin domain. Check a finite checksum,
+   test domain errors separately and inspect the resulting code. Compare
+   each function with itself across builds.
+   The [historical sin result](native-execution-architecture-design.md#ni07-scalar-math)
+   sizes the opportunity only. Retain `powi` as a real generic control
+   while testing, including its special parity semantics.
+2. **Replace the math exception in one change.** Use one sealed definition
+   per function and one signature-driven lowering. Migrate sin, cos and
+   tan at both widths and add asin. A binary `atan2` demonstrates that
+   the call emitter does not assume one operand. A Core utility such as
+   `is_finite` checks a distinct result type and the offline filter.
+   Add further signatures only with a real consumer. Before migrating
+   `powi`, `powf`, `log` or `lerp`, preserve the [policy bodies](../crates/kagari-stdlib/src/math.rs#L10)
+   exactly once under the closed definition and replace the generic
+   benchmark control. Leave them in Std until a measured need justifies
+   that move. Keep the result independent of the first input. Do not
+   require all Native results to be scalars. NI08 owns aggregate consumers.
+3. **Measure the managed path separately.** Apply the [JB2 experiments](jit-boundary-and-publication-tables-design.md#jb2-preserve-installed-native-operations)
+   to JSON slice and comparison. Count residual slots and staging on
+   hits and misses. Repeat on Havlak for Buffer operations before
+   specializing another family. Do not delay these measurements to
+   migrate the rest of the scalar library.
+
+| Disposition | Scope |
+| --- | --- |
+| Delete with the last scalar consumer | [UnaryMath and hand-written wrappers](../crates/kagari-exec/src/numeric_exec/method.rs#L104), `CompactBinding::unary_math`, `NumericMethod::Math`, its width-specific signature, [VM arms](../crates/kagari-runtime/src/vm/native/numeric.rs#L12) and [backend case](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/numeric.rs#L37). Drop the erased callback allocation for each migrated registration. |
+| Merge into existing owners | Use the same exact adapter, prepared call, scalar transfer, intrinsic destination, effect and poll machinery. One provider binding supplies source and stripped deployments. For managed helpers share Runtime algorithms and recover through the original site. |
+| Keep | Ordinary `IntoOperation` and `Bound` for arbitrary Rust code, typed results and captures. Keep valid intrinsics, host and heap checks, scalar result admission, activation and stack checks, cancellation, panic capture and checked replay. Keep the slot callback while it has real users. |
+| Avoid | Public purity flags, matching on names or addresses, a second operation registry, new persistent metadata, one backend case per function, and a universal helper with optional banks and an effect switch. |
+
+**Acceptance.** Strengthen the [existing math scenario](../crates/kagari/tests/compact_composition/entry_values.rs#L40).
+Verify source and stripped results independently of the generated adapters,
+including signed zero, infinities, NaN policy, argument order and both widths.
+Require exact bits where specified. For extended math use independent
+reference points with [justified width-specific tolerances](spec/value-semantics.md#precision-and-implementation-references)
+outside timing. A same-machine bit comparison is only diagnostic there.
+At first use of a new carrier cover its true boundaries, malformed VM words,
+extension and exact high bits. Test a mismatched import, an ordinary
+same-signature provider with observable state or a panic, general and
+optimized entries, retained code and a real patch. Check cleanup and
+cancellation before call and before observable return where applicable.
+Test Core-only builds without Std, optional Std, VM, installed JIT and
+offline consumers. Confirm the offline product runs in another process.
+Check the supported target ABI on Windows x64, SysV x64 and Arm64 in CI.
+
+Use 65,536 dynamic calls per NI01 batch. On eligible direct sites require
+zero generic provider bridges, zero slot lookups in generated code and no
+bank staging for the scalar call itself. Count actual C calls separately.
+Require unchanged ordinary fallback counts on negative controls and
+no accidental loss of the JIT entry. Use the [paired protocol](#jit-measurement-protocol)
+for uninstrumented timings. Report ns per iteration, variation, caller
+spills, generated bytes, stripped binary size, build and first-entry cost.
+Use [CD](../benchmarks/suites/awfy/macro/cd.kgr#L642) to check existing
+sin and cos calls, plus a workload with no affected calls. If the common
+route loses to the previous typed call, inspect ABI conversion, spills and code layout
+before adding exceptions. Reject unprofitable machinery and keep the
+existing path. A microbenchmark win alone cannot close the AWFY gap.
+
+### NI08 value flow and deletion gates
+
+Use the [unified design](value-layout-design.md#one-value-across-native-and-script)
+under [Steps 24–26](implementation-roadmap.md#value-layout-and-allocation).
+These are checkpoints in the existing order. The scalar JB2 work needs
+no aggregate ABI implementation to proceed.
+
+1. **Establish the actual costs.** Refresh [checked_lib, checked_fn and
+   checked_expr](../benchmarks/examples/intrinsics/scalar.kgr#L591)
+   and add matched wide Option and overflowing pair controls. The
+   [historical 79.69 vs 0.83 ns](native-execution-architecture-design.md#matched-vm-jit-and-reloadable-aot-probes)
+   compares whole iterations with different work. It cannot price an
+   allocation or predict a speedup. Separate binding and arithmetic,
+   encoding and projection, wrapper allocation and surviving calls.
+2. **Prove complete returns.** Reuse the [interface tuple scenario](../crates/kagari-runtime/src/vm/tests/interfaces/native.rs#L667)
+   as a boundary control. Force banked general replay with scalar inputs
+   and a logical reference result. Check the complete group with adjacent
+   canaries even for a flag-only consumer. Cover both ordinal orders,
+   Some(0), None, full-width high bits and an incompatible or managed
+   recipient. Keep scalar snapshots as a separate scalar-return control.
+   Check the old destination on failure and the new one on success under
+   forced collection, cancellation, traps, retained calls and failed
+   adoption. Exercise VM, source-free JIT, real non-inlined calls and
+   affected offline consumers.
+   An optional grouped home may never be required for valid execution.
+3. **Remove packaging in the shared graph.** Start with checked and
+   overflowing integer addition. Consume the same computation as a tag,
+   a payload and both fields. Include an unknown join, a loop-carried
+   result and conditional storage. Include a direct match with no Script
+   call, inlining disabled and with or without an unrelated constructor.
+   All must exercise component forwarding. Preserve eager fallback effects,
+   short-circuit callbacks, failure conversion and PC. Test signed and
+   unsigned boundaries, both program policies and invalid division before
+   widening coverage. Compare the general provider, installed operation
+   with a real call and final optimized consumer on identical input.
+4. **Separate identity and storage.** Run the [CD retry](jit-inlining-escape-and-call-abi-design.md#ji2-follow-temporary-objects-through-the-final-graph),
+   iterator, real-call and [value struct controls](value-layout-design.md#compact-layout-and-replacement-acceptance).
+   Exercise a rooted alternative with forced GC and another alias,
+   nested None versus vacancy, a shared object retained twice, a
+   bounded actor and a committed edit followed by failure. Feed only
+   surviving storage and allocation into VL4 and NA07.
+
+| Decision | Gate |
+| --- | --- |
+| Remove | Retire the checked and overflowing `Bound` branch of [integer registration](../crates/kagari-runtime/src/native/bundled/numeric.rs#L29) only after all its methods work on general and optimized paths. Remove `NativeCtx::scalar_pair` with its last Rust caller. Remove only redundant wrapper construction, re-decoding, copies and root traffic on proved paths. |
+| Merge | Share the sealed contract, existing group assignment and reply commit, codegen arithmetic, final-use analysis and physical handoff. Use existing scalar-result and Option codecs for actual managed recipients. Keep Buffer element transfers distinct from ordinary result placement. |
+| Keep | `NativeOutput` conversions still serve ordinary providers. Keep independent VM and backend oracles, public entry validation, group completeness, Host ownership, precise roots, polls, allocation admission and fallback. |
+| Defer | No widening of every slot, new object model, register-return ABI, general recovery map, extra graph pass or growth in per-site metadata without evidence. Implement the optional Rust group output only after isolating a costly surviving call with no equivalent instruction lowering. |
+
+For a fully consumed installed addition require no provider bridge, no
+wrapper allocation and no redundant pack/unpack in final code. For a
+real component call require a surviving call and no heap object solely
+for transport. Check the complete original result on escaping paths.
+Use the [paired protocol](#jit-measurement-protocol) with the NI01 batch
+size. Record final calls, materializations, allocations, bytes, stores,
+spills, elapsed time, compilation, peak memory, generated size and patch
+cost. Recount after expansion retry. Keep negative and unrelated controls.
+Reject a local win with unresolved cross-path regressions.
+
+### Java controls and attribution
+
+The numbers below explain why the work is split. In two fresh processes
+per option, use the same full input, JVM and stack as the baseline,
+30 warmups and seven single samples. Reverse option order for the second
+round. Read [thread allocation](https://docs.oracle.com/en/java/javase/17/docs/api/jdk.management/com/sun/management/ThreadMXBean.html)
+outside the timed batch. Compare the default with `-XX:-DoEscapeAnalysis`,
+`-XX:-UseCompressedOops` and, in a separate rotation, one or more
+`-XX:CompileCommand=dontinline,Class::method` directives. Run
+`-XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation` separately to identify
+C2 inlining and static elimination decisions.
+
+| Full case | Kagari heap charge MB | Java allocated MB | Targeted Java inlining disabled | Paired time increase |
+| --- | ---: | ---: | --- | ---: |
+| Havlak | 262.9 | 154.2–160.9 | `som.Vector` and `som.Set` `forEach` | 9.4–20.3% |
+| JSON | 40.9 | 151.3 | `JsonPureStringParser` `read`, `readChar`, `readDigit` | 1.2–4.3% |
+| Storage | 346.4 | 213.7 | `Storage.buildTreeDepth` | 30.7–34.0% |
+| DeltaBlue | 25.3 | 12.6 | `som.Vector.forEach` | 16.2–32.0% |
+| CD | 116.0 | 78.5 | Both vector classes' `plus` and `minus` | 6.5–8.2% |
+
+Decimal MB. Kagari charges physical script heap strides, excluding Rust
+metadata. Java estimates bytes allocated on the invoking thread. Neither
+is retained memory. Default MB are from the first rotation. The time ranges
+are relative to the paired controls in the inlining rotation. Options can
+change several compiler decisions. C2 elimination records in `findSet`
+and `recurse` describe static sites. Port differences also
+matter. Java registers scale constraints directly and leaves an empty
+Vector's storage null. Kagari uses a callback and constructs an empty Buffer.
+
+Turning off Java escape analysis left JSON at 151.3 MB and Havlak at
+29.1–31.2 ms. Disabling compressed references raised Storage to 319.2 MB
+at 33.3–34.1 ms. Blocking recursive inlining reduced Storage allocation
+to 207.1 MB yet increased elapsed time. Neither allocation volume nor
+one compiler feature predicts the gap. Measure Kagari's actual paths.
+
+### JIT measurement protocol
+
+The two reviews use full AWFY on Windows 11 x64, Core i9-12900K, Rust
+1.100.1 MSVC, Cranelift 0.139.1, default Cargo parallelism, eager JIT,
+checked integers and ordinary GC. The working tree included the array and
+pending-frame changes over `eb632e59c`. The count audit used `7b13bf7ef`
+with the same Runtime edits. Use warm files, fresh serial workers, identical
+cached KBC for backend comparisons and the suite oracle. Other system load
+was uncontrolled. Exclude compilation and setup from execution timings.
+
+- For diagnostic counts build `cargo build --profile profiling --locked -p kagari-bench --features jit-dump`.
+  Set `KAGARI_JIT_METRICS=1` and run `kagari-bench --overflow-checks=on awfy jit full 3 1 0 true CASE 0 FILE`.
+  Read the last invocation after three warmups. Temporary counters split
+  `native_leaf` by invoker and successful shared length, `reserve_closure`
+  by selection and slot success, and `repeat_ref` at entry. Stock metrics
+  provide totals. Sample execution separately for ten seconds after warmup.
+- For source controls compile both variants with the same checked CLI
+  settings. Use Release workers pinned to logical CPU 6, four alternating
+  pairs, three warmups and five samples. Use four warmups and seven samples
+  for the flat-table controls on original KBC. Report the median paired
+  change of process medians. These experiments overlap and cannot be added.
+- For scores use uninstrumented Release and Zulu OpenJDK 17.0.7+7 with
+  `-Xss16m`. Run `uv run python scripts/bench.py run awfy --full --engines jit,java-jit --overflow-checks on --runs 2 --warmups 30 --samples 11`.
+  Report paired elapsed-time ratios, spread and any regressions separately
+  from counters, code size, preparation and memory. Repeat unstable results
+  with independent builds and alternating order.
+
 ## Evidence and decisions
 
 Treat each mechanism as a hypothesis. Locate the first extra operation from

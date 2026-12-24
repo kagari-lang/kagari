@@ -8,7 +8,8 @@ It defines target behavior for the implementation, with current behavior
 identified separately below. VL1–VL4 require no new syntax, public Native
 API or collector. The [VL5 baseline](#vl5-explicit-value-structs) covers
 implemented Script value structs. Use the remaining steps above for
-shared optimization work.
+shared optimization work. The [unified result design](#one-value-across-native-and-script)
+connects Native and Script producers to those same layouts.
 
 **Current foundations.** The [native consolidation plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
 now owns the checked graph and explicit polls (P0-1), and the
@@ -257,6 +258,284 @@ object stride requires rejection before publication. A retained caller
 uses its own homes while its ordinary inner call selects the current
 implementation. See [storage, lifetime and updates](#storage-lifetime-and-updates).
 
+### One value across Native and Script
+
+**Target for [NI08](native-execution-architecture-design.md#later-intrinsic-work)
+and VL3.** Keep one logical result and its verified type. A producer can
+define several SSA values. The receiving operation determines whether it
+needs any packaging. This applies equally to a Native operation, a Script
+return, a constructor and a read from storage. It requires no new source
+syntax, Compact result kind or global layout policy.
+
+| Question | Owner and decision |
+| --- | --- |
+| Which fields exist? | [Exec logical layout](../crates/kagari-exec/src/layout/logical.rs) supplies the applied type, case, field path, active domains and reference edges. A physical word alone cannot identify a field. |
+| Which implementation executes? | The [installed selection](native-execution-architecture-design.md#select-once-at-the-existing-boundary) proves semantics, effects and result encoding. A shape grants no provider authority. |
+| Which components survive? | The [working graph](../crates/kagari-codegen/src/compact/graph.rs#L337) follows actual definitions, control flow and observers, including recovery. Track escaping uses of all values. Only shared identities need object alias tracking. Preserve observable effects. |
+| How does a surviving use receive them? | Existing frame, transport and storage owners select their own representation. A register pair, two bank words and a stored enum can describe the same value. |
+
+**Three different costs.** Packing an immediate costs instructions.
+Passing a group may cost moves or a result area. Allocating a box costs
+storage, admission and possibly collection. Count these separately. A
+managed slot can already contain an immediate. A spilled pair on the
+native stack does not require an actor heap object.
+
+#### Worked producer and consumer
+
+For `x.checked_add(y).unwrap_or(f())`, the example below assumes an
+installed integer method and a valid expansion of the selected
+[unwrap_or](../library/core/core/option.kgr#L250). It shows data flow,
+omitting frame admission and displaced polls from the notation.
+
+```text
+x, y             evaluated in source order
+sum, overflow    add at the declared width and signedness
+fallback         evaluate f() once, including on success
+answer           select(overflow, fallback, sum)
+```
+
+The pair is the result of one computation. When the next use is a branch,
+it can branch on the flag. A constant fallback may permit a conditional
+move. Across a real call such as `f()`, preserve live SSA values, never
+assume that CPU condition flags survive. An eager argument that traps
+still traps. For `unwrap_or_else` evaluate the closure expression once
+but invoke it only on None. Preserve capture retention, the original
+call polls, fault origins and the selected body's dependencies.
+If expansion fails, call the selected method with its actual ABI.
+No special rewrite matches a method name or a particular expression.
+
+| Use of the same arithmetic result | Required meaning |
+| --- | --- |
+| `checked_add` | Overflow means None. The wrapped bits are inactive. Map presence to the installed ordinals when exposed. |
+| `overflowing_add` | Both the wrapped number and overflow flag remain valid, even on overflow. |
+| Ordinary `+` | Use the program's integer policy. Keep a required overflow trap at the original operation. |
+| Only a tag, field or branch is read | Drop unused computation only when total and unobservable. Keep any live-variant guard and its fault. |
+
+Reuse [IntegerMethodContract](../crates/kagari-exec/src/numeric_exec/method.rs)
+and the [VM arithmetic](../crates/kagari-types/src/integer.rs#L152).
+The shared physical emitter already has a pair-producing `checked` operation
+in [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/emit.rs#L157)
+and [LLVM](../crates/kagari-codegen-llvm/src/function/emit.rs#L163).
+Use the pair directly for explicit methods. Keep the
+[ordinary policy and trap](../crates/kagari-codegen/src/compact/physical/numeric.rs#L110)
+on ordinary operators only.
+Normalize narrow inputs and results at their semantic width. Signed
+overflow differs from carry. Explicit methods are independent of the build
+profile. Guard zero divisors and signed MIN with −1 **before** division
+or remainder. Both return None for these invalid operations. An inactive
+value cannot justify issuing a trapping instruction. Follow the
+[integer rules](spec/value-semantics.md#explicit-integer-arithmetic).
+
+#### Connect the existing producers
+
+Today the [integer adapter](../crates/kagari-runtime/src/native/bundled/numeric.rs#L29)
+already computes both values, then a captured thunk converts them to
+`NativeOutput::Option` or [allocates and roots a tuple](../crates/kagari-runtime/src/vm/native.rs#L272).
+[Option conversion](../crates/kagari-runtime/src/vm/native.rs#L825)
+can use a single immediate for i32 on 64-bit targets. A full-width Some
+can allocate. [Scalar Result](../crates/kagari-runtime/src/vm/native.rs#L885)
+even allocates the successful scalar wrapper today. A component frame
+can then [unpack that wrapper](../crates/kagari-runtime/src/vm/frame/boundary.rs#L33).
+Eliminate a round trip only where the destination accepts the result.
+
+1. At registration retain the sealed integer contract on the existing
+   invoker. Use its declared result and [linked encoding](../crates/kagari-runtime/src/code/native.rs#L528).
+   Keep the [scalar-only admission](../crates/kagari-runtime/src/code/native.rs#L455)
+   exact. An aggregate has a distinct result even when physically one
+   word. Do not put it into `NativeInvoker::Scalar`. Implement the aggregate
+   case on the existing installed operation with an explicit destination.
+   Keep the current scalar fast path. Both consume the same arithmetic
+   rules. Do not add separate checked-add, Option or tuple dispatch tables.
+2. On VM and ordinary Runtime calls, evaluate once, then write the
+   destination's immediate, complete compatible frame span or existing
+   managed result. Use a checked `Reply::Components` only at a compatible
+   machine boundary. A source-free or adapted caller may still need
+   a managed value. General invocation, Host selection, interfaces and
+   retained code must still work after deleting a thunk. Keep ordinary
+   conversion for arbitrary callbacks, faults and opaque outputs.
+   The VM's [borrowed registers](../crates/kagari-runtime/src/vm/native/transfer.rs#L89)
+   permit only non-collecting writes. If boxing is required, decline
+   before effects and [publish the call](../crates/kagari-runtime/src/vm/dispatch.rs#L621).
+3. On an installed JIT path, preserve the original call for recovery.
+   For a compact immediate, keep its existing public home. Inside the
+   current graph, forward tag tests and guarded payload reads from the
+   defining components. Encode once where a remaining user actually
+   requires the word. For an eligible group define the ordered SSA
+   outputs directly. A consumer that needs a real group result can keep
+   that group even with inlining disabled. For a conversion returning a
+   Result, preserve the checked error variant and run any required error
+   conversion exactly once on propagation. Reuse the [adapter rules](#result-propagation-and-adapters).
+   Unsupported error shapes keep the checked conversion.
+
+**Placement before specialization.** [Group planning](../crates/kagari-bytecode/src/verify.rs#L717)
+runs before [installed lowering](../crates/kagari-runtime/src/code/compiled.rs#L425).
+Today [Native group discovery](../crates/kagari-bytecode/src/verify/groups/analysis.rs#L347)
+and [assignment](../crates/kagari-bytecode/src/verify/groups/assign.rs#L240)
+assume Buffer transfers. A late change to `JitSlot` alone would disagree
+with live roots, frame offsets and the general return area.
+
+- For an ordinary Native result, allow a component home in the existing
+  analysis only for a verified compatible destination with a complete
+  general conversion. Start with actual root-free pairs and wide integer
+  enums. Keep the original argument window. Use
+  [`Action::Call`](../crates/kagari-bytecode/src/verify/groups.rs#L109)
+  with no grouped argument base and the checked result home. Reserve
+  [BufferGroup](../crates/kagari-runtime/src/vm/jit/call.rs#L65) for the
+  transfer that changes access to Buffer elements. Keep its provider,
+  layout and vacancy checks. Never require a Buffer installation for
+  an unrelated pair.
+- Prove the ordinary path first. [Projection](../crates/kagari-bytecode/src/native/jit.rs#L442)
+  and [Runtime](../crates/kagari-runtime/src/code/boundary.rs#L204)
+  must agree on the same home, including the old logical root. A managed
+  return can use [commit_managed](../crates/kagari-runtime/src/vm/jit/boundary.rs#L297).
+  The logical reference destination remains in the
+  [banked caller](../crates/kagari-exec/src/jit.rs#L137) even for a
+  root-free payload and scalar arguments. Retain the [rejection of
+  a scalar-only snapshot with a reference result](../crates/kagari-runtime/src/vm/jit/call.rs#L263).
+  Preserve suspended root masks and failure behavior. This placement
+  proves no arithmetic semantics.
+  Only the selected adapter can replace the call with a computation.
+  Unsupported cases keep their previous transport. Do not rerun group
+  discovery or reverify the program after projection.
+- Reuse [GroupLayout](../crates/kagari-exec/src/layout/transport.rs#L61)
+  as it stands. A narrow immediate is not a `WideEnum`. A four-word
+  `Option` of a three-component value can have locally eliminable uses
+  even when a real call cannot transport the group. Keep the current
+  three-word and one-root private transport envelope. The VM selects
+  its own [frame layout](#canonical-vm-frame-layout).
+
+**One complete destination.** Derive the existing `JitSlot` from the
+installed operation exhaustively, including every scalar definition and
+root. Use it for renaming, staging, [replay](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs#L374)
+and [result area sizing](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L208).
+Replace the wildcard empty result there before adding a grouped case.
+An omitted case could reserve one word while [Runtime copies the whole
+group](../crates/kagari-runtime/src/vm/jit.rs#L1055). Keep the original
+width on general and recovery paths even when only the flag survives
+on the optimized path. No second stored width.
+
+A direct Native provider has no Script child to pop. Preserve
+[window restoration, sticky failure and cancellation](../crates/kagari-runtime/src/vm/native.rs#L668)
+and the publication check before replacing the old destination.
+[Commit](../crates/kagari-runtime/src/vm/jit/boundary.rs#L337) checks
+physical bounds. Its width check cannot prove a matching applied type,
+case or active fields. Reuse a proved exact mapping or validate an
+independent incoming group before commit. For example,
+`i64::MAX.checked_add(1)` publishes the actual None ordinal and zero.
+The overflowing pair instead carries MIN and true.
+
+#### Physical returns and materialization
+
+| Boundary | Minimal action |
+| --- | --- |
+| Expanded or same-body use | Consume fields directly. No aggregate ABI, scratch area or heap charge for eliminated work. |
+| Real Script call | Keep [Handoff](../crates/kagari-codegen/src/compact/physical/call.rs#L54) and its existing status, value, root and group reply rules. Use the callee's whole committed result even if the caller discards a field. |
+| Audited Rust computation | Emit the existing instruction sequence when available. Otherwise use the [private C leaf](native-execution-architecture-design.md#scalar-call-contract) only for supported, total, root-free results. |
+| Array, Buffer, field or capture | Write the destination's own checked representation. Preserve vacancy, barriers, exact traceable edges and capture ownership. Escape to storage need not create a box. |
+| Existing managed or observable boundary | Supply the required complete value before observation. Materialize only if the owner requires an object. This includes unresolved calls, adapted results, retained mismatches and parked or inspected values without a compatible span. |
+
+A machine operation with two results does not imply a two-register
+platform return. Keep the [existing reply area](#frames-calls-and-returns)
+for surviving groups. The [register experiment](#register-return-experiment-for-small-scalar-groups)
+saved 5.3–7.5% on isolated loops without a consistent real-ROM gain.
+No new public or private Script calling convention is justified here.
+
+**Optional Rust group result.** Use only when a measured opaque
+computation remains, such as a width-specific checked power. Reuse the
+same closed definition, exact typed inputs and scalar carrier mapping.
+A single scalar keeps its typed return. For a complete root-free group
+with an existing transport, generate a private C entry returning void
+with one final pointer to a disjoint, aligned, caller-owned area of the
+exact scalar word count. Every word is initialized before normal return.
+A static Rust function knows only the semantic case and its fields.
+For example, write presence and a u64 payload, zero when absent. The
+caller maps presence through the [linked ordinals](../crates/kagari-runtime/src/code/aggregate.rs#L309)
+before exposing a canonical group. Either case can have ordinal zero.
+Reuse the area directly only if the mapping is identical. Never pass
+Rust Option, Result, tuple layout, references or hidden ABI returns
+across C. The pointer is valid only for this call and cannot alias inputs,
+point into movable banks or escape. No GC, unwinding, failure or fallback
+inside this entry. A language None or Err is a successful value. Read the
+area only on return. An unsupported shape keeps the ordinary route.
+Account for the area in the native stack bound. Only when needed, allow
+zero results in [signature import](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs#L167)
+and [call emission](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs#L926)
+without indexing a nonexistent return. Do not build this adapter for
+arithmetic already lowered to instructions.
+
+#### When can a value stay split?
+
+1. Work from the final consuming definitions after expansion. Follow
+   copies, projections and block arguments, including loop-carried values.
+   At a join align by the exact type, variant and field path. Merge the
+   discriminator and each live component on the same predecessor edges.
+   Keep inactive components unreadable. At an exposed boundary initialize
+   inactive slots to the required empty representation. A failure to
+   prove the mapping keeps the original complete value on that edge.
+2. Include component producers in both [early exits](../crates/kagari-codegen/src/compact/graph/inline.rs#L272)
+   of the existing graph edit, even at inline depth zero. The current
+   [candidate test](../crates/kagari-codegen/src/compact/graph/escape.rs#L43)
+   only sees object and array producers. Share the operand walk and
+   [enum projections](../crates/kagari-exec/src/jit.rs#L1043) without
+   building object alias sets for pure values. Keep the installed
+   primitive's [call poll](../crates/kagari-codegen/src/compact/graph.rs#L64)
+   and [window retirement](../crates/kagari-exec/src/jit.rs#L516) exactly
+   once. If the primitive disappears, use the existing poll and window
+   release at their original points. Validate the replacement
+   against the original call, including component order, dominance, guards,
+   displaced polls and exact PC. A matching register type cannot distinguish
+   a tag from a payload. Revisit affected users when an expansion is
+   withdrawn. Keep the immutable fallback intact. On budget exhaustion
+   discard the optional edit. No permanent per-value side table or extra
+   whole-program pass.
+3. An ordinary shared object needs the [existing identity proof](../crates/kagari-codegen/src/compact/graph/escape.rs#L28).
+   Use [sinking](../crates/kagari-codegen/src/compact/graph/escape/sink.rs#L70)
+   only at a legal point dominating every surviving identity use.
+   All aliases see the same object and prior mutations. A value struct
+   instead preserves its snapshot and any shared referents. Never merge
+   distinct object identities or copy a mutable referent to make a value
+   appear private. For both pure values and shared objects, decline
+   when a required allocation would move across an observable fault,
+   mutation, unknown call or loop. For example, an allocating wide
+   Some cannot be delayed past a side-effecting fallback without
+   proving that the allocation disappears or its ordering is preserved.
+4. Every active reference must have a real traced home at collection.
+   A register, a [component copy](../crates/kagari-runtime/src/vm/aggregate/value.rs#L17)
+   or a Rust local is insufficient. Retain source roots and the old
+   destination until all fallible preparation succeeds. For required
+   nested allocations use the existing [charge and pack](../crates/kagari-runtime/src/vm/frame/boundary.rs#L124)
+   path. Check Host retention and heap limits, publish required frames,
+   then commit the whole destination without a safepoint. Clear surplus
+   roots and renew invalidated bases. On failure publish no partial result.
+   Do not replay a committed edit, such as [removing a Vec element](spec/value-semantics.md#acceptance-examples).
+5. A surviving call keeps the existing target selection, dependencies,
+   capacity, cancellation, trap and cleanup contract. Distinguish data
+   tags, execution status and the public group completion marker. Keep
+   the existing checked exit for malformed results. On reload use the
+   producing lease and actual destination. Preserve ordinary current calls
+   and retained providers. Convert before the transfer when necessary.
+   Keep unsupported offline, observer and suspended routes on their checked
+   paths. No general virtual frames or new deoptimization machinery.
+
+#### References and design checks
+
+- [Rust 1.90 codegen](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_codegen_ssa/src/mir/rvalue.rs#L939-L948)
+  and [LLVM 20.1 overflow intrinsics](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.0/llvm/docs/LangRef.rst#L16342-L16378)
+  separate the arithmetic pair from the operation consuming it. Kagari
+  supplies its own provider proof and arithmetic policy.
+- [Graal 25.0.1 partial escape](https://github.com/oracle/graal/blob/vm-25.0.1/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeClosure.java#L288-L304)
+  materializes at an observing use. Kagari can do this only within its
+  existing recovery, identity and effect model. The [layout precedents](#reference-mechanisms)
+  cover platform return areas and managed roots.
+
+A standalone Rust 1.100.1 x86-64 Windows MSVC design check compared all
+131,072 signed and unsigned 8-bit operand pairs against widened addition,
+checked and overflowing results and a constant fallback. A separate typed
+C call wrote presence and u64 payload into two guarded words for powers
+0⁰, MAX¹, MAX², 0¹, 2⁶³ and 2⁶⁴. The caller mapped both ordinal orders
+and distinguished Some(0) from None. All checks passed. These
+are feasibility checks, without Kagari integration or timing claims.
+
 ### Selection algorithm
 
 1. Instantiate fields from checked declarations. Follow only inline
@@ -452,13 +731,12 @@ An execution component is one independently held scalar or managed word.
 Keep the two existing banks. Do not widen every local, argument or array
 element to the largest supported value. The portable
 [ResultSlot](../crates/kagari-bytecode/src/word.rs) names one logical
-result. In the P0-2 single-slot baseline,
-[Returned](../crates/kagari-runtime/src/vm.rs) carries Unit,
-one scalar or one canonical reference. A complete component result
-travels in [Reply::Components](../crates/kagari-runtime/src/vm/jit.rs)
-until a VM or heap boundary requires materialization. The group must
-survive calls, branch joins and spills. A parked VM frame holds the
-canonical value.
+result. [Returned](../crates/kagari-runtime/src/vm.rs) carries Unit,
+one scalar or one canonical reference. A compatible synchronous handoff
+can use [Reply::Components](../crates/kagari-runtime/src/vm/call.rs#L19).
+Keep the group through calls, branch joins and spills where supported.
+A parked VM frame holds its complete canonical value, including any
+mapped component spans.
 
 For instance, a native caller of `find` can reserve two scalar slots at
 `s` and `s + 1`. The callee writes the tag and payload for `Some`, or

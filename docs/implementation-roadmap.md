@@ -3211,8 +3211,10 @@ Full-workspace tests and platform matrices remain CI-only.
 ## Value layout and allocation
 
 At 24, [NI08](native-execution-architecture-design.md#later-intrinsic-work)
-uses the existing value layout work for consumed Option, Result and pair
-values. Feed the escaping controls into 25–26. Keep the original
+applies [one result model](value-layout-design.md#one-value-across-native-and-script)
+to Native and Script calls. Verify component handoff, scalar replacement
+and delayed materialization with the [NI08 controls](native-runtime-workloads-plan.md#ni08-value-flow-and-deletion-gates).
+Feed the escaping controls into 25–26. Keep the original
 benchmarks alongside the [VL5 controls](value-layout-design.md#compact-layout-and-replacement-acceptance).
 
 The [value layout design](#general-value-layout) covers enums, tuples,

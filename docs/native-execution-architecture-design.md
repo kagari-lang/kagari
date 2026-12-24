@@ -179,6 +179,361 @@ Check this example in both source and stripped builds with inlining allowed
 and deliberately declined. Compare the actual loop, call, root stores and
 fault paths against the same legal hand-written CLIF computation.
 
+### JIT execution cost model
+
+**Target design.** Apply [proof ownership](#semantic-facts-and-proof-ownership)
+to the work left on each executable path. The [workload review](native-runtime-workloads-plan.md#jit-performance-priorities)
+owns the measurements and decisions. The existing NA05 sequence and
+[scorecard](#scorecard) still govern delivery.
+
+#### Count the work that survives
+
+Compare identical verified inputs, selections, limits and results. Start with
+the smallest **legal** implementation of one operation, including observable
+effects. Compare its generated code to the actual hit, miss and failure paths.
+For a loop over a million values, one installation lookup, one lookup per
+activation and one per element are three different designs.
+
+For a controlled change estimate the execution difference as
+
+```text
+saving ≈ Σ [(old count − new count) × old unit cost
+           + new count × (old unit cost − new unit cost)] + residual
+```
+
+Use mutually exclusive work or exclusive times. Count useful computation and
+memory access, calls and staging, physical allocation and initialization,
+collection, and remaining management work such as resolution and publication.
+A call's own cost excludes its callee. A leaf miss can pay both a probe and
+a full operation. Never add an inclusive profile share to a child cost.
+Report interactions with layout, locality, GC and measurement noise in the
+residual. Unknown unit costs stay unknown. Measure end-to-end time separately.
+
+Track compilation, first entry, adoption, warmed execution and retained
+memory separately. Moving work to linking can trade millions of queries
+for a full-image copy on every patch. Require costs proportional to the
+affected input and dependencies. Use temporary probes and final code
+inspection. This model adds no runtime accounting or optimization score.
+
+#### When can a check disappear?
+
+For each candidate name the exact value or resource, producer, consumers,
+invalidators and behavior on failure. A previous check covers a use only if
+it establishes the same predicate on every incoming path, for the same
+subject, authority and lifetime. Preserve the original fault and effect order.
+A check on an untaken branch must not become a new failure at entry.
+
+| Situation | Decision | Example |
+| --- | --- | --- |
+| Independent input or changed contract | Validate at its owner. Verify affected output after a transformation. | [Compact verification](architecture.md#compact-verification-boundary), installed provider authorization and [actual returned PC](../crates/kagari-runtime/src/vm/jit.rs#L510) each see distinct inputs. |
+| Same immutable answer discarded between stages | Pass the checked result to its last consumer. Remove the second query and obsolete representation together. | The linker [selects an Ordering layout](../crates/kagari-runtime/src/code/compiled.rs#L517). The leaf [matches it again](../crates/kagari-runtime/src/vm/jit.rs#L879) after a slot lookup. |
+| Same fact valid for a shorter interval | Reuse inside that interval. Reacquire only facts invalidated at the boundary. | During [pending publication](architecture/runtime/calls.md#same-image-machine-calls) one pinned child body becomes the next caller. End the borrow before a callback. |
+| Mutable answer or different predicate | Keep the guard or use an existing sufficient proof at that point. | A known closure tag does not establish a live actor binding. Ordinary field storage cannot prove transitive capture retention. Remaining machine stack differs from bank capacity. |
+| Resource use vanishes | Remove the associated bookkeeping only if all its obligations vanish. | A scalarized temporary needs no object slot. Captured roots, required polls, fault sites and observable Host checks can survive. |
+
+Distinguish repeated validation from representation conversion, resource
+admission and real semantic work. Matching a fixed operation again wastes
+work even if it never rejects anything. A check that never failed in a
+benchmark may still be the only protection on another legal input.
+Keep independent test oracles and checked paths for untrusted values.
+
+#### Target execution paths
+
+1. **Bind stable operations once.** Preserve the verifier's operand facts
+   and the linker's actual provider, layout and result in the existing
+   [installed operation](../crates/kagari-exec/src/jit.rs#L709). Lower simple
+   work directly. Use the [general Native call design](#general-native-calls)
+   for surviving Rust calls.
+   Narrow its ABI only for measured traffic.
+   Share the checked Runtime implementation for misses. Never promote an
+   installation fact to portable KBC or embed a pointer into a mutable actor.
+2. **Keep physical calls usable.** Use the existing shared graph and
+   [handoff](../crates/kagari-codegen/src/compact/physical/call.rs).
+   An expansion refusal preserves a callable edge. Prefer a valid private
+   direct call, then a compatible checked indirect target where available.
+   Enter Runtime for actual selection, admission or unsupported execution.
+   A budget may limit emitted arms. It supplies no authority to change the
+   target or assume an incompatible ABI. Preserve
+   [current and retained selection](spec/module-activation.md#live-installations-and-call-selection).
+3. **Materialize only observable identities.** Keep proven private fields
+   in SSA. After any expansion retry re-evaluate the final consuming uses.
+   At an escaping use preserve one shared identity and all required effects.
+   If a legal materialization point cannot be proved, retain the original
+   producer. For eligible small allocations reuse the heap's class,
+   active word and checked charge. Keep large objects, refill, metadata
+   growth and collection at their owner.
+4. **Publish only what the next observer needs.** Use existing
+   [guards and effects](../crates/kagari-codegen/src/compact/guards.rs#L255),
+   liveness, pending sites and physical banks. A pure private edge needs its
+   ABI inputs and applicable polls and stack checks. A non-collecting helper
+   borrows valid inputs. Its miss may still require a complete recovery path.
+   Follow the [JIT ABI](spec/jit.md#runtime-abi-and-safepoints). Initialize
+   physical root locals before entry. Put required live roots in the bank
+   before a framed child, collecting or stateful operation, cold poll hook,
+   fault or public return. Before GC, reentry or error inspection publish
+   pending frames in order. Renew bank bases and continuation values after
+   a successful stateful transfer. Never carry an interior pointer across it.
+
+Only an ordinary miss before commitment can retry the original operation.
+A sticky panic or reentry failure stops execution even if the helper
+returned the same sentinel as a miss. A committed store, Guard acquisition
+or Host call must never replay.
+
+For example, evaluate the receiver and offsets of `s.slice(i, i+1)` once.
+Preserve checked arithmetic and the original call poll even on an ASCII
+hit. With cancellation enabled, a clear flag needs no root or frame write
+for the [poll](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs#L949).
+An eligible one-byte hit can return a shared literal without a slot lookup
+or heap charge. Defer only proven redundant argument copies to the miss.
+Protect already staged values and retire the consumed window on success.
+A bounded heap or invalid offset takes the original checked operation with
+the same evaluated inputs, PC, live receiver and pending ancestors.
+
+For shared closures keep the actor's binding test. A matching live
+binding needs no owner lookup or temporary lease clone. Resolve the
+owner for registration. Re-read the binding after collection. A conflicting
+old selection keeps its own lease. An ordinary inner call still selects
+the current implementation.
+
+#### Implementation precedents and limits
+
+| Reference | Mechanism adopted and boundary |
+| --- | --- |
+| [OpenJDK 21+35 C2](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/library_call.cpp#L232-L240) | Select intrinsics by resolved identity. Kagari's installation owns the provider proof and the checked fallback. |
+| [Go 1.24 inliner](https://github.com/golang/go/blob/go1.24.0/src/cmd/compile/internal/inline/inl.go#L501-L510) and [allocator](https://github.com/golang/go/blob/go1.24.0/src/runtime/malloc.go#L881-L900) | Account for residual calls and consume readily available slots before refill. Kagari retains its own frame recovery, actor limits and non-collecting reservation rules. |
+| [Graal 25.0.1 partial escape](https://github.com/oracle/graal/blob/vm-25.0.1/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeClosure.java#L501-L518) | Identify the use requiring materialization. Reuse Kagari's existing prefix and sinking proofs within their effect limits. |
+| [HotSpot 21+35 JVMState](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/callnode.cpp#L243-L257) | Recovery needs method, location, caller and value state. Kagari keeps the physical residual call when this state is unavailable. General deoptimization is outside this design. |
+
+Implement these decisions in the existing linker, shared graph, backend and
+Runtime. No new proof registry, dispatch cache, policy interpreter or parallel
+frame representation. A proposal for any of them needs a measured failure
+of the existing owner and a concrete lifetime and removal decision.
+
+### General Native calls
+
+**Target for JB2, extending [NI07](#ni07-scalar-math).** Adding an
+approved function with a supported signature should change only its
+definition and registration. The optimizer and backends need no function
+names. Keep one ordinary Native import, one installed selection and one
+implementation of the computation. A Rust call can survive in the
+machine code without entering the VM. Inlining it is a separate decision.
+
+For example, [Std](../crates/kagari-stdlib/src/math.rs#L95) binds
+`sin` to a closed operation and `asin` to an ordinary Rust function.
+The latter goes through [a captured thunk](../crates/kagari-runtime/src/native/binding/scalar.rs#L43)
+even when the function captures nothing. On an eligible installation both
+should reduce to the same sequence for `x: f64`.
+
+```text
+evaluate x once → required call poll → C call with f64 → f64 in SSA
+```
+
+The library math still executes. There is no per-call import lookup,
+outgoing bank materialization for this operation, dynamic callback, heap
+borrow or result object. The cold poll can still publish state. In contrast,
+`gcd(i64::MIN, 0)` must report a [specific fault](../crates/kagari-stdlib/src/math/integer.rs#L21)
+and `s.slice(i, j)` may allocate. Both need more than a scalar return.
+
+Apply the [same value model as Script](value-layout-design.md#one-value-across-native-and-script)
+before choosing any physical ABI. A computation that produces several
+components can disappear into its consumer. A surviving Rust leaf uses
+the scalar contract below or a [caller-owned result area](value-layout-design.md#physical-returns-and-materialization)
+for an eligible group. Keep result layout separate from permission to
+execute without Runtime. No Rust ABI type appears in Compact.
+
+#### How much of the library fits?
+
+At `7b13bf7ef` count lines matching `^\s*(?:pub )?native fn (\w+)` in
+[Core and Alloc](../library/core/) and [Std](../library/std/) including
+private declarations and each numeric width. Comparing multisets of file
+stem and name to module and name in the [Core map](../crates/kagari-core-image/core.map)
+and [Std maps](../crates/kagari-stdlib/image/) accounts for 476 plus the
+six private range endpoints. This is a coverage check only. The
+[earlier census](#standard-library-native-calls) predates NI06.
+
+| Declarations | Current work and disposition |
+| ---: | --- |
+| 113 | 102 numeric and 11 character operations already have specialized lowering. Keep the existing instructions, tables and fault edges. |
+| 6 | Sin, cos and tan at two widths. Migrate the existing process calls without adding a transition. |
+| 95 | Review 52 other FloatMath methods, 20 [float utilities](../crates/kagari-runtime/src/native/bundled/core/numeric/float.rs), 16 [integer powers](../crates/kagari-runtime/src/native/bundled/core/numeric/utilities.rs) and seven [Unicode predicates](../crates/kagari-runtime/src/native/bundled/core/character.rs). These scalar callbacks are candidates, pending semantic and cost checks. |
+| 5 | Gcd, lcm, string capacity, repeat length and random range span can fail. Keep the checked result. |
+| 165 | 86 numeric conversions, 52 checked operations, 24 overflowing pairs and three character conversions. Follow actual Option or pair consumers under [NI08](#later-intrinsic-work). |
+| 98 | Remaining text, parsing, storage, service and internal operations include both specialized and ordinary calls. Follow the actual effect and representation. |
+
+Of 482 declarations, **101** enter the scalar call study including six
+already optimized. This says nothing about dynamic coverage. In particular,
+none of the 3,558,000 [JSON leaf attempts](jit-boundary-and-publication-tables-design.md#jb2-preserve-installed-native-operations)
+was one of these calls. Measure by actual installed operation.
+
+#### Select once at the existing boundary
+
+| What survives after linking | Execution | Existing owner |
+| --- | --- | --- |
+| A proved instruction or short sequence | Emit it directly when worthwhile, including any required trap or poll. | Existing intrinsic, memory or numeric lowering |
+| A closed computation on scalar inputs | Call its typed Rust implementation through the target C ABI. Derive the return from the selected scalar or complete root-free group. | Closed definition and existing installed operation |
+| A managed operation with a non-collecting success path | Use its resolved operands and the smallest proven helper or inline sequence. Preserve recovery for every possible miss. | [JB2 managed operations](jit-boundary-and-publication-tables-design.md#jb2-preserve-installed-native-operations) |
+| Everything else | Enter the ordinary checked provider with the original arguments, PC, owner and cleanup. | [Runtime](../crates/kagari-runtime/src/vm/native.rs#L607) |
+
+These are code generation choices. Do not add a runtime classifier,
+a second dispatch table, a permission bitset or a new bytecode. An
+instruction can replace a call only with equivalent semantics. A math
+symbol in the system library cannot stand in for the installed provider.
+
+1. **Define only closed leaves in Exec.** Generalize the existing
+   [closed math definitions](../crates/kagari-exec/src/numeric_exec/method.rs#L101).
+   A private Rust macro groups audited function items by signature. For
+   example, these rows describe three named statics.
+
+   ```text
+   (f64)      -> f64    SIN64 = f64::sin, ASIN64 = f64::asin
+   (f64, f64) -> f64    ATAN2_64 = f64::atan2
+   ```
+
+   Generate a nonzero-sized immutable static per item with private
+   construction. Derive the exact builtin signature, checked VM word
+   adapter and typed `extern "C"` entry from that row. Both adapters
+   invoke the same Rust item, whose type is checked by Rust. No captured
+   closure, public pointer constructor or exported macro accepting
+   arbitrary code. Store only a shared static reference in the installed
+   operation. Use identity of the named static if equality is needed
+   within the process. Never compare function addresses for identity.
+   Resolve the C target only during in-process lowering, e.g. via a
+   generated accessor. No unsafe `Send` or `Sync` for an erased pointer.
+   A standalone Rust 1.100.1 probe with separate definition and registration
+   crates checked typed statics, blanket registration and VM word calls
+   for f64 sin, f32 asin and binary f64 atan2. It covered signed zero,
+   malformed f32 words and argument order. It did not exercise the JIT.
+2. **Register the selected definition once.** Implement the private
+   `IntoOperation<Leaf>` for `&'static Leaf`. This reuses the existing
+   [module registration](../crates/kagari-runtime/src/native/bundled.rs#L142)
+   without another factory or a new arity implementation.
+   For example, `m.method(header, "asin", &ASIN64)` replaces the ordinary
+   binding. Keep selectors, feature selection and import ownership in
+   Core or Std. Do not synthesize registrations by scanning Exec.
+   Reuse `Operation::exact`. Single scalar replies use `NativeInvoker::Scalar`
+   and one new `ScalarPrimitive` case. No parallel `Bound` thunk for the same item.
+   For optional Std keep unselected definitions unreferenced and check
+   the stripped Core-only build. Do not pull Std into Runtime.
+3. **Admit through the existing [linker](../crates/kagari-runtime/src/native/binding/link.rs).**
+   Enforce concrete provider identity, substitution, receiver mode,
+   ordered parameters, result and authority. Require a closed application
+   without callbacks, Host policy, managed storage or adaptation. Enforce
+   [direct scalar admission](../crates/kagari-runtime/src/code/native.rs#L455)
+   for the scalar route. Preserve the exact aggregate result for
+   [component producers](value-layout-design.md#connect-the-existing-producers).
+   Keep a valid adapted registration on its ordinary adapter from the
+   outset. An invalid import or adapter remains a link error. Never use
+   failed authorization as a reason to invoke an alternative implementation.
+4. **Consume the selection.** For a scalar, the [VM transfer](../crates/kagari-runtime/src/vm/native/transfer.rs#L89)
+   and [ordinary selected call](../crates/kagari-runtime/src/vm/native.rs#L623)
+   use the same scalar evaluator. [Projection](../crates/kagari-runtime/src/code/compiled.rs#L425)
+   maps the same definition to a single case of `InstalledOp::Intrinsic`.
+   Preserve its existing destination renaming, argument snapshot, call PC,
+   effects and general entry. No per-function IR variants. A local effect
+   alone never licenses moving, speculating or deleting the call or its poll.
+
+#### Scalar call contract
+
+Admit only bounded computation with one direct scalar output and no
+observable side effects or failure on valid inputs. This gives no proof of
+bitwise repeatability. [Extended math](spec/value-semantics.md#precision-and-implementation-references)
+can vary even within a process. Do not merge calls, fold them, introduce
+implicit FMA or reassociate operations on this evidence.
+Review the transitive implementation
+including platform library calls, stack use and arithmetic in debug and
+release. Exclude allocation, handles, reliance on mutable provider state,
+blocking, locks, callbacks, reentry, suspension and any possible unwind.
+A noncapturing function can still read a global or panic. The ordinary
+`Fn` adapter keeps its contract. A panic escaping a non-unwinding Rust
+[ABI can abort the process](https://doc.rust-lang.org/reference/items/functions.html).
+A potentially panicking provider stays behind the existing panic boundary.
+Do not add a panic sentinel to the scalar result. All bits can be data.
+
+Use the [exact builtin and bank mapping](../crates/kagari-exec/src/abi/representation.rs#L34).
+Different semantic types can share a physical slot. The generated VM
+adapter consumes only the linked prefix of the live words. Decode each
+word once under the existing `valid_scalar_bits` contract. Where conversion
+itself validates the word, use that result. Exec owns any shared pure
+word conversions. The [Runtime scalar codec](../crates/kagari-runtime/src/scalar.rs)
+keeps its embedding traits and Runtime maps a failed decode to
+`InvalidScalar`. Exec has no dependency on Runtime. Carry canonical,
+typed SSA values into the JIT call.
+
+| Logical scalar | Private C carrier on supported targets |
+| --- | --- |
+| f32, f64 | Corresponding float, preserving width, signed zero and the operation's NaN and bit semantics |
+| i8, i16, i32 and u8, u16, u32 | Sign- or zero-extended to i32 or u32. Restore the exact destination representation on return. |
+| i64, u64 | Same width and signedness, including the high bit |
+| bool, char | Canonical u32, never a Rust bool or char at the FFI boundary. Require 0 or 1 or a valid Unicode scalar respectively. |
+
+For example, `is_finite(f64)` returns a canonical C u32, reduced to
+[SSA I8](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs#L49)
+for bool. A logical u32 result instead zero-extends to SSA I64.
+Use one mapping to generate wrapper types and import the corresponding
+machine types. Never transmute the Rust ABI. Avoid a universal word array
+or conversion of every floating argument to integer bits. Implement
+only carriers with consumers. Where validity of a narrowed or character
+input cannot be established, retain the checked adapter. Never truncate
+invalid input, construct an unchecked character or silently substitute a
+default. Exclude Unit, aggregate, reference and hidden result conventions.
+
+For each installed site, [read the evaluated operands](../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs#L9)
+in order, including an instance receiver. Derive the output from the
+**result**, never the first input. At emission check the actual transformed
+operand count, physical types and destination. Generalize the
+[signature helper](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs#L167)
+from a const-length array to an iterator input (`IntoIterator`) so existing
+arrays and the derived parameter sequence share one implementation.
+[Invoke](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs#L926)
+the selected entry, then retire the staged window once. Account for
+clobbers, stack alignment and outgoing area in the generated frame.
+Only admit leaves whose transitive stack use fits the
+[existing Rust helper margin](../crates/kagari-runtime/src/vm/jit.rs#L68).
+Keep native stack admission. No Rust stack borrow, GC-visible
+argument or pointer into a bank crosses this edge. A missing target ABI
+keeps the ordinary call before specialization. A malformed transformed
+site must fail compilation before execution.
+
+#### Permission and lifetime
+
+- Keep the [entry and call rules](spec/jit.md#runtime-abi-and-safepoints).
+  The VM retains cancellation before and after the scalar transfer,
+  argument cleanup and fault ordering. The installed JIT keeps the
+  original call poll, including its cold publication path. The general
+  entry replays the original call at its word PC before any leaf runs.
+  A scalar leaf has no miss after entry. No second call on failure.
+- Process lifetime protects code memory only. Reuse the installed
+  scalar proof on an optimized path only while the exact binding remains
+  authorized. [Patches share admitted imports](../crates/kagari-runtime/src/code/native.rs#L77).
+  A retained or rebound expansion may use a pure scalar operation under
+  that same immutable selection proof. It gets no new permission to borrow
+  the actor. Missing proof means the original checked call. Keep the
+  [active-only rules for managed helpers](jit-boundary-and-publication-tables-design.md#safety-boundaries).
+  Preserve current inner calls, retained providers, invalidation, stale
+  worker rejection and atomic adoption. No per-element epoch check.
+- **Exclude process calls at [offline selection](../crates/kagari-runtime/src/native/binding/link.rs#L89).**
+  Today it accepts exact Core scalar adapters. Adding a Core leaf without
+  filtering it there could turn a legal call into an unsupported offline
+  body. Keep the ordinary import for offline Cranelift and LLVM, including
+  Core. Preserve other portable operations. Keep a defensive backend
+  rejection for a leaked process target. Never persist a pointer, key or
+  authorization in KBC, maps, serialized caches or object files.
+
+#### Precedents for the boundary
+
+- [V8 12.4.254.21 Fast API](https://github.com/v8/v8/blob/12.4.254.21/include/v8-fast-api-calls.h#L4-L48)
+  derives a [signature from a typed function](https://github.com/v8/v8/blob/12.4.254.21/include/v8-fast-api-calls.h#L501-L516)
+  and restricts allocation and reentry. Kagari already has typed imports.
+  Keep fallback for genuine misses before commitment, with no generic
+  fast/slow pair or fallback argument for total scalar functions.
+- [OpenJDK 21+35 C2](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/library_call.cpp#L1655-L1664)
+  can call an external math target as a leaf. Kagari retains its actual
+  provider and exact numeric policy, including parity and endpoint rules.
+- [.NET 9 SuppressGCTransition](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.suppressgctransitionattribute?view=net-9.0#remarks)
+  restricts transition elision to short nonblocking calls without exceptions
+  or callbacks. Keep this review internal. Kagari's actor GC and cancellation
+  contract determine eligibility. Do not import a timing cutoff or user flag.
+
 ### Implementation freedom and limits
 
 The required outcomes and [semantic guarantees](#product-decisions) are
@@ -1459,8 +1814,8 @@ Full backend and platform coverage remains with CI.
 
 | Phase | Integration and decision |
 | --- | --- |
-| **NI07 · After 04** | [Measured scalar math](#ni07-scalar-math) uses closed installed leaves in VM and JIT. Keep effectful services and offline Std calls on their Runtime paths. |
-| **NI08 · Steps 24–26** | Follow checked_add through unwrap_or, overflowing pairs and iterator results. Eliminate proven nonescaping temporaries through [value layout](implementation-roadmap.md#value-layout-and-allocation). Measure escaping controls separately. Recheck VL5 controls without introducing a Native-only representation. |
+| **NI07 · After 04** | [Measured scalar math](#ni07-scalar-math) uses closed installed leaves in VM and JIT. Extend the [scalar call contract](#scalar-call-contract) under [JB2](native-runtime-workloads-plan.md#jit-performance-priorities). Keep effectful services and offline process calls on their Runtime paths. |
+| **NI08 · Steps 24–26** | Use [one result model](value-layout-design.md#one-value-across-native-and-script) for Native and Script. Follow [producer and consumer controls](native-runtime-workloads-plan.md#ni08-value-flow-and-deletion-gates) through actual calls and storage. Recheck VL5 without introducing a Native-only representation. |
 | **NI09 · Alongside 28** | Evaluate ordinary cross-function AOT expansion separately from NI02. Compare static and reloadable builds. Preserve [current inner calls](spec/module-activation.md#live-installations-and-call-selection) from retained closures, Futures and admitted frames. Include a changed callee and an unrelated update. Keep rebindable edges wherever assumptions can expire. |
 | **NI10 · At 30** | Recheck integrated execution, build costs, memory and reload. When the demo repository is available, pin its revision and inputs for ray-craft (pixel math), planck-2d and neon-pinball (physics), arena-sim (concurrent ticks) and mini-sql (text and allocation). Report external coverage separately from repository controls. |
 

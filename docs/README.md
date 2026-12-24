@@ -192,6 +192,11 @@ work and acceptance criteria.
 - [Native compilation and managed execution](jit-v2-architecture-design.md)
   records the compiler review, proof ownership, ABI, GC and reload experiments. [Historical JIT controls](jit-v2-architecture-design.md#jv07-final-evidence)
   retain their original scope.
+- The [JIT execution cost model](native-execution-architecture-design.md#jit-execution-cost-model)
+  defines when work can disappear. The [workload plan](native-runtime-workloads-plan.md#jit-performance-priorities)
+  prioritizes findings from the [boundary review](jit-boundary-and-publication-tables-design.md)
+  and [inlining and ABI review](jit-inlining-escape-and-call-abi-design.md).
+
 - [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
   Reloadable builds with the managed Runtime, trusted deployment and
   compiler-free hosts. LA00–LA09 own LLVM implementation and acceptance.
