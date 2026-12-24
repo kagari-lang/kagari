@@ -297,6 +297,7 @@ fn string_len(text: &str) -> Result<u32, Fault> {
 #[cfg(test)]
 mod tests {
     use kagari_base::cancellation::CancellationToken;
+    use std::sync::Arc;
 
     use crate::{
         code::{
@@ -342,6 +343,8 @@ mod tests {
         let count = super::PART_BATCH + 1;
         let literal = StringLiteralPool::default().intern(&text).unwrap();
         let separator = StringLiteralPool::default().intern("|").unwrap();
+        let literals = Arc::from([literal.clone(), separator.clone()]);
+        heap.lease_literals(&literals).unwrap();
         // SAFETY: all parts are protected by the retained literal lease.
         let parts = unsafe {
             heap.init_array(
@@ -386,6 +389,9 @@ mod tests {
         let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         let text = "魏".repeat(2049);
         let literal = StringLiteralPool::default().intern(&text).unwrap();
+        vm.heap
+            .lease_literals(&Arc::from([literal.clone()]))
+            .unwrap();
         // SAFETY: the literal is leased throughout, and the VM bank will root
         // the array at every safepoint.
         let parts = unsafe {

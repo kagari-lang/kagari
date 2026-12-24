@@ -22,7 +22,7 @@ state before invoking Rust destruction. See [managed graph and access](spec/runt
 
 ## Target and evidence
 
-**Design for [W6](native-runtime-workloads-plan.md#w6-evaluate-young-collections-in-na07).**
+**Design for [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc).**
 The shipped [collector](../crates/kagari-runtime/src/heap.rs) still performs
 synchronous full collections. The following design and gates describe proposed
 work. Activation depends on correctness, throughput, memory and latency evidence.
@@ -492,7 +492,7 @@ of an earlier dirty log.
 ## Implementation and acceptance
 
 These checkpoints build one model. Keep measurements and unresolved gates
-in [W6](native-runtime-workloads-plan.md#w6-evaluate-young-collections-in-na07).
+in [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc).
 Use the same programs, KBC, backend flags, heap limits, affinity and warmup
 on both sides. Record machine load, toolchain, feature set, cache state,
 process and pause counts, paired variation, retained and peak bytes, and

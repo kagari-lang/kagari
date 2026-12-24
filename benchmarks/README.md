@@ -961,6 +961,60 @@ Other groups are standalone probes. Use `--` before probe arguments:
 - `architecture` and `foundation` are fixed SDK measurements. Use `run` with
   no extra arguments; neither has a `check` mode.
 
+### GC frames
+
+Use [gc_frames.py](tools/gc_frames.py) with saved `kagari-bench` executables.
+Run these commands at each revision, substituting the label for A. Pair two
+ordinary workers for throughput and two timer workers for pause comparisons.
+
+```sh
+mkdir -p target/gc
+cargo build --locked --release -p kagari-bench
+cp target/release/kagari-bench target/gc/A
+cargo build --locked --release -p kagari-bench --features gc-stats
+cp target/release/kagari-bench target/gc/A-time
+uv run python benchmarks/tools/gc_frames.py target/gc/A jit graph 8 1024 16384 --compare target/gc/B
+uv run python benchmarks/tools/gc_frames.py target/gc/A-time jit graph 150 1024 16384 --compare target/gc/B-time --frames 310000 --warmups 2048
+uv run python benchmarks/tools/gc_frames.py target/gc/A jit links 1 65536 65536 --warmups 0 --frames 1024
+uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --warmups 512
+```
+
+- [Graph](suites/gc/graph.kgr) takes resident MiB at 24 bytes per node
+  (16-byte leaf plus array slot on 64-bit hosts), ring slots and new nodes per
+  frame. Keep the exact node count across layout changes. Vary the ring
+  size independently for survival. Zero resident MiB isolates churn.
+  `links` takes the same resident input, a parent count and writes per
+  frame. It primes collection with all parents rooted. Time first and
+  repeated overwrites separately. Both check every final slot and alias.
+  Use a new KBC for each input revision. The driver shares it within a run.
+- [Arena](suites/gc/arena.kgr) takes actors, players per actor and reload
+  interval in measured frames (zero disables reload). A saved closure
+  captures the original bonus and calls the current power function. Check
+  every actor's score against Rust after each timed frame. Both workers
+  compile the same saved copy of the source. Source reload
+  includes preparation and publication outside the timer. The first
+  call after publication includes adoption.
+- Probe eager JIT frame counts in a separate process. Run fresh serial
+  processes in alternating order. Include zero-GC frames
+  and every stop in a frame. The runner saves raw samples, hashes, per-run
+  and pooled statistics under `target/bench/runs`. Times are ns, ratios
+  compare total frame time for ordinary workers or total GC time for timer
+  workers. Percentiles use nearest rank with
+  at least 20 observations in the corresponding upper tail. macOS peak
+  RSS includes installation, actor setup and worker buffers.
+- `gc-stats` writes one row per committed stop after reading the clock.
+  Aborted traces provide no sample. Its fields
+  are kind, stop, root preparation and scan, edge traversal, weak processing
+  including finalizers, sweep, bytes before and after, root slots, edge slots,
+  revisited slots and page backing bytes. Revisit counts require a separate
+  `gc-stats,jit-dump` build. Its extra `GC_SURVIVORS` row counts all survivors,
+  fresh survivors and allocations since the previous full collection. Use
+  that build only for work counts. `KAGARI_JIT_METRICS=1` adds allocation
+  counts including direct JIT slots. Repeat official AWFY with the same
+  precompiled KBC and the [existing pair runner](tools/awfy_pair.py).
+  See the [collector comparison](../docs/native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
+  for inputs, conditions, phase boundaries and known limitations.
+
 ## Standard library
 
 ```sh

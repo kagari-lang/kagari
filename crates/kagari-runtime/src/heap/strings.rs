@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+#[cfg(any(test, feature = "gc-stress"))]
+use super::storage::ShortLiteral;
 use super::{
     GcError, GcHeap, GcSlot,
     page::{Classes, SLOT_SIZES},
@@ -178,6 +180,8 @@ impl GcHeap {
         self.literals.growth >= self.next_threshold
     }
 
+    /// Attach the table before publishing its slots to this heap. A literal
+    /// that escapes the image needs an actor-owned lease across collections.
     pub(crate) fn lease_literals(&mut self, literals: &Arc<[Literal]>) -> Result<(), GcError> {
         let LoadedLiterals {
             tables,
@@ -213,6 +217,14 @@ impl GcHeap {
 }
 
 impl LoadedLiterals {
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) fn owns(&self, ptr: GcPtr) -> bool {
+        self.leaves
+            .get(&ptr)
+            .is_some_and(|(literal, _)| literal.slot() == GcSlot::from_ptr(ptr))
+            || ShortLiteral::owns(ptr)
+    }
+
     pub(super) fn clear_marks(&mut self) {
         for (_, marked) in self.leaves.values_mut() {
             *marked = false;

@@ -1,3 +1,5 @@
+#[cfg(any(test, feature = "gc-stress"))]
+use std::ptr;
 use std::{collections::HashMap, sync::Arc};
 
 use kagari_exec::abi::representation::SlotBank;
@@ -8,6 +10,8 @@ use crate::{
     vm::driver::TaskOrigin,
 };
 
+#[cfg(any(test, feature = "gc-stress"))]
+use super::verify::{Owner, Owners};
 use super::{GcError, GcHeap, GcSlot, ObjectLayout};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +39,33 @@ enum Awaitable {
 /// cold Future captures and cached Task reference results.
 #[derive(Default)]
 pub(super) struct FutureTable(HashMap<GcSlot, Awaitable>);
+
+#[cfg(any(test, feature = "gc-stress"))]
+impl FutureTable {
+    pub(super) fn check_owners(&self, owners: &mut Owners) {
+        for (&slot, entry) in &self.0 {
+            let id = match entry {
+                Awaitable::Script {
+                    lease,
+                    body,
+                    admission,
+                } => Owner::Script {
+                    lease: Arc::as_ptr(lease).addr(),
+                    body: body.index(),
+                    queued: *admission == ScriptAdmission::Queued,
+                },
+                // The result descriptor lives inside the shared pending state.
+                Awaitable::Pending(pending) => {
+                    Owner::Pending(ptr::from_ref(pending.result()).addr())
+                }
+                Awaitable::Pair { plan, .. } => Owner::Pair(Arc::as_ptr(plan).addr()),
+                Awaitable::Task(task) => Owner::Task(Arc::as_ptr(task).addr()),
+                Awaitable::Scope(scope) => Owner::Scope(scope.actor.as_ptr().addr(), scope.id),
+            };
+            assert!(owners.insert(slot, id).is_none());
+        }
+    }
+}
 
 impl FutureTable {
     fn reserve(&mut self) -> Result<(), GcError> {

@@ -18356,7 +18356,10 @@ provider contracts and source anchors.
 
 ### Heap allocation and idle actor footprint
 
-Run the ignored Runtime release probes independently with one test thread.
+RE04 ran the ignored Runtime release probes independently with one test thread.
+Since [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
+the heap test checks reachability and the [frame runner](../benchmarks/README.md#gc-frames)
+owns pause measurements.
 `heap_stress` allocates 100 chains of 4,096 nodes, traces a surviving half-chain
 per round, checks its content and clears all nodes on the last sweep.
 `idle_actor_rss` creates 50,000 actors of one shared immutable program with no

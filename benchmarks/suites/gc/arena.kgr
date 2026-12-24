@@ -1,0 +1,51 @@
+use core::cmp::PartialOrd;
+
+struct Hit {
+    val damage: i32,
+}
+
+struct Fighter {
+    var energy: i32,
+    var last: Hit,
+}
+
+static var PLAYERS: [Fighter] = [];
+
+fn power() -> i32 {
+    7
+}
+
+fn handler(bonus: i32) -> fn() -> i32 {
+    || bonus + power()
+}
+
+static val SAVED: fn() -> i32 = handler(power());
+
+pub fn reset(count: u64, seed: i32) -> i32 {
+    val miss = Hit { damage: 0 };
+    val rows = [Fighter { energy: 0, last: miss }; count];
+    var i = 0u64;
+    while i < count {
+        rows[i] = Fighter { energy: (i as i32 + seed) % 101, last: miss };
+        i += 1u64;
+    }
+    PLAYERS = rows;
+    SAVED()
+}
+
+pub fn tick(pulse: i32) -> i32 {
+    val rows = PLAYERS;
+    val count = rows.len();
+    val skill = SAVED();
+    var total = 0;
+    var i = 0u64;
+    while i < count {
+        val p = rows[i];
+        val damage = (pulse + skill + p.energy + p.last.damage) % 113;
+        p.energy = (p.energy + damage) % 101;
+        p.last = Hit { damage };
+        total += damage;
+        i += 1u64;
+    }
+    total
+}

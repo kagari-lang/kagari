@@ -4,6 +4,8 @@
 use kagari_exec::layout::storage::Product;
 use std::{collections::HashMap, slice};
 
+#[cfg(any(test, feature = "gc-stress"))]
+use super::verify::{Owner, Owners};
 use super::{GcError, GcHeap, GcSlot, ObjectLayout};
 
 const OVERFLOW: u16 = u16::MAX;
@@ -18,6 +20,17 @@ pub(super) fn inline_epoch(epoch: u64) -> Option<u16> {
     reason = "Keep the per-actor field pointer-sized until the first overflowing epoch"
 )]
 pub(super) struct StructureOrigins(Option<Box<HashMap<GcSlot, u64>>>);
+
+#[cfg(any(test, feature = "gc-stress"))]
+impl StructureOrigins {
+    pub(super) fn check_owners(&self, owners: &mut Owners) {
+        if let Some(origins) = &self.0 {
+            for (&slot, &epoch) in origins.iter() {
+                assert!(owners.insert(slot, Owner::Origin(epoch)).is_none());
+            }
+        }
+    }
+}
 
 impl StructureOrigins {
     /// Discard weak entries before their storage can be reused.

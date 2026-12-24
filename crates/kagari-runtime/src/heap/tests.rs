@@ -36,65 +36,32 @@ use super::{
     strings::StringLiteralPool,
 };
 
-#[cfg(feature = "gc-stress")]
 #[test]
-#[should_panic(expected = "GC stress: missing published root")]
-fn stress_detects_missing_root_occupancy() {
-    let mut heap = GcHeap::new();
-    let slot = heap.alloc_leaf(0, &[1]).unwrap();
-    let published = [slot.ptr().unwrap().addr()];
-    // SAFETY: simulate a missing root using only its numeric address after sweep.
-    unsafe { heap.collect(&[]) }.unwrap();
-    heap.check_occupancy(&published);
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "private release-only compact heap stress timing probe"]
+#[ignore = "repeated half-live chain stress"]
 fn heap_stress() {
-    use std::{
-        hint::black_box,
-        time::{Duration, Instant},
-    };
-
     const ROUNDS: usize = 100;
     const NODES: usize = 4096;
     let mut heap = GcHeap::new();
-    let mut allocation = Duration::ZERO;
-    let mut collection = Duration::ZERO;
     for _ in 0..ROUNDS {
         let mut head = GcSlot::NULL;
         let mut survivor = GcSlot::NULL;
-        let start = Instant::now();
         for index in 0..NODES {
             // SAFETY: head is a same-heap edge, and allocating cannot collect.
-            head = unsafe { heap.alloc(0, &[head], black_box(&[index as u64])) }.unwrap();
+            head = unsafe { heap.alloc(0, &[head], &[index as u64]) }.unwrap();
             if index == NODES / 2 - 1 {
                 survivor = head;
             }
         }
-        allocation += start.elapsed();
-        let start = Instant::now();
         // SAFETY: a live half-chain survives; all other nodes may be reclaimed.
         unsafe { heap.collect(&[survivor]) }.unwrap();
-        collection += start.elapsed();
         assert_eq!(
             unsafe { heap.scalars(survivor) }.unwrap(),
             [(NODES / 2 - 1) as u64]
         );
     }
-    let start = Instant::now();
     // SAFETY: no earlier roots are used after this final sweep.
     unsafe { heap.collect(&[]) }.unwrap();
-    let cleanup = start.elapsed();
     assert_eq!(heap.live_bytes, 0);
-    println!(
-        "heap: rounds={ROUNDS} nodes_per_round={NODES} surviving_nodes_per_round={} alloc_ns={} collect_ns={} final_collect_ns={}",
-        NODES / 2,
-        allocation.as_nanos(),
-        collection.as_nanos(),
-        cleanup.as_nanos()
-    );
 }
 
 #[test]
@@ -915,6 +882,7 @@ fn leased_literals_are_marked_without_joining_the_heap() {
     let literals = StringLiteralPool::default();
     let literal = literals.intern("κ").unwrap();
     let mut heap = GcHeap::new();
+    heap.lease_literals(&Arc::from([literal.clone()])).unwrap();
     assert!(ShortLiteral::lookup("κ").is_none());
     for (text, slot) in [
         ("κ", literal.slot()),

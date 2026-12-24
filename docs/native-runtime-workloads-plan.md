@@ -14,7 +14,7 @@ required to begin shared work.
 | W3 | Retain the existing heap decisions. Isolate Buffer wrappers at VL1. Repeat page and reservation measurements after VL3 and VL4. |
 | W4 | Compare cancellation on and off after the surviving-call and shared-effect controls. Keep required polls. |
 | W5 | Use the same escape and identity proofs as VL3. Keep one implementation in the existing shared optimizer. |
-| W6 | Evaluate young collection in NA07 only after remeasuring surviving work. |
+| W6 | **Active first.** Implement [G0–G6](#w6-generational-and-incremental-gc) before resuming W3, W5 and independent call or value optimizations. |
 
 Keep probes under ignored `target/` and official workloads unchanged.
 Run [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
@@ -2887,13 +2887,155 @@ proved interval. W5 does not cover the four nonadjacent diagonal
 intermediates or general loop-carried virtual state. Revisit only with
 evidence for a broader proof.
 
-## W6. Evaluate young collections in NA07
+## W6. Generational and incremental GC
 
 The [collector design](gc-implementation-design.md#target-and-evidence)
 owns the mutation inventory, lifetime and rollback rules and
 [G0–G6 gates](gc-implementation-design.md#implementation-and-acceptance).
-The current full collector remains active. After W3 and W5, start G0
-with matched AWFY and [sustained server load](native-execution-architecture-design.md#sustained-server-run).
+**Active first, 2026-12-24.** Start from `d59036968` with the existing
+synchronous full collector. The [server workload](native-execution-architecture-design.md#sustained-server-run)
+and AWFY supply controls. W3 and W5 can reuse these results later. Defer
+independent Native call, value carrier and scalar replacement work.
 Measure survival and dirty destinations before enabling young collections.
 Evaluate incremental marking and sweep separately against synchronous
 Major with the same Minor policy. Keep compressed references out of scope.
+
+### G0. Full collection control
+
+The [heap oracle](../crates/kagari-runtime/src/heap/verify.rs) replaces
+root-address-only stress checks. With a root pointing to a parent and
+one child, losing just the child used to pass the root check. A negative
+control now exercises that loss. Like [Go 1.24.0 checkmark](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgc.go#L979-L992),
+verify reachability separately while the actor is stopped. Gather current
+roots after release processing, use independent physical edge decoding and
+a visited set, record raw-key owners, code selections and escaped literals
+without cloning leases. Recheck occupancy, all reachable addresses before
+dereference, edges, root generations and charge. Require exact survivors on
+fresh full traces. Runtime tests and scheduled stress share this check.
+The provider still owns Native edge projection. External checks on script
+results, resource drops and JIT publication cover omissions in the inputs
+to the oracle. Do not run it in performance comparisons.
+
+**Method.** macOS 26.6.2 arm64, M1 Max, 10 logical CPUs, 32 GiB, Rust 1.100.0
+(0ef1bc386), LLVM 23.1.5, Cranelift 0.139.1, workspace Release, locked
+dependencies and default Cargo parallelism. Single-threaded driving, serial
+fresh processes, warm files, no affinity, uncontrolled competing load.
+Use [GC frames](../benchmarks/README.md#gc-frames) and full AWFY with checked
+arithmetic, cancellation off, ordinary unbounded heap, eager JIT unless
+specified. Separate compilation, linking, actor setup and warmup. Use
+ordinary workers for elapsed time and RSS, timer workers for pauses,
+separate intrusive counts for survival and repeated visits. A root slot can
+be null. Revisited edge slots count a parent scanned in the prior cycle,
+regardless of changes to its children. Keep maxima and all emergency stops.
+SHA-256 prefixes for the graph KBC and arena source are
+`27d39b09ab564dd1` and `88e07ed259b894b3`. For checked full AWFY in
+the order below they are `9c5c21cba4fe85d0`, `e0ac53582d1b8ae1`,
+`b5888bfe3fecab87`, `08cbb7da99794d75`, `04f3ea166db0927b`,
+`55b52a6fc7bd88d1` and `d843eddf189cf0dc`.
+
+The mixed case retains 8 MiB plus a 1,024-slot ring. Each frame allocates
+16,384 distinct leaves (256 KiB). Four workers × 25,000 frames after 256
+warmups gave 3,116 stops and frame GC P99 **0.849 ms** (process range
+0.846–0.850), P99.9 0.888 ms, max 3.111 ms. Keep this case for the 5×
+gate. The same churn at 150 MiB (6,553,600 distinct leaves, 157,311,008
+bytes retained in all) gave 2,064 full stops in 4 × 310,000 frames after
+2,048 warmups. Stop P50/P95/P99/max **17.781 / 18.404 / 18.930 / 24.654 ms**.
+Frame P99 was zero because fewer than 1% of frames collected. Frame P99.9
+was 17.758 ms. Trace took 80.45% and sweep 19.54% of stop time. Peak charge at
+a stop 314,622,016 bytes, timer process peak RSS 338.63 MiB. One-minute
+load averages at launch ranged from 3.68 to 13.52 after builds. No other
+project build ran during these samples. Remeasure with alternating pairs
+at each decision. These observations cannot establish another target's
+latency.
+
+Full AWFY, three warmups and seven samples. Release is the median and
+range of four fresh process medians in ms. The timer column uses a separate
+seven-sample process. The share sums timed stops over measured execution,
+including diagnostic output in the denominator. In particular many short
+collections perturb this denominator. Use the separate one-sample census
+after the same warmup for allocations and for fresh survivors divided by
+new objects in completed collection intervals. No Richards collection
+fell inside that census window. Only the timer sees its four stops.
+
+| Case | Release ms (range) | Timer ms | Stops / share | Mean root slots | Objects / bytes per call | Fresh % | Revisited % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Richards | 48.52 (48.51–48.64) | 49.33 | 4 / 0.01% | 15.0 | 3,600 / 176,000 | — | — |
+| List | 26.22 (26.09–26.57) | 27.62 | 39 / 0.04% | 29.5 | 46,501 / 1,488,016 | 0.10 | 0 |
+| DeltaBlue | 33.11 (32.92–33.20) | 34.47 | 70 / 13.92% | 48.3 | 780,388 / 25,289,936 | 27.61 | 60.95 |
+| Storage | 126.63 (125.18–127.47) | 178.15 | 7,000 / 18.73% | 57.0 | 5,462,001 / 346,432,016 | 51.30 | 0 |
+| CD | 67.46 (67.19–67.84) | 100.66 | 4,585 / 10.57% | 57.1 | 3,282,842 / 116,044,808 | 14.55 | 61.63 |
+| JSON | 165.47 (164.83–166.33) | 184.00 | 1,400 / 3.94% | 85.0 | 1,606,100 / 40,934,400 | 36.44 | 16.45 |
+| Havlak | 166.12 (160.02–170.38) | 169.10 | 446 / 26.64% | 51.6 | 6,515,946 / 262,915,728 | 24.69 | 76.76 |
+
+With no fixed graph and rings of 1 / 1,024 / 8,192 / 65,536 entries,
+fresh survival was 0.006 / 6.90 / 66.65 / 66.66% over 120 frames after 24
+warmups. Stop P99 was 1.50 / 3.75 / 19.88 / 153.46 µs (12,003 / 13,242 /
+15,996 / 2,001 stops, three workers × 4,000 frames after 256 warmups).
+At 1 / 16 / 64 MiB plus the 1,024-entry ring the stop medians were
+0.103 / 1.717 / 6.964 ms over 5,862 / 375 / 93 stops (three workers ×
+8,000 frames after 512 warmups). Use the larger 150 MiB sample for tails.
+
+**Other paths.** Four ordinary workers × 25,000 frames after 256 warmups
+gave 1.92 / 2.06 s per worker at 8 / 150 MiB, peak process RSS
+33.06 / 329.83 MiB. Median KBC install including JIT 5.18 / 5.21 ms,
+graph setup 3.30 / 61.47 ms. The 150 MiB median frame (including all stops)
+took about 53 µs for 16,384 allocations plus ring writes and loop
+work. At zero resident MiB, one ring slot, the same churn took 1.30 s.
+One-minute load ranged from 16 to 42 after builds. On a smaller 1 MiB
+case, 4,096 allocations per frame and 1,024 retained, VM / tiered JIT
+took 258.6 / 28.2 ms (three processes × 1,500 frames after 128 warmups).
+At 65,536 old field writes per frame with 1 MiB of targets, four × 1,024
+frames took 85.74–86.18 ms per worker with no collections.
+
+The [service loop](../benchmarks/examples/game_tick/README.md) with
+four actors, 128 players, 200,000 ticks and seed 271 matched Rust on all
+scores and final states. Separate 64-tick probes verified JIT frames.
+After 16,385 ticks, JIT / scoped Host tick P50 was 3.88 / 5.88 µs, P99
+4.42 / 6.50 µs, max 121 / 63 µs. A separate arena drove four actors ×
+1,024 players without / with reload every 2,000 measured frames.
+After 512 warmups, four workers × 25,000 frames gave GC P99 34.96 /
+35.17 µs (32,016 stops each). Median publication including compilation
+was 291 µs and first adopted frame 67 µs across 48 reloads on ordinary
+workers. Two longer runs of 500,000 frames each took 10.46 / 11.08 s in
+actor calls with 0 / 249 updates. RSS sampled by ps every 250 ms was
+33.4 / 34.0 MiB at first steady sample, 41.1 / 42.0 midway, 48.5 / 49.0
+at peak. The sample vector writes 15.26 MiB across each run. No excess
+growth visible at this resolution. These separate controls cover W6.
+The combined multi-generation server and reloadable DLL campaign remains
+with NA09.
+
+**Review.** The independent safety and performance reviews found that
+two join tests bypassed actor literal attachment and the previous timing
+probe included the oracle. Reproduced both join failures, attached the
+tables before publication and kept the half-chain check as untimed stress.
+Require the stopped heap and no address reuse for post-trace inspection.
+Compare the exact Arc selection, script admission and pending owners
+without extending their lifetimes. Reset counts per attempt. An injected
+mark failure and weak panic now leave exactly two roots and one edge in
+the next successful sample. The Result failure test first rejected
+`core::result` imports. Its partial foundation omitted `alloc::string`.
+Use the shared core providers and linked entries throughout, with the
+defining body's local index for the trap check. Keep all payload, failure
+and release assertions.
+
+Rechecked the full and mixed timers with setup excluded from the entry
+counter. Against the initial 18.926 / 0.883 ms P99, the repeated results
+above give 18.930 / 0.849 ms. The driver saves the exact arena source for
+both workers and distinguishes total frame time from total GC time. Its
+eager probes covered each input and two successive reloads without VM
+fallback. Subsequent comparisons use the finalized workers including this
+untimed probe mode. Both reviewers rechecked their respective fixes.
+
+Local checks include heap, Native trace, arrays, Result, closure ownership
+and JIT roots (57 tests plus the ignored half-chain run separately),
+the verification driver's reload (4 seeds × 32), async/reentry (4 seeds)
+and reload soak (40 revisions under 2 MiB) with 749 stress collections
+in total. All passed. ARM64 macOS runs VM and Cranelift JIT. Windows
+x64 DLL execution and broader workspace and platform matrices belong to CI.
+
+Strict-provenance Miri on nightly 2026-10-22 targeting Linux x64 passed
+the transitive-loss control, private string rollback and traced Native
+replacement. The pinned toolchain warns about a pre-existing Sema trait
+recursion depth. Fixture format, structure, Rust format, workspace and
+diagnostic Clippy, local links and diff checks passed. G0 is complete.
+G1 owns all store producers and layout, still with full collection only.

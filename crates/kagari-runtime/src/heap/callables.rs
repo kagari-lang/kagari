@@ -8,6 +8,8 @@ use rustc_hash::FxHashMap;
 
 use crate::code::{BodyIndex, CodeLease};
 
+#[cfg(any(test, feature = "gc-stress"))]
+use super::verify::{Owner, Owners};
 use super::{GcError, GcHeap, GcSlot};
 
 /// An actor-local callable capability. Named slots select the active image;
@@ -134,6 +136,44 @@ impl GcHeap {
             entry.checked.set(Some(site));
         }
         Some((entry.body, Some(&entry.lease)))
+    }
+}
+
+#[cfg(any(test, feature = "gc-stress"))]
+impl CallableTable {
+    pub(super) fn check_owners(&self, owners: &mut Owners) {
+        for (&slot, target) in &self.untagged {
+            let id = Owner::Closure(Arc::as_ptr(&target.lease).addr(), target.body.index());
+            assert!(owners.insert(slot, id).is_none());
+        }
+        for (row, entry) in self
+            .index
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.row != 0)
+        {
+            let binding = &self.shared[usize::from(entry.row) - 1];
+            assert_eq!(usize::from(binding.tag), row);
+            assert_eq!(entry.image, binding.target.lease.image_id());
+        }
+        for (row, binding) in self.shared.iter().enumerate() {
+            assert_eq!(self.row(binding.tag), Some(row));
+        }
+    }
+
+    pub(super) fn shared_count(&self) -> usize {
+        self.shared.len()
+    }
+
+    pub(super) fn check_shared(&self, tag: u16) -> Option<(usize, u32)> {
+        if tag == 0 {
+            return None;
+        }
+        let binding = &self.shared[self.row(tag).expect("lost shared closure binding")];
+        Some((
+            Arc::as_ptr(&binding.target.lease).addr(),
+            binding.target.body.index(),
+        ))
     }
 }
 

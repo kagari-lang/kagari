@@ -61,7 +61,7 @@ pub(super) struct RootSlab {
 }
 
 impl RootSlab {
-    #[cfg(feature = "gc-stress")]
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn live_handles(&self) -> impl Iterator<Item = (usize, usize, GcSlot)> + '_ {
         self.entries
             .iter()
@@ -72,7 +72,7 @@ impl RootSlab {
             })
     }
 
-    #[cfg(feature = "gc-stress")]
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn check_handles(&self) {
         assert_eq!(self.leases, self.slots().count());
         if let Some(release) = &self.release {

@@ -756,6 +756,39 @@ impl GcPtr {
         unsafe { slice::from_raw_parts(self.at(offset), count) }
     }
 
+    // Decode the physical reference bank separately from first_visit,
+    // ref_shape and the production edge scanner. Native layout belongs to
+    // its provider, whose immutable projection is the only way to read it.
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) unsafe fn physical_edges(self) -> Result<Vec<GcSlot>, GcError> {
+        // SAFETY: the oracle verified occupancy before lending this object.
+        let header = unsafe { self.0.as_ref() };
+        let (offset, count) = match header.kind {
+            ObjKind::Native => {
+                let mut slots = Vec::new();
+                unsafe {
+                    self.visit_native_edges(&mut |run| {
+                        slots.extend_from_slice(run);
+                        Ok(())
+                    })?
+                };
+                return Ok(slots);
+            }
+            ObjKind::Fields => (DIRECT_REFS, header.aux as u16 as usize),
+            ObjKind::WithTailHeader | ObjKind::Future => (EXTENDED_REFS, header.aux as usize),
+            ObjKind::Array if header.layout_tag == ArrayKind::Ref as u16 => {
+                (DIRECT_REFS, header.aux as usize)
+            }
+            ObjKind::Interface if header.layout_tag != INTERFACE_SCALAR => (DIRECT_REFS, 1),
+            ObjKind::RetiredNative => panic!("reachable detached payload"),
+            ObjKind::Interface | ObjKind::Array | ObjKind::String | ObjKind::HostHandle => {
+                return Ok(Vec::new());
+            }
+        };
+        // SAFETY: these are initialized reference slots of the corresponding layout.
+        Ok(unsafe { slice::from_raw_parts(self.at::<GcSlot>(offset), count) }.to_vec())
+    }
+
     // Project the next object's edges in the gray stack loop.
     #[inline(always)]
     pub(super) unsafe fn visit_edges(
@@ -907,7 +940,11 @@ impl GcPtr {
         unsafe { (*self.0.as_ptr()).gc_color & GC_IMMORTAL != 0 }
     }
 
-    #[cfg(any(test, feature = "gc-stress"))]
+    #[cfg(any(
+        test,
+        feature = "gc-stress",
+        all(feature = "jit-dump", feature = "gc-stats")
+    ))]
     pub(super) fn addr(self) -> usize {
         self.0.as_ptr().addr()
     }
@@ -931,6 +968,17 @@ pub(crate) struct ShortLiteral {
 
 const _: () = assert!(offset_of!(ShortLiteral, byte) == HEADER_SIZE);
 
+static EMPTY_TEXT: ShortLiteral = ShortLiteral::new(0, 0);
+static SINGLE_BYTE: [ShortLiteral; 128] = {
+    let mut entries = [const { ShortLiteral::new(0, 1) }; 128];
+    let mut i = 0;
+    while i < entries.len() {
+        entries[i] = ShortLiteral::new(i as u8, 1);
+        i += 1;
+    }
+    entries
+};
+
 impl ShortLiteral {
     const fn new(byte: u8, len: u32) -> Self {
         Self {
@@ -944,20 +992,16 @@ impl ShortLiteral {
         }
     }
 
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) fn owns(ptr: GcPtr) -> bool {
+        let slot = GcSlot::from_ptr(ptr);
+        EMPTY_TEXT.slot() == slot || SINGLE_BYTE.iter().any(|literal| literal.slot() == slot)
+    }
+
     pub(crate) fn lookup(text: &str) -> Option<&'static Self> {
-        static EMPTY: ShortLiteral = ShortLiteral::new(0, 0);
-        static SINGLE: [ShortLiteral; 128] = {
-            let mut entries = [const { ShortLiteral::new(0, 1) }; 128];
-            let mut i = 0;
-            while i < entries.len() {
-                entries[i] = ShortLiteral::new(i as u8, 1);
-                i += 1;
-            }
-            entries
-        };
         match text.as_bytes() {
-            [] => Some(&EMPTY),
-            [byte] => SINGLE.get(usize::from(*byte)),
+            [] => Some(&EMPTY_TEXT),
+            [byte] => SINGLE_BYTE.get(usize::from(*byte)),
             _ => None,
         }
     }

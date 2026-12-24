@@ -5,7 +5,11 @@ use crate::jit_metrics;
 use kagari_exec::jit::BitmapSlot;
 #[cfg(feature = "jit-dump")]
 use kagari_exec::jit::JitBanks;
-#[cfg(feature = "gc-stress")]
+#[cfg(any(
+    test,
+    feature = "gc-stress",
+    all(feature = "jit-dump", feature = "gc-stats")
+))]
 use std::collections::HashSet;
 use std::{
     alloc::Layout,
@@ -389,12 +393,32 @@ impl GcHeap {
 }
 
 impl Classes {
+    #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+    pub(super) fn occupied_slots(&self) -> usize {
+        self.0
+            .iter()
+            .flat_map(|class| &class.pages)
+            .flat_map(|page| page.header().occupied)
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+
     /// Visit only committed occupancy, before marking or after sweep.
-    #[cfg(feature = "gc-stress")]
+    #[cfg(any(
+        test,
+        feature = "gc-stress",
+        all(feature = "jit-dump", feature = "gc-stats")
+    ))]
     pub(super) fn check_occupancy(&self, occupied: &mut HashSet<usize>) -> usize {
         let mut bytes = 0;
         for (class, stride) in self.0.iter().zip(SLOT_SIZES) {
             assert!(class.available <= class.pages.len());
+            let active = class.pages[..class.available]
+                .last()
+                .map(Page::active_word)
+                .unwrap_or_default();
+            assert_eq!(active.base, class.active.base);
+            assert_eq!(active.free, class.active.free);
             for (index, page) in class.pages.iter().enumerate() {
                 let header = page.header();
                 assert_eq!(usize::from(header.slot_size), stride);
@@ -420,7 +444,7 @@ impl Classes {
         bytes
     }
 
-    #[cfg(feature = "jit-dump")]
+    #[cfg(any(feature = "jit-dump", feature = "gc-stats"))]
     pub(super) fn attached_bytes(&self) -> usize {
         self.0.iter().map(|class| class.pages.len()).sum::<usize>() * PAGE_BYTES
     }
