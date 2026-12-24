@@ -199,6 +199,7 @@ pub(crate) fn traced(objects: usize, edges: usize) {
 /// Sample the collecting heap after sweep. Exclude the shared page pool.
 pub(crate) fn retained(live: usize, reserved: usize, backing: usize) {
     record(|c| {
+        c.collections += 1;
         c.last_live = live;
         c.last_reserved = reserved;
         c.last_retained = backing;
@@ -207,11 +208,11 @@ pub(crate) fn retained(live: usize, reserved: usize, backing: usize) {
     });
 }
 
-pub(crate) fn collected(start: Instant, marked: Instant, sweep: Instant, roots: usize) {
+pub(crate) fn gc_stop(start: Instant, commit: Option<(Instant, Instant)>, roots: usize) {
     let end = Instant::now();
+    let (marked, sweep) = commit.unwrap_or((end, end));
     record(|c| {
         let elapsed = (end - start).as_nanos();
-        c.collections += 1;
         c.roots += roots;
         c.mark_ns += (marked - start).as_nanos();
         c.sweep_ns += (end - sweep).as_nanos();

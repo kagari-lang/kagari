@@ -24,9 +24,11 @@ state before invoking Rust destruction. See [managed graph and access](spec/runt
 
 **Design for [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc).**
 The [collector](../crates/kagari-runtime/src/heap/collection.rs) implements
-one-survival young collection with synchronous Major. The explicit
-full path remains available for recovery. Incremental work remains a
-target.
+one-survival young collection. [G4](native-runtime-workloads-plan.md#g4-interleaved-old-marking)
+adds incremental marking with synchronous sweep under the temporary
+`gc-incremental` build control and in GC stress. Default builds still
+use synchronous Major. Sliced sweep and final pacing remain targets.
+The explicit full path remains available for recovery.
 
 Keep one nonmoving heap per actor. Stop that actor for each collection step.
 Use a young collection (Minor) to avoid retracing stable graphs and split a
@@ -288,8 +290,10 @@ parent until the next Major. It avoids a second mutation history. A white
 parent discovered later is still scanned in full. No step drains the dirty
 log in isolation.
 
-**Finish.** When old work empties, run a closing Minor even if allocation
-pressure is low. This includes a fresh root scan and all outstanding writes.
+**Finish.** If the initial step drains before the first resumption,
+the starting Minor already covered every young edge and the start
+scanned current roots. Finish in that stop. Otherwise when old work
+empties, run a closing Minor even if allocation pressure is low. This includes a fresh root scan and all outstanding writes.
 If it creates substantial old work, resume Mark and repeat the closing check
 after draining that work. Bound repeated attempts by the measured pacing
 policy and remaining heap headroom. When progress stalls, finish the remaining

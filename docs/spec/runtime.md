@@ -61,9 +61,11 @@ panics. An actor releases its scratch storage, task resources and owned roots wh
 it drops.
 
 An automatic collection may retain old objects and everything they
-still reference. Each surviving young allocation retains its identity
-and becomes old. An explicit full collection traces both generations
-from current roots. When reclaiming unreachable storage could satisfy
+still reference. Each young survivor retains its identity and becomes
+old at the young collection commit. Old marking can span several safe
+points. A marking step alone cannot reclaim storage. Objects discovered
+earlier can survive that cycle even after their last reference disappears.
+An explicit full collection traces both generations from current roots. When reclaiming unreachable storage could satisfy
 a hard managed allocation limit, use a fresh full trace before reporting
 exhaustion. A failed trace cannot retract prior committed effects,
 including an earlier completed collection. Native destructor failure

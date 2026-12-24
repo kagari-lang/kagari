@@ -1,11 +1,16 @@
 //! Independent stopped-heap oracle for tests and scheduled GC stress.
-//! Follow physical edges before reclamation. Never ask the marker, remembered
-//! set or allocation ages which objects to visit.
+//! Follow strong roots and physical edges independently of production
+//! decisions. Also verify closure of the conservatively retained graph.
 
 use kagari_exec::heap::{BARRIER, REMEMBERED};
 use std::collections::{HashMap, HashSet};
 
-use super::{GcError, GcHeap, GcSlot, collection::Collection, page::SLOT_SIZES, storage::GcPtr};
+use super::{
+    GcError, GcHeap, GcSlot,
+    collection::Collection,
+    page::SLOT_SIZES,
+    storage::{GC_MARKED, GcPtr},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Owner {
@@ -26,7 +31,7 @@ pub(super) enum Owner {
 pub(super) type Owners = HashMap<GcSlot, Owner>;
 // All initialized addresses and their precommit ages. Age is an independent
 // preservation obligation, never a condition for walking an edge.
-pub(super) type Occupied = HashMap<usize, bool>;
+pub(super) type Occupied = HashMap<GcPtr, bool>;
 
 struct Object {
     ptr: GcPtr,
@@ -37,6 +42,7 @@ struct Object {
 
 pub(super) struct Graph {
     kind: Collection,
+    exact: bool,
     occupied: Occupied,
     log: Vec<(GcPtr, u8, Vec<u8>)>,
     full_required: bool,
@@ -49,13 +55,16 @@ pub(super) struct Graph {
 impl GcHeap {
     fn occupancy(&self) -> Occupied {
         self.roots.check_handles();
-        self.literals.check_unmarked();
+        let marking = self.phase.marking();
+        if !marking {
+            self.literals.check_unmarked();
+        }
         let mut occupied = Occupied::new();
-        let (mut bytes, mut old_bytes) = self
-            .classes
-            .check_occupancy(&mut occupied, self.reserved_string.map(|r| r.0));
+        let (mut bytes, mut old_bytes) =
+            self.classes
+                .check_occupancy(&mut occupied, self.reserved_string.map(|r| r.0), marking);
         if let Some((ptr, class)) = self.reserved_string {
-            assert_eq!(occupied.remove(&ptr.addr()), Some(false));
+            assert_eq!(occupied.remove(&ptr), Some(false));
             bytes -= SLOT_SIZES[class];
         }
         assert!(self.old_individual <= self.individual.len());
@@ -64,8 +73,8 @@ impl GcHeap {
             // SAFETY: this vector owns initialized individual storage.
             let old = unsafe { ptr.is_old() };
             assert_eq!(old, i < self.old_individual);
-            assert!(!unsafe { ptr.is_marked() });
-            assert!(occupied.insert(ptr.addr(), old).is_none());
+            assert!((marking && old) || !unsafe { ptr.is_marked() });
+            assert!(occupied.insert(ptr, old).is_none());
             bytes += block.size();
             if old {
                 old_bytes += block.size();
@@ -78,12 +87,13 @@ impl GcHeap {
 
     fn owners(&self, occupied: &Occupied) -> Owners {
         let mut owners = Owners::new();
-        self.callables.check_owners(&mut owners, occupied);
+        self.callables
+            .check_owners(&mut owners, occupied, self.phase.marking());
         self.futures.check_owners(&mut owners, occupied);
         self.structure_origins.check_owners(&mut owners, occupied);
         assert!(self.old_finalizers <= self.finalizers.len());
         for (i, &ptr) in self.finalizers.iter().enumerate() {
-            assert_eq!(occupied.get(&ptr.addr()), Some(&(i < self.old_finalizers)));
+            assert_eq!(occupied.get(&ptr), Some(&(i < self.old_finalizers)));
             assert!(
                 owners
                     .insert(GcSlot::from_ptr(ptr), Owner::Finalizer)
@@ -92,7 +102,7 @@ impl GcHeap {
         }
         for slot in owners.keys() {
             assert!(
-                occupied.contains_key(&slot.ptr().unwrap().addr()),
+                occupied.contains_key(&slot.ptr().unwrap()),
                 "dangling weak key"
             );
         }
@@ -125,11 +135,23 @@ impl GcHeap {
         let mut objects = Vec::new();
         let mut literals = HashSet::new();
         let mut seen = HashSet::new();
-        while let Some(ptr) = pending.pop() {
+        // Always exhaust current roots first. A Minor also preserves all
+        // old owners. A saved cursor can still read a tail after its last
+        // root disappears. At Major commit every floating survivor must
+        // retain its outgoing edges, literals and code selection too.
+        let mut retained = occupied.iter().filter_map(|(&ptr, &old)| {
+            let keep = match kind {
+                Collection::Minor => old,
+                // SAFETY: only inspect initialized, still attached owners.
+                Collection::Full => self.phase.marking() && unsafe { ptr.is_marked() },
+            };
+            keep.then_some(ptr)
+        });
+        while let Some(ptr) = pending.pop().or_else(|| retained.next()) {
             if !seen.insert(ptr) {
                 continue;
             }
-            if !occupied.contains_key(&ptr.addr()) {
+            if !occupied.contains_key(&ptr) {
                 assert!(
                     self.literals.owns(ptr),
                     "GC stress: missing object or literal"
@@ -157,7 +179,7 @@ impl GcHeap {
         );
         let mut log = Vec::new();
         for &ptr in &self.dirty.parents {
-            assert!(occupied.contains_key(&ptr.addr()));
+            assert!(occupied.contains_key(&ptr));
             // SAFETY: this is an initialized managed slot in the stopped heap.
             unsafe {
                 assert_ne!(ptr.flags() & REMEMBERED, 0);
@@ -194,6 +216,7 @@ impl GcHeap {
         }
         Ok(Some(Graph {
             kind,
+            exact: kind == Collection::Full && !self.phase.marking(),
             occupied,
             log,
             full_required: self.dirty.full_required,
@@ -206,6 +229,21 @@ impl GcHeap {
 }
 
 impl Graph {
+    /// # Safety
+    /// All snapshot owners are still attached and no storage has been reused.
+    pub(super) unsafe fn check_decision(&self) {
+        for object in &self.objects {
+            if self.kind == Collection::Full || !self.occupied[&object.ptr] {
+                // SAFETY: read the selected marks while even dead Native
+                // payloads are still initialized. Check reclamation separately.
+                assert!(
+                    unsafe { object.ptr.is_marked() },
+                    "unmarked reachable object"
+                );
+            }
+        }
+    }
+
     pub(super) fn check_rollback(&self, heap: &GcHeap) {
         let occupied = heap.occupancy();
         assert_eq!(occupied, self.occupied);
@@ -217,7 +255,7 @@ impl Graph {
             assert_eq!(ptr, before);
             // SAFETY: the complete allocation set and queue identity agree.
             unsafe {
-                assert_eq!(ptr.flags(), *flags);
+                assert_eq!(ptr.flags(), *flags & !GC_MARKED);
                 assert_eq!(ptr.card_bytes().unwrap_or_default(), cards);
             }
         }
@@ -231,9 +269,9 @@ impl Graph {
         assert_eq!(heap.baseline, heap.live_bytes);
         assert!(occupied.values().all(|&old| old));
         if self.kind == Collection::Minor {
-            for (addr, old) in self.occupied {
+            for (ptr, old) in self.occupied {
                 assert!(
-                    !old || occupied.contains_key(&addr),
+                    !old || occupied.contains_key(&ptr),
                     "Minor reclaimed old storage"
                 );
             }
@@ -241,7 +279,7 @@ impl Graph {
         assert!(!heap.dirty.full_required);
         assert!(heap.dirty.parents.is_empty());
         for (ptr, _, _) in self.log {
-            if occupied.contains_key(&ptr.addr()) {
+            if occupied.contains_key(&ptr) {
                 // SAFETY: even a conservatively retained parent is still
                 // allocated. The stop cannot reuse a dead object's address.
                 unsafe {
@@ -260,11 +298,11 @@ impl Graph {
         }
         for object in &self.objects {
             assert!(
-                occupied.contains_key(&object.ptr.addr()),
+                occupied.contains_key(&object.ptr),
                 "GC stress: lost reachable object"
             );
         }
-        if self.kind == Collection::Full {
+        if self.exact {
             assert_eq!(
                 occupied.len(),
                 self.objects.len(),
@@ -285,7 +323,7 @@ impl Graph {
         // Conservative survivors must retain their metadata too. Compare
         // by address before reading any payload, including dangling keys.
         self.owners
-            .retain(|slot, _| occupied.contains_key(&slot.ptr().unwrap().addr()));
+            .retain(|slot, _| occupied.contains_key(&slot.ptr().unwrap()));
         assert_eq!(owners, self.owners, "lost or changed weak owner");
         for Object {
             ptr,
@@ -313,6 +351,25 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "missing old-to-young record")]
+    fn detects_lost_write_in_an_unrooted_continuation() {
+        let mut heap = GcHeap::new();
+        // SAFETY: only simulate the lost recording. No reclamation
+        // occurs after the invalid state is introduced.
+        unsafe {
+            let owner = heap.alloc(0, &[GcSlot::NULL; 2], &[]).unwrap();
+            heap.minor(&[owner]).unwrap();
+            heap.start_mark(&[owner], 1).unwrap();
+            let child = heap.alloc_leaf(0, &[37]).unwrap();
+            heap.set_ref(owner, 1, child).unwrap();
+            heap.dirty.parents.pop().unwrap().forget();
+            heap.classes.commit_allocations();
+            // No script root remains. The old cursor can still read slot 1.
+            heap.snapshot(&[], Collection::Minor).unwrap();
+        }
+    }
 
     #[test]
     #[should_panic(expected = "GC stress: lost reachable object")]

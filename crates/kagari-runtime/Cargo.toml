@@ -9,7 +9,9 @@ license.workspace = true
 [features]
 gc-stats = []
 default = []
-gc-stress = []
+# W6 G4/G5 comparison. Remove after G6 calibration.
+gc-incremental = []
+gc-stress = ["gc-incremental"]
 jit-call-controls = []
 jit-dump = ["kagari-exec/jit-entry-counts", "kagari-exec/jit-dump"]
 cancellation = ["kagari-exec/cancellation"]

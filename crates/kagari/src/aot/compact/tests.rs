@@ -526,6 +526,7 @@ fn check_cards(program: &SharedProgram, expected: BackendCounts) {
     let after = actor.gc_stress_statistics().unwrap();
     let minors = after.minors - before.minors;
     assert!(minors >= 4);
+    assert!(after.interleaved_minors > before.interleaved_minors);
     assert_eq!(after.completed - before.completed, minors);
 }
 

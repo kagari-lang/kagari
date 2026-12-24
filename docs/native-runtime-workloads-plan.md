@@ -3837,3 +3837,200 @@ links and diff checks passed. Review covered the generated store
 branches, handwritten imports, visibility, ownership and module sizes.
 The full workspace test suite, deployment on Windows and exhaustive
 backend and platform combinations remain CI work.
+
+### G4. Interleaved old marking
+
+The [G3](#g3-pressure-write-costs-and-activation) synchronous sweep
+control is `45ddf472e`. Keep the same Minor interval and one recording
+gate. A 150 MiB retained graph spends about 18 ms in the old trace
+alone. Mark just old objects over several published allocation stops.
+Use the existing page and block marks. Idle and Mark have different
+meanings for a surviving mark. A Minor during Mark also discovers
+old targets and leases, drains every young edge and preserves marks
+on promoted objects. All dirty destinations are processed together
+before any record is cleared. A step never drains the log separately.
+
+[Go 1.24](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgcmark.go#L1312-L1331)
+splits large objects for parallel tracing and [V8 in Node 22.14.0](https://github.com/nodejs/node/blob/v22.14.0/deps/v8/src/heap/marking-visitor-inl.h#L385-L410)
+publishes a fixed-array scan offset before requeuing the owner.
+One stopped actor needs just one cursor. Reacquire the physical
+tail by index, including an already cleared Future. Never keep a
+payload borrow, vector position or young pointer between stops.
+An arbitrary Rust tracer must run to completion.
+
+[Lua 5.4.9](https://www.lua.org/source/5.4/lgc.c.html#atomic) remarks
+mutable roots and revisits changed objects before weak processing.
+Use a closing Minor to trace every current root and destination.
+If the first step drains in the same stop as the starting Minor,
+all objects are old, no mutator ran and the start already visited
+the roots. There is no second dirty history to consume. On later
+stops repeat closure after newly discovered work, then force a
+counted drain to prevent divergence. Preserve every completed Minor.
+[OpenJDK 21u G1](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/gc/g1/g1ConcurrentMark.cpp#L1206-L1214)
+resets marking state on stack overflow. [Lua's fullinc](https://www.lua.org/source/5.4/lgc.c.html#fullinc)
+finishes pending work before a fresh full trace. Clear tentative
+marks on abort, including binding and literal state. Explicit
+collection, missing recording and hard pressure require fresh
+liveness. Keep the G3 synchronous route as a temporary build
+control until G6, and exercise incremental work in GC stress.
+
+**Implementation.** The [transaction owner](../crates/kagari-runtime/src/heap/collection.rs)
+shares one rollback guard, retirement and sweep. In the
+[tracer](../crates/kagari-runtime/src/heap/collection/trace.rs) the
+old stack persists, the young or fresh full stack drains locally.
+Only the stack chosen for a first visit can grow. No new per-object
+state, write check, root list or VM transfer. For example, a swap
+from array slot 128 to an already scanned slot 1 can leave the
+ordinary cursor looking at a vacancy. Minor or closing remark reads
+both dirty cards and submits the old target before clearing either.
+An unseen old owner can similarly retain a new child through Minor.
+
+At each due poll allow one 16,384-slot slice. Reset the soft
+wakeup to 128 KiB above current usage. A large allocation can cross
+several quanta. G4 carries no debt for that overshoot. Use a unit
+for an empty continuation, atomic Native callbacks and two closing
+attempts at most. Drain residual work immediately below one quantum
+of headroom. Stress uses one slot and also forces young collection.
+Record mark-only transactions separately from storage commits.
+An interrupted stop checks for precommit failure before any weak
+detachment. Postcommit failures finish mandatory cleanup.
+
+**G3 → G4.** Same [machine, workers and inputs](#g0-full-collection-control)
+and G3 poll boundary. Rebuild the trial workers with
+`--features kagari-runtime/gc-incremental` and use the same flags
+on the timing and count builds. Warm incremental rebuilds took
+20.0 and 19.3 s for release and timers. Four alternating fresh pairs,
+`jit graph MiB ring 16384`, 256 warmups for 8 MiB or 2,048 for
+150 MiB. Ordinary elapsed time ratios give median and range,
+RSS gives the maximum process peak in MiB. Timers give pooled
+whole-frame GC times in ms, including zero frames.
+
+| MiB / ring | Frames per side | Load | Elapsed ratio | RSS | P99 | P99.9 | Max |
+| --- | ---: | --- | --- | --- | --- | --- | --- |
+| 8 / 1,024 | 100,000 | 15.9–23.1 | 1.018 (1.015–1.022) | 28.9 → 29.0 | .013 → .116 | 1.063 → .121 | 1.229 → .381 |
+| 150 / 1,024 | 200,000 | 7.0–15.9 | 1.009 (1.003–1.014) | 178.7 → 179.6 | .014 → .121 | .020 → .143 | 21.139 → 1.358 |
+| 150 / 131,072 | 80,000 | 3.9–5.0 | 1.010 (.994–1.032) | 342.2 → 392.4 | .533 → .590 | .577 → .754 | 29.482 → 9.034 |
+| 150 / 524,288 | 80,000 | 2.7–3.7 | .995 (.971–1.004) | 356.9 → 511.2 | 1.562 → 1.847 | 25.166 → 2.407 | 31.824 → 12.100 |
+
+At 150 MiB and 1,024 slots, 80 synchronous Major polls have
+median 19.009 ms. Splitting the trace makes Major work frequent
+enough to appear in P99.9. Across 30,476 polls containing Major
+work, median / P99 / P99.9 / maximum are .052 / .076 / .559 /
+1.304 ms. Only 76 synchronous finishes, median .535 ms and max
+.953 ms. No independent P99 for those finishes. 23,024 Minor-only
+polls give P99 .018 ms. Mean accumulated timer cost per process
+increases .463 → .493 s while ordinary frame totals average
+2.651 → 2.674 s. Installation medians 5.66 → 5.38 ms and setup
+91.6 → 85.1 ms were excluded. At 8 MiB, another four 80k-frame
+timer processes give 2,184 complete cycles, each 22 slices and one
+closing check. Initial and closing root P99 are 3.21 and .42 µs,
+including transaction preparation. Start, closing Minor and finish
+P99 are 56.88, 14.79 and 44.96 µs. Whole-frame GC P99.9 is .120 ms.
+None of the four graph inputs needed a forced drain.
+
+**Remaining cost.** Separate extra time to finish a cycle from
+work done per slice. At 131,072 slots, 36 cycles each span 50.875
+MiB of allocation and promote 18 MiB during marking, including
+already superseded entries. At 524,288 slots, all 53.875 MiB
+allocated across 432 slices per cycle survive nine Minors. Marked
+entries keep 207.98 MiB after synchronous sweep against 162.11
+with G3. The next growth trigger uses that larger retained charge.
+Thus peak pre-sweep charge rises 326.11 → 473.86 MiB. Median
+synchronous sweep grows 3.86 → 6.78 ms, maximum 10.26 ms in G4.
+P99 across 32,832 Major polls is 1.829 ms, P99.9 is 8.663 ms.
+**The high survival frame gate fails.** G5 owns physical sweep.
+G6 needs to control the allocation window and recheck promotion
+cost and retention. Long indivisible visits or callbacks can still
+exceed either pause goal.
+
+**Independent checks.** Before weak detachment compare the proposed
+marks with all reachable objects in scope. After commit compare storage,
+edges and owners independently. Check both paths when an old-only step
+fails, a closing trace fails with outstanding mutations, or a committed
+Minor precedes retirement failure. The old volume test expected 512
+bytes to remain after failure. A hard-limit failure still preserves all
+512. Incremental start has already committed a Minor and correctly
+leaves 288. The same witness checks both decisions and immediate retry.
+
+80 selected heap, VM, lease, Result, Native and dispatch cases passed.
+12 more cover cancellation, tasks, reentry and 100 half-chain rounds
+with slices and Minor. Reload, async and soak replay completed
+144 / 482 / 123 scheduled collections. Precise bank integration now
+requires an actual Minor during Mark in the quota/card scenario.
+Local controls passed 30 compact JIT, two CLIF, two LLVM and four
+package/admission cases. Eleven focused strict-provenance Miri cases
+passed on the G3 target with the existing Sema recursion warning.
+Workspace Clippy, structural checks and formatting passed. Windows DLL
+execution, exhaustive matrices and full workspace tests remain with CI.
+
+Six fresh paired processes per full AWFY case with three warmups
+and seven samples on both sides. One-minute load 25.2 at start,
+6.7 at end. G4 elapsed change relative to G3 includes different
+promotion and collection schedules. The barrier is unchanged.
+
+| Eager JIT | G3 → G4 ms | Paired median % (range) |
+| --- | ---: | ---: |
+| List | 25.92 → 25.86 | −.27 (−.72 to +1.81) |
+| Richards | 43.17 → 43.14 | −.07 (−.87 to +.12) |
+| DeltaBlue | 32.53 → 33.99 | +4.46 (−.70 to +12.39) |
+| Storage | 109.14 → 109.33 | +.10 (−.38 to +1.05) |
+| JSON | 165.95 → 163.84 | −1.25 (−1.36 to −.81) |
+| CD | 58.06 → 58.53 | +.90 (−.66 to +1.21) |
+| Havlak | 169.07 → 176.90 | +4.59 (+4.27 to +6.00) |
+
+The G3 churn control (six pairs) took .999× (.995–1.017) and
+old links (ten pairs) 1.001× (.999–1.006). Four pairs each on
+the 1 MiB VM and tiered graph gave .989× (.981–.997) and 1.021×
+(1.017–1.026). Load 5.5–6.7. The six synchronous control tests
+also passed with the feature off.
+
+Three separate timer pairs (load 4.1–5.5), excluding the first
+sample, median of six-invocation process means. Count one stop per
+`GC_POLL`. Havlak grows 59.67 → 241 stops and 33.28 → 41.80 ms
+per invocation. Young transactions including remark read 4.369 →
+5.538 M slots. Of these, startup Minors read .283 → 1.197 M and
+G4 closing checks .564 M. Full or old marking reads 3.419 → 3.145 M.
+DeltaBlue grows 8 → 26.67 stops and 3.60 → 4.79 ms. Young and
+closing reads grow .726 → .953 M, old reads fall .356 → .345 M.
+Storage grows 165.17 → 177.17 stops and 13.77 → 18.06 ms.
+CD and JSON finish all 40 and 15 cycles at start. The added
+70k and 44k slots per invocation match the starting Minor. The
+timer builds include per-transaction instrumentation in elapsed
+time and cannot estimate application throughput.
+
+**Red team.** An old continuation can lose its last root before
+Minor and still read its tail later. Injecting a missed store there
+escaped the original checker. This is a validation gap. No missed
+production writer was found. The new negative control failed before
+the repair. In stress builds, exhaust the independent strong walk
+first, then check all retained old owners on Minor and all additional
+floating survivors on incremental commit. Occupancy keys retain
+pointer provenance. The Native case now injects unwind in the
+production dirty scan during Mark and in the independent walk on
+retry. A separate forced drain failure leaves the committed closing
+promotion intact and its log consumed.
+
+The performance review confirmed a real shift to young work. Each
+Havlak timer process completed 61 cycles in six measured samples,
+42 with one closing check, 19 with two and none with a forced drain.
+The second closings cost about .057 ms per invocation. The largest
+ring completed only 76 cycles against 124 with synchronous Major.
+It retains 45.875 MiB of superseded leaves and does less old work
+per run. Near-equal elapsed time does not imply equal work per
+cycle. G6 must test large allocation overshoot and large non-leaf
+fanout alongside ordinary churn. The original diagnostics attributed
+threshold refresh to sweep even on pure marking steps (.004 ms per
+Havlak invocation). Charge the entire mark-only step to discovery.
+The grouped poll clock is unchanged.
+
+Retested the revised diagnostics. In separate timer and census
+workers, 154 mark-only rows each had zero weak and sweep cost.
+All split clocks summed exactly, and every grouped poll covered
+the transactions and local liveness work. Three new Havlak and
+DeltaBlue timer pairs reproduced the edge and closing counts.
+Four fresh 8 MiB mixed pairs under 23.9–35.2 load gave 1.015×
+(1.002–1.022) ordinary elapsed, frame GC P99.9 1.061 → .123 ms.
+The targeted safety review confirmed the lost-store witness,
+production unwind ordering and post-closing allocation failure.
+The performance recheck confirmed grouped stops, attribution and
+work counts. Use this revised worker for the G5 control.

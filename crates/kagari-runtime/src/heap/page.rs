@@ -203,7 +203,12 @@ impl Page {
 
     // Return reclaimed charge and full-sweep spare credit. None means
     // vacant. A private reservation never supplies charged storage.
-    fn sweep(&mut self, collection: Collection, reserved: Option<GcPtr>) -> (usize, Option<usize>) {
+    fn sweep(
+        &mut self,
+        collection: Collection,
+        reserved: Option<GcPtr>,
+        marking: bool,
+    ) -> (usize, Option<usize>) {
         let header = self.header();
         let stride = usize::from(header.slot_size);
         let mut keep = header.marked;
@@ -238,7 +243,11 @@ impl Page {
             released += (before & !after).count_ones() as usize;
         }
         header.occupied = keep;
-        header.marked = [0; WORDS];
+        // A promoted object already submitted every outgoing edge to
+        // this Major. Preserve its discovery bit with the old marks.
+        if !marking {
+            header.marked = [0; WORDS];
+        }
         self.word = 0;
         let occupied = keep != [0; WORDS];
         if occupied {
@@ -352,6 +361,7 @@ impl Class {
         pool: Option<&PagePool>,
         credit: &mut usize,
         reserved: Option<GcPtr>,
+        marking: bool,
     ) -> usize {
         let Range { start, mut end } = self.range(collection);
         self.available = start;
@@ -366,7 +376,7 @@ impl Class {
                 && *credit >= PAGE_BYTES
                 && page.is_full()
                 && (collection == Collection::Minor || live >= PAGE_BYTES);
-            let (freed, bytes) = page.sweep(collection, reserved);
+            let (freed, bytes) = page.sweep(collection, reserved, marking);
             released += freed;
             if let Some(bytes) = bytes {
                 *credit += bytes;
@@ -503,6 +513,7 @@ impl Classes {
         &self,
         occupied: &mut Occupied,
         private: Option<GcPtr>,
+        marking: bool,
     ) -> (usize, usize) {
         let mut bytes = 0;
         let mut old_bytes = 0;
@@ -526,7 +537,10 @@ impl Classes {
                     usize::from(header.slot_count),
                     (PAGE_BYTES - DATA_OFFSET) / stride
                 );
-                assert_eq!(header.marked, [0; WORDS]);
+                for (mark, old) in header.marked.into_iter().zip(header.old) {
+                    assert_eq!(mark & !old, 0, "young mark outside a stopped trace");
+                    assert!(marking || mark == 0, "old mark outside Mark");
+                }
                 assert_eq!(page.is_full(), index >= class.available);
                 for (word, mut bits) in header.occupied.into_iter().enumerate() {
                     assert_eq!(bits & !header.valid_bits(word), 0);
@@ -545,7 +559,7 @@ impl Classes {
                             // SAFETY: the only uninitialized slot was excluded.
                             assert_eq!(unsafe { ptr.is_old() }, old);
                         }
-                        assert!(occupied.insert(ptr.addr(), old).is_none());
+                        assert!(occupied.insert(ptr, old).is_none());
                         bytes += stride;
                         if old {
                             old_bytes += stride;
@@ -603,6 +617,7 @@ impl Classes {
         pool: Option<&PagePool>,
         reserved: Option<(GcPtr, usize)>,
         young_bytes: usize,
+        marking: bool,
     ) -> usize {
         // Reuse at most the last young interval across all classes. Every
         // untouched spare is in a clean available prefix. Count even its
@@ -620,7 +635,7 @@ impl Classes {
             .enumerate()
             .map(|(i, class)| {
                 let slot = reserved.and_then(|(ptr, index)| (index == i).then_some(ptr));
-                class.sweep(collection, pool, &mut available_bytes, slot)
+                class.sweep(collection, pool, &mut available_bytes, slot, marking)
             })
             .sum()
     }

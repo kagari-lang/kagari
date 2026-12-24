@@ -435,7 +435,7 @@ mod tests {
         cell::Cell,
         sync::{
             Arc,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
+            atomic::{AtomicUsize, Ordering},
         },
     };
 
@@ -687,7 +687,7 @@ mod tests {
     #[repr(align(32))]
     struct FallibleTrace {
         child: NativeEdge,
-        fail: Arc<AtomicBool>,
+        fail: Arc<AtomicUsize>,
         _count: CountDrop,
     }
 
@@ -696,7 +696,11 @@ mod tests {
         const EDGES: Option<NativeEdges<Self>> = Some(NativeEdges {
             trace: |payload, visit| {
                 visit(&payload.child)?;
-                assert!(!payload.fail.swap(false, Ordering::Relaxed), "trace unwind");
+                let countdown =
+                    payload
+                        .fail
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+                assert!(countdown != Ok(1), "trace unwind");
                 Ok(())
             },
             field: |payload, index| (index == 0).then_some(&mut payload.child),
@@ -707,7 +711,7 @@ mod tests {
     fn unrooted_old_native_trace_unwind_keeps_dirty_work_and_finalizers() {
         let mut heap = GcHeap::new();
         let drops = Arc::new(AtomicUsize::new(0));
-        let fail = Arc::new(AtomicBool::new(false));
+        let fail = Arc::new(AtomicUsize::new(0));
         let payload = || FallibleTrace {
             child: NativeEdge::EMPTY,
             fail: fail.clone(),
@@ -719,7 +723,10 @@ mod tests {
         // after the first stop. No slots are read after their reclamation.
         unsafe {
             let root = heap.root(owner).unwrap();
-            heap.minor(&[small]).unwrap();
+            let pair = heap.alloc(0, &[small, small], &[]).unwrap();
+            heap.minor(&[pair]).unwrap();
+            heap.start_mark(&[pair], 1).unwrap();
+            assert!(heap.phase.marking());
             let child = heap.alloc_leaf(0, &[7]).unwrap();
             let child_root = heap.root(child).unwrap();
             heap.with_scope(|scope| {
@@ -732,13 +739,16 @@ mod tests {
             heap.alloc_native(5, payload()).unwrap();
             heap.alloc_native(6, CountDrop(drops.clone())).unwrap();
             let before = heap.live_bytes();
-            // No owner is reachable in the independent walk. The dirty
-            // parent alone causes the production trace to mark child.
-            fail.store(true, Ordering::Relaxed);
-            let error = catch_unwind(AssertUnwindSafe(|| heap.minor(&[]))).unwrap_err();
-            assert_eq!(error.downcast_ref::<&str>(), Some(&"trace unwind"));
-            assert_eq!(heap.live_bytes(), before);
-            assert_eq!(drops.load(Ordering::Relaxed), 0);
+            // During Mark interrupt the production dirty scan after it
+            // discovered the child. Interrupt the independent walk on retry.
+            for visit in [2, 1] {
+                fail.store(visit, Ordering::Relaxed);
+                let error = catch_unwind(AssertUnwindSafe(|| heap.minor(&[]))).unwrap_err();
+                assert_eq!(error.downcast_ref::<&str>(), Some(&"trace unwind"));
+                assert!(!heap.phase.marking());
+                assert_eq!(heap.live_bytes(), before);
+                assert_eq!(drops.load(Ordering::Relaxed), 0);
+            }
             heap.minor(&[]).unwrap();
             assert_eq!(heap.live_bytes(), retained);
             assert_eq!(drops.load(Ordering::Relaxed), 2);

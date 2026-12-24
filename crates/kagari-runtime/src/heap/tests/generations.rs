@@ -249,7 +249,7 @@ fn major_preparation_failure_respects_the_minor_commit_boundary() {
     unsafe {
         heap.collect(&[old]).unwrap();
         // Enough promotion for the growth trigger, below the 512 B
-        // volume that would select full collection directly.
+        // volume that triggers Major independently of survival.
         let survivor = heap.alloc_leaf(0, &[7; 31]).unwrap();
         let retained = heap.live_bytes();
         heap.alloc_leaf(0, &[1]).unwrap();
@@ -269,11 +269,24 @@ fn major_preparation_failure_respects_the_minor_commit_boundary() {
         for _ in 0..14 {
             heap.alloc_leaf(0, &[0]).unwrap();
         }
-        heap.fail_retirement = true;
         let roots = [old, survivor, young];
-        assert_eq!(heap.collect_due(&roots, 0), Err(GcError::AllocationFailure));
+        heap.max_live_bytes = heap.live_bytes();
+        heap.fail_retirement = true;
+        assert_eq!(heap.collect_due(&roots, 1), Err(GcError::AllocationFailure));
         assert_eq!(heap.live_bytes(), retained + 240);
         assert!(!young.ptr().unwrap().is_old());
+
+        // With room for the request, the volume trigger uses the selected
+        // Major strategy. Only the incremental start commits a Minor first.
+        heap.fail_retirement = true;
+        assert_eq!(heap.collect_due(&roots, 0), Err(GcError::AllocationFailure));
+        if cfg!(feature = "gc-incremental") {
+            assert_eq!(heap.live_bytes(), retained + 16);
+            assert!(young.ptr().unwrap().is_old());
+        } else {
+            assert_eq!(heap.live_bytes(), retained + 240);
+            assert!(!young.ptr().unwrap().is_old());
+        }
         heap.collect_due(&roots, 0).unwrap();
         assert_eq!(heap.live_bytes(), retained + 16);
         assert!(young.ptr().unwrap().is_old());

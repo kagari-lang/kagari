@@ -41,11 +41,13 @@ impl<T, S: BuildHasher> WeakTable<T, S> {
         let young: HashSet<_> = self.young.iter().copied().collect();
         assert_eq!(young.len(), self.young.len());
         for slot in &young {
-            assert_eq!(occupied.get(&slot.ptr().unwrap().addr()), Some(&false));
+            assert_eq!(occupied.get(&slot.ptr().unwrap()), Some(&false));
         }
         for key in self.entries.keys() {
-            let address = key.ptr().unwrap().addr();
-            assert_eq!(occupied.get(&address), Some(&!young.contains(key)));
+            assert_eq!(
+                occupied.get(&key.ptr().unwrap()),
+                Some(&!young.contains(key))
+            );
         }
     }
 

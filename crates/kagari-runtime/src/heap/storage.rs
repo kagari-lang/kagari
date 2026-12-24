@@ -34,7 +34,7 @@ type EdgeVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
 
 // Ordinary enum and struct tags can have the same numeric value.
 const SHARED_CLOSURE: u8 = 1 << 6;
-const GC_MARKED: u8 = 1 << 7;
+pub(super) const GC_MARKED: u8 = 1 << 7;
 const GC_IMMORTAL: u8 = heap::IMMORTAL;
 // Semantic flag, independent of collector state and physical tail kind.
 const TUPLE_VALUE: u8 = heap::TUPLE;
@@ -711,12 +711,18 @@ impl GcPtr {
     }
 
     /// Return the card bytes cleared on a survivor, or None for dead storage.
-    pub(super) unsafe fn sweep_individual(self, reset_cards: bool) -> Option<usize> {
+    pub(super) unsafe fn sweep_individual(self, reset_cards: bool, marking: bool) -> Option<usize> {
         // SAFETY: caller keeps the initialized individual block live and exclusive.
         let color = unsafe { &mut (*self.0.as_ptr()).gc_color };
         debug_assert_eq!(*color & (GC_IMMORTAL | GC_LARGE), GC_LARGE);
         if *color & GC_MARKED == 0 {
             return None;
+        }
+        if marking {
+            // Only young blocks participate in an interleaved Minor.
+            debug_assert_eq!(*color & heap::OLD, 0);
+            *color |= BARRIER;
+            return Some(0);
         }
         let remembered = *color & REMEMBERED != 0;
         *color = (*color & !(GC_MARKED | REMEMBERED)) | BARRIER;
@@ -846,28 +852,40 @@ impl GcPtr {
         Ok(unsafe { slice::from_raw_parts(self.at::<GcSlot>(offset), count) }.to_vec())
     }
 
-    // Project the next object's edges in the gray stack loop.
+    // The caller keeps the object live and its edges stable. Hosts
+    // and synchronous traces consume the whole physical projection.
     #[inline(always)]
     pub(super) unsafe fn visit_edges(
         self,
         visit: &mut impl FnMut(&[GcSlot]) -> Result<(), GcError>,
     ) -> Result<(), GcError> {
-        // SAFETY: the caller keeps the object live and never mutates its edges
-        // during the walk. Do not hold a header borrow across visitor calls:
-        // the marker can encounter a back edge and update this header's mark.
-        let kind = unsafe { (*self.0.as_ptr()).kind };
-        if matches!(kind, ObjKind::Native) {
-            // SAFETY: only fully initialized objects have this kind.
-            unsafe { self.visit_native_edges(visit) }
-        } else {
-            // SAFETY: this lends only the tail, not the header or the page bitmap.
-            let edges = unsafe { self.refs() };
-            if edges.is_empty() {
-                Ok(())
-            } else {
-                visit(edges)
-            }
+        unsafe { self.visit_slice(0, usize::MAX, visit) }.map(|_| ())
+    }
+
+    // The next index is meaningful only for this nonmoving owner.
+    // Never retain a header borrow across the visitor, which may mark
+    // this very object through a self edge.
+    #[inline(always)]
+    pub(super) unsafe fn visit_slice(
+        self,
+        start: usize,
+        limit: usize,
+        visit: &mut impl FnMut(&[GcSlot]) -> Result<(), GcError>,
+    ) -> Result<Option<usize>, GcError> {
+        // SAFETY: a Native trace is indivisible. It can report many spans.
+        if matches!(unsafe { (*self.0.as_ptr()).kind }, ObjKind::Native) {
+            unsafe { self.visit_native_edges(visit)? };
+            return Ok(None);
         }
+        // SAFETY: only the reference tail is borrowed. Claiming a Future
+        // may have cleared its entire bank since the preceding step.
+        let edges = unsafe { self.refs() };
+        if start >= edges.len() {
+            return Ok(None);
+        }
+        let end = start.saturating_add(limit).min(edges.len());
+        visit(&edges[start..end])?;
+        Ok((end < edges.len()).then_some(end))
     }
 
     pub(super) unsafe fn scalars<'a>(self) -> &'a [u64] {
@@ -997,7 +1015,7 @@ impl GcPtr {
         unsafe { (*self.0.as_ptr()).gc_color & GC_IMMORTAL != 0 }
     }
 
-    #[cfg(any(test, feature = "gc-stress"))]
+    #[cfg(test)]
     pub(super) fn addr(self) -> usize {
         self.0.as_ptr().addr()
     }

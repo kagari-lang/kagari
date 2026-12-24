@@ -20,7 +20,7 @@ use std::mem;
 use self::{
     barrier::Remembered,
     callables::{Callable, CallableTable, NAMED_CALLABLE_TAG, read_named},
-    collection::Collection,
+    collection::Phase,
     futures::FutureTable,
     page::{Classes, PagePool, SLOT_SIZES},
     roots::{Root, RootSlab},
@@ -120,6 +120,7 @@ pub(super) struct GcHeap {
     structure_origins: StructureOrigins,
     classes: Classes,
     dirty: Remembered,
+    phase: Phase,
     reserved_string: Option<(GcPtr, usize)>,
     individual: Vec<Block>,
     old_individual: usize,
@@ -171,6 +172,7 @@ impl GcHeap {
             structure_origins: StructureOrigins::default(),
             classes: Classes::default(),
             dirty: Remembered::default(),
+            phase: Phase::Idle,
             reserved_string: None,
             individual: Vec::new(),
             old_individual: 0,
@@ -824,74 +826,7 @@ impl GcHeap {
             .is_some_and(|stress| stress.poll(admissible))
     }
 
-    /// # Safety
-    /// Each VM object root must point to its original live object in this heap
-    /// or a leased immutable literal. The slice must cover all VM refs needed after
-    /// this safepoint unless they are reachable through another root. Inactive
-    /// or uninitialized bank entries must not be part of the slice. Call
-    /// `collect_with_weak` instead if raw weak keys will be used after this GC.
-    pub(super) unsafe fn collect(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
-        // SAFETY: same safepoint contract as collect_with_weak.
-        unsafe { self.collect_with_weak(vm_roots, |_| {}) }
-    }
-
-    /// Trace roots, then process weak entries while even unmarked objects are
-    /// still readable. Only after the callback returns may storage be recycled.
-    /// A finalizer panic is reported after sweep and quarantines the heap.
-    ///
-    /// # Safety
-    /// `vm_roots` must satisfy `collect`'s safepoint contract. When invoked, the
-    /// callback must prune all unmarked raw keys, even if collection ultimately
-    /// reports a finalizer error. Every key must have been live when registered
-    /// and survived every intervening sweep.
-    pub(super) unsafe fn collect_with_weak(
-        &mut self,
-        vm_roots: &[GcSlot],
-        prune: impl FnOnce(&Marked<'_>),
-    ) -> Result<(), GcError> {
-        // SAFETY: the complete current roots are stable until this full commit.
-        unsafe { self.run_collection(vm_roots, Collection::Full, prune) }
-    }
-
-    /// # Safety
-    /// Same complete publication as an explicit collection. All allocation
-    /// and script effects are still pending. Read the roots only once.
-    pub(super) unsafe fn collect_due(
-        &mut self,
-        roots: &[GcSlot],
-        upcoming: usize,
-    ) -> Result<(), GcError> {
-        if self.dirty.full_required || upcoming > self.max_live_bytes - self.live_bytes {
-            return unsafe { self.collect(roots) };
-        }
-        // The volume trigger does not depend on survival. One fresh full
-        // trace suffices, even when a large allocation fills many budgets.
-        let volume = self
-            .major_retained
-            .saturating_mul(4)
-            .max(self.young_budget.saturating_mul(8));
-        if self
-            .since_major
-            .saturating_add(self.live_bytes - self.baseline)
-            >= volume
-        {
-            return unsafe { self.collect(roots) };
-        }
-        // Only committed promotions contribute to the growth trigger.
-        unsafe { self.minor(roots) }?;
-        let growth = self.major_retained.max(self.young_budget.saturating_mul(4));
-        if self.live_bytes >= self.major_retained.saturating_add(growth) {
-            unsafe { self.collect(roots) }?;
-        }
-        Ok(())
-    }
-
-    // The caller supplies every current root and excludes a missing record.
-    unsafe fn minor(&mut self, roots: &[GcSlot]) -> Result<(), GcError> {
-        unsafe { self.run_collection(roots, Collection::Minor, |_| {}) }
-    }
-
-    fn update_threshold(&mut self) {
+    fn young_threshold(&self) -> usize {
         // Between Major commits only promotions increase the old charge.
         // When more than a third survives, give short-lived references
         // longer to expire. Keep the Major triggers and spare cap fixed.
@@ -901,7 +836,7 @@ impl GcHeap {
         } else {
             self.young_budget
         };
-        self.next_threshold = self.baseline.saturating_add(interval);
+        self.baseline.saturating_add(interval)
     }
 }
 

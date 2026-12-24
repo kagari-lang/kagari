@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{GcHeap, collection::Collection};
+use super::{
+    GcHeap,
+    collection::{Collection, Stop},
+};
 
 #[derive(Default)]
 pub(super) struct Metrics {
@@ -68,19 +71,24 @@ impl GcHeap {
 
     pub(super) fn record_stop(
         &mut self,
-        kind: Collection,
+        stop: Stop,
         before: usize,
         start: Instant,
-        mark: Instant,
-        sweep: Instant,
+        commit: Option<(Instant, Instant)>,
     ) {
         let end = Instant::now();
-        let phase = match kind {
-            Collection::Full => "full",
-            Collection::Minor => "minor",
+        let (mark, sweep) = commit.unwrap_or((end, end));
+        let phase = match stop {
+            Stop::Trace(Collection::Full) => "full",
+            Stop::Trace(Collection::Minor) => "minor",
+            Stop::Start(_) => "start",
+            Stop::Mark(_) => "mark",
+            Stop::Remark => "remark",
+            Stop::Drain => "drain",
+            Stop::Finish => "finish",
         };
         let m = &mut self.metrics;
-        let roots = m.roots_end.take().unwrap();
+        let roots = m.roots_end.take().unwrap_or(start);
         let _ = writeln!(
             io::stderr().lock(),
             "GC,{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
@@ -104,7 +112,7 @@ impl GcHeap {
             self.dirty.parents.capacity()
         );
         #[cfg(feature = "jit-dump")]
-        {
+        if commit.is_some() {
             let [live, promoted, allocated] = m.census;
             let _ = writeln!(
                 io::stderr().lock(),

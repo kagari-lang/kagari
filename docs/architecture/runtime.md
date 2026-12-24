@@ -108,7 +108,20 @@ seed the young graph. For an old array of 129 references, a write to slot
 survivor in place. Only [activated pages](../../crates/kagari-runtime/src/heap/page.rs)
 and newly allocated blocks need young sweep. A full trace ignores ages
 and processes current roots afresh, including escaped literal ownership
-and closure binding selection. See the [rollout and invariants](../gc-implementation-design.md#target-and-evidence).
+and closure binding selection.
+
+During [incremental marking](../gc-implementation-design.md#incremental-major)
+an old object's mark means discovered. The
+[tracer](../../crates/kagari-runtime/src/heap/collection/trace.rs)
+can pause within one old tail. It saves the owner and next physical
+index, then borrows the current tail again on resume. A Future may
+have lost every capture since that index was saved. A Minor reads
+all dirty parents, even undiscovered ones. It submits old targets
+and preserves marks on promotions before clearing the log. Moving
+the only edge from slot 128 into an already scanned slot 1 records
+both cards. A closing Minor sees the moved edge even if no earlier
+young collection was due. Fresh full collection abandons tentative
+marks, including per-binding and per-literal marks.
 
 [Raw weak keys](../../crates/kagari-runtime/src/heap/weak.rs) remain valid
 until internal detachment. Each table reserves young registration space
@@ -307,6 +320,14 @@ a dropped graph under continued allocation when no new object survives.
 Trigger arithmetic saturates. Hard quota admission remains checked.
 See [W6](../native-runtime-workloads-plan.md#g3-pressure-write-costs-and-activation)
 for the budget comparison.
+
+The [G4 comparison](../native-runtime-workloads-plan.md#g4-interleaved-old-marking)
+enables incremental marking with `gc-incremental` or GC stress.
+Both triggers now start marking after a committed Minor. The next
+pressure threshold in Mark is the earlier of the young threshold
+and the next allocation quantum. Literal adoption retains its own
+growth test against the young threshold. Missing a store record or
+exceeding the hard quota still requests a fresh full trace.
 
 `Opcode::Poll` is permanently retired and its tag is not reused. Bytecode remains
 mode neutral. JIT/AOT write the actual Return PC directly into the fixed-layout

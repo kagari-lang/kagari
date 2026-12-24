@@ -145,7 +145,7 @@ impl GcHeap {
 
 #[cfg(any(test, feature = "gc-stress"))]
 impl CallableTable {
-    pub(super) fn check_owners(&self, owners: &mut Owners, occupied: &Occupied) {
+    pub(super) fn check_owners(&self, owners: &mut Owners, occupied: &Occupied, marking: bool) {
         self.untagged.check_keys(occupied);
         for (&slot, target) in &self.untagged.entries {
             let id = Owner::Closure(Arc::as_ptr(&target.lease).addr(), target.body.index());
@@ -163,7 +163,7 @@ impl CallableTable {
         }
         for (row, binding) in self.shared.iter().enumerate() {
             assert_eq!(self.row(binding.tag), Some(row));
-            assert!(!binding.marked, "binding mark outside trace");
+            assert!(marking || !binding.marked, "binding mark outside trace");
         }
     }
 

@@ -58,12 +58,17 @@ fn heap_stress() {
         // round also checks old garbage from the preceding Minor stops.
         unsafe {
             if round % 4 == 3 {
-                heap.collect(&[survivor])
+                heap.collect(&[survivor]).unwrap();
             } else {
-                heap.minor(&[survivor])
+                heap.minor(&[survivor]).unwrap();
+                if round % 4 == 0 {
+                    heap.start_mark(&[survivor], 512).unwrap();
+                } else {
+                    heap.advance_mark(&[survivor], 0, 768).unwrap();
+                }
+                assert_eq!(heap.phase.marking(), round % 4 != 2);
             }
         }
-        .unwrap();
         assert_eq!(
             unsafe { heap.scalars(survivor) }.unwrap(),
             [(NODES / 2 - 1) as u64]
@@ -106,7 +111,8 @@ fn page_string_reservation_survives_collection_and_rolls_back() {
         heap.build_page_string(class, |heap, writer| {
             assert_eq!(heap.reserved_string, released);
             writer.push("κ");
-            heap.collect(&[])?;
+            heap.minor(&[])?;
+            heap.start_mark(&[], 1)?;
             writer.push("agari!");
             Ok::<_, GcError>(())
         })
@@ -489,7 +495,8 @@ fn reused_closure_tag_does_not_merge_live_selections() {
         assert_eq!(heap.layout_tag(new), Ok(0));
         assert!(heap.generated_target(old, selected.image_id()).is_none());
         assert!(heap.generated_target(new, unit.image_id()).is_none());
-        heap.collect(&[new]).unwrap();
+        heap.minor(&[new]).unwrap();
+        heap.start_mark(&[new], 1).unwrap();
         let again = allocate(&mut heap, &selected);
         assert_eq!(heap.layout_tag(again), Ok(1));
         for slot in [new, again] {
@@ -564,16 +571,17 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     let wrapper = unsafe { heap.alloc(1, &[large], &[]) }.unwrap();
     assert_eq!(code.strong_count(), 3);
     // SAFETY: the two closures are reached directly and through the wrapper.
-    unsafe { heap.collect(&[small, wrapper, collider]) }.unwrap();
+    unsafe { heap.minor(&[small, wrapper, collider]) }.unwrap();
     assert_eq!(code.strong_count(), 3);
 
     heap.fail_mark_growth = true;
     // SAFETY: neither interrupted collection reclaims storage.
     unsafe {
         assert_eq!(
-            heap.collect(&[small, wrapper, collider]),
+            heap.start_mark(&[small, wrapper, collider], 1),
             Err(GcError::AllocationFailure)
         );
+        assert!(!heap.phase.marking());
     }
     let failure = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: all objects are still allocated. Stop before any sweep.
@@ -594,14 +602,28 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
         heap.collect(&[collider]).unwrap();
     }
     assert_eq!(code.strong_count(), 1);
+    // SAFETY: only the rooted collider remains. The next closure is
+    // constructed and promoted during an unrelated old tail scan.
+    unsafe {
+        let pair = heap.alloc(0, &[collider, collider], &[]).unwrap();
+        heap.minor(&[pair]).unwrap();
+        heap.start_mark(&[pair], 1).unwrap();
+    }
     let again = reserve(&mut heap).unwrap();
     let mut other = GcHeap::new();
     let independent = allocate(&mut other, first, &[]).unwrap();
     drop(lease);
     // SAFETY: each actor roots only its own instance of the same target.
     unsafe {
-        heap.collect(&[again]).unwrap();
+        heap.minor(&[again]).unwrap();
+        heap.advance_mark(&[again], 0, 1).unwrap();
+        assert!(!heap.phase.marking());
         assert_eq!(code.strong_count(), 2);
+        let (id, owner) = heap
+            .generated_target(again, code.upgrade().unwrap().image_id())
+            .unwrap();
+        assert_eq!(id, first);
+        assert!(Arc::ptr_eq(owner, &code.upgrade().unwrap()));
         heap.collect(&[]).unwrap();
         assert_eq!(code.strong_count(), 1);
         other.collect(&[independent]).unwrap();
@@ -683,20 +705,22 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
 fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
     let budget = GcHeap::with_limit(4096);
     let child_bytes = budget.upcoming_tail_bytes(0, 1).unwrap();
-    let future_bytes = budget.upcoming_future_bytes(1, 1).unwrap();
+    let future_bytes = budget.upcoming_future_bytes(2, 1).unwrap();
     let mut heap = GcHeap::with_limit(child_bytes + future_bytes);
     let (lease, body) = leased_body();
     let old_code = Arc::downgrade(&lease);
     let child = heap.alloc_leaf(0, &[23]).unwrap();
     // SAFETY: allocation does not collect and the child is from this heap.
-    let future = unsafe { heap.alloc_script_future(lease, body, &[child], &[71]) }.unwrap();
+    let future = unsafe { heap.alloc_script_future(lease, body, &[child, child], &[71]) }.unwrap();
     assert_eq!(heap.live_bytes(), child_bytes + future_bytes);
     let alias = future;
     // SAFETY: the Future and child remain live through the first collection.
     // The simulated VM roots the copied capture before claiming. After the
     // second collection the child is only examined before the final sweep.
     unsafe {
-        heap.collect(&[future]).unwrap();
+        heap.minor(&[future]).unwrap();
+        heap.start_mark(&[future], 1).unwrap();
+        assert!(heap.phase.marking());
         assert!(heap.is_future(alias));
         let (selected, selected_body) = heap.script_future(future).unwrap();
         assert_eq!(selected_body, body);
@@ -720,7 +744,9 @@ fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
         drop(selected);
         assert!(old_code.upgrade().is_none());
 
-        heap.minor(&vm_roots).unwrap();
+        // Resume a slice after claim discarded the unvisited capture.
+        heap.advance_mark(&vm_roots, 0, 1).unwrap();
+        assert!(!heap.phase.marking());
         assert_eq!(heap.scalars(capture), Ok(&[23][..]));
         heap.collect_with_weak(&[alias], |marked| assert!(!marked.is_marked(capture)))
             .unwrap();
@@ -829,7 +855,10 @@ fn wide_tail_counts_preserve_parked_references_and_mixed_scalars() {
     // live across the collection solely by its aggregate.
     unsafe {
         let parked = heap.alloc_parked_refs(&bank).unwrap();
-        heap.collect(&[parked]).unwrap();
+        heap.minor(&[parked]).unwrap();
+        heap.start_mark(&[parked], bank.len() - 1).unwrap();
+        assert!(!child.ptr().unwrap().is_marked());
+        heap.advance_mark(&[parked], 0, 1).unwrap();
         let refs = heap.refs(parked).unwrap();
         assert_eq!(refs.len(), bank.len());
         assert_eq!(refs.last(), Some(&child));
@@ -894,6 +923,18 @@ fn leased_literals_are_marked_without_joining_the_heap() {
     let mut heap = GcHeap::new();
     heap.lease_literals(&Arc::from([literal.clone()])).unwrap();
     assert!(ShortLiteral::lookup("κ").is_none());
+    let escaped = literal.slot();
+    // SAFETY: the source table is gone. A clean old holder is the
+    // only script path to the escaped string across both Minor stops.
+    unsafe {
+        let holder = heap.alloc(0, &[GcSlot::NULL, escaped], &[]).unwrap();
+        heap.minor(&[holder]).unwrap();
+        heap.start_mark(&[holder], 1).unwrap();
+        heap.minor(&[holder]).unwrap();
+        heap.advance_mark(&[holder], 0, 1).unwrap();
+        assert!(heap.literals.owns(escaped.ptr().unwrap()));
+        assert_eq!(heap.string(heap.refs(holder).unwrap()[1]), Ok("κ"));
+    }
     for (text, slot) in [
         ("κ", literal.slot()),
         ("", ShortLiteral::lookup("").unwrap().slot()),
@@ -911,6 +952,7 @@ fn leased_literals_are_marked_without_joining_the_heap() {
             assert_eq!(heap.host_handle(slot), None);
         }
     }
+    assert!(!heap.literals.owns(escaped.ptr().unwrap()));
     assert!(heap.individual.is_empty());
     assert_eq!(heap.live_bytes, 0);
 }
@@ -1030,7 +1072,14 @@ fn weak_processing_precedes_reclamation_and_panics_do_not_leave_marks() {
     let mut heap = GcHeap::new();
     let live = heap.alloc_leaf(1, &[]).unwrap();
     let dead = heap.alloc_leaf(2, &[42; 64]).unwrap();
-    let weak_only = heap.alloc_leaf(3, &[0; 3]).unwrap();
+    // SAFETY: both entries point to this live individually owned object.
+    let weak_only = unsafe { heap.alloc(3, &[dead, dead], &[]) }.unwrap();
+    // SAFETY: all weak keys survive. A fresh full trace must forget live.
+    unsafe {
+        heap.minor(&[live, weak_only]).unwrap();
+        heap.start_mark(&[live, weak_only], 1).unwrap();
+        assert!(heap.phase.marking());
+    }
     let mut weak = HashMap::from([(live, 1), (dead, 2), (weak_only, 3)]);
     let before = heap.live_bytes;
     let failure = catch_unwind(AssertUnwindSafe(|| {
@@ -1039,15 +1088,21 @@ fn weak_processing_precedes_reclamation_and_panics_do_not_leave_marks() {
             heap.collect_with_weak(&[dead, weak_only], |marked| {
                 assert!(marked.is_marked(dead));
                 assert!(marked.is_marked(weak_only));
+                assert!(!marked.is_marked(live));
                 panic!("interrupted weak processing");
             })
             .unwrap();
         }
     }));
-    assert!(failure.is_err());
+    let error = failure.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<&str>(),
+        Some(&"interrupted weak processing")
+    );
     assert_eq!(heap.live_bytes, before);
+    assert!(!heap.phase.marking());
 
-    // SAFETY: no sweep has yet completed, and this callback removes every unmarked key.
+    // SAFETY: every registered key is still live and this callback prunes dead keys.
     unsafe {
         heap.collect_with_weak(&[live], |marked| {
             weak.retain(|&slot, &mut tag| {

@@ -1006,9 +1006,13 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   workers. Percentiles use nearest rank with
   at least 20 observations in the corresponding upper tail. macOS peak
   RSS includes installation, actor setup and worker buffers.
-- `gc-stats` writes one row per committed stop after reading the clock.
-  Aborted traces provide no sample. Its fields
-  are kind, stop, heap root preparation and scan, edge traversal, weak processing
+- `gc-stats` writes one `GC` row per successful transaction after
+  reading the clock. `minor` and `full` identify ordinary young and fresh
+  full collections. In the incremental build, `start` includes the first
+  old slice, `mark` resumes old work, `remark` is a closing Minor,
+  `drain` finishes residual work synchronously and `finish` commits
+  Major liveness. Aborted traces provide no transaction sample.
+  The fields are kind, transaction duration, heap root preparation and scan, edge traversal, weak processing
   including finalizers, sweep, bytes before and after, root slots, edge slots,
   slots visited in previously promoted parents, page backing bytes, pages
   and individual blocks processed, logged parents, card bytes examined,

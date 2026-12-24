@@ -191,6 +191,9 @@ mod tests {
             assert_eq!(reused, old);
             assert_eq!(heap.structure_generation(reused), Ok(limit + 1));
 
+            heap.minor(&[small, reused]).unwrap();
+            heap.start_mark(&[small, reused], 1).unwrap();
+            assert_eq!(heap.structure_generation(reused), Ok(limit + 1));
             heap.collect(&[small]).unwrap();
         }
         assert!(heap.structure_origins.0.is_none());

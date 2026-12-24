@@ -171,13 +171,13 @@ pub(super) struct LoadedLiterals {
     tables: HashMap<usize, Weak<[Literal]>>,
     leaves: HashMap<GcPtr, (Literal, bool)>,
     // Literal-only edits can grow actor backing without allocating script
-    // objects. Pace adoption with the existing threshold, outside heap quota.
+    // objects. Pace adoption with young pressure, outside heap quota.
     growth: usize,
 }
 
 impl GcHeap {
     pub(crate) fn literal_collection_due(&self) -> bool {
-        self.literals.growth >= self.next_threshold
+        self.literals.growth >= self.young_threshold()
     }
 
     /// Attach the table before publishing its slots to this heap. A literal
