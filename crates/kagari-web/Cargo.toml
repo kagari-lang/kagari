@@ -33,4 +33,4 @@ kagari = { workspace = true, default-features = false, features = ["source", "st
 kagari-source.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "=0.2.129"
+wasm-bindgen = "=0.2.130"
