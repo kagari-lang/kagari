@@ -522,16 +522,24 @@ impl BodyLowering<'_> {
     }
 
     fn text_equal(&mut self, a: ir::Value, b: ir::Value, miss: ir::Block) -> ir::Value {
-        let [alen, blen] = [a, b].map(|ptr| access::length(self, ptr));
         let done = self.builder.create_block();
         self.builder.append_block_param(done, types::I8);
+        // Keep predicates on their branches. Passing the identity test to
+        // the join forces a boolean to stay live across the header loads.
         let compare = self.builder.create_block();
+        let lengths = self.builder.create_block();
         let identical = self.builder.ins().icmp(IntCC::Equal, a, b);
-        let different = self.builder.ins().icmp(IntCC::NotEqual, alen, blen);
-        let easy = self.builder.ins().bor(identical, different);
+        let yes = self.builder.ins().iconst(types::I8, 1);
         self.builder
             .ins()
-            .brif(easy, done, &[identical.into()], compare, &[]);
+            .brif(identical, done, &[yes.into()], lengths, &[]);
+        self.builder.switch_to_block(lengths);
+        let [alen, blen] = [a, b].map(|ptr| access::length(self, ptr));
+        let different = self.builder.ins().icmp(IntCC::NotEqual, alen, blen);
+        let no = self.builder.ins().iconst(types::I8, 0);
+        self.builder
+            .ins()
+            .brif(different, done, &[no.into()], compare, &[]);
         self.builder.switch_to_block(compare);
         // Literal and sliced text can have distinct addresses. Equal lengths
         // of exactly one permit a byte load from each initialized tail.

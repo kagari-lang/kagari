@@ -136,6 +136,7 @@ fn native_text_comparison_respects_nul_and_the_complete_tail() {
         ("a\0b", "a\0c"),
         ("é", "é"),
         (prefix.as_str(), prefix.as_str()),
+        (left_tail.as_str(), left_tail.as_str()),
         (left_tail.as_str(), right_tail.as_str()),
     ];
     for (a, b) in inputs {
@@ -143,5 +144,8 @@ fn native_text_comparison_respects_nul_and_the_complete_tail() {
         let right = actor.root_string(b, &cancel).unwrap();
         assert_eq!(actor.call(different, (&left, &right)).unwrap(), a != b);
     }
-    assert_eq!(actor.jit_entries(), inputs.len() as u64);
+    // The same handle can decide inequality before even a multi-batch scan.
+    let shared = actor.root_string(&left_tail, &cancel).unwrap();
+    assert!(!actor.call(different, (&shared, &shared)).unwrap());
+    assert_eq!(actor.jit_entries(), inputs.len() as u64 + 1);
 }

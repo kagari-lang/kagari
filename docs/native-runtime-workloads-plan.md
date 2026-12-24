@@ -1277,18 +1277,6 @@ to escape via a static to exercise collection. The collecting run saw
 Time dropped from 20.76 to 13.97 ms for repeated calls, 59.97 to
 42.38 ms with siblings and 71.16 to 50.95 ms with collection.
 
-**Remaining regression.** With 39 samples the tight mixed loop rose
-from 0.813 to 0.936 ms (+15.2%). At one million iterations per frame,
-keeping just the first long comparison and recursion cost 3.74 → 4.40
-ms (+17.6%). Keeping both long comparisons cost 5.02 → 5.59 ms.
-Single-byte and empty comparisons alone changed by +2.4%. Previously
-the bridge installed the callee as outer owner before the loop. Now
-each ordinary read tests the borrowed base even after a previous hit.
-First-use transfers stay flat. The extra branch and changed register
-placement have not been isolated from each other. Keep this case for
-NA05. A missing callback output must still take the safe route. Avoid
-loop cloning or a second cache on this evidence.
-
 Two independent red-team reviews led to stronger checks for the actual
 expansion choice, child failure through completion and reclamation of
 an unescaped sibling after table retirement. A temporary first-registration
@@ -1308,6 +1296,111 @@ example's `cliff 3 1 13` passed 162 pairs and 2,202 JIT runs.
 and configuration. The three unexpanded cold-literal cases replace N
 warm helpers and N+1 Runtime entries with N private calls and a single
 Runtime entry. Full backend, platform and workspace suites remain in CI.
+
+#### Stage 3 follow-up · Repeated ordinary literals
+
+A private frame pays for first use once, yet each ordinary read tests
+the borrowed base. Before P0 a Runtime bridge had already selected the
+callee's table. The recursive control regressed from 3.74 to 4.40 ms
+for one comparison and 5.02 to 5.59 ms for two. Here “long” means an
+ordinary table literal such as `"long text"` (nine bytes). No timed
+iteration needs a multi-batch scan.
+
+**Isolating the costs.** Disassemble the diagnostic private `read`
+body at `6494b1751`. Replay its taken steady path in an isolated x64
+assembly harness with a ready table, identical pointers and index 2
+through 3,000,001. Assert the sum and trap on other exits. Preserve
+the emitted register assignment apart from the named substitutions.
+Replacing instructions with same-width NOPs left all medians within
+4.35–4.39 ms (60 samples). Then close the gaps and relocate branches.
+Interleave variants at eight loop alignments spaced eight bytes apart
+and take the median of their medians (five warmups, 22 samples each).
+
+| Steady-path replay, ms | Base guard | Guard removed |
+| --- | ---: | ---: |
+| Original P0 placement | 4.377 | 4.059 |
+| Replace six additional stack accesses with six register moves | 4.370 | 4.077 |
+| Also drop five redundant moves | 3.727 | 3.434 |
+
+The six accesses are three base loads, a pending depth save and reload,
+and a redundant index store. In the last row keep the base in a register,
+copy it once per iteration and test that copy directly. The other
+rows keep the original two test operands. Removing the test and jump
+and closing the gap saved 7% on the original path. Substituting registers
+alone barely moved timing. Eliminating redundant instructions with the
+guard intact saved 15%. A wider trial also removed a limit save and
+index reload already present before P0 (4.388 → 3.435 ms, 3.426 ms
+without the guard). Its 22% saving overlaps the guard result and
+includes older costs. These are local counterfactuals. Instruction count
+and layout matter. We cannot infer branch mispredictions, allocator
+compile time or additive shares of the regression.
+
+A guarded first iteration following
+[LLVM's loop rotation constraints](https://llvm.org/docs/LoopTerminology.html#rotated-loops)
+restored one comparison to 3.74 ms but left two at 5.6 ms. An explicit
+stack slot also failed to help both. Discard both experiments.
+
+**Decision.** Follow the identity-first order of
+[OpenJDK 21+35 String.equals](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/java.base/share/classes/java/lang/String.java).
+Kagari already has two rooted immutable UTF-8 strings. It needs no
+Java class or coder checks. Branch on identity, then length mismatch,
+passing constant results to the join. This removes eager loads of both
+headers and construction of a combined predicate on identity hits.
+Before P0, at P0 and now the measured path takes 39, 45 and 37
+instructions per iteration, including 7, 13 and 13 stack accesses
+and eight jumps in each case. Distinct equal-length
+strings still compare bytes and retain long-operation polls. No changes
+to attachment, null recovery, GC, reload selection or loop admission.
+
+**Warm JIT results.** Same Windows release setup and checked inputs as
+above. Compare against `6494b1751` in both ABBA and BAAB process order,
+five warmups and 21 samples (nine for JSON and CD). Use the median of
+the four process medians. The mixed case uses the fixture above. For
+one comparison keep the first test and recursion, replace the second
+condition with `i < 0`, and use one million iterations per frame at
+depth two with `cold = false`. For two keep only `key == "other text"`
+as the second condition. Check the sum in each case. Repeat with a
+temporary single executable selecting old or new lowering at compile
+time within the JIT to control for differences between linked binaries.
+
+| Case | Separate builds, ms | Same executable, ms |
+| --- | ---: | ---: |
+| One comparison | 4.380 → 3.172 | 4.401 → 3.129 |
+| Two comparisons | 5.571 → 4.246 | 5.592 → 4.230 |
+| Mixed | 0.934 → 0.753 | 0.943 → 0.749 |
+| JSON | 174.05 → 172.06 | 173.82 → 173.61 |
+| CD | 70.14 → 72.27 | 70.65 → 70.48 |
+| DeltaBlue | 37.71 → 38.40 | 37.83 → 37.53 |
+
+CD took 3.0% longer in separate builds. All 330 diagnostic body
+sizes matched. Only address bytes differed in six bodies. The slowdown
+did not reproduce within one executable. Its cause remains unresolved.
+Warm JSON and CD still have zero CallDirect helpers, 100 and zero
+LoadString helpers and 6,774,401 and 6,497,067 private entries.
+The recursive body still transfers three times, plus one in the wrapper.
+The collecting sibling control kept 36 collections and 300,004 loads
+through Runtime (50.90 → 50.85 ms).
+
+One ABBA control with unequal lengths took 4.39 → 3.76 ms, equal length
+with a differing last byte 13.41 → 13.15 ms and short literals 9.80 →
+8.21 ms. Sieve, Richards, NBody, Queens and List changed by less than
+1% in the sampled orders. Small differences are uncertain under load.
+
+Two red-team reviews found no blocking issues. The native text test
+covers a shared handle and two separately rooted equal strings beyond
+one poll batch. Disassembly checks skipped loads independently.
+Scoped release tests also cover effect recovery, collection, retained
+closures, tiered reload and Core AOT. The same verification commands
+as above passed all 162 pairs and 2,202 runs. All 2,016 work series,
+sources, sites and configuration match P0. Full matrices remain in CI.
+
+**NA05 follow-up.** The guarded base still costs work outside equality.
+Replacing the first condition by `"long text".len() > 1u64`,
+`!"long text".is_empty()` or `key.starts_with("long text")` gave
+2.51 / 2.49 / 9.82 ms before P0, 2.77 / 2.79 / 11.45 ms at P0 and
+2.76 / 2.77 / 11.28 ms now (one process each, four warmups, 19 samples).
+Keep these controls for general loop register pressure. Do not assume
+an attached table on a skipped path or after a missing callback result.
 
 ## W5. Materialize escaping keys once
 

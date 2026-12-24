@@ -536,8 +536,9 @@ The definition pins the rows and Actor attachment protects the leaves
 across collection and reentry. No base crosses a frame replacement.
 All literal operations retain their recoverable frame and root maps.
 
-String equality checks identity and
-byte length before reading either tail. Equal one-byte lengths permit
+String equality succeeds immediately on identical references. Only
+distinct references need header loads. Unequal byte lengths decide
+inequality before reading either tail. Equal one-byte lengths permit
 two byte loads. For other equal lengths within one poll batch the
 context's `compare_bytes` returns a C integer with zero indicating
 equality. Neither pointer escapes. Longer comparisons preserve Runtime's
