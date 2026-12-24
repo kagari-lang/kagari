@@ -128,6 +128,10 @@ unsafe extern "C" fn trace_poll(runtime: *mut c_void, site: usize) -> i32 {
     unsafe { &mut *runtime.cast::<PollTrace>() }.record(site)
 }
 
+unsafe extern "C" fn finish(_: *mut c_void, terminal: u64, _: u64) -> i32 {
+    (terminal >> 32) as i32
+}
+
 unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _: *mut u64) -> i32 {
     JIT_STATUS_ENGINE_FAULT
 }

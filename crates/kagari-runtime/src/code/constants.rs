@@ -3,6 +3,7 @@
 use super::{LinkError, PreparedFunc, poll};
 use crate::heap::{
     GcError, GcHeap, GcSlot,
+    storage::ShortLiteral,
     strings::{Literal, StringLiteralPool},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -10,8 +11,10 @@ use kagari_bytecode::{
     program::{CompactModule, ConstantOperand},
     word::read::PreparedInstruction,
 };
+use kagari_exec::jit::text::LiteralSource;
 use std::{
     collections::HashMap,
+    ptr,
     sync::{Arc, LazyLock},
 };
 
@@ -26,6 +29,7 @@ pub(super) struct Constants {
 #[repr(C, u8)]
 enum LinkedConstant {
     Scalar(u64),
+    Short(&'static ShortLiteral),
     String(LiteralSlot),
 }
 
@@ -46,6 +50,7 @@ pub(super) struct Selection {
 
 enum Value {
     Scalar(u64),
+    Short(&'static ShortLiteral),
     String(Literal),
 }
 
@@ -73,6 +78,12 @@ impl ModuleConstants {
             poll(cancel)?;
             let constant = match &value.value {
                 ConstantOperand::Str(text) => {
+                    if owner.is_none()
+                        && let Some(literal) = ShortLiteral::lookup(text)
+                    {
+                        values.push(Value::Short(literal));
+                        continue;
+                    }
                     let key = text.as_ptr();
                     let literal = match inputs.get(&key) {
                         Some(literal) => literal.clone(),
@@ -145,6 +156,7 @@ impl Selection {
             .map_err(|_| LinkError::Allocation("constant entries"))?;
         self.entries.push(match value {
             Value::Scalar(bits) => LinkedConstant::Scalar(*bits),
+            Value::Short(literal) => LinkedConstant::Short(literal),
             Value::String(literal) => {
                 self.leases
                     .try_reserve(1)
@@ -193,15 +205,39 @@ impl PreparedFunc {
     pub(crate) fn constant_bits(&self, index: u32) -> Option<u64> {
         match self.constants.entries.get(index as usize)? {
             LinkedConstant::Scalar(bits) => Some(*bits),
-            LinkedConstant::String(_) => None,
+            LinkedConstant::String(_) | LinkedConstant::Short(_) => None,
         }
     }
 
-    /// Call lease_literals before publishing a raw slot to the actor.
-    pub(crate) fn literal_slot(&self, index: u32) -> GcSlot {
-        let LinkedConstant::String(literal) = &self.constants.entries[index as usize] else {
-            unreachable!("verified string literal");
-        };
-        literal.0
+    pub(super) fn literal_owner(&self) -> Option<u64> {
+        self.constants
+            .leases
+            .as_ref()
+            .map(|_| self.constant_owner())
+    }
+
+    pub(super) fn literal_source(&self, index: u32) -> LiteralSource {
+        match &self.constants.entries[index as usize] {
+            LinkedConstant::Short(literal) => {
+                LiteralSource::Static(ptr::from_ref(*literal).expose_provenance())
+            }
+            LinkedConstant::String(_) => LiteralSource::Table(index),
+            LinkedConstant::Scalar(_) => unreachable!("verified string literal"),
+        }
+    }
+
+    pub(crate) fn load_literal(
+        &self,
+        heap: &mut GcHeap,
+        index: u32,
+    ) -> Result<(GcSlot, *const u8), GcError> {
+        match &self.constants.entries[index as usize] {
+            LinkedConstant::Short(literal) => Ok((literal.slot(), ptr::null())),
+            LinkedConstant::String(literal) => {
+                self.lease_literals(heap)?;
+                Ok((literal.0, self.constants_ptr()))
+            }
+            LinkedConstant::Scalar(_) => unreachable!("verified string literal"),
+        }
     }
 }

@@ -13,12 +13,12 @@ use kagari_exec::{
     heap,
     jit::{
         CallArgs, ClosureInputs, InstalledOp, Intrinsic, JitBanks, JitSlot, JitVmCtx, NativeEffect,
-        ScalarOperand, ScalarSnapshot, origins::Transition,
+        ScalarOperand, ScalarSnapshot, origins::Transition, text::LiteralSource,
     },
     layout::transport::ScalarGroup,
 };
 
-use super::{BodyLowering, Captures, Root, abi};
+use super::{BodyLowering, Captures, Output, Root, abi};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -242,20 +242,44 @@ impl BodyLowering<'_> {
         &mut self,
         pc: usize,
         dst: u32,
-        index: u32,
+        source: LiteralSource,
     ) -> Result<(), BackendCompileError> {
+        let index = match source {
+            LiteralSource::Static(address) => {
+                if matches!(self.output, Output::Standalone) || address == 0 {
+                    return Err(internal_error("invalid process-local literal"));
+                }
+                let value = self.builder.ins().iconst(self.pointer, address as i64);
+                return self.store_root(dst, value);
+            }
+            LiteralSource::Table(index) => index,
+        };
         if !self.plan.direct_heap {
             self.prepare_outgoing()?;
             return self.effect(pc, [None; 2], None);
         }
-        let base = self.header_word(self.vmctx, offset_of!(JitVmCtx, constants));
+        let attached = self
+            .attached
+            .ok_or_else(|| internal_error("missing literal owner"))?;
+        let base = self.builder.use_var(attached);
+        let miss = self.miss_block();
+        let ready = self.builder.ins().icmp_imm_u(IntCC::NotEqual, base, 0);
+        self.require(ready, miss);
         let value = self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
             base,
             offset(index, 16)? + 8,
         );
-        self.store_root(dst, value)
+        self.store_root(dst, value)?;
+        self.recover(miss, |this| {
+            this.effect(pc, [None; 2], None)?;
+            // The callback already wrote and rooted the result. Retain only
+            // the pinned immutable rows, never an address in a renewed bank.
+            let base = this.header_word(this.runtime, offset_of!(JitBanks, literal_base));
+            this.builder.def_var(attached, base);
+            Ok(())
+        })
     }
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {

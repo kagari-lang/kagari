@@ -689,6 +689,7 @@ impl Execution<'_> {
 
     fn refresh_jit_banks(&mut self, banks: &mut JitBanks) {
         debug_assert_eq!(banks.pending, 0);
+        banks.literal_base = ptr::null();
         banks.static_roots = self.heap.static_root_bank().cast();
         self.heap.project_callables(banks);
         let frame = *self.scratch.frames.last().expect("admitted native frame");

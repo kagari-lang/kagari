@@ -5,7 +5,10 @@ use kagari_bytecode::program::{ConstantOperand, TypedConstant};
 
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
-use crate::{heap::arrays::ArrayInit, vm::poll_heap};
+use crate::{
+    heap::{GcError, arrays::ArrayInit},
+    vm::poll_heap,
+};
 
 use super::{
     Argument, BuiltinType, CancellationToken, CompactProgram, Fault, FunctionRef, Opcode, Operands,
@@ -139,12 +142,19 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let old_image = Arc::downgrade(&first.image.code);
     let shared = Arc::new(SharedProgram::new(first.clone()));
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
+    let mut peer = Vm::actor(shared.clone(), RuntimeLimits::default());
     let old_array = rooted(actor.run_named(&make, &[], &cancel).unwrap());
     let draft = patch::bodies(&first, wire_draft(literal_array("new κ")));
     let next = patch::prepare(&first, &draft, &cancel).unwrap();
     shared.publish(next).unwrap();
     drop(first);
     let array = rooted(actor.run_named(&make, &[], &cancel).unwrap());
+    assert!(old_image.upgrade().is_some());
+    // The other actor still holds the old publication while this one sweeps.
+    // SAFETY: the actor is idle and both arrays have explicit roots.
+    unsafe { actor.heap.collect(&[]) }.unwrap();
+    let adopted = rooted(peer.run_named(&make, &[], &cancel).unwrap());
+    assert!(actor.heap.root_slot(&adopted.root).is_err());
     assert!(old_image.upgrade().is_none());
     // SAFETY: execution is idle; the two arrays are protected by explicit roots.
     unsafe { actor.heap.collect(&[]) }.unwrap();
@@ -179,6 +189,7 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
             &cancel,
         )
         .unwrap();
+    assert!(actor.active.literals.contains("sibling old 🦀"));
     drop(escaped);
     drop(old_array);
     // SAFETY: the surviving array now maintains its edge to the old literal.
@@ -187,6 +198,7 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     assert_eq!(text(&actor, &stored), "old 🦀");
 
     assert!(actor.active.literals.contains("old 🦀"));
+    assert!(!actor.active.literals.contains("sibling old 🦀"));
     drop((stored, array));
     // SAFETY: no active frames. Dropping the final object and handle
     // removes the last edges to the retired literal on this sweep.
@@ -213,7 +225,11 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
         body.refs.push(SlotType::Value(string));
         emit(
             body,
-            Opcode::LoadString,
+            if text.len() <= 1 {
+                Opcode::LoadStringWide
+            } else {
+                Opcode::LoadString
+            },
             Operands::Index { reg: 0, index: 0 },
         );
         emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
@@ -232,8 +248,13 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
         },
     );
     actor.heap.set_min_gc_threshold(1);
+    actor.heap.fail_literal_attachment = true;
+    assert!(matches!(
+        actor.run_named(&read, &[], &cancel),
+        Err(error) if matches!(error.fault, Fault::Heap(GcError::AllocationFailure))
+    ));
     let held = rooted(actor.run_named(&read, &[], &cancel).unwrap());
-    for value in ["unused", "next", "current"] {
+    for value in ["unused", "", "\0", "\x7f", "κ", "current"] {
         let base = shared.committed();
         let change = patch::bodies(&base, wire_draft(draft(value)));
         shared
@@ -241,6 +262,7 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
             .unwrap();
         let current = rooted(actor.run_named(&read, &[], &cancel).unwrap());
         assert_eq!(text(&actor, &current), value);
+        assert_eq!(actor.active.literals.contains(value), value.len() > 1);
     }
     assert_eq!(text(&actor, &held), "held");
     assert!(!actor.active.literals.contains("unused"));
@@ -251,7 +273,11 @@ fn literal_array(other: &str) -> CompactProgram {
     let string = Ty::builtin(BuiltinType::String);
     let array = Ty::array(Box::new(string.clone()));
     let index = Ty::builtin(BuiltinType::U32);
-    program.modules[0].constants = ["first", other].into_iter().map(string_constant).collect();
+    let sibling = format!("sibling {other}");
+    program.modules[0].constants = ["first", other, &sibling]
+        .into_iter()
+        .map(string_constant)
+        .collect();
 
     let make = add_body(&mut program, "make_words", array.clone());
     let body = &mut program.functions[make];
@@ -259,8 +285,8 @@ fn literal_array(other: &str) -> CompactProgram {
         .into_iter()
         .map(SlotType::Value)
         .collect();
-    body.max_out_refs = 2;
-    for position in 0..2 {
+    body.max_out_refs = 3;
+    for position in 0..3 {
         emit(
             body,
             Opcode::LoadString,
@@ -284,7 +310,7 @@ fn literal_array(other: &str) -> CompactProgram {
         Operands::MakeArray {
             dst: 0,
             base: 2,
-            count: 2,
+            count: 3,
         },
     );
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });

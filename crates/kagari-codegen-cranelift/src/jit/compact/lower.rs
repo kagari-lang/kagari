@@ -239,6 +239,7 @@ fn lower_context(
         )
     });
     let mut lower = BodyLowering {
+        attached: None,
         cancel_flag,
         pending,
         output: match output {
@@ -311,6 +312,8 @@ struct BodyLowering<'a> {
     flow: Flow<'a>,
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
+    // Only the current physical frame may spend a successful literal attachment.
+    attached: Option<Variable>,
     root_base: Option<Variable>,
     pending: Option<Variable>,
     root_bindings: Vec<Root>,
@@ -341,6 +344,19 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         self.enter_roots(body, &ingress)?;
+        if let Some(owner) = body.ssa.literal_owner.filter(|_| self.plan.direct_heap) {
+            let outer = self.header_word(self.vmctx, offset_of!(JitVmCtx, constant_owner));
+            let table = self.header_word(self.vmctx, offset_of!(JitVmCtx, constants));
+            let same = self
+                .builder
+                .ins()
+                .icmp_imm_u(IntCC::Equal, outer, owner as i64);
+            let null = self.builder.ins().iconst(self.pointer, 0);
+            let base = self.builder.ins().select(same, table, null);
+            let var = self.builder.declare_var(self.pointer);
+            self.builder.def_var(var, base);
+            self.attached = Some(var);
+        }
         let first = match ingress {
             Ingress::Core {
                 environment: Some(env),
@@ -508,7 +524,7 @@ impl<'a> BodyLowering<'a> {
                 text,
                 invert,
             } => self.equal(pc, dst, [left, right], text, invert)?,
-            JitInstruction::Literal { pc, dst, index, .. } => self.literal(pc, dst, index)?,
+            JitInstruction::Literal { pc, dst, source } => self.literal(pc, dst, source)?,
             JitInstruction::StaticRoot { pc, slot, dst } => self.static_root(pc, slot, dst)?,
             JitInstruction::Enum { pc, dst, operation } => {
                 enumeration::emit(self, pc, dst, operation, cancel)?

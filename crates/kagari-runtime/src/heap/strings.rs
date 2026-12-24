@@ -188,6 +188,10 @@ impl GcHeap {
         if tables.contains_key(&key) {
             return Ok(());
         }
+        #[cfg(test)]
+        if mem::take(&mut self.fail_literal_attachment) {
+            return Err(GcError::AllocationFailure);
+        }
         tables
             .try_reserve(1)
             .map_err(|_| GcError::AllocationFailure)?;

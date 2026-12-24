@@ -323,10 +323,6 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
     }
 }
 
-unsafe extern "C" fn finish(_: *mut c_void, terminal: u64, _: u64) -> i32 {
-    (terminal >> 32) as i32
-}
-
 #[repr(C)]
 struct EffectTrace {
     banks: JitBanks,
@@ -439,13 +435,10 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
-                origin: None,
-                working: Default::default(),
-                applications: Default::default(),
-                local_roots: None,
                 homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1].map(Scalar)),
                 joins: joins.into_boxed_slice(),
                 operands: Box::new([7, 1, 2, 8, 9, 1]),
+                ..NativeSsa::default()
             },
             overflow: Default::default(),
             slots: vec![I32, F64, Bool, I32],
@@ -837,10 +830,6 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
-                origin: None,
-                working: Default::default(),
-                applications: Default::default(),
-                local_roots: None,
                 homes: Box::new([
                     Scalar(0),
                     Scalar(1),
@@ -859,6 +848,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                 // by definition 10. Both sites must keep definition 5.
                 operands: Box::new([7, 2, 5, 8, 2, 5]),
                 joins,
+                ..NativeSsa::default()
             },
             overflow: Default::default(),
             slots: vec![I32, I32, F64],
@@ -1144,13 +1134,10 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
-                origin: None,
-                working: Default::default(),
-                applications: Default::default(),
-                local_roots: None,
                 homes: Box::new([0, 1, 2, 2, 2, 0, 2].map(Scalar)),
                 joins,
                 operands: Box::new([1, 0, 4]),
+                ..NativeSsa::default()
             },
             overflow: Default::default(),
             slots: vec![F64, F64, I32],

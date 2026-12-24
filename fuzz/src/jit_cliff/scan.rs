@@ -232,8 +232,19 @@ pub fn cold_calls(profile: &mut Value) {
             let work = program.measure(&case, 3, &expected, &cancel);
             record(profile, &case, &source, &work);
             for (phase, row) in PHASES.into_iter().zip(work) {
-                for sample in row {
+                for (n, sample) in SIZES.into_iter().zip(row) {
                     let site = sample.direct.expect("expected kernel -> step direct site");
+                    if phase == "warm" && site.expansion == "none" {
+                        assert_eq!(
+                            (
+                                sample.runtime_entries,
+                                sample.private_entries,
+                                sample.helpers
+                            ),
+                            (1, n as u64, 0),
+                            "{case} {phase}"
+                        );
+                    }
                     if disabled {
                         assert_eq!(site.expansion, "none", "{case} {phase}");
                     }

@@ -181,6 +181,8 @@ pub struct NativeSsa {
     /// Body address for traps and polls after installation. Graph edges and
     /// debug metadata retain the original index within this compilation.
     pub origin: Option<u32>,
+    /// One defining table for all ordinary literal reads in this physical frame.
+    pub literal_owner: Option<u64>,
     /// Empty in the immutable projection. Owned by the compilation unit.
     pub working: WorkingSet,
     /// Exact component paths and case demands, even when all current
@@ -374,12 +376,11 @@ pub enum JitInstruction {
         text: bool,
         invert: bool,
     },
-    /// Index in the executing lease's linked constant table.
+    /// Original word and immutable source of a recoverable string read.
     Literal {
         pc: usize,
-        owner: u64,
         dst: u32,
-        index: u32,
+        source: text::LiteralSource,
     },
     /// Read an actor root by its linked static slot. A null word requires
     /// the original effect at this PC, including first-use initialization.
@@ -1442,6 +1443,9 @@ pub struct JitBanks {
     /// Inclusive bound on charged bytes until the next stateful transfer.
     /// A leaf cannot change this bound and renews the heap pointer on return.
     pub ceiling: usize,
+    /// Only the immediately successful ordinary literal effect may supply
+    /// the executing frame's attached constant rows. Null on renewal.
+    pub literal_base: *const u8,
     /// One count per size class. Only a diagnostic layout supplies offsets.
     #[cfg(feature = "jit-entry-counts")]
     pub inline_hits: [usize; 7],
@@ -1582,7 +1586,7 @@ pub struct JitVmCtx {
     /// children. The maximum value requires Runtime's overflow table.
     pub struct_epoch: u16,
     /// Exact constant table identity. Mounted AOT uses its wire module.
-    /// A direct child requiring literals must check this actual owner.
+    /// Use constants directly only on a matching ordinary literal load.
     pub constant_owner: u64,
     /// Pass the exact reservation request without collection or reentry.
     /// A non-null result must be initialized immediately before publication.
@@ -1832,6 +1836,11 @@ impl JitCode {
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
+    /// Static literal addresses must denote immutable process-lifetime Strings.
+    /// The outer constants belong to constant_owner and are attached to
+    /// this actor. Only a successful ordinary literal effect may return
+    /// an attached base in [JitBanks::literal_base] after renewal. Its
+    /// immutable rows must remain pinned for that frame, including across GC.
     /// If [JitVmCtx::reserve] is present, the exclusive heap projection
     /// must support every linked [BitmapSlot] offset. Keep its ceiling
     /// valid until the next stateful transfer and renew the heap base

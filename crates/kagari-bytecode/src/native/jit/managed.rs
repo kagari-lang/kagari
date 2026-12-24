@@ -8,7 +8,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout, FieldShape,
-        JitInstruction, JitSlot, ProductTransfer, TagStorage, Transfer,
+        JitInstruction, JitSlot, ProductTransfer, TagStorage, Transfer, text::LiteralSource,
     },
     layout::{
         storage::{ArrayStorage, Product},
@@ -32,7 +32,7 @@ use crate::{
 };
 
 pub(super) struct Layouts<'a> {
-    owner: u32,
+    pub(super) has_literals: bool,
     module: &'a ModuleLayout,
     program: &'a VerifiedCompactProgram,
     structures: &'a [Ty],
@@ -75,7 +75,7 @@ impl<'a> Layouts<'a> {
         function: &'a CompactFunction,
     ) -> Self {
         Self {
-            owner: owner.index() as u32,
+            has_literals: false,
             module: program.layout(owner),
             program,
             structures: &program.program().modules[owner.index()].structures,
@@ -310,11 +310,11 @@ impl<'a> Layouts<'a> {
                 })
             }
             (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg: dst, index }) => {
+                self.has_literals = true;
                 Some(JitInstruction::Literal {
                     pc,
-                    owner: u64::from(self.owner),
                     dst,
-                    index,
+                    source: LiteralSource::Table(index),
                 })
             }
             (

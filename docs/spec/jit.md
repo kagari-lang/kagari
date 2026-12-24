@@ -47,7 +47,7 @@ Backend compilation errors still follow the preparation error path.
 `JIT_DIRECT` in logged invocations and the measured work record can
 identify the first outer call bridge when the first entry is active.
 Without a bridge, a sole planned site is static evidence only. A checked
-miss uses entry capacity before literal ownership. The first helper can
+miss reports the first failing capacity lane. The first helper can
 be nested and is observed separately. These observations never authorize
 execution or alter the machine interface.
 
@@ -351,10 +351,10 @@ lease. Reuse requires retirement of that lease. Exhaustion keeps ordinary
 selection for every unassigned target, including in a partially assigned group.
 Read the live capture prefix before entering the selected body. A miss,
 including a retained closure or a missing compiled target, keeps ordinary
-selection. A child using literals must match the exact constant table
-of the outer invocation, even through a literal-free intermediate. A
-mounted image uses module ordinals within its own image. JIT uses the
-identity of the live table because different edits can reuse an ordinal.
+selection. Literal ownership is checked at the executing load. It
+does not restrict private call admission. A mounted image uses module
+ordinals within its own image. JIT uses the identity of the live table
+because different edits can reuse an ordinal.
 
 An incomplete group may use an indirect private entry, including when
 no arm fits. The active publication pins a separate directory indexed by
@@ -520,8 +520,23 @@ only the ordinal bits of either immediate form.
 Construction publishes the result before retiring the entire outgoing
 root window. Projecting the wrong payload takes the original fault path.
 
-A literal indexes the
-executing lease's constant table. String equality checks identity and
+Entry attaches its ordinary table to the Actor. Non-mounted empty and
+single-byte ASCII literals reuse immutable process-lifetime objects.
+Only the in-memory JIT can embed those addresses. KBC and offline
+objects use module rows. Ordinary loads can use the outer base only
+for the same owner.
+Otherwise the first read publishes the executing frame at the original
+word. Runtime attaches its exact table before writing the destination.
+Registration cannot collect. Failure unwinds at the read, preserving
+prior effects without restarting the call.
+
+Only that successful effect may supply a borrowed immutable base for
+later reads in this frame. Consume it immediately after bank renewal.
+The definition pins the rows and Actor attachment protects the leaves
+across collection and reentry. No base crosses a frame replacement.
+All literal operations retain their recoverable frame and root maps.
+
+String equality checks identity and
 byte length before reading either tail. Equal one-byte lengths permit
 two byte loads. For other equal lengths within one poll batch the
 context's `compare_bytes` returns a C integer with zero indicating

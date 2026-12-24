@@ -83,7 +83,7 @@ impl Drop for Block {
 }
 
 #[repr(u8)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum ObjKind {
     Fields,
     Array,
@@ -97,6 +97,7 @@ enum ObjKind {
 }
 
 /// `aux` is kind-specific: tail length/count, interface witness, or Native trace flag.
+#[derive(Debug)]
 #[repr(C)]
 struct ObjHeader {
     gc_color: u8,
@@ -921,6 +922,7 @@ pub(crate) enum NativeString {
 
 /// A String in immutable static storage, with room for one UTF-8 byte. The trailing
 /// padding is never part of the text, including for the empty string.
+#[derive(Debug)]
 #[repr(C)]
 pub(crate) struct ShortLiteral {
     header: ObjHeader,

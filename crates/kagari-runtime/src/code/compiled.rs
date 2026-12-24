@@ -364,6 +364,7 @@ impl CodePreparation<'_> {
                     .filter(|slot| uniform(*slot))
                     .map(|slot| LeafExport::Slot(slot.index() as u32));
             }
+            body.ssa.literal_owner = prepared.literal_owner();
             let mut lengths = Extents::new(&body.ssa, body.ref_count);
             // A pending child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.
@@ -394,13 +395,9 @@ impl CodePreparation<'_> {
                     poll(cancel)?;
                     match *op {
                         JitInstruction::Literal {
-                            pc,
-                            ref mut owner,
-                            ref mut index,
-                            ..
+                            pc, ref mut source, ..
                         } => {
-                            *owner = prepared.constant_owner();
-                            *index = prepared.instruction(pc).index();
+                            *source = prepared.literal_source(prepared.instruction(pc).index());
                         }
                         JitInstruction::StaticRoot {
                             pc, ref mut slot, ..

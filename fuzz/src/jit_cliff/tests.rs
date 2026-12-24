@@ -1,9 +1,34 @@
 use super::{Kernel, KernelProgram, Perturbation, assert_flat, kernel_source, verify_rewrite};
 use crate::{
     differential::compile,
-    execution::{Route, link, reseal},
+    execution::{Route, kernel_calls, link, reseal},
 };
 use kagari_base::cancellation::CancellationToken;
+
+#[test]
+fn repeated_literal_reads_attach_once_per_private_frame() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../../tests/fixtures/jit_cliff/literal_loop.kgr");
+    let program = KernelProgram::new(source, &cancel);
+    for n in [16, 256] {
+        let args = (n, 2, false);
+        let [expected] = kernel_calls(&program.vm, args, &cancel);
+        let [first, warm] = kernel_calls(&program.jit, args, &cancel);
+        for run in [&first, &warm] {
+            assert!(
+                run.actual_native && run.equivalent(&expected),
+                "{:?}",
+                run.events
+            );
+        }
+        let w = warm.work;
+        assert_eq!(
+            (w.runtime_entries, w.private_entries, w.helpers),
+            (1, 3, 3),
+            "{w:?}"
+        );
+    }
+}
 
 #[test]
 #[should_panic(expected = "JIT-CLIFF invalid rewrite control n=16")]

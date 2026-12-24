@@ -1161,14 +1161,41 @@ fn literal_free_wrapper_cannot_lend_the_outer_modules_table_to_its_leaf() {
     let product = compile("memory:///module-literals.kgr", source, &cancel);
     opcode_pc(&product, "select", Opcode::CallDirect);
     let program = link_jit(product, &cancel);
-    let select = program.bind::<(bool,), StringRoot>("select").unwrap();
+    let select = program.bind::<(bool, bool), StringRoot>("select").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
-    let initial = actor.call_with_cancel(select, (false,), &cancel).unwrap();
+    let initial = actor
+        .call_with_cancel(select, (false, false), &cancel)
+        .unwrap();
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     assert_eq!(actor.string(&initial).unwrap(), "inner");
     for (local, expected) in [(true, "outer"), (false, "inner")] {
-        let result = actor.call_with_cancel(select, (local,), &cancel).unwrap();
+        let before = actor.jit_entries();
+        actor.start_backend_observation();
+        let result = actor
+            .call_with_cancel(select, (local, false), &cancel)
+            .unwrap();
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!((counts.jit, counts.interpreted), (1, 0));
+        assert_eq!(
+            actor.jit_entries() - before,
+            counted_entries(1, if local { 1 } else { 3 })
+        );
         assert_eq!(actor.string(&result).unwrap(), expected);
     }
+    let writes = program.bind::<(), i32>("writes").unwrap();
+    let Err(error) = actor.call(select, (false, true)) else {
+        panic!("expected inner panic")
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptPanic);
+    assert!(error.to_string().contains("inner panic"), "{error}");
+    assert!(
+        source_expression(
+            error.location().unwrap().source().unwrap(),
+            "memory:///module-literals.kgr",
+            source
+        )
+        .contains("panic")
+    );
+    assert_eq!(actor.call(writes, ()).unwrap(), 1);
 }

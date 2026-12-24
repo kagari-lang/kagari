@@ -145,7 +145,7 @@ pub(crate) fn completed(
                 target: s.target,
                 expansion: s.expansion,
                 route: s.route,
-                miss: first_call.and_then(|_| s.miss(context.capacity, context.constant_owner)),
+                miss: first_call.and_then(|_| s.miss(context.capacity)),
             });
         }
     });

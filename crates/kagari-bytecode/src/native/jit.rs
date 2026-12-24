@@ -285,7 +285,7 @@ pub fn project(
         id,
         cancel,
     };
-    let (blocks, mut ssa) = projection.blocks()?;
+    let (blocks, mut ssa) = projection.blocks(owner.index() as u64)?;
     check(cancel)?;
     if program
         .applications
@@ -386,7 +386,7 @@ impl Projection<'_> {
             .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
-    fn blocks(mut self) -> Result<(Vec<JitBlock>, NativeSsa), ProjectionError> {
+    fn blocks(mut self, owner: u64) -> Result<(Vec<JitBlock>, NativeSsa), ProjectionError> {
         let mut starts = BlockStarts {
             starts: vec![None; self.flow.len()],
             pending: VecDeque::new(),
@@ -567,6 +567,7 @@ impl Projection<'_> {
         // Cold inputs retain the emitted graph after projection scratch is gone.
         blocks.shrink_to_fit();
         let mut ssa = self.definitions.finish(&mut blocks, self.cancel)?;
+        ssa.literal_owner = self.managed.has_literals.then_some(owner);
         ssa.local_roots = roots::derive(self.flow, self.code, self.function, true, self.cancel)
             .map_err(|error| match error {
                 VerifyError::Cancelled => ProjectionError::Cancelled,

@@ -601,7 +601,6 @@ impl BodyLowering<'_> {
     ) -> Result<Option<[ir::Value; 2]>, BackendCompileError> {
         let Call(target, demand) = *route;
         let function = self.direct_calls.imports[&target.id];
-        let flags = MemFlagsData::trusted();
         let credit = if let Admission::Check { need, cost } = demand {
             let available = self.calls.credit()?;
             let ready = capacity(&mut self.builder, available, need);
@@ -610,25 +609,8 @@ impl BodyLowering<'_> {
         } else {
             None
         };
-        if target.framed() != credit.is_some()
-            || (matches!(demand, Admission::Reserved) && target.literals.is_some())
-        {
+        if target.framed() != credit.is_some() {
             return Err(internal_error("inconsistent private frame admission"));
-        }
-        // A literal-free intermediate can cross modules without switching
-        // tables. Compare with the actual outer table even for local calls.
-        if let Some(owner) = target.literals {
-            let table = self.builder.ins().load(
-                types::I64,
-                flags,
-                self.vmctx,
-                offset_of!(JitVmCtx, constant_owner) as i32,
-            );
-            let same = self
-                .builder
-                .ins()
-                .icmp_imm_u(IntCC::Equal, table, owner as i64);
-            self.require(same, miss);
         }
         self.poll_call(key)?;
         let inputs = self.child_inputs(site, credit, target.handoff, cancel)?;

@@ -1,0 +1,37 @@
+use core::cmp::{PartialEq, PartialOrd};
+use alloc::string::String;
+
+fn read(n: i32, depth: i32, key: String) -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < n {
+        if key == "long text" {
+            sum += 1;
+        };
+        if i == 1 && depth > 0 {
+            sum += read(n, depth - 1, key);
+        };
+        if key == "other text" || key == "x" || key == "" {
+            sum += 10;
+        };
+        i += 1;
+    };
+    sum
+}
+
+pub fn kernel(n: i32, k: i32, cold: bool) -> i32 {
+    read(
+        n,
+        k,
+        if cold {
+            "other text"
+        } else {
+            "long text"
+        },
+    ) +
+        k
+}
+
+fn main() -> i32 {
+    kernel(16, 2, false)
+}

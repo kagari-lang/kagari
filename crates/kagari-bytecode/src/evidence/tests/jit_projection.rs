@@ -18,7 +18,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, CallSite, CallTarget, Home, JitBody, JitInstruction, JitSlot, JumpKind,
-        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator,
+        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, text::LiteralSource,
     },
     numeric_exec::{
         NumericConversion,
@@ -385,15 +385,15 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
             && site.args == (CallArgs{deferred:false,ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:257,count:0}})
     ));
     let mixed = project(&program, FunctionRef::new(1), &cancel).unwrap();
+    assert_eq!(mixed.ssa.literal_owner, Some(0));
     let [argument] = mixed.ssa.operands[..] else {
         panic!("expected the same single scalar operand alongside the live root");
     };
     let [
         JitInstruction::Literal {
             pc: 0,
-            owner: 0,
             dst: text,
-            index: 0,
+            source: LiteralSource::Table(0),
         },
         JitInstruction::Constant {
             dst: source,

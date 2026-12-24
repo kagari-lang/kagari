@@ -151,7 +151,13 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             .enter(outer_ref, &[Argument::Ref(&input), Argument::Scalar(COUNT)])
             .unwrap();
         drop(input);
-        let replacement = execution.image.function(outer_ref).unwrap().literal_slot(0);
+        let replacement = execution
+            .image
+            .function(outer_ref)
+            .unwrap()
+            .load_literal(execution.heap, 0)
+            .unwrap()
+            .0;
         let scratch = &mut execution.scratch;
         scratch
             .reserve_chain([8, 44], 3, 0, execution.limits)
@@ -242,7 +248,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         // Exercise ordinary admission with an independently rooted input.
         let image = execution.image;
         let body = image.function(caller_ref).unwrap();
-        let replacement = body.literal_slot(0);
+        let replacement = body.load_literal(execution.heap, 0).unwrap().0;
         execution.scratch.refs[0] = replacement;
         execution.scratch.refs[2] = replacement;
         execution.scratch.refs[3] = input_slot;
@@ -259,16 +265,14 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
                 false,
             )
             .unwrap();
-        let [caller, callee] = execution.scratch.frames.as_slice() else {
+        let [_, callee] = execution.scratch.frames.as_slice() else {
             panic!("expected the suspended caller and admitted callee");
         };
-        let (caller, callee) = (*caller, *callee);
+        let callee = *callee;
         let callee_body = execution.body(callee);
         let callee_word = effect_pc;
         let callee_return = callee_body.instruction(callee_word).next_pc(callee_word);
-        let caller_body = execution.body(caller);
         let return_pc = call.next_pc(call_pc as usize);
-        let replacement = caller_body.literal_slot(0);
         assert_eq!((callee.ref_base, callee.scalar_base), (3, 2));
         assert_eq!(
             execution.scratch.refs,

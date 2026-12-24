@@ -123,13 +123,11 @@ impl Plan {
                     return None;
                 }
                 let expansion = expansions.get(&pc).copied().unwrap_or(Some("none"))?;
-                let (route, demand, literals) = match self.route(site) {
-                    Some(Call(_, Admission::Reserved)) => ("reserved", None, None),
-                    Some(Call(target, Admission::Check { need, .. })) => {
-                        ("checked", Some(*need), target.literals)
-                    }
-                    None if expansion == "full" => ("eliminated", None, None),
-                    None => ("no-local-route", None, None),
+                let (route, demand) = match self.route(site) {
+                    Some(Call(_, Admission::Reserved)) => ("reserved", None),
+                    Some(Call(_, Admission::Check { need, .. })) => ("checked", Some(*need)),
+                    None if expansion == "full" => ("eliminated", None),
+                    None => ("no-local-route", None),
                 };
                 Some(DirectDecision {
                     pc,
@@ -139,7 +137,6 @@ impl Plan {
                     expansion,
                     route,
                     demand,
-                    literals,
                 })
             })
             .collect()
@@ -235,9 +232,7 @@ pub(super) fn prepare<'a>(
         check_cancel(cancel)?;
         if let Some(handoff) = f.handoff {
             let body = bodies[i].as_ref().expect("declared body");
-            plans[i].core = Some(abi::declare_core(
-                module, body, f.literals, handoff, cancel,
-            )?);
+            plans[i].core = Some(abi::declare_core(module, body, handoff, cancel)?);
         }
     }
     for (i, f) in schedule.functions.into_iter().enumerate() {

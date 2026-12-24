@@ -1,6 +1,15 @@
 //! Immutable UTF-8 queries available to installed scalar operations.
 use std::{slice, str};
 
+/// Resolved by the executing definition. Offline projections keep module rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiteralSource {
+    /// Address of a process-lifetime immutable String. In-memory JIT only.
+    Static(usize),
+    /// Local row in this body's one defining table.
+    Table(u32),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextQuery {
     Empty,

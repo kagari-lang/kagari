@@ -160,7 +160,6 @@ pub struct Edge {
 pub struct Function {
     pub handoff: Option<Handoff>,
     pub frame: FrameExposure,
-    pub literals: Option<u64>,
     pub installed: bool,
     pub calls: Vec<Edge>,
 }
@@ -211,10 +210,6 @@ impl Schedule {
                         JitInstruction::Dispatch(group) => group.arms.as_ref(),
                         JitInstruction::Primitive { kind, .. } => {
                             function.installed |= kind.effect() != NativeEffect::Runtime;
-                            continue;
-                        }
-                        JitInstruction::Literal { owner, .. } => {
-                            function.literals = Some(*owner);
                             continue;
                         }
                         _ => continue,

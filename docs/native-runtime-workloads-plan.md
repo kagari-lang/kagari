@@ -759,7 +759,7 @@ That requirement alone does not justify a Runtime transfer on every call.
 A missed expansion leaves a callable body. Only an operation that actually
 needs a service should enter it when its state can be published safely.
 This extends [CV04](continuous-verification-design.md#metamorphic-jit-checks-cv04)
-and precedes [P0](#p0-check-literal-ownership-at-the-load).
+and includes [P0](#p0-check-literal-ownership-at-the-load).
 
 Use the final residual call as the common decision point. Each existing
 owner answers one question. Avoid a second plan or classification table
@@ -852,8 +852,8 @@ here. Cross-module and publication controls remain acceptance work.
    a present target. Keep Local and Store distinct for transformations.
 2. **Expansion.** In `821cabf11` a ninth candidate exposed a
    [missing guarded closure call](native-execution-architecture-design.md#na05-optimization-stability).
-   Today's straight-line case hides the literal miss until expansion
-   is disabled. Keep [full and partial expansion](../crates/kagari-codegen/src/compact/graph/inline.rs)
+   Before P0 the straight-line case hid the literal miss until expansion
+   was disabled. Keep [full and partial expansion](../crates/kagari-codegen/src/compact/graph/inline.rs)
    optional. On failure preserve the last checked graph and let the
    surviving call use its normal schedule. Keep `3f24fc5cb`'s shared
    [prefix demand](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs).
@@ -880,8 +880,7 @@ here. Cross-module and publication controls remain acceptance work.
    capacity check before a potentially faulting commit.
 5. **Slow paths.** `d64de1fb2` kept formatting and Future construction
    native via local effects. `1d8182a60` narrowed table lifetimes while
-   the older `df89f2fe6` entry guard remained. Remove that guard through
-   P0. Keep exact body, live roots, original PC, no replay and the
+   the older `df89f2fe6` entry guard remained. P0 removed that guard. Keep exact body, live roots, original PC, no replay and the
    [execution contract](spec/jit.md). A non-publishable operation or
    unsupported entry keeps its safe route. A poll, allocation, reentry
    or GC obligation cannot be discarded because a path measured cold.
@@ -932,11 +931,9 @@ here. Cross-module and publication controls remain acceptance work.
   Red-team review narrowed attribution to unambiguous current calls and
   kept child diagnostics visible. For example, at helper depth 5 to 6
   both outer sites are reserved even though private work changes inside.
-  Keep nested attribution open in CV04-D. At P0 require one warm entry,
+  Keep nested attribution open in CV04-D. P0 now checks one warm entry,
   N private entries, zero helpers and zero VM entries for the unexpanded
-  pair. Review the deliberate private-entry increase before refreshing
-  the strict baseline. P0 still needs equal-index, once-only effect and
-  lifetime checks. Gate first-use work separately at the capacity trial.
+  pair. Gate first-use work separately at the capacity trial.
 * **Simplify scheduling (implemented).** Removed the image-wide effect
   summaries, propagation queue and second instruction walk. Reuse final
   SSA guards in [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs),
@@ -994,7 +991,8 @@ here. Cross-module and publication controls remain acceptance work.
   including recursive cutoffs, traps, reload, tiered batches and closures,
   three Cranelift ABI and stack cases, and the stripped Cranelift AOT
   cross-module control. Full workspace and platform tests remain in CI.
-* **Then implement P0.** Require zero literal-caused call transfers,
+* **[Literal ownership](#p0-check-literal-ownership-at-the-load) (implemented).**
+  Require zero literal-caused call transfers,
   no per-read helper growth in one frame, VM parity on the taken path
   and the lifecycle controls below. A first-call frame miss remains
   separately attributable.
@@ -1049,9 +1047,8 @@ reconstruction and source-level outlining by users are unnecessary.
 
 ### P0. Check literal ownership at the load
 
-**Proposed for step 28.** The shipping [JIT contract](spec/jit.md) checks
-the outer table at the call. Change that clause and its literal-load clause
-together before implementing this design. Keep [call selection](spec/module-activation.md#live-installations-and-call-selection)
+**Step 28, stage 3.** The [JIT contract](spec/jit.md) checks the
+executing definition at the load. Keep [call selection](spec/module-activation.md#live-installations-and-call-selection)
 and [execution](spec/execution.md) authoritative. No portable instruction,
 constant encoding, GC algorithm or new compilation unit is needed.
 
@@ -1079,7 +1076,8 @@ forced one shared linked table per module without changing the program.
 KBC SHA-256 prefixes were `f928f18f855db5d4` and `6fcd7ae62750f48b`
 for JSON and CD respectively.
 Count helper transfers separately with `jit-dump` and `KAGARI_JIT_METRICS=1`.
-The proposed path still needs its own timings and correctness runs.
+The shared-table probe only isolates the cause. See stage 3 below for
+the independent per-definition implementation.
 
 In a separate VM count run of the control, aggregate both string-load
 widths by body and original PC over one full invocation (JSON parameter
@@ -1113,32 +1111,31 @@ with the collector. Reuse the separation between resolving a constant
 and making a reference safe for collection. Kagari already resolves text
 at link and attaches external immutable storage to independent actor heaps.
 It needs neither JVM intern semantics nor a compiled-code root scanner.
+[CPython 3.13.0](https://github.com/python/cpython/blob/v3.13.0/Objects/unicodeobject.c#L1777-L1793)
+reuses static single-character Latin-1 objects. Kagari reuses only the
+existing empty and single-byte UTF-8 storage. Even a single non-ASCII
+Unicode scalar needs ordinary backing.
 
 #### Decision and migration
 
-1. **Classify once at link.** Give the existing `ShortLiteral` storage
-   one index for empty (0) and one for each ASCII byte (byte + 1,
-   including NUL and DEL). For non-mounted definitions store a distinct
-   `Short(u8)` row and omit it from the lease list. Keep the 16-byte
-   layout on 64-bit targets, ordinary slot offset and `LiteralSlot`
-   safety proof. All other strings keep their per-definition table.
-   Leave scalar rows and dynamic slice quota rules alone.
+1. **Classify once at link.** Non-mounted definitions reuse the existing
+   [short storage](../crates/kagari-runtime/src/heap/storage.rs) for empty
+   and single ASCII bytes, including NUL and DEL. A short row holds a
+   static reference and needs no lease. Preserve the 16-byte row on
+   64-bit targets, ordinary slot offset, scalar rows and slice quotas.
 2. **Project the prepared row.** [Runtime](../crates/kagari-runtime/src/code/compiled.rs)
-   selects a bounded short index or the existing owner and local row
-   from the exact prepared instruction. Preserve its PC and destination.
-   The VM and JIT use the same immutable table of 129 references to
-   existing static objects. Append a pointer to it at the end of
-   [JitVmCtx](../crates/kagari-exec/src/jit.rs), supplied outside the
-   active branch on every JIT entry including retained and general
-   entries. The unsafe invocation contract requires a non-null base to
-   cover the whole array for the process lifetime. Reject an invalid
-   index before emission. A missing base takes the original effect.
-   No materialized addresses in KBC or offline code.
+   uses the exact prepared instruction, with the original PC and root
+   destination. Only a static reference can supply a process address
+   to in-memory JIT code. The standalone object emitter rejects this
+   input. KBC and offline code keep module rows. No separate index,
+   short pointer table or new invocation parameter is required.
+   Each ordinary load instead carries its local row, with one owner
+   on the body. A literal cannot move into another physical frame.
 3. **Delete the callee literal requirement** from physical planning,
    target metadata, private admission and the [compiler contract](../crates/kagari-codegen/src/compact.rs).
    Keep `NativeEffect::Runtime` even for short loads. Frame exposure
    still excludes reserved and unframed paths and prevents inlining or
-   prefix substitution from losing the original frame and PC. Check
+   prefix substitution from losing the original frame and PC. Use
    the single defining owner for ordinary loads during lowering. Preserve
    current binding, capacity, depth, stack, cancellation and recovery
    requirements. Entry still attaches the outer table once, including
@@ -1146,18 +1143,18 @@ It needs neither JVM intern semantics nor a compiled-code root scanner.
 4. **Use one local pointer per frame needing ordinary rows.** In
    [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
    a short load reads the static reference and writes the root. For
-   ordinary loads use one SSA variable, initialized to `ctx.constants`
-   only when `ctx.constant_owner` matches the executing table, otherwise
-   null. A non-null value permits the usual direct row load and root
-   store. Null takes the original effect at that PC. It writes the
+   ordinary loads initialize a frame-local SSA variable to
+   `ctx.constants` when `ctx.constant_owner` matches, otherwise null.
+   This compares once per frame without another instruction walk. A
+   non-null value permits the usual direct row load and root store. Null takes the original effect at that PC. It writes the
    destination itself. Capture the attached base on success for later
    loads in this frame. Skipping the load in a private child requires
    no additional attachment or helper.
    Unsupported layouts use the effect throughout.
 5. **Share one Runtime read** between [VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs)
    and the [native effect](../crates/kagari-runtime/src/vm/jit/effect.rs).
-   The latter currently assumes entry attachment. Publish pending frames
-   oldest first and root live inputs via the existing helper protocol.
+   Publish pending frames oldest first and root live inputs via the
+   existing helper protocol.
    Resolve the executing lease, PC and row. For an ordinary row attach
    its table to this actor before returning the slot. A short row needs
    no attachment. Root the result and resume once. Neither read collects.
@@ -1165,7 +1162,8 @@ It needs neither JVM intern semantics nor a compiled-code root scanner.
    prior effects. Specify that failure PC and preserve completed writes,
    terminal unwind and cleanup. Never retry a started call.
 6. **Return the borrowed base with the successful ordinary effect.**
-   Append one transient output to `JitBanks`. Clear it on renewal and
+   Place one transient output at the end of the stable
+   `JitBanks` prefix, before optional diagnostic counters. Clear it on renewal and
    populate it only after successful registration, root write and bank
    refresh, from the same executing definition. The literal effect can
    capture the base in a local inside the existing helper and publish
@@ -1177,9 +1175,10 @@ It needs neither JVM intern semantics nor a compiled-code root scanner.
    frame exit. All actor bank and heap projections still expire at a
    stateful transfer. Never reread a previous result from the shared
    banks, carry it to a replacement frame or mutate the outer context.
-   Update both unsafe contracts and layout checks together. Preserve
-   existing field offsets and test all constructors. Invalidate affected
-   native artifacts. Keep mounted module indexing, LLVM effects and AOT
+   Both unsafe contracts require the executing definition to pin the
+   rows. Generated code uses field offsets from the shared layout.
+   Preserve existing production offsets. Rebuild native objects including those
+   with diagnostic offsets. Keep mounted module indexing, LLVM effects and AOT
    admission intact.
 
 #### Red-team constraints
@@ -1218,33 +1217,97 @@ actor for unused leaves and repeat sweep work. It also couples reclamation
 to unrelated retained code. Avoid a second literal pool, a per-actor
 image bitmap, a panic recognizer or a new tier policy.
 
-#### Acceptance gates
+#### Stage 3 validation
 
-* Use [native call tests](../crates/kagari/tests/compact_jit/effect_calls.rs)
-  and [binding tests](../crates/kagari-codegen-cranelift/src/jit/compact/tests/bindings.rs)
-  to assert actual private entry, exact payload and trap PCs through a
-  wrapper. Force the cold branch after a committed write. Check both load
-  widths, equal indices with unequal text, empty, NUL, DEL and multi-byte
-  UTF-8. Exercise stripped KBC, mounted cross-module calls and VM parity.
-* Extend [lifetime coverage](../crates/kagari-runtime/src/vm/tests/arrays_strings.rs)
-  with two actors, old closure and new callee, collection before and after
-  return, reentry, cancellation, attachment failure and actor reuse.
-  Retain an escaped leaf across table retirement, then release it.
-  Check unrelated backing dies, weak keys survive address churn and
-  literal-only edits still trigger reclamation under a small heap quota.
-* Repeat the paired timings and separately count machine short loads,
-  table hits, effect misses, registrations, collections, swept leaves,
-  private calls and native coverage. Require zero literal-caused call
-  transfers on both fixed workloads. Track actual load transfers too.
-  Check cold startup, code size, adoption latency and retained bytes
-  in eager, tiered and patch runs. Sample unrelated hot loops and VM.
-  Do not declare success from a lower call count alone.
-* Require at most one first-use transfer per eligible frame for repeated
-  long loads. Test a loop inside B and repeated calls to B reading once
-  each, alternating siblings and recursion, with and without intervening
-  GC. The repeated-call case can still pay one effect plus completion
-  per call. Compare with the old bridge and block a reproducible regression.
-  Keep dynamic string allocation and GC policy work separate.
+Compared with `41bb424d7` on the Windows host above. Same toolchain,
+checked KBC and default parallelism. Build `kagari-bench` with
+`cargo build --locked --release -p kagari-bench --bin kagari-bench`.
+Use separate processes and the same files for both binaries with
+`kagari-bench awfy jit full 5 9 0 false <case> 0 <case>.kbc`.
+The process probes the first invocation before warmup. Report the median
+of each pair of process medians in ABBA order. Ambient load varied, so
+keep timing separate from the deterministic work comparison.
+
+| AWFY | Warm ms before → after | Speedup | Warm CallDirect helpers | LoadString helpers |
+| --- | ---: | ---: | ---: | ---: |
+| JSON (100) | 1,319.30 → 176.73 | 7.46× | 4,380,100 → 0 | 0 → 100 |
+| CD (250) | 409.75 → 71.27 | 5.75× | 1,044,871 → 0 | 0 → 0 |
+
+Two final processes with 30 warmups and 11 samples under heavier load
+gave 195.58–206.38 ms and 77.62–79.21 ms. With both counts set to zero,
+process launch through first verified execution took 1,661 → 332 ms
+and 679 → 275 ms. Sieve took 82 → 84 ms. This includes linking,
+compilation and execution and cannot isolate compiler latency.
+
+Rebuild separately with `--features jit-dump`, set `KAGARI_JIT_METRICS=1`
+and point `KAGARI_JIT_DUMP` at a fresh directory. Both workloads remained
+fully native. Private entries rose from 2,394,301 to 6,774,401 for JSON
+and from 5,452,196 to 6,497,067 for CD. First invocation capacity misses
+(1,116 and 668 call helpers) remain for the next trial. Summed diagnostic
+function extents changed from 259,616 to 262,549 bytes and 319,398 to
+319,253 bytes respectively. Eager peak retained heap backing stayed at
+278,444 and 422,928 bytes. These figures exclude external literal storage.
+
+Temporary counters at the generated loads and actor attachment/sweep
+found 11,380,400 static loads, 200 direct table reads and 100 first reads
+through Runtime per warm JSON invocation. The cold probe registered two
+tables with nine leaves. No further registrations occurred. The 200
+collections visited 1,800 leaf entries. CD performed no literal reads or
+registrations and visited no literal leaves in 655 collections. Removing
+the short pointer table reduced diagnostic JSON text from 270,118 to
+262,549 bytes. Comparing the owner at every long read had also made the
+mixed recursive loop slower. Keep the one comparison in the prologue.
+
+Other JIT controls used the reverse order with four warmups and 13
+samples. Time changed by +0.4% on Sieve, +0.6% on Richards, +0.2% on
+NBody, −4.2% on Queens, +2.8% on DeltaBlue and −0.4% on List. DeltaBlue's
+two new medians were 39.58 and 37.99 ms against 37.72 and 37.75 ms.
+Small differences remain uncertain under contention. VM (one warmup,
+three samples, ABBA) took 1,335 → 1,204 ms on JSON and 2,105 → 2,134 ms
+on CD. These controls cannot exclude small regressions.
+
+[Recursive read control](../fuzz/tests/fixtures/jit_cliff/literal_loop.kgr)
+requires three private entries and three ordinary first-use effects at
+both 16 and 256 iterations. For timing, run the same kernel at 100,000
+iterations with depth two and check the sum. Separately repeat 100,000
+calls at length one and depth zero. Alternate with a sibling comparing
+a different long string, then force each iteration's two-string array
+to escape via a static to exercise collection. The collecting run saw
+36 GCs and the same 300,004 literal effects as the sibling control.
+Time dropped from 20.76 to 13.97 ms for repeated calls, 59.97 to
+42.38 ms with siblings and 71.16 to 50.95 ms with collection.
+
+**Remaining regression.** With 39 samples the tight mixed loop rose
+from 0.813 to 0.936 ms (+15.2%). At one million iterations per frame,
+keeping just the first long comparison and recursion cost 3.74 → 4.40
+ms (+17.6%). Keeping both long comparisons cost 5.02 → 5.59 ms.
+Single-byte and empty comparisons alone changed by +2.4%. Previously
+the bridge installed the callee as outer owner before the loop. Now
+each ordinary read tests the borrowed base even after a previous hit.
+First-use transfers stay flat. The extra branch and changed register
+placement have not been isolated from each other. Keep this case for
+NA05. A missing callback output must still take the safe route. Avoid
+loop cloning or a second cache on this evidence.
+
+Two independent red-team reviews led to stronger checks for the actual
+expansion choice, child failure through completion and reclamation of
+an unescaped sibling after table retirement. A temporary first-registration
+failure injected before the reserve in a separate private child reported
+`AllocationFailure` at the exact load (word 4). One Runtime entry, three
+native entries including the wrapper, zero VM frames. The prior static
+write happened once and the same actor succeeded on retry. No production
+failure switch. Retained closure and tiered patch probes sampled adoption
+inside `adopt_captured` at 0.2–32.3 µs with 0–36 attached leaf bytes.
+These are small-fixture observations, not a latency comparison.
+
+Scoped release tests cover both projection widths, Runtime roots and
+reentry, native calls, panic after mutation, closure selection, cancellation,
+tiered publication, stripped cross-module and Core AOT. The verification
+example's `cliff 3 1 13` passed 162 pairs and 2,202 JIT runs.
+`cliff-scan` changed only nine of 2,016 work series with identical sources
+and configuration. The three unexpanded cold-literal cases replace N
+warm helpers and N+1 Runtime entries with N private calls and a single
+Runtime entry. Full backend, platform and workspace suites remain in CI.
 
 ## W5. Materialize escaping keys once
 

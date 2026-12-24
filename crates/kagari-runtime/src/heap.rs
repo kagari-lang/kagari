@@ -127,6 +127,8 @@ pub(super) struct GcHeap {
     pub(super) fail_mark_growth: bool,
     #[cfg(test)]
     pub(super) fail_object_allocation: bool,
+    #[cfg(test)]
+    pub(super) fail_literal_attachment: bool,
 }
 
 impl Default for GcHeap {
@@ -161,6 +163,8 @@ impl GcHeap {
             fail_mark_growth: false,
             #[cfg(test)]
             fail_object_allocation: false,
+            #[cfg(test)]
+            fail_literal_attachment: false,
         }
     }
 

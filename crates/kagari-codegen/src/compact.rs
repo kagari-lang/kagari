@@ -50,8 +50,9 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// the body through exact SSA arguments. All captures still come from
 /// the live receiver. The resolver cannot collect, reenter, change
 /// the pending chain or retain a pointer to either bank.
-/// A linked callee using literals must match the invocation's actual
-/// constant table owner before entry. All such indices are image-local.
+/// A literal may use a process-lifetime static object or a base attached for
+/// this exact definition and actor. Otherwise publish at the original
+/// load and let Runtime attach the table before returning the slot.
 /// The general entry must support rebinding. For current entries and
 /// private exports report every absorbed implementation, effect proof
 /// and private call through [kagari_exec::jit::JitEntry::assumptions].

@@ -2,7 +2,7 @@
 
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
-use std::ffi::c_void;
+use std::{ffi::c_void, ptr};
 
 use crate::{
     code::ClosureTarget,
@@ -21,14 +21,25 @@ pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -
     // SAFETY: this entry owns the activation. Generated code has published
     // all input slots and released borrowed addresses before the callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    state.helper(|execution, origin| {
-        execution.run_jit_effect(pc, origin)?;
+    let mut base = ptr::null();
+    let status = state.helper(|execution, origin| {
+        execution.run_jit_effect(pc, origin, &mut base)?;
         Ok(JIT_STATUS_OK)
-    })
+    });
+    // Publish the one-shot result only after the helper renewed the banks.
+    if status == JIT_STATUS_OK {
+        state.banks.literal_base = base;
+    }
+    status
 }
 
 impl Execution<'_> {
-    fn run_jit_effect(&mut self, pc: usize, origin: &mut FaultOrigin) -> Result<(), Fault> {
+    fn run_jit_effect(
+        &mut self,
+        pc: usize,
+        origin: &mut FaultOrigin,
+        base: &mut *const u8,
+    ) -> Result<(), Fault> {
         let frame = *self.scratch.frames.last().expect("native effect frame");
         let lease = self.frame_lease(frame).clone();
         let body = lease.body(frame.body).expect("admitted native effect body");
@@ -152,7 +163,8 @@ impl Execution<'_> {
                 return Err(Fault::InvalidEntry);
             }
             Opcode::LoadString | Opcode::LoadStringWide => {
-                self.scratch.refs[r(instruction.a())] = body.literal_slot(instruction.index());
+                (self.scratch.refs[r(instruction.a())], *base) =
+                    body.load_literal(self.heap, instruction.index())?;
             }
             Opcode::LoadStaticScalar
             | Opcode::LoadStaticRef

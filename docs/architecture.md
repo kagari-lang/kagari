@@ -1311,6 +1311,14 @@ including an empty literal, creates fresh storage under ordinary array rules.
 [Identifier-only interpolation](spec/syntax.md#interpolated-strings) uses ordinary
 name resolution and the existing formatting path, not a second expression evaluator.
 
+At execution, a [literal load](spec/jit.md) belongs to its defining
+body. A private call may run without touching the callee's table.
+Process-lifetime empty and ASCII byte objects need no actor registration.
+For other strings the actor must hold the backing before a reference
+becomes visible. An executing definition pins its immutable rows across
+collection and reentry. After retirement the actor traces escaped leaves
+independently of the code.
+
 ### String traversal ownership
 
 String remains an immutable UTF-8 builtin. [Alloc](../library/core/alloc/string.kgr)

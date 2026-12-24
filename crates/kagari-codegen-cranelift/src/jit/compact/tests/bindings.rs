@@ -7,6 +7,7 @@ use kagari_exec::{
         DirectCall, EnumOp, EnumPayload, InstalledOp,
         JitInstruction::{Direct, Enum, Literal, Primitive},
         JitTrapOrigin, TagStorage,
+        text::LiteralSource,
     },
     layout::storage::{Domain, PackedEnum},
 };
@@ -121,13 +122,9 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
         export_leaf: None,
         // The second branch overwrites slot one before its call.
         ssa: NativeSsa {
-            origin: None,
-            working: Default::default(),
-            applications: Default::default(),
-            local_roots: None,
             homes: Box::new([0, 1, 2, 0, 1, 0, 0].map(Scalar)),
             operands: Box::new([0, 1, 2, 0, 4, 2]),
-            joins: Box::new([]),
+            ..NativeSsa::default()
         },
         overflow: Default::default(),
         slots: vec![I32; 3],
@@ -292,17 +289,25 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
 
 #[test]
 fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
-    unsafe extern "C" fn unexpected_finish(_: *mut c_void, _: u64, _: u64) -> i32 {
-        JIT_STATUS_ENGINE_FAULT
+    // A different table must enter the child and publish at the load.
+    unsafe extern "C" fn reject_literal(runtime: *mut c_void, pc: usize) -> i32 {
+        // SAFETY: the invocation below lends this callback the bank prefix.
+        let banks = unsafe { &mut *runtime.cast::<JitBanks>() };
+        let published = pc == 18 && banks.pending == 1;
+        banks.pending = 0;
+        if published {
+            JIT_STATUS_CANCELLED
+        } else {
+            JIT_STATUS_ENGINE_FAULT
+        }
     }
 
-    // The child must see the outer constant table even when its immediate
-    // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
         group_result: None,
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
+            literal_owner: Some(42),
             homes: Box::new([Scalar(0), Root(0)]),
             ..NativeSsa::default()
         },
@@ -329,9 +334,8 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 staged_entry: 0,
                 instructions: vec![Literal {
                     pc: 18,
-                    owner: 42,
                     dst: 1,
-                    index: 0,
+                    source: LiteralSource::Table(0),
                 }],
                 terminator: Return {
                     pc: 19,
@@ -387,17 +391,13 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
-                origin: None,
-                working: Default::default(),
-                applications: Default::default(),
-                local_roots: None,
                 homes: if banked {
                     Box::new([Root(0), Scalar(0), Root(1)])
                 } else {
                     Box::new([Scalar(0)])
                 },
                 operands: Box::new([value]),
-                joins: Box::new([]),
+                ..NativeSsa::default()
             },
             overflow: Default::default(),
             slots: vec![Bool],
@@ -490,7 +490,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         (1, 42, [1, 0, 2, 1], 0, JIT_STATUS_ENGINE_FAULT),
         (1, 42, [1, 1, 0, 2], 0, JIT_STATUS_ENGINE_FAULT),
         (1, 42, [1, 1, 1, 0], 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 41, [1; 4], 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 41, [1; 4], 1, JIT_STATUS_CANCELLED),
         (1, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
         (3, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
     ] {
@@ -502,12 +502,12 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             ptr::from_mut(&mut banks).cast(),
             unexpected_poll,
             unexpected_call,
-            unexpected_effect,
+            reject_literal,
         );
         ctx.capacity = JitCapacity::available(depth, machine, [refs, slots]);
         ctx.constants = table.as_ptr().cast();
         ctx.constant_owner = owner;
-        ctx.finish = Some(unexpected_finish);
+        ctx.finish = Some(finish);
         let mut out = UNWRITTEN;
         if count != 0 {
             // A retained invocation has the same headroom and literal
@@ -555,13 +555,9 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
-            origin: None,
-            working: Default::default(),
-            applications: Default::default(),
-            local_roots: None,
             homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
             operands: Box::new([0, 2]),
-            joins: Box::new([]),
+            ..NativeSsa::default()
         },
         overflow: Default::default(),
         slots: vec![U64, I32],
@@ -922,13 +918,9 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
-                origin: None,
-                working: Default::default(),
-                applications: Default::default(),
-                local_roots: None,
                 homes: Box::new([Scalar(0), Root(0), Root(1)]),
                 operands: Box::new([0, 1, 2]),
-                joins: Box::new([]),
+                ..NativeSsa::default()
             },
             overflow: Default::default(),
             slots: vec![U64],

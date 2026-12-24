@@ -2,19 +2,36 @@ use alloc::string::String;
 
 mod labels {
     use alloc::string::String;
-    fn label() -> String {
+    use core::panic::panic;
+
+    static var WRITES: i32 = 0;
+
+    pub fn writes() -> i32 {
+        WRITES
+    }
+
+    fn label(fail: bool) -> String {
+        if fail {
+            WRITES += 1;
+            panic("inner panic");
+        };
         "inner"
     }
-    pub fn wrapper() -> String {
-        label()
+
+    pub fn wrapper(fail: bool) -> String {
+        label(fail)
     }
 }
 
-pub fn select(local: bool) -> String {
+pub fn writes() -> i32 {
+    labels::writes()
+}
+
+pub fn select(local: bool, fail: bool) -> String {
     if local {
         "outer"
     } else {
-        labels::wrapper()
+        labels::wrapper(fail)
     }
 }
 
