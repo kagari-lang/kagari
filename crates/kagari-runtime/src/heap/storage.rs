@@ -17,7 +17,7 @@ use crate::{
 };
 use kagari_exec::{
     heap::{
-        self, ArrayKind, CLEAN_OLD, HAS_PAYLOAD, LARGE as GC_LARGE, OLD, PAYLOAD_SHIFT, REMEMBERED,
+        self, ArrayKind, BARRIER, HAS_PAYLOAD, LARGE as GC_LARGE, OLD, PAYLOAD_SHIFT, REMEMBERED,
         TAG_SHIFT,
     },
     jit::AllocationLayout,
@@ -223,12 +223,12 @@ impl GcHeap {
                 }
                 let len = (scalars / 2).try_into().ok()?;
                 let shape = ArrayLayout::new(ArrayKind::Wide, len).ok()?;
-                (shape.complete, shape.header(false))
+                (shape.payload, shape.header(false))
             }
             NativeTail::RefArray => {
                 let len = refs.try_into().ok()?;
                 let shape = ArrayLayout::new(ArrayKind::Ref, len).ok()?;
-                (shape.complete, shape.header(false))
+                (shape.payload, shape.header(false))
             }
         };
         if !matches!(tail, NativeTail::WideArray)
@@ -403,7 +403,7 @@ const INLINE: usize = heap::INLINE;
 const _: () = {
     assert!(
         GC_MARKED
-            | CLEAN_OLD
+            | BARRIER
             | GC_LARGE
             | GC_IMMORTAL
             | TUPLE_VALUE
@@ -688,13 +688,26 @@ impl GcPtr {
     /// Only a stopped commit may publish this initialized page survivor.
     #[inline]
     pub(super) unsafe fn promote(self) {
-        unsafe { (*self.0.as_ptr()).gc_color |= CLEAN_OLD };
+        unsafe { (*self.0.as_ptr()).gc_color |= BARRIER };
     }
 
-    /// Change log membership on an initialized old parent at append or
-    /// consuming commit. Exactly one of the two age bits remains set.
-    pub(super) unsafe fn toggle_remembered(self) {
-        unsafe { (*self.0.as_ptr()).gc_color ^= OLD };
+    /// An ordinary parent needs no further recording until commit.
+    pub(super) unsafe fn remember(self) {
+        // SAFETY: a live old parent owns its layout throughout registration.
+        unsafe {
+            let carded = self.card_bytes().is_some();
+            let flags = &mut (*self.0.as_ptr()).gc_color;
+            *flags |= REMEMBERED;
+            if !carded {
+                *flags &= !BARRIER;
+            }
+        }
+    }
+
+    /// Consume one registered parent while its storage is still pinned.
+    pub(super) unsafe fn forget(self) {
+        let flags = unsafe { &mut (*self.0.as_ptr()).gc_color };
+        *flags = (*flags & !REMEMBERED) | BARRIER;
     }
 
     /// Return the card bytes cleared on a survivor, or None for dead storage.
@@ -706,7 +719,7 @@ impl GcPtr {
             return None;
         }
         let remembered = *color & REMEMBERED != 0;
-        *color = (*color & !(GC_MARKED | REMEMBERED)) | CLEAN_OLD;
+        *color = (*color & !(GC_MARKED | REMEMBERED)) | BARRIER;
         // SAFETY: a failed append can leave unlogged card writes.
         // Only survivors need a clean card table on resumption.
         Some(if remembered || reset_cards {

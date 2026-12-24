@@ -150,7 +150,7 @@ fn nested_await_releases_dead_caller_refs_and_caches_the_exact_callee_result() {
     let (mut vm, [make_box, make_holder, read_box, factory]) =
         pending_vm(["make_box", "make_holder", "read_box", "outer"], &cancel);
     // Weak observations below are valid only through their designated collections.
-    vm.heap.set_min_gc_threshold(usize::MAX);
+    vm.heap.set_young_budget(usize::MAX);
     let [dead, kept, watched] =
         [3, 11, 91].map(|value| run_root(&mut vm, &make_box, &[Argument::Scalar(value)], &cancel));
     let [dead_slot, kept_slot, watch_slot] =
@@ -761,7 +761,7 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     let first_epoch = initial.image.epoch();
     let shared = Arc::new(SharedProgram::new(initial));
     let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
-    vm.heap.set_min_gc_threshold(usize::MAX);
+    vm.heap.set_young_budget(usize::MAX);
 
     let output = Ty::builtin(BuiltinType::I32);
     let (pending_parked, resume_parked) = vm.pending_future(output.clone()).unwrap();

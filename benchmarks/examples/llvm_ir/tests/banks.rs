@@ -345,7 +345,13 @@ struct Rows {
 
 unsafe extern "C" fn remember_old(_: *mut c_void, parent: *mut u8) {
     // SAFETY: checked_heap_access supplies writable, live old parents.
-    unsafe { *parent ^= heap::OLD };
+    unsafe {
+        if *parent & heap::LARGE != 0 {
+            *parent |= heap::REMEMBERED;
+        } else {
+            *parent ^= heap::OLD;
+        }
+    }
 }
 
 #[test]
@@ -465,7 +471,7 @@ fn checked_heap_access() {
     for (alias, index) in [(false, 1u64), (true, 1), (false, 1 + (1 << 32))] {
         let mut a = Array::new(ArrayKind::I16, [8i16, 9]);
         let mut b = Array::new(ArrayKind::I16, [11i16, 12]);
-        let header = (1u64 << 48) | (1u64 << 32) | u64::from(heap::STRUCT | heap::CLEAN_OLD);
+        let header = (1u64 << 48) | (1u64 << 32) | u64::from(heap::STRUCT | heap::BARRIER);
         let mut old = Row {
             header,
             samples: &raw mut a,
@@ -482,7 +488,7 @@ fn checked_heap_access() {
             array: Array::new(ArrayKind::Ref, [&raw mut old; 64]),
             cards: [0; 8],
         };
-        rows.array.header |= u64::from(heap::CLEAN_OLD | heap::LARGE);
+        rows.array.header |= u64::from(heap::BARRIER | heap::LARGE);
         let mut storage = Storage::new(body);
         storage.roots[0] = ptr::from_mut(&mut rows).cast();
         storage.roots[1] = replacement.cast();

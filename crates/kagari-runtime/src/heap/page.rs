@@ -201,9 +201,8 @@ impl Page {
         self.word == WORDS
     }
 
-    // Return reclaimed charge and spare-page credit. None means vacant.
-    // Old slots already backed spares at promotion. A private reservation
-    // keeps its page without supplying credit until actually initialized.
+    // Return reclaimed charge and full-sweep spare credit. None means
+    // vacant. A private reservation never supplies charged storage.
     fn sweep(&mut self, collection: Collection, reserved: Option<GcPtr>) -> (usize, Option<usize>) {
         let header = self.header();
         let stride = usize::from(header.slot_size);
@@ -213,7 +212,6 @@ impl Page {
             let old = header.old[word];
             let mut promoted = *bits & !old;
             if collection == Collection::Minor {
-                credit += promoted.count_ones() as usize;
                 *bits |= old;
             } else {
                 credit += bits.count_ones() as usize;
@@ -364,7 +362,10 @@ impl Class {
         while index < end {
             let page = &mut self.pages[index];
             // Never place a new spare ahead of untouched holes.
-            let spare = start == 0 && live >= PAGE_BYTES && *credit >= PAGE_BYTES && page.is_full();
+            let spare = start == 0
+                && *credit >= PAGE_BYTES
+                && page.is_full()
+                && (collection == Collection::Minor || live >= PAGE_BYTES);
             let (freed, bytes) = page.sweep(collection, reserved);
             released += freed;
             if let Some(bytes) = bytes {
@@ -601,8 +602,19 @@ impl Classes {
         collection: Collection,
         pool: Option<&PagePool>,
         reserved: Option<(GcPtr, usize)>,
+        young_bytes: usize,
     ) -> usize {
-        let mut available_bytes = 0;
+        // Reuse at most the last young interval across all classes. Every
+        // untouched spare is in a clean available prefix. Count even its
+        // holes against the allowance, without visiting any of those pages.
+        // Full sweep instead earns credit only from surviving small slots.
+        let mut available_bytes = if collection == Collection::Minor {
+            self.0.iter().fold(young_bytes, |room, class| {
+                room.saturating_sub(class.touched.start.saturating_mul(PAGE_BYTES))
+            })
+        } else {
+            0
+        };
         self.0
             .iter_mut()
             .enumerate()

@@ -1068,8 +1068,16 @@ unsafe fn poll_with<'a>(
     #[cfg(not(feature = "gc-stress"))]
     let stress = false;
     if stress || heap.collection_due_for(upcoming_bytes) {
+        #[cfg(feature = "gc-stats")]
+        let start = heap.start_poll();
+        let published = roots();
+        #[cfg(feature = "gc-stats")]
+        let prepared = start.elapsed();
         // SAFETY: the caller established that this is a valid safepoint.
-        unsafe { heap.collect_due(roots(), upcoming_bytes) }?;
+        let result = unsafe { heap.collect_due(published, upcoming_bytes) };
+        #[cfg(feature = "gc-stats")]
+        heap.record_poll(start, prepared);
+        result?;
         #[cfg(feature = "gc-stress")]
         if stress && let Some(stress) = &mut heap.stress {
             stress.completed();

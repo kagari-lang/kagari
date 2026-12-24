@@ -338,7 +338,7 @@ mod tests {
     fn join_copy_keeps_sources_and_unpublished_output_outside_collection() {
         let cancel = CancellationToken::default();
         let mut heap = GcHeap::new();
-        heap.set_min_gc_threshold(1);
+        heap.set_young_budget(1);
         let text = "魏".repeat(super::COPY_BYTES / 3 + 1);
         let count = super::PART_BATCH + 1;
         let literal = StringLiteralPool::default().intern(&text).unwrap();
@@ -403,7 +403,7 @@ mod tests {
         .unwrap();
         let mut scratch = Scratch::default();
         scratch.refs.push(parts);
-        vm.heap.set_min_gc_threshold(64);
+        vm.heap.set_young_budget(64);
         assert!(!vm.heap.collection_due());
         vm.heap.fail_mark_growth = true;
         let mut execution = Execution {

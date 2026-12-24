@@ -3,7 +3,7 @@
 
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
-use kagari_exec::heap::{CLEAN_OLD, LARGE, OLD};
+use kagari_exec::heap::{BARRIER, LARGE, REMEMBERED};
 #[cfg(test)]
 use std::mem;
 
@@ -25,7 +25,7 @@ impl Remembered {
     pub(super) unsafe fn store(&mut self, parent: GcPtr, range: Option<(usize, usize)>) {
         // SAFETY: the store just completed and no transfer intervened.
         let flags = unsafe { parent.flags() };
-        if flags & OLD == 0 {
+        if flags & BARRIER == 0 {
             return;
         }
         if let Some((start, count)) = range {
@@ -37,7 +37,7 @@ impl Remembered {
                 unsafe { parent.dirty_cards(start, count) };
             }
         }
-        if flags & CLEAN_OLD != 0 {
+        if flags & REMEMBERED == 0 {
             // SAFETY: this old parent is absent from the current log.
             unsafe { self.append(parent) };
         }
@@ -62,7 +62,7 @@ impl Remembered {
         }
         self.parents.push(parent);
         // SAFETY: the log owns this entry until a successful consuming stop.
-        unsafe { parent.toggle_remembered() };
+        unsafe { parent.remember() };
         #[cfg(feature = "jit-dump")]
         jit_metrics::record(|c| c.remembered = c.remembered.saturating_add(1));
     }
@@ -78,7 +78,7 @@ impl Remembered {
                 } else if parent.flags() & LARGE != 0 {
                     continue;
                 }
-                parent.toggle_remembered();
+                parent.forget();
             }
         }
     }

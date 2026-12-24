@@ -986,6 +986,10 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   `links` takes the same resident input, a parent count and writes per
   frame. It primes collection with all parents rooted. Time first and
   repeated overwrites separately. Both check every final slot and alias.
+  For `drop`, pass MiB, parent count and new nodes per frame with
+  `--warmups 0`. Prime and overwrite all parents, check their aliases,
+  replace the graph in frame zero, then keep allocating through one ring
+  slot on the same actor. Include any pressure stop on the first frame.
   Use a new KBC for each input revision. The driver shares it within a run.
 - [Arena](suites/gc/arena.kgr) takes actors, players per actor and reload
   interval in measured frames (zero disables reload). A saved closure
@@ -1008,8 +1012,17 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   including finalizers, sweep, bytes before and after, root slots, edge slots,
   slots visited in previously promoted parents, page backing bytes, pages
   and individual blocks processed, logged parents, card bytes examined,
-  dirty cards scanned and card bytes cleared. Old-parent counts require
-  a separate `gc-stats,jit-dump` build. Its extra `GC_SURVIVORS` row counts
+  dirty cards scanned, card bytes cleared and post-stop parent log capacity
+  in slots. Old-parent counts require
+  a separate `gc-stats,jit-dump` build. `GC_POLL` measures the entire rooted
+  stop, including VM liveness preparation and contiguous transactions.
+  JIT pending frames are published before this poll. That work and the
+  bank refresh on return remain in ordinary elapsed time. The three fields
+  are duration excluding diagnostic output, local liveness preparation
+  time and transaction count. The runner uses these durations once per frame.
+  Every stop with Major work counts as `major_pause`. Explicit collections
+  stand alone. Separate transaction rows retain trace and sweep timings.
+  The extra census `GC_SURVIVORS` row counts
   all survivors (including old objects retained by a Minor), fresh survivors
   and allocations since the previous committed collection. Use
   that build only for work counts. `KAGARI_JIT_METRICS=1` adds allocation

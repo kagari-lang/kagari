@@ -899,7 +899,7 @@ unsafe extern "C" fn remember_buffer(runtime: *mut c_void, parent: *mut u8) {
     // ceiling counts cold entries and its first byte owns the log bit.
     unsafe {
         (*runtime.cast::<JitBanks>()).ceiling += 1;
-        *parent ^= heap::OLD;
+        *parent |= heap::REMEMBERED;
     }
 }
 
@@ -958,7 +958,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let child = ptr::from_mut(&mut empty).cast::<c_void>();
     for clear in [false, true] {
         let mut object = [0u64; 131];
-        object[0] = header | (129u64 << 32) | u64::from(heap::CLEAN_OLD | heap::LARGE);
+        object[0] = header | (129u64 << 32) | u64::from(heap::BARRIER | heap::LARGE);
         let initial = object[0];
         let receiver = object.as_mut_ptr().cast();
         let mut roots = [receiver, child, ptr::null_mut(), ptr::null_mut()];
@@ -985,7 +985,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             assert_eq!(result, (JIT_STATUS_OK, 128));
             assert_eq!(object[1], child.addr() as u64);
             assert_eq!(roots[2..], [ptr::null_mut(); 2]);
-            assert_eq!(object[0], initial ^ u64::from(heap::OLD));
+            assert_eq!(object[0], initial | u64::from(heap::REMEMBERED));
             // Both stores are in one block. The first append suppresses a
             // second callback but cannot cover the other destination card.
             assert_eq!(object[129], child.addr() as u64);

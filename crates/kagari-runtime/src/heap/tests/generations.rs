@@ -19,7 +19,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
-fn minor_cannot_fund_spare_pages_twice_from_old_holes() {
+fn minor_shares_reuse_across_classes_without_counting_old_holes_twice() {
     let mut heap = GcHeap::new();
     let mut roots = Vec::new();
     let fill =
@@ -56,6 +56,25 @@ fn minor_cannot_fund_spare_pages_twice_from_old_holes() {
             heap.live_bytes()
         );
     }
+
+    // An empty young interval can reuse its full pages up to one budget.
+    // Change classes between intervals so the unvisited prefix in the first
+    // class would survive in addition to a second allowance if ignored.
+    roots.clear();
+    // SAFETY: all previous allocations are now unreachable.
+    unsafe { heap.collect(&[]).unwrap() };
+    heap.set_young_budget(2 * PAGE_BYTES);
+    for (class, stride) in SLOT_SIZES.into_iter().take(2).enumerate() {
+        let count = (PAGE_BYTES - DATA_OFFSET) / stride;
+        fill(&mut heap, &mut roots, class, 3 * count, false);
+        // SAFETY: the interval has no surviving roots or private slots.
+        unsafe { heap.minor(&[]).unwrap() };
+        assert_eq!(heap.live_bytes(), 0);
+        assert_eq!(heap.classes.work_pages(Collection::Full), 2);
+    }
+    // SAFETY: full collection should release both class-local spares.
+    unsafe { heap.collect(&[]).unwrap() };
+    assert_eq!(heap.classes.work_pages(Collection::Full), 0);
 }
 
 #[test]
@@ -67,8 +86,10 @@ fn dirty_parents_cover_partial_cards_and_unrooted_old_owners_after_abort() {
     unsafe {
         let leaf = heap.alloc_leaf(0, &[1]).unwrap();
         let white = heap.alloc_edge(0, leaf).unwrap();
+        // Dirty a card in the first group and the last, partial card.
+        // An entire group in the middle must be clean on retry.
         let array = heap
-            .init_array(ArrayInit::RepeatRef(leaf, 129), |h, n| {
+            .init_array(ArrayInit::RepeatRef(leaf, 8193), |h, n| {
                 h.check_allocation(n)
             })
             .unwrap();
@@ -80,7 +101,7 @@ fn dirty_parents_cover_partial_cards_and_unrooted_old_owners_after_abort() {
         let last = heap.alloc_leaf(0, &[17]).unwrap();
         let chain = heap.alloc_edge(0, last).unwrap();
         heap.array_set_ref(array, 63, first).unwrap();
-        heap.array_set_ref(array, 128, chain).unwrap();
+        heap.array_set_ref(array, 8192, chain).unwrap();
         let expected = heap.live_bytes();
         heap.alloc_leaf(0, &[42; 81]).unwrap();
         heap.alloc_leaf(0, &[29]).unwrap();
@@ -89,14 +110,16 @@ fn dirty_parents_cover_partial_cards_and_unrooted_old_owners_after_abort() {
         assert_eq!(heap.minor(&[array]), Err(GcError::AllocationFailure));
         assert_eq!(heap.live_bytes(), before);
         assert_eq!(heap.dirty.parents.len(), 2);
-        assert_eq!(array.ptr().unwrap().card_bytes().unwrap(), [1, 0, 1]);
+        let cards = array.ptr().unwrap().card_bytes().unwrap();
+        assert_eq!((cards[0], cards[128]), (1, 1));
+        assert_eq!(cards[1..128], [0; 127]);
         heap.minor(&[array]).unwrap();
         assert_eq!(heap.live_bytes(), expected);
         assert_eq!(heap.array_ref(array, 63), Ok(first));
-        assert_eq!(heap.array_ref(array, 128), Ok(chain));
+        assert_eq!(heap.array_ref(array, 8192), Ok(chain));
         assert_eq!(heap.refs(chain).unwrap(), [last]);
         assert_eq!(heap.scalars(last).unwrap(), [17]);
-        assert_eq!(array.ptr().unwrap().card_bytes().unwrap(), [0, 0, 0]);
+        assert_eq!(array.ptr().unwrap().card_bytes().unwrap(), [0; 129]);
         heap.collect(&[array]).unwrap();
         // White and its large-only target die. The original leaf remains
         // in the other cells and three additional page slots survive.
@@ -215,18 +238,19 @@ fn failed_retirement_preserves_weak_owners_and_drain_propagates_after_commit() {
     assert_eq!(drops.load(Ordering::Relaxed), 2);
 }
 
-#[cfg(feature = "gc-generational")]
 #[test]
-fn major_preparation_failure_keeps_the_committed_minor() {
+fn major_preparation_failure_respects_the_minor_commit_boundary() {
     let mut heap = GcHeap::new();
-    heap.set_min_gc_threshold(64);
+    heap.set_young_budget(64);
     let (pending, _completion) = PendingFuture::new(Ty::builtin(BuiltinType::I32)).unwrap();
     let old = heap.alloc_pending_future(pending).unwrap();
-    // SAFETY: only old and the new survivor will be read after each step.
+    // SAFETY: only rooted objects will be read after each step.
     // No young weak entry can consume the retirement failure injection.
     unsafe {
         heap.collect(&[old]).unwrap();
-        let survivor = heap.alloc_leaf(0, &[7; 100]).unwrap();
+        // Enough promotion for the growth trigger, below the 512 B
+        // volume that would select full collection directly.
+        let survivor = heap.alloc_leaf(0, &[7; 31]).unwrap();
         let retained = heap.live_bytes();
         heap.alloc_leaf(0, &[1]).unwrap();
         heap.fail_retirement = true;
@@ -237,18 +261,34 @@ fn major_preparation_failure_keeps_the_committed_minor() {
         assert_eq!(heap.live_bytes(), retained);
         assert!(heap.pending_future(old).is_some());
         assert!(survivor.ptr().unwrap().is_old());
+
+        // 272 bytes before the committed Minor plus 240 now reach the
+        // volume trigger. A failed direct full trace must leave both
+        // the young root and the fourteen unreachable slots untouched.
+        let young = heap.alloc_leaf(0, &[41]).unwrap();
+        for _ in 0..14 {
+            heap.alloc_leaf(0, &[0]).unwrap();
+        }
+        heap.fail_retirement = true;
+        let roots = [old, survivor, young];
+        assert_eq!(heap.collect_due(&roots, 0), Err(GcError::AllocationFailure));
+        assert_eq!(heap.live_bytes(), retained + 240);
+        assert!(!young.ptr().unwrap().is_old());
+        heap.collect_due(&roots, 0).unwrap();
+        assert_eq!(heap.live_bytes(), retained + 16);
+        assert!(young.ptr().unwrap().is_old());
+        assert_eq!(heap.scalars(young).unwrap(), [41]);
         heap.collect(&[survivor]).unwrap();
-        assert_eq!(heap.scalars(survivor).unwrap(), [7; 100]);
+        assert_eq!(heap.scalars(survivor).unwrap(), [7; 31]);
         heap.collect(&[]).unwrap();
         assert_eq!(heap.live_bytes(), 0);
     }
 }
 
-#[cfg(feature = "gc-generational")]
 #[test]
 fn continuing_with_zero_survival_releases_a_dropped_old_graph() {
     let mut heap = GcHeap::new();
-    heap.set_min_gc_threshold(64);
+    heap.set_young_budget(64);
     let large = heap.alloc_leaf(0, &[3; 256]).unwrap();
     // SAFETY: the first collection owns all roots. None remain afterwards.
     unsafe { heap.collect(&[large]).unwrap() };

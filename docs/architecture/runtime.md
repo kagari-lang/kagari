@@ -276,26 +276,37 @@ Policy changes checks, not context layouts: fields remain present in both modes.
 GC is separate: an allocating owner supplies complete roots before managed
 allocation or backing growth and ends conflicting loans before calling
 [`poll_heap`](../../crates/kagari-runtime/src/vm.rs). Low-level allocation and
-root registration never collect. Unlimited quota retains the zero upcoming-byte
-estimate, but the boundary still calls `collection_due_for(0)`. Non-allocating
+root registration never collect. With unlimited quota, small allocations can
+use a zero upcoming-byte estimate. The boundary still calls
+`collection_due_for(0)`. Arrays larger than the last page class supply their
+actual size, including cards and padding, even without a quota. Non-allocating
 loops, calls, copies and `Return*` never query heap pressure. Return has no automatic
 cancellation check either. Garbage left after the final allocation can persist
 until a later allocating boundary collects or the heap is dropped; pure computation
 promises no prompt Native finalization.
 
-After sweep the [actor heap](../../crates/kagari-runtime/src/heap.rs)
-sets its next pressure threshold from the live charge `L` and floor
-`M` (256 KiB). The ordinary target is `max(M, 2L)`. Only for unlimited
-heaps, keep the prior threshold if it lies between that target and
-`2L + min(L, M)`, inclusive. Arithmetic saturates. For example, after a
-drop from 256 to 192 KiB, an unlimited heap keeps a 512 KiB threshold
-while a finite heap resets to 384 KiB. This avoids chasing small
-fluctuations at the cost of potentially retaining more garbage at idle.
-The G2 `gc-generational` build uses `L + M` after either committed
-collection and schedules full collection from retained growth and total
-allocation volume. The [W6 trial](../native-runtime-workloads-plan.md#g2-young-collection-and-synchronous-major)
-owns the experimental settings. Every allocation still passes
-[quota admission](../spec/runtime.md#collection-pressure-and-failure).
+After a successful collection the [actor heap](../../crates/kagari-runtime/src/heap.rs)
+adds a 2 MiB base budget to the committed charge. If more than a third
+of the allocation volume since the last Major was promoted, extend
+the next young interval to 6 MiB. Only promotions grow the old charge
+between Majors. Reuse that difference without any per-object counter.
+The next collecting poll tests the current charge plus its
+estimate for reaching or crossing this threshold. A zero estimate
+can defer collection until the next poll after the allocation.
+Before a known allocation the
+[hard limit](../spec/runtime.md#collection-pressure-and-failure)
+allows exact fit and selects full collection on potential overflow.
+The live charge includes direct JIT allocations. Only successful stops
+advance the baseline. No allocator maintains a separate generation counter.
+
+Start a synchronous Major after Minor when old growth since the previous
+Major reaches the larger of its retained charge or four base budgets.
+After four times the last retained charge in total allocations, at least
+eight base budgets, select a fresh full trace directly. This also frees
+a dropped graph under continued allocation when no new object survives.
+Trigger arithmetic saturates. Hard quota admission remains checked.
+See [W6](../native-runtime-workloads-plan.md#g3-pressure-write-costs-and-activation)
+for the budget comparison.
 
 `Opcode::Poll` is permanently retired and its tag is not reused. Bytecode remains
 mode neutral. JIT/AOT write the actual Return PC directly into the fixed-layout
@@ -342,15 +353,18 @@ Byte charges, initialization and root publication keep their own timing.
 At [sweep](../../crates/kagari-runtime/src/heap/page.rs), each class
 partitions its pages into vacant, partially occupied and full pages.
 Allocate from the end of the available prefix so existing holes come
-first. Keep a newly vacant page only if it was full, this class has
-already shown at least 4 KiB of surviving slots, and the actor has
-another 4 KiB of surviving small slots to cover it. Count each stride
-once. A full sweep recomputes this allowance from live slots. A Minor
-can spend only new promotions and adds no spares ahead of untouched
-holes. Private string reservations keep their slot without contributing
-to the live charge or allowance. A spare that did not fill and has no
-remaining objects returns to the pool or allocator when next swept.
-Untouched pages can remain until the next full sweep. A retained page stays in its
+first. Only a previously full page can become an empty spare.
+During Minor, reuse at most one young interval's charged bytes up to
+one base budget across all classes. Count every untouched available page
+against that allowance, including partial pages, from the existing
+partition boundaries. Add no spares ahead of untouched holes. Excess
+old spares can stay until the next full sweep, when they compete for
+space again. A full sweep requires at least 4 KiB of surviving slots
+in the class and charges each new spare against a separate 4 KiB of
+surviving small slots across the actor. Count each stride once.
+Private string reservations keep their slot without credit. A spare
+that did not fill and has no remaining objects returns to the pool or
+allocator when next swept. A retained page stays in its
 original class. No dead payload is read or charged. Initialization,
 root publication and the first allocation failure keep their usual order.
 

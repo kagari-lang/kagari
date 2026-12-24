@@ -48,7 +48,7 @@ mod weak;
 #[cfg(test)]
 mod tests;
 
-const MIN_THRESHOLD: usize = 256 * 1024;
+const YOUNG_BUDGET: usize = 2048 * 1024;
 
 fn object_storage_bytes(layout: Layout, class: Option<usize>) -> usize {
     class.map_or(layout.size(), |index| SLOT_SIZES[index])
@@ -112,6 +112,8 @@ impl Error for GcError {}
 pub(super) struct GcHeap {
     #[cfg(feature = "gc-stats")]
     metrics: metrics::Metrics,
+    #[cfg(feature = "gc-stats")]
+    poll: metrics::Poll,
     literals: strings::LoadedLiterals,
     callables: CallableTable,
     futures: FutureTable,
@@ -132,7 +134,7 @@ pub(super) struct GcHeap {
     quarantined: bool,
     live_bytes: usize,
     max_live_bytes: usize,
-    min_threshold: usize,
+    young_budget: usize,
     next_threshold: usize,
     // Post-collection managed charges. No allocation-side debt updates.
     baseline: usize,
@@ -161,6 +163,8 @@ impl GcHeap {
         Self {
             #[cfg(feature = "gc-stats")]
             metrics: Default::default(),
+            #[cfg(feature = "gc-stats")]
+            poll: Default::default(),
             literals: Default::default(),
             callables: CallableTable::default(),
             futures: FutureTable::default(),
@@ -181,8 +185,8 @@ impl GcHeap {
             quarantined: false,
             live_bytes: 0,
             max_live_bytes,
-            min_threshold: MIN_THRESHOLD,
-            next_threshold: MIN_THRESHOLD,
+            young_budget: YOUNG_BUDGET,
+            next_threshold: YOUNG_BUDGET,
             baseline: 0,
             major_retained: 0,
             since_major: 0,
@@ -783,9 +787,8 @@ impl GcHeap {
     }
 
     #[cfg(test)]
-    pub(super) fn set_min_gc_threshold(&mut self, threshold: usize) {
-        self.min_threshold = threshold;
-        self.next_threshold = threshold;
+    pub(super) fn set_young_budget(&mut self, threshold: usize) {
+        self.young_budget = threshold;
         self.update_threshold();
     }
 
@@ -858,25 +861,26 @@ impl GcHeap {
         roots: &[GcSlot],
         upcoming: usize,
     ) -> Result<(), GcError> {
-        if !cfg!(feature = "gc-generational")
-            || self.dirty.full_required
-            || upcoming > self.max_live_bytes - self.live_bytes
-        {
+        if self.dirty.full_required || upcoming > self.max_live_bytes - self.live_bytes {
             return unsafe { self.collect(roots) };
         }
-        // SAFETY: the stopped actor cannot invalidate any incoming root.
-        unsafe { self.minor(roots) }?;
-        // Even with no survivors, a dropped old root must eventually retire.
-        let growth = self
-            .major_retained
-            .max(self.min_threshold.saturating_mul(4));
+        // The volume trigger does not depend on survival. One fresh full
+        // trace suffices, even when a large allocation fills many budgets.
         let volume = self
             .major_retained
             .saturating_mul(4)
-            .max(self.min_threshold.saturating_mul(8));
-        if self.live_bytes >= self.major_retained.saturating_add(growth)
-            || self.since_major >= volume
+            .max(self.young_budget.saturating_mul(8));
+        if self
+            .since_major
+            .saturating_add(self.live_bytes - self.baseline)
+            >= volume
         {
+            return unsafe { self.collect(roots) };
+        }
+        // Only committed promotions contribute to the growth trigger.
+        unsafe { self.minor(roots) }?;
+        let growth = self.major_retained.max(self.young_budget.saturating_mul(4));
+        if self.live_bytes >= self.major_retained.saturating_add(growth) {
             unsafe { self.collect(roots) }?;
         }
         Ok(())
@@ -888,19 +892,16 @@ impl GcHeap {
     }
 
     fn update_threshold(&mut self) {
-        if cfg!(feature = "gc-generational") {
-            self.next_threshold = self.baseline.saturating_add(self.min_threshold);
-            return;
-        }
-        let twice = self.live_bytes.saturating_mul(2);
-        let target = twice.max(self.min_threshold);
-        // On an unlimited heap, avoid shrinking immediately after a modest
-        // fall in live data. Keep at most one extra live set, capped at the
-        // minimum heap target. A larger fall resets the target in one sweep.
-        let upper = twice.saturating_add(self.live_bytes.min(self.min_threshold));
-        if self.max_live_bytes != usize::MAX || !(target..=upper).contains(&self.next_threshold) {
-            self.next_threshold = target;
-        }
+        // Between Major commits only promotions increase the old charge.
+        // When more than a third survives, give short-lived references
+        // longer to expire. Keep the Major triggers and spare cap fixed.
+        let promoted = self.baseline - self.major_retained;
+        let interval = if promoted > self.since_major / 3 {
+            self.young_budget.saturating_mul(3)
+        } else {
+            self.young_budget
+        };
+        self.next_threshold = self.baseline.saturating_add(interval);
     }
 }
 

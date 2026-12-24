@@ -52,11 +52,9 @@ impl Run<'_> {
         }
     }
 
-    fn graph(&mut self, engine: Engine, changes: bool, args: &[String]) {
+    fn graph(&mut self, engine: Engine, case: &str, args: &[String]) {
         let [mib, width, count, artifact] = args else {
-            panic!(
-                "graph or links expects MiB, ring or parent count, operations per frame and KBC"
-            );
+            panic!("expected MiB, ring or parent count, operations per frame and KBC");
         };
         let nodes = mib
             .parse::<u64>()
@@ -66,7 +64,9 @@ impl Run<'_> {
             / 24;
         let width = width.parse::<u64>().unwrap();
         let count = count.parse::<u64>().unwrap();
-        assert!(width > 0 && count > 0 && (!changes || nodes > 0));
+        let changes = case == "links";
+        let drop_graph = case == "drop";
+        assert!(width > 0 && count > 0 && (case == "graph" || nodes > 0));
         let start = Instant::now();
         let path = Path::new(artifact);
         if !path.exists() {
@@ -81,24 +81,38 @@ impl Run<'_> {
         let mut actor = program.actor();
         eprintln!("INSTALL_NS,{}", start.elapsed().as_nanos());
         let start = Instant::now();
-        let (ring, links) = if changes { (1, width) } else { (width, 0) };
+        let (ring, links) = if changes || drop_graph {
+            (1, width)
+        } else {
+            (width, 0)
+        };
         actor.call(setup, (nodes, ring, links)).unwrap();
-        // Allocate enough to cross the synchronous full threshold even if
-        // setup ended immediately after a collection. All parents survive.
-        let primer = if changes {
+        // Cross at least one collection boundary with every parent rooted,
+        // so all parents are old before their links change.
+        let primer = if links != 0 {
             4 * (nodes + links) + 65_536
         } else {
             0
         };
-        if changes {
+        if links != 0 {
             assert_eq!(actor.call(churn, (0, primer)).unwrap(), primer - 1);
+        }
+        if drop_graph {
+            assert_eq!(actor.call(mutate, (0, links)).unwrap(), (links - 1) % nodes);
+            assert!(actor.call(check, (primer, links)).unwrap());
         }
         eprintln!("SETUP_NS,{}", start.elapsed().as_nanos());
         let action = if changes { mutate } else { churn };
         let initial = self.begin(&mut actor);
         let mut written = 0;
         for frame in 0..self.warmups + self.frames {
-            let answer = self.time(frame, || actor.call(action, (written, count)).unwrap());
+            let answer = self.time(frame, || {
+                if drop_graph && frame == 0 {
+                    // Release all three roots inside the first measured frame.
+                    actor.call(setup, (0, 1, 0)).unwrap();
+                }
+                actor.call(action, (written, count)).unwrap()
+            });
             written += count;
             let last = written - 1;
             assert_eq!(answer, if changes { last % nodes } else { last });
@@ -211,7 +225,7 @@ pub(super) fn run(args: &[String]) {
     };
     match case.as_str() {
         "arena" => run.arena(engine, rest),
-        "graph" | "links" => run.graph(engine, case == "links", rest),
+        "graph" | "links" | "drop" => run.graph(engine, case, rest),
         _ => panic!("unknown GC case"),
     }
     println!("frame,ns,checksum");

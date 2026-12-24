@@ -3328,3 +3328,512 @@ and exhaustive matrices remain CI-only. Structure, fmt, workspace and
 diagnostic Clippy, fixture formatting, changed links and diff checks
 passed. Independent native payload projection still depends on the
 provider, with a trace-unwind test through an unrooted old owner.
+
+### G3. Pressure, write costs and activation
+
+Four paired release processes (G0 vs G2, the same AWFY inputs and flags,
+three warmups and seven samples, load 2.1–2.9 at batch boundaries) found
+Richards −12.47%, List −1.36%, DeltaBlue +9.01%, Storage +76.15%,
+CD −1.62%, JSON +6.04% and Havlak +17.30%. A separate census in Storage
+found 1,321 Minors retaining 100% of 5,460,520 allocations in completed
+intervals. A growing tree connects new limbs to older parents. Even a
+dropped tree can retain a new limb until Major. Total reference visits
+rose from 14.32 to 32.49 million and page acquisitions 42,999 → 76,624.
+Three paired timer processes (mean of six calls after discarding the
+first measured one, median across workers) saw 31.18 → 89.31 ms GC per
+Storage call, 4.55 → 6.44 ms on DeltaBlue and 41.85 → 54.38 on Havlak.
+Exclude timer output from all throughput claims.
+
+[Lua 5.4.9](https://www.lua.org/source/5.4/lgc.c.html#stepgenfull)
+detects major collections with poor yield during graph construction.
+It can temporarily leave generational mode. Kagari can vary the interval
+within one shared trace. Compare bounded young intervals, reuse existing
+post-stop charges and identify unavoidable full triggers before visiting
+the same graph twice. Keep hard admission independent.
+
+The G1 arm64 loop pays a mask, compare and two branches on a repeated
+store even for a small queued array. [OpenJDK 21u arm64 ZGC](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/cpu/aarch64/gc/z/zBarrierSetAssembler_aarch64.cpp#L488-L503)
+uses a single masked gate before recording or calling a leaf. Kagari
+needs no pointer coloring or thread-local relocation state. Use the
+unused combination of the two existing age bits for a queued carded
+array. One bit says whether any recording is needed, the other whether
+the parent is queued. First registration derives subsequent work from
+the immutable layout. A queued ordinary object can bypass all recording.
+A queued large array must still update its destination card.
+
+On the same synchronous collector, compare the G3 emitter with only
+[the access lowering](../crates/kagari-codegen/src/compact/physical/access.rs)
+restored from G0 in an isolated source archive. All other barriers,
+headers and code generation options match. Neither control can select
+Minor. In six alternating release pairs, List +0.08% (−0.32 to +0.59),
+Richards −12.36% (−14.63 to −9.56) and DeltaBlue +2.02% (+1.74 to
++2.94) separate generated store costs from the difference to G0.
+Repeat against the selected emitter before rollout.
+
+Avoid adding a second header projection. An experimental combined
+length and flag load removed a load but left churn +9.77% against
+G0 in four pairs. Outlining the nested path added a jump (+10.70%).
+[OpenJDK 21u TLAB](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/gc/shared/threadLocalAllocBuffer.inline.hpp#L35-L47)
+compares remaining capacity before advancing a pointer. Testing an
+equivalent non-wrapping remaining charge in five pairs left +10.60%.
+Combining that with an entry guarantee tying a legal inline epoch to
+reservation authorization left +9.36%. Keep both existing guards.
+Load fell from 59.2 after the build to 21.2 during these trials. Use
+later matched tests for acceptance.
+
+The 256 KiB churn census shows 58–65 page attachments and the same
+number of reservation misses per 16,384 allocations. With almost
+nothing promoted, a full page of garbage is immediately detached and
+the next allocation again requires a stateful transfer. V8 in Node
+22.14.0 [keeps an empty young page](https://github.com/nodejs/node/blob/v22.14.0/deps/v8/src/heap/minor-mark-sweep.cc#L775-L784)
+unless the [space exceeds its target](https://github.com/nodejs/node/blob/v22.14.0/deps/v8/src/heap/new-spaces.cc#L861-L869).
+Test the mechanism inside the existing page partition. Kagari shares
+pages across ages, so cap Minor reuse at the last young allocation
+volume up to one budget. Subtract all untouched available pages,
+including holes, across classes before retaining newly vacant pages.
+Unspent old spares may exceed a smaller later allowance but then no
+new spare is added. Full sweep resets the allowance to surviving small
+slots. Never allocate extra pages for reuse or grow the shared pool.
+
+[G1 in OpenJDK 21u](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/gc/g1/g1RemSet.cpp#L521-L546)
+skips clean card words before examining individual bytes. Use checked
+slice comparisons on complete groups in the actor. There is no concurrent
+card writer, no address alignment requirement and no need for another
+index. Include sparse and dense card tables and a partial tail.
+
+**Young budget comparison before page reuse.** Same G3 flags, release
+and timer workers as G0, Cranelift JIT, overflow on. Three alternating
+AWFY pairs per variant (3 + 7, identical KBC). Four alternating pairs
+per graph, 8,000 frames per process after 256 warmups or 2,048 at
+150 MiB, 16,384 allocations per frame. Each pair uses the 256 KiB
+variant as A. Load 1.6–14.6. Ratios are medians of per-process B/A.
+
+| KiB | Storage | CD | JSON | DeltaBlue | Havlak | 150 MiB execution (range) | Minor n / P99 / max µs | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |
+| 256 | 1 | 1 | 1 | 1 | 1 | 1 | 31,988 / 6.88 / 48.54 | 210.0 |
+| 512 | .825 | 1.009 | .991 | .986 | 1.053 | .958 (.955–.960) | 15,988 / 9.50 / 50.00 | 190.8 |
+| 1,024 | .649 | .968 | .966 | .961 | .991 | .946 (.923–.952) | 7,988 / 15.92 / 199.42 | 181.3 |
+| 2,048 | .612 | .975 | .955 | .923 | .969 | .974 (.966–.977) | 3,988 / 25.38 / 176.54 | 177.4 |
+
+At 1 MiB, time ratios for rings of 1 / 1,024 / 8,192 / 65,536 slots
+were 1.010 / .966 / .726 / .892. At 2 MiB they were 1.009 / .949 /
+.685 / .600, but the wide ring's peak charge rose from 5.5 to 10.5
+MiB and peak RSS from 21.6 to 26.8 MiB. Storage Minor survival fell
+from 100% at 256 KiB to 66.1%, 32.9% and 16.5% respectively. The
+8 MiB mixed graph reached frame GC P99 9.46 / 12.83 / 21.71 µs with
+the three larger budgets. Use 1 MiB for the page-reuse trial to bound
+idle space and check the sensitivity to a further doubling. Twelve
+150 MiB Major samples per side at each setting only support reporting
+individual spikes, up to 21.62 ms among the larger settings.
+
+**Isolation.** With the 1 MiB budget unchanged, four pairs × 25k,
+256 warmups (load 9.9–18.1) found an elapsed ratio of .849
+(.848–.852) for churn and .862 (.860–.871) for mixed when reusing
+vacant pages. In the same mixed test with timers frame GC P99 fell
+13.21 → 8.08 µs. The 120-frame census after 24 warmups saw 64.91 →
+9.44 new attachments and reservation misses per churn frame. Peak
+backing minus charge after a stop rose from .035 to 1.035 MiB.
+Ordinary worker peak RSS stayed 17.6 MiB. Storage attachments fell
+59,789 → 34,305, misses 11,838 → 6,700, peak slack .46 → 1.12 MiB.
+Havlak attachments fell 14,469 → 12,899 at almost the same 5.99 MiB
+peak slack. Separate fragment accounting uses `JIT_SPACE` backing
+minus live bytes and the private reservation. This includes unoccupied
+slots and page headers, distinct from process memory. Switching
+allocation between two classes now tests the shared cap, reuse with
+no charged survivors and release on the next full trace.
+
+Compare 64-card clean-group skipping independently, four pairs × 2,400
+frames, 256 warmups, load 7.4–9.9. On a 6,553,600-slot ring, search
+102,400 card bytes and visit only the changed destinations. Minor
+median fell 286.10 → 252.88 µs, P99 308.25 → 297.92 µs, max
+393.83 → 338.88 µs (2,384 Minor-only stops per side). Frame time
+ratio .964 (.955–1.000). With dense 8,192 and 1,024-slot rings it
+was 1.000 (.997–1.003) and 1.003 (.946–1.005). Keep the skip without
+changing the log or reset rule. The retry case now crosses a whole
+clean group and reaches the only occupied slot on the final card.
+Against G0 the two changes together gave a churn ratio of .942
+(.933–.946, six pairs × 25k, load 18.1–24.4).
+
+**Selection after reuse.** Four alternating pairs at 1 and 2 MiB
+(load 3.6–16.8, warmups and sample counts above) changed the tradeoff.
+At 2 MiB, relative to 1 MiB, Storage took .850 (.845–.855), JSON .989,
+DeltaBlue .960, CD .958 and Havlak .979 (.972–1.012). Churn took
+1.001 (.994–1.004) and mixed .989 (.982–.995). Mixed frame GC P99
+rose 8.08 → 11.92 µs. The largest 2 MiB Minor was 2.319 ms, including
+2.289 ms tracing 1,024 edges in 16 dirty cards. Wall clocks alone cannot
+distinguish preemption. Keep it in the sample. In four pairs × 8k after
+2,048 warmups the wide ring took .643 (.632–.654), frame GC P99
+466 → 320 µs at a cost of 21.7 → 27.0 MiB peak RSS. The 150 MiB graph
+took .954 (.944–.974), RSS 181.5 → 177.6 MiB and Minor-only stop P99
+11.29 → 15.46 µs. Select **2 MiB**. Do not preallocate this space.
+Remove the G2 rollout feature, the old full-only threshold hysteresis
+and its test-only selector. Preserve forced and explicit full collection,
+hard pressure at one byte over quota, and saturation at representation
+bounds. The same floor on large projects is unrelated to executable
+validity or a Host's hard limit.
+
+**Drop control.** Run `gc jit drop 50000 0 150 1048576 16384` with
+the graph KBC. Verify the million aliases before replacing all roots
+on frame zero. In three 1 MiB diagnostic trials the first Minor
+processed 1,048,577 parents including the ring. At frame 2,255 full
+collection left 64 charged bytes and two attached pages, but the
+parent buffer still had 2,097,152 slots (16 MiB). Ordinary peak RSS
+214.2–215.0 MiB and final median of five 50 ms samples 207.8–208.5.
+Separate `vmmap -summary -wide` snapshots at about 2 and 4 seconds
+in a 185k run show 118 MiB resident in empty MALLOC_SMALL regions
+and 58.1 MiB in empty MALLOC_LARGE. Report both process RSS and the
+backing that the actor can actually release. Do not purge an embedding
+process's allocator. Like [V8's empty slot-set release](https://github.com/nodejs/node/blob/v22.14.0/deps/v8/src/heap/remembered-set.h#L204-L211),
+free dead recording storage at its owner. Kagari drains a single
+vector at commit. Release it without allocating when the capacity
+in bytes exceeds the whole surviving charge. Never release a pending
+entry on failed preparation.
+
+**Fixed-interval control.** Use the G0 machine, profiles, workloads and
+preparation. Rebuild G0 (`d104d5099`) with the same frame driver and
+timer boundary. From G3 on, count local liveness preparation and
+all transactions within one rooted poll as one pause. Subtract only
+diagnostic output. [Pending JIT frames](../crates/kagari-runtime/src/vm/jit.rs)
+are published before entering this poll. That work and bank refresh
+on return remain in elapsed time. The runner rejects an inconsistent sum. Ordinary workers
+contain no timer or census. Compare paired elapsed times including
+all stops. Load averages are one minute.
+
+In three alternating 50k-frame drop pairs with no warmup (load
+17.8–25.9), G0 reclaimed the graph on frame 332, G3 on frame 2,283.
+Both left 64 charged bytes and two pages then. G3 released the full
+16 MiB parent buffer and ended with four slots after further mutation.
+The first Minor in frame 3 cost 4.98–5.10 ms for the burst. Largest
+stop 18.56 → 9.81 ms. The later reclamation is the finite volume
+tradeoff. Ordinary peak RSS sampled at 50 ms was 383–398 → 215–218
+MiB and median of the last five samples 382–383 → 209–211 MiB.
+At four seconds in separate 185k runs, empty malloc regions retained
+347.5 → 178.3 MiB resident, physical footprint 114.8 → 87.3 MiB.
+Releasing owned space does not force an RSS drop.
+
+In ten synchronous pairs at the selected floor, generated barrier
+deltas were −12.33% (−13.43 to −9.69) on Richards, −0.13% (−2.20
+to +0.31) on List and +1.73% (−2.38 to +12.86) on DeltaBlue. Four
+further pairs gave +0.77% Storage, +0.73% CD, +0.31% JSON and +0.52%
+Havlak. Load 4.3–12.6. The two controls have identical allocation
+lowering. Disassembled JIT code sizes match the selected build with
+emission enabled, including 31,460 / 13,504 / 135,176 bytes in the
+three gate cases. The checked indexed churn body grew from 708 to
+788 bytes without stack traffic in the hot loop.
+
+The one-slot churn control, eight pairs × 25k after 256 warmups,
+took .944 of G0 time (.933–.976), peak RSS 16.86 → 18.64 MiB.
+Ordinary frame median / P99 moved from 50.71 / 54.63 to 45.79 / 61.54
+µs. Mixed, four pairs with the same counts, took .674 (.670–.679),
+peak RSS 33.06 → 27.12 MiB. Mixed GC frame P99 **850.71 → 12.50 µs**
+(68×), P99.9 897.67 → 1,060.25 µs, max 1,332.08 → 1,303.88 µs.
+11,764 Minor-only stops took 10.13 µs median and 13.04 µs P99.
+736 synchronous Majors still reached 1,024.08 µs median. Load
+2.5–4.3. Peak charge at a mixed stop fell from 16.05 to 10.28 MiB.
+Ordinary mixed frame P99.9 rose 942.75 → 1,073.08 µs.
+
+VM and tiered JIT on 1 MiB, 1,024 slots and 4,096 allocations
+(four pairs × 1,500 after 128) took .959 (.957–.968) and .634
+(.618–.640). Four-actor arena (four pairs × 25k after 512, 1,024
+players each) took .848 (.835–.914) without reload and .855
+(.854–.889) with a change every 2,000 frames. Load 2.2–2.7.
+With reload, frame GC P99.9 rose 38.67 → 118.63 µs and max 133.21
+→ 353.25 µs. Ordinary frame P99.9 rose 58.25 → 143.42 µs.
+Peak RSS rose 34.62 → 42.95 MiB. At 48 changes,
+the separate source reload median grew 297 → 494 µs while the
+first actor frame fell 68 → 47 µs. Test denser changes separately.
+
+The 65,536-parent old-store control (ten pairs, 1,024 frames, no
+warmups, load 2.0) took .980 (.959–1.001). First-write frame median
+cost 1.34 → 3.77 ns/store and the median of repeated-write medians
+1.275 → 1.247 ns/store. For VM full AWFY (three pairs, one warmup,
+three samples, load 2.0–2.4), relative times were 1.008 List, 1.002
+Richards, .990 DeltaBlue and 1.001 Storage.
+
+At 1 / 16 / 64 MiB retained and 1,024 ring slots (3 × 8k after
+512, load 2.2–2.5), Minor-only n was 2,625 / 2,910 / 2,976 and P99
+11.79 / 13.67 / 12.88 µs. Largest Major 0.18 / 3.01 / 9.89 ms.
+Vary the ring alone across 1 / 1,024 / 8,192 / 65,536 slots. A
+120-frame census after 24 warmups saw near zero / 0.78 / 6.25 /
+50.00% Minor survival, with peak backing slack 2.04 / 2.04 / 1.97 /
+1.29 MiB. At each width 3 × 4k after 256 (load 2.5) gave frame GC
+P99 14.92 / 19.46 / 51.29 / 315.67 µs and maximum 46.88 / 23.33 /
+61.87 / 490.79 µs.
+
+Use G0's separate long runs, load 2.3–2.4. The 200k server run
+matched Rust through JIT and Host. On the 183,615 timed ticks
+P99.9 / max were 7.54 / 125.29 and 8.13 / 145.71 µs respectively.
+500k arena frames with 0 / 249 reloads gave the G0 checksums,
+P99.9 135.96 / 135.83 µs, max 2.08 / 2.02 ms. RSS at first,
+middle and last samples 41.63 / 49.66 / 56.73 MiB and 42.02 /
+50.03 / 57.13 MiB. These increases fit the 15.26 MiB output
+vector. The four warmed actors use about 8 MiB more than G0.
+
+Full JIT AWFY used eight alternating pairs for List, Richards and
+DeltaBlue, six for the other cases, all with 3 + 7 calls, load
+2.8–3.4 at batch boundaries. GC columns use three separate timer
+pairs (first measured sample excluded as in G1, load 1.9–2.7).
+
+| Case | G0 → G3 ms | Median Δ % (range) | GC transactions ms | Trace / sweep ms in G3 |
+| --- | --- | --- | --- | --- |
+| List | 25.92 → 25.37 | −2.00 (−2.46 to −1.19) | — | — |
+| Richards | 48.20 → 42.63 | −11.62 (−14.78 to −9.70) | — | — |
+| DeltaBlue | 32.45 → 32.20 | −0.85 (−1.11 to +0.11) | 4.54 → 3.66 | 3.10 / .55 |
+| Storage | 126.64 → 107.90 | −14.91 (−15.69 to −12.31) | 29.13 → 13.77 | 11.09 / 2.62 |
+| JSON | 163.61 → 163.91 | +0.22 (−0.09 to +0.39) | 6.92 → 5.11 | 1.31 / 3.79 |
+| CD | 66.50 → 57.80 | −13.02 (−15.87 to −9.27) | 10.06 → 2.25 | 1.38 / .83 |
+| Havlak | 161.16 → 178.63 | +11.03 (+4.49 to +15.43) | 41.34 → 41.39 | 34.76 / 6.53 |
+
+Storage Minor survival fell to 16.49%. In Havlak, trace fell from
+39.87 ms and sweep rose from 1.43 ms. A separate census saw 39.59%
+Minor survival. On the same 6,515,946 allocations and 11,854,598
+direct calls, attachments rose 12,814 → 16,959, reservation misses
+7,885 → 10,636 and published frames 129,320 → 199,645. Peak backing
+slack 6.01 → 6.73 MiB. Investigate non-collection costs separately.
+
+**150 MiB gate.** Four pairs × 310k after 2,048 warmups, load
+1.4–2.5. Execution ratio .637 (.633–.645), mean worker execution
+25.53 → 16.28 s. Install 5.14 → 5.40 ms, setup 61.25 → 87.18 ms.
+Peak RSS 338.50 → 186.61 MiB. Ordinary frame P99.9 dropped
+18.048 → .081 ms, max 22.206 → 23.557 ms. Timer peak stop charge 300.05 →
+156.81 MiB. Setup spent 29.14–29.93 → 54.39–54.68 ms in GC.
+The G3 run visits the initial repeated array only once at that
+allocation boundary but almost all of the next 100 MiB must survive
+and publish age. Setup still includes a 16.99 ms full stop.
+Steady-state pauses include VM root preparation, in ms.
+
+| Stop | n | P50 | P95 | P99 | P99.9 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| G0 full | 2,064 | 17.772 | 18.293 | 18.591 | — | 21.643 |
+| G3 Minor only | 154,488 | .0122 | .0140 | **.0165** | .0268 | .1662 |
+| G3 synchronous Major | 512 | 18.954 | 19.556 | — | — | 24.790 |
+
+Frame GC P99.9 fell 17.744 → .0178 ms because fewer than one in
+1,000 frames has Major work. Max **increased**. G3 full trace /
+sweep medians are about 18.38 / .57 ms. Retest the Minor policy
+below before using G3 as the synchronous control through G6.
+
+At 4,796 changes per side (four pairs × 60k after 512, interval 50,
+load 1.7–1.8) source reload P50 / P99 was 220 / 529 → 248 / 418 µs
+and actor adoption frame P50 / P99 31 / 82 → 31 / 43 µs. The source
+call runs outside actor GC. Report both cadences.
+
+**Independent repeats and review.** Rebuild from separate archives.
+Keep the same synchronous collector on both sides, first omitting the
+two generated recording sites, then also omitting Rust recording in
+an isolated control. In ten pairs, List +0.10%, Richards −12.34%,
+DeltaBlue +2.27% (+0.27 to +3.79). Including Rust in eight pairs
+gave −0.12%, −10.78% and +2.37% (−1.79 to +3.38). The gate uses
+paired medians. Individual DeltaBlue runs still cross 3%. In six
+integrated pairs against an independent G0, List −1.97%, Richards
+−12.10%, DeltaBlue −1.53%, Storage −13.84%, JSON +0.28%, CD −13.29%,
+Havlak +11.66% (+8.03 to +15.39). Load 42.8 after building to 5.4.
+Three more dense reload pairs gave a .858 ratio, reload P99 491 →
+546 µs and adoption P99 67 → 50 µs. The source cost varies between
+builds. Keep it in the comparison.
+
+Havlak's 66 → 125.5 collection polls per call include 13.33
+Minor-then-Major stops. The preceding Minor transactions account
+for 2.92 ms per call, including 2.37 ms tracing and .54 ms sweeping.
+Sampling two dedicated workers for six seconds each at 1 ms also
+found out-of-line layout work on the path to a page-only reservation.
+[Go 1.24's small allocation paths](https://github.com/golang/go/blob/go1.24.0/src/runtime/malloc.go#L996-L1013)
+distinguish the payload and [additional metadata](https://github.com/golang/go/blob/go1.24.0/src/runtime/malloc.go#L1376-L1385).
+Kagari's existing-slot reservation cannot attach a carded block. Use
+the checked typed payload there and extend the layout only for a
+general allocation and its pressure estimate. The 63/64 boundary,
+physical charges and card offset do not change. This removed an
+out-of-line layout call in the Native leaf. The already inlined arm64
+repeat leaf shrank from
+792 to 728 bytes, though the shared Native leaf grew from 1,380
+to 1,592 bytes. In six pairs against the independent G3 above,
+Storage took .931 (.921–.953), DeltaBlue .992 (.957–1.055) and
+Havlak .976 (.883–1.022). A separate six-pair experiment specializing
+leaf renewal for the two allocation calls gave .939, .992 and .992
+(load 13.1–6.9). Do not attribute the common Storage improvement
+to a specific instruction. Keep one renewal rule for all leaves.
+An accidental omission after a committing move could lose the next
+rooted poll.
+
+The safety review prompted a failure exactly at the allocation-volume
+boundary. A growth-triggered Major can fail after committing a Minor.
+A direct volume-triggered Major failure must leave the next interval
+young and charged in full. Exercise both with the same Future. The
+two reviews also identified imprecise timer and age descriptions.
+Specify which liveness work falls inside the poll, enforce complete
+diagnostic groups and account for the extra card bit after registration.
+
+**High survival counterexample.** On the same 150 MiB graph enlarge
+the ring to 131,072 slots. At 16,384 allocations per frame the
+2 MiB young interval expires just before the oldest slot can die.
+Four pairs × 10k after 2,048, load 29.1–42.1, took 1.915 times G0
+(1.911–1.936), RSS 336.5 → 337.6 MiB. All 5,000 Minors, including
+68 immediately followed by Major, reclaimed **zero** bytes. Each
+processed 2,048 dirty cards. Minor-only P99 .535 ms. Frame GC P99.9
+16.803 → 22.866 ms, max 18.036 → 31.587 ms. Age alone gives no
+benefit when an entire cycle is promoted.
+
+[V8 at Node 22.14.0](https://github.com/nodejs/node/blob/v22.14.0/deps/v8/src/heap/heap.cc#L3559-L3577)
+uses accumulated survival to grow a bounded young space. Kagari can
+infer cumulative promotion exactly from its two committed charges
+and compare with the existing allocation volume. No separate reserve,
+timer or history. For factor k use k base intervals when the promoted
+charge exceeds volume divided by k. Reset after each Major. Keep
+growth, volume, hard limit and spare credit unchanged. A longer
+interval can reduce premature promotion but increases the cost of
+one stop when objects survive that interval too.
+
+Test against the fixed interval above. Four pairs after 2,048 with
+8k frames on the 150 MiB graph and 4,096 frames for two controls with
+no extra retained graph. Median elapsed ratios for the three rings.
+
+| Factor | 65,536 | 131,072 | 524,288 | RSS MiB, 131,072 | Frame P99 ms, 524,288 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 | 1.006 | .652 (.643–.655) | .992 | 339.8 | 2.74 |
+| 3 | .876 | .579 (.574–.588) | 1.004 | 342.0 | 3.24 |
+| 4 | .819 | .509 (.509–.515) | .955 | 343.8 | 3.78 |
+
+Load 4.5–16.7. Three exploratory AWFY pairs per factor gave
+1.045 / 1.023 / 1.034 for Storage, .991 / .986 / .975 for
+DeltaBlue and 1.003 / .957 / .907 for Havlak. Do not select the
+fastest setting without testing its tail. With **both** 150 MiB
+retained and 524,288 slots (4 × 20k measured after 2,048, load
+5.2–6.4), factor 3 had 3,292 Minor-only polls at P99 1.733 ms,
+max 5.376 ms. Factor 4 had 2,472 at P99 2.227 ms, max 3.452 ms.
+Peak RSS 356.8 / 363.0 MiB. Select **3**, rejecting 4 on the
+additional survival control. The new exact-limit case fills the
+remaining headroom below the extended interval, checks the first
+overflowing byte, then drops survival back below one third.
+
+On the middle ring, 4,000 young intervals keeping all allocated bytes
+became 1,344 keeping 33.67%. Full collections fell from 52 to 20.
+On the largest ring every interval still promoted every byte. The
+6 and 8 MiB choices both spent 5.12 seconds in Minor across 80k
+frames. Both choices visit and age these objects. G0 avoids that
+work. The smaller cap partitions it into shorter pauses.
+
+**Activation.** Apply the 2/6 MiB policy and typed page reservation.
+The generated code sizes for the graph and all three gate cases match
+the fixed-interval build.
+The indexed loop is 788 bytes and still has no stack traffic before
+its slow paths. In six G0 pairs, one-slot elapsed time was .941
+(.900–.956) and peak RSS 16.88 → 18.62 MiB. Ordinary frame P99
+55.79 → 63.63 µs and P99.9 73.92 → 71.58 µs. Load 11.6–13.1.
+
+With 100k mixed frames in four pairs (load 3.3–4.1), elapsed .684
+(.670–.713), peak RSS 32.97 → 28.73 MiB. Frame GC P99 **850.75 →
+12.00 µs** (70.9×), P99.9 903.58 → 1,048.33 µs, max 2,291.17 →
+1,904.25 µs. Ordinary frame P99.9 934.88 → 1,076.17 µs. The
+synchronous Major still costs about 1 ms on this graph.
+
+Six integrated AWFY pairs with the same calls as before, load
+11.6–3.6 at the boundaries. All used the full native path.
+
+| Case | G0 → activated G3 ms | Median Δ % (range) |
+| --- | --- | --- |
+| List | 25.93 → 25.43 | −1.88 (−2.42 to +1.49) |
+| Richards | 48.21 → 42.32 | −12.16 (−14.76 to −11.30) |
+| DeltaBlue | 32.49 → 31.94 | −1.70 (−3.07 to +7.47) |
+| Storage | 126.29 → 107.06 | −15.16 (−16.06 to −14.66) |
+| JSON | 164.04 → 162.85 | −0.78 (−1.15 to +2.32) |
+| CD | 66.46 → 57.04 | −14.14 (−14.42 to −13.54) |
+| Havlak | 158.31 → 166.44 | +5.58 (+0.41 to +8.00) |
+
+Repeat the 150 MiB graph at 4 × 50k after 2,048, load 2.8–3.7.
+Elapsed .640 (.635–.650), peak RSS 331.59 → 178.69 MiB, install
+5.16 → 5.48 ms, setup 63.48 → 90.68 ms. Ordinary frame P99.9 17.566 →
+.085 ms. Timer peak stop charge 300.05 → 156.81 MiB. Minor-only
+n 24,920, P50 / P95 / **P99** / P99.9 / max in µs, 12.17 / 14.04 /
+**16.79** / 23.29 / 101.75. Synchronous Major n 80, median 18.956 ms
+and max 21.082 ms. Frame GC P99.9 17.475 → .018 ms. Intermediate
+1 / 16 / 64 MiB gave 2,625 / 2,910 / 2,976 Minor-only pauses, P99
+13.25 / 11.79 / 13.83 µs. On the four small survival controls frame
+GC P99 was 14.75 / 19.62 / 51.58 / 356.12 µs. Load 2.7–3.0.
+
+VM and tiered time ratios .961 and .627, RSS 14.4 → 19.6 and
+17.2 → 22.3 MiB. Four-actor arena .862 without reload and .853
+with reload. Load 3.2–4.0. With reload the frame GC P99.9 rose
+36.96 → 105.00 µs, ordinary P99.9 63.25 → 140.42 µs. The source
+reload median rose 275 → 467 µs (48 events). Adoption frame median
+fell 68 → 44 µs. At load 2.6–2.7 the long controls matched the G0
+checksums. Across 183,615 measured ticks the server P99.9 / max
+in µs was 6.17 / 134.71 (JIT) and 9.21 / 1,110.13 (Host).
+The two 500k-frame arenas gave 139.33 / 493.33 and 137.92 / 1,269.13
+µs. First / middle / final RSS 41.55 / 49.63 / 56.66 MiB and
+41.81 / 49.83 / 56.98 MiB. The 15.26 MiB output vector still
+accounts for this growth at the sampling resolution.
+
+With the same three separate timer pairs (load 2.1–2.7), GC transaction
+ms per call were Storage 29.24 → 13.53, DeltaBlue 4.56 → 3.57, CD
+10.09 → 2.17, JSON 7.00 → 5.19 and Havlak 46.09 → 31.92. Havlak
+trace 44.35 → 26.06 and sweep 1.68 → 5.77. It now has 59.67 polls
+including four double stops (preceding Minor 1.32 ms across the four)
+and 7.79 million edge visits vs 14.99 million. Actual JIT elapsed
+still regressed. A census measured 31.89% survival, 16,611 page
+attachments, 11,553 reservation misses, 211,727 published frames and
+9.29 MiB peak backing slack. A fast reservation miss requires a
+stateful transfer but is not an allocation error. Timer output is
+part of instrumented elapsed, so do not subtract this breakdown from
+the ordinary release measurements.
+
+Classify the two large survival controls separately from short-lived
+churn. Four G0 pairs per width at 150 MiB, 20k after 2,048, load
+1.9–2.2. At 131,072 slots elapsed 1.042 (1.040–1.057), RSS 337.0 →
+342.2 MiB and ordinary frame P99 77.42 → 589.88 µs. The 3,316
+Minor-only pauses had P99 .599 ms. Frame GC P99.9 fell 17.190 →
+.598 ms, max rose 18.506 → 35.146 ms. At 524,288 slots elapsed
+**1.874** (1.873–1.893), RSS 354.5 → 356.7 MiB, frame P99 .070 →
+1.605 ms. The 3,292 Minor-only pauses had P99 1.702 ms, max 3.292 ms.
+Frame GC P99.9 18.194 → 25.263 ms, max 25.659 → 33.150 ms.
+A ring retaining 8 MiB outlives even the extended interval. Keep
+this adverse control through G6. Cumulative survival also responds
+slowly to phase changes. For example, after allocating and discarding
+320 MiB, another 150 MiB promoted in full still accounts for only
+32% of volume. The next Major resets both counts. Do not add another
+allocation history to accelerate this transition.
+
+The largest ring had 3,416 young transactions without any reclamation.
+They visited 1,310,938,624 edges, spending 3.935 s tracing and
+1.169 s sweeping out of 5.105 s. Both builds ran 124 full collections
+(2.285 → 2.997 s). The 131,072-slot control had 44 empty-yield
+transactions out of 3,360 and 33.63% of allocated bytes promoted.
+Adoption still paces literal growth against the threshold, so the
+extended interval can allow another 4 MiB before a literal-only poll.
+
+Repeat the synchronous JIT isolation after changing the page-only path.
+With twelve pairs and unchanged native coverage (load 2.0–6.5), the
+medians were List +0.09% (−1.69 to +3.58), Richards −12.40% (−13.24
+to −10.32), DeltaBlue +1.92% (+0.60 to +8.61). The four G3 gates
+hold at the specified workloads. Keep the high-survival and Havlak
+regressions visible.
+
+Check whether increasing spare credit from 2 to 6 MiB resolves the
+extra transfers. Six isolated pairs (load 20.1–10.4) reduced Havlak
+attachments to 15,511, misses to 10,823 and published frames to
+196,735. Elapsed .998 (.946–1.042). DeltaBlue .992, peak slack
+4.25 → 5.60 MiB. Storage .968 even though page counts, misses and
+peak slack all stayed identical. The timing difference alone does
+not justify more retention. Keep the lower cap.
+
+Repeat the million-parent drop three times on the activated build
+(load 9.2–10.4). Reclamation on frame 2,363 left 64 bytes on two
+pages. Parent capacity fell from 2,097,152 to four entries by the end.
+Ordinary RSS peak 219.5–219.8 MiB and last-five median 213.0–213.3.
+The largest transaction in each run took 6.94–7.77 ms.
+
+**Review and validation.** Two independent reviewers and both focused
+reviews found no remaining correctness blocker. Keep the callback
+and pressure failure checks, account for complete rooted polls, keep
+the first Minor's trace separate from its entire transaction, and
+retain the phase-shift and lifetime limits above. Checked 74 Runtime
+owner and integration cases, 12 additional cases including 100 ×
+4,096 chain stress, cancellation and finite quota, then 144 stateful
+reload, 482 asynchronous and 127 retention-soak collections. Five
+strict-provenance Miri cases passed, with the existing Sema recursion
+warning. Two LLVM, two Cranelift, 30 compact JIT and four package
+and adoption cases passed locally. Structure, formatting, workspace
+Clippy with warnings denied, diagnostic worker Clippy, local document
+links and diff checks passed. Review covered the generated store
+branches, handwritten imports, visibility, ownership and module sizes.
+The full workspace test suite, deployment on Windows and exhaustive
+backend and platform combinations remain CI work.

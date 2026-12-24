@@ -24,7 +24,7 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
     let staged =
         StagedProgram::link(verify(empty_product("allocation-checkpoint")), &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
-    vm.heap.set_min_gc_threshold(1);
+    vm.heap.set_young_budget(1);
     let garbage = vm.heap.alloc_leaf(0, &[73]).unwrap();
     let before = vm.heap.live_bytes();
     vm.with_execution([0, 0], &cancel, |execution| {

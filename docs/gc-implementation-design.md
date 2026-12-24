@@ -24,9 +24,9 @@ state before invoking Rust destruction. See [managed graph and access](spec/runt
 
 **Design for [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc).**
 The [collector](../crates/kagari-runtime/src/heap/collection.rs) implements
-one-survival young collection and synchronous Major behind the G2 Runtime
-build feature `gc-generational`. Normal builds retain synchronous full
-collection until G3 acceptance. Incremental work remains a target.
+one-survival young collection with synchronous Major. The explicit
+full path remains available for recovery. Incremental work remains a
+target.
 
 Keep one nonmoving heap per actor. Stop that actor for each collection step.
 Use a young collection (Minor) to avoid retracing stable graphs and split a
@@ -109,7 +109,7 @@ because a phase, work limit or queue length changed.
 
 | Fact | Owner and lifetime |
 | --- | --- |
-| Committed age | An old header sets exactly one bit of `OLD`, either `CLEAN_OLD` (bit 1) or `REMEMBERED` (bit 0). A young header sets neither. Page `old[4]` is the sweep projection of exactly those occupied slots. Individual blocks use the existing owner vector with an old prefix and young suffix. Only collection commit publishes age. |
+| Committed age | A young header has neither bit of `OLD`. A clean old object has `BARRIER` (bit 1). A queued object has `REMEMBERED` (bit 0) and keeps `BARRIER` only for a large reference array requiring per-store card updates. Page `old[4]` is the sweep projection of exactly those occupied slots. Individual blocks use the existing owner vector with an old prefix and young suffix. Only collection commit publishes age. |
 | Discovery | Existing page `marked[4]` and large-object `GC_MARKED`. Young marks exist only inside a stopped trace. Old marks survive Minor during Mark. Unswept marks belong exclusively to Sweep. |
 | Dirty parents | One heap vector and header `REMEMBERED` (bit 0) for **all** queued old parents. Large reference arrays additionally keep card bytes. Membership lasts through all reads until a successful consuming commit. |
 | Trace work | One reusable old worklist with optional continuation index for a sliced object, plus a local young worklist drained before resumption. A work item owns no borrow into a payload or vector. |
@@ -144,7 +144,7 @@ after a committed mutable reference write, before any exit or safepoint
     if parent is already remembered, return
     if the queue cannot grow, set full_required and return
     append parent
-    change CLEAN_OLD to REMEMBERED
+    set REMEMBERED and clear BARRIER unless the parent owns cards
 ```
 
 There is no safepoint, callback or unwinding transfer between the store and
@@ -155,7 +155,10 @@ must reset the card state of **all surviving large reference arrays** before
 resumption. Consume the log while all listed parents are still allocated.
 Full sweep resets queued page headers through the log and individual
 survivors at their own sweep. A dead individual needs no card reset.
-Both states are old for every trace and page-age check.
+Clean, queued and queued-with-cards parents all count as old. Once
+the log is empty and the surviving charge is known, release the buffer
+if it occupies more bytes than the whole surviving graph. Never shrink
+by allocating during commit.
 
 ### Arrays and generated stores
 
@@ -246,7 +249,7 @@ object operations. The update uses `O` for committed age and `M` for marks.
 
 ```text
 promoted = M & !O & !R
-set CLEAN_OLD on exactly the promoted initialized headers
+set BARRIER on exactly the promoted initialized headers
 old      = O | promoted
 occupied = old | R
 marked   = M if phase is Mark, otherwise 0
@@ -370,7 +373,7 @@ intact. Apply the following update to each swept page.
 
 ```text
 survivors = occupied & marked & !R
-publish OLD on newly old survivors if this was a synchronous full trace
+set BARRIER with REMEMBERED clear on newly old survivors in a synchronous full trace
 old = survivors
 occupied = survivors | R
 marked = 0
@@ -447,8 +450,10 @@ of an earlier dirty log.
 ## Pacing and resource limits
 
 - Derive young pressure from charged bytes since the last committed baseline,
-  including JIT allocations. Compare the current 256 KiB floor against 512 KiB,
-  1 MiB and 2 MiB under matched conditions. Start Major from **post-Minor**
+  including JIT allocations. The [G3 comparison](native-runtime-workloads-plan.md#g3-pressure-write-costs-and-activation)
+  selected a 2 MiB base interval, extended to 6 MiB if cumulative
+  promotion exceeds one third of allocation since Major commit.
+  The spare and Major thresholds use the base. Start Major from **post-Minor**
   old growth relative to the last completed Major with a measured minimum
   increment. Also trigger a Major after a finite allocation volume since the
   last Major, scaled to retained charge with a floor of several young budgets.
@@ -571,6 +576,8 @@ queue flag, pre-draining, delayed Native destruction and double-buffered
 owner vectors from the proposed design. Retain generation, Host, checked
 layout, safepoint and explicit weak-callback checks. Migrate all writers
 before Minor can reclaim anything. Leave page-pool growth, finer size classes,
-evacuation, multiple survival ages, adaptive heuristics, extra SDK surface,
-division tuning and compiler optimization settings outside these gates.
+evacuation, multiple survival ages, extra SDK surface, division tuning and
+compiler optimization settings outside these gates. The single bounded
+interval adjustment above addresses the measured all-promotion case.
+Keep further adaptive policies out of scope.
 Reopen a specific mechanism only with measured need and a lifetime proof.

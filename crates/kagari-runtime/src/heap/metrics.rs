@@ -3,7 +3,7 @@
 
 use std::{
     io::{self, Write},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use super::{GcHeap, collection::Collection};
@@ -24,7 +24,31 @@ pub(super) struct Metrics {
     pub(super) census: [usize; 3],
 }
 
+/// A poll can contain multiple transactions with no mutator work
+/// between them. Subtract only diagnostic writes from its wall clock.
+#[derive(Default)]
+pub(super) struct Poll {
+    output: Duration,
+    stops: usize,
+}
+
 impl GcHeap {
+    pub(crate) fn start_poll(&mut self) -> Instant {
+        self.poll = Poll::default();
+        Instant::now()
+    }
+
+    pub(crate) fn record_poll(&self, start: Instant, prepared: Duration) {
+        let elapsed = start.elapsed() - self.poll.output;
+        let _ = writeln!(
+            io::stderr().lock(),
+            "GC_POLL,{},{},{}",
+            elapsed.as_nanos(),
+            prepared.as_nanos(),
+            self.poll.stops
+        );
+    }
+
     // The age projection is still intact. Count fresh objects without
     // maintaining a second set of every address from the last collection.
     #[cfg(feature = "jit-dump")]
@@ -59,7 +83,7 @@ impl GcHeap {
         let roots = m.roots_end.take().unwrap();
         let _ = writeln!(
             io::stderr().lock(),
-            "GC,{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "GC,{phase},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             (end - start).as_nanos(),
             (roots - start).as_nanos(),
             (mark - roots).as_nanos(),
@@ -76,7 +100,8 @@ impl GcHeap {
             m.parents,
             m.cards,
             m.dirty_cards,
-            m.cleared
+            m.cleared,
+            self.dirty.parents.capacity()
         );
         #[cfg(feature = "jit-dump")]
         {
@@ -86,5 +111,7 @@ impl GcHeap {
                 "GC_SURVIVORS,{live},{promoted},{allocated}"
             );
         }
+        self.poll.stops += 1;
+        self.poll.output += end.elapsed();
     }
 }

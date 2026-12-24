@@ -36,13 +36,29 @@ def read_run(output, log, frames, warmups):
     meta = {"checksum": checksum}
     current = None
     ended = False
+    pending = []
+
+    def record_pause(ns, major):
+        samples["gc_frame"][-1] += ns
+        samples["major_pause" if major else "minor_pause"].append(ns)
+
+    def flush():
+        # Only an explicit full collection can run outside a rooted poll.
+        for phase, ns in pending:
+            if phase != "full":
+                raise ValueError("missing rooted poll for a GC transaction")
+            record_pause(ns, True)
+        pending.clear()
+
     with log.open() as data:
         for line in data:
             tag, *fields = line.rstrip().split(",")
             if tag == "JIT_ENTRIES":
+                flush()
                 meta.setdefault("jit_entries", []).append(int(fields[0]))
                 ended = True
             elif tag == "FRAME":
+                flush()
                 index, skip = map(int, fields)
                 if ended or skip != warmups or index != (0 if current is None else current + 1):
                     raise ValueError("invalid frame boundary")
@@ -53,11 +69,22 @@ def read_run(output, log, frames, warmups):
                 phase, duration, roots, trace, weak, sweep, before, after, *extra = fields
                 ns = int(duration)
                 samples[phase].append(ns)
-                samples["gc_frame"][-1] += ns
+                pending.append((phase, ns))
                 for key, cost in zip(("roots", "trace", "weak", "sweep"), (roots, trace, weak, sweep)):
                     meta[key] = meta.get(key, 0) + int(cost)
                 meta["peak_charge_at_stop"] = max(int(before), meta.get("peak_charge_at_stop", 0))
                 meta["last_charge"] = int(after)
+            elif tag == "GC_POLL" and not ended and current is not None and current >= warmups:
+                duration, liveness, stops = map(int, fields)
+                if not 0 < stops <= len(pending):
+                    raise ValueError("missing transaction in a rooted GC pause")
+                group = pending[-stops:]
+                del pending[-stops:]
+                flush()
+                if liveness + sum(ns for _, ns in group) > duration:
+                    raise ValueError("inconsistent pause accounting")
+                record_pause(duration, any(phase != "minor" for phase, _ in group))
+                samples["liveness"].append(liveness)
             elif tag == "GC_SURVIVORS":
                 raise ValueError("run intrusive object counts separately")
             elif tag in {"SETUP_NS", "INSTALL_NS"}:
@@ -80,7 +107,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("worker", type=Path)
     parser.add_argument("backend", choices=("vm", "jit", "tiered"))
-    parser.add_argument("case", choices=("graph", "links", "arena"))
+    parser.add_argument("case", choices=("graph", "links", "drop", "arena"))
     parser.add_argument("params", type=int, nargs=3)
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--frames", type=int, default=25000)
@@ -89,6 +116,8 @@ def main():
     args = parser.parse_args()
     if args.frames < 1 or args.warmups < 0 or args.runs < 1:
         parser.error("invalid sample counts")
+    if args.case == "drop" and args.warmups:
+        parser.error("drop requires --warmups 0 to include the release")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     out = ROOT / "target/bench/runs" / f"{stamp}-gc"
     out.mkdir(parents=True)

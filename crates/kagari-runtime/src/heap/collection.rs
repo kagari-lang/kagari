@@ -121,10 +121,9 @@ impl GcHeap {
     }
 
     fn sweep(&mut self, kind: Collection) {
+        let allocated = self.live_bytes - self.baseline;
         if kind == Collection::Minor {
-            self.since_major = self
-                .since_major
-                .saturating_add(self.live_bytes - self.baseline);
+            self.since_major = self.since_major.saturating_add(allocated);
         }
         self.dirty.consume(kind);
         #[cfg(feature = "gc-stats")]
@@ -133,9 +132,12 @@ impl GcHeap {
             // clears card bytes in surviving individual storage below.
             self.metrics.cleared = self.metrics.cards;
         }
-        let small = self
-            .classes
-            .sweep(kind, self.pool.as_ref(), self.reserved_string);
+        let small = self.classes.sweep(
+            kind,
+            self.pool.as_ref(),
+            self.reserved_string,
+            allocated.min(self.young_budget),
+        );
         self.live_bytes -= small;
         let first = self.first_block(kind);
         #[cfg(feature = "jit-dump")]
@@ -163,6 +165,11 @@ impl GcHeap {
             self.live_bytes -= block.size();
         }
         self.old_individual = self.individual.len();
+        // The log is empty. A mutation burst can leave its buffer larger
+        // than the entire surviving graph. Release it without reallocating.
+        if self.dirty.parents.capacity() > self.live_bytes / size_of::<GcPtr>() {
+            self.dirty.parents = Vec::new();
+        }
         if kind == Collection::Full {
             self.dirty.full_required = false;
             self.major_retained = self.live_bytes;
@@ -355,13 +362,21 @@ impl Trace<'_> {
         // SAFETY: the card projection establishes the reference tail.
         // The final chunk ends at the physical extent. No reset until commit.
         let slots = unsafe { parent.refs() };
-        for (&dirty, edges) in cards.iter().zip(slots.chunks(CARD_SLOTS)) {
-            if dirty != 0 {
-                #[cfg(feature = "gc-stats")]
-                {
-                    self.metrics.dirty_cards += 1;
+        // Match clean runs without constructing a second dirty index.
+        // The final partial group always uses the exact byte/slot extents.
+        const GROUP: usize = 64;
+        for (group, values) in cards.chunks(GROUP).zip(slots.chunks(GROUP * CARD_SLOTS)) {
+            if group == [0; GROUP] {
+                continue;
+            }
+            for (&dirty, edges) in group.iter().zip(values.chunks(CARD_SLOTS)) {
+                if dirty != 0 {
+                    #[cfg(feature = "gc-stats")]
+                    {
+                        self.metrics.dirty_cards += 1;
+                    }
+                    unsafe { self.edges(parent, edges)? };
                 }
-                unsafe { self.edges(parent, edges)? };
             }
         }
         Ok(())

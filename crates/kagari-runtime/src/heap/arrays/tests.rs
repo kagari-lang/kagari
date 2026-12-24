@@ -515,12 +515,7 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
 
         // 1,025 slots need 17 card bytes before rounding to pointer alignment.
         let bytes = (8 + 1025 * size_of::<GcSlot>() + 17).next_multiple_of(align_of::<GcSlot>());
-        let target = if cfg!(feature = "gc-generational") {
-            bytes
-        } else {
-            baseline + bytes
-        };
-        heap.set_min_gc_threshold(target);
+        heap.set_young_budget(bytes);
         let rejected = heap.init_array(init, |heap, upcoming| {
             assert_eq!(upcoming, bytes);
             assert!(!heap.collection_due_for(upcoming - 1));

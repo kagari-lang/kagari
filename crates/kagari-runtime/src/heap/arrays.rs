@@ -3,6 +3,8 @@
 //! containment. A physical kind alone cannot distinguish two managed types.
 //! No operation lends a tail or roots a returned slot across a safepoint.
 
+use std::alloc::Layout;
+
 use crate::scalar::Scalar;
 use kagari_exec::{
     heap::ArrayKind,
@@ -119,7 +121,7 @@ impl GcHeap {
         init: Option<ArrayInit<'_>>,
     ) -> Option<*mut u8> {
         let layout = ArrayLayout::new(kind, count).ok()?;
-        let class = Classes::class_for(layout.complete)?;
+        let class = Classes::class_for(layout.payload)?;
         let ptr = self.reserve_existing(class)?;
         let slot = ptr.uninitialized();
         // SAFETY: initialization cannot fail after the reservation commits.
@@ -198,16 +200,16 @@ impl GcHeap {
         kind: ArrayKind,
         count: u32,
     ) -> Result<usize, GcError> {
-        Ok(self.array_pressure(&ArrayLayout::new(kind, count)?))
+        Ok(self.array_pressure(ArrayLayout::new(kind, count)?.allocation()?))
     }
 
-    fn array_pressure(&self, layout: &ArrayLayout) -> usize {
+    fn array_pressure(&self, layout: Layout) -> usize {
         // Large blocks contribute pressure even on unbounded heaps.
-        let size = layout.complete.size();
+        let size = layout.size();
         if size > SLOT_SIZES[SLOT_SIZES.len() - 1] {
             size
         } else {
-            self.upcoming_object_bytes(layout.complete)
+            self.upcoming_object_bytes(layout)
         }
     }
 
@@ -219,12 +221,13 @@ impl GcHeap {
         poll: impl FnOnce(&mut Self, usize) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
         // Preserve the pre-allocation safepoint even on target layout overflow.
+        let layout = layout.and_then(|shape| Ok((shape.allocation()?, shape)));
         let upcoming = layout
             .as_ref()
-            .map_or(0, |layout| self.array_pressure(layout));
+            .map_or(0, |(layout, _)| self.array_pressure(*layout));
         poll(self, upcoming)?;
-        let layout = layout?;
-        let (ptr, large) = self.reserve_object_storage(layout.complete)?;
+        let (storage, layout) = layout?;
+        let (ptr, large) = self.reserve_object_storage(storage)?;
         // SAFETY: the reservation fits this exact tail. Initialization cannot
         // fail, collect or reenter after the collector has taken ownership.
         unsafe { layout.initialize(ptr, large, init) };

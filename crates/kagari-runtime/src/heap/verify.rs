@@ -2,7 +2,7 @@
 //! Follow physical edges before reclamation. Never ask the marker, remembered
 //! set or allocation ages which objects to visit.
 
-use kagari_exec::heap::{OLD, REMEMBERED};
+use kagari_exec::heap::{BARRIER, REMEMBERED};
 use std::collections::{HashMap, HashSet};
 
 use super::{GcError, GcHeap, GcSlot, collection::Collection, page::SLOT_SIZES, storage::GcPtr};
@@ -160,7 +160,8 @@ impl GcHeap {
             assert!(occupied.contains_key(&ptr.addr()));
             // SAFETY: this is an initialized managed slot in the stopped heap.
             unsafe {
-                assert_eq!(ptr.flags() & OLD, REMEMBERED);
+                assert_ne!(ptr.flags() & REMEMBERED, 0);
+                assert_eq!(ptr.flags() & BARRIER != 0, ptr.card_bytes().is_some());
                 log.push((
                     ptr,
                     ptr.flags(),

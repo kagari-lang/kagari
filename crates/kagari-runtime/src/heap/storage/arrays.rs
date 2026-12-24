@@ -55,7 +55,7 @@ impl WideElement {
 }
 
 pub(in crate::heap) struct ArrayLayout {
-    pub(in crate::heap) complete: Layout,
+    pub(in crate::heap) payload: Layout,
     kind: ArrayKind,
     count: u32,
     product: u64,
@@ -86,17 +86,8 @@ impl ArrayLayout {
             .extend(tail)
             .map_err(|_| GcError::LayoutOverflow)?;
         debug_assert_eq!(offset, HEADER_SIZE);
-        // Choose storage from the payload. Only individual reference arrays
-        // have cards, immediately following the last physical slot.
-        let layout = if kind == ArrayKind::Ref && Classes::class_for(layout).is_none() {
-            let cards = Layout::array::<u8>(len.div_ceil(CARD_SLOTS))
-                .map_err(|_| GcError::LayoutOverflow)?;
-            layout.extend(cards).map_err(|_| GcError::LayoutOverflow)?.0
-        } else {
-            layout
-        };
         Ok(Self {
-            complete: layout.pad_to_align(),
+            payload: layout.pad_to_align(),
             kind,
             count,
             product: 0,
@@ -125,11 +116,26 @@ impl ArrayLayout {
             return Err(GcError::LayoutOverflow);
         }
         Ok(Self {
-            complete: layout.pad_to_align(),
+            payload: layout.pad_to_align(),
             kind: ArrayKind::Product,
             count,
             product: plan.stride() as u64 | if buffer { BUFFER } else { 0 },
         })
+    }
+
+    pub(in crate::heap) fn allocation(&self) -> Result<Layout, GcError> {
+        // Page reservations need only the typed payload. Only an
+        // individually owned reference array adds a card tail.
+        if self.kind != ArrayKind::Ref || Classes::class_for(self.payload).is_some() {
+            return Ok(self.payload);
+        }
+        let cards = Layout::array::<u8>((self.count as usize).div_ceil(CARD_SLOTS))
+            .map_err(|_| GcError::LayoutOverflow)?;
+        let (layout, _) = self
+            .payload
+            .extend(cards)
+            .map_err(|_| GcError::LayoutOverflow)?;
+        Ok(layout.pad_to_align())
     }
 
     pub(super) fn header(&self, large: bool) -> ObjHeader {
@@ -165,7 +171,7 @@ impl ArrayLayout {
                     data.cast::<u64>().write(self.product);
                     let start = PRODUCT_DATA as usize;
                     ptr.at::<u8>(start)
-                        .write_bytes(0, self.complete.size() - start);
+                        .write_bytes(0, self.payload.size() - start);
                 }
                 None => data.write_bytes(0, len * self.kind.width()),
                 Some(ArrayInit::Refs(values)) => {

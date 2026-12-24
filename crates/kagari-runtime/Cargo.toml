@@ -7,8 +7,6 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-# Controlled rollout until the G3 release gates.
-gc-generational = []
 gc-stats = []
 default = []
 gc-stress = []

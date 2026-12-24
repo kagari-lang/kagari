@@ -217,13 +217,13 @@ fn native_reservation_preserves_the_canonical_failure_and_collection_point() {
     assert!(heap.reserve_existing(0).is_none());
     assert_eq!(heap.alloc_leaf(0, &[7]), Err(GcError::AllocationFailure));
     // The next charge equals both limits. Pressure must win here.
-    heap.set_min_gc_threshold(32);
+    heap.set_young_budget(32);
     assert!(heap.reserve_existing(0).is_none());
     assert_eq!(heap.live_bytes, 16);
     // SAFETY: the rooted leaf has survived every collection.
     unsafe { heap.collect(&[first]).unwrap() };
     // The same charge at the hard limit alone must succeed.
-    heap.set_min_gc_threshold(64);
+    heap.set_young_budget(64);
     let layout = ObjectLayout::new(0, 1).unwrap();
     let ptr = heap.reserve_existing(0).unwrap();
     // SAFETY: this exclusive 16-byte slot fits the one-word leaf.
@@ -1133,7 +1133,7 @@ fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
         Err(GcError::LayoutOverflow)
     ));
     let mut heap = GcHeap::new();
-    heap.set_min_gc_threshold(16);
+    heap.set_young_budget(16);
     let first = heap.alloc_leaf(1, &[55]).unwrap();
     assert!(heap.collection_due());
     let second = heap.alloc_leaf(2, &[66]).unwrap();
@@ -1150,27 +1150,42 @@ fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
 }
 
 #[test]
-fn collection_targets_follow_the_committed_charge_and_heap_policy() {
-    for (limit, after_one_drop) in [(usize::MAX, 224), (256, 192)] {
-        let mut heap = GcHeap::with_limit(limit);
-        heap.set_min_gc_threshold(32);
-        let roots = [(); 7].map(|()| heap.alloc_leaf(1, &[7]).unwrap());
-
-        // One lost leaf fits the 32-byte margin. Two exceed that cap.
-        // After 2 -> 1 even a 32-byte margin exceeds the live set.
-        for (count, target) in [(7, 224), (6, after_one_drop), (5, 160), (2, 64), (1, 32)] {
-            // SAFETY: each retained prefix is a subset of the last live roots.
-            unsafe { heap.collect(&roots[..count]).unwrap() };
-            assert_eq!(heap.live_bytes(), 16 * count);
-            let room = if cfg!(feature = "gc-generational") {
-                32
-            } else {
-                target - heap.live_bytes()
-            };
-            assert!(!heap.collection_due_for(room - 1));
-            assert!(heap.collection_due_for(room));
-        }
+fn pressure_is_relative_to_each_committed_live_set() {
+    let mut heap = GcHeap::with_limit(128);
+    heap.set_young_budget(32);
+    let roots = [(); 7].map(|()| heap.alloc_leaf(1, &[7]).unwrap());
+    for (count, first_due) in [(7, 17), (6, 32), (1, 32)] {
+        // SAFETY: each retained prefix is a subset of the last live roots.
+        unsafe { heap.collect(&roots[..count]).unwrap() };
+        assert_eq!(heap.live_bytes(), 16 * count);
+        // Hard pressure only on overflow. Young pressure at exact fill.
+        assert!(!heap.collection_due_for(first_due - 1));
+        assert!(heap.collection_due_for(first_due));
+        assert_eq!(
+            heap.reservation_ceiling(),
+            heap.live_bytes() + first_due - 1
+        );
     }
+
+    // A fully surviving interval extends the next one past the hard
+    // limit. Both poll paths must still allow exact fit and no more.
+    let a = heap.alloc_leaf(0, &[1]).unwrap();
+    let b = heap.alloc_leaf(0, &[2]).unwrap();
+    let retained = [roots[0], a, b];
+    // SAFETY: the old leaf and both new leaves are live.
+    unsafe { heap.minor(&retained).unwrap() };
+    assert_eq!(heap.reservation_ceiling(), 128);
+    assert!(!heap.collection_due_for(80));
+    assert!(heap.collection_due_for(81));
+    for _ in 0..5 {
+        heap.alloc_leaf(0, &[3]).unwrap();
+    }
+    // SAFETY: no new slot survives. Cumulative survival is now 32/112.
+    unsafe { heap.minor(&retained).unwrap() };
+    assert_eq!(heap.live_bytes(), 48);
+    assert!(!heap.collection_due_for(31));
+    assert!(heap.collection_due_for(32));
+    assert_eq!(heap.reservation_ceiling(), 79);
 }
 
 #[test]

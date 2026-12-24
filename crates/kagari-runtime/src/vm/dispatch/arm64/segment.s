@@ -374,9 +374,8 @@ Lkg_array_set_ref:
     // Only admit stores with no metadata change. Rust owns the first
     // parent registration and every transition from clean to dirty.
     ldurb w14, [x12, #-{header}]
-    tbnz w14, #{clean_old}, Lkg_stop
-    tbz w14, #{queued}, 1f
-    tbz w14, #{large}, 1f
+    tbz w14, #{barrier}, 1f
+    tbz w14, #{queued}, Lkg_stop
     add x16, x12, x15, lsl #3
     lsr x17, x10, #{card_shift}
     ldrb w16, [x16, x17]
@@ -631,7 +630,7 @@ Lkg_set_scalar:
 Lkg_set_ref:
     cbnz w5, Lkg_stop
     kg_field 0, 1, 0
-    tbnz w14, #{clean_old}, Lkg_stop
+    tbnz w14, #{barrier}, Lkg_stop
     ldr x13, [x3, x10, lsl #3]
     str x13, [x12, x17, lsl #3]
     kg_next

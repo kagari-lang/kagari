@@ -473,12 +473,15 @@ fn barrier<B: Memory>(b: &mut B, parent: B::V, index: Option<&CheckedIndex<B::V>
         },
     );
     let flags = b.resize(flags, 64, false);
-    if let Some(index) = index {
-        // With LARGE above both age bits only an old, individually
-        // allocated reference array has a masked value greater than LARGE.
-        const _: () = assert!(heap::LARGE > heap::OLD);
-        let shape = bin(b, Bin::And, flags, i64::from(heap::OLD | heap::LARGE));
-        let carded = cmp(b, Comparison::Gt, shape, i64::from(heap::LARGE));
+    let state = bin(b, Bin::And, flags, i64::from(heap::BARRIER));
+    let needs_work = cmp(b, Comparison::Gt, state, 0);
+    let Some(index) = index else {
+        b.when(needs_work, true, |b| b.remember(parent));
+        return;
+    };
+    b.when(needs_work, false, |b| {
+        let large = bin(b, Bin::And, flags, i64::from(heap::LARGE));
+        let carded = cmp(b, Comparison::Gt, large, 0);
         b.when(carded, false, |b| {
             let count = index.limit.unwrap_or_else(|| length(b, parent));
             let bytes = bin(b, Bin::Shl, count, 3);
@@ -494,10 +497,10 @@ fn barrier<B: Memory>(b: &mut B, parent: B::V, index: Option<&CheckedIndex<B::V>
             let one = b.int(8, 1);
             b.store(byte, 0, Area::Header, one);
         });
-    }
-    let state = bin(b, Bin::And, flags, i64::from(heap::CLEAN_OLD));
-    let first = cmp(b, Comparison::Gt, state, 0);
-    b.when(first, true, |b| b.remember(parent));
+        let queued = bin(b, Bin::And, flags, i64::from(heap::REMEMBERED));
+        let first = cmp(b, Comparison::Eq, queued, 0);
+        b.when(first, true, |b| b.remember(parent));
+    });
 }
 
 fn indexed<B: Memory>(
