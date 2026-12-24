@@ -36,7 +36,7 @@ use super::{
     strings::StringLiteralPool,
 };
 
-mod generations;
+pub(in crate::heap) mod generations;
 
 #[test]
 #[ignore = "repeated half-live chain stress"]

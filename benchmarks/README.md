@@ -1011,7 +1011,9 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   full collections. In the incremental build, `start` includes the first
   old slice, `mark` resumes old work, `remark` is a closing Minor,
   `drain` finishes residual work synchronously and `finish` commits
-  Major liveness. Aborted traces provide no transaction sample.
+  Major liveness. `sweep` reclaims a slice of frozen storage and
+  `drain_sweep` completes it before a forced retry or explicit trace.
+  Aborted traces provide no transaction sample.
   The fields are kind, transaction duration, heap root preparation and scan, edge traversal, weak processing
   including finalizers, sweep, bytes before and after, root slots, edge slots,
   slots visited in previously promoted parents, page backing bytes, pages
@@ -1025,12 +1027,18 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   are duration excluding diagnostic output, local liveness preparation
   time and transaction count. The runner uses these durations once per frame.
   Every stop with Major work counts as `major_pause`. Explicit collections
-  stand alone. Separate transaction rows retain trace and sweep timings.
+  include any preceding sweep drain in the same pause. Separate
+  transaction rows retain trace and sweep timings.
   The extra census `GC_SURVIVORS` row counts
   all survivors (including old objects retained by a Minor), fresh survivors
   and allocations since the previous committed collection. Use
   that build only for work counts. `KAGARI_JIT_METRICS=1` adds allocation
-  counts including direct JIT slots. Repeat official AWFY with the same
+  counts including direct JIT slots. `JIT_SPACE` samples charged and
+  attached storage after every commit and reclamation step. `JIT_RELEASE`
+  in the census build counts calls to the allocator to free managed
+  blocks during the invocation, their total and maximum elapsed ns and
+  the size in bytes of the slowest call. Those clocks include system
+  stalls and can perturb small releases. Repeat official AWFY with the same
   precompiled KBC and the [existing pair runner](tools/awfy_pair.py).
   See the [collector comparison](../docs/native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
   for inputs, conditions, phase boundaries and known limitations.

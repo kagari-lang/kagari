@@ -25,10 +25,10 @@ state before invoking Rust destruction. See [managed graph and access](spec/runt
 **Design for [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc).**
 The [collector](../crates/kagari-runtime/src/heap/collection.rs) implements
 one-survival young collection. [G4](native-runtime-workloads-plan.md#g4-interleaved-old-marking)
-adds incremental marking with synchronous sweep under the temporary
-`gc-incremental` build control and in GC stress. Default builds still
-use synchronous Major. Sliced sweep and final pacing remain targets.
-The explicit full path remains available for recovery.
+adds incremental marking and [G5](native-runtime-workloads-plan.md#g5-in-place-sweep)
+slices reclamation under the temporary `gc-incremental` build control
+and in GC stress. Default builds still use synchronous Major while G6
+calibrates pacing. The explicit full path remains available for recovery.
 
 Keep one nonmoving heap per actor. Stop that actor for each collection step.
 Use a young collection (Minor) to avoid retracing stable graphs and split a

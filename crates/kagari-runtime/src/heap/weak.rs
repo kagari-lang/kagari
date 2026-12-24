@@ -132,15 +132,13 @@ impl Retirement {
         Ok(retired)
     }
 
-    pub(super) fn release(self) -> Releases {
-        let mut drops = Releases::default();
+    pub(super) fn release(self, drops: &mut Releases) {
         for lease in self.leases {
             drops.release(lease);
         }
         for future in self.futures {
             drops.release(future);
         }
-        drops
     }
 }
 
@@ -149,7 +147,11 @@ pub(super) struct Releases(Option<Box<dyn Any + Send>>);
 
 impl Releases {
     pub(super) fn release<T>(&mut self, value: T) {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
+        self.capture(|| drop(value));
+    }
+
+    pub(super) fn capture(&mut self, operation: impl FnOnce()) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(operation)) {
             if self.0.is_some() || thread::panicking() {
                 discard_panic(payload);
             } else {

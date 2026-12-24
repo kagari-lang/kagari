@@ -8,12 +8,15 @@ use std::time::Instant;
 
 #[cfg(feature = "gc-stats")]
 use super::metrics::Metrics;
-#[cfg(feature = "jit-dump")]
-use super::page::SLOT_SIZES;
 #[cfg(any(test, feature = "gc-stress"))]
 use super::verify::Graph;
-use super::{GcError, GcHeap, GcSlot, Marked, storage::GcPtr, weak::Retirement};
+use super::{
+    GcError, GcHeap, GcSlot, Marked,
+    storage::GcPtr,
+    weak::{Releases, Retirement},
+};
 
+pub(super) mod sweep;
 mod trace;
 
 #[cfg(test)]
@@ -35,15 +38,19 @@ pub(super) enum Stop {
     Remark,
     Drain,
     Finish,
+    Sweep(usize),
+    DrainSweep,
 }
 
 impl Stop {
-    fn collection(self) -> Option<Collection> {
+    pub(super) fn collection(self) -> Option<Collection> {
         match self {
             Self::Trace(kind) => Some(kind),
             Self::Remark => Some(Collection::Minor),
             Self::Finish => Some(Collection::Full),
-            Self::Start(_) | Self::Mark(_) | Self::Drain => None,
+            Self::Start(_) | Self::Mark(_) | Self::Drain | Self::Sweep(_) | Self::DrainSweep => {
+                None
+            }
         }
     }
 
@@ -55,9 +62,26 @@ impl Stop {
 pub(super) enum Phase {
     Idle,
     Mark(Mark),
+    Sweep { blocks: usize },
 }
 
 impl Phase {
+    #[cfg(any(
+        test,
+        feature = "gc-stress",
+        all(feature = "jit-dump", feature = "gc-stats")
+    ))]
+    pub(super) fn frozen_blocks(&self) -> usize {
+        match self {
+            Self::Sweep { blocks } => *blocks,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn sweeping(&self) -> bool {
+        matches!(self, Self::Sweep { .. })
+    }
+
     pub(super) fn marking(&self) -> bool {
         matches!(self, Self::Mark(_))
     }
@@ -79,6 +103,7 @@ impl Mark {
 
 const STEP_BYTES: usize = 128 * 1024;
 const STEP_SLOTS: usize = 16 * 1024;
+const STEP_OWNERS: usize = 1024;
 const MAX_CLOSURES: u8 = 2;
 
 impl GcHeap {
@@ -86,7 +111,9 @@ impl GcHeap {
         let young = self.young_threshold();
         self.next_threshold = match self.phase {
             Phase::Idle => young,
-            Phase::Mark(_) => young.min(self.live_bytes.saturating_add(STEP_BYTES)),
+            Phase::Mark(_) | Phase::Sweep { .. } => {
+                young.min(self.live_bytes.saturating_add(STEP_BYTES))
+            }
         };
     }
 
@@ -109,8 +136,29 @@ impl GcHeap {
         roots: &[GcSlot],
         upcoming: usize,
     ) -> Result<(), GcError> {
-        if self.dirty.full_required || upcoming > self.max_live_bytes - self.live_bytes {
+        if self.dirty.full_required {
             return unsafe { self.collect(roots) };
+        }
+        if upcoming > self.max_live_bytes - self.live_bytes {
+            if self.phase.sweeping() {
+                unsafe { self.sweep_stop(roots, Stop::DrainSweep)? };
+                if upcoming <= self.max_live_bytes - self.live_bytes {
+                    // Completing a previous decision cannot satisfy a
+                    // stress collection of the roots published here.
+                    if self.stress_active() {
+                        return unsafe { self.minor(roots) };
+                    }
+                    return Ok(());
+                }
+            }
+            return unsafe { self.collect(roots) };
+        }
+        if self.phase.sweeping() {
+            if self.young_due(upcoming) {
+                unsafe { self.minor(roots)? };
+            }
+            let owners = if self.stress_active() { 1 } else { STEP_OWNERS };
+            return unsafe { self.sweep_stop(roots, Stop::Sweep(owners)) };
         }
 
         let slots = if self.stress_active() { 1 } else { STEP_SLOTS };
@@ -144,6 +192,10 @@ impl GcHeap {
             }
         }
         Ok(())
+    }
+
+    fn young_due(&self, upcoming: usize) -> bool {
+        self.live_bytes.saturating_add(upcoming) >= self.young_threshold() || self.stress_active()
     }
 
     // Every caller has published all roots and excluded a missing record.
@@ -184,9 +236,7 @@ impl GcHeap {
             unreachable!()
         };
         if !mark.drained() {
-            if self.live_bytes.saturating_add(upcoming) >= self.young_threshold()
-                || self.stress_active()
-            {
+            if self.young_due(upcoming) {
                 unsafe { self.minor(roots) }?;
             }
             return Ok(());
@@ -219,21 +269,25 @@ impl GcHeap {
         unsafe { self.collect_with_weak(vm_roots, |_| {}) }
     }
 
-    /// Trace roots, then process weak entries while even unmarked objects are
-    /// still readable. Only after the callback returns may storage be recycled.
+    /// Complete any committed sweep before tracing fresh roots. Process
+    /// weak entries before recycling anything selected by this new trace.
     /// A finalizer panic is reported after sweep and quarantines the heap.
     ///
     /// # Safety
     /// `vm_roots` must satisfy `collect`'s safepoint contract. When invoked, the
     /// callback must prune all unmarked raw keys, even if collection ultimately
     /// reports a finalizer error. Every key must have been live when registered
-    /// and survived every intervening sweep.
+    /// and survived every intervening liveness commit. A dead key is already
+    /// invalid even if its physical storage is still awaiting sweep.
     pub(crate) unsafe fn collect_with_weak(
         &mut self,
         vm_roots: &[GcSlot],
         prune: impl FnOnce(&Marked<'_>),
     ) -> Result<(), GcError> {
-        // SAFETY: the complete current roots are stable until this full commit.
+        // SAFETY: the complete current roots are stable through both stops.
+        if self.phase.sweeping() {
+            unsafe { self.sweep_stop(vm_roots, Stop::DrainSweep)? };
+        }
         unsafe { self.run_stop(vm_roots, Stop::Trace(Collection::Full), prune) }
     }
 
@@ -265,7 +319,9 @@ impl GcHeap {
         #[cfg(feature = "gc-stats")]
         {
             self.metrics = Metrics::default();
-            if let Some(kind) = collection {
+            if matches!(stop, Stop::Finish) {
+                self.metrics.pages = usize::from(self.reserved_string.is_some());
+            } else if let Some(kind) = collection {
                 self.metrics.pages = self.classes.work_pages(kind);
                 self.metrics.blocks = self.individual.len() - self.first_block(kind);
                 self.metrics.parents = self.dirty.parents.len();
@@ -324,27 +380,30 @@ impl GcHeap {
         let sweep = Instant::now();
         #[cfg(all(feature = "gc-stats", feature = "jit-dump"))]
         cycle.heap.census(kind);
-        if kind == Collection::Full {
-            cycle.heap.phase = Phase::Idle;
-        }
-        cycle.heap.sweep(kind);
-        cycle.heap.baseline = cycle.heap.live_bytes;
-        cycle.heap.update_threshold();
+        cycle.heap.commit_storage(kind, stop);
         #[cfg(feature = "gc-stress")]
         if kind == Collection::Minor
             && let Some(stress) = &mut cycle.heap.stress
         {
-            stress.committed_minor(cycle.heap.phase.marking());
+            stress.committed_minor(cycle.heap.phase.marking(), cycle.heap.phase.sweeping());
         }
-        let drops = retired.release();
+        let mut drops = Releases::default();
+        retired.release(&mut drops);
         // Last code owners have now let go of any attached literal tables.
         if kind == Collection::Full {
             cycle.heap.literals.sweep();
         }
+        if cycle.heap.quarantined {
+            // Complete mandatory cleanup before even a diagnostic
+            // reinspection can invoke a fallible Native tracer.
+            cycle.heap.finish_quarantine();
+        }
         #[cfg(any(test, feature = "gc-stress"))]
         if let Some(graph) = cycle.graph.take() {
+            // A second unwind from a Native tracer must not displace
+            // the first release failure or drop its payload during unwind.
             // SAFETY: no allocation or address reuse since the snapshot.
-            unsafe { graph.check(cycle.heap) };
+            drops.capture(|| unsafe { graph.check(cycle.heap) });
         }
         #[cfg(feature = "jit-dump")]
         jit_metrics::gc_stop(start, Some((marked_at, sweep)), vm_roots);
@@ -383,73 +442,6 @@ impl GcHeap {
             Collection::Minor => self.old_individual,
             Collection::Full => 0,
         }
-    }
-
-    fn sweep(&mut self, kind: Collection) {
-        let allocated = self.live_bytes - self.baseline;
-        if kind == Collection::Minor {
-            self.since_major = self.since_major.saturating_add(allocated);
-        }
-        self.dirty.consume(kind);
-        #[cfg(feature = "gc-stats")]
-        {
-            // Minor consumes every inspected table. A full stop only
-            // clears card bytes in surviving individual storage below.
-            self.metrics.cleared = self.metrics.cards;
-        }
-        let marking = self.phase.marking();
-        let small = self.classes.sweep(
-            kind,
-            self.pool.as_ref(),
-            self.reserved_string,
-            allocated.min(self.young_budget),
-            marking,
-        );
-        self.live_bytes -= small;
-        let first = self.first_block(kind);
-        #[cfg(feature = "jit-dump")]
-        if kind == Collection::Full {
-            self.old_block_bytes = 0;
-        }
-        let reset_cards = self.dirty.full_required;
-        let removed = self.individual.extract_if(first.., |block| {
-            // SAFETY: this entry owns one initialized individual object.
-            let Some(_cleared) =
-                (unsafe { block.object_ptr().sweep_individual(reset_cards, marking) })
-            else {
-                return true;
-            };
-            #[cfg(feature = "jit-dump")]
-            {
-                self.old_block_bytes += block.size();
-            }
-            #[cfg(feature = "gc-stats")]
-            {
-                self.metrics.cleared += _cleared;
-            }
-            false
-        });
-        for block in removed {
-            self.live_bytes -= block.size();
-        }
-        self.old_individual = self.individual.len();
-        // The log is empty. A mutation burst can leave its buffer larger
-        // than the entire surviving graph. Release it without reallocating.
-        if self.dirty.parents.capacity() > self.live_bytes / size_of::<GcPtr>() {
-            self.dirty.parents = Vec::new();
-        }
-        if kind == Collection::Full {
-            self.dirty.full_required = false;
-            self.major_retained = self.live_bytes;
-            self.since_major = 0;
-        }
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::retained(
-            self.live_bytes,
-            self.reserved_string
-                .map_or(0, |(_, class)| SLOT_SIZES[class]),
-            self.classes.attached_bytes() + self.old_block_bytes,
-        );
     }
 }
 

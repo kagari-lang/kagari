@@ -47,7 +47,7 @@ pub(super) unsafe fn mark(h: &mut GcHeap, vm: &[GcSlot], stop: Stop) -> Result<(
         Stop::Trace(Collection::Minor) | Stop::Remark => {
             let old = match &mut h.phase {
                 Phase::Mark(mark) => Some(&mut mark.gray),
-                Phase::Idle => None,
+                Phase::Idle | Phase::Sweep { .. } => None,
             };
             (Scope::Young { old }, &mut local, None)
         }
@@ -66,7 +66,7 @@ pub(super) unsafe fn mark(h: &mut GcHeap, vm: &[GcSlot], stop: Stop) -> Result<(
             debug_assert!(mark.cursor.is_none());
             (Scope::Old, &mut mark.gray, None)
         }
-        Stop::Finish => unreachable!(),
+        Stop::Finish | Stop::Sweep(_) | Stop::DrainSweep => unreachable!(),
     };
     let mut trace = Trace {
         scope,

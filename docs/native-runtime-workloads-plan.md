@@ -4034,3 +4034,290 @@ The targeted safety review confirmed the lost-store witness,
 production unwind ordering and post-closing allocation failure.
 The performance recheck confirmed grouped stops, attribution and
 work counts. Use this revised worker for the G5 control.
+
+### G5. In-place sweep
+
+The [G4](#g4-interleaved-old-marking) control is `826dfecd9`.
+Keep the same mark and young policy. G4 resolves liveness before
+a synchronous sweep that grows to 6.78 ms median on the highest
+survival input. Separate the fixed decision and mandatory cleanup
+from the cost of clearing and recycling physical owners.
+
+[Go 1.24 mcentral](https://github.com/golang/go/blob/go1.24.0/src/runtime/mcentral.go#L20-L39)
+keeps swept and unswept spans apart even when both contain holes.
+[Go sweep](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgcsweep.go#L638-L641)
+installs marks as the new allocation bits. A stopped actor can
+partition the existing page and block vectors, eliminating a
+second set of owners and concurrent generation checks. Freeze
+the committed prefixes, revoke direct allocation, and immediately
+sweep the private reservation page. At each slice take the last
+unswept owner. Swap across partition boundaries while leaving the
+payload address fixed. A dead block can precede a new young suffix.
+Move the last old owner into the gap before removing the dead block
+at the young boundary. Keep every new card and logged parent intact.
+
+[Lua 5.4.9 sweepstep](https://www.lua.org/source/5.4/lgc.c.html#sweepstep)
+bounds list traversal and adjusts the estimate by the sweep delta.
+Kagari uses charged sizes, a separate physical release cap and the
+actual charge removed. Decrease live charge, allocation baseline and
+frozen Major charge together. A Minor can promote outside the
+frozen range. This increases the baseline only. Before a hard
+rejection finish committed sweep and retry against current roots
+if still necessary. Explicit collection always uses fresh liveness.
+A destructor panic commits mandatory cleanup before quarantine.
+
+[Page allocation](../crates/kagari-runtime/src/heap/page.rs) needs only
+one additional cut per class and the phase owns one unswept block count.
+With a frozen prefix of length four and availability four, the active mask
+must be empty even if an unswept page has holes. A fresh page can receive
+an allocation immediately. A subsequent sweep step can move that owner
+again when rotating the three boundaries. Publish active occupancy first,
+then reselect the active word at the new boundary. A private writer can
+roll back a full reservation into a second touched partial page. Keep
+the occupancy publication even when a simpler case leaves the same
+page active. No payload moves. No second owner array, relocation index
+or per-object sweep state is needed. Return empty frozen owners at once.
+Keep the existing spare credit for Minor and fresh synchronous traces.
+The [sweeper](../crates/kagari-runtime/src/heap/collection/sweep.rs) uses
+at most 1,024 physical owners and 512 releases per step. The earlier
+limit ends that slice. Both limits are experiments for G6.
+
+An independent permutation check through six pages covered 336 allocation
+transitions, 798 private releases, 71,264 Minor classifications with
+reservation choices, and 182 of each frozen outcome (partial, full,
+empty). Enumerating block boundaries through 64 entries gave 45,760
+retain and 45,760 remove transitions, including 43,680 removals with
+a young suffix. The actual
+[owner cases](../crates/kagari-runtime/src/heap/collection/tests/sweep.rs)
+also compare charged bytes, addresses and contents across stops. The
+first page test assumed insertion order survived allocation. Check the
+multiset of released strides and every new payload instead. The full
+oracle checks the Major decision before detaching anything. During Sweep
+it counts all physical storage against quota, excludes detached owners
+from future edge walks and compares frozen decisions on either side of
+Minor and rollback. A slice may shrink the frozen set. It must preserve
+the entire logical inventory, owner mapping, roots, edges, new log and
+cards. The existing quota retry on the VM and both JIT policies now
+requires young commits during both Mark and Sweep without a full trace.
+
+**G4 → G5 paired evidence.** Same [G0 setup](#g0-full-collection-control),
+saved incremental Release workers, single-threaded eager JIT and common
+graph KBC. No probes for elapsed and RSS, `gc-stats` for pauses including
+all transactions in a rooted stop. A standalone drain plus explicit full
+trace counts once. No concurrent builds, one-minute load 3.7–14.3.
+Four alternating process pairs per input and mode, 16,384 allocations
+per frame. Run the 8 MiB case for 25k frames after 256 warmups. At
+150 MiB use 50k frames for width 1,024 and 20k for each higher width,
+all after 2,048 warmups. Median install/setup 5.3–5.5 / 2.9–85.7 ms
+for ordinary workers. Elapsed ratios use sums of frame times.
+
+| MiB / ring | Elapsed ratio (range) | Peak RSS MiB | Major pauses | Major P99 / max ms | GC per frame P99.9 / max ms |
+| --- | --- | --- | --- | --- | --- |
+| 8 / 1,024 | 1.017 (1.009–1.025) | 28.75 → 28.98 | 15,048 → 16,416 | .070 / 2.635 → .067 / .190 | .124 / 2.691 → .121 / .246 |
+| 150 / 1,024 | 1.012 (1.009–1.017) | 179.44 → 179.66 | 30,476 → 32,680 | .084 / .798 → .075 / .166 | .139 / .969 → .135 / .224 |
+| 150 / 131,072 | 1.016 (1.001–1.025) | 392.19 → 392.42 | 14,688 → 19,192 | .685 / 11.527 → .685 / 10.613 | .761 / 15.251 → .758 / 10.647 |
+| 150 / 524,288 | .990 (.989–1.000) | 510.94 → 512.89 | 32,832 → 46,128 | 1.833 / 13.272 → 1.779 / 2.773 | 2.596 / 13.272 → 1.900 / 3.417 |
+
+Major P99.9 at 150 MiB with width 1,024 fell .553 → .088 ms.
+The highest survival ring fell 8.722 → 1.867 ms. These distributions
+mix different frequencies of the various stops. Isolate sweep below.
+Exclude the final cycle of each process from cumulative slice times
+to avoid counting an incomplete reclamation as a faster cycle.
+Charge after deducting all releases from the frozen amount matches
+G4 throughout. Peak physical memory can still rise. For example,
+at width 524,288 an additional 20 MiB had been promoted before
+reclamation finished. The retained estimate was still 207.98 MiB.
+
+| MiB / ring | G4 finish count / median ms | G5 finish median ms | G5 slices / P50 / P99 / max ms | G5 complete intervals / median sum of slices ms | Major charge MiB |
+| --- | --- | --- | --- | --- | --- |
+| 8 / 1,024 | 684 / .031 | .0003 | 1,368 / .023 / — / .190 | 680 / .043 | 8.04 |
+| 150 / 1,024 | 76 / .527 | .0015 | 2,204 / .022 / .055 / .071 | 72 / .726 | 150.50 |
+| 150 / 131,072 | 36 / 3.672 | .0017 | 4,504 / .037 / .128 / 10.613 | 32 / 4.706 | 169.10 |
+| 150 / 524,288 | 76 / 6.826 | .0023 | 13,296 / .044 / .091 / .175 | 72 / 7.228 | 207.98 |
+
+The high survival interval visits 110,925 owners in 174–175 steps.
+Many stops hit the release cap after 512 pages (1.9375 MiB of
+charged slots). At width 131,072 all four workers in each of two
+builds hit a long release in step 71 at frame 5,289. The earlier
+build took 6.31–7.13 ms, the later 7.23–10.61 ms. Under G4 the
+same workload showed long Minor reclamation at frame 5,621.
+An independent system load explanation cannot account for this
+frame alignment alone.
+
+**Other paths.** With the same small G3 controls, churn took 1.003×
+(.999–1.013, six pairs), VM 1.019× (1.008–1.034) and tiered 1.011×
+(.963–1.037), four pairs each. Load 3.2–4.1. In three alternating
+50k-frame drop trials per side with 1,048,576 parents and no warmup,
+post-stop charge crossed below 8 MiB at frame 2,499 in G4 and 2,528
+in G5. Both ended at 80 charged bytes and 2,109,440 attached page
+bytes, parent capacity 2,097,152 → 4. Sampled RSS peaked below 220 MiB
+and the last five ordinary observations per process had medians
+213.00–213.06 vs 154.86–155.14 MiB. This is allocator retention
+outside the attached heap. The maximum single recorded transaction
+fell 8.19 → 4.68 ms. Load 1.9–2.0.
+
+Full AWFY, checked overflow, all eager native, six alternating
+process pairs, three warmups and seven samples. Load 3.2 at start,
+2.0 at end. Elapsed change from G4 by paired process medians.
+
+| Workload | G4 → G5 ms | Median % (range) |
+| --- | --- | --- |
+| Richards | 42.44 → 42.34 | −.27 (−2.93 to .09) |
+| List | 25.44 → 25.43 | −.03 (−.37 to 1.50) |
+| DeltaBlue | 33.29 → 33.38 | +.69 (−8.70 to 10.10) |
+| Storage | 107.52 → 110.97 | +3.30 (−.16 to 6.40) |
+| CD | 57.52 → 57.31 | −.14 (−.57 to 2.35) |
+| JSON | 161.12 → 163.26 | +1.49 (−.84 to 3.29) |
+| Havlak | 177.55 → 178.24 | +.48 (−3.28 to 3.41) |
+
+Three additional timer pairs, load 2.0–2.4, same sample exclusion
+and poll grouping as G4. Storage rises 177.17 → 238.67 polls and
+17.72 → 18.07 ms. JSON rises 19.50 → 114.17 polls and takes
+5.63 → 5.61 ms. Havlak rises 241 → 296.33 polls, 41.67 → 40.86 ms.
+Edge counts agree exactly at each tested workload, including DeltaBlue
+and CD. Freezing can force additional allocation slow paths while
+holes remain unavailable. In the separate one-invocation census after
+three warmups, reservation misses rose 4,679 → 4,804 in Storage,
+959 → 1,113 in JSON and 8,656 → 12,064 in Havlak. The GC clock alone
+cannot explain the ordinary variation. Measure returning holes sooner
+in G6 without charging allocator work to a different execution path.
+
+**Diagnostics.** Counting only old blocks worked when every release
+was a collection commit. A sweep slice can run after new allocation.
+The old sampling point reported 8,435,088 bytes against 8,554,240
+charged at the last sweep of frame 26 in a 300-frame mixed graph with
+no warmup. Count attached individual blocks on publication and release
+in the intrusive build. Sample `JIT_SPACE` on every physical step
+without counting it as a fresh collection. Independent inventory
+checks include new blocks in that build. The same run now agrees
+at all 38 sampled frames including two with only slices. All checksums
+agree. The pause parser also preserved the eight earlier mixed logs
+and grouped or rejected five valid and five inconsistent synthetic
+traces with standalone drains.
+
+In three additional 5,500-frame intrusive runs (no warmup, load 18.9)
+measure the interval around each managed block `dealloc` using
+`gc-stats,jit-dump` with `KAGARI_JIT_METRICS=1`. Run `gc jit graph
+5500 0 150 131072 16384` followed by the common graph KBC path.
+Each run saw 223,097 such frees, 380 frames with samples and 148
+with sweep alone. Final charge and commit counts agreed in all 1,140
+sampled frames. At frame 5,289 each run spent **6.40–6.98 ms inside
+one 4,096-byte free**. The other 1,023 frees in those two slices
+together took about .032 ms. At 3,045 the slowest free took 3.39–3.78
+ms. This isolates the allocator boundary, including any descheduling
+inside it. The precise OS mechanism is unknown. Releasing fewer pages
+per slice cannot bound a single free. Keep this maximum visible and
+check allocator turnover under G6 pacing. The extra clocks only run
+in the intrusive build.
+
+**Local checks.** 87 owner and execution tests plus 12 selected
+stress, resource and cancellation cases. Six synchronous controls and
+67 diagnostic owner cases. In the fixed-seed reentry and reload runs,
+147 + 482 + 124 collections, with 40 reload revisions. Two LLVM, two
+Cranelift, 30 JIT and four package/actor checks passed. Nine strict
+Miri cases across frozen boundaries, quota retry, writer rollback,
+abort, Drop and shutdown. The pinned nightly still warns about Sema
+recursion. A stronger test puts one reference in the unswept individual
+owner. It consumes that dirty record while preserving its mark. This
+added eight bytes to the first block only, invalidating an equal-size
+assumption in the test. Measure the new young charge independently.
+Reviewed imports, visibility, ownership and file sizes. Structure, fmt,
+workspace and diagnostic Clippy and both diff checks passed. Full
+workspace tests, Windows DLL execution and the exhaustive platform
+and feature matrices remain CI work.
+
+**Independent review and repairs.** Both reviewers identified a
+pressure request that could count a sweep drain as a collection.
+On the actual VM poll with one unreachable new leaf, a request for
+exactly the size of frozen garbage gave requested / completed / Minor
+counts 1 / 1 / 0. Run Minor on the published roots after a sufficient
+drain under stress. The same test now gives 1 / 1 / 1 and zero
+charge. Ordinary hard admission still returns immediately on exact
+fit. The safety review combined an old destructor panic with a trace
+unwind from the postcommit oracle. Before repair, the actor was
+quarantined with unreclaimed storage and unable to poll again. Finish
+mandatory reclamation before invoking that diagnostic callback.
+A second safety pass reproduced a masked release error when a cold
+Future had already panicked. Use the release drain's existing first
+unwind handler for postcommit reinspection as well. The test requires
+the third trace callback to run, and checks its unwind alone and
+precedence of the earlier producer unwind when both fire. Require
+the exact surviving charge, one drop per owner and rejection of new
+allocation. Check a fully drained heap on quarantine.
+
+Clarify weak key validity at liveness commit, charged storage,
+priority of newly opened holes and space samples after pure sweep.
+Require exactly 88 dead blocks to remain after a 512-release step
+on 600 blocks. The architecture review found redundant promotion
+tests and spare credit calculations on already old frozen pages.
+Share the bitmap installation tail with Minor and full collection.
+The original arm64 release loop called the general page sweep with
+four possible promotion loops and four credit counts. The revised
+loop loads the marks directly, installs old and occupied masks
+and clears marks. Disassembly retains four counts for actual
+released slots. It has no promotion loop or call to ordinary sweep.
+Keep the same three boundary swaps for all partitions.
+
+**Post-review verification.** With the same four paired inputs and
+process counts as above, compare G5 before and after the repairs
+(load 2.5–4.5). Ordinary elapsed ratios in table order were
+1.003 (.988–1.013), .997 (.996–1.007), .997 (.983–1.009)
+and 1.001 (.993–1.013). Peak RSS moved by less than .2 MiB.
+Median sweep slice at 150 MiB / 1,024 fell 21.44 → 18.42 µs,
+P99 57.88 → 54.17 µs. Corresponding frame GC P99.9 / maximum
+in ms by row were .122 / .328, .135 / 1.805, .774 / 8.072 and
+1.923 / 2.998 in the repaired build. The 131,072 case still had
+an 8.047 ms sweep outlier and even its sweep P99 rose .118 → .152
+ms despite a lower median. Do not infer a general tail improvement.
+All four workloads retained the same counts of Major pauses and
+slices before and after the repair. Across 680 / 72 / 32 / 72
+complete intervals the median sums of sweep slices in ms were
+.0423 → .0361, .6993 → .6052, 4.8856 → 4.0641 and 7.2819 → 6.6695.
+Retained charges agree in each comparison. Every ordinary elapsed
+range spans parity.
+
+Six fresh AWFY pairs against G4 (same modes, load 2.1–2.5) gave
+Storage +4.36% (+1.68 to +5.42), Havlak +2.16% (+1.62 to +6.20),
+JSON +1.27% (+.36 to +4.99), CD −1.51%, DeltaBlue −.73%, Richards
+−.21% and List −.005%. Keep reserve misses and extra safepoints in
+the G6 comparison. The 5,500-frame diagnostic recheck reconciled
+all 380 snapshots including 148 with only slices. It still showed
+7.997 ms in one 4 KiB release at frame 5,289.
+
+Both targeted reviews confirmed the repairs. The architecture
+recheck also caught the last allocation after the final sampled
+stop below. Reran the 88 owner tests, 12 extra checks (including
+the ignored chain stress), stress programs, backend and admission
+checks, targeted Miri and the four repository checks. All passed.
+The final two unwind variants also passed under strict provenance.
+
+**G6 activation blockers.** A further architecture counterexample
+was reproduced through the Host API. In an unlimited actor, drop
+the oldest root before each `root_string` once 524,288 roots are
+held. Cycle through three distinct eight-byte strings and verify
+each final root. In 190 batches of 65,536 allocations a steady 8 MiB
+live set led to 917,501 → 10,878,948 frozen individual blocks
+(14 → 166 MiB). The first 1,280 steps release just 6 MiB while
+156.75 MiB are allocated between steps. The next decision has already
+accumulated an order of magnitude more work. This is a bounded
+work-count reproduction, with no timing inference.
+
+Two more probes used the checked graph entry signatures and the
+same KBC for each paired worker. Three alternating process pairs,
+no warmup, load 2.35–2.52. Replace a rooted array of 1,048,576
+u64 values once per frame for 160 frames with a 32 MiB retained
+graph. The preceding array remains live at the allocation poll.
+G3 vs G5 pre-stop peaks were 88.03 → 1,296.03 MiB. Each frame
+then allocates one 8,388,616-byte array. Including that final
+allocation gives 88.03 → 1,304.03 MiB peak charge. Ordinary peak
+RSS was 104.70 → 1,325.53 MiB. G5 starts at frame 2 with 48.03 MiB,
+then 85 more allocation polls promote 680 MiB before it closes.
+G3 completes 27 Majors, G5 only one. Each superseded buffer
+inflates the next growth trigger. With 150 MiB of distinct one-edge
+wrappers referencing one shared node, 6k frames of ordinary churn
+and a 1,024-wide ring, peak RSS was 309.44 → 283.30 MiB.
+G5 pre-stop charge peaked at 158.37 MiB. Its old cursor visits the entire large
+array before draining the queued children. G6 must bound both the
+allocation window and wide worklist growth, with durable workloads
+and a hard-limit control. Keep the ordinary default synchronous
+until these cases and the performance gates have been checked.

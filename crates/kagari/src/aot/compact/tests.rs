@@ -527,6 +527,10 @@ fn check_cards(program: &SharedProgram, expected: BackendCounts) {
     let minors = after.minors - before.minors;
     assert!(minors >= 4);
     assert!(after.interleaved_minors > before.interleaved_minors);
+    assert!(
+        after.sweeping_minors > before.sweeping_minors,
+        "{before:?} {after:?}"
+    );
     assert_eq!(after.completed - before.completed, minors);
 }
 

@@ -125,7 +125,7 @@ pub(super) struct GcHeap {
     individual: Vec<Block>,
     old_individual: usize,
     #[cfg(feature = "jit-dump")]
-    old_block_bytes: usize,
+    block_bytes: usize,
     pool: Option<PagePool>,
     roots: RootSlab,
     scoped: Vec<GcSlot>,
@@ -177,7 +177,7 @@ impl GcHeap {
             individual: Vec::new(),
             old_individual: 0,
             #[cfg(feature = "jit-dump")]
-            old_block_bytes: 0,
+            block_bytes: 0,
             pool: None,
             roots: RootSlab::default(),
             scoped: Vec::new(),
@@ -481,7 +481,12 @@ impl GcHeap {
         };
         self.live_bytes = live_bytes;
         #[cfg(feature = "jit-dump")]
-        jit_metrics::allocation(bytes, large);
+        {
+            if large {
+                self.block_bytes += bytes;
+            }
+            jit_metrics::allocation(bytes, large);
+        }
         Ok((ptr, large))
     }
 
@@ -496,7 +501,10 @@ impl GcHeap {
             .map_err(|_| GcError::AllocationFailure)?;
         let slot = GcSlot::from_ptr(block.object_ptr());
         #[cfg(feature = "jit-dump")]
-        jit_metrics::allocation(block.size(), true);
+        {
+            self.block_bytes += block.size();
+            jit_metrics::allocation(block.size(), true);
+        }
         self.individual.push(block);
         self.live_bytes = live_bytes;
         Ok(slot)

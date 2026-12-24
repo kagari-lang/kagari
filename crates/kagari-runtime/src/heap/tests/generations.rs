@@ -178,7 +178,7 @@ impl Drop for UnwindOnDrop {
     }
 }
 
-fn unpublished_producer(drops: &Arc<AtomicUsize>) -> PendingFuture {
+pub(in crate::heap) fn unpublished_producer(drops: &Arc<AtomicUsize>) -> PendingFuture {
     let capture = UnwindOnDrop(Arc::clone(drops));
     PendingFuture::cold(
         ProducerOwner::Worker,
@@ -236,6 +236,45 @@ fn failed_retirement_preserves_weak_owners_and_drain_propagates_after_commit() {
     }
     drop(heap);
     assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn postcommit_unwind_and_failed_young_retirement_preserve_frozen_owners() {
+    let mut heap = GcHeap::new();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let live = heap.alloc_leaf(0, &[17]).unwrap();
+    let hold = heap.live_bytes();
+    let retired = heap
+        .alloc_pending_future(unpublished_producer(&drops))
+        .unwrap();
+    let frozen = heap.live_bytes();
+    // SAFETY: retire the producer after promotion. Its release unwinds
+    // after detachment. Keep only the live leaf as a root from then on.
+    unsafe {
+        heap.minor(&[live, retired]).unwrap();
+        let error = catch_unwind(AssertUnwindSafe(|| heap.start_mark(&[live], 1))).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<String>().map(String::as_str),
+            Some("cold producer drop 0")
+        );
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert!(heap.phase.sweeping());
+        assert_eq!(heap.live_bytes(), frozen);
+        let (pending, _completion) = PendingFuture::new(Ty::builtin(BuiltinType::I32)).unwrap();
+        let next = heap.alloc_pending_future(pending).unwrap();
+        heap.fail_retirement = true;
+        assert_eq!(heap.minor(&[live]), Err(GcError::AllocationFailure));
+        assert!(heap.pending_future(next).is_some());
+        assert!(heap.phase.sweeping());
+        assert_eq!(heap.baseline, frozen);
+        heap.minor(&[live]).unwrap();
+        assert_eq!(heap.live_bytes(), frozen);
+        heap.collect(&[live]).unwrap();
+        assert_eq!(heap.live_bytes(), hold);
+        assert_eq!(heap.scalars(live).unwrap(), [17]);
+    }
+    drop(heap);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
 
 #[test]

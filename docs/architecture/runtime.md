@@ -321,13 +321,19 @@ Trigger arithmetic saturates. Hard quota admission remains checked.
 See [W6](../native-runtime-workloads-plan.md#g3-pressure-write-costs-and-activation)
 for the budget comparison.
 
-The [G4 comparison](../native-runtime-workloads-plan.md#g4-interleaved-old-marking)
-enables incremental marking with `gc-incremental` or GC stress.
-Both triggers now start marking after a committed Minor. The next
-pressure threshold in Mark is the earlier of the young threshold
-and the next allocation quantum. Literal adoption retains its own
-growth test against the young threshold. Missing a store record or
-exceeding the hard quota still requests a fresh full trace.
+The [incremental comparison](../native-runtime-workloads-plan.md#g5-in-place-sweep)
+enables sliced marking and reclamation with `gc-incremental` or GC stress.
+Both triggers start marking after a committed Minor. In Mark and Sweep
+use the earlier of young pressure and the next allocation quantum.
+Literal adoption retains its own growth test against the young threshold.
+Drain committed reclamation before a hard quota retry. A missing store
+record or insufficient space after that drain requires a fresh full trace.
+
+[Reclamation](../../crates/kagari-runtime/src/heap/collection/sweep.rs)
+subtracts the same released charge from usage, the last young baseline
+and the frozen Major charge. For example, freeze 100 KiB and then promote
+8 KiB. Reclaiming 24 KiB leaves an 84 KiB baseline and a 76 KiB Major
+charge. The next growth check still sees all 8 KiB of promotion.
 
 `Opcode::Poll` is permanently retired and its tag is not reused. Bytecode remains
 mode neutral. JIT/AOT write the actual Return PC directly into the fixed-layout
@@ -365,28 +371,42 @@ Only the last available page of a class accepts new slots. Its current
 free word records all holes, including those left by the preceding sweep.
 Each allocation clears one bit. Publish the complementary occupied bits
 within the valid slots when advancing to the next word, before marking
-and before a string rollback can change the active page. No other reader
-can inspect that word in the meantime. For example, if a string takes the
+and before a sweep step or string rollback can change the active page.
+No other reader can inspect that word in the meantime. For example, if a string takes the
 last slot of page A, filling it may allocate a peer on page B. Abandoning
 the string must publish B's occupancy before making A active again.
 Byte charges, initialization and root publication keep their own timing.
 
 At [sweep](../../crates/kagari-runtime/src/heap/page.rs), each class
 partitions its pages into vacant, partially occupied and full pages.
-Allocate from the end of the available prefix so existing holes come
-first. Only a previously full page can become an empty spare.
+During incremental sweep the
+[frozen prefix](../gc-implementation-design.md#page-and-block-ownership)
+is excluded even if it has holes. Freeze clears direct allocation masks.
+The page of an unfinished string goes through sweep immediately, so the
+writer can commit or roll back while other pages remain frozen.
+Each slice removes owners from the end of the frozen prefix. Rebuild
+the active word after rotating the available and touched boundaries.
+Discard empty frozen pages. Individual blocks use the same frozen cut
+inside the old prefix. Removing a dead block moves the last old owner
+into its position before closing the gap with the last young owner.
+
+Allocate from the end of the available range. Minor classifies the
+holes it can already use ahead of its new empty spares. Holes made
+available later by a sweep step join the other end of this range.
+Only a previously full page can become an empty spare.
 During Minor, reuse at most one young interval's charged bytes up to
 one base budget across all classes. Count every untouched available page
 against that allowance, including partial pages, from the existing
 partition boundaries. Add no spares ahead of untouched holes. Excess
 old spares can stay until the next full sweep, when they compete for
-space again. A full sweep requires at least 4 KiB of surviving slots
+space again. A synchronous full sweep requires at least 4 KiB of surviving slots
 in the class and charges each new spare against a separate 4 KiB of
 surviving small slots across the actor. Count each stride once.
 Private string reservations keep their slot without credit. A spare
 that did not fill and has no remaining objects returns to the pool or
 allocator when next swept. A retained page stays in its
-original class. No dead payload is read or charged. Initialization,
+original class. Dead storage stays charged until reclaimed. Sweep needs
+only allocation metadata and never reads a detached payload. Initialization,
 root publication and the first allocation failure keep their usual order.
 
 An ordinary aggregate with at most 65,535 entries in each bank has

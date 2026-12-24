@@ -50,7 +50,9 @@ pub(crate) struct Counters {
     sweep_ns: u128,
     pause_ns: u128,
     longest_ns: u128,
-    last_live: usize,
+    #[cfg(feature = "gc-stats")]
+    frees: Frees,
+    last_live: Option<usize>,
     last_reserved: usize,
     last_retained: usize,
     peak_retained: usize,
@@ -105,7 +107,7 @@ pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWork>)
             native_calls: c.native_calls,
             copied_bytes: c.copied_bytes,
             leaves: c.leaves,
-            last_live: (c.collections > 0).then_some(c.last_live),
+            last_live: c.last_live,
             allocations: c.objects,
             allocated_bytes: c.bytes,
             collections: c.collections,
@@ -196,11 +198,35 @@ pub(crate) fn traced(objects: usize, edges: usize) {
     });
 }
 
-/// Sample the collecting heap after sweep. Exclude the shared page pool.
-pub(crate) fn retained(live: usize, reserved: usize, backing: usize) {
+#[cfg(feature = "gc-stats")]
+#[derive(Default)]
+struct Frees {
+    count: usize,
+    total_ns: u128,
+    max_ns: u128,
+    max_bytes: usize,
+}
+
+#[cfg(feature = "gc-stats")]
+pub(crate) fn deallocated(start: Instant, bytes: usize) {
+    let elapsed = start.elapsed().as_nanos();
     record(|c| {
-        c.collections += 1;
-        c.last_live = live;
+        let f = &mut c.frees;
+        f.count += 1;
+        f.total_ns += elapsed;
+        if elapsed > f.max_ns {
+            f.max_ns = elapsed;
+            f.max_bytes = bytes;
+        }
+    });
+}
+
+/// Sample charged and attached storage at commit and after each
+/// reclamation step. Exclude the shared page pool.
+pub(crate) fn retained(committed: bool, live: usize, reserved: usize, backing: usize) {
+    record(|c| {
+        c.collections += usize::from(committed);
+        c.last_live = Some(live);
         c.last_reserved = reserved;
         c.last_retained = backing;
         c.peak_retained = c.peak_retained.max(backing);
@@ -254,11 +280,20 @@ impl Drop for Scope {
             c.pause_ns,
             c.longest_ns
         );
-        if c.collections != 0 {
+        #[cfg(feature = "gc-stats")]
+        if c.frees.count != 0 {
+            let f = c.frees;
+            let _ = writeln!(
+                out,
+                "JIT_RELEASE,count={},total_ns={},max_ns={},size_at_max={}",
+                f.count, f.total_ns, f.max_ns, f.max_bytes
+            );
+        }
+        if let Some(live) = c.last_live {
             let _ = writeln!(
                 out,
                 "JIT_SPACE,live={},reserved={},retained={},peak_retained={},peak_slack={}",
-                c.last_live, c.last_reserved, c.last_retained, c.peak_retained, c.peak_slack
+                live, c.last_reserved, c.last_retained, c.peak_retained, c.peak_slack
             );
         }
         if let Some(site) = c.direct_site {

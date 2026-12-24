@@ -58,11 +58,12 @@ impl GcHeap {
     pub(super) fn census(&mut self, kind: Collection) {
         let [mut live, mut promoted, mut allocated] = self.classes.census(kind);
         allocated -= usize::from(self.reserved_string.is_some());
-        for block in &self.individual {
+        let frozen = self.phase.frozen_blocks();
+        for (index, block) in self.individual.iter().enumerate() {
             let ptr = block.object_ptr();
             // SAFETY: the stopped heap owns all initialized blocks until sweep.
             let (marked, young) = unsafe { (ptr.is_marked(), !ptr.is_old()) };
-            live += usize::from(marked || (kind == Collection::Minor && !young));
+            live += usize::from(marked || (kind == Collection::Minor && !young && index >= frozen));
             promoted += usize::from(young && marked);
             allocated += usize::from(young);
         }
@@ -86,6 +87,8 @@ impl GcHeap {
             Stop::Remark => "remark",
             Stop::Drain => "drain",
             Stop::Finish => "finish",
+            Stop::Sweep(_) => "sweep",
+            Stop::DrainSweep => "drain_sweep",
         };
         let m = &mut self.metrics;
         let roots = m.roots_end.take().unwrap_or(start);
@@ -112,7 +115,7 @@ impl GcHeap {
             self.dirty.parents.capacity()
         );
         #[cfg(feature = "jit-dump")]
-        if commit.is_some() {
+        if stop.collection().is_some() {
             let [live, promoted, allocated] = m.census;
             let _ = writeln!(
                 io::stderr().lock(),

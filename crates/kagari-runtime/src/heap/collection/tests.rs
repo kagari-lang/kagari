@@ -4,6 +4,8 @@ use crate::heap::{GcError, GcHeap, GcSlot};
 
 use super::Stop;
 
+mod sweep;
+
 #[test]
 fn one_minor_keeps_white_parents_children_and_repairs_a_scanned_card() {
     let mut heap = GcHeap::new();

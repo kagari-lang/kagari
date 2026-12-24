@@ -43,11 +43,19 @@ def read_run(output, log, frames, warmups):
         samples["major_pause" if major else "minor_pause"].append(ns)
 
     def flush():
-        # Only an explicit full collection can run outside a rooted poll.
+        # An explicit full request can first drain a committed sweep.
+        # Its two transactions form a single pause outside the VM poll.
+        drain = None
         for phase, ns in pending:
-            if phase != "full":
+            if phase == "drain_sweep" and drain is None:
+                drain = ns
+            elif phase == "full":
+                record_pause(ns + (drain or 0), True)
+                drain = None
+            else:
                 raise ValueError("missing rooted poll for a GC transaction")
-            record_pause(ns, True)
+        if drain is not None:
+            raise ValueError("missing full trace after explicit sweep drain")
         pending.clear()
 
     with log.open() as data:

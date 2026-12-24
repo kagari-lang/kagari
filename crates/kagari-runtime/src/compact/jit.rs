@@ -63,7 +63,7 @@ pub struct InvocationWork {
     pub leaves: usize,
     /// Bytes written by bulk slot moves and flat string writers.
     pub copied_bytes: usize,
-    /// Managed bytes live at the last sweep, if a collection ran.
+    /// Managed charge at the last collection commit or sweep step.
     pub last_live: Option<usize>,
     pub allocations: usize,
     pub allocated_bytes: usize,

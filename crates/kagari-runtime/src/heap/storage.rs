@@ -2,6 +2,8 @@
 
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
+#[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+use std::time::Instant;
 use std::{
     alloc::{Layout, alloc, dealloc},
     mem::offset_of,
@@ -78,8 +80,12 @@ impl Block {
 
 impl Drop for Block {
     fn drop(&mut self) {
+        #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+        let start = Instant::now();
         // SAFETY: this is the original allocation pointer and its exact layout.
         unsafe { dealloc(self.base(), self.1) };
+        #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+        jit_metrics::deallocated(start, self.size());
     }
 }
 

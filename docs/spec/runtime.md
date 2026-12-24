@@ -65,7 +65,13 @@ still reference. Each young survivor retains its identity and becomes
 old at the young collection commit. Old marking can span several safe
 points. A marking step alone cannot reclaim storage. Objects discovered
 earlier can survive that cycle even after their last reference disappears.
-An explicit full collection traces both generations from current roots. When reclaiming unreachable storage could satisfy
+After a Major commits its liveness decision, physical reclamation may
+span more safe points. Storage awaiting reclamation stays charged and
+unavailable for reuse. New objects and new writes to survivors remain
+subject to ordinary young collection during that interval.
+
+An explicit full collection completes any committed reclamation, then
+traces both generations from current roots. When reclaiming storage could satisfy
 a hard managed allocation limit, use a fresh full trace before reporting
 exhaustion. A failed trace cannot retract prior committed effects,
 including an earlier completed collection. Native destructor failure

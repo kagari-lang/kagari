@@ -1,7 +1,7 @@
 //! Page geometry, bitmap allocation, and bounded page recycling.
 
 #[cfg(any(test, feature = "gc-stress"))]
-use super::verify::Occupied;
+use super::verify::Inventory;
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use kagari_exec::jit::{BitmapSlot, JitBanks};
@@ -15,7 +15,10 @@ use std::{
 
 use crate::heap::storage::{Block, GcPtr};
 
-use super::{GcError, GcHeap, collection::Collection};
+use super::{
+    GcError, GcHeap,
+    collection::{Collection, sweep::SweepBudget},
+};
 
 pub(super) const PAGE_BYTES: usize = 4096;
 pub(super) const DATA_OFFSET: usize = 128;
@@ -229,6 +232,20 @@ impl Page {
                 promoted &= promoted - 1;
             }
         }
+        let (bytes, occupied) = self.install_survivors(keep, reserved, marking);
+        (bytes, occupied.then_some(credit * stride))
+    }
+
+    // Frozen pages already contain only old allocations and a possible
+    // private reservation. Their marks are the final survivor bitmap.
+    fn install_survivors(
+        &mut self,
+        mut keep: [u64; WORDS],
+        reserved: Option<GcPtr>,
+        marking: bool,
+    ) -> (usize, bool) {
+        let header = self.header();
+        let stride = usize::from(header.slot_size);
         let private = reserved.and_then(|ptr| {
             let (base, offset) = ptr.page();
             (self.block.base().cast() == base).then(|| header.slot_bit(offset))
@@ -253,7 +270,7 @@ impl Page {
         if occupied {
             self.seek_free_word();
         }
-        (released * stride, occupied.then_some(credit * stride))
+        (released * stride, occupied)
     }
 }
 
@@ -270,7 +287,9 @@ struct ActiveWord {
 #[derive(Default)]
 struct Class {
     pages: Vec<Page>,
-    // Available pages are a prefix; allocation never scans full pages.
+    // Pages below unswept still carry the previous Major decision.
+    // Only the range unswept..available can supply an allocation.
+    unswept: usize,
     available: usize,
     // May contain young slots, including one reserved string. Contiguous
     // across the available/full boundary, even when a page has old holes.
@@ -280,7 +299,7 @@ struct Class {
 
 impl Class {
     fn allocate(&mut self, class: usize, pool: Option<&PagePool>) -> Result<GcPtr, GcError> {
-        if self.available == 0 {
+        if self.available == self.unswept {
             self.pages
                 .try_reserve(1)
                 .map_err(|_| GcError::AllocationFailure)?;
@@ -296,16 +315,16 @@ impl Class {
             // Insert at the allocation boundary without displacing a
             // touched full page into the clean suffix.
             self.pages.swap(self.touched.end, last);
-            self.pages.swap(0, self.touched.end);
+            self.pages.swap(self.available, self.touched.end);
             self.touched.end += 1;
-            self.available = 1;
+            self.available += 1;
             self.activate();
         }
         Ok(self.take_slot(class).expect("available page"))
     }
 
     fn activate(&mut self) {
-        self.active = if self.available == 0 {
+        self.active = if self.available == self.unswept {
             ActiveWord::default()
         } else {
             // Generated code can consume slots without another Rust call.
@@ -372,7 +391,7 @@ impl Class {
         while index < end {
             let page = &mut self.pages[index];
             // Never place a new spare ahead of untouched holes.
-            let spare = start == 0
+            let spare = start == self.unswept
                 && *credit >= PAGE_BYTES
                 && page.is_full()
                 && (collection == Collection::Minor || live >= PAGE_BYTES);
@@ -386,10 +405,7 @@ impl Class {
                 // page to the new end, not under the sweep cursor.
                 end -= 1;
                 self.pages.swap(index, end);
-                let page = self.pages.swap_remove(end);
-                if let Some(pool) = pool {
-                    pool.release(page.block);
-                }
+                self.remove(end, pool);
                 continue;
             }
             if !page.is_full() {
@@ -414,6 +430,72 @@ impl Class {
             } else {
                 self.pages.swap(index, self.available);
                 self.touched.end += 1;
+            }
+        }
+        self.activate();
+        released
+    }
+
+    fn remove(&mut self, index: usize, pool: Option<&PagePool>) {
+        let page = self.pages.swap_remove(index);
+        if let Some(pool) = pool {
+            pool.release(page.block);
+        }
+    }
+
+    // The last Minor put the private owner next to the allocation
+    // boundary. Sweep it immediately so either writer exit remains legal.
+    fn freeze(&mut self, reserved: Option<GcPtr>) -> usize {
+        let end = self.pages.len();
+        if let Some(ptr) = reserved {
+            let index = self.locate(ptr, self.touched.clone());
+            self.pages.swap(index, end - 1);
+        }
+        self.unswept = end;
+        self.available = end;
+        self.touched = end..end;
+        self.active = ActiveWord::default();
+        if reserved.is_none() {
+            return 0;
+        }
+        self.unswept -= 1;
+        let page = &mut self.pages[self.unswept];
+        let (reclaimed, kept) = page.install_survivors(page.header().marked, reserved, false);
+        debug_assert!(kept);
+        self.touched.start = self.unswept;
+        if page.is_full() {
+            self.available -= 1;
+        }
+        self.activate();
+        reclaimed
+    }
+
+    // Occupancy is published before moving the active page's owner.
+    fn sweep_frozen(&mut self, pool: Option<&PagePool>, budget: &mut SweepBudget) -> usize {
+        let mut released = 0;
+        while self.unswept != 0 && budget.visit() {
+            self.unswept -= 1;
+            let index = self.unswept;
+            let page = &mut self.pages[index];
+            let (bytes, kept) = page.install_survivors(page.header().marked, None, false);
+            released += bytes;
+            if kept && !page.is_full() {
+                // The new clean available page is already in position.
+                continue;
+            }
+
+            // Rotate just the three boundaries. A reservation rollback
+            // can leave several touched partial pages. Reacquire the
+            // active word at the new boundary after the last rotation.
+            self.touched.start -= 1;
+            self.available -= 1;
+            self.touched.end -= 1;
+            self.pages.swap(index, self.touched.start);
+            self.pages.swap(self.touched.start, self.available);
+            self.pages.swap(self.available, self.touched.end);
+            if !kept {
+                self.remove(self.touched.end, pool);
+                budget.releases -= 1;
             }
         }
         self.activate();
@@ -490,18 +572,20 @@ impl Classes {
     #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
     pub(super) fn census(&self, kind: Collection) -> [usize; 3] {
         let mut counts = [0; 3];
-        for page in self.0.iter().flat_map(|class| &class.pages) {
-            let header = page.header();
-            for i in 0..WORDS {
-                let young = !header.old[i];
-                let retained = if kind == Collection::Minor {
-                    header.old[i]
-                } else {
-                    0
-                };
-                counts[0] += (header.marked[i] | retained).count_ones() as usize;
-                counts[1] += (header.marked[i] & young).count_ones() as usize;
-                counts[2] += (header.occupied[i] & young).count_ones() as usize;
+        for class in &self.0 {
+            for (index, page) in class.pages.iter().enumerate() {
+                let header = page.header();
+                for i in 0..WORDS {
+                    let young = !header.old[i];
+                    let retained = if kind == Collection::Minor && index >= class.unswept {
+                        header.old[i]
+                    } else {
+                        0
+                    };
+                    counts[0] += (header.marked[i] | retained).count_ones() as usize;
+                    counts[1] += (header.marked[i] & young).count_ones() as usize;
+                    counts[2] += (header.occupied[i] & young).count_ones() as usize;
+                }
             }
         }
         counts
@@ -511,20 +595,21 @@ impl Classes {
     #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn check_occupancy(
         &self,
-        occupied: &mut Occupied,
+        inventory: &mut Inventory,
         private: Option<GcPtr>,
         marking: bool,
     ) -> (usize, usize) {
         let mut bytes = 0;
         let mut old_bytes = 0;
         for (class, stride) in self.0.iter().zip(SLOT_SIZES) {
+            assert!(class.unswept <= class.touched.start);
             assert!(class.touched.start <= class.available);
             assert!(class.available <= class.touched.end);
             assert!(class.touched.end <= class.pages.len());
-            if class.available != 0 {
+            if class.available != class.unswept {
                 assert!(class.touched.contains(&(class.available - 1)));
             }
-            let active = class.pages[..class.available]
+            let active = class.pages[class.unswept..class.available]
                 .last()
                 .map(Page::active_word)
                 .unwrap_or_default();
@@ -537,11 +622,14 @@ impl Classes {
                     usize::from(header.slot_count),
                     (PAGE_BYTES - DATA_OFFSET) / stride
                 );
+                let frozen = index < class.unswept;
                 for (mark, old) in header.marked.into_iter().zip(header.old) {
                     assert_eq!(mark & !old, 0, "young mark outside a stopped trace");
-                    assert!(marking || mark == 0, "old mark outside Mark");
+                    assert!(marking || frozen || mark == 0, "old mark on swept storage");
                 }
-                assert_eq!(page.is_full(), index >= class.available);
+                if !frozen {
+                    assert_eq!(page.is_full(), index >= class.available);
+                }
                 for (word, mut bits) in header.occupied.into_iter().enumerate() {
                     assert_eq!(bits & !header.valid_bits(word), 0);
                     assert_eq!(header.old[word] & !bits, 0);
@@ -559,7 +647,8 @@ impl Classes {
                             // SAFETY: the only uninitialized slot was excluded.
                             assert_eq!(unsafe { ptr.is_old() }, old);
                         }
-                        assert!(occupied.insert(ptr, old).is_none());
+                        let marked = header.marked[word] & (1 << (slot % MASK_BITS)) != 0;
+                        inventory.record(ptr, old, frozen.then_some(marked));
                         bytes += stride;
                         if old {
                             old_bytes += stride;
@@ -625,7 +714,9 @@ impl Classes {
         // Full sweep instead earns credit only from surviving small slots.
         let mut available_bytes = if collection == Collection::Minor {
             self.0.iter().fold(young_bytes, |room, class| {
-                room.saturating_sub(class.touched.start.saturating_mul(PAGE_BYTES))
+                room.saturating_sub(
+                    (class.touched.start - class.unswept).saturating_mul(PAGE_BYTES),
+                )
             })
         } else {
             0
@@ -638,6 +729,35 @@ impl Classes {
                 class.sweep(collection, pool, &mut available_bytes, slot, marking)
             })
             .sum()
+    }
+
+    pub(super) fn freeze(&mut self, reserved: Option<(GcPtr, usize)>) -> usize {
+        self.0
+            .iter_mut()
+            .enumerate()
+            .map(|(i, class)| {
+                let slot = reserved.and_then(|(ptr, index)| (index == i).then_some(ptr));
+                class.freeze(slot)
+            })
+            .sum()
+    }
+
+    pub(super) fn has_unswept(&self) -> bool {
+        self.0.iter().any(|class| class.unswept != 0)
+    }
+
+    pub(super) fn sweep_frozen(
+        &mut self,
+        pool: Option<&PagePool>,
+        budget: &mut SweepBudget,
+    ) -> usize {
+        let mut reclaimed = 0;
+        for class in &mut self.0 {
+            if class.unswept != 0 {
+                reclaimed += class.sweep_frozen(pool, budget);
+            }
+        }
+        reclaimed
     }
 
     pub(super) fn clear_marks(&mut self, collection: Collection) {
