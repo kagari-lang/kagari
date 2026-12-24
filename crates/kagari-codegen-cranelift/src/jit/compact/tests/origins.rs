@@ -248,12 +248,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         );
         // The public adapter reports the same trap relative to its own
         // physical frame, with no parent available for a finish callback.
-        let mut ctx = JitVmCtx::new(
-            ptr::null_mut(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut ctx = isolated_context(ptr::null_mut());
         ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
         let mut out = UNWRITTEN;
         let input = [(i32::MAX - 1) as u64];
@@ -289,6 +284,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             cancel_expansion,
             record_miss,
             unexpected_effect,
+            unexpected_remember,
         );
         let admitted = !matches!(route, Route::Miss);
         if matches!(route, Route::Cancel) {
@@ -686,6 +682,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             back,
             unexpected_call,
             unexpected_effect,
+            unexpected_remember,
         );
         ctx.cancel_flag = &REQUESTED;
         ctx.capacity = JitCapacity::available(2, 2, [41, 1]);
@@ -794,6 +791,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         observe,
         unexpected_call,
         renew,
+        unexpected_remember,
     );
     ctx.cancel_flag = &REQUESTED;
     ctx.capacity = JitCapacity::available(1, 1, [40, 0]);
@@ -910,12 +908,7 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
                 roots: roots.as_mut_ptr(),
                 ..JitBanks::default()
             };
-            let mut ctx = JitVmCtx::new(
-                ptr::from_mut(&mut banks).cast(),
-                unexpected_poll,
-                unexpected_call,
-                unexpected_effect,
-            );
+            let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
             let mut out = [UNWRITTEN; 3];
             // SAFETY: four slots hold both inputs and destinations. The
             // disjoint reply covers one scalar and the completion marker.
@@ -1037,6 +1030,7 @@ fn a_retained_interface_call_distinguishes_slot_zero_from_a_native_method() {
             unexpected_poll,
             replay,
             unexpected_effect,
+            unexpected_remember,
         );
         ctx.capacity = JitCapacity::RETAINED;
         ctx.bindings = directory[0].as_ptr();
@@ -1109,12 +1103,7 @@ fn reused_struct_constructor_reads_selection_before_reserving() {
             heap: slot,
             ..JitBanks::default()
         };
-        let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         ctx.reserve = Some(reserve);
         ctx.struct_epoch = epoch;
         let mut out = UNWRITTEN;
@@ -1260,12 +1249,7 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
             closure_row_count: rows.len(),
             ..JitBanks::default()
         };
-        let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         ctx.capacity = JitCapacity::available(0, credit, [0, 0]);
         ctx.closures = pages.as_ptr();
         ctx.closure_count = count;

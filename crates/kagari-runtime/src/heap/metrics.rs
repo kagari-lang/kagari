@@ -8,9 +8,6 @@ use std::{
 
 use super::GcHeap;
 
-#[cfg(feature = "jit-dump")]
-use std::collections::HashSet;
-
 #[derive(Default)]
 pub(super) struct Metrics {
     pub(super) edges: usize,
@@ -18,12 +15,27 @@ pub(super) struct Metrics {
     pub(super) roots: usize,
     pub(super) roots_end: Option<Instant>,
     #[cfg(feature = "jit-dump")]
-    pub(super) previous: HashSet<usize>,
-    #[cfg(feature = "jit-dump")]
-    pub(super) allocated: usize,
+    census: [usize; 3],
 }
 
 impl GcHeap {
+    // The age projection is still intact. Count fresh objects without
+    // maintaining a second set of every address from the last collection.
+    #[cfg(feature = "jit-dump")]
+    pub(super) fn census(&mut self) {
+        let [mut live, mut promoted, mut allocated] = self.classes.census();
+        allocated -= usize::from(self.reserved_string.is_some());
+        for block in &self.individual {
+            let ptr = block.object_ptr();
+            // SAFETY: the stopped heap owns all initialized blocks until sweep.
+            let (marked, young) = unsafe { (ptr.is_marked(), !ptr.is_old()) };
+            live += usize::from(marked);
+            promoted += usize::from(young && marked);
+            allocated += usize::from(young);
+        }
+        self.metrics.census = [live, promoted, allocated];
+    }
+
     pub(super) fn record_full(
         &mut self,
         before: usize,
@@ -51,27 +63,11 @@ impl GcHeap {
         );
         #[cfg(feature = "jit-dump")]
         {
-            // Only initialized survivors can reappear in the next full trace.
-            // A reclaimed address can be reused after this snapshot.
-            let mut survivors = HashSet::new();
-            self.classes.check_occupancy(&mut survivors);
-            if let Some((ptr, _)) = self.reserved_string {
-                survivors.remove(&ptr.addr());
-            }
-            survivors.extend(
-                self.individual
-                    .iter()
-                    .map(|block| block.object_ptr().addr()),
-            );
-            let fresh = survivors.difference(&m.previous).count();
+            let [live, promoted, allocated] = m.census;
             let _ = writeln!(
                 io::stderr().lock(),
-                "GC_SURVIVORS,{},{},{}",
-                survivors.len(),
-                fresh,
-                m.allocated
+                "GC_SURVIVORS,{live},{promoted},{allocated}"
             );
-            m.previous = survivors;
         }
     }
 }

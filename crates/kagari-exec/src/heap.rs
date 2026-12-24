@@ -21,10 +21,18 @@ pub const STRING: u8 = 4;
 pub const INTERFACE: u8 = 5;
 pub const INTERFACE_SCALAR: u16 = 1;
 pub const TEXT_BATCH_BYTES: usize = 4096;
+/// A young object has neither bit. An old object has exactly one.
+/// Only CLEAN_OLD needs a log append on the next reference store.
+pub const REMEMBERED: u8 = 1 << 0;
+pub const CLEAN_OLD: u8 = 1 << 1;
+pub const OLD: u8 = CLEAN_OLD | REMEMBERED;
+pub const LARGE: u8 = 1 << 2;
 pub const IMMORTAL: u8 = 1 << 3;
 pub const TUPLE: u8 = 1 << 4;
 /// A struct's tag records its allocation epoch, independent of field layout.
 pub const STRUCT: u8 = 1 << 5;
+/// Large reference arrays append one byte per 64 physical slots.
+pub const CARD_SHIFT: u32 = 6;
 pub const INLINE: usize = 1;
 pub const HAS_PAYLOAD: usize = 1 << 1;
 pub const TAG_SHIFT: u32 = 2;

@@ -2,18 +2,13 @@
 
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
-use kagari_exec::jit::BitmapSlot;
-#[cfg(feature = "jit-dump")]
-use kagari_exec::jit::JitBanks;
-#[cfg(any(
-    test,
-    feature = "gc-stress",
-    all(feature = "jit-dump", feature = "gc-stats")
-))]
+use kagari_exec::jit::{BitmapSlot, JitBanks};
+#[cfg(any(test, feature = "gc-stress"))]
 use std::collections::HashSet;
 use std::{
     alloc::Layout,
     mem::offset_of,
+    ptr,
     sync::{Arc, Mutex},
 };
 
@@ -38,12 +33,17 @@ const PAGE_LAYOUT: Layout = match Layout::from_size_align(PAGE_BYTES, PAGE_BYTES
 pub(super) struct PageHeader {
     occupied: [u64; WORDS],
     marked: [u64; WORDS],
+    old: [u64; WORDS],
     slot_size: u16,
     slot_count: u16,
 }
 
 const _: () = {
     assert!(size_of::<PageHeader>() == DATA_OFFSET);
+    assert!(align_of::<PageHeader>() == 64);
+    assert!(offset_of!(PageHeader, occupied) == 0);
+    assert!(offset_of!(PageHeader, marked) == 32);
+    assert!(offset_of!(PageHeader, old) == 64);
     assert!(DATA_OFFSET.is_multiple_of(ALIGN));
     let mut class = 0;
     while class < SLOT_SIZES.len() {
@@ -60,6 +60,7 @@ impl PageHeader {
         Self {
             occupied: [0; WORDS],
             marked: [0; WORDS],
+            old: [0; WORDS],
             slot_size: slot_size as u16,
             slot_count: ((PAGE_BYTES - DATA_OFFSET) / slot_size) as u16,
         }
@@ -201,11 +202,29 @@ impl Page {
 
     // A page that did not fill since the preceding sweep cannot earn
     // another empty cycle. Reject it before rebuilding the free cursor.
-    fn sweep(&mut self, spare: bool) -> Option<usize> {
+    fn sweep(&mut self, spare: bool, reserved: Option<GcPtr>) -> Option<usize> {
         let may_reuse = spare && self.is_full();
-        let header = self.header_mut();
+        let private = reserved.and_then(|ptr| {
+            let (base, offset) = ptr.page();
+            (self.block.base().cast() == base).then(|| self.header().slot_bit(offset))
+        });
+        let header = self.header();
+        let stride = usize::from(header.slot_size);
         for word in 0..WORDS {
-            header.occupied[word] &= header.marked[word];
+            let mut promoted = header.marked[word] & !header.old[word];
+            while promoted != 0 {
+                let slot = word * MASK_BITS + promoted.trailing_zeros() as usize;
+                // SAFETY: only initialized slots were marked. Their headers
+                // are disjoint from the page header and the private writer.
+                unsafe { self.block.slot_ptr(DATA_OFFSET + slot * stride).promote() };
+                promoted &= promoted - 1;
+            }
+        }
+        let header = self.header_mut();
+        header.old = header.marked;
+        header.occupied = header.marked;
+        if let Some((word, bit)) = private {
+            header.occupied[word] |= bit;
         }
         header.marked = [0; WORDS];
         let live: usize = header
@@ -303,7 +322,12 @@ impl Class {
         self.activate();
     }
 
-    fn sweep(&mut self, pool: Option<&PagePool>, available_bytes: &mut usize) -> usize {
+    fn sweep(
+        &mut self,
+        pool: Option<&PagePool>,
+        available_bytes: &mut usize,
+        reserved: Option<GcPtr>,
+    ) -> usize {
         self.active = ActiveWord::default();
         self.available = 0;
         let mut empty = 0;
@@ -313,9 +337,10 @@ impl Class {
             let page = &mut self.pages[index];
             // Only recycle into a class with at least one page of live
             // demand. Back each spare by one global page of live slots.
-            let Some(page_bytes) =
-                page.sweep(bytes >= PAGE_BYTES && *available_bytes >= PAGE_BYTES)
-            else {
+            let Some(page_bytes) = page.sweep(
+                bytes >= PAGE_BYTES && *available_bytes >= PAGE_BYTES,
+                reserved,
+            ) else {
                 let page = self.pages.swap_remove(index);
                 if let Some(pool) = pool {
                     pool.release(page.block);
@@ -369,6 +394,17 @@ impl Class {
 pub(super) struct Classes([Class; SLOT_SIZES.len()]);
 
 impl GcHeap {
+    // Leaf moves and direct stores can revoke reservations below pending
+    // frames. All other pacing facts remain valid until a rooted transfer.
+    // Renew the raw heap projection after every borrow, even on a miss.
+    #[inline]
+    pub(crate) fn renew_leaf(&mut self, banks: &mut JitBanks) {
+        if self.dirty.full_required {
+            banks.ceiling = 0;
+        }
+        banks.heap = ptr::from_mut(self).cast();
+    }
+
     // Link these process-local offsets from the actual owner. A class
     // holds its word in place while the page vector can move or grow.
     pub(super) fn bitmap(index: usize) -> Option<BitmapSlot> {
@@ -394,22 +430,27 @@ impl GcHeap {
 
 impl Classes {
     #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
-    pub(super) fn occupied_slots(&self) -> usize {
-        self.0
-            .iter()
-            .flat_map(|class| &class.pages)
-            .flat_map(|page| page.header().occupied)
-            .map(|word| word.count_ones() as usize)
-            .sum()
+    pub(super) fn census(&self) -> [usize; 3] {
+        let mut counts = [0; 3];
+        for page in self.0.iter().flat_map(|class| &class.pages) {
+            let header = page.header();
+            for i in 0..WORDS {
+                let young = !header.old[i];
+                counts[0] += header.marked[i].count_ones() as usize;
+                counts[1] += (header.marked[i] & young).count_ones() as usize;
+                counts[2] += (header.occupied[i] & young).count_ones() as usize;
+            }
+        }
+        counts
     }
 
     /// Visit only committed occupancy, before marking or after sweep.
-    #[cfg(any(
-        test,
-        feature = "gc-stress",
-        all(feature = "jit-dump", feature = "gc-stats")
-    ))]
-    pub(super) fn check_occupancy(&self, occupied: &mut HashSet<usize>) -> usize {
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) fn check_occupancy(
+        &self,
+        occupied: &mut HashSet<usize>,
+        private: Option<GcPtr>,
+    ) -> usize {
         let mut bytes = 0;
         for (class, stride) in self.0.iter().zip(SLOT_SIZES) {
             assert!(class.available <= class.pages.len());
@@ -430,11 +471,19 @@ impl Classes {
                 assert_eq!(page.is_full(), index >= class.available);
                 for (word, mut bits) in header.occupied.into_iter().enumerate() {
                     assert_eq!(bits & !header.valid_bits(word), 0);
+                    assert_eq!(header.old[word] & !bits, 0);
                     while bits != 0 {
                         let slot = word * MASK_BITS + bits.trailing_zeros() as usize;
-                        assert!(
-                            occupied.insert(page.block.base().addr() + DATA_OFFSET + slot * stride)
-                        );
+                        // SAFETY: occupancy proves the slot belongs to this page.
+                        let ptr = unsafe { page.block.slot_ptr(DATA_OFFSET + slot * stride) };
+                        let old = header.old[word] & (1 << (slot % MASK_BITS)) != 0;
+                        if Some(ptr) == private {
+                            assert!(!old);
+                        } else {
+                            // SAFETY: the only uninitialized slot was excluded.
+                            assert_eq!(unsafe { ptr.is_old() }, old);
+                        }
+                        assert!(occupied.insert(ptr.addr()));
                         bytes += stride;
                         bits &= bits - 1;
                     }
@@ -475,11 +524,19 @@ impl Classes {
         }
     }
 
-    pub(super) fn sweep(&mut self, pool: Option<&PagePool>) -> usize {
+    pub(super) fn sweep(
+        &mut self,
+        pool: Option<&PagePool>,
+        reserved: Option<(GcPtr, usize)>,
+    ) -> usize {
         let mut available_bytes = 0;
         self.0
             .iter_mut()
-            .map(|class| class.sweep(pool, &mut available_bytes))
+            .enumerate()
+            .map(|(i, class)| {
+                let slot = reserved.and_then(|(ptr, index)| (index == i).then_some(ptr));
+                class.sweep(pool, &mut available_bytes, slot)
+            })
             .sum()
     }
 

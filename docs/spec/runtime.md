@@ -63,6 +63,9 @@ it drops.
 The [managed heap](../architecture/runtime.md) charges actual storage.
 Physical layout, target width and optimization can change consumption,
 collection points and the minimum heap quota required by a program.
+This includes the [card bytes and padding](../architecture/runtime.md#arrays-buffers-and-guards)
+of large reference arrays and Buffers. A committed change to a managed
+edge must survive a later trap or a failure to allocate collector metadata.
 For example, if `Some(node)` reuses an existing struct reference,
 no wrapper is allocated or charged. Every remaining allocation and
 backing growth must still pass admission. This gives no permission to

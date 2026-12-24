@@ -503,7 +503,8 @@ pub enum JitInstruction {
 pub enum NativeEffect {
     /// May read initialized storage. No visible write or Runtime transfer.
     Local,
-    /// May modify the heap but has no recoverable miss or callback.
+    /// May modify the heap and call the noncollecting store barrier.
+    /// No recoverable miss, reentry or stateful Runtime transfer.
     Store,
     /// May need Runtime, including operations with unresolved guards.
     #[default]
@@ -1441,7 +1442,8 @@ pub struct JitBanks {
     /// from this base, and only while the reservation callback is enabled.
     pub heap: *mut c_void,
     /// Inclusive bound on charged bytes until the next stateful transfer.
-    /// A leaf cannot change this bound and renews the heap pointer on return.
+    /// Recording failure revokes this bound until a full collection.
+    /// Every leaf borrowing the heap renews its pointer on return.
     pub ceiling: usize,
     /// Only the immediately successful ordinary literal effect may supply
     /// the executing frame's attached constant rows. Null on renewal.
@@ -1637,6 +1639,10 @@ pub struct JitVmCtx {
     /// Decoding reports an invalid byte offset as u64::MAX.
     pub decode_char: unsafe extern "C" fn(*const u8, usize, u64) -> u64,
     pub count_chars: unsafe extern "C" fn(*const u8, usize) -> u64,
+    /// Complete a store to a previously unremembered old parent, including
+    /// in a retained or pending call. Never collects, unwinds or returns a
+    /// replay status. The emitter has dirtied any destination cards.
+    pub remember: unsafe extern "C" fn(*mut c_void, *mut u8),
     /// Overlapping initialized ranges of root-free elements, in bytes.
     pub move_bytes: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void,
 }
@@ -1745,7 +1751,8 @@ impl JitCode {
     /// immutable rows must remain pinned for that frame, including across GC.
     /// If [JitVmCtx::reserve] is present, the exclusive heap projection
     /// must support every linked [BitmapSlot] offset. Keep its ceiling
-    /// valid until the next stateful transfer and renew the heap base
+    /// valid until the next stateful transfer. A failed [JitVmCtx::remember]
+    /// append must revoke the running ceiling immediately. Renew the heap base
     /// after every helper borrowing the heap, including a leaf miss.
     /// Non-null bindings must cover all referenced stable slots and
     /// method indices, pinned in the adopted image through this drive.

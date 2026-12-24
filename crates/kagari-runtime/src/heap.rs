@@ -20,6 +20,7 @@ use crate::{code::CodeLease, host::HostHandle};
 use std::mem;
 
 use self::{
+    barrier::Remembered,
     callables::{Callable, CallableTable, NAMED_CALLABLE_TAG, read_named},
     futures::FutureTable,
     page::{Classes, PagePool, SLOT_SIZES},
@@ -29,6 +30,7 @@ use self::{
 };
 
 pub(super) mod arrays;
+mod barrier;
 pub(super) mod callables;
 mod futures;
 #[cfg(feature = "gc-stats")]
@@ -113,6 +115,7 @@ pub(super) struct GcHeap {
     futures: FutureTable,
     structure_origins: StructureOrigins,
     classes: Classes,
+    dirty: Remembered,
     reserved_string: Option<(GcPtr, usize)>,
     individual: Vec<Block>,
     pool: Option<PagePool>,
@@ -151,6 +154,7 @@ impl GcHeap {
             futures: FutureTable::default(),
             structure_origins: StructureOrigins::default(),
             classes: Classes::default(),
+            dirty: Remembered::default(),
             reserved_string: None,
             individual: Vec::new(),
             pool: None,
@@ -391,13 +395,14 @@ impl GcHeap {
     }
 
     // Slot charges are positive. Zero rejects all of them even on an
-    // empty heap. Only a stateful transfer can change this limit.
+    // empty heap. A failed post-store append revokes this limit even
+    // in a leaf. Only a rooted transfer can restore it.
     pub(super) fn reservation_ceiling(&self) -> usize {
         #[cfg(test)]
         if self.fail_object_allocation {
             return 0;
         }
-        if self.quarantined {
+        if self.quarantined || self.dirty.full_required {
             return 0;
         }
         self.max_live_bytes
@@ -606,7 +611,7 @@ impl GcHeap {
         unsafe { self.scalars(slot) }
     }
 
-    /// Replace one traced edge. The STW collector needs no write barrier.
+    /// Replace one traced edge and record its owner before the next safepoint.
     ///
     /// # Safety
     /// A parent object must be live and owned by this heap. A child must meet
@@ -619,7 +624,11 @@ impl GcHeap {
     ) -> Result<(), GcError> {
         let ptr = parent.ptr().ok_or(GcError::InvalidSlot)?;
         // SAFETY: caller established ownership/liveness; the heap borrow is exclusive.
-        unsafe { ptr.set_ref(index, child) }
+        unsafe {
+            ptr.set_ref(index, child)?;
+            self.dirty.store(ptr, None);
+        }
+        Ok(())
     }
 
     /// # Safety
@@ -778,7 +787,8 @@ impl GcHeap {
         if upcoming_bytes > self.max_live_bytes {
             return false;
         }
-        self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
+        self.dirty.full_required
+            || self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
             || upcoming_bytes > self.max_live_bytes - self.live_bytes
     }
 
@@ -828,12 +838,6 @@ impl GcHeap {
         };
         self.roots.drain_releases();
         self.classes.commit_allocations();
-        #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
-        {
-            self.metrics.allocated = self.classes.occupied_slots() + self.individual.len()
-                - usize::from(self.reserved_string.is_some())
-                - self.metrics.previous.len();
-        }
         #[cfg(any(test, feature = "gc-stress"))]
         // SAFETY: the same published roots and stopped heap as the trace.
         let graph = unsafe { self.snapshot(vm_roots)? };
@@ -857,6 +861,8 @@ impl GcHeap {
         cycle.heap.quarantined = cycle.heap.finalize_native(false);
         #[cfg(any(feature = "jit-dump", feature = "gc-stats"))]
         let sweep = Instant::now();
+        #[cfg(all(feature = "gc-stats", feature = "jit-dump"))]
+        cycle.heap.census();
         cycle.heap.sweep();
         cycle.heap.literals.sweep();
         cycle.finished = true;
@@ -873,21 +879,26 @@ impl GcHeap {
     }
 
     fn sweep(&mut self) {
-        let reserved_bytes = self.reserved_string.map_or(0, |(ptr, class)| {
-            // SAFETY: the private string scope still owns this page slot.
-            unsafe { ptr.keep_reserved_page_slot() };
-            SLOT_SIZES[class]
-        });
-        let small_bytes = self.classes.sweep(self.pool.as_ref()) - reserved_bytes;
+        self.dirty.consume_full();
+        let reserved_bytes = self
+            .reserved_string
+            .map_or(0, |(_, class)| SLOT_SIZES[class]);
+        let small_bytes =
+            self.classes.sweep(self.pool.as_ref(), self.reserved_string) - reserved_bytes;
         let mut individual_bytes = 0;
         self.individual.retain(|block| {
             // SAFETY: this entry owns an initialized individual object.
-            let keep = unsafe { block.object_ptr().sweep_individual() };
+            let keep = unsafe {
+                block
+                    .object_ptr()
+                    .sweep_individual(self.dirty.full_required)
+            };
             if keep {
                 individual_bytes += block.size();
             }
             keep
         });
+        self.dirty.full_required = false;
         self.live_bytes = small_bytes + individual_bytes;
         self.update_threshold();
         #[cfg(feature = "jit-dump")]
@@ -1001,7 +1012,7 @@ impl MarkCycle<'_> {
                     {
                         self.heap.metrics.edges += edges.len();
                         #[cfg(feature = "jit-dump")]
-                        if self.heap.metrics.previous.contains(&ptr.addr()) {
+                        if ptr.is_old() {
                             self.heap.metrics.revisited += edges.len();
                         }
                     }

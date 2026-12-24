@@ -52,7 +52,7 @@ pub fn emit_ir(
 target triple = "{TARGET}"
 
 !0 = !{{!"Kagari storage"}}
-!1 = !{{!"array length", !0}}
+!1 = !{{!"managed header and cards", !0}}
 !2 = !{{!"field", !0}}
 !3 = !{{!"reference element", !0}}
 !4 = !{{!"scalar element", !0}}

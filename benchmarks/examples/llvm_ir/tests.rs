@@ -65,6 +65,10 @@ unsafe extern "C" fn call(runtime: *mut c_void, pc: usize, args: *const u64, out
     status
 }
 
+unsafe extern "C" fn unexpected_remember(_: *mut c_void, _: *mut u8) {
+    unreachable!("this fixture has no mutable old objects")
+}
+
 unsafe extern "C" fn unexpected_effect(_: *mut c_void, _: usize) -> i32 {
     -1
 }
@@ -88,7 +92,13 @@ fn assert_fault(error: ExecutionError, status: i32, output: u64, pc: usize) {
 }
 
 fn invoke(library: &Library, wire: usize, words: &[u64], probe: &mut Probe) -> (i32, u64, usize) {
-    let mut ctx = JitVmCtx::new(ptr::from_mut(probe).cast(), poll, call, unexpected_effect);
+    let mut ctx = JitVmCtx::new(
+        ptr::from_mut(probe).cast(),
+        poll,
+        call,
+        unexpected_effect,
+        unexpected_remember,
+    );
     ctx.cancel_flag = &REQUESTED;
     let mut output = UNTOUCHED;
     // SAFETY: each fixed fixture supplies its exact scalar ingress and

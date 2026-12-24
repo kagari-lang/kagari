@@ -168,11 +168,11 @@ pub(super) fn import_callback<const N: usize>(
     module: &dyn Module,
     builder: &mut FunctionBuilder<'_>,
     params: [ir::Type; N],
-    result: ir::Type,
+    result: impl Into<Option<ir::Type>>,
 ) -> ir::SigRef {
     let mut sig = module.make_signature();
     sig.params.extend(params.map(AbiParam::new));
-    sig.returns.push(AbiParam::new(result));
+    sig.returns.extend(result.into().map(AbiParam::new));
     builder.import_signature(sig)
 }
 

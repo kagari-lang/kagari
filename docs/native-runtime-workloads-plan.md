@@ -3039,3 +3039,154 @@ replacement. The pinned toolchain warns about a pre-existing Sema trait
 recursion depth. Fixture format, structure, Rust format, workspace and
 diagnostic Clippy, local links and diff checks passed. G0 is complete.
 G1 owns all store producers and layout, still with full collection only.
+
+### G1. One post-store barrier
+
+Keep synchronous full collection on both sides of the comparison. A store
+to slot 0 and then slot 128 of one old array must publish two dirty cards
+and just one parent. [Lua 5.4.9](https://www.lua.org/source/5.4/lgc.c.html#luaC_barrierback_)
+revisits changed black parents. Here even a white old parent can be the
+sole path to a young child. Follow the joint store responsibility of
+[OpenJDK 21u](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/gc/z/zBarrier.cpp#L241-L259)
+without concurrent exchange or colored references. Like
+[Go 1.24.0 typed moves](https://github.com/golang/go/blob/go1.24.0/src/runtime/mbarrier.go#L133-L162)
+keep bulk movement and barrier inseparable. The stopped actor permits
+recording the destination after a successful write. There is no concurrent
+reader or pre-write shading requirement.
+
+Share the ordinary and indexed store decision in physical lowering.
+Emit card writes in line, with a cold C leaf on first parent registration.
+The leaf must work for a retained body with no allocation privileges, even
+inside pending private calls. A failed log cannot replay the write. Block
+reservations through the next rooted full trace. Keep physical layout
+checking and card initialization in the Runtime array owner. Use spare
+page header space for the sweep projection and publish ages only at commit.
+
+The audit found one independent assembly field store and the reference
+case of array set. Exiting to Rust for both on every write cost 33.9%
+on the 1 MiB VM graph. ARM64 now tests existing flags and, for a queued
+large array, the destination card. Leave before the store on a required
+Host check or metadata change. This keeps every log and card transition
+in Rust for this backend. A Native leaf move can also fail to log. Renew
+the raw heap projection after the borrow and revoke its inline ceiling
+on failure, including under pending calls. The other bounds remain valid.
+The [Native linker](../crates/kagari-runtime/src/native/binding/link.rs)
+selects generated range moves only for nonzero root-free elements.
+All managed copies, shifts, fills, swaps and Buffer moves use Runtime
+destinations. Construction after reentry reuses the checked element
+setter. Fresh, uninterrupted tail writes and removal of captures need
+no barrier. Script results and captured cells use the field setter.
+Traced Native replacement protects the displaced value before assignment
+and records the owner under the same exclusive heap loan. Static and
+parked roots stay with the root walk. Page ages exclude the uninitialized
+string reservation. Full collection resets all survivor cards after log
+failure, including those of parents missing from the log. Diagnostic
+census uses precommit age and marks, removing G0's previous-address set.
+
+**Generated code.** One clean-old bit makes first registration a byte
+load and a bit branch after the field store. The other old state denotes
+log membership. For arrays, reuse the checked length where available.
+Masking the three low bits selects carded old arrays with one unsigned
+comparison, separately from first registration. Do not suppress card
+writes on a repeated parent. A separate Cranelift dump with ordinary
+inline allocation and counters off, disassembled with LLVM 22.1.8 on
+arm64, gives the following totals over generated functions. Count
+indirect calls and SP-relative single-register load/store sites including
+cold paths. These are static sites, not dynamic spill counts.
+
+| Program | Code bytes G0 → G1 | Indirect calls | Stack accesses |
+| --- | ---: | ---: | ---: |
+| List | 13,504 → 13,504 | 78 → 78 | 138 → 138 |
+| Richards | 27,696 → 31,460 | 142 → 194 | 287 → 312 |
+| DeltaBlue | 131,288 → 135,212 | 748 → 806 | 1,870 → 1,909 |
+| Field mutation | 576 → 660 | 2 → 3 | 3 → 8 |
+| Ring churn | 708 → 792 | 3 → 4 | 9 → 11 |
+
+Neither graph loop accesses the stack on its hot path. Field mutation
+uses `str; ldrb; tbnz`. Ring churn also tests allocation shape and
+stores the card byte on the large path. The callback uses the platform
+C ABI. Native artifacts must be rebuilt. The portable program is unchanged.
+
+**Barrier control.** Same G0 machine, flags, warmup and inputs, alternate
+fresh process order on every pair. Time execution only. For
+`links 1 65536 65536`, allocation pressure in setup forces
+full promotion (five collections building the graph, three during the
+extra allocation loop) before 1,024 frames without warmup.
+Across ten pairs, median first-write cost was 1.351 → 3.579 ns
+per store, then 1.299 → 1.270 ns on repeat frames. These include indexing
+and reads. Independent counts found 65,536 registrations on frame zero,
+none on frames 1–3 and no intervening GC. One checked AWFY census after
+three warmups gave 0 / 0 / 93,850 / 6,000 / 64,022 / 1,200 / 49,161
+registrations in G0 table order. Even without registrations the added
+branches, call sites and layout can change speed.
+
+Four pairs on the 8 MiB mix took 1.911 → 1.953 s per 25k frames on
+average (+1.88% median paired, +1.67 to +3.47%). Median install was
+5.26 → 5.32 ms and setup 3.37 → 3.43 ms, peak RSS 33.16 → 32.97 MiB.
+Separate timers recorded 3,116 stops each and frame GC P99 0.857 →
+0.873 ms, P99.9 0.886 → 0.886 ms, max 1.547 → 1.008 ms. Four pairs
+with 1 MiB, 1,024 slots and 4,096 allocations (128 warmups, 1,500
+frames) gave VM +1.43% (+1.32 to +1.55%) and tiered JIT +1.82%
+(+1.70 to +2.75%).
+
+Release deltas are median pair ratios with full observed ranges.
+The first three use eight pairs, then six from a second build of each
+tree in a separate directory. Remaining cases use six pairs. One-minute
+load at batch boundaries ranged from 4.8 to 59.4. No builds overlapped.
+
+| Full AWFY | G0 → G1 ms | Δ % (range) | Independent build Δ % (range) |
+| --- | ---: | ---: | ---: |
+| Richards | 49.14 → 43.03 | −12.49 (−12.74 to −11.04) | −12.75 (−13.00 to −10.13) |
+| List | 26.43 → 26.46 | +0.02 (−0.94 to +0.52) | −0.51 (−2.92 to +0.06) |
+| DeltaBlue | 33.07 → 34.06 | +3.02 (+2.68 to +3.81) | +2.82 (+2.16 to +6.08) |
+| Storage | 126.09 → 137.19 | +9.17 (+5.44 to +12.34) | — |
+| CD | 67.39 → 69.92 | +4.14 (+2.08 to +5.37) | — |
+| JSON | 164.21 → 168.12 | +2.28 (+2.11 to +2.81) | — |
+| Havlak | 158.40 → 175.49 | +9.91 (+5.92 to +13.42) | — |
+
+The one-slot ring (256 warmups, 25k frames, six pairs per build)
+regressed **9.80%** (8.71–10.72%) and **10.25%** (9.74–11.21%).
+Peak RSS 16.56 → 16.73 MiB in the first build. Frame medians grew
+51.792 → 56.917 µs. Four timer pairs at load 3.8–4.5 recorded 100,024
+full stops per side. Mean GC per frame grew 1.407 → 1.522 µs, stop
+P99 1.542 → 1.667 µs, max 186.584 → 29.500 µs. These separate builds
+locate most of the loss outside the collector. The one-slot array never
+needs cards, yet each store checks shape and membership. Testing LARGE
+first still cost 11.05% in four pairs. Discard that change. G3 must
+examine the combined inline charge, allocation and store loop, repeat the
+synchronous barrier comparison on DeltaBlue and check log capacity and
+RSS after dropping a heavily mutated graph. Neither gate is cleared here.
+
+In four separate timer pairs, exclude sample zero to separate warmup
+records. Over the remaining six invocations, median process mean sweep
+in ms was 0.135 → 0.460 (DeltaBlue), 1.858 → 4.465 (Storage), 0.583 →
+1.391 (CD) and 1.527 → 3.731 (Havlak). Storage visited the same 14.319M
+slots in 1,000 collections. Havlak changed from 66 to 59.3 stops per
+call. The G1 totals include age publication, card storage and resulting
+schedule changes as well as the instructions on the store path.
+
+**Review.** The independent safety review found that a failed post-store
+append could make an impossible allocation run GC and fail with the wrong
+error. Reproduced with 2,049 bytes on a 2,048-byte heap and a failing
+mark stack. Reject the request first. The next admissible poll still
+takes the required full path. Test two different cards in a single
+generated block, also denying Host retention before either write.
+The architecture review removed double card clearing after failed
+logging. Full collection resets queued page flags through the log and
+resets individual survivors in sweep. Dead large arrays need no reset.
+Both changes were re-reviewed. The apparent second size-class scan for
+card eligibility already compiled to size/alignment checks.
+
+Local G1 coverage passed. The GC-stress Runtime selection covered 66
+cases including failed log growth after leaf moves, page reservation,
+overlap, array and Buffer boundaries, reentry, and ARM64 stop/retry.
+The G0 verification workloads completed 749 collections. Three
+strict-provenance Miri cases covered card ranges and rollback, holes
+and traced Native mutation. Selected Compact JIT integration (30),
+Cranelift bank/Buffer (2) and LLVM 22.1.8 offline checks (3) passed.
+The latter link Windows x64 and run the checked IR on the local ABI.
+The existing build fingerprint covers both producers and Runtime.
+Native Windows execution, full workspace tests and exhaustive matrices
+remain with CI. Structure, format, workspace and diagnostic Clippy,
+links and diff checks passed. G2 may now reclaim young objects under
+controlled activation.

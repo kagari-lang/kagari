@@ -1,5 +1,5 @@
 //! Committed payload traffic and the common cold edge to Runtime.
-use super::{BodyLowering, emit::int_type};
+use super::{BodyLowering, abi, emit::int_type};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
@@ -9,7 +9,8 @@ use kagari_codegen::{
     },
     diagnostic::BackendCompileError,
 };
-use kagari_exec::jit::{CallArgs, JitBody};
+use kagari_exec::jit::{CallArgs, JitBody, JitVmCtx};
+use std::mem::offset_of;
 
 impl<'a> BodyLowering<'a> {
     pub(super) fn miss_block(&mut self) -> ir::Block {
@@ -129,6 +130,27 @@ impl Memory for BodyLowering<'_> {
 
     fn store(&mut self, ptr: Self::V, offset: i32, area: Area, value: Self::V) {
         self.builder.ins().store(flags(area), value, ptr, offset);
+    }
+
+    fn when(&mut self, condition: Self::V, cold: bool, emit: impl FnOnce(&mut Self)) {
+        let run = self.builder.create_block();
+        let join = self.builder.create_block();
+        if cold {
+            self.builder.set_cold_block(run);
+        }
+        self.builder.ins().brif(condition, run, &[], join, &[]);
+        self.enter_local(run);
+        emit(self);
+        self.builder.ins().jump(join, &[]);
+        self.enter_local(join);
+    }
+
+    fn remember(&mut self, parent: Self::V) {
+        let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, remember));
+        let sig = abi::import_callback(self.module, &mut self.builder, [self.pointer; 2], None);
+        self.builder
+            .ins()
+            .call_indirect(sig, callback, &[self.runtime, parent]);
     }
 
     fn load_or(&mut self, condition: Self::V, ptr: Self::V, load: Load, other: Self::V) -> Self::V {

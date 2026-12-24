@@ -84,8 +84,21 @@ eight-byte header precedes the one reference and both scalars. Runtime
 owns allocation and tracing. [Direct code](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
 borrows addresses only between callbacks. It shares the rooted Scratch
 windows and the [Host storage rule](../../crates/kagari-runtime/src/vm/host.rs).
-A new GC barrier or a new transparent carrier would require reviewing
-the edge-store projection at this boundary.
+[Shared lowering](../../crates/kagari-codegen/src/compact/physical/access.rs)
+emits the same post-store barrier for JIT and offline bodies. ARM64
+dispatch can commit a managed write when it needs no Host check and no
+metadata change. For a queued large array this requires the destination
+card to be dirty. Otherwise dispatch stops before the write and the Rust
+interpreter performs the checked operation once.
+
+A successful reference update in an old object belongs to the
+[heap log](../../crates/kagari-runtime/src/heap/barrier.rs) before any
+transfer. This includes a captured cell, a cached result and a traced
+Native payload. A new object starts young. Initial writes that cannot
+span a collection need no log entry. A constructor that calls script,
+such as `Array::from_fn`, uses the ordinary setter after each return.
+Moving a root or clearing a capture introduces no managed edge in an
+old object. There is no root log.
 
 A [value struct](../architecture.md#value-struct-layout-and-execution)
 can occupy several scalar words behind one logical field. Prepared field
@@ -548,6 +561,15 @@ recognizes the canonical Buffer declaration, not an arbitrary opaque payload
 with the same name. It checks stored fields and enum payloads transitively
 for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
+
+Individually allocated physical reference tails carry one zeroed byte
+per 64 slots after the final element. On 64-bit hosts 63 slots fit a
+512-byte page class, and 64 cost 528 bytes including card and padding.
+Moves log the destination, even if it aliases the source. A swap marks
+both cards. For example, writing slot 0 then slot 128 registers the
+parent once and dirties cards 0 and 2. A failed append leaves the write
+committed and requires full collection, including clearing unlogged
+cards in surviving arrays. Page arrays and scalar tails have no cards.
 
 On 64-bit targets fixed arrays and Buffers whose enum elements have
 empty cases and at most one bool, char or recursively compact enum

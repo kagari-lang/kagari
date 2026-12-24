@@ -271,7 +271,8 @@ success:"
         value: JitSlot,
     ) -> Result<(), BackendCompileError> {
         self.check_result(value, Some(self.body))?;
-        // Only an entry without callbacks holds roots in SSA. Publish the
+        // Only an entry without collecting or reentrant calls holds roots
+        // in SSA. Publish the
         // verified home before completing the scalar part of the same result.
         if !self.placement.physical
             && let JitSlot::Root(id) | JitSlot::Group(_, Some(id)) = value

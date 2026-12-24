@@ -215,6 +215,24 @@ entry word PCs and reported stack/text sizes to the bytecode and linked DLL.
 Unsupported bodies remain bytecode-only. The loader checks the manifest against
 an independent verifier seal before opening the DLL.
 
+## Managed reference stores
+
+After admitting the exact receiver, carrier and index, commit the write
+and its metadata before any possible exit. The [physical access](../../crates/kagari-codegen/src/compact/physical/access.rs)
+owns this sequence across direct field, array and Buffer writes. A
+fresh initializer without an intervening safepoint and a physical
+scalar store cannot introduce such an edge into an old object.
+
+Use the [shared header](../../crates/kagari-exec/src/heap.rs). For each
+old, individually allocated reference array write, set the card at
+`header + 8 + 8 * extent + (index >> 6)` on the supported 64-bit
+targets. The same exact extent used for bounds checking remains valid.
+Record the first mutation of each old parent in the actor log through
+the context's C leaf, with the Runtime pointer and parent address.
+A later store still updates its own card. Treat both the card and
+callback as effects. The leaf returns no status. It cannot transfer
+control to the ordinary effect or replay a completed store.
+
 ## Compilation interface and trust
 
 A successful backend is trusted to implement the verified operations, check

@@ -245,7 +245,7 @@ impl GcHeap {
     ) -> Result<&T, GcError> {
         // SAFETY: the caller provides liveness. The shared heap loan excludes
         // mutation and collection after the exact, edge-free type check.
-        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.as_ref()) }
+        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.1.as_ref()) }
     }
 
     /// # Safety
@@ -257,14 +257,14 @@ impl GcHeap {
     ) -> Result<&mut T, GcError> {
         // SAFETY: the caller provides liveness. The exclusive heap loan
         // protects the checked, edge-free payload for the whole borrow.
-        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.as_mut()) }
+        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.1.as_mut()) }
     }
 
     fn checked_traced_native<T: NativePayload>(
         &self,
         owner: &Root,
         tag: u16,
-    ) -> Result<NonNull<T>, GcError> {
+    ) -> Result<(GcPtr, NonNull<T>), GcError> {
         let slot = self.root_slot(owner)?;
         // SAFETY: resolving the lease keeps any object header readable.
         unsafe { self.checked_native_slot(slot, tag, true) }
@@ -278,7 +278,7 @@ impl GcHeap {
         slot: GcSlot,
         tag: u16,
         traced: bool,
-    ) -> Result<NonNull<T>, GcError> {
+    ) -> Result<(GcPtr, NonNull<T>), GcError> {
         self.check_quarantine()?;
         let ptr = slot.ptr().ok_or(GcError::InvalidSlot)?;
         // SAFETY: check kind before reading beyond the live header.
@@ -294,7 +294,9 @@ impl GcHeap {
         let object = ptr.0.cast::<NativeObject<T>>().as_ptr();
         // SAFETY: the exact T is now established. Project only the payload,
         // so no payload loan grants access to the header or page bitmap.
-        Ok(unsafe { NonNull::new_unchecked(&raw mut (*object).payload) })
+        Ok((ptr, unsafe {
+            NonNull::new_unchecked(&raw mut (*object).payload)
+        }))
     }
 
     pub(in crate::heap) fn finalize_native(&mut self, shutdown: bool) -> bool {
@@ -334,7 +336,7 @@ impl HandleScope<'_> {
         index: usize,
     ) -> Result<Root, GcError> {
         let edges = T::EDGES.ok_or(GcError::InvalidSlot)?;
-        let mut payload = self.heap.checked_traced_native::<T>(owner, tag)?;
+        let (_, mut payload) = self.heap.checked_traced_native::<T>(owner, tag)?;
         // SAFETY: the exclusive scope borrow protects the exact live payload.
         // Copy its edge and end the payload loan before rooting it.
         let slot = (edges.field)(unsafe { payload.as_mut() }, index)
@@ -396,7 +398,7 @@ impl HandleScope<'_> {
         protect: impl FnOnce(&mut Self, GcSlot) -> Result<R, GcError>,
     ) -> Result<R, GcError> {
         let edges = T::EDGES.ok_or(GcError::InvalidSlot)?;
-        let mut payload = self.heap.checked_traced_native::<T>(owner, tag)?;
+        let (parent, mut payload) = self.heap.checked_traced_native::<T>(owner, tag)?;
         let next = if let Some(root) = replacement {
             let slot = self.heap.root_slot(root)?;
             // SAFETY: the root keeps any object header readable. An edge could
@@ -417,6 +419,10 @@ impl HandleScope<'_> {
         // during this loan, and a reservation failure leaves the edge intact.
         let old = protect(self, field.0)?;
         field.0 = next;
+        if replacement.is_some() {
+            // SAFETY: the field loan ended and the owner is still rooted.
+            unsafe { self.heap.dirty.store(parent, None) };
+        }
         Ok(old)
     }
 }

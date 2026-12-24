@@ -23,9 +23,10 @@ state before invoking Rust destruction. See [managed graph and access](spec/runt
 ## Target and evidence
 
 **Design for [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc).**
-The shipped [collector](../crates/kagari-runtime/src/heap.rs) still performs
-synchronous full collections. The following design and gates describe proposed
-work. Activation depends on correctness, throughput, memory and latency evidence.
+The [collector](../crates/kagari-runtime/src/heap.rs) now records reference
+writes and publishes age at synchronous full collection (G1). Only full
+collection may reclaim objects at this checkpoint. Later activation depends
+on correctness, throughput, memory and latency evidence.
 
 Keep one nonmoving heap per actor. Stop that actor for each collection step.
 Use a young collection (Minor) to avoid retracing stable graphs and split a
@@ -108,9 +109,9 @@ because a phase, work limit or queue length changed.
 
 | Fact | Owner and lifetime |
 | --- | --- |
-| Committed age | Object header `OLD` (bit 1) for generated stores. Page `old[4]` is the sweep projection of exactly those occupied slots. Individual blocks use the existing owner vector with an old prefix and young suffix. Only collection commit publishes age. |
+| Committed age | An old header sets exactly one bit of `OLD`, either `CLEAN_OLD` (bit 1) or `REMEMBERED` (bit 0). A young header sets neither. Page `old[4]` is the sweep projection of exactly those occupied slots. Individual blocks use the existing owner vector with an old prefix and young suffix. Only collection commit publishes age. |
 | Discovery | Existing page `marked[4]` and large-object `GC_MARKED`. Young marks exist only inside a stopped trace. Old marks survive Minor during Mark. Unswept marks belong exclusively to Sweep. |
-| Dirty parents | One heap vector and header `REMEMBERED` (bit 7) for **all** queued old parents. Large reference arrays additionally keep card bytes. Membership lasts through all reads until a successful consuming commit. |
+| Dirty parents | One heap vector and header `REMEMBERED` (bit 0) for **all** queued old parents. Large reference arrays additionally keep card bytes. Membership lasts through all reads until a successful consuming commit. |
 | Trace work | One reusable old worklist with optional continuation index for a sliced object, plus a local young worklist drained before resumption. A work item owns no borrow into a payload or vector. |
 | Roots | VM, scopes, statics, parked state and [RootSlab](../crates/kagari-runtime/src/heap/roots.rs) retain authority. Scan current roots at every Minor, Major start and final closure. No young-root log, root cursors or insertion barriers. |
 | Weak metadata | Existing tables own keys and values. One list of newly registered raw keys bounds Minor pruning. Shared closure bindings and literal leases are pruned only by Major. |
@@ -120,7 +121,7 @@ because a phase, work limit or queue length changed.
 Use [the existing header](../crates/kagari-runtime/src/heap/storage.rs) and
 [page geometry](../crates/kagari-runtime/src/heap/page.rs). Add the old bitmap
 inside the 128-byte header and assert size, alignment, offsets, disjoint bit masks
-and class bounds at the layout owner. Export shared flags from
+and class bounds at the layout owner. Individual mark uses bit 7. Export shared flags from
 [kagari-exec](../crates/kagari-exec/src/heap.rs). Keep the 8-byte object header,
 closure tag, tuple, struct, immortal and large flags. Immortal leaves have no
 page or age. Fresh allocation and reuse initialize both new bits to zero.
@@ -143,7 +144,7 @@ after a committed mutable reference write, before any exit or safepoint
     if parent is already remembered, return
     if the queue cannot grow, set full_required and return
     append parent
-    set REMEMBERED
+    change CLEAN_OLD to REMEMBERED
 ```
 
 There is no safepoint, callback or unwinding transfer between the store and
@@ -151,7 +152,10 @@ recording. Reserve queue space fallibly. Failure leaves the store committed.
 Suppress further failed growth attempts while full GC is required. On this
 path a card may be dirty without a queued parent. A successful full collection
 must reset the card state of **all surviving large reference arrays** before
-resumption. Clear queued bits while every listed parent is still allocated.
+resumption. Consume the log while all listed parents are still allocated.
+Full sweep resets queued page headers through the log and individual
+survivors at their own sweep. A dead individual needs no card reset.
+Both states are old for every trace and page-age check.
 
 ### Arrays and generated stores
 
@@ -192,7 +196,7 @@ object. A constructor that can collect must recheck age on subsequent writes.
 | [VM fields](../crates/kagari-runtime/src/vm/aggregate.rs), cells, script results, DTO and reflection | Route reference updates through `GcHeap::set_ref` after validation. |
 | [Array helpers](../crates/kagari-runtime/src/heap/arrays.rs) and [Native operations](../crates/kagari-runtime/src/vm/native/array_access.rs) | Cover set-ref, set-value, shifts in both directions, swap, copy, fill, Buffer and reentrant `Array::from_fn`. Check actual physical destinations including vacant slots. |
 | [Shared lowering](../crates/kagari-codegen/src/compact/physical/access.rs), [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/payload.rs) and [LLVM](../crates/kagari-codegen-llvm/src/function/memory.rs) | Carry the parent and destination through the existing memory operations. Use the same semantics in direct field, array and Buffer writes. Model metadata writes as effects. |
-| [ARM64 assembly](../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s) | Route mutable reference stores to the ordinary interpreter before execution until the independent path is retired or proved equivalent. Never replay a store. |
+| [ARM64 assembly](../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s) | Leave before Host checks, first registration or a clean destination card in a queued large array. Direct stores require no metadata change. Never replay a store. |
 | [Native edges](../crates/kagari-runtime/src/heap/storage/native.rs) | Protect the displaced value, update through `edit_traced`, record the owner and end the exclusive loan before collection. Keep trace and drop non-reentrant. |
 | Futures, continuations, statics and root publication | Audit capture clearing, fresh parked chains and cached result writes. Root changes are covered by fresh root scans. Preserve complete outer roots across synchronous reentry. |
 
@@ -242,7 +246,7 @@ object operations. The update uses `O` for committed age and `M` for marks.
 
 ```text
 promoted = M & !O & !R
-set OLD on exactly the promoted initialized headers
+set CLEAN_OLD on exactly the promoted initialized headers
 old      = O | promoted
 occupied = old | R
 marked   = M if phase is Mark, otherwise 0

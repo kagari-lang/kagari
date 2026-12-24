@@ -22,6 +22,7 @@ impl JitVmCtx {
         poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
         call: JitCallFn,
         effect: JitEffectFn,
+        remember: unsafe extern "C" fn(*mut c_void, *mut u8),
     ) -> Self {
         Self {
             runtime,
@@ -29,6 +30,7 @@ impl JitVmCtx {
             poll,
             call,
             effect,
+            remember,
             hash_scalar: ScalarHash::compute,
             rem_f32,
             rem_f64,

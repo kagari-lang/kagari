@@ -350,7 +350,10 @@ impl GcHeap {
         index: usize,
         bits: u64,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(index, 0, ArrayValue::Scalar(bits)) }
+        unsafe {
+            slot.array()?
+                .insert(index, 0, ArrayValue::Scalar(bits), &mut self.dirty)
+        }
     }
 
     /// # Safety
@@ -363,7 +366,10 @@ impl GcHeap {
         index: usize,
         value: [u64; 2],
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(index, 0, ArrayValue::wide(value)?) }
+        unsafe {
+            slot.array()?
+                .insert(index, 0, ArrayValue::wide(value)?, &mut self.dirty)
+        }
     }
 
     /// # Safety
@@ -376,7 +382,10 @@ impl GcHeap {
         index: usize,
         child: GcSlot,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(index, 0, ArrayValue::Ref(child)) }
+        unsafe {
+            slot.array()?
+                .insert(index, 0, ArrayValue::Ref(child), &mut self.dirty)
+        }
     }
 
     /// # Safety
@@ -408,7 +417,7 @@ impl GcHeap {
         index: usize,
         value: ArrayValue,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(index, 0, value) }
+        unsafe { slot.array()?.insert(index, 0, value, &mut self.dirty) }
     }
 
     /// # Safety
@@ -419,7 +428,7 @@ impl GcHeap {
         slot: GcSlot,
         value: ArrayValue,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.fill(value) }
+        unsafe { slot.array()?.fill(value, &mut self.dirty) }
     }
 
     /// Copy physical slots, including holes. Both ranges are checked before mutation.
@@ -435,7 +444,10 @@ impl GcHeap {
         to: usize,
         count: usize,
     ) -> Result<(), GcError> {
-        unsafe { src.array()?.copy_to(from, dst.array()?, to, count) }
+        unsafe {
+            src.array()?
+                .copy_to(from, dst.array()?, to, count, &mut self.dirty)
+        }
     }
 
     /// Exchange physical slots, including holes, without exposing either as a value.
@@ -447,7 +459,7 @@ impl GcHeap {
         left: usize,
         right: usize,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.swap(left, right) }
+        unsafe { slot.array()?.swap(left, right, &mut self.dirty) }
     }
 
     /// Shift `count` slots right and replace `start` in a single commit.
@@ -461,7 +473,7 @@ impl GcHeap {
         count: usize,
         value: ArrayValue,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(start, count, value) }
+        unsafe { slot.array()?.insert(start, count, value, &mut self.dirty) }
     }
 
     /// Remove `start`, shifting `count` successors left and vacating the last
@@ -475,7 +487,10 @@ impl GcHeap {
         count: usize,
         packed_enum: bool,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.remove(start, count, packed_enum) }
+        unsafe {
+            slot.array()?
+                .remove(start, count, packed_enum, &mut self.dirty)
+        }
     }
 
     /// Vacate managed slots, products and inline enums. Ordinary scalars retain their bits.

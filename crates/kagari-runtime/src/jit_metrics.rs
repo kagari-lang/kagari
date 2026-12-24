@@ -37,6 +37,7 @@ pub(crate) struct Counters {
     pub(crate) copied_bytes: usize,
     pub(crate) leaves: usize,
     pub(crate) pages: usize,
+    pub(crate) remembered: usize,
     sites: BTreeMap<(u64, u32, usize), (Opcode, usize)>,
     objects: usize,
     bytes: usize,
@@ -228,6 +229,7 @@ impl Drop for Scope {
             return;
         }
         let mut out = io::stderr().lock();
+        let _ = writeln!(out, "JIT_REMEMBERED,{}", c.remembered);
         let _ = writeln!(out, "JIT_INLINE,{:?}", c.hits);
         let _ = writeln!(
             out,

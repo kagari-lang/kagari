@@ -10,8 +10,10 @@ JIT entries, dynamic closure groups and the initial-image allocation leaf
 do not become DLL dependencies. Cranelift can emit Core-dependent entries
 for known installed operations. Link checks the actual installation before
 admitting these entries. Cranelift AOT shares checked field, array and enum operations,
-the executing literal table and exact fault and return PCs. Rebuild
-unpublished native bundles after changes to the context layout. Keep
+the executing literal table and exact fault and return PCs. Both
+producers use the [managed store ABI](codegen-backend.md#managed-reference-stores).
+Rebuild unpublished native bundles for the mandatory `remember`
+context slot, allocation offsets and header flags. Portable KBC is unchanged. Keep
 the producer, loader, target and layout checks paired.
 
 ## Supported deployment

@@ -100,6 +100,12 @@ pub trait Memory: Emit {
 
     fn store(&mut self, ptr: Self::V, offset: i32, area: Area, value: Self::V);
 
+    /// Emit noncollecting metadata effects. Cold placement is a backend hint.
+    fn when(&mut self, condition: Self::V, cold: bool, emit: impl FnOnce(&mut Self));
+
+    /// Append an old, as yet unrecorded parent. There is no replay edge.
+    fn remember(&mut self, parent: Self::V);
+
     /// Branch around a load from a possibly immediate word. Extend to one word.
     fn load_or(&mut self, condition: Self::V, ptr: Self::V, load: Load, other: Self::V) -> Self::V;
 

@@ -367,6 +367,7 @@ impl<'drive> Execution<'drive> {
             native_poll,
             native_call,
             effect::native_effect,
+            remember,
         );
         #[cfg(feature = "jit-dump")]
         {
@@ -804,6 +805,17 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
     }
 }
 
+/// The emitter has already committed the store, including its card byte.
+/// This leaf can run below unpublished frames. It touches neither bank.
+unsafe extern "C" fn remember(runtime: *mut c_void, parent: *mut u8) {
+    // SAFETY: the synchronous invocation lends the heap exclusively. The
+    // owner is an old object with REMEMBERED clear. No fallible callback,
+    // collection, or script reentry occurs during the append.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    unsafe { state.execution.heap.remember_generated(parent) };
+    state.execution.heap.renew_leaf(&mut state.banks);
+}
+
 /// A miss leaves all initialized banks untouched. No callback, growth
 /// or collection can observe a pending chain or an uninitialized object.
 unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
@@ -944,9 +956,7 @@ fn leaf(
     run: impl FnOnce(&mut Execution<'_>) -> Option<*mut u8>,
 ) -> *mut u8 {
     let result = catch_unwind(AssertUnwindSafe(|| run(state.execution)));
-    // Renew after the Rust reborrow, including a miss. Leaf operations
-    // cannot collect, change limits or quarantine a heap.
-    state.banks.heap = ptr::from_mut(state.execution.heap).cast();
+    state.execution.heap.renew_leaf(&mut state.banks);
     match result {
         Ok(slot) => slot.unwrap_or(ptr::null_mut()),
         Err(panic) => {
@@ -1125,7 +1135,53 @@ pub(super) unsafe fn invoke_effect_for_test(
 
 #[cfg(test)]
 mod tests {
-    use super::{Fault, POLL_STACK_MARGIN, check_stack};
+    use super::{Fault, Invocation, POLL_STACK_MARGIN, check_stack, leaf};
+    use crate::{
+        code::tests::{calling_product, i32_constant, projection::link_projected, verify},
+        heap::arrays::ArrayInit,
+        vm::{RuntimeLimits, Vm},
+    };
+    use kagari_base::cancellation::CancellationToken;
+    use std::ptr;
+
+    #[test]
+    fn committed_leaf_move_revokes_inline_reservation_on_log_failure() {
+        let cancel = CancellationToken::default();
+        let linked =
+            link_projected(verify(calling_product(i32_constant(7), false)), &cancel).unwrap();
+        let entry = linked.image.entry().unwrap();
+        let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+        vm.with_execution([0, 1], &cancel, |execution| {
+            execution.enter(entry, &[]).unwrap();
+            let heap = &mut *execution.heap;
+            let child = heap.alloc_leaf(0, &[42]).unwrap();
+            let displaced = heap.alloc_leaf(0, &[17]).unwrap();
+            // SAFETY: the entry has no managed inputs. The explicit root
+            // is the only live managed value until the noncollecting move.
+            unsafe {
+                let parent = heap
+                    .init_array(ArrayInit::Refs(&[child, displaced]), |heap, bytes| {
+                        heap.check_allocation(bytes)
+                    })
+                    .unwrap();
+                heap.collect(&[parent]).unwrap();
+                heap.fail_next_dirty_append();
+                let mut state = Invocation::new(execution.jit_banks(), execution);
+                assert!(state.banks.ceiling > 0);
+                let mut committed = 0u8;
+                let result = leaf(&mut state, |e| {
+                    e.heap.array_copy(parent, 0, parent, 1, 1).ok()?;
+                    Some(ptr::from_mut(&mut committed))
+                });
+                assert_eq!(result, ptr::from_mut(&mut committed));
+                assert_eq!(state.banks.ceiling, 0);
+                assert!(state.execution.heap.try_repeat_ref(child, 2).is_none());
+                state.execution.heap.collect(&[parent]).unwrap();
+                assert_eq!(state.execution.heap.array_ref(parent, 1), Ok(child));
+                assert!(state.execution.jit_banks().ceiling > 0);
+            }
+        });
+    }
 
     #[test]
     fn machine_stack_admission_requires_a_known_complete_bound() {

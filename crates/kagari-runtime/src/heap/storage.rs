@@ -16,7 +16,10 @@ use crate::{
     host::HostHandle,
 };
 use kagari_exec::{
-    heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT},
+    heap::{
+        self, ArrayKind, CLEAN_OLD, HAS_PAYLOAD, LARGE as GC_LARGE, OLD, PAYLOAD_SHIFT, REMEMBERED,
+        TAG_SHIFT,
+    },
     jit::AllocationLayout,
     layout::storage::PackedEnum,
 };
@@ -31,9 +34,7 @@ type EdgeVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
 
 // Ordinary enum and struct tags can have the same numeric value.
 const SHARED_CLOSURE: u8 = 1 << 6;
-const GC_MARKED: u8 = 1 << 0;
-// Bit 1 is reserved for the optional generational collector's GC_OLD.
-const GC_LARGE: u8 = 1 << 2;
+const GC_MARKED: u8 = 1 << 7;
 const GC_IMMORTAL: u8 = heap::IMMORTAL;
 // Semantic flag, independent of collector state and physical tail kind.
 const TUPLE_VALUE: u8 = heap::TUPLE;
@@ -398,6 +399,17 @@ unsafe impl Send for SlotWord {}
 const _: () = assert!(align_of::<ObjHeader>() >= 2);
 const INLINE: usize = heap::INLINE;
 const _: () = {
+    assert!(
+        GC_MARKED
+            | CLEAN_OLD
+            | GC_LARGE
+            | GC_IMMORTAL
+            | TUPLE_VALUE
+            | heap::STRUCT
+            | SHARED_CLOSURE
+            | REMEMBERED
+            == u8::MAX
+    );
     assert!(HEADER_SIZE == heap::HEADER as usize);
     if cfg!(target_pointer_width = "64") {
         assert!(DIRECT_REFS == HEADER_SIZE && DIRECT_SCALARS == HEADER_SIZE);
@@ -655,26 +667,58 @@ impl GcPtr {
         unsafe { (&*page).is_marked(offset) }
     }
 
-    pub(super) unsafe fn sweep_individual(self) -> bool {
+    /// The operand must be the base of a live managed parent, never an immediate.
+    pub(super) unsafe fn from_parent(ptr: *mut u8) -> Self {
+        unsafe { Self(NonNull::new_unchecked(ptr.cast())) }
+    }
+
+    /// Read the flag byte of a live initialized object.
+    #[inline]
+    pub(super) unsafe fn flags(self) -> u8 {
+        unsafe { (*self.0.as_ptr()).gc_color }
+    }
+
+    #[cfg(any(
+        test,
+        feature = "gc-stress",
+        all(feature = "gc-stats", feature = "jit-dump")
+    ))]
+    pub(super) unsafe fn is_old(self) -> bool {
+        unsafe { self.flags() & OLD != 0 }
+    }
+
+    /// Only a stopped commit may publish this initialized page survivor.
+    #[inline]
+    pub(super) unsafe fn promote(self) {
+        unsafe { (*self.0.as_ptr()).gc_color |= CLEAN_OLD };
+    }
+
+    /// Change log membership on an initialized old parent at append or
+    /// consuming commit. Exactly one of the two age bits remains set.
+    pub(super) unsafe fn toggle_remembered(self) {
+        unsafe { (*self.0.as_ptr()).gc_color ^= OLD };
+    }
+
+    pub(super) unsafe fn sweep_individual(self, reset_cards: bool) -> bool {
         // SAFETY: caller keeps the initialized individual block live and exclusive.
         let color = unsafe { &mut (*self.0.as_ptr()).gc_color };
         debug_assert_eq!(*color & (GC_IMMORTAL | GC_LARGE), GC_LARGE);
         let keep = *color & GC_MARKED != 0;
-        *color &= !GC_MARKED;
+        if keep {
+            let remembered = *color & REMEMBERED != 0;
+            *color = (*color & !(GC_MARKED | REMEMBERED)) | CLEAN_OLD;
+            if remembered || reset_cards {
+                // SAFETY: a failed append can leave unlogged card writes.
+                // Only survivors need a clean card table on resumption.
+                unsafe { self.clear_cards() };
+            }
+        }
         keep
     }
 
     pub(super) unsafe fn clear_individual_mark(self) {
         // SAFETY: caller keeps the initialized individual block live and exclusive.
         unsafe { (*self.0.as_ptr()).gc_color &= !GC_MARKED };
-    }
-
-    /// The caller owns a reserved, unpublished slot on a live page.
-    pub(super) unsafe fn keep_reserved_page_slot(self) {
-        let (page, offset) = self.page();
-        // SAFETY: a reservation has an occupied bit even before its object
-        // header exists. Collection exclusively owns the page bitmap.
-        unsafe { (&mut *page).mark(offset) };
     }
 
     /// Seal a fresh one-field allocation without changing its tail layout.
@@ -940,11 +984,7 @@ impl GcPtr {
         unsafe { (*self.0.as_ptr()).gc_color & GC_IMMORTAL != 0 }
     }
 
-    #[cfg(any(
-        test,
-        feature = "gc-stress",
-        all(feature = "jit-dump", feature = "gc-stats")
-    ))]
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn addr(self) -> usize {
         self.0.as_ptr().addr()
     }
