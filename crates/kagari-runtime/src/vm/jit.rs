@@ -179,7 +179,7 @@ impl<'drive> Execution<'drive> {
             && let Some(&frame) = self.scratch.frames.last()
             && let Some(body) = entry.unwrap_or_else(|| self.body(frame)).machine.get()
         {
-            tiered.sample_body(body, state.view.filter(|_| frame.image != 0));
+            tiered.sample_body(body, state.view, frame.image != 0);
         }
         state.publication != 0 && code.dispatch_enabled()
     }
@@ -284,7 +284,7 @@ impl<'drive> Execution<'drive> {
         let optimized =
             private && current && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
         let active = optimized && frame.image == 0;
-        let rebound = if private && frame.image != 0 && !optimized {
+        let rebound = if private && !current {
             self.native_state()
                 .and_then(|state| state.view)
                 .and_then(|view| view.rebound(body.machine.get()?))

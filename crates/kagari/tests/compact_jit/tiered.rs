@@ -610,16 +610,27 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     // Returning to the first source gives the actor a new, effectful
     // implementation. The published expansion must no longer be selected.
     install(OLD);
-    assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 39);
+    for _ in 0..16 {
+        assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 39);
+    }
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(3));
+
+    // Declining the effectful target must not disable its successor.
+    install(NEW);
+    until(|| {
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 43);
+        actor.jit_entries() - before == 2
+    });
 }
 
 #[test]
-fn retained_loop_keeps_cross_module_expansion_until_its_target_changes() {
+fn retained_loop_recovers_cross_module_expansion_after_replacement() {
     const SOURCE: &str = include_str!("../fixtures/embedding/jit/retained-score.kgr");
     let cancel = CancellationToken::default();
     let original = compile(URI, SOURCE, &cancel);
     let program = link_jit(original, &cancel).into_shared();
+    let direct = program.bind::<(i32,), i32>("direct").unwrap();
     let save = program.bind::<(i32,), ()>("save").unwrap();
     let invoke = program.bind::<(i32,), i32>("invoke").unwrap();
     let version = program.bind::<(bool,), i32>("version").unwrap();
@@ -639,8 +650,8 @@ fn retained_loop_keeps_cross_module_expansion_until_its_target_changes() {
     // Publish the unrelated edit and the real dependency separately.
     let edited = SOURCE.replace("41", "42").replace("i + 1", "i + 2");
     let next = compile(URI, &edited, &cancel);
-    let product = next.program();
-    let install = |name: &str| {
+    let install = |name: &str, input: &VerifiedCompactProgram| {
+        let product = input.program();
         let index = product
             .functions
             .iter()
@@ -662,7 +673,7 @@ fn retained_loop_keeps_cross_module_expansion_until_its_target_changes() {
         (Some("score"), 42, 2),
     ] {
         if let Some(name) = edit {
-            install(name);
+            install(name, &next);
         }
         assert_eq!(actor.call(version, (true,)).unwrap(), tag);
         let error = nested.call(invoke, (0,)).unwrap_err();
@@ -689,7 +700,7 @@ fn retained_loop_keeps_cross_module_expansion_until_its_target_changes() {
                 assert_eq!(actor.jit_entries() - before, counted_entries(public, 2));
             } else {
                 // A new scoring rule must take effect even in the old loop.
-                // Allow a future valid expansion of the replacement.
+                // The worker may finish while we check the public route.
                 assert!((2..=n as u64 + 2).contains(&seen.jit));
                 actor.set_public_jit_entries(true);
                 actor.start_backend_observation();
@@ -701,6 +712,27 @@ fn retained_loop_keeps_cross_module_expansion_until_its_target_changes() {
                     (n as u64 + 2, 0, 0)
                 );
             }
+        }
+    }
+
+    // Both loops need the returned object to disappear during expansion.
+    // Once warm, no public or private per-iteration calls may remain.
+    for increment in [2, 1] {
+        if increment == 1 {
+            install("score", &compile(URI, SOURCE, &cancel));
+        }
+        for (handle, bias, entries) in [(invoke, 7, 2), (direct, 0, 1)] {
+            until(|| {
+                let before = actor.jit_entries();
+                actor.start_backend_observation();
+                assert_eq!(
+                    actor.call(handle, (64,)).unwrap(),
+                    bias + 2016 + 64 * increment
+                );
+                let seen = actor.take_backend_observation().unwrap();
+                assert_eq!((seen.interpreted, seen.aot), (0, 0));
+                seen.jit == entries && actor.jit_entries() - before == entries
+            });
         }
     }
 }

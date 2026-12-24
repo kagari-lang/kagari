@@ -1,5 +1,5 @@
-//! A retained loop may expand independent unframed leaves of the adopted
-//! slot directory. Keep the general entry usable while that work runs.
+//! Recompile one exact loop against the adopted ordinary slots.
+//! Keep its general entry usable while that work runs.
 use std::{
     collections::{HashMap, HashSet},
     mem,
@@ -86,14 +86,30 @@ impl Drop for Version {
     }
 }
 
+#[derive(Clone, Default)]
+struct Template {
+    users: Weak<()>,
+    target: Weak<Body>,
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Retained {
     entries: HashTrieMapSync<Key, Arc<Version>>,
     expired: Arc<Expired>,
-    templates: HashTrieMapSync<u32, Weak<()>>,
+    templates: HashTrieMapSync<u32, Template>,
     users: HashTrieMapSync<u32, HashTrieSetSync<Key>>,
     pub(super) text: usize,
     pub(super) tables: usize,
+}
+
+fn independent(body: &JitBody) -> bool {
+    charge(body, WORK_LIMIT).is_some()
+        && body.blocks.iter().flat_map(|b| &b.instructions).all(|op| {
+            !matches!(
+                op,
+                JitInstruction::Direct(_) | JitInstruction::Dispatch(_) | JitInstruction::Call(_)
+            )
+        })
 }
 
 fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
@@ -119,9 +135,7 @@ fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
                 {
                     return None;
                 }
-                JitInstruction::Dispatch(_)
-                | JitInstruction::Primitive { .. }
-                | JitInstruction::Allocate(_) => return None,
+                JitInstruction::Dispatch(_) | JitInstruction::Allocate(_) => return None,
                 _ => {}
             }
         }
@@ -135,7 +149,7 @@ impl Retained {
         // owns these leases, but the new destination starts at the prior root.
         if let Some(hot) = body.hot.get() {
             for (slot, lease) in &hot.uses {
-                self.templates.insert_mut(*slot, Arc::downgrade(lease));
+                self.template(*slot).users = Arc::downgrade(lease);
             }
             return;
         }
@@ -146,23 +160,40 @@ impl Retained {
         let uses = slots
             .into_iter()
             .map(|slot| {
-                let lease = self
-                    .templates
-                    .get(&slot)
-                    .and_then(Weak::upgrade)
-                    .unwrap_or_else(|| {
-                        let lease = Arc::new(());
-                        self.templates.insert_mut(slot, Arc::downgrade(&lease));
-                        lease
-                    });
+                let template = self.template(slot);
+                let lease = template.users.upgrade().unwrap_or_else(|| {
+                    let lease = Arc::new(());
+                    template.users = Arc::downgrade(&lease);
+                    lease
+                });
                 (slot, lease)
             })
             .collect();
         body.hot.get_or_init(|| Hot::new(uses));
     }
 
+    fn template(&mut self, slot: u32) -> &mut Template {
+        if !self.templates.contains_key(&slot) {
+            self.templates.insert_mut(slot, Template::default());
+        }
+        self.templates.get_mut(&slot).unwrap()
+    }
+
+    // An ordinary slot with uniform transport can supply an inline input
+    // even when the callee cannot export a standalone unframed entry.
+    pub(super) fn bind(&mut self, body: &Arc<Body>, input: Option<&JitBody>) -> bool {
+        let Some(LeafExport::Slot(slot)) = body.export else {
+            return false;
+        };
+        if !self.needs(body.export) || !input.is_some_and(independent) {
+            return false;
+        }
+        self.templates.get_mut(&slot).unwrap().target = Arc::downgrade(body);
+        true
+    }
+
     pub(super) fn needs(&self, export: Option<LeafExport>) -> bool {
-        matches!(export, Some(LeafExport::Slot(slot)) if self.templates.get(&slot).is_some_and(|owners| owners.strong_count() != 0))
+        matches!(export, Some(LeafExport::Slot(slot)) if self.templates.get(&slot).is_some_and(|template| template.users.strong_count() != 0))
     }
 
     pub(super) fn len(&self) -> usize {
@@ -253,6 +284,12 @@ impl Body {
     }
 }
 
+impl Snapshot {
+    pub(super) fn has_rebound(&self, body: &Body) -> bool {
+        self.retained.entries.contains_key(&body.key())
+    }
+}
+
 impl View {
     pub(crate) fn rebound(&self, body: &Body) -> Option<Installed> {
         body.hot.get()?;
@@ -289,15 +326,8 @@ impl Selection {
     }
 
     pub(super) fn retained(snapshot: &Snapshot, root: &Arc<Body>) -> Option<Self> {
-        if snapshot.retained.entries.contains_key(&root.key()) {
-            return None;
-        }
         let hot = root.hot.get()?;
         hot.sample.store(SKIP, Ordering::Relaxed);
-        let Some(exports) = snapshot.exports.as_ref() else {
-            hot.sample.store(LOOP, Ordering::Relaxed);
-            return None;
-        };
         let (mut caller, mut remaining) = {
             let input = root.input.lock().expect("exact projection");
             let body = &input.as_deref()?.body;
@@ -314,39 +344,30 @@ impl Selection {
         for block in &mut caller.blocks {
             for op in &mut block.instructions {
                 if let JitInstruction::Direct(site) = op {
-                    let Some(address) = exports.leaves.body(site.slot?.index()) else {
-                        hot.sample.store(LOOP, Ordering::Relaxed);
+                    let slot = site.slot?.index() as u32;
+                    let body = snapshot.retained.templates.get(&slot)?.target.upgrade()?;
+                    if !snapshot.matches(&body) || snapshot.index.get(body.address).is_none() {
                         return None;
-                    };
+                    }
+                    let address = body.address;
                     if let Some(index) = targets.get(&address) {
                         site.target = *index;
                         continue;
                     }
-                    let body = snapshot.body(address)?;
-                    if Arc::ptr_eq(body, root) {
+                    if Arc::ptr_eq(&body, root) {
                         return None;
                     }
-                    let input = body.input.lock().expect("leaf projection");
-                    let leaf = &input.as_deref()?.body;
-                    remaining = charge(leaf, remaining)?;
-                    if leaf.blocks.iter().flat_map(|b| &b.instructions).any(|op| {
-                        matches!(
-                            op,
-                            JitInstruction::Direct(_)
-                                | JitInstruction::Dispatch(_)
-                                | JitInstruction::Call(_)
-                        )
-                    }) {
-                        return None;
-                    }
-                    let mut leaf = leaf.clone();
-                    leaf.export_leaf = None;
+                    let input = body.input.lock().expect("inline input");
+                    let callee = &input.as_deref()?.body;
+                    remaining = charge(callee, remaining)?;
+                    let mut callee = callee.clone();
+                    callee.export_leaf = None;
                     site.target = bodies.len();
                     targets.insert(address, site.target);
-                    relocate(&mut leaf, site.target, |_| None);
-                    bodies.push(Some(leaf));
+                    relocate(&mut callee, site.target, |_| None);
+                    bodies.push(Some(callee));
                     origins.push(address);
-                    selected.push(Arc::downgrade(body));
+                    selected.push(Arc::downgrade(&body));
                 }
             }
         }

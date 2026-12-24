@@ -26,6 +26,16 @@ pub fn save(bias: i32) {
         });
 }
 
+pub fn direct(n: i32) -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < n {
+        sum += rules::score(i).points;
+        i += 1;
+    };
+    sum
+}
+
 pub fn save_division(bias: i32) {
     SAVED =
         Option::Some(|n| {

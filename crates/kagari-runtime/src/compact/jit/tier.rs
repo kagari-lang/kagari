@@ -274,6 +274,9 @@ enum Retry {
     Group,
     Alone,
     Waiting(Box<Pressure>),
+    // Pruning expired code can replace the snapshot without changing
+    // either the installation or the visible native generation.
+    Declined(Weak<State>, u64),
 }
 
 // A missing page may be filled by another compilation. Its cost is
@@ -497,7 +500,7 @@ impl Changes {
             next.install(batch, cancel)?;
             for body in &self.added {
                 cancel.check().map_err(|_| "cancelled")?;
-                body.finish(next.index.get(body.address), &next.retained);
+                body.finish(next.index.get(body.address), &mut next.retained);
             }
         }
         Ok((next, reset))
@@ -505,6 +508,19 @@ impl Changes {
 }
 
 impl Body {
+    // Only a newer publication can change a refusal. An older activation
+    // still submits work to the latest installation. Never
+    // wait for the worker's projection lock on the execution thread.
+    fn declined(&self, state: &Arc<State>, cutoff: u64) -> bool {
+        let Ok(input) = self.input.try_lock() else {
+            return true;
+        };
+        input.as_ref().is_none_or(|p| {
+            matches!(&p.retry, Retry::Declined(owner, generation)
+                if *generation >= cutoff && owner.as_ptr() == Arc::as_ptr(state))
+        })
+    }
+
     fn waiting(
         &self,
         snapshot: &Arc<Snapshot>,
@@ -536,13 +552,13 @@ impl Body {
         }
     }
 
-    fn finish(&self, entry: Option<&Installed>, retained: &Retained) {
+    fn finish(self: &Arc<Self>, entry: Option<&Installed>, retained: &mut Retained) {
         let mut input = self.input.lock().expect("projection");
         if let Some(entry) = entry {
             let _ = self.initial.set(entry.clone());
-            if !entry.entry().assumptions().is_empty()
+            if retained.bind(self, input.as_deref().map(|p| &p.body))
+                || !entry.entry().assumptions().is_empty()
                 || self.hot.get().is_some()
-                || (entry.entry().leaf().is_some() && retained.needs(self.export))
             {
                 return;
             }
@@ -636,10 +652,12 @@ impl Tiered {
         self.queue.is_some()
     }
 
-    pub(crate) fn sample_body(&self, body: &Arc<Body>, retained_view: Option<&View>) {
+    pub(crate) fn sample_body(&self, body: &Arc<Body>, view: Option<&View>, exact: bool) {
         let Some(queue) = &self.queue else { return };
-        let exact = retained_view.is_some();
-        let retained = exact && body.initial.get().is_some();
+        // Invalidating an installed loop resets its ordinary counter.
+        // Both entry routes then share the exact loop's single request.
+        let retained = body.initial.get().is_some()
+            && (exact || (body.hot.get().is_some() && body.sample.load(Ordering::Relaxed) != SKIP));
         let slot = if retained {
             let Some(hot) = body.hot.get() else { return };
             &hot.sample
@@ -655,8 +673,11 @@ impl Tiered {
         // shared across generations, so a later invalidation must retry.
         if n == 1
             && retained
-            && let Some(current) = retained_view.and_then(|view| view.entry(body, false))
-            && current.entry().allows_retained_current()
+            && let Some(view) = view
+            && (view
+                .entry(body, !exact)
+                .is_some_and(|current| current.entry().allows_retained_current())
+                || body.declined(&self.state, view.cutoff))
         {
             let _ = slot.compare_exchange(n, LOOP, Ordering::Relaxed, Ordering::Relaxed);
             return;
@@ -767,6 +788,15 @@ impl Job {
         }
     }
 
+    fn decline(&self, state: &Arc<State>, cutoff: u64) {
+        if let Some(root) = self.root.upgrade() {
+            root.retry(
+                Retry::Declined(Arc::downgrade(state), cutoff),
+                self.counter(&root),
+            );
+        }
+    }
+
     fn run(self, backend: &dyn JitPreparation, clock: &AtomicU64) {
         self.waiting.fetch_sub(1, Ordering::Relaxed);
         let cancel = CancellationToken::default();
@@ -790,7 +820,14 @@ impl Job {
                 return state.fail("tiered image budget reached");
             }
             let selected = if self.retained {
-                Ok(Selection::retained(&snapshot, &root))
+                if snapshot.has_rebound(&root) {
+                    return;
+                }
+                let selection = Selection::retained(&snapshot, &root);
+                if selection.is_none() {
+                    self.decline(&state, snapshot.cutoff);
+                }
+                Ok(selection)
             } else if snapshot.matches(&root) {
                 Selection::new(&snapshot, &root)
             } else if self.exact && root.initial.get().is_none() {
@@ -840,7 +877,9 @@ impl Job {
             return;
         }
         let fail = |reason: &str| {
-            if !self.retained {
+            if self.retained {
+                self.decline(&state, previous.cutoff);
+            } else {
                 for body in selection.selected.iter().filter_map(Weak::upgrade) {
                     if selection.selected.len() > 1 {
                         body.retry(Retry::Alone, &body.sample);
@@ -855,6 +894,23 @@ impl Job {
             Ok(image) => image,
             Err(reason) => return fail(&reason),
         };
+        // A standalone leaf may survive as an unframed private call.
+        // Otherwise demand the backend's proof for the final caller.
+        if self.retained
+            && !image
+                .entry(0)
+                .expect("validated worker entry")
+                .allows_retained_current()
+            && selection.origins[1..].iter().any(|&i| {
+                previous
+                    .index
+                    .get(i)
+                    .is_none_or(|e| e.entry().leaf().is_none())
+            })
+        {
+            self.decline(&state, previous.cutoff);
+            return;
+        }
         let Some(generation) = clock.load(Ordering::Relaxed).checked_add(1) else {
             return fail("tiered publication counter exhausted");
         };
@@ -925,7 +981,7 @@ impl Job {
         } else {
             for body in selection.selected.iter().filter_map(Weak::upgrade) {
                 if let Some(entry) = next.index.get(body.address) {
-                    body.finish(Some(entry), &next.retained);
+                    body.finish(Some(entry), &mut next.retained);
                 } else {
                     // An optional sibling may have been omitted even though
                     // the selected root received a valid entry.
@@ -973,7 +1029,7 @@ impl Tiered {
     }
 
     fn sample(&self, i: usize) {
-        self.sample_body(self.state.read().body(i as u32).unwrap(), None);
+        self.sample_body(self.state.read().body(i as u32).unwrap(), None, false);
     }
 
     fn image(&self, index: usize, cutoff: u64) -> Option<Arc<Batch>> {

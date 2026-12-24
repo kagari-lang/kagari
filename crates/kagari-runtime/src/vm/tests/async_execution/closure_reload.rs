@@ -226,7 +226,7 @@ fn tag_reuse_after_collection_rejects_late_guarded_input() {
         let body = image.function(image.resolve_named(&call).unwrap()).unwrap();
         let backend = image.code.compiled().backend().unwrap();
         for _ in 0..128 {
-            backend.sample_body(body.machine.get().unwrap(), None);
+            backend.sample_body(body.machine.get().unwrap(), None, false);
         }
     }
     let waiting = batches.recv_timeout(WAIT).unwrap();

@@ -7042,9 +7042,14 @@ changes the ordinary edge only. The compiler receives an appended private
 caller and the selected dependencies at their adopted indices. Captures
 remain runtime inputs. The original frame still supplies roots, literals,
 the call PC and the final addition. Clear any old cross-call field reuse.
-Require independent unframed exports for this first batch shape. A helper
-that writes a static uses ordinary dispatch. A trap inside the new helper
-names the adopted body. Never publish a pending child from the mixed unit.
+[Rebind hot ordinary and retained loops](native-runtime-workloads-plan.md#na05--recover-expansions-after-dependency-replacement)
+through the same bounded worker. Slot demand may keep an independent
+inline input even without an unframed export. Require either independent
+unframed leaves or the final caller's proof that no private transfer
+survives. A helper that writes a static uses ordinary dispatch. A trap
+inside the new helper names the adopted body. Never publish a pending
+child from the mixed unit. A declined expansion can retry on a later
+installation or after publication of new native code in the same one.
 
 **Evidence.** Repeat the [baseline](#na05-selected-frame-layout-and-retained-baseline)
 protocol with the same toolchain, default GC, one driver and the optional

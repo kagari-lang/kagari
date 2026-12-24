@@ -558,7 +558,7 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
     // body even after its own version has gone away.
     Retained::default().install(&saved, &saved.initial.get().unwrap().batch, false);
     for _ in 0..2 * LOOP {
-        tier.sample_body(&saved, Some(&view));
+        tier.sample_body(&saved, Some(&view), true);
     }
     assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
 
@@ -566,7 +566,38 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
         .invalidate(&[1], &cancel)
         .unwrap();
     for _ in 0..LOOP {
-        tier.sample_body(&saved, Some(&view));
+        tier.sample_body(&saved, Some(&view), true);
+    }
+    let job = receiver.try_recv().unwrap();
+    assert!(job.retained);
+    // UnitCompiler cancels its first request. Complete the job before
+    // sampling again so a slow worker cannot mask redundant requests.
+    let frozen = view;
+    let mut latest = (*frozen.snapshot).clone();
+    latest.cutoff += 1;
+    *tier.state.latest.lock().unwrap() = Arc::new(latest);
+    let compiler = UnitCompiler::default();
+    job.run(&compiler, &tier.queue.as_ref().unwrap().published);
+    assert_eq!(compiler.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        tier.stats().first_error.as_deref(),
+        Some("tiered compilation cancelled")
+    );
+    // Pruning can change the allocation without publishing new code.
+    let mut view = tier.capture(tier.epoch());
+    view.snapshot = Arc::new((*view.snapshot).clone());
+    for active in [&frozen, &view] {
+        for _ in 0..2 * LOOP {
+            tier.sample_body(&saved, Some(active), true);
+        }
+        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    // A newly installed target in the same tier can enable the expansion.
+    view.cutoff += 1;
+    Arc::make_mut(&mut view.snapshot).cutoff = view.cutoff;
+    for _ in 0..LOOP {
+        tier.sample_body(&saved, Some(&view), true);
     }
     assert!(receiver.try_recv().unwrap().retained);
 }
@@ -587,7 +618,7 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     let cold = next.capture(next.epoch());
     let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     for _ in 0..COLD {
-        next.sample_body(&escaped, Some(&cold));
+        next.sample_body(&escaped, Some(&cold), true);
     }
     receiver.try_recv().unwrap().run(&compiler, &clock);
     assert!(escaped.general(cold.cutoff).is_none());

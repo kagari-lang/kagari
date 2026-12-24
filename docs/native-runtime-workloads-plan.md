@@ -2046,13 +2046,126 @@ the phase 4 snapshot byte for byte. `verify cliff 3 1 13` passed
 dump-feature Clippy and diff checks passed. Full suites and other
 platforms remain in CI.
 
-**Remaining boundary.** Replacing the actual helper revokes the
-expansion. The saved and ordinary tick both perform one call per
-player even after restoring identical source under a new identity.
-Keep this separate from unrelated edits. Recovering that cost needs
-a valid expansion against the new dependency, including its allocation
-and generation semantics. Do not extend retained binding eligibility
-or reuse retired assumptions on the strength of matching text.
+#### NA05 · Recover expansions after dependency replacement
+
+**Cause.** In [game tick](../benchmarks/examples/game_tick/world.kgr),
+`resolve` returns a three-field object. Expansion makes the object
+temporary and lets scalar replacement remove it. Looking up a callable
+unframed leaf first loses exactly this opportunity. The retained worker
+also rejected the caller's array length primitive. The ordinary worker
+skipped an already installed replacement from a different group. Both
+loops paid one Runtime transition per player indefinitely.
+
+**Choice.** Follow [.NET 9 tiered compilation](https://github.com/dotnet/runtime/blob/v9.0.0/docs/design/features/tiered-compilation.md#tiered-compilation-depends-on)
+for running existing code while a hot version compiles. Follow
+[HotSpot 25 installation](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/ci/ciEnv.cpp#L940-L977)
+for checking dependencies before publishing. Kagari keeps an exact
+caller and a frozen activation. It can discard a stale worker result
+and leave the general entry running without patching an executing frame.
+
+* **Delete** the worker's traversal of machine leaf pages. Keep those
+  pages for actual direct transfers. A caller-local primitive stays
+  on its exact frame.
+* **Share** the retained loop's existing sample counter, bounded worker,
+  slot demand, batch and reverse invalidation across saved and ordinary
+  callers. Demand can keep a bounded independent callee projection at
+  its definition. The slot records a weak target only for uniform
+  transport. Check identity, installation and the combined work budget
+  when selecting. No new instance of the optimizer or JIT entry field.
+* **Keep** the exact dependency check at publication. A surviving
+  private call still needs the independent leaf contract. A non-leaf
+  input requires the final caller to have a certified expansion with
+  no private transfers. Runtime retains the original frame, stack
+  checks, fault origins and zero child credit.
+* **Retry** a declined expansion after a semantic edit. An intermediate
+  `resolve` that read the global player array correctly fell back,
+  but a permanent skip also suppressed the next pure replacement.
+  Reuse the projection's retry state with a weak installation owner
+  and the native publication cutoff. At the sample threshold, skip
+  the same or older generation without waiting for the worker. This
+  covers cancellation, missing input and rejected output. A later
+  edit or tiered installation may retry, including an unrelated one.
+  Successful versions retain their precise invalidation edges.
+
+**Failure controls.** Two reviewers traced the failed backend path
+and tiered requests. The queue test finishes a cancelled job, then
+samples across the threshold with an older frozen activation, an
+equivalent snapshot after cleanup and a newer native generation.
+Only the last can retry. The synthetic cold sampler initially called
+the actor capture path, inflating two capture counts (257 vs 1 and
+130 vs 2). Pass the existing activation view when present and sample
+cold test inputs without manufacturing an activation. The original
+count assertions remain unchanged.
+
+**Application results.** Repeat the [integration protocol](#na05--integration-across-publication)
+against `1c420303e`, same SDK drivers and checked inputs on logical
+CPU 6. Exclude transition batches and report medians of batches 5–10
+(512 ticks each), six fresh processes per side. The saved closure
+keeps its selected body and both routes use the replacement's +128 total.
+
+| 128 players, µs per tick | Saved before → after | Ordinary before → after |
+|---|---:|---:|
+| Original | 0.86 → 0.85 | 0.84 → 0.87 |
+| Unrelated edit | 1.14 → 1.13 | 0.86 → 0.90 |
+| Replace resolve | 26.75 → 1.19 | 28.25 → 0.87 |
+| Restore as new code | 26.53 → 1.17 | 28.25 → 0.86 |
+
+After replacement public entries fell from 130 to 2 and 129 to 1.
+The first saved call including adoption still took 53 → 58 µs.
+Prepare and publish took 768 → 749 and 20 → 19 µs respectively.
+The extra stateful edit stayed on the public path with correct state
+and the next pure edit recovered both expansions. For the four
+same-module / cross-module score loops with and without unrelated code,
+N = 256 after replacement fell from 51–53 µs to 0.56–0.58 µs and
+258 public entries to 2.
+
+Cold eager link for JSON / CD / Mandelbrot took 73.90 → 75.15 /
+104.00 → 104.78 / 4.84 → 4.82 ms. Native bytes and the 88-byte
+entry size were unchanged. Median net allocations on the linking
+thread rose 6,581 / 1,360 / 16 bytes, including retained inputs and
+allocation noise. Peak net stayed near 4.13 / 4.46 / 0.45 MB.
+These numbers exclude worker compilation and executable mappings.
+
+**Time to recovery.** With ten fresh processes, time 2,048 consecutive
+calls after the first three probes. Stop the recovery clock on the
+first call back at 2 / 1 entries. With process affinity to CPUs 4 and
+6, the saved and ordinary loops recovered in a median 2.85 / 2.93 ms
+(2.73–3.44 ms across both). Forcing execution and compilation to share
+CPU 6 gave 18.62 / 3.00 ms, with a maximum of 50.78 ms. This measures
+scheduler wait and execution alongside compilation. A tight stream
+of calls can pay many bridges before the worker runs. No latency
+bound is implied.
+
+**Steady controls.** Repeat the phase 5 AWFY protocol on CPU 4,
+four processes per build, interleaved, nine timed samples after four
+warmups. Against phase 5, JSON changed −7.00%, Storage −2.37%,
+DeltaBlue −2.16%, CD −0.54% and Mandelbrot −0.15%. The literal loop
+stayed near 90 µs. All six public entry counts matched. These fixed
+programs never rebind, so do not credit these build differences to
+recovered inlining. Machine load varied.
+
+**CD follow-up.** Run the phase 4, phase 5 and recovery binaries
+on CPU 6 in all six permutations, one fresh process per position.
+Medians were 66.76 / 68.27 / 67.46 ms with 1,046 public entries each.
+Recovery is 1.19% faster than phase 5 by elapsed time, still 1.05%
+slower than phase 4. The preceding comparison gave 66.54 / 67.65 /
+66.83 ms. The final build also suppresses retries from older frozen
+activations. That last guard is covered by the queue test and the
+three-build CD run. The application and five-case measurements above
+preceded that guard and never exercised an older rejected activation.
+Keep the small CD difference open. The evidence does not isolate it
+to an instruction or establish a regression in dispatch.
+
+**Local acceptance.** After the review fixes, 16 Runtime and 28 SDK
+JIT release tests passed, including deterministic queue cancellation,
+stale publication, retained capture, effectful fallback, restoration,
+fault location, GC and reentry. Repeat the integration test command
+above with `retained_loop_`. The earlier run also passed both retained
+cases without private counters, 2 AOT samples, 7 cliff tests and
+`verify cliff 3 1 13` (162 pairs, 2,202 native executions).
+`verify cliff-scan` matched the phase 5 snapshot byte for byte.
+Structure, workspace Clippy, Rust and fixture formatting and diff checks
+passed. Other platforms and full suites remain in CI.
 
 ## W5. Materialize escaping keys once
 

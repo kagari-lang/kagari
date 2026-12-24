@@ -138,29 +138,6 @@ impl Bindings {
         }
     }
 
-    pub(super) fn body(&self, slot: usize) -> Option<u32> {
-        let mut node = self.root.as_deref()?;
-        let page = slot / PAGE_SIZE;
-        let mut shift = TOP_SHIFT;
-        loop {
-            let index = if shift == TOP_SHIFT && page < DIRECT_PAGES {
-                page
-            } else {
-                directory::branch(page, shift)
-            };
-            match node.children[index].as_ref()? {
-                Child::Branch(child) => {
-                    node = child;
-                    shift -= RADIX_BITS;
-                }
-                Child::Page(values) => {
-                    let value = values[slot % PAGE_SIZE];
-                    return value.function.map(|_| value.body);
-                }
-            }
-        }
-    }
-
     pub(crate) fn clear(&mut self, slot: usize) {
         let root = Arc::make_mut(self.root.as_mut().expect("installed directory"));
         root.edit(slot, TOP_SHIFT, None, &mut self.bytes);
