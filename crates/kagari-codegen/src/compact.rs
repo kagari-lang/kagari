@@ -45,11 +45,12 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// header and tails and publish the rooted result before any transfer,
 /// safepoint or fallible operation.
 /// Closure dispatch must resolve the live, rooted receiver in this
-/// invocation. Only the exact current generated body may match a
-/// projected alternative. A constructor in this installation can prove
-/// the body through exact SSA arguments. All captures still come from
-/// the live receiver. The resolver cannot collect, reenter, change
-/// the pending chain or retain a pointer to either bank.
+/// invocation. A terminal call requires the exact generated definition.
+/// A pending frame also requires the current execution selection.
+/// A constructor in this installation can prove the body through exact
+/// SSA arguments. All captures still come from the live receiver.
+/// The resolver cannot collect, reenter, change the pending chain
+/// or retain a pointer to either bank.
 /// A literal may use a process-lifetime static object or a base attached for
 /// this exact definition and actor. Otherwise publish at the original
 /// load and let Runtime attach the table before returning the slot.

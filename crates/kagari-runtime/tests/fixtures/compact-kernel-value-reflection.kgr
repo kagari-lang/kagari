@@ -21,7 +21,11 @@ impl<T> Counter<T> {
 pub type PublicCounter = Counter<i32>;
 
 static val SAVED: Counter<i32> = Counter {
-    secret_number: 99, secret_text: "hidden", count: 5, label: "initial", ready: true,
+    secret_number: 99,
+    secret_text: "hidden",
+    count: 5,
+    label: "initial",
+    ready: true,
 };
 
 pub fn saved() -> Counter<i32> {
@@ -29,7 +33,19 @@ pub fn saved() -> Counter<i32> {
 }
 
 pub fn fresh() -> Counter<i32> {
-    Counter { secret_number: 99, secret_text: "hidden", count: 9, label: "fresh", ready: true, }
+    Counter { secret_number: 99, secret_text: "hidden", count: 9, label: "fresh", ready: true }
+}
+
+static val BUILD: fn() -> Counter<i32> = || Counter {
+    secret_number: 99,
+    secret_text: "hidden",
+    count: 7,
+    label: "built",
+    ready: true,
+};
+
+pub fn build_saved() -> Counter<i32> {
+    BUILD()
 }
 
 pub fn check() -> i32 {

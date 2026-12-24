@@ -223,12 +223,19 @@ A public update remains single-use. A dropped retained loop queues
 expired metadata for the next writer. Its last machine allocation
 owner and its last index row can have different lifetimes.
 
-A lexical unit pins its compact closure tag. The exact selection also
-distinguishes recycled addresses and equal local indices with different
-capture layouts. Exhaustion leaves ordinary dispatch usable. A stale
-worker cannot install against the new owner of a released tag. A shared
-native allocation remains charged once through the last selecting view
-or retained computation. The [worker controls](../../../crates/kagari-runtime/src/compact/jit/tier/tests.rs)
+A lexical unit pins its compact closure tag. A live tagged receiver
+keeps the defining unit and capture layout alive. Within the installation,
+a current local arm with that tag or a current leaf binding with that
+tag and signature can borrow the receiver across adoptions if the final
+schedule proves the call cannot publish a frame. Terminal faults use
+the defining body's symbols. A pending frame also requires the actor's
+exact selection to match the executing image before admission. This
+preserves the generation of allocations and newly created children.
+Exhaustion or a competing live selection of the same tag leaves ordinary
+dispatch usable. A stale worker cannot install against the new owner
+of a released tag. A shared native allocation remains charged once
+through the last selecting view or retained computation.
+The [worker controls](../../../crates/kagari-runtime/src/compact/jit/tier/tests.rs)
 distinguish this charge from logical entry removal. See the
 [measurements](../../performance-baseline.md#incremental-reload-and-tiered-startup).
 

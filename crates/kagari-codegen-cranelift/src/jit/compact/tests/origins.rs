@@ -4,8 +4,8 @@ use kagari_exec::{
     heap,
     ids::FunctionRef,
     jit::{
-        Allocation, AllocationLayout, CallSite, ClosureDispatch, Constructor, ConstructorKind,
-        DirectCall, GroupResult, JitClosureRow,
+        Allocation, AllocationLayout, CallSite, ClosureDispatch, ClosureInputs, Constructor,
+        ConstructorKind, DirectCall, GroupResult, JitClosureRow,
         JitInstruction::{Allocate, Call, Direct, Dispatch, Equal},
         JitTrapOrigin, LeafExport,
         origins::Part,
@@ -1134,13 +1134,34 @@ fn reused_struct_constructor_reads_selection_before_reserving() {
 }
 
 #[test]
-fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
+fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
     let leaf = choose_root(LeafExport::Closure {
         signature: 7,
         tag: 65,
         refs: 1,
         scalars: 1,
     });
+    // A framed prediction is tested first. Its image mismatch must not
+    // block an unpredicted terminal leaf with the same signature.
+    let mut framed = leaf.clone();
+    framed.export_leaf = None;
+    framed.ref_count = 1;
+    framed.blocks.truncate(1);
+    framed.blocks[0].terminator = Return {
+        pc: 2,
+        value: JitSlot::Root(1),
+    };
+    framed.blocks[0].instructions.push(Effect {
+        pc: 1,
+        inputs: [JitSlot::Empty; 3],
+        output: JitSlot::Empty,
+    });
+    let args = CallArgs {
+        deferred: false,
+        ref_base: 2,
+        roots: 1,
+        scalars: ScalarSnapshot::default(),
+    };
     let result = JitSlot::Root(3);
     let caller = JitBody {
         group_result: None,
@@ -1170,16 +1191,24 @@ fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
                         pc: 4,
                         self_tail: false,
                         target: CallTarget::Closure(0),
-                        args: CallArgs {
-                            deferred: false,
-                            ref_base: 2,
-                            roots: 1,
-                            scalars: ScalarSnapshot::default(),
-                        },
+                        args,
                         result,
                     },
                     signature: Some(7),
-                    arms: Box::new([]),
+                    arms: Box::new([DirectCall {
+                        pc: 4,
+                        target: 2,
+                        slot: None,
+                        scalar_receiver: false,
+                        captures: Some(ClosureInputs {
+                            receiver: 0,
+                            refs: 0,
+                            scalars: 1,
+                            dispatch_tag: 64,
+                        }),
+                        args,
+                        result,
+                    }]),
                     from_input: false,
                 })),
             ],
@@ -1191,10 +1220,15 @@ fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(leaf), Some(caller)], &CancellationToken::default())
+        .compile_jit(
+            &[Some(leaf), Some(caller), Some(framed)],
+            &CancellationToken::default(),
+        )
         .unwrap();
     let (function, _) = image.entry(0).unwrap().leaf().unwrap();
-    let entry = image.entry(1).unwrap().select(true);
+    let caller = image.entry(1).unwrap();
+    assert_eq!(caller.assumptions(), &[2], "framed prediction must survive");
+    let entry = caller.select(true);
     let empty = [JitLeafBinding::default(); 64];
     let captured = ptr::without_provenance_mut(5);
     let explicit = ptr::without_provenance_mut(9);
@@ -1206,7 +1240,8 @@ fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
         (1, 8, 66, 1, 11, None),
         (1, 7, 65, 1, 11, None),
         (1, 7, 66, 0, 11, None),
-        (1, 7, 66, 1, 12, None),
+        // The same live tag and signature still name this unframed leaf.
+        (1, 7, 66, 1, 12, Some(captured)),
     ] {
         let mut page = empty;
         page[1] = JitLeafBinding {

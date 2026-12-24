@@ -175,12 +175,13 @@ to each projected target of a dynamic call before specialization.
 The interpreter and native constructor put the same value in the
 callable header. A match selects a private target and fixes
 both capture prefixes. Each route checks its own physical requirements.
-Retained callers preserve the selected closure lease. A named value, an
-untagged target or a closure from another lease takes the original call.
+[Terminal transfers](reload.md) may borrow captures of the same definition
+across adoptions. A pending frame additionally requires the current
+selection. Named and untagged receivers take the original call.
 
-The dispatch identity names a body in one exact lease. Successors
+The dispatch identity names one defining unit and local body. Successors
 and sibling drafts share a pool. Zero keeps ordinary selection and
-65535 identifies named functions. Each lease returns its batch only
+65535 identifies named functions. The defining unit returns its tag
 at final drop. Each actor's [callable table](../../../crates/kagari-runtime/src/heap/callables.rs)
 maps a generated tag to a one-based row holding the exact body and lease.
 Zero in the index denotes absence. Only untagged generated values need

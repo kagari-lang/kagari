@@ -346,12 +346,16 @@ The diagnostic count includes only the machine entries actually taken.
 For generated closures a bounded group of code targets can share the
 call site. Resolve the rooted callable against the active image on
 each dynamic execution. A matching signature alone conveys no authority.
-A short identity may select only a verified target in the exact owning
-lease. Reuse requires retirement of that lease. Exhaustion keeps ordinary
-selection for every unassigned target, including in a partially assigned group.
-Read the live capture prefix before entering the selected body. A miss,
-including a retained closure or a missing compiled target, keeps ordinary
-selection. Literal ownership is checked at the executing load. It
+A short identity names one defining unit and local body across live
+selections of an installation. Reuse requires retirement of that unit.
+A terminal call may borrow the live capture prefix across publications
+when the active binding proves that same definition and all its consumed
+dependencies. Its faults retain the defining body's source location.
+A call that can publish a pending frame also requires the actor's binding
+for that tag to select the current image. Otherwise enter Runtime under
+the receiver's original selection. Missing targets and unassigned tags
+keep ordinary resolution, including in partially assigned groups.
+Literal ownership is checked at the executing load. It
 does not restrict private call admission. A mounted image uses module
 ordinals within its own image. JIT uses the identity of the live table
 because different edits can reuse an ordinal.

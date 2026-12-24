@@ -50,7 +50,7 @@ impl GroupResult {
 
 /// Publication key for an eligible private leaf. Named functions and
 /// methods use the adopted slot directory. Generated closures instead use
-/// a lease-local tag and a nonzero signature ID scoped to this projection.
+/// a definition tag and a nonzero signature ID scoped to this projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeafExport {
     Slot(u32),
@@ -442,7 +442,7 @@ pub enum JitInstruction {
     /// A direct candidate in this compilation with the original call on a miss.
     Direct(Box<DirectCall>),
     /// A bounded group of exact-signature generated bodies. Dispatch
-    /// requires a live closure in the current image on every execution.
+    /// requires the live receiver to match the selected definition.
     Dispatch(Box<ClosureDispatch>),
     /// Successful completion of an expanded call with a live outgoing
     /// prefix. The prefix stays visible to fault recovery until this point.
@@ -785,7 +785,7 @@ pub struct ClosureInputs {
     pub refs: u16,
     pub scalars: u16,
     /// Zero requires ordinary dynamic lookup. A nonzero tag identifies
-    /// this body in its exact lease. Named functions reserve u16::MAX.
+    /// the defining unit and body across adoptions. Named functions reserve u16::MAX.
     pub dispatch_tag: u16,
 }
 
@@ -1434,7 +1434,7 @@ pub struct JitBanks {
     /// Only a committed reference cell has a non-null word.
     pub static_roots: *const *mut c_void,
     /// Actor-local callable index. Renew after registration or collection.
-    /// A short tag is usable only when its row matches the entry's selection.
+    /// A pending closure frame requires the row's exact execution selection.
     pub closure_rows: *const JitClosureRow,
     pub closure_row_count: usize,
     /// Exclusive between helpers. Only linked bitmap slots may project
@@ -1620,8 +1620,8 @@ pub struct JitVmCtx {
     /// `0..closure_count` or a null directory requires ordinary replay.
     pub closures: *const *const c_void,
     pub closure_count: usize,
-    /// Nonzero executing selection for private closure dispatch. Check
-    /// [JitBanks::closure_rows] even when comparing an embedded short tag.
+    /// Nonzero executing selection for pending closure frames. Compare with
+    /// [JitBanks::closure_rows] before lending the active frame budget.
     pub closure_image: u64,
     /// Borrowed immutable application directory for [Self::method_slot].
     pub method_rows: *const c_void,
@@ -1730,10 +1730,13 @@ impl JitCode {
     /// receivers must belong to this actor or its immutable literal leases
     /// and match the admitted layouts. A dynamic callable is a live object
     /// even with zero capacity. Its header can be read before admission.
-    /// A dispatch tag must remain unique to the exact lease and body
-    /// throughout their lifetime. The caller must supply the checked
-    /// projection for that exact image. On any transition that can collect,
-    /// relocate storage or reenter, all bank and heap addresses expire.
+    /// Each generated dispatch tag must identify a single defining unit
+    /// and body across all live selections in the installation. Pin the
+    /// unit while a tagged receiver or current target can use it. Supply
+    /// the checked projection for that definition and the actor's exact
+    /// selection in [JitBanks::closure_rows] for pending frames. Only a
+    /// terminal call may borrow captures across selections. On collection,
+    /// relocation or reentry, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
     /// Static literal addresses must denote immutable process-lifetime Strings.
     /// The outer constants belong to constant_owner and are attached to

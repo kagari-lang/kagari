@@ -313,6 +313,12 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
         ..RuntimeLimits::default()
     });
     let field0 = count();
+    let build = program.bind_struct::<()>("build_saved", ty, &[]).unwrap();
+    drop(actor.call_struct(&build, (), &cancel).unwrap());
+    actor.start_backend_observation();
+    drop(actor.call_struct(&build, (), &cancel).unwrap());
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted), (1, 0));
 
     // Only check changes. Both fresh calls use the original constructor.
     let publish = |actor: &mut Runtime, extra| {
@@ -370,6 +376,17 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     let pressure = "x".repeat(3072);
     drop(actor.root_string(&pressure, &cancel).unwrap());
     drop(actor.root_string(&pressure, &cancel).unwrap());
+    // The same generated body is still installed. Publishing it as a
+    // current frame would stamp the new allocation with field2's epoch.
+    actor.start_backend_observation();
+    let built = actor.call_struct(&build, (), &cancel).unwrap();
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted), (2, 0));
+    assert_eq!(actor.get_struct_field(&built, &field0, &cancel).unwrap(), 7);
+    assert!(matches!(
+        actor.get_struct_field(&built, &field2, &cancel),
+        Err(ReflectionAccessError::Generation)
+    ));
     let alias = actor.call_struct(&saved, (), &cancel).unwrap();
     assert!(matches!(
         actor.get_struct_field(&alias, &field2, &cancel),

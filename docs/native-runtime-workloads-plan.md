@@ -2212,7 +2212,6 @@ left 83,250 public entries per 1,024 ticks. Importing one level left
 closure once reached 4,096. These are Runtime entries, not counts of
 interpreter execution or of inlined calls.
 
-
 **Replay.** Windows x64, i9-12900K, Rust 1.100.1, Cranelift 0.139.1,
 release JIT, default allocator and Cargo parallelism, serial processes on
 logical CPUs 4 and 6. Use kagari-demos at `2896e9e`, local SDK and the
@@ -2247,14 +2246,13 @@ extra card runs, the first fully recovered pass began 392–402 ms after
 the first edited pass began, including replay, idle and scheduling time.
 A fresh compilation measured 13.1 µs. No deadline is guaranteed.
 
-**Residual.** Arena 360 still costs 12.3% more. At tick 391 all 595
+**Before [closure recovery](#na05--dispatch-saved-closures-across-adoptions).** Arena 360 cost 12.3% more. At tick 391 all 595
 extra entries were 573 calls from the behaviour tree into saved closures
 and 22 from those closures into actions. Changing only the unit cap
 180 → 181 → 180 reproduced the counts. The 120-unit split was 232 + 22.
 This accounts for entry counts only. The closure image guard preserves
-the selected implementation of the old callable. Investigate a safe
-exact-closure transfer separately. Never grant it active-frame authority
-merely because a body looks unchanged.
+the selected implementation of the old callable. A reusable definition
+alone does not grant active frame authority.
 
 **Other paths.** Interleave the previous and new releases on identical
 prebuilt KBC, checked AWFY JIT, CPU 6, four warmups and nine samples.
@@ -2281,6 +2279,125 @@ when calling the extra helper, with the existing effect and trap checks.
 Release tests passed for `-p kagari-runtime --lib compact::jit` (16)
 and `-p kagari --features jit-entry-counts,aot-build,cancellation,stdlib
 --test compact_jit` (85). Full suites and other platforms remain in CI.
+
+#### NA05 · Dispatch saved closures across adoptions
+
+**Decision.** A behaviour tree saves its predicates before a change to
+the arena rules. Their definitions, captures and current call targets
+can all remain identical while the actor adopts a new publication.
+Previously the dispatcher rejected the entire site on image mismatch.
+At tick 391 with 360 units this cost 595 extra Runtime entries. The
+pre-change trace separates 553 predicate calls, 20 action closures
+and 22 inner calls (19 attacks, two buff updates and one pursuit).
+
+[Erlang/OTP 29 code loading](https://www.erlang.org/doc/system/code_loading.html)
+distinguishes local code from calls through the current module.
+[JVMTI 25 redefinition](https://docs.oracle.com/en/java/javase/25/docs/specs/jvmti.html#RedefineClasses)
+preserves active frames across replacement. Kagari keeps the exact
+selection of an escaped closure even before invocation. Ordinary inner
+calls follow the adopted binding. Neither module age nor bytecode
+similarity supplies permission to execute under another selection.
+
+Use the final private handoff's existing frame decision. A terminal
+call borrows the live receiver's captures. It cannot allocate, publish
+a frame or collect. It can store and trap. Local targets are pinned
+by the caller's actual dependencies. Indirect leaves require a live
+binding in the caller's group, the right signature and stack credit.
+The tag belongs to one defining unit while a receiver or installed
+target pins it. The fault site uses that unit's symbols and local
+ordinal. No rewrite of a heap object or of a lease is needed.
+
+A framed target can expose roots to GC, create children and allocate
+objects with its execution epoch. Require the exact actor row and image
+before transferring. The first framed candidate computes a shared tag.
+On image mismatch it selects zero, which the scheduler excludes from
+all predictions. Terminal arms and indirect leaves use the original
+tag. A mixed site can thus read one actor row even when it eventually
+takes a leaf. A miss enters Runtime with the original operands. The ordinary
+resolver keeps the selected generation and the usual signature checks.
+No new flag, cache or per-closure storage was introduced. See the
+[ownership contract](architecture/runtime/reload.md) and
+[private call requirements](spec/jit.md#runtime-abi-and-safepoints).
+
+**Size control.** Invoke a function parameter with 1, 8 or 9 possible
+closures taking an i32. Return either the argument plus a constant
+or a struct containing that sum. Compile with `kg build --release
+--overflow-checks on` and measure native bytes after linking the same
+KBC. Duplicating the row lookup per matched arm added 336 bytes at
+eight allocating targets and 208 bytes to CD. Sharing the comparison
+but branching per candidate still added 64 bytes at eight. Sharing a
+filtered tag changed the allocating series by 0 / −16 / −80 bytes and
+the scalar series by −48 / −144 / −112. CD shrank by 96 bytes.
+
+**Arena control.** Compare `0d7ad6200` and this change using the replay
+and hardware above, the same optimized SDK driver on both builds, four
+fresh processes per build alternating AB/BA. Reset scenario 4 with 60
+or 180 units per team, discard 30 ticks, measure 360 and check each
+snapshot against the unedited run. Apply frenzy and restore in memory,
+then run both sizes in order and repeat after 700 ms. The table gives
+medians of process P50s in µs, previous → new. Entries are public JIT
+transfers and the probes recorded zero interpreted frames.
+
+| Units | Before edit | First restored pass | Warm restored | Tick 391 entries | Mean entries per warm tick |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 120 | 520.5 → 521 | 631.5 → 570 | 601 → 534 | 1,007 → 797 | 995.7 → 788.1 |
+| 360 | 1,841 → 1,840.5 | 2,051.5 → 1,882 | 2,079 → 1,874 | 2,534 → 1,981 | 2,911.8 → 2,292.7 |
+
+Changing just the team cap 180 → 181 → 180 gave the same warm counts.
+At 360 units this removes 553 of 595 excess entries on the probe and
+86.1% of the excess across the measured window (before-edit mean
+2,192.7). The remaining 42 at the probe match the action closures and
+inner calls. Keep those frames. No measured saving justifies adding
+a separate publication protocol for old generations. Warm execution
+remains 1.8% above unedited at 360 and 2.5% at 120. First-pass P95
+at 120 still reached 3.34 ms while the worker recovered. Unedited
+360 P99 moved 2.37 → 2.40 ms over four runs with overlapping ranges.
+
+**Other paths.** Eight interleaved warm-filesystem links per version
+on preverified JSON / CD / Mandelbrot took 76.45 / 104.60 / 4.98 →
+75.08 / 106.16 / 5.07 ms. Linking-thread peak net allocations differed
+by at most 312 bytes. The timed replay excludes linking. Use the same
+checked KBC and CPU 6 AWFY protocol as above.
+
+Median of four process medians (ms) in separate release binaries
+was JSON 161.80 → 162.18, DeltaBlue 35.86 → 36.23, Mandelbrot
+31.17 → 31.51, CD 65.74 → 67.51 and Storage 132.96 → 136.62.
+All public entry counts matched. Keep the CD and Storage binary
+differences open. To separate emitted dispatch from other binary
+effects, temporarily select the previous whole-site guard or the
+filtered tag at lowering time inside one benchmark executable. Count
+dispatch sites during compilation. Interleave six processes per mode
+on the same Storage and CD KBC, with no instrumentation in the timed
+loop.
+Storage emitted zero dispatch sites and took 135.77 → 136.57 ms.
+CD emitted six and took 66.82 → 67.00 ms. This isolates the selection
+change but does not explain the larger differences between binaries.
+No alignment padding or benchmark-specific policy was added.
+
+Across 16 paired game-tick processes, take the median of batches 5–10
+per process. After editing the target, saved/current paths measured
+1,168/875 → 1,166/900 ns. The direct path slowed 2.8% with identical
+entry counts (512 in all 96 batches per build). After restoration the
+same paths took 1,173/860 → 1,161/860 ns. Keep the direct-path timing
+open. Four Forge pairs kept 7,201 entries, warm restored P50 3.15 →
+3.05 µs. The edited pass varied widely (2.8–7.1 → 2.9–6.2 µs,
+medians 3.15 → 4.45). A single replay each of card, bot and winch
+matched the restored results and counts (4,096 / 362 / 2). These
+samples check dispatch only.
+
+**Review and acceptance.** Both reviewers checked the filtered-tag
+path. The scheduler excludes zero from predictions and publication
+excludes it from closure exports. The mixed dispatch test requires a
+framed prediction to survive and an older unpredicted leaf to win.
+The SDK checks the retained loop's entry count and original trap
+location. A saved allocator uses a private call before publication
+and the exact old generation after two edits and a forced collection.
+The test rejects the new field handle on the resulting object.
+Release samples passed for the 85 SDK Compact JIT tests, 15 Runtime
+selection, reentry, tag reuse and reflection tests and the Cranelift
+mixed-site test. Both SDK adoption cases also passed without private
+entry counts. Structure, Rust and fixture formatting, workspace Clippy
+and diff checks passed. Full suites and other platforms remain in CI.
 
 ## W5. Materialize escaping keys once
 

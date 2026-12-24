@@ -680,6 +680,7 @@ fn retained_loop_recovers_cross_module_expansion_after_replacement() {
         assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
         assert_eq!(error.to_string(), "integer division by zero");
         let site = error.location().unwrap();
+        assert_eq!((site.image_id(), site.epoch()), (at.image_id(), at.epoch()));
         assert_eq!(
             (site.function(), site.word_pc()),
             (at.function(), at.word_pc())
@@ -692,12 +693,11 @@ fn retained_loop_recovers_cross_module_expansion_after_replacement() {
             assert_eq!(actor.call(invoke, (n,)).unwrap(), expected);
             let seen = actor.take_backend_observation().unwrap();
             assert_eq!((seen.interpreted, seen.aot), (0, 0));
-            // An old closure needs its own frame. Its unchanged expansion
-            // must still avoid one ordinary call per iteration.
+            // The expanded loop is terminal. An unrelated adoption must
+            // preserve both its private entry and the eliminated calls.
             if increment == 1 {
-                let public = if edit.is_none() { 1 } else { 2 };
-                assert_eq!(seen.jit, public);
-                assert_eq!(actor.jit_entries() - before, counted_entries(public, 2));
+                assert_eq!(seen.jit, 1);
+                assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
             } else {
                 // A new scoring rule must take effect even in the old loop.
                 // The worker may finish while we check the public route.

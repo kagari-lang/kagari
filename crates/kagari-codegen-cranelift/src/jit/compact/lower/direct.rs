@@ -236,7 +236,7 @@ impl BodyLowering<'_> {
 
     // A reused unit keeps its guard tag across adoptions. Only the actor
     // knows which selection its live tagged instances actually retained.
-    fn require_current_closure(&mut self, tag: ir::Value, miss: ir::Block) {
+    fn current_closure_tag(&mut self, tag: ir::Value, miss: ir::Block) -> ir::Value {
         let slot = self.builder.ins().uextend(self.pointer, tag);
         let count = self.header_word(self.runtime, offset_of!(JitBanks, closure_row_count));
         let valid = self
@@ -254,7 +254,9 @@ impl BodyLowering<'_> {
         self.require(actual, miss);
         let image = self.header_word(self.vmctx, offset_of!(JitVmCtx, closure_image));
         let current = self.builder.ins().icmp(IntCC::Equal, actual, image);
-        self.require(current, miss);
+        // The schedule never emits an arm for the untagged sentinel.
+        let untagged = self.builder.ins().iconst(types::I32, 0);
+        self.builder.ins().select(current, tag, untagged)
     }
 
     fn closure_binding(
@@ -369,8 +371,8 @@ impl BodyLowering<'_> {
         let (receiver, env) = match prefix {
             LeafPrefix::Ordinary(receiver) => (receiver, None),
             LeafPrefix::Closure(owner) => {
-                // The live object owns the prefix counts. The call borrows
-                // its immutable capture bases only after checking the lease.
+                // The checked tag and signature select the leaf. The live
+                // receiver supplies its own immutable capture bases.
                 let count = self.builder.ins().uload16(
                     self.pointer,
                     MemFlagsData::trusted(),
@@ -470,9 +472,10 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         let done = self.builder.create_block();
-        // A verified callable is a live object. Its weak entry pins
-        // the lease. Expanded arms already have a current binding.
-        // Machine arms check active capacity before transferring.
+        // A live tagged receiver pins its defining unit. Local arms depend
+        // on that unit and indirect leaves use the active group's tag and
+        // signature. Neither terminal route can allocate or publish a frame,
+        // so both can borrow the original captures across adoptions.
         let receiver = self.load_root(source)?;
         // Compare every candidate against the same zero-extended tag.
         // Narrow CLIF operands can require a fresh mask at each compare.
@@ -482,8 +485,8 @@ impl BodyLowering<'_> {
             receiver,
             heap::TAG as i32,
         );
-        self.require_current_closure(actual, miss);
         let mut returned = None;
+        let mut current = None;
         for site in &group.arms {
             let Some(route) = self.plan.route(site) else {
                 continue;
@@ -499,11 +502,17 @@ impl BodyLowering<'_> {
             }
             let matched = self.builder.create_block();
             let next = self.builder.create_block();
-            let expected = captures.dispatch_tag;
-            let hit = self
-                .builder
-                .ins()
-                .icmp_imm_u(IntCC::Equal, actual, i64::from(expected));
+            // The first framed candidate dominates the remaining tests.
+            // Terminal routes always compare the original definition tag.
+            let tag = if route.0.framed() {
+                *current.get_or_insert_with(|| self.current_closure_tag(actual, miss))
+            } else {
+                actual
+            };
+            let hit =
+                self.builder
+                    .ins()
+                    .icmp_imm_u(IntCC::Equal, tag, i64::from(captures.dispatch_tag));
             self.builder.ins().brif(hit, matched, &[], next, &[]);
             self.enter_local(matched);
             if let Some(words) = self.route(site, route, miss, cancel, site.pc)? {
