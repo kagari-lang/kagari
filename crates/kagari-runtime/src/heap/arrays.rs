@@ -109,7 +109,9 @@ impl GcHeap {
 
     // The initializer must match this exact layout. Only an existing slot
     // below the collection threshold can be consumed without publishing roots.
-    #[inline]
+    // Keep the leaf's known element kind and initializer visible through
+    // layout, reservation and fill, even when the length is dynamic.
+    #[inline(always)]
     unsafe fn try_array(
         &mut self,
         kind: ArrayKind,

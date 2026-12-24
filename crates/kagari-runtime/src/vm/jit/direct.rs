@@ -25,13 +25,13 @@ const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 /// Materialize parked calls before collecting or growing either bank.
 ///
 /// # Safety
-/// The admitted PCs occupy the high end of spare frame storage, one per
-/// call in entry order. Every child's root locals and the youngest
-/// outgoing window are initialized. Skipped ancestor suffixes become
-/// null below before any root length can grow. The executing instruction
-/// has initialized precisely the nonempty `inputs` at `staged`, the
-/// published frame's outgoing base. They are sorted, disjoint and in
-/// bounds for the youngest frame. No allocation may move until commit.
+/// The admitted private chain belongs to the adopted image. One PC per
+/// call occupies the high end of spare frame storage in entry order.
+/// All child root locals and the youngest outgoing window are initialized.
+/// Clear skipped ancestor suffixes before growing root lengths. At the
+/// published frame's outgoing base `staged`, the executing instruction
+/// initialized exactly the nonempty `inputs`. They are sorted, disjoint and
+/// in bounds for the youngest frame. No allocation may move until commit.
 pub(super) unsafe fn publish(
     sites: *const u32,
     count: usize,
@@ -48,19 +48,21 @@ pub(super) unsafe fn publish(
     }
     let slots = scratch.frames.as_mut_ptr().wrapping_add(depth - 1);
     let owner = &e.image.code;
+    // Publication cannot adopt another image. Each resolved child is
+    // also the caller for the next PC in this chain.
+    let mut from = owner.body(caller.body).ok_or(Fault::InvalidEntry)?;
     for i in 0..count {
-        let from = owner.body(caller.body).ok_or(Fault::InvalidEntry)?;
         // SAFETY: the top frame is already live. Each additional frame
         // written at the low end leaves at least one word at the high
         // end per remaining spare slot, preserving all unread PCs.
         let pc = unsafe { sites.add(i).read() };
         caller.publish(from.exec_pc(pc as usize), RootSite::Suspended);
         let (op, site) = from.native_site(caller.pc);
-        let (index, bases, result) = match op.opcode() {
+        let (target, bases, result) = match op.opcode() {
             Opcode::CallDirect => {
                 let target = FunctionRef::new(op.script_target() as usize);
                 (
-                    owner.direct_target(target).map(|(index, _)| index),
+                    owner.direct_target(target),
                     [
                         op.a(),
                         match site {
@@ -85,17 +87,20 @@ pub(super) unsafe fn publish(
                 let slot = unsafe { scratch.refs.as_ptr().add(index).read() };
                 (
                     // SAFETY: the parked caller still roots its live receiver.
-                    unsafe { e.heap.generated_target(slot, e.image.image_id()) }
-                        .and_then(|(local, unit)| unit.body(local)?.native_index),
+                    unsafe { e.heap.generated_target(slot, e.image.image_id()) }.and_then(
+                        |(local, unit)| {
+                            let body = unit.body(local)?;
+                            Some((body.native_index?, body))
+                        },
+                    ),
                     [op.b(), op.c()],
                     op.extension().closure_result(),
                 )
             }
             _ => return Err(Fault::InvalidEntry),
         };
-        let index = index.ok_or(Fault::InvalidEntry)?;
+        let (index, body) = target.ok_or(Fault::InvalidEntry)?;
         let result = result.ok_or(Fault::InvalidEntry)?;
-        let body = owner.body(index).ok_or(Fault::InvalidEntry)?;
         let handoff = CallHandoff::new(from, caller, bases);
         let (frame, next, skipped) = handoff
             .direct_frame(scratch, index, body, result, true)
@@ -108,6 +113,7 @@ pub(super) unsafe fn publish(
         // SAFETY: this pointer starts at the existing top. Physical admission
         // reserves count additional frames without any reallocation.
         unsafe { slots.add(i).write(caller) };
+        from = body;
         caller = frame;
         #[cfg(feature = "jit-dump")]
         caller.mark_private();

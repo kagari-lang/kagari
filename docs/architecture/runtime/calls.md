@@ -675,7 +675,11 @@ Publication consumes PCs in order and
 writes full frames from the low end. Each remaining frame has room for
 at least one word, so this cannot overwrite an unread PC.
 Each step clears skipped parent roots and records the exact logical
-frame. The transfer identifies one contiguous scalar argument range or
+frame. The image stays pinned through this walk. Resolve each child
+once and borrow its prepared body as the next caller. A closure still
+requires the rooted receiver's exact current selection. The borrow
+ends before the effect or callback.
+The transfer identifies one contiguous scalar argument range or
 up to two distinct scalar reads. Move these initialized words to the
 youngest frame in descending order before initializing new gaps. For
 example, moving slots 1 and 3 up two words must save slot 3 before

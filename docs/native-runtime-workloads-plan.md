@@ -2362,8 +2362,8 @@ checked KBC and CPU 6 AWFY protocol as above.
 Median of four process medians (ms) in separate release binaries
 was JSON 161.80 → 162.18, DeltaBlue 35.86 → 36.23, Mandelbrot
 31.17 → 31.51, CD 65.74 → 67.51 and Storage 132.96 → 136.62.
-All public entry counts matched. Keep the CD and Storage binary
-differences open. To separate emitted dispatch from other binary
+All public entry counts matched. The [host placement study](#na05--host-layout-across-independent-builds)
+below investigates CD and Storage. To separate emitted dispatch from other binary
 effects, temporarily select the previous whole-site guard or the
 filtered tag at lowering time inside one benchmark executable. Count
 dispatch sites during compilation. Interleave six processes per mode
@@ -2398,6 +2398,155 @@ selection, reentry, tag reuse and reflection tests and the Cranelift
 mixed-site test. Both SDK adoption cases also passed without private
 entry counts. Structure, Rust and fixture formatting, workspace Clippy
 and diff checks passed. Full suites and other platforms remain in CI.
+
+#### NA05 · Host layout across independent builds
+
+**Diagnosis.** Compare `0d7ad6200` with `eb632e59c`. A Storage leaf
+builds `[Tree::Empty; n]` with dynamic n. There are 4,096,000 such
+leaves per full run and no closure sites. Relink the two release
+workers with MSVC `/MAP`. Each reproduced its saved executable's
+entire `.text` byte for byte. Changing closure lowering shifted 10,017
+Runtime symbols by 112 bytes, including array construction, marking
+and private frame publication. The other 1,410 matched Runtime symbols
+did not move.
+
+To isolate the host, insert 16, 32, 48, 64 or 144 unused bytes in the
+benchmark crate's text with temporary `global_asm!` and verify the
+actual symbol deltas in each map. The repeat, mark, collect, reserve
+and publication routines moved as requested. Introducing the first
+spacer also reordered 360 other matched Runtime symbols relative to
+the unmodified link. Varying the spacer from 16 to 32 only shifted
+or preserved matched Runtime addresses. Use the same lowering and
+KBC. No padding ships. Windows x64, i9-12900K, logical CPU 6, Rust 1.100.1,
+Cranelift 0.139.1, warm files, default Cargo parallelism and allocator,
+`cargo build --locked --release -p kagari-bench --bin kagari-bench`.
+Run serial fresh processes in forward and reverse order. Use
+`--overflow-checks=on awfy jit full 4 9 0 true storage 0 <storage.kbc> cd 0 <cd.kbc>`.
+Each value is the median of four process medians in ms. Exclude
+compilation, linking, observation and warmup.
+
+| Host | Previous | Current | +16 | +32 | +48 | +64 | +144 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Storage | 134.89 | 139.12 | 135.38 | 135.53 | 137.51 | 138.92 | 134.79 |
+| CD | 67.92 | 67.44 | 67.24 | 66.46 | 66.94 | 68.20 | 66.37 |
+
+Host layout alone reproduced the Storage difference. CD changed
+sign across runs. Its original 2.7% loss cannot be attributed to
+closure admission. Relinking the host does not isolate individual
+instructions, predictor aliasing or cache events.
+
+**Work removed.** Sample the benchmark worker thread separately
+during execution and group PCs by link map. Of 9,285 current Storage
+samples, 16.6% landed in `try_array`, 8.6% in `initialize` and 4.2%
+in `repeat_ref`. The reference leaf passed a known kind and initializer
+through an out-of-line generic layout and fill. Keep both visible to
+Rust through the existing checked helpers, as in
+[Rust 1.95's typed repeated fills](https://github.com/rust-lang/rust/blob/1.95.0/library/alloc/src/vec/spec_from_elem.rs).
+Kagari still reserves an existing GC slot or returns to the collecting
+effect. The x64 success path lost the width call, general layout
+arithmetic and initializer dispatch. No second allocator or JIT
+instruction is needed.
+
+For CD, 6.5% of 8,659 samples hit shared persistent-vector lookup
+code and 2.8% hit body resolution. Several instantiations share an
+address, so the samples cannot all be assigned to publication.
+When publishing n pending frames the Runtime discarded each resolved
+body and looked it up again, including as the next caller. Keep the
+borrow for this one walk. Root body lookups fall from 2n to one.
+Each PC still selects the current ordinary target or checks the
+rooted closure's active image, local body and native index. Unlike
+[HotSpot 21 deoptimization](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/runtime/deoptimization.cpp#L516-L557),
+this is a synchronous walk with a fixed image and preallocated frames.
+No body borrow crosses the callback.
+
+Before narrowing the array change, use a separate `jit-dump` worker
+with `KAGARI_JIT_METRICS=1`, one warmup and one sample. Storage, CD
+and JSON published 162,496 / 58,865 / 591,401 frames in 44,999 /
+11,122 / 260,800 chains. The eliminated root lookups (twice the
+frame count minus the chain count) are 279,993 / 106,608 / 922,002.
+These are derived work counts. They do not measure time per lookup.
+
+Before changing publication, a [Go 1.25.5 span division](https://github.com/golang/go/blob/go1.25.5/src/runtime/mbitmap.go#L1118-L1147)
+experiment replaced division on each mark with a page multiplier.
+Four pairs gave Storage 115.89 → 115.37 and CD 66.44 → 66.96 ms.
+Drop the extra header field. Keep the existing marker.
+
+Generating a 32-byte size-to-class table from the page geometry, as
+in [Go 1.25.5](https://github.com/golang/go/blob/go1.25.5/src/internal/runtime/gc/mksizeclasses.go#L305-L333),
+removed seven x64 class comparisons but added a dependent load. In
+four rounds with publication reuse and cross-crate width inlining,
+Storage rose from
+109.96 to 115.42–125.03 ms across the four test positions. CD moved
+from 65.53 to 64.44–66.15 ms. Keep the original class selection.
+
+**Avoid a VM regression.** Making `ArrayKind::width` inline across
+crates let the reference leaf fold its width, but also changed the
+interpreter's code. The main loop grew by 448 bytes, inlined the
+scalar array store and stopped inlining ordinary target lookup.
+In two forward/reverse rounds (CPU 6, one warmup, three samples,
+CD VM only), all four placements lost time. The ranges of process
+medians grouped by offset were 2,045–2,128 → 2,134–2,168 ms.
+Removing the cross-crate hint restored the previous loop size and
+both call decisions. It also took Storage JIT from 107.16 to
+119.25 ms in a two-pair control. This isolates the scope of the
+inlining change, without attributing the loss to any one instruction.
+
+Keep the public width function unchanged. Use Rust's checked
+[`Layout::array`](https://github.com/rust-lang/rust/blob/1.95.0/library/core/src/alloc/layout.rs)
+for the actual `GcSlot` and `WideElement` tails. The existing slot
+size invariant and wide width check still apply. Dynamically sized
+scalar formats keep their checked multiplication. The 672-byte x64
+reference leaf retained the folded layout while the interpreter
+kept its original 36,576-byte span to the next symbol.
+
+**Placement check.** Four forward/reverse pairs at each host shift
+using three warmups and seven samples. Offsets are relative to each
+build's own unshifted host. Zero comes from the 14-case run. The
+three shifted pairs ran together in a separate Storage / CD sweep.
+
+| Shift | Storage `eb632e59c` | Storage typed | CD `eb632e59c` | CD typed |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 138.61 | 109.72 | 67.78 | 65.68 |
+| 16 | 132.72 | 107.08 | 65.83 | 64.95 |
+| 32 | 133.92 | 109.37 | 65.58 | 63.78 |
+| 48 | 135.07 | 108.12 | 65.23 | 64.96 |
+
+Both workloads improved at each position. Within the three shifted
+pairs the Storage range was 2.36 → 2.29 ms and CD 0.59 → 1.18 ms.
+The work reduction holds across these placements. Placement sensitivity
+remains, especially for changes near 1%. Keep the controlled sweep
+for such investigations. The workers' text sections measured
+21,326,590 → 21,338,478 bytes (+0.056%). The final regular release
+rebuild reproduced the measured text section byte for byte.
+
+**Other paths.** Four alternating pairs on all 14 full AWFY KBCs,
+3/7 as above. All returned the expected result with full native
+coverage and unchanged public entry counts. Geometric mean time
+fell 2.30%. Unshifted medians in ms were JSON 162.28 → 162.38,
+DeltaBlue 36.98 → 35.60 and Havlak 183.41 → 176.12.
+List and Towers changed by +0.19% and +0.05%. The largest increases
+were NBody (+1.12%), Sieve (+0.57%) and Richards (+0.54%).
+NBody was slower in all four pairs. Repeating these three alone at
+all four positions (four pairs each, 4/9) gave unshifted changes of
+−1.09%, +1.37% and +0.72%. Across positions NBody ranged from
+−1.09% to −0.08%, Sieve −0.34% to +1.85% and Richards −0.68%
+to +0.72%. Keep the small Sieve and Richards differences open.
+
+Repeat the two primary workloads under the VM with the same KBC,
+CPU 6, two alternating pairs and `awfy vm full 1 3 0 false`. Storage
+took 1,070.58 → 980.08 ms and CD 2,068.71 → 2,025.58 ms.
+The interpreter regression from the broader inline hint did not
+recur. Two pairs cannot establish the size of a lasting gain.
+
+**Acceptance.** Both independent reviewers found no blocker. One
+checked publication lifetimes and the final array layout on 32- and
+64-bit targets by inspection. The other recomputed the timing, entry
+counts and symbol deltas. Existing release tests covered array layouts,
+reservation failures, nested collection, tag reuse and parked generations
+(15 Runtime tests) and the Compact JIT SDK (85 cases including
+reentry, traps and reload). Structure, Rust formatting, workspace Clippy
+and diff checks passed. Full workspace tests and other platforms remain
+in CI.
 
 ## W5. Materialize escaping keys once
 

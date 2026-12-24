@@ -64,17 +64,21 @@ impl ArrayLayout {
         if kind == ArrayKind::Product || (kind == ArrayKind::Never && count != 0) {
             return Err(GcError::InvalidSlot);
         }
-        let width = kind.width();
-        let bytes = width
-            .checked_mul(count as usize)
-            .ok_or(GcError::LayoutOverflow)?;
-        let align = if kind == ArrayKind::Wide {
-            assert_eq!(width, size_of::<WideElement>());
-            align_of::<WideElement>()
-        } else {
-            width.max(1)
-        };
-        let tail = Layout::from_size_align(bytes, align).map_err(|_| GcError::LayoutOverflow)?;
+        // Typed tails use the same representation for sizing and filling.
+        let len = count as usize;
+        let tail = match kind {
+            ArrayKind::Ref => Layout::array::<GcSlot>(len),
+            ArrayKind::Wide => {
+                assert_eq!(kind.width(), size_of::<WideElement>());
+                Layout::array::<WideElement>(len)
+            }
+            _ => {
+                let width = kind.width();
+                let bytes = width.checked_mul(len).ok_or(GcError::LayoutOverflow)?;
+                Layout::from_size_align(bytes, width.max(1))
+            }
+        }
+        .map_err(|_| GcError::LayoutOverflow)?;
         let (layout, offset) = Layout::new::<ObjHeader>()
             .extend(tail)
             .map_err(|_| GcError::LayoutOverflow)?;
@@ -126,7 +130,8 @@ impl ArrayLayout {
     }
 
     // The caller owns this exact reservation, with matching, validated inputs.
-    #[inline]
+    // Let typed callers discard unrelated tail formats before code generation.
+    #[inline(always)]
     pub(in crate::heap) unsafe fn initialize(
         self,
         ptr: GcPtr,
