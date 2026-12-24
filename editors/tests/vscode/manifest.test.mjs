@@ -26,7 +26,20 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(contribution.tokenTypes, undefined);
   const grammar = await json(contribution.path);
   assert.equal(grammar.scopeName, contribution.scopeName);
-  await json(manifest.contributes.languages[0].configuration);
+  const [language] = manifest.contributes.languages;
+  await json(language.configuration);
+  const [theme] = manifest.contributes.iconThemes;
+  const icons = await json(theme.path);
+  for (const mode of ['light', 'dark']) {
+    const suffixes = { ...icons.fileExtensions, ...icons[mode]?.fileExtensions };
+    assert.deepEqual(Object.keys(suffixes).sort(), ['kapp', 'kbc', 'kgr']);
+    for (const suffix of ['kgr', 'kbc', 'kapp']) {
+      const file = suffix === 'kapp' ? 'kapp.svg' : `${suffix}-${mode}.svg`;
+      const { iconPath } = icons.iconDefinitions[suffixes[suffix]];
+      assert.equal(iconPath, `./dist/icons/${file}`);
+      if (suffix === 'kgr') assert.equal(language.icon[mode], iconPath);
+    }
+  }
   assert.deepEqual(manifest.contributes.commands.map(({ command }) => command),
     ['kagari.refreshDeclarations', 'kagari.runCheck']);
   const settings = manifest.contributes.configuration.properties;
@@ -70,8 +83,16 @@ test('packaging uses a payload allowlist and repository-consistent license texts
   const ignore = await readFile(new URL('.vscodeignore', extension), 'utf8');
   const rules = ignore.split(/\r?\n/).filter((line) => line && !line.startsWith('#'));
   assert.deepEqual(rules, ['**', '!package.json', '!README.md', '!LICENSE', '!LICENSE-MIT', '!LICENSE-APACHE',
+    '!icon.png', '!kagari-icon-theme.json',
     '!language-configuration.json', '!syntaxes/', '!syntaxes/kagari.tmLanguage.json', '!dist/',
-    '!dist/extension.cjs', '!dist/terminateProcess.sh', '!dist/THIRD-PARTY-NOTICES.txt']);
+    '!dist/extension.cjs', '!dist/terminateProcess.sh', '!dist/THIRD-PARTY-NOTICES.txt',
+    '!dist/icons/kgr-light.svg', '!dist/icons/kgr-dark.svg', '!dist/icons/kbc-light.svg',
+    '!dist/icons/kbc-dark.svg', '!dist/icons/kapp.svg']);
+  const manifest = await json('package.json');
+  assert.equal(manifest.icon, 'icon.png');
+  const png = await readFile(new URL(manifest.icon, extension));
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [256, 256]);
   const notice = await readFile(new URL('LICENSE', extension), 'utf8');
   assert.ok(notice.includes('SPDX-License-Identifier: MIT OR Apache-2.0'));
   for (const name of ['LICENSE-MIT', 'LICENSE-APACHE']) {

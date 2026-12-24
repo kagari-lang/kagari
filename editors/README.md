@@ -1,4 +1,4 @@
-# Kagari editor tooling
+# <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/brand/mark-dark.svg"><img src="../assets/brand/mark.svg" width="36" alt=""></picture> Kagari editor tooling
 
 This npm workspace owns editor grammars, language clients and their tests.
 `kagari-analyzer` is a separate Rust executable: basic highlighting requires
@@ -19,6 +19,25 @@ remain the language authorities. Tree-sitter does not feed compilation. TextMate
 is deliberately lexical: arbitrary references are not classified as resolved
 functions, constructors or types. The analyzer provides semantic tokens,
 diagnostics, navigation, completion and formatting through LSP.
+
+## File icons
+
+The VS Code build and Zed staging step copy the same [file icons](../assets/icons/)
+into each extension. The source flame uses a deeper orange on light backgrounds
+and a brighter gold on dark backgrounds. Use the light variant when the
+background is unknown.
+Only `.kgr` registers a source language. The other two extensions identify binaries.
+
+| File | Light | Dark |
+| --- | --- | --- |
+| Source `.kgr` | ![Flame](../assets/icons/kgr-light.svg) | ![Flame](../assets/icons/kgr-dark.svg) |
+| Bytecode package `.kbc` | ![Blue hexagon](../assets/icons/kbc-light.svg) | ![Blue hexagon](../assets/icons/kbc-dark.svg) |
+| Standalone app `.kapp` | ![Orange K](../assets/icons/kapp.svg) | ![Orange K](../assets/icons/kapp.svg) |
+
+See the [VS Code](vscode/README.md#file-icons) and [Zed](zed/README.md#file-icons)
+guides to select a theme. The VS Code extension tile uses a 256 × 256 PNG
+rendered from [the app icon](../assets/brand/app.svg). Follow the
+[artwork guide](../assets/README.md) to refresh the SVGs and [PNG](vscode/icon.png).
 
 ## Development prerequisites
 

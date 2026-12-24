@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img">
+  <title>Kagari .kapp</title>
+  <rect width="16" height="16" rx="3.6" fill="#e3450b"/>
+  <path fill="#ffffff" d="{{appTile}}"/>
+</svg>

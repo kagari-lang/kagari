@@ -3,6 +3,7 @@ import { copyFile, mkdir, mkdtemp, readdir, realpath, writeFile, readFile } from
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse, stringify } from 'smol-toml';
+import { stageFileIcons } from './file-icons.mjs';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 export const artifactsDirectory = path.join(repository, 'target', 'editors');
@@ -103,7 +104,9 @@ export async function stageZed({ directory } = {}) {
 
   const extensionDirectory = path.join(output, 'extension');
   await mkdir(path.join(extensionDirectory, 'src'), { recursive: true });
-  for (const name of ['Cargo.toml', 'Cargo.lock', 'src/lib.rs']) {
+  await stageFileIcons(extensionDirectory);
+  await mkdir(path.join(extensionDirectory, 'icon_themes'), { recursive: true });
+  for (const name of ['Cargo.toml', 'Cargo.lock', 'src/lib.rs', 'icon_themes/kagari.json']) {
     await copyFile(path.join(source, name), path.join(extensionDirectory, name));
   }
   const languageSource = path.join(source, 'languages', 'kagari');

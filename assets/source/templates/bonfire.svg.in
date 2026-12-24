@@ -1,0 +1,36 @@
+<defs>
+  <radialGradient id="fire" cx=".49" cy=".96" r=".92">
+  <stop offset="0" stop-color="{{colors.fireTop}}"/>
+  <stop offset="0.25" stop-color="{{colors.fireInner}}"/>
+  <stop offset="0.5" stop-color="{{colors.fireMid}}"/>
+  <stop offset="0.75" stop-color="{{colors.fireOuter}}"/>
+  <stop offset="1" stop-color="{{colors.fireTip}}"/>
+  </radialGradient>
+  <linearGradient id="core" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="{{colors.coreTop}}"/>
+  <stop offset="0.333" stop-color="{{colors.coreUpper}}"/>
+  <stop offset="0.667" stop-color="{{colors.coreLower}}"/>
+  <stop offset="1" stop-color="{{colors.coreBase}}"/>
+  </linearGradient>
+  <linearGradient id="wood" x1=".3" y1="0" x2=".6" y2="1">
+  <stop offset="0" stop-color="{{colors.logA}}"/>
+  <stop offset="0.5" stop-color="{{colors.logB}}"/>
+  <stop offset="1" stop-color="{{colors.logC}}"/>
+  </linearGradient>
+  <linearGradient id="edge" x1="1" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="{{colors.rimA}}"/>
+  <stop offset="0.5" stop-color="{{colors.rimB}}"/>
+  <stop offset="1" stop-color="{{colors.rimC}}"/>
+  </linearGradient>
+  </defs>
+  <g transform="translate(-47 0) scale(.884)">
+  <path fill="url(#fire)" d="{{mark.flame}}"/>
+  <path fill="url(#core)" d="{{mark.core}}"/>
+  <path fill="{{colors.tip}}" d="{{mark.tip}}"/>
+  <path fill="{{colors.edges}}" d="{{mark.edges}}"/>
+  <path fill="url(#wood)" d="{{mark.logs}}"/>
+  <path fill="url(#edge)" d="{{mark.logEdges}}"/>
+  <path fill="{{colors.end}}" d="{{mark.logEnds}}"/>
+  <path fill="{{colors.grain}}" d="{{mark.grain}}"/>
+  <path fill="{{colors.spark}}" d="{{mark.spark}}"/>
+  </g>

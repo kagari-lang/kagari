@@ -1,6 +1,7 @@
 {
   "name": "kagari-language",
   "displayName": "Kagari",
+  "icon": "icon.png",
   "description": "Syntax highlighting and language server support for Kagari.",
   "version": "0.1.0",
   "publisher": "kagari-lang",
@@ -27,11 +28,15 @@
     "package": "node ../scripts/package-vscode.mjs"
   },
   "contributes": {
+    "iconThemes": [
+      { "id": "kagari", "label": "Kagari", "path": "./kagari-icon-theme.json" }
+    ],
     "languages": [
       {
         "id": "kagari",
         "aliases": ["Kagari", "kagari"],
         "extensions": [".kgr"],
+        "icon": { "light": "./dist/icons/kgr-light.svg", "dark": "./dist/icons/kgr-dark.svg" },
         "configuration": "./language-configuration.json"
       }
     ],

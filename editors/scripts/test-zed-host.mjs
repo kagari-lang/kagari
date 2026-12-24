@@ -119,7 +119,7 @@ async function prepareHost(stage, directory, workspace, indexOnly) {
   await mkdir(installed, { recursive: true });
   await mkdir(config, { recursive: true });
   await mkdir(temporary);
-  const entries = ['extension.toml', 'languages'];
+  const entries = ['extension.toml', 'languages', 'icon_themes', 'icons'];
   if (!indexOnly) entries.push('grammars/kagari.wasm', 'extension.wasm');
   for (const entry of entries) {
     await cp(path.join(stage.extensionDirectory, entry), path.join(installed, entry), { recursive: true });
@@ -311,6 +311,10 @@ async function main() {
   };
   await writeFile(path.join(directory, 'result.json'), JSON.stringify(result, null, 2) + '\n');
   assert.ok(result.languageIndexed && result.suffixRegistered, `Actual Zed did not register .kgr; inspect ${directory}`);
+  for (const name of ['Kagari Light', 'Kagari Dark']) {
+    assert.equal(index.icon_themes?.[name]?.extension, host.manifest.id,
+      `Actual Zed did not register ${name}; inspect ${directory}`);
+  }
   if (indexOnly) {
     console.log('[zed-host] Metadata indexed; native grammar and LSP acceptance are pending.');
     process.exitCode = 2;

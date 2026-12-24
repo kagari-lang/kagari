@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img">
+  <title>Kagari</title>
+  <g fill="{{mono}}">
+  <g transform="translate(-47 0) scale(.884)">
+  <path d="{{mark.flame}}{{mark.logs}}"/>
+  </g>
+  </g>
+</svg>

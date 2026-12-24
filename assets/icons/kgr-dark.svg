@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img">
+  <title>Kagari .kgr</title>
+  <defs>
+  <linearGradient id="heat" x1="0" y1=".14" x2="0" y2=".9">
+  <stop offset="0" stop-color="#ff5a18"/>
+  <stop offset="1" stop-color="#ffd034"/>
+  </linearGradient>
+  </defs>
+  <path fill="url(#heat)" d="M7.5 0C8.6 3 4 4.2 4.3 8Q2.9 7 3 5.6C.6 9.5 1.5 13.5 5 15.1Q6 15.55 7 15.7Q9 15.9 10.5 15.25Q8.88 13.03 7.12 11.57L7.06 14.7C5.04 14.13 5.01 11.95 4.99 6.45L7.52 4.86L7.07 9.54C9.5 7.02 11.12 2.32 7.5 0Z M11.382 4.289Q11.78 7.11 8.67 10.39Q10.4 12.46 12.2 14.1C15 12.2 14.9 8.4 13.2 6.1Q13.2 8.2 11.4 9.2C12.03 7.4 11.951 5.742 11.382 4.289Z"/>
+</svg>

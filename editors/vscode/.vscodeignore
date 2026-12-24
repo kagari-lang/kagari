@@ -5,6 +5,8 @@
 !LICENSE
 !LICENSE-MIT
 !LICENSE-APACHE
+!icon.png
+!kagari-icon-theme.json
 !language-configuration.json
 !syntaxes/
 !syntaxes/kagari.tmLanguage.json
@@ -12,3 +14,8 @@
 !dist/extension.cjs
 !dist/terminateProcess.sh
 !dist/THIRD-PARTY-NOTICES.txt
+!dist/icons/kgr-light.svg
+!dist/icons/kgr-dark.svg
+!dist/icons/kbc-light.svg
+!dist/icons/kbc-dark.svg
+!dist/icons/kapp.svg

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="155" viewBox="0 0 560 155" role="img">
+  <title>Kagari</title>
+  <g transform="translate(4 4) scale(.57)">
+  {{logo}}
+  </g>
+  <g transform="translate(164 30)">
+  {{letters}}
+  </g>
+</svg>

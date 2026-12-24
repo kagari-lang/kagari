@@ -50,7 +50,7 @@ test('current grammar snapshot has a reproducible SHA and supports Zed-style sha
     assert.equal(second.revision, snapshot.revision, 'Identical bytes yield the same snapshot SHA regardless of output directory');
   });
 
-test('staged extension preserves its monorepo path and copies queries from their single owner',
+test('staged extension preserves its monorepo path and ships queries and file icon themes',
   { timeout: 60000 }, async () => {
     const before = await readFile(path.join(sourceExtension, 'extension.toml'));
     const sourceManifest = parse(before.toString());
@@ -71,13 +71,26 @@ test('staged extension preserves its monorepo path and copies queries from their
     const sourceLanguages = path.join(sourceExtension, 'languages', 'kagari');
     const expectedLanguageFiles = (await readdir(sourceLanguages))
       .filter((name) => name === 'config.toml' || name.endsWith('.scm')).sort();
-    const adapterAssets = ['Cargo.toml', 'Cargo.lock', 'src/lib.rs'];
+    const adapterAssets = ['Cargo.toml', 'Cargo.lock', 'src/lib.rs', 'icon_themes/kagari.json'];
+    const icons = ['kgr-light.svg', 'kgr-dark.svg', 'kbc-light.svg', 'kbc-dark.svg', 'kapp.svg'];
     assert.deepEqual(await files(stage.extensionDirectory), [
-      'extension.toml', ...adapterAssets, ...expectedLanguageFiles.map(name => `languages/kagari/${name}`),
+      'extension.toml', ...adapterAssets, ...icons.map(name => `icons/${name}`),
+      ...expectedLanguageFiles.map(name => `languages/kagari/${name}`),
     ].sort());
     for (const name of adapterAssets) {
       assert.deepEqual(await readFile(path.join(stage.extensionDirectory, name)),
-        await readFile(path.join(sourceExtension, name)), `Copy the Rust adapter input ${name}`);
+        await readFile(path.join(sourceExtension, name)), `Copy the extension input ${name}`);
+    }
+    const { themes } = JSON.parse(await readFile(path.join(stage.extensionDirectory, 'icon_themes/kagari.json'), 'utf8'));
+    assert.deepEqual(themes.map(theme => theme.appearance).sort(), ['dark', 'light']);
+    for (const { appearance, file_suffixes, file_icons } of themes) {
+      for (const suffix of ['kgr', 'kbc', 'kapp']) {
+        const file = suffix === 'kapp' ? 'kapp.svg' : `${suffix}-${appearance}.svg`;
+        const icon = file_icons[file_suffixes[suffix]].path;
+        assert.equal(icon, `./icons/${file}`);
+        assert.deepEqual(await readFile(path.join(stage.extensionDirectory, icon)),
+          await readFile(path.join(repository, 'assets/icons', file)));
+      }
     }
     assert.ok(expectedLanguageFiles.includes('highlights.scm') && expectedLanguageFiles.includes('brackets.scm'));
     assert.deepEqual(await files(path.join(stage.extensionDirectory, 'languages', 'kagari')), expectedLanguageFiles);

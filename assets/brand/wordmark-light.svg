@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="416" height="128" viewBox="0 0 416 128" role="img">
+  <title>Kagari</title>
+  <g transform="translate(10 9)">
+  <g fill="#0a1227" fill-rule="evenodd">
+  <g transform="translate(0 0)">
+  <path d="M0 0H38V4L31 7V40L64 4 62 0H88V4L79 7 49 39 78 79 83 83V87H60L32 48H31V81L37 83V87H0V83L7 80V7L0 4Z"/>
+  </g>
+  <g transform="translate(88 0)">
+  <path d="M7 34Q24 24 40 25C60 26 63 37 63 50V77L70 81V85Q64 88 56 88Q44 88 43 79C30 94 2 91 2 72C2 55 21 51 42 52V48C42 34 26 33 10 42ZM42 60Q24 59 24 71Q24 79 32 78Q42 77 42 67Z"/>
+  </g>
+  <g transform="translate(161 0)">
+  <path d="M68 25L69 34 58 36C68 53 53 67 30 67Q21 73 35 74C53 75 67 75 67 89C67 116 0 118 0 99Q0 92 12 87Q1 83 6 74L17 65C-9 55 1 24 33 25Q42 25 50 28ZM32 32C19 32 21 60 33 60C46 60 44 32 32 32ZM21 90C9 106 48 104 48 95Q48 89 21 90Z"/>
+  </g>
+  <g transform="translate(233 0)">
+  <path d="M7 34Q24 24 40 25C60 26 63 37 63 50V77L70 81V85Q64 88 56 88Q44 88 43 79C30 94 2 91 2 72C2 55 21 51 42 52V48C42 34 26 33 10 42ZM42 60Q24 59 24 71Q24 79 32 78Q42 77 42 67Z"/>
+  </g>
+  <g transform="translate(307 0)">
+  <path d="M0 29L25 25 27 37Q37 22 53 26L51 44Q38 39 28 48V81L36 83V87H0V83L6 80V36L0 33Z"/>
+  </g>
+  <g transform="translate(365 0)">
+  <path d="M16 0C31 0 31 18 16 18C1 18 1 0 16 0Z M0 29L27 25V81L33 83V87H0V83L6 80V36L0 33Z"/>
+  </g>
+  </g>
+  </g>
+</svg>

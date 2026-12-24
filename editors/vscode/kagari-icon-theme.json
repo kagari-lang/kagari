@@ -1,0 +1,14 @@
+{
+  "showLanguageModeIcons": true,
+  "iconDefinitions": {
+    "source": { "iconPath": "./dist/icons/kgr-dark.svg" },
+    "source-light": { "iconPath": "./dist/icons/kgr-light.svg" },
+    "package": { "iconPath": "./dist/icons/kbc-dark.svg" },
+    "package-light": { "iconPath": "./dist/icons/kbc-light.svg" },
+    "app": { "iconPath": "./dist/icons/kapp.svg" }
+  },
+  "fileExtensions": { "kgr": "source", "kbc": "package", "kapp": "app" },
+  "light": {
+    "fileExtensions": { "kgr": "source-light", "kbc": "package-light" }
+  }
+}

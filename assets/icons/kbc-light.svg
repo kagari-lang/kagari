@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img">
+  <title>Kagari .kbc</title>
+  <path fill="#155bd6" d="M7.2 .4Q8 0 8.8 .4L14.3 3.35Q15 3.8 15 4.6V11.4Q15 12.2 14.3 12.65L8.8 15.6Q8 16 7.2 15.6L1.7 12.65Q1 12.2 1 11.4V4.6Q1 3.8 1.7 3.35Z"/>
+  <g transform="translate(1.2 1.4) scale(.8)">
+  <path fill="#ffffff" d="M4 3.6L7 2.2V7L10.5 3H14L9.6 7.8L14 13H10.4L7 8.7V13H4Z"/>
+  </g>
+</svg>

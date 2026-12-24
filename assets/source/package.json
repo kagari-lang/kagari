@@ -1,0 +1,10 @@
+{
+  "name": "kagari-brand",
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs --png"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2"
+  }
+}

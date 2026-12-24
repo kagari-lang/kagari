@@ -21,6 +21,10 @@ import { DiffView } from './DiffView'
 import { RadarView } from './RadarView'
 import { data, shortCrate, type ViewTab } from './types'
 
+const lightMark = new URL('../../../assets/brand/mark.svg', import.meta.url).href
+const darkMark = new URL('../../../assets/brand/mark-dark.svg', import.meta.url).href
+const favicon = new URL('../../../assets/brand/favicon.svg', import.meta.url).href
+
 function parseHash(): { tab: ViewTab; typeId: string } {
   const raw = location.hash.replace(/^#/, '')
   const [first, ...rest] = raw.split('/')
@@ -185,14 +189,11 @@ function App() {
 
   return (
     <LanguageContext.Provider value={language}>
+      <link rel="icon" type="image/svg+xml" href={favicon} />
       <div className={'app-shell ' + (light ? 'light' : 'dark')}>
         <header className="top-header">
           <div className="brand-group">
-            <svg viewBox="0 0 38 38" width="26" height="26">
-              <path fill="#9182ff" d="M3 9 12 4v12L26 3h10L19 20 3 35Z" />
-              <path fill="#6751ee" d="m3 35 10-10 10 10H12l-4-4Z" />
-              <path fill="#b8adff" d="m18 21 6-6 13 20H26Z" />
-            </svg>
+            <img src={light ? lightMark : darkMark} width="30" height="30" alt="" />
             <strong>Kagari</strong>
             <span className="brand-sub">{t(['Auto Architecture', '全自动架构浏览器'])}</span>
           </div>

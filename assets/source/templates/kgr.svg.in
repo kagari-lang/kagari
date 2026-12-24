@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img">
+  <title>Kagari .kgr</title>
+  <defs>
+  <linearGradient id="heat" x1="0" y1=".14" x2="0" y2=".9">
+  <stop offset="0" stop-color="{{colors.sourceTop}}"/>
+  <stop offset="1" stop-color="{{colors.sourceBottom}}"/>
+  </linearGradient>
+  </defs>
+  <path fill="url(#heat)" d="{{flame5B}}"/>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img">
+  <title>Kagari source file</title>
+  <path fill="#0a1227" d="M14 2H38L56 20V56Q56 62 50 62H14Q8 62 8 56V8Q8 2 14 2Z"/>
+  <path fill="#566078" d="M38 2V15Q38 20 43 20H56Z"/>
+  <g transform="translate(14 21) scale(2.25)">
+  <path fill="#ffb31a" d="{{smallBadge.flame}}"/>
+  <path fill="#0a1227" d="{{smallBadge.K}}"/>
+  </g>
+</svg>

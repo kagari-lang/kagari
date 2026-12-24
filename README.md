@@ -1,4 +1,9 @@
-# Kagari
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/horizontal-dark.svg">
+    <img src="assets/brand/horizontal-light.svg" width="340" alt="Kagari">
+  </picture>
+</h1>
 
 Kagari is a statically typed, GC-backed scripting language written in Rust. It
 uses a Rust-inspired syntax without exposing Rust lifetimes or borrow-checking
@@ -181,5 +186,7 @@ freely while architecture and performance are actively refined.
 | Active roadmap | [docs/implementation-roadmap.md](docs/implementation-roadmap.md) |
 | Engineering & contributor rules | [AGENTS.md](AGENTS.md) |
 
-**Conventions:** source files `.kgr` · linkable packages `.kbc` · standalone
-apps `.kapp` · CLI `kg` · Rust SDK crate `kagari`.
+**Conventions** · <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/kgr-dark.svg"><img src="assets/icons/kgr-light.svg" width="16" alt=""></picture> source files `.kgr`
+· <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/kbc-dark.svg"><img src="assets/icons/kbc-light.svg" width="16" alt=""></picture> linkable packages `.kbc`
+· <img src="assets/icons/kapp.svg" width="16" alt=""> standalone apps `.kapp`
+· CLI `kg` · Rust SDK crate `kagari`.

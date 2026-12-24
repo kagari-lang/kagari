@@ -1,4 +1,4 @@
-# Kagari support for Zed
+# <picture><source media="(prefers-color-scheme: dark)" srcset="../../assets/brand/mark-dark.svg"><img src="../../assets/brand/mark.svg" width="36" alt=""></picture> Kagari support for Zed
 
 This extension registers Kagari syntax and launches `kagari-analyzer` over stdio.
 Zed's built-in commands use the server for diagnostics, navigation, formatting
@@ -74,6 +74,8 @@ target/editors/zed-stage-<unique>/
     Cargo.lock
     src/lib.rs
     languages/kagari/{config.toml,*.scm}
+    icon_themes/kagari.json
+    icons/{kgr-light,kgr-dark,kbc-light,kbc-dark,kapp}.svg
   stage.json
 ```
 
@@ -89,13 +91,32 @@ In the intended editor instance, choose **Extensions → Install Dev Extension**
 and select the printed directory. Zed fetches the literal grammar revision, then
 builds `grammars/kagari.wasm` and the Rust `extension.wasm`. Keep the whole
 staging directory while installed because the manifest references its sibling
-grammar repository. Restage and reinstall after changing the adapter, grammar or
-queries.
+grammar repository. Restage and reinstall after changing the adapter, grammar,
+queries or icons.
 
 For scripting, `stageZed({ directory })` is exported by
 [stage-zed.mjs](../scripts/stage-zed.mjs). An explicit output directory must be an
 empty descendant of this checkout's `target/editors/`; overwrite and symlink-
 escape guards protect source and user directories.
+
+## File icons
+
+The staged extension includes a source flame (`.kgr`), package hexagon
+(`.kbc`) and application tile (`.kapp`). To follow the system appearance,
+use this [icon theme setting](https://zed.dev/docs/appearance#icon-themes):
+
+```json
+{
+  "icon_theme": {
+    "mode": "system",
+    "light": "Kagari Light",
+    "dark": "Kagari Dark"
+  }
+}
+```
+
+For a fixed editor background, set `icon_theme` to `"Kagari Light"` or
+`"Kagari Dark"` directly. Installing the extension preserves your selection.
 
 ## Real WASM build
 

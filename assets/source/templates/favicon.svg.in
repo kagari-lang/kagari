@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 16 16" role="img">
+  <title>Kagari</title>
+  <rect x="0" y="0" width="16" height="16" rx="3.5" fill="#46506a"/>
+  <rect x="0.65" y="0.65" width="14.7" height="14.7" rx="3" fill="#0a1227"/>
+  <g transform="translate(1.5 1.5) scale(.8125)">
+  <path fill="#ffb31a" d="{{smallBadge.flame}}"/>
+  <path fill="#0a1227" d="{{smallBadge.K}}"/>
+  </g>
+</svg>

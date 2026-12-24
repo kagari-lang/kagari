@@ -1,0 +1,20 @@
+<g fill="{{colors.lettering}}" fill-rule="evenodd">
+  <g transform="translate(0 0)">
+  <path d="{{word.K}}"/>
+  </g>
+  <g transform="translate(88 0)">
+  <path d="{{word.a}}"/>
+  </g>
+  <g transform="translate(161 0)">
+  <path d="{{word.g}}"/>
+  </g>
+  <g transform="translate(233 0)">
+  <path d="{{word.a}}"/>
+  </g>
+  <g transform="translate(307 0)">
+  <path d="{{word.r}}"/>
+  </g>
+  <g transform="translate(365 0)">
+  <path d="{{word.I}}"/>
+  </g>
+  </g>

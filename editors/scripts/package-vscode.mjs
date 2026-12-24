@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { stageFileIcons } from './file-icons.mjs';
 
 const require = createRequire(import.meta.url);
 const extension = fileURLToPath(new URL('../vscode/', import.meta.url));
@@ -41,6 +42,7 @@ const terminator = path.join(dist, 'terminateProcess.sh');
 await copyFile(require.resolve('vscode-languageclient/lib/node/terminateProcess.sh'), terminator);
 await chmod(terminator, 0o755);
 await writeFile(path.join(dist, 'THIRD-PARTY-NOTICES.txt'), await bundledNotices(metafile.inputs));
+await stageFileIcons(dist);
 
 if (!process.argv.includes('--build-only')) {
   const { name, version, repository } = JSON.parse(await readFile(path.join(extension, 'package.json'), 'utf8'));

@@ -4068,7 +4068,12 @@ installation, the complete syntax-example inventory and broader platform/editor
 matrices remain open. Coordinated trait-method rename and associated-type
 choice fixes require additional language-aware edits. Marketplace publication
 is outside this scope. The [editor guide](../editors/README.md) owns installation
-and host checks for the VSIX and staged Zed extension.
+and host checks for the VSIX and staged Zed extension. Both packages now
+include the [shared file icons](../editors/README.md#file-icons). The flame
+uses deep orange on light or unknown backgrounds and gold on dark ones.
+Windows checks covered README and offline viewer theme switching, installed
+VSIX assets and Zed theme indexing. Visual
+checks of the selected themes in both editors remain part of host acceptance.
 
 FMT01–FMT04 passed local acceptance. The [formatter architecture](architecture/syntax.md#formatting)
 owns syntax-driven layout, final-document preservation and isolated range

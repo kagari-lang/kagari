@@ -1,0 +1,27 @@
+{
+  "$schema": "https://zed.dev/schema/icon_themes/v0.3.0.json",
+  "name": "Kagari",
+  "author": "Kagari contributors",
+  "themes": [
+    {
+      "name": "Kagari Light",
+      "appearance": "light",
+      "file_suffixes": { "kgr": "kgr", "kbc": "kbc", "kapp": "kapp" },
+      "file_icons": {
+        "kgr": { "path": "./icons/kgr-light.svg" },
+        "kbc": { "path": "./icons/kbc-light.svg" },
+        "kapp": { "path": "./icons/kapp.svg" }
+      }
+    },
+    {
+      "name": "Kagari Dark",
+      "appearance": "dark",
+      "file_suffixes": { "kgr": "kgr", "kbc": "kbc", "kapp": "kapp" },
+      "file_icons": {
+        "kgr": { "path": "./icons/kgr-dark.svg" },
+        "kbc": { "path": "./icons/kbc-dark.svg" },
+        "kapp": { "path": "./icons/kapp.svg" }
+      }
+    }
+  ]
+}

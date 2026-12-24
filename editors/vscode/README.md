@@ -40,6 +40,15 @@ The minimum engine is VS Code 1.142.0. See the
 [host acceptance guide](../tests/vscode-host/README.md) for the isolated installed
 VSIX test, including real definitions and quote pairing.
 
+## File icons
+
+Run **Preferences: File Icon Theme** and choose **Kagari** for the source
+flame (`.kgr`), package hexagon (`.kbc`) and application tile (`.kapp`).
+The flame switches between deep orange and bright gold with the VS Code
+color theme. Selecting **Kagari** replaces the active file icon theme.
+Other themes can also display the source flame if they use VS Code's
+language icons. Installing the extension leaves the current theme selected.
+
 ## Language server settings
 
 | Setting | Behavior |

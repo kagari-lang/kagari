@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="448" height="504" viewBox="0 0 448 504" role="img">
+  <title>Kagari</title>
+  <g transform="translate(48 4) scale(1.375)">
+  <defs>
+  <radialGradient id="fire" cx=".49" cy=".96" r=".92">
+  <stop offset="0" stop-color="#fff6a0"/>
+  <stop offset="0.25" stop-color="#ffb000"/>
+  <stop offset="0.5" stop-color="#ff6b00"/>
+  <stop offset="0.75" stop-color="#ff3800"/>
+  <stop offset="1" stop-color="#ff2200"/>
+  </radialGradient>
+  <linearGradient id="core" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#ff9100"/>
+  <stop offset="0.333" stop-color="#ffd219"/>
+  <stop offset="0.667" stop-color="#fff9ab"/>
+  <stop offset="1" stop-color="#fffefa"/>
+  </linearGradient>
+  <linearGradient id="wood" x1=".3" y1="0" x2=".6" y2="1">
+  <stop offset="0" stop-color="#ed5806"/>
+  <stop offset="0.5" stop-color="#b62c00"/>
+  <stop offset="1" stop-color="#832315"/>
+  </linearGradient>
+  <linearGradient id="edge" x1="1" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#ffc431"/>
+  <stop offset="0.5" stop-color="#ff7100"/>
+  <stop offset="1" stop-color="#f96100"/>
+  </linearGradient>
+  </defs>
+  <g transform="translate(-47 0) scale(.884)">
+  <path fill="url(#fire)" d="M195 8C247 48 233 106 199 142L205 82 170 104C171 190 169 217 197 226L198 170 244 221 198 239 130 215C106 207 93 179 98 153Q105 173 128 183C105 154 112 115 140 85Q132 108 147 128C145 77 211 50 195 8ZM249 79C273 107 278 137 260 164Q281 153 288 133C305 169 294 194 273 211L213 156C238 130 257 108 249 79Z"/>
+  <path fill="url(#core)" d="M198 239L168 228Q137 194 144 138Q150 156 164 164C163 151 165 145 170 139C171 190 169 217 197 226L198 170 237 214Q222 232 198 239Z M213 156Q236 132 245 117Q255 153 249 180Q262 176 272 163Q270 186 257 196Z"/>
+  <path fill="#ffb313" d="M170 104Q201 78 213 63L199 142 205 82Z"/>
+  <path fill="#ff6200" d="M129 215Q103 205 98 172Q113 198 143 208L174 230Z M273 211L283 189Q293 184 296 166Q294 194 273 211Z"/>
+  <path fill="url(#wood)" d="M104 220Q106 219 110 220L180 246 119 277Q111 278 106 268L145 252 96 249Q91 233 104 220ZM151 275L287 219Q292 217 296 224Q304 235 302 249L274 251 290 242 240 258 216 262 190 272Z M239 270L267 262 289 269Q285 283 269 282Z"/>
+  <path fill="url(#edge)" d="M104 220Q106 219 110 220L180 246 119 265 106 268 167 246 100 225Z M151 275L287 219Q292 217 294 222L183 268Z M267 262L289 269 284 272 258 265Z"/>
+  <path fill="#d54302" d="M96 249Q91 233 104 220L109 223Q99 231 102 249Z M106 268L117 264 123 275Q112 281 106 268Z M287 224Q292 217 296 224Q304 235 302 249L291 250Q292 232 287 224Z"/>
+  <path fill="#7e240e" d="M100 238L130 247 113 245Z M212 258L265 240 244 249Z M124 235L150 243 141 243Z M250 269L274 276 267 271Z"/>
+  <path fill="#ffed65" d="M149 193Q155 214 171 224L194 233Q164 218 149 193Z M230 158L246 175 241 148Z"/>
+  </g>
+  </g>
+  <g transform="translate(26 375)">
+  <g fill="#fffaf1" fill-rule="evenodd">
+  <g transform="translate(0 0)">
+  <path d="M0 0H38V4L31 7V40L64 4 62 0H88V4L79 7 49 39 78 79 83 83V87H60L32 48H31V81L37 83V87H0V83L7 80V7L0 4Z"/>
+  </g>
+  <g transform="translate(88 0)">
+  <path d="M7 34Q24 24 40 25C60 26 63 37 63 50V77L70 81V85Q64 88 56 88Q44 88 43 79C30 94 2 91 2 72C2 55 21 51 42 52V48C42 34 26 33 10 42ZM42 60Q24 59 24 71Q24 79 32 78Q42 77 42 67Z"/>
+  </g>
+  <g transform="translate(161 0)">
+  <path d="M68 25L69 34 58 36C68 53 53 67 30 67Q21 73 35 74C53 75 67 75 67 89C67 116 0 118 0 99Q0 92 12 87Q1 83 6 74L17 65C-9 55 1 24 33 25Q42 25 50 28ZM32 32C19 32 21 60 33 60C46 60 44 32 32 32ZM21 90C9 106 48 104 48 95Q48 89 21 90Z"/>
+  </g>
+  <g transform="translate(233 0)">
+  <path d="M7 34Q24 24 40 25C60 26 63 37 63 50V77L70 81V85Q64 88 56 88Q44 88 43 79C30 94 2 91 2 72C2 55 21 51 42 52V48C42 34 26 33 10 42ZM42 60Q24 59 24 71Q24 79 32 78Q42 77 42 67Z"/>
+  </g>
+  <g transform="translate(307 0)">
+  <path d="M0 29L25 25 27 37Q37 22 53 26L51 44Q38 39 28 48V81L36 83V87H0V83L6 80V36L0 33Z"/>
+  </g>
+  <g transform="translate(365 0)">
+  <path d="M16 0C31 0 31 18 16 18C1 18 1 0 16 0Z M0 29L27 25V81L33 83V87H0V83L6 80V36L0 33Z"/>
+  </g>
+  </g>
+  </g>
+</svg>
