@@ -242,19 +242,28 @@ fn recovered_executable_body_reuses_signatures_and_matches_a_cold_database() {
     let active = snapshot(&mut db, &sources);
     let hot = active.module(file).unwrap();
     assert!(!hot.entry.has_header_errors);
-    for receiver in ["items.", "self."] {
+    let expected_fields = ["self.", "items."].map(|receiver| {
         let expression_end = changed.find(receiver).unwrap() + receiver.len();
         let closing = expression_end + changed[expression_end..].find('}').unwrap();
-        assert!(hot.declaration_diagnostics().iter().any(|diagnostic| {
-            diagnostic.kind == DiagnosticKind::ExpectedFieldName
-                && diagnostic.span == Some(Span::new(closing, closing + 1))
-        }));
-    }
+        Some(Span::new(closing, closing + 1))
+    });
+    let missing_fields = |diagnostics: &[Diagnostic]| {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.kind == DiagnosticKind::ExpectedFieldName)
+            .map(|diagnostic| diagnostic.span)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        missing_fields(hot.declaration_diagnostics()),
+        expected_fields
+    );
     assert!(hot.declaration_diagnostics().iter().any(|diagnostic| {
         matches!(&diagnostic.kind, DiagnosticKind::DuplicateDeclaration { name } if name == "helper")
     }));
     let before = db.semantic_cache.hits();
     let hot_analysis = hot.analyze(&cancel).unwrap();
+    assert_eq!(missing_fields(hot_analysis.diagnostics()), expected_fields);
     let after = db.semantic_cache.hits();
     assert_eq!(after.signatures - before.signatures, 2);
     assert_eq!(after.type_surfaces - before.type_surfaces, 1);
@@ -276,7 +285,11 @@ fn recovered_executable_body_reuses_signatures_and_matches_a_cold_database() {
         active.diagnostics(file, &cancel).unwrap(),
         cold_project.diagnostics(file, &cancel).unwrap()
     );
-    assert!(active.check_program(file, &cancel).is_err());
+    assert!(matches!(
+        active.check_program(file, &cancel),
+        Err(ProgramCheckError::Diagnostics(records))
+            if records.iter().any(|record| record.diagnostic.kind == DiagnosticKind::ExpectedFieldName)
+    ));
     let signatures = |module: ModuleView<'_>| {
         module
             .signatures(&cancel)

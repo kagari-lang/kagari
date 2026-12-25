@@ -25,22 +25,19 @@ use std::{
 impl MainLoop<'_> {
     pub(super) fn changed(&mut self, debounce: Duration) {
         self.next_generation();
-        self.publication.restart(debounce);
+        self.restart_diagnostics(debounce, None);
         self.synchronize_contexts();
         self.prune_diagnostics();
     }
 
-    pub(super) fn changed_overlay(&mut self, name: &str, debounce: Duration) {
+    pub(super) fn changed_overlay(&mut self, name: &str, file: FileId) {
         let pending_root = self.edit_overlay(name);
         self.next_generation();
-        self.publication.restart(debounce);
         if pending_root {
             self.refresh_ready_views();
         } else {
-            let file = self.text.sources.file_id(name).expect("changed overlay");
             self.update_edited_contexts(None, [file]);
         }
-        self.prune_diagnostics();
     }
 
     pub(super) fn update_edited_contexts(

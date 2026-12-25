@@ -7,8 +7,8 @@ import sys
 
 from client import Client, notification
 from run import (
-    DEFAULT_BINARY, cold, edit_discovery, events, peak_rss_mib, projection_measurement,
-    summary, text_document, windows_working_set,
+    DEFAULT_BINARY, cold, cold_probe, edit_measurement, navigation_request, peak_rss_mib,
+    summary, text_document, wait_diagnostics, windows_working_set,
 )
 from workload import PACKAGES, file_uri, found, generate, location
 
@@ -16,15 +16,10 @@ from workload import PACKAGES, file_uri, found, generate, location
 DEFINITION = "textDocument/definition"
 
 
-def projected_documents(event):
-    counts = event["source_cache"]
-    return counts["hits"] + counts["misses"]
-
-
 class Leaf:
     def __init__(self, root, package):
-        self.package = package
-        directory = root / f"p{package:02}"
+        self.package = f"p{package:02}"
+        directory = root / self.package
         self.path = directory / ("probe.kgr" if package == PACKAGES - 1 else "part_001.kgr")
         self.source = self.path.read_text(encoding="utf-8")
         target = directory / "root.kgr"
@@ -35,11 +30,13 @@ class Leaf:
         self.version = 1
 
     def open(self, client):
+        begin = client.read_trace()
         client.send(notification("textDocument/didOpen", {"textDocument": {
             "uri": file_uri(self.path), "languageId": "kagari", "version": self.version,
             "text": self.source,
         }}))
         self.confirm(client)
+        _, self.ready = wait_diagnostics(client, begin, file_uri(self.path), self.version, self.package)
 
     def close(self, client):
         client.send(notification("textDocument/didClose", text_document(self.path)))
@@ -49,7 +46,7 @@ class Leaf:
         _, result = client.call(DEFINITION, self.query)
         assert result == self.target, (result, self.target)
 
-    def edit(self, client, value, expected_documents, legacy_discovery):
+    def edit(self, client, value, expected_documents):
         first = client.read_trace()
         self.version += 1
         change = notification("textDocument/didChange", {
@@ -60,20 +57,15 @@ class Leaf:
         sent = client.send(change, query)
         arrived, result = client.response(query)
         assert result == self.target, (result, self.target)
-        client.read_trace()
+        _, ready = wait_diagnostics(client, first, file_uri(self.path), self.version, self.package)
         trace = client.trace[first:]
-        # In this serial workload only p00 can also rebuild a consumer. The
-        # consumer includes both packages and has a distinct document count.
-        prepared = [event for event in events(trace, "semanticPreparation", status="ok")
-                    if projected_documents(event) == expected_documents]
-        assert len(prepared) == 1, (expected_documents, trace)
-        replies = events(trace, DEFINITION, status="ok")
-        assert len(replies) == 1, replies
-        discovery = edit_discovery(trace, self.version, legacy_discovery)
-        selections = 2 if self.package == 0 else 1
-        return {"rtt_ms": arrived - sent, **discovery, **projection_measurement(trace, discovery, selections),
-                "source_cache": prepared[0]["source_cache"],
-                "signature_reuse": replies[0]["signature_reuse"]}
+        measurement = edit_measurement(trace, self.ready, ready, expected_documents)
+        self.ready = ready
+        return {
+            "rtt_ms": arrived - sent,
+            **measurement,
+            **navigation_request(trace, DEFINITION),
+        }
 
 
 def main():
@@ -82,8 +74,6 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--files", type=int, choices=(500, 1500), default=500)
     parser.add_argument("--cycles", type=int, default=2)
-    parser.add_argument("--legacy-discovery-trace", action="store_true",
-                        help="measure a pre-LSP06 baseline with the old discovery trace")
     args = parser.parse_args()
     if args.cycles < 2:
         parser.error("Use at least two cycles to revisit all contexts")
@@ -96,11 +86,8 @@ def main():
         opened = cold(client, work)
         Leaf(work.root, PACKAGES - 1).confirm(client)
         client.read_trace()
-        largest_context = max(map(projected_documents, events(
-            client.trace, "semanticPreparation", status="ok",
-        )))
-        foundation = largest_context - work.probe_inputs
-        assert foundation > 0
+        prepared = cold_probe(client.trace, work)
+        foundation = prepared["source_cache"]["projected_documents"] - work.probe_inputs
 
         quotient, remainder = divmod(work.files, PACKAGES)
         for cycle in range(args.cycles):
@@ -109,8 +96,8 @@ def main():
                 leaf.open(client)
                 authored = work.probe_inputs if package == PACKAGES - 1 else quotient + (package < remainder)
                 documents = authored + foundation
-                rotated = leaf.edit(client, "2", documents, args.legacy_discovery_trace)
-                repeated = leaf.edit(client, "3", documents, args.legacy_discovery_trace)
+                rotated = leaf.edit(client, "2", documents)
+                repeated = leaf.edit(client, "3", documents)
                 leaf.close(client)
                 rows.append({"cycle": cycle + 1, "package": package, "rotated": rotated, "repeated": repeated})
         windows_peak = windows_working_set(client.process.pid)[1] if sys.platform == "win32" else None
@@ -133,12 +120,6 @@ def main():
             latency = summary([row["rtt_ms"] for row in samples])
             print(f"Cycle {cycle} {kind}: {scans} full discoveries, p95 {latency['p95_ms']:.3f} ms, "
                   f"untouched-file Sema misses per package {untouched}")
-    for row in rows:
-        for kind in ("rotated", "repeated"):
-            sample = row[kind]
-            assert sample["source_cache"]["misses"] == 1, (kind, row)
-            assert sample["source_cache"]["evictions"] == 0, (kind, row)
-            assert sample["signature_reuse"]["callable_contracts"] > 0, (kind, row)
 
 
 if __name__ == "__main__":

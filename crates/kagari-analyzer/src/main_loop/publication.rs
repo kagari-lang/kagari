@@ -27,10 +27,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Only coalesce a transient empty publication. Analysis and its
+// independent debounce continue while the previous underline is visible.
+const CLEAR_WINDOW: Duration = Duration::from_millis(40);
+
 #[derive(Default)]
 pub(super) struct Publication {
     store: DiagnosticStore,
     published: BTreeMap<FileId, Published>,
+    pending_clear: Option<(FileId, Instant)>,
     next: u64,
     run: Option<Run>,
     busy: bool,
@@ -105,17 +110,6 @@ impl Drop for Run {
 }
 
 impl Publication {
-    pub(super) fn restart(&mut self, delay: Duration) {
-        self.next += 1;
-        self.run = Some(Run {
-            id: RunId(self.next),
-            debounce: (!delay.is_zero()).then(|| (Instant::now(), delay)),
-            focus: None,
-            cancel: CancellationToken::default(),
-            submitted: BTreeSet::new(),
-        });
-    }
-
     pub(super) fn focus(&mut self, file: Option<FileId>) {
         if let Some(run) = &mut self.run {
             run.focus = file;
@@ -131,20 +125,112 @@ impl Publication {
     }
 
     pub(super) fn remaining(&self) -> Option<Duration> {
+        let clear = self
+            .pending_clear
+            .map(|(_, deadline)| deadline.saturating_duration_since(Instant::now()));
+        self.debounce_remaining().into_iter().chain(clear).min()
+    }
+
+    fn debounce_remaining(&self) -> Option<Duration> {
         let (start, delay) = self.run.as_ref()?.debounce?;
         Some(delay.saturating_sub(start.elapsed()))
     }
 
     pub(super) fn stop(&mut self) {
         self.run = None;
+        self.pending_clear = None;
     }
 }
 
 impl MainLoop<'_> {
+    pub(super) fn restart_diagnostics(&mut self, delay: Duration, edit: Option<FileId>) {
+        // Only the currently edited file can wait. Save, reconfiguration
+        // and changing a dependency all end a previous edit's wait.
+        if let Some((previous, _)) = self.publication.pending_clear
+            && Some(previous) != edit
+        {
+            self.publication.pending_clear = None;
+            self.publish_file(previous);
+        }
+        let now = Instant::now();
+        let publication = &mut self.publication;
+        if let Some(file) = edit
+            && publication.pending_clear.is_none()
+            && publication
+                .published
+                .get(&file)
+                .is_some_and(|prev| !prev.items.is_empty())
+        {
+            #[cfg(test)]
+            let window = self.hooks.clear_window.unwrap_or(CLEAR_WINDOW);
+            #[cfg(not(test))]
+            let window = CLEAR_WINDOW;
+            publication.pending_clear = Some((file, now + window));
+        }
+        publication.next += 1;
+        publication.run = Some(Run {
+            id: RunId(publication.next),
+            debounce: (!delay.is_zero()).then_some((now, delay)),
+            focus: edit,
+            cancel: CancellationToken::default(),
+            submitted: BTreeSet::new(),
+        });
+    }
+
+    fn awaiting_replacement(&self, file: FileId) -> bool {
+        let Some(run) = &self.publication.run else {
+            return false;
+        };
+        let mut waiting = false;
+        for (key, slot) in &self.contexts {
+            if !slot.files.contains(&file) {
+                continue;
+            }
+            if !self.roots.committed(key.root()) {
+                // Checking this overlay can reuse the existing graph.
+                // Actual discovery withdraws the owner immediately.
+                if !self.roots.inspecting_overlay(key.root(), file) {
+                    return false;
+                }
+                waiting = true;
+            } else if !self.publication.store.has_open_diagnostics(
+                file,
+                key,
+                self.config.lint_enabled,
+            ) {
+                // The worker emits updates before its finish event. A
+                // finished submission without a result cannot confirm clean.
+                if matches!(
+                    slot.outcome,
+                    Some(ContextOutcome::Failed(_) | ContextOutcome::Superseded)
+                ) || (!self.publication.busy
+                    && run
+                        .submitted
+                        .contains(&(slot.version, run.focus == Some(file))))
+                {
+                    return false;
+                }
+                waiting = true;
+            }
+        }
+        waiting
+    }
+
+    fn flush_clear(&mut self) {
+        if let Some((file, deadline)) = self.publication.pending_clear
+            && (Instant::now() >= deadline || !self.awaiting_replacement(file))
+        {
+            self.publication.pending_clear = None;
+            self.publish_file(file);
+        }
+    }
+
     pub(super) fn schedule_diagnostics(&mut self) {
+        // Check even on turns with queued traffic or a busy worker.
+        self.flush_clear();
         if self
             .publication
-            .remaining()
+            .debounce_remaining()
             .is_some_and(|delay| !delay.is_zero())
         {
             return;
@@ -293,6 +379,8 @@ impl MainLoop<'_> {
                 return;
             }
         }
+        // A failed submission will have no worker completion event.
+        self.flush_clear();
     }
 
     pub(super) fn prune_diagnostics(&mut self) {
@@ -379,6 +467,13 @@ impl MainLoop<'_> {
     }
 
     pub(super) fn close_diagnostics(&mut self, file: FileId, uri: Uri) {
+        if self
+            .publication
+            .pending_clear
+            .is_some_and(|(id, _)| id == file)
+        {
+            self.publication.pending_clear = None;
+        }
         if self.publication.published.remove(&file).is_some() {
             self.outgoing.push(publish(uri, None, Vec::new()).into());
         }
@@ -398,9 +493,29 @@ impl MainLoop<'_> {
             |key| self.live_version(key),
             self.checks.active_run(),
         );
+        if self
+            .publication
+            .pending_clear
+            .is_some_and(|(id, _)| id == file)
+        {
+            if items.is_empty() {
+                return;
+            }
+            self.publication.pending_clear = None;
+        }
         let previous = self.publication.published.get(&file);
-        if previous.is_none() && version.is_none() && items.is_empty() {
-            return;
+        if items.is_empty() {
+            if previous.is_none() && version.is_none() {
+                return;
+            }
+            // A previously clean file has no invalidation to send, even when
+            // the first owner is healthy. Wait for the remaining owners.
+            if version.is_some()
+                && previous.is_none_or(|prev| prev.items.is_empty())
+                && self.awaiting_replacement(file)
+            {
+                return;
+            }
         }
         let uri = open
             .map(|document| document.uri.clone())

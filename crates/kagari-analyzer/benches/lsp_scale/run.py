@@ -16,11 +16,12 @@ import subprocess
 import sys
 import time
 
-from client import Client, notification
+from client import Client, notification, now_ms
 from workload import LINES_PER_FILE, PACKAGES, file_uri, found, generate, location, position
 
 
 DEFAULT_BINARY = Path("target/release/kagari-analyzer" + (".exe" if sys.platform == "win32" else ""))
+PROBE_PACKAGE = f"p{PACKAGES - 1:02}"
 
 CAPABILITIES = {
     "window": {"workDoneProgress": True},
@@ -55,17 +56,8 @@ def exact_event(trace, method, **where):
     return found_events[0]
 
 
-def edit_discovery(trace, version, legacy):
+def edit_discovery(trace, version):
     scans = events(trace, "workspaceDiscovery", status="ok")
-    if legacy:
-        assert len(scans) == 1, (version, scans)
-        return {
-            "workspace_discovery_count": 1,
-            "workspace_discovery_ms": scans[0]["elapsed_ms"],
-            "overlay_inspection_ms": None,
-            "disk_probes": None,
-        }
-
     # Both scale workloads send each body edit to a single workspace folder.
     inspections = events(trace, "workspaceOverlayInspection")
     assert len(inspections) <= 1, inspections
@@ -92,6 +84,8 @@ def edit_discovery(trace, version, legacy):
     assert edit["document_version"] == version and edit["source_revision"] > 0, evidence
 
     return {
+        "root": evidence["root"],
+        "source_revision": edit["source_revision"],
         "workspace_discovery_count": len(scans),
         "workspace_discovery_ms": sum(row["elapsed_ms"] for row in scans),
         "overlay_inspection_ms": inspected["elapsed_ms"] if inspected is not None else None,
@@ -109,13 +103,85 @@ def projection_measurement(trace, discovery, changed_selections):
     }
 
 
-def no_errors(records):
-    return not any(item["severity"] == 1 for item in records)
-
-
 def parse_error(records):
     # Removing the field from `items.length` leaves a dot before the semicolon.
     return any(item.get("code") == "E0031" for item in records)
+
+
+def wait_diagnostics(client, begin, uri, version, package, broken=False):
+    arrived, records = client.wait_publication(uri, version, parse_error if broken else None)
+    # An early invalidation can be the only wire clear when the final merge is
+    # identical. Require independent current analysis, in either arrival order.
+    deadline = time.monotonic() + client.timeout
+    while True:
+        client.read_trace()
+        ready = events(client.trace[begin:], "openDiagnostics", status="ready",
+                       package=package, document_version=version)
+        if ready:
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"No current diagnostics for {uri} version {version} in {package}")
+        time.sleep(0.001)
+    assert len(ready) == 1, ready
+    analysis = ready[0]
+    if broken:
+        assert analysis["diagnostic_count"] == len(records) == 1, (records, analysis)
+    else:
+        assert records == [] and analysis["diagnostic_count"] == 0, (records, analysis)
+    return arrived, analysis
+
+
+def cold_probe(trace, work):
+    prepared = exact_event(trace, "semanticPreparation", status="ok", package=PROBE_PACKAGE)
+    cache = prepared["source_cache"]
+    documents = cache["projected_documents"]
+    assert documents > work.probe_inputs, cache  # Also includes the embedded libraries.
+    assert cache["hits"] == cache["evictions"] == 0 and cache["misses"] == documents, cache
+    return prepared
+
+
+def edit_measurement(trace, previous, analysis, documents):
+    discovery = edit_discovery(trace, analysis["document_version"])
+    assert analysis["root"] == previous["root"] == discovery["root"], (analysis, previous, discovery)
+    assert analysis["file_id"] == previous["file_id"], (analysis, previous)
+    assert analysis["source_revision"] == discovery["source_revision"] > previous["source_revision"], (
+        analysis, previous, discovery,
+    )
+    assert analysis["context_version"] > previous["context_version"], (analysis, previous)
+    # p00 also changes the p11 projection. Only p00 owns the edited file.
+    package = analysis["package"]
+    assert package == previous["package"], (analysis, previous)
+    semantic = exact_event(trace, "semanticPreparation", status="ok", package=package)
+    for key in ("root", "context_version", "source_revision"):
+        assert analysis[key] == semantic[key], (analysis, semantic)
+    cache = semantic["source_cache"]
+    assert cache["projected_documents"] == documents, (cache, documents)
+    assert cache["misses"] == 1 and cache["evictions"] == 0, cache
+    return {
+        "document_version": analysis["document_version"],
+        "context_version": analysis["context_version"],
+        "package": package,
+        "text_ingestion_ms": exact_event(trace, "textIngestion", status="ok")["elapsed_ms"],
+        **discovery,
+        **projection_measurement(trace, discovery, changed_selections=2 if package == "p00" else 1),
+        "semantic_preparation_ms": semantic["elapsed_ms"],
+        "semantic_queued_ms": semantic["queued_ms"],
+        "prepared_generation": semantic["generation"],
+        "source_cache": cache,
+        "diagnostic_compute_ms": analysis["elapsed_ms"],
+        "diagnostic_queued_ms": analysis["queued_ms"],
+    }
+
+
+def navigation_request(trace, method):
+    request = exact_event(trace, method, status="ok")
+    reuse = request["signature_reuse"]
+    assert reuse["type_surfaces"] and reuse["callable_contracts"] > 0, request
+    return {
+        "request_generation": request["generation"],
+        "request_server_ms": request["elapsed_ms"],
+        "signature_reuse": reuse,
+    }
 
 
 def cold(client, work):
@@ -155,26 +221,30 @@ def symbol_oracle(work, symbols):
 
 
 class Probe:
-    def __init__(self, client, work, legacy_discovery=False):
+    def __init__(self, client, work):
         self.client = client
         self.work = work
         self.uri = file_uri(work.probe)
         self.version = 1
         self.expression = "length"
         self.source = work.probe_source
-        self.original = work.probe_source
         self.target = location(work.provider, work.provider_source, "scale_target")
-        self.legacy_discovery = legacy_discovery
 
     def open(self):
         before = self.client.read_trace()
         sent = self.client.send(notification("textDocument/didOpen", {"textDocument": {
             "uri": self.uri, "languageId": "kagari", "version": self.version, "text": self.source,
         }}))
-        arrived, _ = self.client.wait_diagnostics(self.uri, self.version, no_errors)
-        self.client.read_trace()
-        analysis = exact_event(self.client.trace[before:], "openDiagnostics", document_version=self.version)
-        return {"compute_ms": analysis["elapsed_ms"], "end_to_end_ms": arrived - sent}
+        arrived, self.ready = wait_diagnostics(self.client, before, self.uri, self.version, PROBE_PACKAGE)
+        prepared = cold_probe(self.client.trace, self.work)
+        for key in ("root", "context_version", "source_revision"):
+            assert self.ready[key] == prepared[key], (self.ready, prepared)
+        self.documents = prepared["source_cache"]["projected_documents"]
+        return {
+            "compute_ms": self.ready["elapsed_ms"],
+            "end_to_end_ms": arrived - sent,
+            "source_cache": prepared["source_cache"],
+        }
 
     def edit(self, new):
         assert self.expression != new
@@ -222,11 +292,18 @@ class Probe:
             assert signature["label"] == "fn scale_target(seed: i32) -> i32", signature
             assert result["activeSignature"] == result["activeParameter"] == 0, result
 
-    def wait(self):
-        accept = parse_error if not self.expression else no_errors
-        arrived, records = self.client.wait_diagnostics(self.uri, self.version, accept)
-        assert accept(records), records
-        return arrived
+    def wait_edit(self, begin, sent):
+        arrived, ready = wait_diagnostics(self.client, begin, self.uri, self.version, PROBE_PACKAGE,
+                                          broken=not self.expression)
+        # Clean confirmation includes any preceding request wait. An early
+        # invalidation alone cannot provide a repair timestamp.
+        if self.expression:
+            timing = {"clean_confirmed_ms": now_ms() - sent}
+        else:
+            timing = {"diagnostic_end_to_end_ms": arrived - sent}
+        measurement = edit_measurement(self.client.trace[begin:], self.ready, ready, self.documents)
+        self.ready = ready
+        return {**measurement, **timing}
 
     def changed_call(self, method, new):
         begin = self.client.read_trace()
@@ -235,45 +312,16 @@ class Probe:
         sent = self.client.send(change, query)
         reply, result = self.client.response(query)
         self.oracle(method, result)
-        diagnostics = self.wait()
-        self.client.read_trace()
-        trace = self.client.trace[begin:]
-        semantic = exact_event(trace, "semanticPreparation", status="ok")
-        request = exact_event(trace, method, status="ok")
-        discovery = edit_discovery(trace, self.version, self.legacy_discovery)
-        # An empty invalidation publication may arrive first when restoring a
-        # clean buffer. Only broken edits use this diagnostic timing as an SLA.
-        analysis = events(trace, "openDiagnostics", document_version=self.version)
+        measurement = self.wait_edit(begin, sent)
         return {
-            "document_version": self.version,
             "rtt_ms": reply - sent,
-            "request_generation": request["generation"],
-            "request_server_ms": request["elapsed_ms"],
-            "text_ingestion_ms": exact_event(trace, "textIngestion", status="ok")["elapsed_ms"],
-            **discovery,
-            **projection_measurement(trace, discovery, changed_selections=1),
-            "semantic_preparation_ms": semantic["elapsed_ms"],
-            "prepared_generation": semantic["generation"],
-            "source_cache": semantic["source_cache"],
-            "signature_reuse": request.get("signature_reuse"),
-            "diagnostic_end_to_end_ms": diagnostics - sent,
-            "diagnostic_compute_ms": analysis[0]["elapsed_ms"] if analysis else None,
+            **measurement,
+            **navigation_request(self.client.trace[begin:], method),
         }
 
     def restore(self):
-        edited = self.expression != "length"
-        if edited:
-            begin = self.client.read_trace()
-            self.client.send(self.edit("length"))
-            method = "textDocument/definition"
-            _, result = self.client.call(method, self.params(method))
-            self.oracle(method, result)
-            self.wait()
-        if edited:
-            self.client.read_trace()
-            trace = self.client.trace[begin:]
-            discovery = edit_discovery(trace, self.version, self.legacy_discovery)
-            projection_measurement(trace, discovery, changed_selections=1)
+        if self.expression != "length":
+            return self.changed_call("textDocument/definition", "length")
 
     def tokens(self, samples, warmup):
         _, old = self.client.call("textDocument/semanticTokens/full", text_document(self.work.probe))
@@ -294,11 +342,7 @@ class Probe:
                 start = edit["start"]
                 assert start % 5 == 0 and edit["deleteCount"] % 5 == 0, edit
                 expected[start:start + edit["deleteCount"]] = edit.get("data", [])
-            self.wait()
-            self.client.read_trace()
-            trace = self.client.trace[begin:]
-            discovery = edit_discovery(trace, self.version, self.legacy_discovery)
-            projection_measurement(trace, discovery, changed_selections=1)
+            self.wait_edit(begin, sent)
             _, new = self.client.call("textDocument/semanticTokens/full", text_document(self.work.probe))
             assert expected == new["data"], "raw semantic-token delta disagrees with the new full result"
             old = new
@@ -314,7 +358,6 @@ def measure_navigation(probe, samples, warmup):
         "textDocument/signatureHelp",
     ]
     results = {}
-    expected_documents = None
     for method in methods:
         rows = []
         for index in range(samples + warmup):
@@ -323,20 +366,13 @@ def measure_navigation(probe, samples, warmup):
             else:
                 next_expression = "limit" if probe.expression == "length" else "length"
             row = probe.changed_call(method, next_expression)
-            cache = row["source_cache"]
-            documents = cache["hits"] + cache["misses"]
-            assert documents >= probe.work.probe_inputs, cache
-            if expected_documents is None:
-                expected_documents = documents
-            assert documents == expected_documents, (documents, expected_documents)
             if method == "textDocument/completion":
-                assert row["diagnostic_compute_ms"] is not None, row
-                probe.restore()
+                row["repair"] = probe.restore()
             if index >= warmup:
                 rows.append(row)
         results[method] = rows
     probe.restore()
-    return results, expected_documents
+    return results
 
 
 def measure_resolve(probe, samples, warmup):
@@ -347,6 +383,7 @@ def measure_resolve(probe, samples, warmup):
     source = probe.work.provider_source
     text = "Number of elements in the scale fixture."
     documented = source.replace("    pub val length", f"    /// {text}\n    pub val length", 1)
+    begin = client.read_trace()
     client.send(notification("textDocument/didOpen", {"textDocument": {
         "uri": file_uri(provider), "languageId": "kagari", "version": 1, "text": documented,
     }}))
@@ -359,7 +396,7 @@ def measure_resolve(probe, samples, warmup):
     assert "data" in item and "documentation" not in item, item
     replacement = found(probe.source, "length", probe.source.index("items."))
     assert item["kind"] == 5 and item["textEdit"] == {"newText": "length", "range": replacement}, item
-    client.wait_diagnostics(file_uri(provider), 1, no_errors)
+    wait_diagnostics(client, begin, file_uri(provider), 1, "p00")
     measurements = []
     for index in range(warmup + samples):
         elapsed, resolved = client.call("completionItem/resolve", item)
@@ -549,6 +586,9 @@ def format_summary(result):
         probes = sum(row["disk_probes"] for row in navigation)
     print(f"{len(navigation)} measured navigation edits, {scans} full discoveries, "
           f"{probes if probes is not None else 'unavailable'} disk probes")
+    hits = sum(row["source_cache"]["hits"] for row in navigation)
+    misses = sum(row["source_cache"]["misses"] for row in navigation)
+    print(f"Sema parse cache across navigation edits: {hits} hits, {misses} misses")
     checks = {
         "didChange ingestion (< 5 ms)": [row["text_ingestion_ms"] for row in navigation],
         "Overlay inspection": [row["overlay_inspection_ms"] for row in navigation if row["overlay_inspection_ms"] is not None],
@@ -561,6 +601,7 @@ def format_summary(result):
         "semanticTokens/full/delta": measurements["delta"],
         "Lane 2 compute (< 100 ms)": [row["diagnostic_compute_ms"] for row in completion],
         f"Lane 2 edit→diagnostic (< {settings['debounce_ms'] + 100} ms)": [row["diagnostic_end_to_end_ms"] for row in completion],
+        "Repair confirmation (upper bound)": [row["repair"]["clean_confirmed_ms"] for row in completion],
         "Lane 3 concurrent hover": measurements["workspace_check"]["overlapping_hover_ms"],
         "$/cancelRequest": measurements["cancel"],
     }
@@ -587,8 +628,6 @@ def main():
     parser.add_argument("--debounce-ms", type=int, default=0)
     parser.add_argument("--check-threads", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=600)
-    parser.add_argument("--legacy-discovery-trace", action="store_true",
-                        help="measure a pre-LSP06 baseline with the old discovery trace")
     parser.add_argument("--profile-window", type=float, default=0,
                         help="print server PID and pause before body-edit navigation, for a separate profiling run")
     args = parser.parse_args()
@@ -606,13 +645,13 @@ def main():
     try:
         measurements["cold"] = cold(client, work)
         print("Cold discovery and workspace symbol oracle complete", flush=True)
-        probe = Probe(client, work, args.legacy_discovery_trace)
+        probe = Probe(client, work)
         measurements["did_open"] = probe.open()
         if args.profile_window:
             print(f"Server PID {client.process.pid}. Navigating in {args.profile_window:g} s.", flush=True)
             time.sleep(args.profile_window)
-        measurements["navigation"], projected = measure_navigation(probe, args.samples, args.warmup)
-        print(f"Body-edit navigation complete, {projected} source documents in the changed context", flush=True)
+        measurements["navigation"] = measure_navigation(probe, args.samples, args.warmup)
+        print(f"Body-edit navigation complete, {probe.documents} source documents in the changed context", flush=True)
         measurements["cross_file"], references = cross_file(probe, args.samples, args.warmup)
         print("Cross-file query oracles complete", flush=True)
         measurements["delta"] = probe.tokens(args.samples, args.warmup)
@@ -628,10 +667,9 @@ def main():
     result = {
         "settings": {
             "files": work.files, "lines": work.lines, "byte_count": work.byte_count,
-            "packages": PACKAGES, "projected_probe_documents": projected,
+            "packages": PACKAGES, "projected_probe_documents": probe.documents,
             "samples": args.samples, "warmup": args.warmup, "debounce_ms": args.debounce_ms,
             "check_threads": args.check_threads, "binary": str(binary), "binary_sha256": binary_sha256,
-            "legacy_discovery_trace": args.legacy_discovery_trace,
             "platform": platform.platform(), "machine": platform.machine(),
         },
         "measurements": measurements,

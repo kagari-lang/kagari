@@ -170,6 +170,7 @@ fn manifest_only_alias_edit_replaces_resolution_and_diagnostics_at_the_same_docu
         &workspace.0,
         &[&app],
         Hooks {
+            clear_window: Some(Duration::from_secs(60)),
             discover: Some(Arc::new({
                 let discoveries = discoveries.clone();
                 move |_, _| {
@@ -198,6 +199,10 @@ fn manifest_only_alias_edit_replaces_resolution_and_diagnostics_at_the_same_docu
     );
     assert!(client.definition(&document, source.caret(1)).is_none());
     let still_committed = client.wait_diagnostics(&document, 2);
+    assert_eq!(
+        client.wait_publication(|p| p.uri == document && p.version == Some(2)),
+        still_committed
+    );
     assert_eq!(still_committed.diagnostics, before.diagnostics);
     assert_eq!(discoveries.load(Ordering::Relaxed), count);
 
@@ -572,12 +577,14 @@ fn shared_rules_publication(error_first: bool) -> Vec<Diagnostic> {
     } else {
         (HEALTHY, ERROR, &a)
     };
+    let roots: [&Path; 2] = if error_first { [&a, &b] } else { [&b, &a] };
     let (discovery, hold_discovery) = Gate::new("second rules context discovery after didOpen");
     let (observed, updates) = unbounded();
     let mut client = TestLspClient::start_with_capabilities(
         &workspace.0,
-        &[&a, &b],
+        &roots,
         Hooks {
+            clear_window: Some(Duration::from_secs(60)),
             discovered: Some(Arc::new({
                 let late_path = late_path.clone();
                 move |path, id| {
@@ -660,11 +667,45 @@ fn shared_rules_publication(error_first: bool) -> Vec<Diagnostic> {
             Range::new(Position::new(0, 7), Position::new(0, 13))
         ))
     );
+    // Same bytes, new version. Both owners are known and their answers
+    // arrive in root order. A healthy first result must not clear the error.
+    client.change(&rules_file, 3, RULES);
+    let next = client.wait_publication(|p| p.uri == rules_file && p.version == Some(3));
+    assert_eq!(next.diagnostics, errors);
+    for owner in [first, second] {
+        let (_, context, _, _) = seen.find(|(_, _, version, _)| *version == 3).unwrap();
+        assert_eq!(context, owner);
+    }
+
+    // An actual overlay edit that repairs both contexts releases the clear
+    // without waiting for the intentionally long test deadline.
+    client.change(&rules_file, 4, &RULES.replace("backend::verify();", ""));
+    let clean = client.wait_publication(|p| p.uri == rules_file && p.version == Some(4));
+    assert!(clean.diagnostics.is_empty(), "{clean:?}");
+    let verified: Vec<_> = updates
+        .try_iter()
+        .filter(|(_, _, version, _)| *version == 4)
+        .collect();
+    assert_eq!(verified.len(), 2, "{verified:?}");
+    assert!(verified.iter().all(|(_, _, _, items)| items.is_empty()));
+
+    // Starting from clean, a healthy owner may again finish first. There
+    // is no old error to clear while the second owner is still checking.
+    client.change(&rules_file, 5, RULES);
+    let broken = client.wait_publication(|p| p.uri == rules_file && p.version == Some(5));
+    assert_eq!(broken.diagnostics, errors);
     if error_first {
         check_disagreement(&mut client, &rules_file, &a, &b);
     }
-    let publication = client
-        .shutdown()
+    let transcript = client.shutdown();
+    assert_eq!(
+        transcript
+            .iter()
+            .filter(|p| p.uri == rules_file && p.version == Some(3))
+            .count(),
+        1
+    );
+    let publication = transcript
         .into_iter()
         .rfind(|publication| {
             publication.uri == rules_file && publication.version == Some(RULES_VERSION)
@@ -721,7 +762,7 @@ fn check_disagreement(client: &mut TestLspClient, file: &Uri, numeric: &Path, st
             .unwrap()
             .unwrap_or_default()
     };
-    let disputed = actions(client, 3);
+    let disputed = actions(client, 6);
     assert!(disputed.is_empty(), "{disputed:?}");
     let completes = |client: &mut TestLspClient, position, label: &str| {
         let result = client
@@ -748,7 +789,7 @@ fn check_disagreement(client: &mut TestLspClient, file: &Uri, numeric: &Path, st
             removed: vec![folder(strings)],
         },
     });
-    let agreed = actions(client, 4);
+    let agreed = actions(client, 7);
     assert!(completes(client, Position::new(3, 17), "accept"));
     let [CodeActionOrCommand::CodeAction(action)] = agreed.as_slice() else {
         panic!("the numeric context alone offers one fix: {agreed:?}");

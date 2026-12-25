@@ -153,6 +153,11 @@ impl Roots {
             .collect()
     }
 
+    pub(super) fn inspecting_overlay(&self, root: Option<u64>, file: FileId) -> bool {
+        root.and_then(|id| self.entries.get(&id))
+            .is_some_and(|root| root.pending_overlays.contains_key(&file))
+    }
+
     pub(super) fn committed(&self, root: Option<u64>) -> bool {
         root.is_none_or(|id| {
             self.entries

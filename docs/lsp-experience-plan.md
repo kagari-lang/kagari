@@ -406,6 +406,33 @@ passed (29 library and 15 binary tests), including the final assignment
 and boolean changes after the host build. Structure, formatting, workspace
 Clippy and diff checks passed. The full test matrix remains in CI.
 
+**LSP12.** A single outgoing clear may wait up to 40 ms for the
+focused edit. Main Loop owns the timer and recomputes the current merge.
+The compiler and editor retain parser recovery and the error type without
+reporting an additional missing name on the receiver. The shared-file
+test now checks the first notification, both worker orders, repair and
+a clean-to-broken transition. Red-team replay exposed that last transition
+and a shutdown wakeup loop. Dropping the timer on shutdown reduced the
+observed process CPU from a full core to zero over a 400 ms delayed-exit
+sample. A 250 ms debounce control with continuous edits cleared at about
+42 ms after the first invalidation.
+
+With the isolated dev server, Zed showed the unrelated underline in all
+42 captured frames during the automatic member edit. VS Code received
+one settled update per member change and an empty list after repair.
+The stdio replay kept E0229, supplied one E0031 on the semicolon after
+the dot, and retained E0101 until the name was complete. Save can still
+clear and republish. A concurrent build also produced one expiry during
+the editing probe. The deadline limits stale display, it cannot guarantee
+flicker-free operation under load.
+
+The scale drivers now verify projected inputs directly and correlate
+admitted open diagnostics with the edited context and version. Retire the
+pre-LSP06 trace switch. Keep cache touches distinct from projected size.
+The focused Sema cold/warm control, 25 publication, protocol, discovery,
+save and lint tests, structure, formatting and workspace Clippy passed.
+Broader platform coverage remains in CI.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,
@@ -421,8 +448,19 @@ The original runner stopped at the first edit because the 302-document
 probe context touched only two parse cache entries. The baseline used the
 cold context count, checked the edited package and revision and retained
 the independent answer oracles. [Sema](../crates/kagari-sema/src/db/edits.rs)
-can skip unchanged documents. In LSP12 measure the input count directly
-for navigation and rotation and keep cache touches separate.
+can skip unchanged documents. The LSP12 runner now reports both quantities.
+
+The LSP12 release run on this same setup and workload (build 192 s,
+excluded) measured 17.14 ms completion, 1.24 ms hover, 1.33 ms definition,
+1.29 ms signature help and 17.10 ms broken-edit publication at p95.
+First-open publication took 505 ms, peak process working set was 407 MiB
+and repair confirmation p95 was at most 17.32 ms in the runner. All 80
+measured navigation edits preserved 302 projected inputs with one cache
+miss each, zero disk probes and zero full discoveries. The separate
+500-file rotation covered two passes over twelve packages with no misses
+for untouched files. Six clean-to-broken transitions of a shared file
+published the error first, including when the healthy owner answered first.
+These are individual runs, with no attribution of timing changes to caching.
 
 ## Acceptance and limits
 

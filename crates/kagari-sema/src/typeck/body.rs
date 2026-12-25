@@ -666,10 +666,7 @@ impl<'a> BodyChecker<'a> {
                 let receiver_ty = self.infer_expr_type(*receiver, env);
                 let completes = self.operand_completes(*receiver, &receiver_ty);
                 if name.is_empty() {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::ExpectedFieldName)
-                            .with_span(self.lowered.module.expr_span(expr_id)),
-                    );
+                    // The parser already diagnosed the missing name after the dot.
                     Ty::error()
                 } else if !completes {
                     Ty::unknown()

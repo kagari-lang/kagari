@@ -759,6 +759,31 @@ pub(crate) struct DiagnosticStore {
    `(start.line, start.character, end.line, end.character, source, code, message)`
    and deduplicated before emitting `textDocument/publishDiagnostics`.
 
+#### Edit invalidation and outgoing clears
+
+A member edit can invalidate a previously nonempty file while an unrelated
+error still exists there. Clearing the editor immediately and restoring the
+error one worker turn later makes its underline blink. Evict invalid facts
+immediately, including during the workspace overlay inspection. For a direct
+`didChange` only, coalesce the **outgoing empty notification** for the
+focused file while a replacement is possible. The publication owner needs
+only a file ID and the first deadline. Do not extend it on successive edits,
+reuse the previous diagnostic payload, or block requests, worker dispatch
+or other files. The event loop wakes at the earlier of diagnostic debounce
+and that deadline and checks after every turn.
+
+Use 40 ms from the first invalidation. This covers the observed 22 ms edit
+in the 300k-line workload with room for scheduling while remaining below
+the 100 ms diagnostics budget. Longer analysis or user debounce can still
+produce a visible clear. Never defer a current nonempty merge. Publish a
+confirmed clean file as soon as every current owner has supplied open
+Sema and any enabled lint. One healthy owner cannot settle a shared file.
+A pending inspection of that same overlay can lead directly to a new
+check. Full discovery, dependency or ownership changes, switching files,
+save, disabling lint and close end the wait. Recompute the live merge
+on expiry or failure without a successor. An empty invalidation remains
+distinct from a current verdict in the trace.
+
 #### Compiler evidence and document versions
 
 The open-file worker and the in-process workspace checker share

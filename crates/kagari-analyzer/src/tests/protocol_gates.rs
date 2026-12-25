@@ -155,6 +155,49 @@ fn late_diagnostic_is_rejected_before_a_new_bucket_exists() {
 }
 
 #[test]
+fn stalled_replacement_expires_without_restamping_or_blocking_the_next_edit() {
+    let workspace = Scratch::new();
+    let before = MarkedSource::new(BEFORE);
+    let after = MarkedSource::new(AFTER);
+    let file = "untitled:deadline.kgr".parse().unwrap();
+    let (held, hold) = Gate::new("replacement blocked before publication");
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[],
+        Hooks {
+            publish_diagnostics: Some(Arc::new(move |update| {
+                if update.client_version() == Some(2) {
+                    hold();
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
+    client.open(&file, 1, &before.text);
+    let old = client.wait_diagnostics(&file, 1);
+    assert!(
+        old.diagnostics
+            .iter()
+            .any(|item| item.message.contains("missing_before"))
+    );
+    client.change(&file, 2, &after.text);
+    held.wait();
+    let expired = client.wait_publication(|p| p.uri == file && p.version == Some(2));
+    assert!(expired.diagnostics.is_empty());
+    client.change(&file, 3, &after.text);
+    client.fence();
+    held.release();
+    let current = client.wait_diagnostics(&file, 3);
+    assert!(
+        current
+            .diagnostics
+            .iter()
+            .any(|item| item.message.contains("missing_after"))
+    );
+    assert_eq!(client.shutdown(), [old, expired, current]);
+}
+
+#[test]
 fn withdrawn_module_delta_cannot_publish_but_retained_module_resolves() {
     let workspace = Scratch::new();
     let consumer = MarkedSource::new(GRAPH_CONSUMER);
@@ -262,14 +305,28 @@ fn withdrawn_module_delta_cannot_publish_but_retained_module_resolves() {
             .is_none()
     );
     let recovered = client.wait_diagnostics(&root_file, 5);
-    let incomplete_member = recovered
-        .diagnostics
-        .iter()
-        .find(|d| d.code == Some(NumberOrString::String("E0031".into())))
-        .expect("missing field name diagnostic");
+    let ranges = |code: &str| {
+        let code = NumberOrString::String(code.into());
+        recovered
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code.as_ref() == Some(&code))
+            .map(|diagnostic| diagnostic.range)
+            .collect::<Vec<_>>()
+    };
+    // Recovery withdrew both module edges. Keep these independent errors
+    // and the unresolved receiver even though the member name is absent.
     assert_eq!(
-        incomplete_member.range,
-        Range::new(Position::new(4, 4), Position::new(4, 10))
+        ranges("E0101"),
+        [
+            Range::new(Position::new(0, 0), Position::new(0, 13)),
+            Range::new(Position::new(1, 0), Position::new(1, 10)),
+            Range::new(Position::new(4, 4), Position::new(4, 9)),
+        ]
+    );
+    assert_eq!(
+        ranges("E0031"),
+        [Range::new(Position::new(5, 0), Position::new(5, 1))]
     );
     client.change(&root_file, 6, GRAPH_WITH_CHILD);
     assert_eq!(
