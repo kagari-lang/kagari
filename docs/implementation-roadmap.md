@@ -4113,25 +4113,50 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the current rule set.
 
-[LSP10–LSP18](lsp-experience-plan.md) are active editor work after LSP09.
-Start with a measured edit sequence in Zed, preserving working member queries
-while fixing scope, ranking, diagnostic noise and accepted edits. The plan
-owns host checks, follow-ups and deferrals. This adds no gate to step 04.
+LSP01–LSP18 passed selected local acceptance. The
+[language server architecture](architecture.md#language-server-foundation)
+owns the implementation contracts. The [LSP guide](lsp-architecture-design.md)
+covers package selections, library sources, editing decisions and the
+[acceptance sequences](lsp-architecture-design.md#editing-sequences).
+See the [release measurements](performance-baseline.md#interactive-editing-and-shared-diagnostics-on-windows)
+for the 300k-line workload, the rotating package control and shared files.
+The remaining editor work adds no gate to step 04.
 
-LSP09 is implemented before step 04. Its [A–E sequence](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export)
-owns the source projection, editor defaults, Host publication, navigation
-and acceptance. LSP01–LSP08 passed local acceptance. The [language server architecture](architecture.md#language-server-foundation)
-owns workspace and interactive query behavior. The [LSP architecture guide](lsp-architecture-design.md#performance-targets-illustrative-budgets-for-a-300k-loc-warm-session)
-owns warm-session budgets and the initial acquisition measurement method. The
-[matched stdio results](performance-baseline.md#lsp06-stdio-at-40k-100k-and-300k-loc-on-windows)
-cover 200, 500, and 1,500 files on Windows. The
-[final confirmation](performance-baseline.md#final-lsp-and-formatter-confirmation-on-windows)
-repeated the 1,500-file workload against the same release used by both editors.
+- **Fresh inputs.** Opening or saving during a full refresh can still
+  stall a request. Measure discovery separately from preparation and
+  duplicate checks in the [compiler pipeline audit](#compiler-pipeline-audit-and-remediation).
+  Preserve overlay precedence, dependency invalidation and cancellation.
+- **Completion and imports.** Without an established destination a
+  completion can still add parentheses. A qualified re-export with no
+  visible short name or direct declaration path can lack a pattern
+  completion or match repair. Qualified symbol search follows written
+  paths and does not expand arbitrary re-exports.
+- **Edits.** Keep conservative qualification or refusal where a strong
+  binding can hide a glob, a pattern could change meaning or a static
+  receiver shares a name with a generic parameter. Narrow these cases
+  using checked targets. Postfix rewrites such as `.if`, `.for`, `.match`,
+  `.val`, `.var` and `.return`, and extraction of variables or functions,
+  need preserved comments, evaluation order, captures and control flow.
+  Unused-import removal must account for re-exports, method lookup and
+  package participation. Nested range formatting and damage before a
+  selection require preservation guarantees from the formatter.
+- **Editor integration.** Linked editing remains open. A Run lens needs
+  an explicit user gesture and a verified package, entry point and working
+  directory. Module qualifiers can have references and rename edits
+  without a Go to Definition destination. Map source-backed namespaces
+  to unambiguous declarations. Keep manifest schema support in the client.
+  Launching Zed 1.33 during extension indexing can require restarting
+  the language server. A signature request can precede the second edit of an
+  auto-import. See the [Zed guide](../editors/zed/README.md#prerequisites)
+  for recovery and the [VS Code guide](../editors/vscode/README.md#language-server-settings)
+  for per-editor behavior.
+
 Full workspace and full editor-tooling CI, clean Linux editor
 installation, the complete syntax-example inventory and broader platform/editor
-matrices remain open. Coordinated trait-method rename and associated-type
-choice fixes require additional language-aware edits. Marketplace publication
-is outside this scope. The [editor guide](../editors/README.md) owns installation
+matrices remain open. Renaming a trait member requires coordinated edits
+to methods, associated types or constants across implementations. Fixes
+for associated type choices also remain open. Marketplace publication is
+outside this scope. The [editor guide](../editors/README.md) owns installation
 and host checks for the VSIX and staged Zed extension. Both packages now
 include the [shared file icons](../editors/README.md#file-icons). The flame
 uses deep orange on light or unknown backgrounds and gold on dark ones.

@@ -56,6 +56,21 @@ inference is independent of that annotation. With editor inlay hints enabled,
 hover a type component for its navigation target. A hint may stay readable
 even when the analyzer cannot safely insert the type.
 
+## Quick fixes and navigation
+
+Open **Quick Fix** on an incomplete constructor or match to fill missing
+fields or add uncovered arms. The analyzer uses a matching local when
+possible. Actions marked **with TODOs** insert `__todo` where you need to
+supply a value. Replace each placeholder to finish the edit. Fixes for
+unused bindings preserve the initializer.
+
+Use **Go to Implementation** on a type or its alias for the written
+blocks and derive sites. **Show Type Hierarchy** follows a binding's
+inferred type. For workspace symbol search, try `Item::len` or a longer
+path such as `my_app::model::Item::len`. The qualifier follows declaration
+paths and written implementation receivers. A re-export can have a
+different path. Search for the last name alone if needed.
+
 ## Semantic highlighting
 
 Themes can style `*.mutable:kagari` for names declared with `var`,
@@ -83,8 +98,10 @@ correct `kagari.server.path`. The extension starts a fresh client on that
 change. The same window can stay open.
 
 Accepting a call with argument placeholders opens parameter hints when
-`editor.parameterHints.enabled` is on. Existing calls, function-value
-positions and imports keep the bare name.
+`editor.parameterHints.enabled` is on. Existing calls, imports and known
+function-value positions keep the bare name. This includes a callback in
+a typed tuple, array or closure result. If the destination is unknown, the
+server can still offer a call.
 
 For TCP debugging, start the analyzer with
 `kagari-analyzer --listen 127.0.0.1:9257` and set `kagari.server.debugTcpAddress`

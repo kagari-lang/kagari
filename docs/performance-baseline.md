@@ -18731,6 +18731,123 @@ The changed 512-function route required 271,009 allocation requests after
 analyzer's peak working set. Each row uses the baseline collected in the same
 alternating trial as its candidate.
 
+## Interactive editing and shared diagnostics on Windows
+
+Source `54dc73cdb`, Windows 10 19045 x64, i7-10700F (16 logical
+processors), rustc 1.100.1 MSVC. The warm rebuild with
+`cargo build --locked --release -p kagari-analyzer --bin kagari-analyzer`
+reused unchanged dependencies and took 174 s with Fat LTO, default
+features and default build parallelism.
+The tested executable has SHA-256
+`0993531f964668c50f2156953c6c823521aa170c628029d911faa2868a7453ff`.
+Build and input generation are excluded. Each server started fresh, with
+one check thread and zero debounce. Disk caches were uncontrolled.
+The [stdio workloads](frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio)
+measure server and transport, excluding editor display. Timings are
+individual runs. They do not isolate the effects of any one change.
+
+### Body edits
+
+The 12-package workload had 1,500 files, 300,000 lines and 4,817,916
+UTF-8 bytes. Workspace acquisition took 1,362 ms including 1,167 ms of
+discovery and 168 ms of lexical indexing. First open subsequently took
+486 ms to publication, including 23 ms of diagnostic computation.
+Peak working set was 409 MiB. After two warmups per method, the runner
+took 20 samples per method. It deleted `length` from `items.length` for
+completion and alternated two valid fields for the other three queries.
+The earlier `aa502537e` run used the cold input count for unchanged files
+skipped by Sema. The current runner reports projections and accesses
+separately. Both runs checked the actual answers.
+
+| p95 in ms | Before | Current | Current server time including wait |
+| --- | ---: | ---: | ---: |
+| Edit to completion | 21.68 | 19.40 | 19.17 |
+| Edit to hover | 1.88 | 1.13 | 0.87 |
+| Edit to definition | 1.54 | 0.97 | 0.82 |
+| Edit to signature help | 1.45 | 1.01 | 0.83 |
+| Edit to E0031 | 21.63 | 19.47 | |
+| Confirmed repair, upper bound | | 26.85 | |
+
+Every measured edit kept 302 projected inputs with one parse miss and
+zero evictions, full discoveries or disk probes. Across the 80 edits
+p95 was 0.033 ms for ingestion, 0.168 ms for overlay inspection, 0.004 ms
+for projection assembly, 0.044 ms for the semantic queue and 0.049 ms
+for the diagnostic queue. Preparation reached 9.58 ms p95 for a broken
+member and at most 0.46 ms p95 for each valid-edit method. Diagnostic
+computation on the broken member took 10.26 ms p95. Overlapping intervals
+and independently computed percentiles are not additive. The separate
+500-file rotation through all twelve packages twice recorded zero
+untouched-file misses and zero full discoveries.
+
+Warm references, implementation and workspace symbol p95 were 0.96, 0.17
+and 1.20 ms. With the same project in a separate session, after two
+warmups and 20 queries per spelling, `p05::part_092::acu` returned one
+location at 1.34 ms p95, `part_092::` twelve at 1.64 ms, `len` 21 at
+6.85 ms and `accumulate` 200 at 3.40 ms. All 20 cancellation probes
+cancelled references, with 0.18 ms p95 to reply.
+
+**Fresh inputs still cost time.** A save and 12-context workspace check
+took 1,061 ms. Of 20 overlapping hover requests, the first took 249 ms,
+including a 233 ms root discovery. The other 19 took at most 0.32 ms.
+Opening the provider for the resolve setup also overlapped a 232 ms
+discovery and its first completion took 271 ms on the server. Subsequent
+documentation resolve took 0.13 ms p95. Keep these refresh costs separate
+from the [warm budgets](lsp-architecture-design.md#performance-targets-illustrative-budgets-for-a-300k-loc-warm-session).
+
+### Private and shared files
+
+Use the [shared rules fixture](../crates/kagari-analyzer/tests/fixtures/lsp/context-shared-rules.kgr)
+as `../rules.kgr` for a package with the [missing backend](../crates/kagari-analyzer/tests/fixtures/lsp/context-rules-backend-missing.kgr).
+Then share it with a second root binding the same alias to the
+[healthy backend](../crates/kagari-analyzer/tests/fixtures/lsp/context-rules-backend-healthy.kgr).
+Reverse the workspace folder order for a third session. Put
+`pub fn answer() -> i32 { 4 }` in the adjacent `witness.kgr`.
+Start clean and alternate restoring and removing `backend::verify();`.
+Send definition on `answer` with each change and check its exact target.
+Keep the first four edits as warmups, then 20 broken and 20 clean edits
+per session. Verify both owner completions in the trace before advancing
+a shared document.
+
+| Broken edit, p95 ms | Max preparation queue | All views ready | Max open check | Definition on wire | First error on wire | Clean edit to empty on wire |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single owner | 0.04 | 3.10 | 8.89 | 12.36 | 12.31 | 11.12 |
+| Healthy owner first | 2.47 | 6.37 | 7.57 | 17.76 | 17.80 | 19.01 |
+| Missing backend first | 2.59 | 5.60 | 7.47 | 17.58 | 10.39 | 17.77 |
+
+The preparation and check maxima are per edit across owners. View readiness
+starts at ingestion and wire times start at send. Ingestion and the open
+queue stayed below 0.06 ms p95 in all six groups. All 132 edits including
+warmups published exactly once for their version, with E0101 on broken
+edits and an empty list on repair. The missing-backend-first startup
+superseded one lexical index task. No stale diagnostic or definition
+reached the client.
+
+### Editor controls
+
+The timings above stop at the protocol boundary. The same binary ran
+the [editing sequences](lsp-architecture-design.md#editing-sequences)
+in separate native profiles. Zed 1.33.0 used the extracted Windows
+bundle after extension indexing. VS Code 1.151.1 ran the extension
+host suite in development mode and with the installed VSIX. The
+interactive VS Code probes used an isolated build of the same sources.
+
+In both editors explicit and automatic completion while typing `fe`
+then `fet` produced one import and `fetch_user(1)` after filling the
+argument. Both prefixes triggered requests. Go to Definition and Back
+reached the declaration and caller. Two undo steps restored `fet`
+without the import. Redo restored the completed call.
+
+Each settled member edit retained the independent E0229 until its own
+repair. Saving in Zed sent an empty list followed 1 ms later by E0229
+for the same document version. The [outgoing clear policy](lsp-architecture-design.md#edit-invalidation-and-outgoing-clears)
+applies to direct edits. A save ends the wait. The protocol trace does
+not measure whether Zed displayed the intermediate clear.
+
+Completing `n::` in a tuple expecting a function value inserted
+`identity` without invoking it. In a nested pattern with a sibling
+`amount`, accepting the field inserted `amount: _`. Completing an empty
+label before `: value` preserved the existing operand and colon.
+
 ## Incremental reload and tiered startup
 
 Compare the H0 whole-program path (`688ad383c`, executable baseline

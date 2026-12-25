@@ -60,6 +60,18 @@ or **Remove type annotation** when the initializer determines the type
 independently. A readable type hint can remain available when an edit
 would change inference.
 
+On an incomplete constructor or match, **Code Actions** can fill missing
+fields or add uncovered arms. For example, with a matching local `x`,
+`Point {}` can become `Point { x, y: __todo }`. Actions marked **with
+TODOs** leave each `__todo` unresolved until you replace it. Unused
+local fixes keep the initializer and can rename the binding with a leading
+underscore when safe.
+
+Use **Go to Implementation** on a type or its alias to see inherent and
+trait implementations, including the source of a derive. The results
+include specializations of the same outer type. **Go to Definition**
+on a function passed as a value follows that function.
+
 **Format** uses project `[format]` settings from `Kagari.tools.toml` and Zed's
 indentation style and tab size. Set `format.maxWidth` in the language server's
 `settings` object if you need to override the project width. Tree-sitter indent

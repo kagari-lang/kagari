@@ -2269,15 +2269,14 @@ presentation live here, while Sema shares semantic member eligibility. No
 HIR/Sema/compiler/SDK production dependency points back to analyzer. See the
 [query contract](architecture/hir.md#editor-query-views-and-indexes).
 
-The binary defaults to stdio; TCP listen/connect are restricted to loopback.
+The binary defaults to stdio. TCP listen/connect are restricted to loopback.
 Stdout contains only LSP frames and trace goes to stderr or a designated file.
 It supports ordered UTF-16 incremental synchronization and complete replacements,
-open-file push diagnostics and lint, definition,
-type definition, document highlights, hover, signature help, completion and resolve,
-document symbols, folding and selection ranges, whole-file and range formatting, and live
-workspace-folder and configuration updates. The [editor guide](../editors/README.md#language-server)
-owns launch options; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
-owns deferred features, editor integration, and pending CI.
+open-file push diagnostics and lint, completion, navigation, code actions,
+selection ranges, whole-file and range formatting, and live workspace-folder
+and configuration updates. See the [query and publication design](lsp-architecture-design.md),
+[editor guide](../editors/README.md#language-server) and
+[remaining work](implementation-roadmap.md#toolchain-distribution-and-modes).
 
 The library depends on Sema, HIR, syntax and source, not SDK/runtime execution.
 The LSP main loop exclusively writes the shared physical `SourceDatabase`, per-root
@@ -2335,6 +2334,15 @@ Sema and optional `kagari-lint` contributions by context, and rejects mismatched
 run, context or buffer versions. Lint checks only the selected open files and
 inherits policy from the ancestor declarations. `kagari.lintEnabled` defaults
 to true and can change during a session.
+
+A direct edit invalidates stale diagnostics immediately. To avoid blinking
+underlines, [publication](lsp-architecture-design.md#edit-invalidation-and-outgoing-clears)
+can hold an outgoing empty notification for up to 40 ms from the first
+invalidation of the focused file. Later edits cannot extend the deadline.
+Publish current errors as they arrive. Confirm a clean file only after all
+current owners have supplied their open analysis and enabled lint. Closing
+the file, changing ownership or starting fresh discovery ends the wait.
+
 Closing a buffer reveals any retained base without mutating older snapshots. Client
 versions can advance even when bytes, and hence source revisions, are unchanged.
 Each notification applies its edits in order to a temporary buffer before publishing
@@ -2345,16 +2353,29 @@ The lexical index updates physical-file summaries on a background worker.
 Its identifier and alias postings narrow cross-file lookups. Semantic references
 and refactorings confirm each site in the retained consumer views, including
 downstream package selections. An incomplete index falls back to checking the
-eligible scope. Workspace symbols use the syntax outlines without preparing
-semantic views. Auto-import actions resolve qualified paths with module
-visibility and both name namespaces checked before inserting a `use`.
+eligible scope. Document outlines include source signatures. Adjacent
+imports can fold together. Workspace symbols match package, module and
+written receiver paths in syntax outlines without preparing semantic
+views. Project matches precede dependencies and libraries. Read-only
+library files can lead back to callers in consuming projects.
 
-Completion classifies the cursor from the retained physical syntax and uses
-the current module's names and checked body or signature facts. It supports
-lexical and qualified names, receiver members, field keys, missing trait impl
-members and registered attributes. The latter two use the same stub and lint
-contracts as code actions. Local and member lists allow client-side matching.
-Auto-import matches reachable spellings case-insensitively. Lexical postings
+Definition, references and rename keep declaration identity through aliases
+and alternative patterns. A rename checks affected spellings, including
+unaliased import leaves, glob readers, generic parameters and implicit
+pattern bindings. A single named `use` can introduce both a type and a
+value. Completion and quick fixes share the [conflict checks](../crates/kagari-analyzer/src/ide/imports/conflicts.rs)
+with rename. Where an import could change an existing binding, qualify
+the new reference if that path resolves to the intended target.
+
+Completion uses the retained physical syntax to distinguish a new name
+from a use, including at an incomplete initializer or missing closing brace.
+The cursor selects a logical module, then the required signature or body.
+Checked destinations guide field shorthand, patterns, closures, tuple
+constructors and member calls. Missing trait methods can carry an anonymous
+trait import when receiver lookup agrees. External module names come from
+approved package directories and overlays. Local and member lists allow
+client-side matching. Auto-import matches reachable spellings by prefix,
+substring and, from three characters, ordered subsequence. Lexical postings
 exclude only semantic sources they cover at the selected physical revision.
 The response defers empty-prefix auto-imports and limits published import items
 after all owning views agree. This limit does not apply to program validity.
@@ -2374,15 +2395,19 @@ range and reads the checked method's Core documentation on demand.
 The authored syntax query stays separate. There is no editable generated body.
 
 The initial completion response includes checked type or signature detail
-where available. Fixed sorting tiers give priority to the known destination
-type, local candidates and the active scope. Markdown is resolved on demand.
+where available. A matching parameter or field name breaks ties between
+suitable values. Unknown types retain ordinary scope ranking. Markdown
+is resolved on demand.
 Resolve authenticates the issued target and edits without rebuilding candidate
 lists. Both completion replies and Resolve replies check the document revision
 and owning views before publishing their edits. When supported
 by the client, `kagari.completion.callableSnippets` controls adding parentheses
-at callable sites. The default is `addParentheses`. The value `none`, an
-already-written argument list, and known function-value or import positions
-use plain text.
+at callable sites. The default is `addParentheses`. The optional
+`fillArguments` mode provides a tab stop per agreed argument. The value
+`none`, an existing argument list, and known function-value or import
+positions keep the bare name. Templates respect the syntax slot and
+surrounding punctuation. Postfix `.await` requires a checked awaitable
+receiver in an async context.
 
 The workspace check lane runs on save, manifest or lock change, and
 `kagari/runCheck`. It pins context generations separately from open-file
@@ -2394,9 +2419,17 @@ their run status.
 
 Semantic token clients negotiate a stable legend at initialization. The server
 issues full or viewport results and computes deltas in units of the flat LSP
-integer array. Token history belongs to the open document lifetime. Call
-hierarchy reads checked call sites, including protocol dispatch. Type hierarchy
-reads checked trait and implementation relations. Ranged inlay hints use
+integer array. Token history belongs to the open document lifetime.
+Negotiated modifiers distinguish mutable names, actual writes and
+library declarations. Unused-name diagnostics dim just the name on
+clients supporting the tag.
+
+Call hierarchy reads checked call sites, including protocol dispatch.
+Type definition and type hierarchy share the selected name's nominal
+type. Implementation lookup on a concrete type or transparent alias
+includes written blocks and derive sites for that type constructor.
+It does not filter specializations by the queried type arguments.
+Ranged inlay hints use
 selected-body facts. Parameter labels share checked calls with signature
 help and hover. Disable them independently with
 `kagari.inlayHints.parameterNames`. Hover reads existing constant values
@@ -2408,6 +2441,15 @@ remove a local type annotation and the negotiated `inlayHint/resolve`
 insertion use the same inference and source spelling checks. CodeLens
 counts are enabled independently through `kagari.codeLens.references` and
 `kagari.codeLens.implementations` in the server configuration.
+
+[Code actions](lsp-architecture-design.md#compiler-evidence-and-document-versions)
+use diagnostic evidence or a checked selection. Unused-name repairs keep
+initializers. Mutability edits require a confirmed local binding. Missing
+fields and match arms reuse constructor and coverage facts. An edit that
+needs a user-supplied expression is marked **with TODOs**, uses an
+unresolved placeholder and cannot be preferred. Resolve checks the issued
+action against its dispatch snapshot. Versioned edits retain the captured
+document versions so the client can reject a stale edit.
 
 Only `kagari` documents are accepted. Invalid lifecycle requests return protocol
 errors; invalid notifications are logged without responses or partial document
