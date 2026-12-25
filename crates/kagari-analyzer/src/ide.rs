@@ -1,5 +1,6 @@
 //! Protocol-neutral editor feature queries over syntax or an exact semantic view.
 
+mod annotations;
 pub mod code_actions;
 pub mod code_lens;
 pub mod completion;

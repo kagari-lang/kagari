@@ -19,6 +19,7 @@ fn only_visible_inferred_binding_closure_and_chain_sites_get_type_hints() {
     let view = SemanticDb::default().snapshot(project, &cancel).unwrap();
     let types = HintKinds {
         parameter_names: false,
+        annotation_edits: false,
         binding_types: true,
         closure_parameter_types: true,
         chained_types: true,
@@ -31,7 +32,7 @@ fn only_visible_inferred_binding_closure_and_chain_sites_get_type_hints() {
         (after("val output"), "i32"),
         (after("apply('😀', |value"), "Sample"),
         (after("val chained"), "i32"),
-        (after("val chained = make()"), "Sample"),
+        (after("val chained =\n        make()"), "Sample"),
         (after(".wrap()"), "Sample"),
     ];
     assert_eq!(
@@ -44,7 +45,11 @@ fn only_visible_inferred_binding_closure_and_chain_sites_get_type_hints() {
     let declaration = INPUT.find("Sample").unwrap();
     let location = input.span(Span::new(declaration, declaration + "Sample".len()));
     for hint in result.iter().filter(|hint| hint.label == "Sample") {
-        assert_eq!(hint.location, location);
+        let [link] = hint.links.as_slice() else {
+            panic!("expected one Sample link")
+        };
+        assert_eq!(Some(link.location), location);
+        assert_eq!(link.range, Span::new(0, "Sample".len()));
     }
 
     let clipped = hints(
@@ -66,6 +71,7 @@ fn argument_labels_follow_checked_calls_without_shifting_across_missing_argument
     const CALLS: &str = include_str!("../../../tests/fixtures/lsp/presentation-arguments.kgr");
     let options = HintKinds {
         parameter_names: true,
+        annotation_edits: false,
         binding_types: false,
         closure_parameter_types: false,
         chained_types: false,

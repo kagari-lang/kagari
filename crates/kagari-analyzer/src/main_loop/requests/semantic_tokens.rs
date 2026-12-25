@@ -2,30 +2,18 @@
 
 use crate::{
     handlers::semantic_tokens::{TokenRequest, TokenResult},
-    main_loop::{Event, MainLoop},
-    state::{ContextKey, ContextVersion},
+    main_loop::{Event, MainLoop, requests::DocumentStamp},
 };
 use kagari_sema::db::ProjectView;
-use kagari_source::{
-    identity::{FileId, Revision},
-    source::SourceFile,
-};
+use kagari_source::source::SourceFile;
 use lsp_server::{ErrorCode, RequestId, Response};
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 pub(in crate::main_loop) struct TokenReply {
     id: RequestId,
     serial: u64,
-    stamp: TokenStamp,
+    stamp: DocumentStamp,
     result: Result<TokenResult, String>,
-}
-
-#[derive(PartialEq, Eq)]
-struct TokenStamp {
-    file: FileId,
-    revision: Revision,
-    open: Option<(u64, i32)>,
-    contexts: BTreeMap<ContextKey, ContextVersion>,
 }
 
 impl MainLoop<'_> {
@@ -37,7 +25,7 @@ impl MainLoop<'_> {
         views: Vec<Arc<ProjectView>>,
         cache: Option<&'static str>,
     ) {
-        let stamp = self.token_stamp(&input);
+        let stamp = self.document_stamp(&input);
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
         let serial = active.serial;
@@ -96,7 +84,7 @@ impl MainLoop<'_> {
             .sources
             .file(reply.stamp.file)
             .or_else(|| self.text.libraries.get(&reply.stamp.file))
-            .is_none_or(|live| self.token_stamp(live) != reply.stamp)
+            .is_none_or(|live| self.document_stamp(live) != reply.stamp)
         {
             self.respond(Response::new_err(
                 reply.id,
@@ -115,22 +103,5 @@ impl MainLoop<'_> {
             Err(error) => Response::new_err(reply.id, ErrorCode::RequestFailed as i32, error),
         };
         self.respond(response);
-    }
-
-    fn token_stamp(&self, file: &SourceFile) -> TokenStamp {
-        TokenStamp {
-            file: file.id(),
-            revision: file.revision(),
-            open: self
-                .text
-                .open
-                .get(&file.id())
-                .map(|open| (open.epoch, open.version)),
-            contexts: self
-                .context_keys(file)
-                .into_iter()
-                .filter_map(|key| Some((key.clone(), self.live_version(&key)?)))
-                .collect(),
-        }
     }
 }

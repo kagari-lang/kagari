@@ -1,7 +1,7 @@
 //! Detached discovery for a registry of independent workspace roots.
 
 use super::{
-    ProjectionError,
+    ProjectionError, declaration_path,
     local::{PackageGraph, SourceCapture},
     project::{
         Declarations, ExportInputs, Projection, absolute_key, capture_project, check_cancel,
@@ -16,7 +16,6 @@ use kagari_package::{
     modules::{ModuleDeclarations, ModuleLimits, SourceInput},
 };
 use kagari_source::{
-    declaration_tree::profile,
     identity::FileId,
     source::SourceFile,
     source_database::{SourceDatabase, SourceSnapshot, normalize_source_name},
@@ -364,10 +363,7 @@ impl CommittedProjectGraph {
         else {
             return false;
         };
-        normalize_source_name(name).is_ok_and(|name| {
-            Path::new(&name).starts_with(&directory)
-                || Path::new(&name) == profile::path(Path::new(&directory))
-        })
+        normalize_source_name(name).is_ok_and(|name| declaration_path(directory, name))
     }
 
     /// Assemble an immutable context from a matching shared physical snapshot. Package

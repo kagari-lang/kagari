@@ -6,7 +6,10 @@ mod trait_members;
 
 use crate::{
     AnalyzerQueries,
-    ide::imports::{self, ImportQuery, SourceEdit},
+    ide::{
+        annotations,
+        imports::{self, ImportQuery, SourceEdit},
+    },
     lexical_index::LexicalIndex,
 };
 use kagari_base::{
@@ -28,6 +31,27 @@ pub struct EditPlan {
     pub title: String,
     pub edits: Vec<SourceEdit>,
     pub target: Option<(DefinitionId, FileSpan)>,
+}
+
+/// Add or remove an annotation only for a binding with independent inference.
+pub fn annotation(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    Ok(
+        annotations::at(view, source, selection, cancel)?.map(|edit| EditPlan {
+            title: if edit.text.is_empty() {
+                "Remove type annotation"
+            } else {
+                "Add type annotation"
+            }
+            .into(),
+            edits: vec![edit],
+            target: None,
+        }),
+    )
 }
 
 /// Suggests edits supported by an exact Sema diagnostic and source range.

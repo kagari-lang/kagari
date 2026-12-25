@@ -42,6 +42,7 @@ struct ActionQuery {
     compiler: Vec<Trigger>,
     lints: Vec<Trigger>,
     organize: bool,
+    annotation: bool,
 }
 
 // Resolve needs only these selectors. Recompute evidence from the current view
@@ -63,6 +64,10 @@ pub(crate) fn run(
         range: params.range,
         compiler: Vec::new(),
         lints: Vec::new(),
+        annotation: only.is_empty()
+            || only
+                .iter()
+                .any(|kind| matches!(kind.as_str(), "refactor" | "refactor.rewrite")),
         organize: only
             .iter()
             .any(|kind| matches!(kind.as_str(), "source" | "source.organizeImports")),
@@ -162,6 +167,16 @@ fn collect(
     for view in request.views {
         poll(cancel)?;
         let mut next = Vec::new();
+        if query.annotation
+            && let Some(plan) = code_actions::annotation(view, input, Span::new(at, end), cancel)
+                .map_err(|error| error.to_string())?
+        {
+            next.push(Candidate::indexed(
+                input,
+                CodeActionKind::REFACTOR_REWRITE,
+                plan,
+            ));
+        }
         if query.organize {
             let mut edits = Vec::new();
             for module in view.modules() {

@@ -3,7 +3,7 @@
 mod render;
 
 use crate::{
-    handlers::{RequestInput, lifecycle::CompletionDocs},
+    handlers::{RESOLVE_STAMPS, RequestInput, lifecycle::CompletionDocs},
     language::{offset, range},
     protocol::source_uri,
     state::{CallableSnippets, ContextVersion},
@@ -38,14 +38,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, to_value};
 use std::{
     collections::BTreeMap,
-    hash::{BuildHasher, Hash, Hasher, RandomState},
+    hash::{BuildHasher, Hash, Hasher},
     slice,
-    sync::LazyLock,
 };
 
-// Authenticate the issued target and edit against the live owners, without
-// retaining a candidate list or exposing an analysis-local declaration slot.
-static RESOLVE_STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 const DISPLAYED_DISCOVERIES: usize = 64;
 
 #[derive(Deserialize, Serialize)]
@@ -757,6 +753,7 @@ mod tests {
             client: Default::default(),
             workspace: None,
             inlay_hints: Default::default(),
+            hint_stamp: None,
             code_lens: Default::default(),
             completion: Default::default(),
             format: None,

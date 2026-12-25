@@ -369,11 +369,25 @@ impl HirNodes {
 
     /// Decodes statements in owner order, then in allocation order within the owner.
     pub fn statements(&self) -> impl Iterator<Item = (StmtId, StmtView)> {
-        self.bodies().flat_map(move |(owner, body)| {
-            body.stmts.iter().enumerate().map(move |(index, node)| {
-                let id = StmtId::new(self.arena, HirOwner::Body(owner), index);
-                (id, self.stmt_view(id, node))
-            })
+        self.bodies()
+            .flat_map(move |(owner, body)| self.statement_views(owner, body))
+    }
+
+    /// Visits only the statements of a selected body, including its closures.
+    pub fn body_statements(&self, owner: BodyOwner) -> impl Iterator<Item = (StmtId, StmtView)> {
+        self.entry(owner)
+            .into_iter()
+            .flat_map(move |entry| self.statement_views(owner, &entry.body))
+    }
+
+    fn statement_views<'a>(
+        &'a self,
+        owner: BodyOwner,
+        body: &'a Body,
+    ) -> impl Iterator<Item = (StmtId, StmtView)> + 'a {
+        body.stmts.iter().enumerate().map(move |(index, node)| {
+            let id = StmtId::new(self.arena, HirOwner::Body(owner), index);
+            (id, self.stmt_view(id, node))
         })
     }
 

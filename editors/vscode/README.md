@@ -49,6 +49,13 @@ color theme. Selecting **Kagari** replaces the active file icon theme.
 Other themes can also display the source flame if they use VS Code's
 language icons. Installing the extension leaves the current theme selected.
 
+## Type annotations
+
+Use **Refactor...** on a `val` or `var` name to add or remove its type when
+inference is independent of that annotation. With editor inlay hints enabled,
+hover a type component for its navigation target. A hint may stay readable
+even when the analyzer cannot safely insert the type.
+
 ## Language server settings
 
 | Setting | Behavior |

@@ -16,6 +16,7 @@ mod tests;
 pub mod validation;
 
 use crate::{
+    language::constructors::NativeTypeConstructor,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{binder::BinderOwner, substitution::TypeSubstitution},
@@ -31,6 +32,15 @@ use std::{
     hash::{BuildHasher, Hash, Hasher, RandomState},
     sync::{Arc, OnceLock},
 };
+
+/// Semantic target of a name in a rendered type. A native constructor
+/// requires a corresponding public declaration in the requesting project.
+#[derive(Debug, Clone, Copy)]
+pub enum DisplayTarget<'a> {
+    Definition(&'a DefinitionId),
+    Parameter(&'a GenericParam),
+    Native(NativeTypeConstructor),
+}
 
 /// Semantic types preserve nominal identity and container arguments.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

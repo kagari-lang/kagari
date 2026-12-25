@@ -75,6 +75,7 @@ impl Example {
             },
             workspace: Some(&self.workspace),
             inlay_hints: Default::default(),
+            hint_stamp: None,
             code_lens: Default::default(),
             completion: Default::default(),
             format: None,

@@ -7,7 +7,12 @@ mod tests;
 use self::sites::{Argument, Subjects};
 use crate::{
     file::{FileQueries, SelectedBody},
-    ide::signature::semantic,
+    ide::{
+        annotations,
+        imports::SourceEdit,
+        signature::semantic,
+        visibility::{hidden_types, redacted},
+    },
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::hir::{
@@ -22,23 +27,32 @@ use kagari_sema::{
     resolver::resolved::ResolvedName,
 };
 use kagari_source::{identity::FileSpan, source::SourceFile};
-use kagari_types::ty::{Ty, TyKind};
+use kagari_types::ty::{DisplayTarget, Ty};
 use std::collections::BTreeMap;
 
 /// Presentation options independent of the request transport.
 #[derive(Debug, Clone, Copy)]
 pub struct HintKinds {
+    pub annotation_edits: bool,
     pub parameter_names: bool,
     pub binding_types: bool,
     pub closure_parameter_types: bool,
     pub chained_types: bool,
 }
 
-/// Whether to prefix a call argument or suffix an expression or binding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A prefix parameter name or an inferred type, with its original
+/// identity for agreement between projects.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HintKind {
-    Type,
+    Type(Ty),
     Parameter,
+}
+
+/// A named component of the unprefixed label and its checked source target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeLink {
+    pub range: Span,
+    pub location: FileSpan,
 }
 
 /// A checked name or inferred type at a physical byte position.
@@ -47,7 +61,13 @@ pub struct Hint {
     pub offset: usize,
     pub kind: HintKind,
     pub label: String,
-    pub location: Option<FileSpan>,
+    pub links: Vec<TypeLink>,
+    pub annotation: Option<SourceEdit>,
+}
+
+enum Subject {
+    Parameter(String),
+    Type(Ty, Option<SourceEdit>),
 }
 
 /// Computes inlay hints in a half-open physical viewport. Only syntax overlapping
@@ -88,6 +108,7 @@ pub fn hints(
         if subjects.is_empty() {
             continue;
         }
+        let mut pending = BTreeMap::new();
         for (item, owner) in body_declarations(module) {
             cancel.check()?;
             let Some(site) = module.lowered().module.item_site(item).name else {
@@ -102,12 +123,52 @@ pub fn hints(
                     &body.queries(cancel),
                     viewport,
                     &subjects,
-                    &mut output,
+                    kinds.annotation_edits,
+                    &mut pending,
                     cancel,
                 )?;
             }
         }
+        let types = pending.values().filter_map(|subject| match subject {
+            Subject::Type(ty, _) => Some(ty),
+            _ => None,
+        });
+        let hidden = hidden_types(module, types, cancel)?;
+        for (offset, subject) in pending {
+            cancel.check()?;
+            let hint = match subject {
+                Subject::Parameter(label) => Hint {
+                    offset,
+                    kind: HintKind::Parameter,
+                    label,
+                    links: vec![],
+                    annotation: None,
+                },
+                Subject::Type(ty, annotation) => {
+                    let display = redacted(&ty, &hidden);
+                    let mut links = Vec::new();
+                    let label = display.display_with_names(
+                        &|p| module.declarations().binder_name(p),
+                        |range, target| {
+                            if let Some(location) = location(view, module, target, cancel) {
+                                links.push(TypeLink { range, location });
+                            }
+                        },
+                    );
+                    let annotation = annotation.filter(|_| display == ty);
+                    Hint {
+                        offset,
+                        kind: HintKind::Type(ty),
+                        label,
+                        links,
+                        annotation,
+                    }
+                }
+            };
+            output.insert(offset, hint);
+        }
     }
+    cancel.check()?;
     Ok(output.into_values().collect())
 }
 
@@ -138,13 +199,19 @@ fn collect(
     file: &FileQueries<'_>,
     viewport: Span,
     subjects: &Subjects,
-    output: &mut BTreeMap<usize, Hint>,
+    annotation_edits: bool,
+    output: &mut BTreeMap<usize, Subject>,
     cancel: &CancellationToken,
 ) -> Result<(), AnalysisError> {
     let facts = file.facts();
     let module = &facts.lowered.module;
     let owner = file.body_owner().expect("selected body");
     let types = facts.typed.type_table();
+    let mut edits = if annotation_edits && !subjects.bindings.is_empty() {
+        annotations::for_body(view, file, &subjects.bindings, cancel)?
+    } else {
+        BTreeMap::new()
+    };
     if !subjects.bindings.is_empty() || !subjects.closure_parameters.is_empty() {
         for (local, span) in module.nodes.body_local_sites(owner) {
             cancel.check()?;
@@ -152,9 +219,9 @@ fn collect(
                 && subjects.includes_local(span)
                 && facts.names.binding(&ResolvedName::Local(local)).is_some()
                 && let Some(ty) = types.local_type(local)
-                && let Some(hint) = label(view, file, span.end, &ty)
+                && !ty.is_unresolved()
             {
-                output.insert(hint.offset, hint);
+                output.insert(span.end, Subject::Type(ty, edits.remove(&span.end)));
             }
         }
     }
@@ -166,9 +233,9 @@ fn collect(
         let site = (span.start, span.end);
         if subjects.receivers.contains(&site)
             && let Some(ty) = types.expr_type(expr)
-            && let Some(hint) = label(view, file, span.end, &ty)
+            && !ty.is_unresolved()
         {
-            output.insert(hint.offset, hint);
+            output.insert(span.end, Subject::Type(ty, None));
         }
         if let Some(visible) = subjects.calls.get(&site) {
             arguments(file, expr, visible, output, cancel)?;
@@ -181,7 +248,7 @@ fn arguments(
     file: &FileQueries<'_>,
     expr: ExprId,
     visible: &[Argument],
-    output: &mut BTreeMap<usize, Hint>,
+    output: &mut BTreeMap<usize, Subject>,
     cancel: &CancellationToken,
 ) -> Result<(), AnalysisError> {
     let module = &file.facts().lowered.module;
@@ -222,15 +289,7 @@ fn arguments(
             {
                 continue;
             }
-            output.insert(
-                offset,
-                Hint {
-                    offset,
-                    kind: HintKind::Parameter,
-                    label: name.into(),
-                    location: None,
-                },
-            );
+            output.insert(offset, Subject::Parameter(name.to_owned()));
         }
         Ok::<_, AnalysisError>(())
     })?
@@ -238,44 +297,27 @@ fn arguments(
     Ok(())
 }
 
-fn label(view: &ProjectView, file: &FileQueries<'_>, offset: usize, ty: &Ty) -> Option<Hint> {
-    if ty.is_unresolved() {
-        return None;
-    }
-    let id = match ty.kind() {
-        TyKind::Host(ty)
-        | TyKind::Struct(ty)
-        | TyKind::ValueStruct(ty)
-        | TyKind::NativeObject(ty)
-        | TyKind::Enum(ty)
-        | TyKind::Trait(ty) => Some(DeclarationId::Definition(ty.declaration.clone())),
-        TyKind::SelfType(id) | TyKind::Projection { member: id, .. } => {
-            Some(DeclarationId::Definition(id.clone()))
+fn location(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    target: DisplayTarget<'_>,
+    cancel: &CancellationToken,
+) -> Option<FileSpan> {
+    let id = match target {
+        DisplayTarget::Definition(id) => DeclarationId::Definition(id.clone()),
+        DisplayTarget::Native(family) => {
+            let id = family.declaration();
+            module
+                .names()
+                .catalog
+                .language_native_source(&id, cancel)
+                .ok()??;
+            DeclarationId::Definition(id)
         }
-        TyKind::Parameter(parameter) => {
-            parameter
-                .owner
-                .authored()
-                .map(|owner| DeclarationId::GenericParameter {
-                    owner: owner.clone(),
-                    position: parameter.position,
-                })
-        }
-        _ => None,
+        DisplayTarget::Parameter(p) => DeclarationId::GenericParameter {
+            owner: p.owner.authored()?.clone(),
+            position: p.position,
+        },
     };
-    let location = id
-        .as_ref()
-        .and_then(|id| {
-            file.facts()
-                .declarations
-                .get(id)
-                .or_else(|| view.declaration(id))
-        })
-        .map(|declaration| declaration.origin);
-    Some(Hint {
-        offset,
-        kind: HintKind::Type,
-        label: file.facts().declarations.display_type(ty),
-        location,
-    })
+    view.declaration(&id)?.source_location()
 }

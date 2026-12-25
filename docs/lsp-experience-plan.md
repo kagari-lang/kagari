@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP14 have completed independent review.
-LSP15 has reached compound type hints and annotation edits. The first milestone is a complete
+LSP15 continues with diagnostic tags and semantic modifiers. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -636,6 +636,51 @@ inaccessible names. Focused tests passed for 31 analyzer library cases,
 four protocol cases and three HIR cases. Both editor suites passed
 (26 VS Code and 34 Zed tests, optional WASI build skipped), as did
 structure, formatting, workspace Clippy and diff checks.
+
+**LSP15 · Compound hints and local annotations (also LSP17).**
+Use [identity-aware labels](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/inlay_hints.rs#L701-L778)
+and [binding sites](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/inlay_hints/bind_pat.rs#L37-L94)
+as references. Keep the type printer authoritative for punctuation (including
+singleton tuples) and attach accessible nominal, generic, Self, projection
+and verified native String/Range targets as it writes. Plain clients get the
+same text. Visits respect half-open viewports. For source edits,
+[annotations](../crates/kagari-analyzer/src/ide/annotations.rs) owns the
+rule for simple whole bindings with an independently typed initializer.
+Both refactors and hint resolve use the source renderer shared with trait
+stubs. Resolving a printed label by text would be unsound. In the regression
+for `Item`, changing a concrete local to the in-scope trait of the same name
+passes `kg check` but changes dispatch from 7 to 42. Rendering
+`crate::m::Item` preserves 7. Skip coercions, ambiguous names, new package
+participation, unsafe punctuation/comment edits and uncertain parse capacity.
+The conservative ancestor check can omit valid deeply nested edits.
+
+Only negotiate lazy text edits on editable open files. Recheck query identity,
+open lifetime, live versions, revision and write authority at resolve. Shared
+owners must agree on edits independently of agreement on labels. No hint cache.
+Zed 1.33.0 and VS Code 1.151.1 showed `first:`, `second:` and targets for
+both components of `: (T, [Sample])`. Both applied Add then Remove type
+annotation and restored the original text. Disabling parameter names in
+VS Code retained the type. Inlay edit resolution was verified over LSP and
+in memory. Neither host exercise established a double-click gesture.
+
+Independent adversarial review repeated after fixes. On 45 valid programs,
+87 additions and 31 removals applied separately and in groups passed
+`kg check`. Checked dispatch with `kg run`. Also exercised 460 nesting
+cases (216 editable), 16 Windows permission cases including case aliases,
+11 punctuation cases, 18 altered payloads, shared roots, reopen, stale and
+unnegotiated requests. Focused tests passed (14 library, 16 server, 3 Sema,
+1 types, then 5 library and 3 server after the Host fix), as did fixture
+format/check, structure, fmt, workspace Clippy and diff checks.
+
+Same Windows dev setup as the preceding measurements, default lints, one
+check thread and zero debounce. Fresh projects with 256/1,024/4,096
+`val _pN = make()` point bindings in one function, two warmups and 20
+samples each. One-viewport wire medians were 0.158/0.282/0.554 ms
+(previously 0.129/0.210/0.312), p95 0.245/0.418/0.628 ms. All 4,096 hints
+cost 99.19/106.93 ms median/p95 including transport, up from 64.42/69.79.
+Resolving one edit cost 0.098/0.107 ms. All 60 immediate cancellations
+returned RequestCancelled. Full-body responses remain costlier than a
+viewport. These timings do not measure editor rendering.
 
 ## Measurement baseline
 

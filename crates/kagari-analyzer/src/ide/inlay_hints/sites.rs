@@ -1,6 +1,9 @@
 //! Selects hint subjects before any body is checked.
 
-use crate::ide::inlay_hints::HintKinds;
+use crate::ide::{
+    annotations::{self, BindingSite},
+    inlay_hints::HintKinds,
+};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
@@ -12,13 +15,14 @@ use kagari_syntax::{
         visit::{ElementRef, NodeRef},
     },
     kind::SyntaxKind,
+    parser::ParseLimits,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Subjects {
     pub(super) calls: BTreeMap<(usize, usize), Vec<Argument>>,
-    pub(super) bindings: Vec<Span>,
+    pub(super) bindings: Vec<BindingSite>,
     pub(super) closure_parameters: BTreeSet<(usize, usize)>,
     pub(super) receivers: BTreeSet<(usize, usize)>,
 }
@@ -33,10 +37,10 @@ impl Subjects {
         // Declaration patterns are disjoint and visited in source order.
         let index = self
             .bindings
-            .partition_point(|pattern| pattern.end < span.end);
+            .partition_point(|site| site.pattern.end < span.end);
         self.bindings
             .get(index)
-            .is_some_and(|pattern| pattern.start <= span.start)
+            .is_some_and(|site| site.pattern.start <= span.start)
             || self.closure_parameters.contains(&(span.start, span.end))
     }
 }
@@ -55,7 +59,11 @@ pub(super) fn gather(
         cancel,
         bodies: BTreeMap::new(),
     };
-    collector.visit(NodeRef::ModuleBody(syntax.body()), None)?;
+    collector.visit(
+        NodeRef::ModuleBody(syntax.body()),
+        None,
+        annotations::limits(module),
+    )?;
     Ok(collector.bodies)
 }
 
@@ -76,11 +84,17 @@ struct Collector<'a> {
 }
 
 impl Collector<'_> {
-    fn visit(&mut self, node: NodeRef<'_>, inherited: Option<usize>) -> Result<(), Cancelled> {
+    fn visit(
+        &mut self,
+        node: NodeRef<'_>,
+        inherited: Option<usize>,
+        limits: ParseLimits,
+    ) -> Result<(), Cancelled> {
         self.cancel.check()?;
         if !overlap(node.body_span(), self.viewport) || matches!(node, NodeRef::ModuleDef(_)) {
             return Ok(());
         }
+        let limits = annotations::inside(limits, node);
         let owner = match node {
             NodeRef::FnDef(_)
             | NodeRef::MethodDef(_)
@@ -89,15 +103,20 @@ impl Collector<'_> {
             _ => inherited,
         };
         if let Some(owner) = owner {
-            self.add(node, owner)?;
+            self.add(node, owner, limits)?;
         }
         for next in node.children() {
-            self.visit(next, owner)?;
+            self.visit(next, owner, limits)?;
         }
         Ok(())
     }
 
-    fn add(&mut self, node: NodeRef<'_>, owner: usize) -> Result<(), Cancelled> {
+    fn add(
+        &mut self,
+        node: NodeRef<'_>,
+        owner: usize,
+        limits: ParseLimits,
+    ) -> Result<(), Cancelled> {
         match node {
             NodeRef::CallExpr(call) if self.kinds.parameter_names => {
                 // HIR erases parentheses and can compact a missing argument.
@@ -139,7 +158,7 @@ impl Collector<'_> {
                         .entry(owner)
                         .or_default()
                         .bindings
-                        .push(pattern.body_span());
+                        .push(BindingSite::new(pattern.body_span(), limits));
                 }
             }
             NodeRef::ClosureParam(param)

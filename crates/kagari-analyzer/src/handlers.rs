@@ -6,7 +6,7 @@ mod completion;
 pub(crate) mod formatting;
 mod hierarchy;
 mod hover;
-mod inlay_hints;
+pub(crate) mod inlay_hints;
 pub(crate) mod lifecycle;
 mod navigation;
 pub(crate) mod refactoring;
@@ -46,7 +46,13 @@ use lsp_types::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_value, json, to_value};
-use std::sync::Arc;
+use std::{
+    hash::RandomState,
+    sync::{Arc, LazyLock},
+};
+
+// Tie issued edits to the producing process and live inputs without retaining lists.
+static RESOLVE_STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 pub(crate) const REFRESH_DECLARATIONS: &str = "kagari/refreshDeclarations";
 pub(crate) const RUN_CHECK: &str = "kagari/runCheck";
@@ -98,6 +104,7 @@ pub(crate) struct RequestInput<'a> {
     pub(crate) client: ClientFeatures,
     pub(crate) workspace: Option<&'a refactoring::WorkspaceInputs>,
     pub(crate) inlay_hints: InlayHintConfig,
+    pub(crate) hint_stamp: Option<u64>,
     pub(crate) code_lens: CodeLensConfig,
     pub(crate) completion: CompletionConfig,
     pub(crate) format: Option<&'a formatting::Settings>,

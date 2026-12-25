@@ -6,12 +6,12 @@ use lsp_types::{
     CodeLensOptions, CompletionOptions, CompletionOptionsCompletionItem, FileOperationFilter,
     FileOperationPattern, FileOperationRegistrationOptions, FoldingRangeProviderCapability,
     HoverProviderCapability, ImplementationProviderCapability, InitializeParams, InitializeResult,
-    InsertTextMode, MarkupKind, OneOf, PositionEncodingKind, RenameOptions,
-    SelectionRangeProviderCapability, SemanticTokensServerCapabilities, ServerCapabilities,
-    ServerInfo, SignatureHelpOptions, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability,
-    WorkspaceFileOperationsServerCapabilities, WorkspaceFoldersServerCapabilities,
-    WorkspaceServerCapabilities,
+    InlayHintOptions, InlayHintServerCapabilities, InsertTextMode, MarkupKind, OneOf,
+    PositionEncodingKind, RenameOptions, SelectionRangeProviderCapability,
+    SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, SignatureHelpOptions,
+    TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
+    TypeDefinitionProviderCapability, WorkspaceFileOperationsServerCapabilities,
+    WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use serde_json::{Value, to_value};
 use std::path::{Path, PathBuf};
@@ -40,6 +40,7 @@ pub(crate) struct ClientFeatures {
     pub(crate) adjusts_indentation: bool,
     pub(crate) code_action_edit: bool,
     pub(crate) document_changes: bool,
+    pub(crate) inlay_edit: bool,
     pub(crate) refresh_inlay_hints: bool,
     pub(crate) refresh_code_lenses: bool,
 }
@@ -82,6 +83,10 @@ impl ClientFeatures {
             document_changes: workspace
                 .and_then(|workspace| workspace.workspace_edit.as_ref())
                 .is_some_and(|edit| edit.document_changes == Some(true)),
+            inlay_edit: text
+                .and_then(|text| text.inlay_hint.as_ref())
+                .and_then(|hint| hint.resolve_support.as_ref())
+                .is_some_and(|support| support.properties.iter().any(|name| name == "textEdits")),
             refresh_inlay_hints: workspace
                 .and_then(|workspace| workspace.inlay_hint.as_ref())
                 .is_some_and(|cap| cap.refresh_support == Some(true)),
@@ -125,7 +130,10 @@ pub(crate) fn watch_support(params: &InitializeParams) -> Option<bool> {
         .map(|cap| cap.relative_pattern_support == Some(true))
 }
 
-pub(crate) fn capabilities(semantic_tokens: Option<SemanticTokensServerCapabilities>) -> Value {
+pub(crate) fn capabilities(
+    client: ClientFeatures,
+    semantic_tokens: Option<SemanticTokensServerCapabilities>,
+) -> Value {
     let result = InitializeResult {
         capabilities: ServerCapabilities {
             position_encoding: Some(PositionEncodingKind::UTF16),
@@ -140,6 +148,7 @@ pub(crate) fn capabilities(semantic_tokens: Option<SemanticTokensServerCapabilit
             code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
                 code_action_kinds: Some(vec![
                     CodeActionKind::QUICKFIX,
+                    CodeActionKind::REFACTOR_REWRITE,
                     CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
                 ]),
                 resolve_provider: Some(true),
@@ -148,7 +157,14 @@ pub(crate) fn capabilities(semantic_tokens: Option<SemanticTokensServerCapabilit
             type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
             call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
             semantic_tokens_provider: semantic_tokens,
-            inlay_hint_provider: Some(OneOf::Left(true)),
+            inlay_hint_provider: Some(if client.inlay_edit {
+                OneOf::Right(InlayHintServerCapabilities::Options(InlayHintOptions {
+                    resolve_provider: Some(true),
+                    ..Default::default()
+                }))
+            } else {
+                OneOf::Left(true)
+            }),
             code_lens_provider: Some(CodeLensOptions {
                 resolve_provider: Some(true),
             }),

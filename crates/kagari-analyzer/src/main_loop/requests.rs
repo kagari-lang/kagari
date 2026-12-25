@@ -6,7 +6,7 @@ use crate::{
     coordinator::ContextOutcome,
     handlers::{
         DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, SemanticRequest, decode,
-        formatting,
+        formatting, inlay_hints,
         lifecycle::{self, ClientFeatures, Lifecycle},
         refactoring::{self, WorkspaceInputs},
     },
@@ -29,8 +29,8 @@ use lsp_server::{ErrorCode, Request, RequestId, Response};
 use lsp_types::{
     InitializeParams, RenameFilesParams, WorkspaceSymbolParams,
     request::{
-        CodeLensRefresh, Initialize, InlayHintRefreshRequest, Request as RequestMethod, Shutdown,
-        WillRenameFiles, WorkspaceSymbolRequest,
+        CodeLensRefresh, Initialize, InlayHintRefreshRequest, InlayHintResolveRequest,
+        Request as RequestMethod, Shutdown, WillRenameFiles, WorkspaceSymbolRequest,
     },
 };
 use serde_json::Value;
@@ -84,6 +84,14 @@ struct WaitingDocument {
     discovery: Option<BTreeMap<u64, u64>>,
     contexts: BTreeMap<ContextKey, ContextVersion>,
     waited: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct DocumentStamp {
+    file: FileId,
+    revision: Revision,
+    open: Option<(u64, i32)>,
+    contexts: BTreeMap<ContextKey, ContextVersion>,
 }
 
 struct CompletionInput {
@@ -202,7 +210,7 @@ impl MainLoop<'_> {
             self.lifecycle = Lifecycle::AwaitingInitialized;
             self.respond(Response::new_ok(
                 id.clone(),
-                lifecycle::capabilities(self.tokens.capability()),
+                lifecycle::capabilities(self.client, self.tokens.capability()),
             ));
             return Ok(());
         }
@@ -232,6 +240,15 @@ impl MainLoop<'_> {
                 self.cancel_request(pending);
             }
             self.respond(Response::new_ok(id.clone(), ()));
+            return Ok(());
+        }
+        if method == InlayHintResolveRequest::METHOD && self.client.inlay_edit {
+            let hint = inlay_hints::resolve(decode(params).map_err(invalid)?, |uri| {
+                let file = self.text.file(&self.world.sources, uri).ok()??;
+                self.hint_stamp(&file)
+            })
+            .map_err(invalid)?;
+            self.respond(Response::new_ok(id.clone(), hint));
             return Ok(());
         }
         if method == REFRESH_DECLARATIONS {
@@ -661,6 +678,46 @@ impl MainLoop<'_> {
         Ok(ready)
     }
 
+    fn document_stamp(&self, file: &SourceFile) -> DocumentStamp {
+        DocumentStamp {
+            file: file.id(),
+            revision: file.revision(),
+            open: self
+                .text
+                .open
+                .get(&file.id())
+                .map(|open| (open.epoch, open.version)),
+            contexts: self
+                .context_keys(file)
+                .into_iter()
+                .filter_map(|key| Some((key.clone(), self.live_version(&key)?)))
+                .collect(),
+        }
+    }
+
+    fn hint_stamp(&self, file: &SourceFile) -> Option<u64> {
+        if !self.client.inlay_edit
+            || !self.config.inlay_hints.binding_types
+            || !refactoring::editable(
+                file,
+                self.roots
+                    .entries
+                    .values()
+                    .filter_map(|root| root.graph.as_deref()),
+            )
+            || self
+                .roots
+                .relevant(file.name())
+                .into_iter()
+                .any(|root| !self.roots.committed(Some(root)))
+        {
+            return None;
+        }
+        let stamp = self.document_stamp(file);
+        stamp.open?;
+        Some(inlay_hints::stamp(&stamp))
+    }
+
     fn dispatch(
         &mut self,
         id: RequestId,
@@ -679,6 +736,10 @@ impl MainLoop<'_> {
             self.dispatch_semantic_tokens(id, *tokens, file, views, cache);
             return;
         }
+        let hint_stamp = match request {
+            DocumentRequest::InlayHints(_) => self.hint_stamp(&file),
+            _ => None,
+        };
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
         let root_check = matches!(request, DocumentRequest::CheckRoot(_));
@@ -744,6 +805,7 @@ impl MainLoop<'_> {
                 client,
                 workspace: workspace.as_ref(),
                 inlay_hints,
+                hint_stamp,
                 code_lens,
                 completion,
                 format: format.as_ref(),

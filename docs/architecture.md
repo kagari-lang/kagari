@@ -2402,7 +2402,10 @@ help and hover. Disable them independently with
 `kagari.inlayHints.parameterNames`. Hover reads existing constant values
 and checked operations without executing user code. CodeLens issues
 syntax-only entries and resolves references or implementations on demand.
-Inlay hints are enabled by default. CodeLens
+Inlay hints are enabled by default. Compound labels link each accessible
+component to its declaration. The `refactor.rewrite` actions to add or
+remove a local type annotation and the negotiated `inlayHint/resolve`
+insertion use the same inference and source spelling checks. CodeLens
 counts are enabled independently through `kagari.codeLens.references` and
 `kagari.codeLens.implementations` in the server configuration.
 

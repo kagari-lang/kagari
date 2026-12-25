@@ -753,6 +753,81 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
 }
 
 #[test]
+fn annotation_rewrites_use_the_selected_binding_and_current_document_version() {
+    const INPUT: &str = include_str!("../../tests/fixtures/lsp/annotation-locals.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("annotations", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "workspace": {"workspaceEdit": {"documentChanges":true}},
+        "textDocument": {"codeAction": {"resolveSupport": {"properties":["edit"]}, "dataSupport":true}}
+    })).unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 7, INPUT);
+    let selected = find_range(INPUT, "concrete");
+    assert!(
+        actions(
+            &mut client,
+            &file,
+            selected,
+            vec![],
+            CodeActionKind::QUICKFIX
+        )
+        .is_empty()
+    );
+    let [add] = actions(
+        &mut client,
+        &file,
+        selected,
+        vec![],
+        CodeActionKind::REFACTOR,
+    )
+    .try_into()
+    .unwrap();
+    assert_eq!(add.kind, Some(CodeActionKind::REFACTOR_REWRITE));
+    assert_eq!(add.title, "Add type annotation");
+    assert!(add.edit.is_none());
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(add.clone())
+        .unwrap();
+    let edit = versioned_edit(&file, 7, resolved);
+    assert_eq!(edit.range, Range::new(selected.end, selected.end));
+    let edited = apply(INPUT, vec![edit]);
+    assert_eq!(
+        edited,
+        INPUT.replace("val concrete =", "val concrete: crate::m::Item =")
+    );
+    client.change(&file, 8, &edited);
+    assert!(client.roundtrip::<CodeActionResolveRequest>(add).is_err());
+    let ty = find_range(&edited, "crate::m::Item");
+    let [remove] = actions(
+        &mut client,
+        &file,
+        ty,
+        vec![],
+        CodeActionKind::REFACTOR_REWRITE,
+    )
+    .try_into()
+    .unwrap();
+    assert_eq!(remove.title, "Remove type annotation");
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(remove)
+        .unwrap();
+    assert_eq!(
+        apply(&edited, vec![versioned_edit(&file, 8, resolved)]),
+        INPUT
+    );
+    let erased = find_range(&edited, "erased");
+    assert!(actions(&mut client, &file, erased, vec![], CodeActionKind::REFACTOR).is_empty());
+    client.shutdown();
+}
+
+#[test]
 fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
     let scratch = Scratch::new();
     let root = scratch.package("actions", ARGUMENTS);

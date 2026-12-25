@@ -3,7 +3,7 @@
 use crate::{
     handlers::{RequestInput, SemanticRequest},
     language::{offset, range},
-    library::document_uri,
+    library::{self, document_uri},
     protocol::local_file_path,
 };
 use kagari_analyzer::{
@@ -33,13 +33,22 @@ pub(crate) struct WorkspaceInputs {
     pub(crate) versions: BTreeMap<FileId, i32>,
 }
 
+/// Single-document and workspace edits must agree on library and Host trees.
+pub(crate) fn editable<'a>(
+    source: &SourceFile,
+    mut graphs: impl Iterator<Item = &'a CommittedProjectGraph>,
+) -> bool {
+    !library::reserved(source.name())
+        && !graphs.any(|graph| {
+            graph.owners(source.id()).is_empty() && graph.contains_declaration_path(source.name())
+        })
+}
+
 impl WorkspaceInputs {
     pub(super) fn editable(&self, file: FileId) -> bool {
-        self.physical.file(file).is_some_and(|source| {
-            !self.graphs.iter().any(|graph| {
-                graph.owners(file).is_empty() && graph.contains_declaration_path(source.name())
-            })
-        })
+        self.physical
+            .file(file)
+            .is_some_and(|source| editable(source, self.graphs.iter().map(Arc::as_ref)))
     }
 
     pub(crate) fn location(&self, site: FileSpan) -> Option<Location> {

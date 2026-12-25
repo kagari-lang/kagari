@@ -807,6 +807,31 @@ disagreeing root. Each request pins the physical snapshot, open document
 versions and committed ownership graphs. Workers check editability only
 for actual targets. A code action does not wait for unrelated roots.
 
+[Annotation rewrites](../crates/kagari-analyzer/src/ide/annotations.rs)
+accept a selection on a single `val` or `var` binding header or its whole
+statement. Use checked, valid bodies and independently typed initializers.
+Keep explicit conversions, contextual literals, destructuring and commented
+annotations intact. Compare declarations when spelling types, including
+generic binders and trait names. Check parser headroom in the enclosing
+syntax before expanding an alias, and keep the following `=` separate.
+For removal require the checked spelling and preserve initializer bytes.
+A qualified replacement can be essential. If `Item` names a trait and
+`m::make()` returns the struct `m::Item`, adding `: Item` can silently
+change which method executes.
+
+Each visible type hint retains its semantic type for cross-owner comparison.
+[Type rendering](../crates/kagari-types/src/ty/display.rs) identifies names
+in output order. Link accessible components only and send a plain label
+when none have source targets. Prepare eligible insertions in one pass over
+the selected body's bindings if the client offers `textEdits` resolution.
+When only the edits disagree, keep the agreed read-only hint. On resolution
+check the issued label, insertion, position, physical revision, open lifetime,
+client version, live owners and edit permissions. Token results and inlay
+edits share the same document identity. Neither resolution nor replay needs
+a new body check. Do not offer edits to installed libraries or unowned Host
+declarations. Declaration directory comparisons account for possible ASCII
+case aliases on Windows and macOS while preserving source identities.
+
 Compiler fixes require `workspace.workspaceEdit.documentChanges` and an
 open editable document with a known client version for every edit. An
 alternative is one group. One stale, overlapping or invalid edit withholds
