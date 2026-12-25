@@ -3,7 +3,7 @@ use crate::{
     args::{JitMode, ProjectAction, ProjectArgs},
     checking,
     compact::runtime_engine,
-    progress::Request,
+    progress::{Operation, Request},
     project::{Acquisition, build_roots, locate},
     report::{Report, product::Product},
 };
@@ -30,7 +30,7 @@ fn run_from(
         args,
         jit,
         cwd,
-        &Request::new("Building", Default::default()),
+        &Request::new(Operation::Build(Default::default()), Default::default()),
         &mut report,
     )?;
     assert_eq!(report.summary.failed, 0);
@@ -42,7 +42,7 @@ fn project_report(args: &ProjectArgs, cwd: &Path, policy: Option<&Policy>) -> Re
         args,
         cwd,
         policy,
-        &Request::new("Checking", Default::default()),
+        &Request::new(Operation::Check, Default::default()),
     )
 }
 
@@ -139,7 +139,8 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     )
     .unwrap();
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
-    assert!(!directory.join("target/kagari/dev/deps").exists());
+    let initial = artifacts(&directory);
+    assert_eq!(initial.len(), 2, "run publishes the app and rules");
     let all = ProjectArgs {
         workspace: true,
         ..Default::default()
@@ -179,13 +180,13 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         tool,
         JitMode::Off,
         &directory,
-        &Request::new("Building", Default::default()),
+        &Request::new(Operation::Build(Default::default()), Default::default()),
         &mut report,
     )
     .unwrap();
     assert_eq!(report.summary.failed, 1);
     assert!(report.has_diagnostic("KG_BUILD", "entry"));
-    assert!(!directory.join("target/kagari/dev/deps").exists());
+    assert_eq!(artifacts(&directory), initial);
     let build = ProjectAction::Build(ArtifactKind::Package);
     let products = run_from(build, all, JitMode::Off, &directory).unwrap();
     assert!(!directory.join("target/kagari/declarations").exists());
@@ -234,10 +235,10 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     assert_eq!(
         artifacts(&directory),
         previous,
-        "run does not publish a product"
+        "an unchanged run shares the build products"
     );
-    // A local body edit is permitted by the unchanged shared lock. Explicit run
-    // uses the member's private root entry without publishing a product.
+    // A local body edit is permitted by the unchanged shared lock. The run
+    // must publish the new dependency and its dependent root.
     fs::write(
         directory.join("rules/src/lib.kgr"),
         "pub fn value() -> i32 { 43 }",
@@ -255,11 +256,8 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     )
     .unwrap();
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
-    assert_eq!(
-        artifacts(&directory),
-        previous,
-        "edited source run still emits no artifact"
-    );
+    let after_run = artifacts(&directory);
+    assert_eq!(after_run.difference(&previous).count(), 2);
     // A narrower approved input root does not change the lock's workspace-relative locators.
     let edited = run_from(
         build,
@@ -274,6 +272,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     )
     .unwrap();
     let current = artifacts(&directory);
+    assert_eq!(current, after_run);
     assert_eq!(
         current,
         previous.union(&product_files(&edited)).cloned().collect()
@@ -420,7 +419,7 @@ fn cancellation_after_admission_stops_the_remaining_roots() {
         workspace: true,
         ..Default::default()
     };
-    let request = Request::new("Building", Default::default());
+    let request = Request::new(Operation::Build(Default::default()), Default::default());
     let acquired = Acquisition::load(&args, &directory, &request, true).unwrap();
     let mut report = Report::new("build");
     let mut admitted = Vec::new();

@@ -102,6 +102,7 @@ impl PackageBatch {
             inputs,
             batch: Some(self),
             previous: None,
+            require_entry: false,
         }
     }
 }
@@ -111,6 +112,7 @@ pub struct PackageRequest<'a> {
     inputs: &'a ProgramInputs,
     batch: Option<&'a mut PackageBatch>,
     previous: Option<Previous<'a>>,
+    require_entry: bool,
 }
 
 impl<'a> From<&'a ProgramInputs> for PackageRequest<'a> {
@@ -119,11 +121,18 @@ impl<'a> From<&'a ProgramInputs> for PackageRequest<'a> {
             inputs,
             batch: None,
             previous: None,
+            require_entry: false,
         }
     }
 }
 
 impl<'a> PackageRequest<'a> {
+    /// Require a runnable root and diagnose invalid source entries before lowering.
+    pub fn requiring_entry(mut self) -> Self {
+        self.require_entry = true;
+        self
+    }
+
     /// Root projection must not bypass a live supplier shared by this batch.
     pub fn can_project(&self) -> bool {
         self.batch.as_ref().is_none_or(|batch| {
@@ -305,6 +314,11 @@ impl PackageProduct {
         &self.artifact
     }
 
+    /// Take the verified artifact for linking without decoding its export again.
+    pub fn into_artifact(self) -> CompactArtifact {
+        self.artifact
+    }
+
     /// Independently link this delivery. Only an exact graph match can
     /// consume the pending local record, once, bound to these bytes.
     pub fn verify_export(
@@ -442,6 +456,7 @@ impl Driver<'_> {
         let _stage = observe::span("driver.build");
         let cancel = &options.lowering.cancel;
         let mut request = inputs.into();
+        let require_entry = request.require_entry;
         let mut previous = request.previous.take();
         if let Some(previous) = &mut previous {
             previous.jobs = self.jobs;
@@ -479,7 +494,8 @@ impl Driver<'_> {
                     projection,
                     &mut optimizer,
                     cancel,
-                ) {
+                ) && (!require_entry || verified.program().entry.is_some())
+                {
                     drop(snapshots);
                     return PackageProduct::finish(
                         Some(provenance.fingerprint().to_owned()),
@@ -507,6 +523,9 @@ impl Driver<'_> {
                 .check(driver, session, true, cancel)?
                 .expect("build requested checked program")
         };
+        if require_entry {
+            checked.require_entry()?;
+        }
         let fingerprint = checked.package_fingerprint().map(str::to_owned);
         let artifact =
             exporter.export_package(checked, &options, prior, &mut output_inputs, optimizer)?;

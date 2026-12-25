@@ -3,8 +3,9 @@
 use crate::{CliError, embedding_error};
 use kagari::{engine::source::driver::incremental::PackageProduct, error::EmbeddingError};
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
-use kagari_bytecode::artifact::{
-    ArtifactKind, CompactArtifact, CompactArtifactError, verify_delivery,
+use kagari_bytecode::{
+    artifact::{ArtifactKind, CompactArtifact, CompactArtifactError, verify_delivery},
+    verify::VerifiedCompactProgram,
 };
 use kagari_package::snapshot::ProgramInputs;
 use std::{collections::BTreeMap, num::NonZeroUsize};
@@ -104,16 +105,24 @@ impl Delivery {
     pub fn verify(
         &self,
         kind: ArtifactKind,
-        original: Option<&CompactArtifact>,
         jobs: NonZeroUsize,
         cancel: &CancellationToken,
-    ) -> Result<(), CliError> {
-        self.admit(kind, cancel, |deps| match original {
-            Some(original) => original
-                .verify_export(&self.root, deps, cancel)
-                .map(|(kind, _)| (kind, ())),
-            None => verify_delivery(&self.root, deps, jobs, cancel).map(|(kind, _)| (kind, ())),
+    ) -> Result<VerifiedCompactProgram, CliError> {
+        self.admit(kind, cancel, |deps| {
+            verify_delivery(&self.root, deps, jobs, cancel)
         })
+    }
+
+    pub fn verify_export(
+        &self,
+        kind: ArtifactKind,
+        original: &CompactArtifact,
+        cancel: &CancellationToken,
+    ) -> Result<(), CliError> {
+        self.admit(kind, cancel, |deps| {
+            original.verify_export(&self.root, deps, cancel)
+        })
+        .map(|_| ())
     }
 
     fn admit<T>(

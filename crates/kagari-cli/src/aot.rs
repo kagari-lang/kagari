@@ -6,7 +6,8 @@ use crate::{
 #[cfg(feature = "aot")]
 use crate::{
     compact::{check_file, entry, export_artifact, runtime_engine, source_session},
-    progress::Request,
+    embedding_error,
+    progress::{Operation, Request},
     report::{Report, product::Product},
 };
 #[cfg(feature = "aot")]
@@ -28,7 +29,7 @@ pub(super) fn build(
     jobs: NonZeroUsize,
     options: OutputOptions,
 ) -> Result<(), CliError> {
-    let request = Request::new("Building", options);
+    let request = Request::new(Operation::Build(script), options);
     let context = source.display().to_string();
     request.plan(1);
     let unit = request.unit(0, &context);
@@ -64,7 +65,7 @@ fn publish(
 ) -> Result<(), CliError> {
     let session = source_session(cancel)?;
     let checked = check_file(driver, &session, source, cancel)?;
-    entry::require_source(&checked)?;
+    checked.require_entry().map_err(embedding_error)?;
     let artifact = export_artifact(driver, &checked, script, cancel)?;
     drop(checked);
     drop(session);
@@ -86,7 +87,7 @@ fn publish(
 }
 
 #[cfg(feature = "aot")]
-pub(super) fn run(directory: &Path) -> Result<i32, CliError> {
+pub(super) fn run(directory: &Path, options: OutputOptions) -> Result<i32, CliError> {
     let cancel = CancellationToken::default();
     let directory = directory
         .canonicalize()
@@ -99,6 +100,7 @@ pub(super) fn run(directory: &Path) -> Result<i32, CliError> {
     let program = bundle
         .link(&engine, AotPolicy::RequireEntry, &cancel)
         .map_err(|error| CliError::message(1, error.to_string()))?;
+    entry::announce(&directory, options)?;
     entry::run(&program, true, &cancel)
 }
 
@@ -118,7 +120,7 @@ pub(super) fn build(
 }
 
 #[cfg(not(feature = "aot"))]
-pub(super) fn run(_: &Path) -> Result<i32, CliError> {
+pub(super) fn run(_: &Path, _: OutputOptions) -> Result<i32, CliError> {
     Err(CliError::message(
         2,
         "`kg run --aot` requires the aot Cargo feature",

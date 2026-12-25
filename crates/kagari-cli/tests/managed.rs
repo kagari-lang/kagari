@@ -228,6 +228,13 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
     ];
     let server = retry_export(&source, &profile, &json_args);
     repair_generation(&source, &profile, &server);
+    let run = source.run(&["run"]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"score=42\n");
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("Fresh server v"),
+        "{run:?}"
+    );
     let built = source.run(&["build", "-o", "server.kbc"]);
     assert!(built.status.success(), "{built:?}");
     let report = String::from_utf8(built.stdout).unwrap();
@@ -393,6 +400,45 @@ fn build_app(project: &Project, target: &Project, options: &[&str]) -> String {
 }
 
 #[test]
+fn release_run_and_build_share_verified_packages_across_processes() {
+    let project = app(include_str!("fixtures/scalar-main.kgr"));
+    let invoke = |command: &str, extra: &[&str], expected, fresh| {
+        let mut args = vec![command, "--release", "--target-dir", "out"];
+        args.extend_from_slice(extra);
+        let output = project.run(&args);
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        let status = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(status.contains("Fresh app v1.0.0"), fresh, "{status}");
+        assert_ne!(
+            status.contains(if command == "run" {
+                "Compiling app"
+            } else {
+                "Building app"
+            }),
+            fresh,
+            "{status}"
+        );
+        if command == "run" {
+            assert!(output.stdout.is_empty());
+            assert!(status.contains("Running app"), "{status}");
+        }
+    };
+    invoke("run", &[], 42, false);
+    invoke("build", &[], 0, true);
+    let profile = project.0.join("out/kagari/release");
+    let first = export(&profile, "app.kbc");
+    fs::write(&first, b"edited export").unwrap();
+    invoke("run", &[], 42, true);
+    assert_eq!(fs::read(&first).unwrap(), b"edited export");
+    assert!(!first.with_file_name("sessions.bin").exists());
+    assert!(!project.0.join("target").exists());
+    project.write("src/lib.kgr", "fn main() -> i32 { 43 }");
+    invoke("build", &[], 0, false);
+    invoke("run", &[], 43, true);
+    invoke("run", &["--no-incremental"], 43, false);
+}
+
+#[test]
 fn shifted_body_rebinds_traps_and_lint_warnings_across_processes() {
     let original = include_str!("fixtures/managed-trap.kgr");
     let project = app(original);
@@ -517,6 +563,18 @@ fn clean_release(project: &Project, target: &Project, dev: &str, release: &str) 
 
     let cleaned = clean("app");
     assert!(cleaned.status.success(), "{cleaned:?}");
+    let message = String::from_utf8_lossy(&cleaned.stderr);
+    assert!(
+        message.contains("Removed ") && message.contains("files, ") && message.contains(" total"),
+        "{message}"
+    );
+    assert!(cleaned.stdout.is_empty());
+    let empty = clean("app");
+    assert!(empty.status.success(), "{empty:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&empty.stderr).trim(),
+        "Removed 0 files"
+    );
     assert!(!copy.exists());
     assert!(!copy.with_file_name("current.build.json").exists());
     assert!(!Path::new(release).exists());

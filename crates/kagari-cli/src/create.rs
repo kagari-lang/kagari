@@ -1,15 +1,22 @@
-//! Create package inputs without resolving dependencies or editing parent workspaces.
+//! Create package inputs and join an enclosing workspace without resolving dependencies.
+
+mod workspace;
 
 use crate::{
     CliError,
     args::{CreateArgs, Destination},
+    progress::write_error,
+    report::terminal::shell::TerminalShell,
     storage::link,
 };
-use kagari_package::manifest::{DEFAULT_ROOT, MANIFEST_NAME, is_package_name};
+use kagari_package::{
+    manifest::{DEFAULT_ROOT, MANIFEST_NAME, is_package_name},
+    workspace::Membership,
+};
 use std::{
     fs::{self, File, FileType},
     io::{self, ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const APP_ROOT: &str = "src/main.kgr";
@@ -54,6 +61,7 @@ fn package_name(directory: &Path, explicit: Option<String>) -> Result<String, Cl
 }
 
 pub(crate) fn run(destination: Destination, options: CreateArgs) -> Result<(), CliError> {
+    let new = matches!(destination, Destination::New(_));
     let (directory, name, existing) = match destination {
         Destination::New(path) => {
             let name = package_name(&path, options.name)?;
@@ -75,34 +83,123 @@ pub(crate) fn run(destination: Destination, options: CreateArgs) -> Result<(), C
             (path, name, existing)
         }
     };
-    let root = if let Some(root) = existing.root {
-        root
-    } else {
-        let (root, source) = if options.lib {
-            (DEFAULT_ROOT, LIB)
-        } else {
-            (APP_ROOT, APP)
-        };
-        if !existing.src {
-            let src = directory.join("src");
-            fs::create_dir(&src).map_err(|error| failure(&src, error))?;
-        }
-        write_new(&directory.join(root), source)?;
-        root
-    };
-    if !existing.ignore {
-        write_new(&directory.join(".gitignore"), "/target/\n")?;
-    }
-    // Publish the manifest last so discovery cannot see a missing starter source.
-    let contents =
+    let root = existing
+        .root
+        .unwrap_or(if options.lib { DEFAULT_ROOT } else { APP_ROOT });
+    let library = matches!(root, DEFAULT_ROOT | "lib.kgr");
+    let mut contents =
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nroot = \"{root}\"\n");
-    write_new(&directory.join(MANIFEST_NAME), &contents)?;
-    writeln!(
-        io::stderr().lock(),
-        "Created package `{name}` in {}",
-        directory.display()
-    )
-    .map_err(|error| CliError::message(1, error.to_string()))
+    if options.standalone {
+        contents.push_str("\n[workspace]\n");
+    }
+    let mut created = Created::default();
+    let result = (|| {
+        let parent = workspace::plan(&directory, &contents, options.standalone)?;
+        if existing.root.is_none() {
+            if !existing.src {
+                let src = directory.join("src");
+                fs::create_dir(&src).map_err(|error| failure(&src, error))?;
+                created.src = true;
+            }
+            created.write(directory.join(root), if library { LIB } else { APP })?;
+        }
+        if !existing.ignore {
+            created.write(directory.join(".gitignore"), "/target/\n")?;
+        }
+        created.write(directory.join(MANIFEST_NAME), &contents)?;
+        if let Some(parent) = &parent {
+            parent.commit()?;
+        }
+        Ok(parent)
+    })();
+    let parent = result.inspect_err(|_| {
+        for path in created.files.iter().rev() {
+            let _ = fs::remove_file(path);
+        }
+        if created.src {
+            let _ = fs::remove_dir(directory.join("src"));
+        }
+        if new {
+            let _ = fs::remove_dir(&directory);
+        }
+    })?;
+    let output = options.status.output();
+    if !output.quiet {
+        let shell = TerminalShell::new(output);
+        describe(&shell, &directory, &name, root, &existing, parent.as_ref())
+            .map_err(write_error)?;
+    }
+    Ok(())
+}
+
+fn describe(
+    shell: &TerminalShell,
+    directory: &Path,
+    name: &str,
+    root: &str,
+    existing: &Existing,
+    parent: Option<&workspace::Parent>,
+) -> io::Result<()> {
+    let library = matches!(root, DEFAULT_ROOT | "lib.kgr");
+    let kind = if library { "library" } else { "application" };
+    shell.action(
+        "Created",
+        format_args!("{kind} `{name}` in {}", directory.display()),
+    )?;
+    if let Some(parent) = parent {
+        let verb = if parent.membership == Membership::Declared {
+            "Member of"
+        } else {
+            "Added to"
+        };
+        let cwd = Path::new(".").canonicalize().ok();
+        let path = cwd
+            .as_ref()
+            .and_then(|base| parent.path.strip_prefix(base).ok())
+            .unwrap_or(&parent.path);
+        shell.action(verb, format_args!("workspace {}", path.display()))?;
+    }
+    shell.action("Manifest", directory.join(MANIFEST_NAME).display())?;
+    let verb = if existing.root.is_some() {
+        "Using"
+    } else {
+        "Source"
+    };
+    let source = directory.join(root).components().collect::<PathBuf>();
+    shell.action(verb, source.display())?;
+    if !existing.ignore {
+        shell.action("Created", directory.join(".gitignore").display())?;
+    }
+    let command = if library { "kg build" } else { "kg run" };
+    if directory != Path::new(".") {
+        let path = directory.display().to_string();
+        let path = if path
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || "_-./\\:".contains(ch))
+        {
+            path
+        } else {
+            format!("'{}'", path.replace('\'', "''"))
+        };
+        shell.action("Next", format_args!("cd {path}"))?;
+        shell.action("", command)
+    } else {
+        shell.action("Next", command)
+    }
+}
+
+#[derive(Default)]
+struct Created {
+    files: Vec<PathBuf>,
+    src: bool,
+}
+
+impl Created {
+    fn write(&mut self, path: PathBuf, contents: &str) -> Result<(), CliError> {
+        write_new(&path, contents)?;
+        self.files.push(path);
+        Ok(())
+    }
 }
 
 fn inspect(directory: &Path, lib: bool) -> Result<Existing, CliError> {

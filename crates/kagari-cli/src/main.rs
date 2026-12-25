@@ -16,11 +16,12 @@ mod standalone;
 mod storage;
 mod tool_config;
 mod toolchain;
+mod writeback;
 
 use crate::{
     args::{Cli, Command, OutputOptions},
     formatting::project as format_project,
-    progress::Request,
+    progress::{Operation, Request},
     report::Report,
 };
 use kagari::error::EmbeddingError;
@@ -59,9 +60,11 @@ fn report_error(error: CliError, output: OutputOptions) -> u8 {
     match error {
         CliError::Reported(code) => code,
         CliError::Source(diagnostics) => {
-            if let Err(error) =
-                Report::write_source_failure("", &diagnostics, &Request::new("", output))
-            {
+            if let Err(error) = Report::write_source_failure(
+                "",
+                &diagnostics,
+                &Request::new(Operation::Diagnostics, output),
+            ) {
                 let _ = writeln!(io::stderr().lock(), "failed to write diagnostics: {error}");
             }
             1
@@ -91,30 +94,32 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
         } => aot::build(&source, &output, backend, script, jobs, cli.output),
         Command::RunAot { bundle } => {
             require_run_target(&bundle, true)?;
-            return aot::run(&bundle);
+            return aot::run(&bundle, cli.output);
         }
-        Command::Clean { project, release } => project::clean(&project, release, &current_dir()?),
+        Command::Clean { project, release } => {
+            project::clean(&project, release, &current_dir()?, cli.output)
+        }
         Command::Project { action, options } => {
             return project::run(action, options, cli.jit, cli.output);
         }
         Command::SyntaxOnly { source } => {
-            let request = Request::new("Checking", cli.output);
+            let request = Request::new(Operation::Check, cli.output);
             checking::syntax_only(&source, &request).complete(&request)
         }
         Command::Check { source } => {
-            let request = Request::new("Checking", cli.output);
+            let request = Request::new(Operation::Check, cli.output);
             checking::source_report(&source, None, &request).complete(&request)
         }
         Command::Lint { source, policy } => {
-            let request = Request::new("Linting", cli.output);
+            let request = Request::new(Operation::Lint, cli.output);
             checking::source_report(&source, Some(&policy), &request).complete(&request)
         }
         Command::CheckProject { project } => {
-            let request = Request::new("Checking", cli.output);
+            let request = Request::new(Operation::Check, cli.output);
             checking::project_report(&project, &current_dir()?, None, &request).complete(&request)
         }
         Command::LintProject { project, policy } => {
-            let request = Request::new("Linting", cli.output);
+            let request = Request::new(Operation::Lint, cli.output);
             checking::project_report(&project, &current_dir()?, Some(&policy), &request)
                 .complete(&request)
         }
@@ -127,7 +132,7 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
                 &source,
                 script,
                 cli.jit,
-                &Request::new("Compiling", cli.output),
+                &Request::new(Operation::Compile(script), cli.output),
             );
         }
         Command::RunArtifact {
@@ -135,7 +140,7 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
             dependencies,
         } => {
             require_run_target(&artifact, false)?;
-            return compact::run_artifact(&artifact, &dependencies, cli.jit);
+            return compact::run_artifact(&artifact, &dependencies, cli.jit, cli.output);
         }
         Command::Inspect {
             artifact,
@@ -187,6 +192,12 @@ fn current_dir() -> Result<PathBuf, CliError> {
 
 fn embedding_error(error: impl Into<EmbeddingError>) -> CliError {
     let error = error.into();
+    if matches!(error, EmbeddingError::InvalidEntry { .. }) {
+        return CliError::message(
+            1,
+            format!("{error}\nhelp: define `fn main() {{ ... }}` in the root module"),
+        );
+    }
     if let Some(report) = error.diagnostics() {
         CliError::Source(report.clone())
     } else {

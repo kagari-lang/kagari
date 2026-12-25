@@ -78,6 +78,20 @@ For an existing script, run `kg init` in its directory. It looks for
 `src/main.kgr`, `main.kgr`, `src/lib.kgr`, then `lib.kgr`. With `--lib`,
 only library roots are considered.
 
+Inside a Kagari workspace, both commands add the new package to the nearest
+workspace unless it is excluded. If a member pattern already includes it,
+the parent manifest stays unchanged. Use `--standalone` for an independent
+package outside the parent's member patterns. Use `-q` to hide routine
+status messages and keep diagnostics.
+
+In a project, `kg build` and `kg run` share verified packages. For example,
+after `kg build --release`, `kg run --release` prints `Fresh` and runs the
+program if its inputs match. Dev and release keep separate outputs. Pass
+the same `--target-dir DIR` to both commands when using a custom directory.
+Use `--no-incremental` to force a rebuild. After edits, dev can reuse
+compiler work and release opts in with `--incremental`. Running a file
+directly with `kg run main.kgr` skips the project cache.
+
 For a concrete artifact round trip, keep disposable output under `target/` in
 this checkout:
 

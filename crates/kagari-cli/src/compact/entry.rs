@@ -1,18 +1,19 @@
 //! Require a runnable entry and map the actor's typed result to a process status.
 
-use crate::CliError;
-use kagari::engine::source::CheckedModule;
+use crate::{
+    CliError, args::OutputOptions, progress::write_error, report::terminal::shell::TerminalShell,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{EntryValue, ExecutionError, Location, Program, Runtime};
-use std::fmt::Write;
+use std::{fmt::Write, path::Path};
 
-pub(crate) fn require_source(checked: &CheckedModule) -> Result<(), CliError> {
-    checked.program().exports().require_entry().map_err(|error| {
-        CliError::message(1, format!(
-            "invalid entry in `{}`: {error}\nhelp: define `fn main() {{ ... }}` in the root module",
-            checked.source_name,
-        ))
-    })?;
+pub(crate) fn announce(path: &Path, options: OutputOptions) -> Result<(), CliError> {
+    let shell = TerminalShell::new(options);
+    if shell.interactive() {
+        shell
+            .action("Running", path.display())
+            .map_err(write_error)?;
+    }
     Ok(())
 }
 

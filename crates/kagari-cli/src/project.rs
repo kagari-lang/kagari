@@ -4,15 +4,15 @@ pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
-use self::store::{Published, Target};
+use self::store::{Published, Reuse, Target};
 use crate::{
     CliError,
     args::{JitMode, OutputOptions, ProjectAction, ProjectArgs},
     compact,
     delivery::Delivery,
     embedding_error,
-    progress::{Request, Unit},
-    report::Report,
+    progress::{Operation, Request, Unit, write_error},
+    report::{Report, terminal::shell::TerminalShell},
     toolchain::Toolchain,
 };
 use kagari::engine::source::{
@@ -46,8 +46,27 @@ pub(crate) fn project_jobs(jobs: Option<NonZeroUsize>) -> NonZeroUsize {
     jobs.unwrap_or_else(|| available_parallelism().unwrap_or(NonZeroUsize::MIN))
 }
 
-pub(crate) fn clean(args: &ProjectArgs, release: bool, cwd: &Path) -> Result<(), CliError> {
-    store::clean_project(args, release, cwd, &CancellationToken::default())
+pub(crate) fn clean(
+    args: &ProjectArgs,
+    release: bool,
+    cwd: &Path,
+    options: OutputOptions,
+) -> Result<(), CliError> {
+    let removed = store::clean_project(args, release, cwd, &CancellationToken::default())?;
+    let shell = TerminalShell::new(options);
+    let count = removed.files;
+    let size = removed.bytes;
+    let detail = match size {
+        0 => String::new(),
+        1 => ", 1 byte total".into(),
+        2..1024 => format!(", {size} bytes total"),
+        1024..1048576 => format!(", {:.1} KiB total", size as f64 / 1024.0),
+        _ => format!(", {:.1} MiB total", size as f64 / 1048576.0),
+    };
+    let noun = if count == 1 { "file" } else { "files" };
+    shell
+        .action("Removed", format_args!("{count} {noun}{detail}"))
+        .map_err(write_error)
 }
 
 pub(crate) fn run(
@@ -58,9 +77,9 @@ pub(crate) fn run(
 ) -> Result<i32, CliError> {
     let request = Request::new(
         if matches!(action, ProjectAction::Run) {
-            "Compiling"
+            Operation::Compile(args.script)
         } else {
-            "Building"
+            Operation::Build(args.script)
         },
         options,
     );
@@ -98,11 +117,12 @@ fn run_from(
     report: &mut Report,
 ) -> Result<i32, CliError> {
     let cancel = &request.cancel;
-    let reuse = matches!(action, ProjectAction::Build(_))
-        && args
-            .incremental
-            .unwrap_or(args.script.profile() == Profile::Dev);
-    let acquired = Acquisition::load(&args, cwd, request, !reuse)?;
+    let reuse = match (args.incremental, args.script.profile()) {
+        (Some(false), _) => Reuse::Bypass,
+        (None, Profile::Release) => Reuse::Exact,
+        _ => Reuse::Incremental,
+    };
+    let acquired = Acquisition::load(&args, cwd, request, reuse == Reuse::Bypass)?;
     let project = &acquired.project;
     let total = project.roots.len();
     if (matches!(action, ProjectAction::Run) || args.output.is_some()) && total != 1 {
@@ -132,19 +152,7 @@ fn run_from(
         .roots
         .values()
         .map(|capture| capture.program.as_ref().expect("complete project capture"));
-    let ProjectAction::Build(kind) = action else {
-        let inputs = roots.next().expect("one selected root");
-        let name = inputs.root().family.name();
-        request.plan(1);
-        let unit = request.unit(0, name);
-        let driver = unit.driver();
-        let program = driver
-            .compile_package(&session, inputs, cancel)
-            .map_err(embedding_error)
-            .and_then(|checked| compact::prepare_run(driver, &checked, args.script, jit, cancel));
-        unit.finish(program.is_ok());
-        return compact::run_prepared(program, request, name);
-    };
+    let kind = action.kind();
     let workspace = acquired.workspace();
     let output = args.output.map(|path| cwd.join(path));
     let target = Target::open(
@@ -155,25 +163,40 @@ fn run_from(
     let toolchain = Toolchain::capture(cancel)?;
     let jobs = project_jobs(args.jobs);
     let mut batch = PackageBatch::new(roots.clone(), cancel).map_err(embedding_error)?;
-    build_roots(roots, request, report, |unit, inputs| {
+    let mut build = |unit: &Unit<'_>, inputs: &ProgramInputs| {
+        let status = |verb| {
+            request
+                .shell
+                .action(
+                    verb,
+                    format_args!("{} v{}", inputs.root().family.name(), inputs.root().version),
+                )
+                .map_err(write_error)
+        };
         let selected = batch.select(inputs);
         let _root = observe::span("project.root");
         observe::peak("project.jobs", jobs.get());
-        let ticket = target.begin(inputs, kind, jobs, cancel)?;
+        let ticket = target.begin(inputs, action, jobs, cancel)?;
         let package = session
             .package_fingerprint(inputs, cancel)
             .map_err(embedding_error)?;
         let input = toolchain.fingerprint(inputs, &package, args.script, kind, cancel)?;
-        ticket.build(
+        let published = ticket.build(
             input,
             output.as_deref(),
             reuse,
             selected.can_project(),
             cancel,
             |previous, ticket, prior| {
+                status(if action == ProjectAction::Run {
+                    "Compiling"
+                } else {
+                    "Building"
+                })?;
                 let driver = unit.driver().with_jobs(jobs);
                 let options = args.script.options(cancel);
-                let queries = reuse.then(|| toolchain.queries(args.script, previous, cancel));
+                let queries = (reuse == Reuse::Incremental)
+                    .then(|| toolchain.queries(args.script, previous, cancel));
                 let mut dependencies = Vec::new();
                 let selected = if let Some((bytes, delivery)) = &prior {
                     dependencies.extend(delivery.dependencies.iter().map(|(_, b)| b.as_slice()));
@@ -184,7 +207,7 @@ fn run_from(
                         Some(ticket.output_limit()),
                         cancel,
                     )
-                } else if reuse {
+                } else if reuse == Reuse::Incremental {
                     selected.with_previous_output(
                         &[],
                         &[],
@@ -192,6 +215,11 @@ fn run_from(
                         Some(ticket.output_limit()),
                         cancel,
                     )
+                } else {
+                    selected
+                };
+                let selected = if action == ProjectAction::Run {
+                    selected.requiring_entry()
                 } else {
                     selected
                 };
@@ -206,13 +234,43 @@ fn run_from(
                 }
                 let (delivery, record) = Delivery::project(inputs, &mut product, kind, cancel)?;
                 ticket.output_inputs = record;
-                Ok((
-                    delivery,
-                    product.generation.map(|generation| generation.suppliers),
-                ))
+                let sessions = product
+                    .generation
+                    .take()
+                    .map(|generation| generation.suppliers);
+                if action == ProjectAction::Run {
+                    ticket.program = Some(product.into_artifact().into_parts().0);
+                }
+                Ok((delivery, sessions))
             },
-        )
-    });
+        )?;
+        if published.reused {
+            status("Fresh")?;
+        }
+        Ok(published)
+    };
+    if action == ProjectAction::Run {
+        let inputs = roots.next().expect("one selected root");
+        let name = inputs.root().family.name();
+        request.plan(1);
+        let unit = request.unit(0, name);
+        let result = build(&unit, inputs);
+        let fresh = result.as_ref().is_ok_and(|published| published.reused);
+        let program = result.and_then(|published| {
+            published.export?;
+            let verified = published
+                .program
+                .expect("run retained the verified package");
+            compact::link_project(unit.capture_driver(), verified, jit, cancel)
+        });
+        if fresh && program.is_ok() {
+            unit.fresh();
+        } else {
+            unit.finish(program.is_ok());
+        }
+        return compact::run_prepared(program, request, name, name);
+    }
+    build_roots(roots, request, report, build);
     Ok(0)
 }
 
@@ -468,7 +526,7 @@ fn nearest_manifest(cwd: &Path, boundary: Option<&Path>) -> Result<PathBuf, CliE
     }
     Err(CliError::message(
         2,
-        "no Kagari.toml found in this directory or its permitted ancestors",
+        "no Kagari.toml found in this directory or its permitted ancestors\nhelp: run `kg init` here or use --manifest-path <path/to/Kagari.toml>",
     ))
 }
 

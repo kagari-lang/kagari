@@ -1,9 +1,13 @@
 //! Serialize one request's progress line and diagnostic batches on stderr.
 
 use super::{Terminal, detect};
-use crate::{args::OutputOptions, report::human};
+use crate::{
+    args::OutputOptions,
+    report::{MessageFormat, human},
+};
 use std::{
-    io::{self, Write},
+    fmt::Display,
+    io::{self, IsTerminal, Write},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -34,6 +38,25 @@ impl TerminalShell {
     /// Keep observer selection and diagnostic ordering stable across resizes.
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub(crate) fn interactive(&self) -> bool {
+        self.stderr.is_terminal() && self.options.message_format == MessageFormat::Human
+    }
+
+    /// A persistent human status line, serialized with the live progress display.
+    pub(crate) fn action(&self, verb: &str, detail: impl Display) -> io::Result<()> {
+        if self.options.quiet || self.options.message_format != MessageFormat::Human {
+            return Ok(());
+        }
+        self.batch(false, |out, terminal| {
+            if terminal.color && !verb.is_empty() {
+                write!(out, "\x1b[1;32m{verb:>12}\x1b[0m ")?;
+            } else {
+                write!(out, "{verb:>12} ")?;
+            }
+            writeln!(out, "{}", human::escape(&detail.to_string()))
+        })
     }
 
     pub(crate) fn status(&self, text: &str) -> io::Result<()> {

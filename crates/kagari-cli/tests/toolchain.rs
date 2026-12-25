@@ -224,6 +224,8 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     let output = project.run(&["run", "single/output.kgr", "--progress", "always"]);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(!project.0.join("target").exists());
+    assert!(!project.0.join("single/target").exists());
     assert_eq!(
         output.stdout,
         "hello 😀 from std::io\ndone -42 true '\\n' \"🦀\\n\"".as_bytes()
@@ -1057,7 +1059,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
 
     let run = project.run(&["run", "-p", "app"]);
     assert_eq!(run.status.code(), Some(43), "{run:?}");
-    assert!(!project.0.join("target/kagari/dev").exists());
+    assert!(project.0.join("target/kagari/dev/deps").is_dir());
     let built = project.run(&["build", "-p", "app", "-o", "app.kbc", "--quiet"]);
     assert!(built.status.success(), "{built:?}");
     assert!(

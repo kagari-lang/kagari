@@ -4008,14 +4008,45 @@ returned 42 from source and from its standalone bytecode with JIT off and
 eager. This checks the build and CLI behavior. No runtime speedup was
 measured here. Full workspace and cross-platform tests remain with CI.
 
-[Package creation](spec/toolchain-tools.md#creating-a-package) is local CLI
-work. The CLI owns directory selection, starter files and exclusive writes.
-The package loader shares the manifest name rule with the CLI and checks the
-existing family length bound before acquisition. No workspace membership or
-dependency resolution changes are needed. Local selection covers CLI help,
-running a new application, building a library, preserving an existing script
-and rejecting invalid inputs before writes. The full workspace and non-Windows
-filesystem checks remain with CI.
+[Project builds and runs](spec/toolchain-tools.md#exact-build-reuse) separate
+[Cargo 0.89 freshness](https://github.com/rust-lang/cargo/blob/0.89.0/src/cargo/core/compiler/fingerprint/mod.rs)
+from [profile incremental compilation](https://doc.rust-lang.org/cargo/reference/profiles.html#incremental).
+The CLI matches captured content and verifies the complete managed delivery
+for either profile. Only dev enables compiler sessions on a miss by default.
+An explicit `--no-incremental` retains Kagari's forced rebuild behavior.
+Project execution takes the verified program from compilation or admission
+and links current providers after publication. It never caches runtime state.
+Standalone execution keeps its direct path.
+
+Focused Windows tests cover cross-process reuse in both directions, edited
+dependencies, custom targets, missing entries, forced compilation, cleanup
+and single-file isolation. For a fresh `kg new` package, trace each command
+with a new `KAGARI_OBSERVE` path. After `kg build --release`, both
+`kg run --release` and another build recorded one `cache.exact`, one
+`delivery.verify` and no `driver.build` or `sema.body_checks`. An edit
+triggered compilation and the next unchanged request hit. Eager JIT
+reused the same package. Full workspace and platform coverage remain in CI.
+
+[Package creation](spec/toolchain-tools.md#creating-a-package) follows the
+[Cargo 0.89 creation flow](https://github.com/rust-lang/cargo/blob/0.89.0/src/cargo/ops/cargo_new.rs#L752-L809)
+for parent membership and comment-preserving TOML edits. Kagari has its own
+exclusion, nested ownership and default selection rules. The package loader
+owns those rules and the package name check. The CLI previews the two proposed
+manifests against existing members before publishing files. For example, a new
+`apps/demo` under `members = ["apps/*"]` needs no parent write. A duplicate
+package name fails before either manifest changes. Parent replacement shares
+the formatter's identity, link and concurrent edit checks. Multi-file
+publication still assumes a caller-controlled directory tree.
+
+[Terminal feedback](spec/toolchain-tools.md#output-contracts) uses the
+existing stderr shell. Timings cover preparation up to script entry.
+The managed store counts actual deletions under its cleanup lock. Local tests
+sample creation, workspace membership and rollback, run streams, human and
+JSON diagnostics, formatting, progress and selective cleanup. Windows hard
+link and junction cases passed. The Windows symbolic link setup in
+`cargo test -p kagari-cli --bin kg writeback::tests::symbolic_file_and_directory_links_keep_their_relationship`
+failed locally with OS error 1314 before the assertions. Keep that check on
+a symlink-capable CI host, along with non-Windows and full workspace coverage.
 
 The current workspace product names are:
 

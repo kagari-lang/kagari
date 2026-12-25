@@ -67,6 +67,14 @@ pub enum MemberDiscovery {
     WithLocalDependencies,
 }
 
+/// How the workspace declarations cover a prospective package directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Membership {
+    Excluded,
+    Declared,
+    Unlisted,
+}
+
 impl WorkspaceInputs {
     /// Discovers a workspace from the directory containing the invoking manifest.
     ///

@@ -3,10 +3,11 @@
 use crate::{
     CliError,
     args::{FormatArgs, ProjectArgs},
-    formatting::{format_captured, options, writeback::CapturedFile},
+    formatting::{format_captured, format_request, options},
     project::locate,
     report::Report,
     tool_config::ToolConfig,
+    writeback::CapturedFile,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
@@ -23,13 +24,14 @@ pub(crate) fn run(args: &ProjectArgs, format: &FormatArgs) -> Result<(), CliErro
 }
 
 fn run_from(args: &ProjectArgs, format: &FormatArgs, cwd: &Path) -> Result<(), CliError> {
+    let request = format_request(format);
     let mut report = Report::new("fmt");
     if let Err(error) = project_into(args, format, cwd, &mut report) {
         report.summary.incomplete += 1;
         report.summary.exit_code = error.exit_code();
         report.operational("", "KG_FORMAT_INPUT", error.to_string());
     }
-    report.finish(Default::default())
+    report.complete(&request)
 }
 
 fn project_into(
