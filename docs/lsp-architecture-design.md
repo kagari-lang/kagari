@@ -961,7 +961,19 @@ edit, verify the symbol in the relevant consumer views.
      (a value reference like `val cb = target;` is NOT a call, while a protocol
      call `f(value)` dispatching to `Fn::call` IS a call even with no `call`
      token in source, so lexical pre-filtering must not drop protocol-call
-     candidates solely for lacking the token `call`).
+     candidates solely for lacking the token `call`). Only a written callee
+     name selects the call target. In `choose(f, aliased)(42)` the reference
+     `aliased` keeps its own definition. The outgoing calls belong to the
+     selected function body and include both `choose` and the checked call
+     on its result, with distinct full expression ranges in the caller.
+  6. **Nominal navigation.** [Type definition](../crates/kagari-analyzer/src/ide/type_definition.rs)
+     and type hierarchy start from the same resolved name. Follow a
+     qualifier's declaration through transparent aliases before considering
+     the result of a surrounding call. Use the applied field type for a
+     constructor label and the checked binding or pattern type for a local.
+     Nested signatures, even those missing bodies, belong to the declaration
+     arena. A missing name has no target. A named variant's label has no
+     independent field declaration.
 - **Explicit separation of `ReferenceSite` vs. `RenameEdit`, module renames, & dual-namespace import safety:**
   - `references` returns **all** semantic reference sites resolving to the
     canonical `DeclarationId` across all consumer selections, including calls

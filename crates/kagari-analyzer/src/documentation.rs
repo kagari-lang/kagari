@@ -23,14 +23,8 @@ mod tests;
 /// The named definition rendered by this component of a diagnostic type.
 pub(crate) fn type_definition(ty: &Ty) -> Option<&DefinitionId> {
     match ty.kind() {
-        TyKind::Struct(n)
-        | TyKind::ValueStruct(n)
-        | TyKind::Enum(n)
-        | TyKind::Trait(n)
-        | TyKind::NativeObject(n)
-        | TyKind::Host(n) => Some(&n.declaration),
         TyKind::Projection { interface, .. } => Some(&interface.declaration),
-        _ => None,
+        _ => ty.nominal_identity().map(|(id, _)| id),
     }
 }
 

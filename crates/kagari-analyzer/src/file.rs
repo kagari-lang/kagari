@@ -6,9 +6,15 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
 };
 use kagari_hir::{
-    hir::{expr::ExprKind, ids::BodyOwner, place::PlaceKind},
+    hir::{
+        expr::ExprKind,
+        ids::{BodyOwner, HirOwner},
+        item::Item,
+        place::PlaceKind,
+    },
     lower::LoweredModule,
 };
 use kagari_sema::{
@@ -341,8 +347,11 @@ impl<'a> FileQueries<'a> {
     /// Returns the most specific available checked type at a source byte offset.
     pub fn type_at(&self, offset: usize) -> Option<Ty> {
         let facts = self.facts();
-        let ty = type_at_in(facts.lowered, facts.typed.type_table(), offset)?;
-        Some(ty)
+        let owner = match self.body_owner() {
+            Some(owner) => Some(owner),
+            None => body_at(facts.lowered, offset, &self.cancel).ok()?,
+        };
+        type_at_in(facts.lowered, facts.typed.type_table(), owner, offset)
     }
 
     /// Returns the checked receiver type for member access at this byte offset.
@@ -528,12 +537,7 @@ impl<'a> FileQueries<'a> {
                     return None;
                 };
                 let call = facts.typed.type_table().call_resolution(id)?;
-                let callee_span = match &facts.lowered.module.expr(*callee).kind {
-                    ExprKind::Field { .. } | ExprKind::Name { .. } => {
-                        sites.expr_reference_span(*callee)?
-                    }
-                    _ => facts.lowered.module.expr_span(*callee),
-                };
+                let callee_span = sites.expr_reference_span(*callee)?;
                 if !(callee_span.start <= offset && offset < callee_span.end) {
                     return None;
                 }
@@ -667,43 +671,80 @@ pub(crate) fn type_reference_target_at(
     Some(target)
 }
 
-pub(crate) fn type_at_in(lowered: &LoweredModule, table: &TypeTable, offset: usize) -> Option<Ty> {
-    let expressions = lowered.module.nodes.expressions().filter_map(|(id, _)| {
-        let span = lowered.module.expr_span(id);
-        (span.start <= offset && offset < span.end)
-            .then(|| table.expr_type(id).map(|ty| (span.end - span.start, ty)))
-            .flatten()
+pub(crate) fn type_at_in(
+    lowered: &LoweredModule,
+    table: &TypeTable,
+    owner: Option<BodyOwner>,
+    offset: usize,
+) -> Option<Ty> {
+    let nodes = &lowered.module.nodes;
+    let Some(owner) = owner else {
+        return signature_type_at(lowered, table, offset);
+    };
+    // The surrounding block can produce a completely different type.
+    // Bindings have their own checked sites, including closure parameters.
+    for (id, span) in nodes.body_local_sites(owner) {
+        if span.start <= offset
+            && offset < span.end
+            && let Some(ty) = table.local_type(id)
+        {
+            return Some(ty);
+        }
+    }
+    let expressions = types_at(nodes.body_expression_sites(owner), offset, |id| {
+        table.expr_type(id)
     });
-    let places = lowered.module.nodes.places().filter_map(|(id, _)| {
-        let span = lowered.module.place_span(id);
-        (span.start <= offset && offset < span.end)
-            .then(|| table.place_type(id).map(|ty| (span.end - span.start, ty)))
-            .flatten()
+    let annotations = types_at(nodes.body_type_ref_sites(owner), offset, |id| {
+        Some(table.type_ref(id)?.ty.clone())
+    });
+    let places = types_at(nodes.body_place_sites(owner), offset, |id| {
+        table.place_type(id)
+    });
+    let patterns = types_at(nodes.body_pattern_sites(owner), offset, |id| {
+        table.pattern_type(id).cloned()
     });
     expressions
-        .chain(type_annotations_at(lowered, table, offset))
+        .chain(annotations)
         .chain(places)
+        .chain(patterns)
         .min_by_key(|(len, _)| *len)
         .map(|(_, ty)| ty)
 }
 
-pub(crate) fn type_annotations_at(
+pub(crate) fn signature_type_at(
     lowered: &LoweredModule,
-    table: &impl TypeReferenceFacts,
+    types: &impl TypeReferenceFacts,
     offset: usize,
-) -> impl Iterator<Item = (usize, Ty)> {
-    lowered
-        .module
+) -> Option<Ty> {
+    let module = &lowered.module;
+    for alias in &module.headers.type_aliases {
+        if let Some(span) = module.item_site(Item::TypeAlias(alias.id)).name
+            && span.start <= offset
+            && offset < span.end
+        {
+            return Some(types.type_ref(alias.target?)?.ty.clone());
+        }
+    }
+    let headers = module
         .nodes
         .type_ref_sites()
-        .filter_map(move |(id, span)| {
-            if !(span.start <= offset && offset < span.end) {
-                return None;
-            }
-            table
-                .type_ref(id)
-                .map(|resolved| (span.end - span.start, resolved.ty.clone()))
-        })
+        .take_while(|(id, _)| id.owner() == HirOwner::Declaration);
+    types_at(headers, offset, |id| Some(types.type_ref(id)?.ty.clone()))
+        .min_by_key(|(len, _)| *len)
+        .map(|(_, ty)| ty)
+}
+
+fn types_at<I>(
+    sites: impl Iterator<Item = (I, Span)>,
+    offset: usize,
+    ty: impl Fn(I) -> Option<Ty>,
+) -> impl Iterator<Item = (usize, Ty)> {
+    sites.filter_map(move |(id, span)| {
+        if !(span.start <= offset && offset < span.end) {
+            return None;
+        }
+        Some((span.end - span.start, ty(id)?))
+    })
 }
 
 pub(crate) fn member_receiver_type_in(

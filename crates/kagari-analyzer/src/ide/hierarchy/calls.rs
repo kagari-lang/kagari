@@ -1,14 +1,14 @@
 //! One checked call edge relation for cursor selection and both hierarchy directions.
 
 use super::{CallDirection, CallRelation, Hierarchy, HierarchyItem, HierarchyKind, ItemKey, item};
-use crate::sites::SourceSites;
+use crate::file::SelectedBody;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_hir::hir::{
     expr::ExprKind,
-    ids::{BodyOwner, ExprId, FunctionId, HirOwner},
+    ids::{BodyOwner, ExprId, FunctionId},
 };
 use kagari_sema::{
     analysis::error::AnalysisError,
@@ -25,29 +25,28 @@ pub(super) fn callee_at(
     offset: usize,
     cancel: &CancellationToken,
 ) -> Result<Option<DefinitionId>, AnalysisError> {
-    let facts = module.analyze(cancel)?.facts();
-    let lowered = &facts.lowered;
-    let syntax = module.syntax();
-    let sites = SourceSites::build(lowered, &syntax, cancel)?;
-    let mut nearest = None;
-    for (id, expr) in lowered.module.nodes.expressions() {
+    let Some(selected) = SelectedBody::at(module, offset, cancel)? else {
+        return Ok(None);
+    };
+    let file = selected.queries(cancel);
+    let owner = file.body_owner().expect("selected body");
+    let facts = file.facts();
+    let nodes = &facts.lowered.module.nodes;
+    let sites = file.sites()?;
+    for (id, _) in nodes.body_expression_sites(owner) {
         cancel.check()?;
-        let ExprKind::Call { callee, .. } = expr.kind else {
-            continue;
-        };
-        let span = sites
-            .expr_reference_span(callee)
-            .unwrap_or_else(|| lowered.module.expr_span(callee));
-        let width = span.end - span.start;
-        if span.start <= offset
+        // Only a written callee name can override ordinary definition lookup.
+        // In factory(f)(42), the argument f does not name the outer Fn::call.
+        if let ExprKind::Call { callee, .. } = nodes.expr(id).kind
+            && let Some(span) = sites.expr_reference_span(callee)
+            && span.start <= offset
             && offset < span.end
-            && nearest.as_ref().is_none_or(|(current, _)| width < *current)
-            && let Some(target) = checked_target(facts.typed.type_table(), &facts.declarations, id)
+            && let Some(target) = checked_target(facts.typed.type_table(), facts.declarations, id)
         {
-            nearest = Some((width, target));
+            return Ok(Some(target));
         }
     }
-    Ok(nearest.map(|(_, definition)| definition))
+    Ok(None)
 }
 
 /// The caller supplies a syntactic call expression ID. Sema also stores detached
@@ -71,12 +70,6 @@ fn checked_target(
     }
 }
 
-struct CallSite {
-    caller: DefinitionId,
-    callee: DefinitionId,
-    span: FileSpan,
-}
-
 struct BodyCalls<'a> {
     types: &'a TypeTable,
     declarations: &'a Declarations,
@@ -86,36 +79,19 @@ impl BodyCalls<'_> {
     fn visit(
         &self,
         module: ModuleView<'_>,
-        only: Option<FunctionId>,
+        function: FunctionId,
         cancel: &CancellationToken,
-        mut visit: impl FnMut(CallSite) -> Result<(), AnalysisError>,
+        mut visit: impl FnMut(DefinitionId, FileSpan) -> Result<(), AnalysisError>,
     ) -> Result<(), AnalysisError> {
-        let lowered = &module.lowered().module;
-        for (id, expr) in lowered.nodes.expressions() {
+        let nodes = &module.lowered().module.nodes;
+        for (id, span) in nodes.body_expression_sites(BodyOwner::Function(function)) {
             cancel.check()?;
-            if !matches!(expr.kind, ExprKind::Call { .. }) {
-                continue;
+            if matches!(nodes.expr(id).kind, ExprKind::Call { .. })
+                && let Some(callee) = checked_target(self.types, self.declarations, id)
+                && let Some(span) = module.source().span(span)
+            {
+                visit(callee, span)?;
             }
-            let HirOwner::Body(BodyOwner::Function(owner)) = id.owner() else {
-                continue;
-            };
-            if only.is_some_and(|function| owner != function) {
-                continue;
-            }
-            let Some(caller) = self.declarations.definition(ResolvedName::Function(owner)) else {
-                continue;
-            };
-            let Some(callee) = checked_target(self.types, self.declarations, id) else {
-                continue;
-            };
-            let Some(span) = module.source().span(lowered.expr_span(id)) else {
-                continue;
-            };
-            visit(CallSite {
-                caller: caller.clone(),
-                callee,
-                span,
-            })?;
         }
         Ok(())
     }
@@ -211,14 +187,22 @@ fn incoming(
         types: facts.typed.type_table(),
         declarations: &facts.declarations,
     };
-    calls.visit(module, None, cancel, |site| {
-        if site.callee == root.definition
-            && let Some(caller) = item(view, &site.caller, HierarchyKind::Call, cancel)?
-        {
-            result.collect(caller.clone(), caller.selection, site.span);
-        }
-        Ok(())
-    })
+    for function in &module.lowered().module.headers.functions {
+        cancel.check()?;
+        calls.visit(module, function.id, cancel, |callee, span| {
+            if callee == root.definition
+                && let Some(id) = calls
+                    .declarations
+                    .definition(ResolvedName::Function(function.id))
+                && let Some(caller) = item(view, id, HierarchyKind::Call, cancel)?
+            {
+                let selection = caller.selection;
+                result.collect(caller, selection, span);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 fn outgoing(
@@ -240,9 +224,9 @@ fn outgoing(
         types: body.type_table(),
         declarations: body.declarations(),
     };
-    calls.visit(module, Some(function), cancel, |site| {
-        if let Some(callee) = item(view, &site.callee, HierarchyKind::Call, cancel)? {
-            result.collect(callee, root.selection, site.span);
+    calls.visit(module, function, cancel, |callee, span| {
+        if let Some(callee) = item(view, &callee, HierarchyKind::Call, cancel)? {
+            result.collect(callee, root.selection, span);
         }
         Ok(())
     })

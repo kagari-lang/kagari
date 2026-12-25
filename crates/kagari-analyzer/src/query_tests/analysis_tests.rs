@@ -1,4 +1,4 @@
-use crate::file::FileQueries;
+use crate::{AnalyzerQueries, file::FileQueries};
 use kagari_base::cancellation::*;
 use kagari_hir::hir::ids::*;
 use kagari_sema::db::SemanticDb;
@@ -99,6 +99,7 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
         .source_location()
         .unwrap();
     for changed in [
+        "fn outer() -> i32 { fn inner(arg: bool); inner() }",
         "fn outer() -> i32 { fn inner() -> bool { true } inner() }",
         "fn outer() -> i32 { fn renamed() -> i32 { 42 } inner() }",
         "fn outer() -> i32 { fn inner() -> i32 { true } inner() }",
@@ -109,6 +110,16 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
         let next = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
+        if let Some(signature) = changed.find("bool") {
+            assert_eq!(
+                next.queries()
+                    .type_at(file, signature, &Default::default())
+                    .unwrap(),
+                Some(Ty::builtin(BuiltinType::Bool)),
+                "even an unfinished nested signature belongs to the header arena",
+            );
+            assert!(next.module(file).unwrap().checked_analysis().is_none());
+        }
         let result = next
             .module(file)
             .unwrap()

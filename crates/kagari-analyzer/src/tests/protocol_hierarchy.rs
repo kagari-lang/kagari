@@ -1,15 +1,15 @@
 //! The hierarchy wire methods share checked edges across workspace selections.
 
-use super::harness::{Scratch, TestLspClient, file_uri};
+use super::harness::{Scratch, TestLspClient, definition_at, file_uri};
 use crate::main_loop::Hooks;
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyItem, CallHierarchyOutgoingCallsParams,
-    CallHierarchyPrepareParams, Position, Range, SymbolKind, TextDocumentIdentifier,
-    TextDocumentPositionParams, TypeHierarchyItem, TypeHierarchyPrepareParams,
-    TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
+    CallHierarchyPrepareParams, GotoDefinitionResponse, Position, Range, SymbolKind,
+    TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyItem,
+    TypeHierarchyPrepareParams, TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
     request::{
         CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
-        TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes,
+        GotoTypeDefinition, TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes,
     },
 };
 use std::fs;
@@ -201,6 +201,16 @@ fn call_hierarchy_combines_consumer_calls_and_implicit_fn_dispatch() {
         && call.from.uri == invoke.uri
         && call.from_ranges == [range]));
 
+    let value = location(&fixture.app_file, APP, "aliased)(42)");
+    let destination = client
+        .definition(&fixture.app_file, value.position)
+        .unwrap();
+    assert_eq!(destination.uri, target.uri);
+    assert_eq!(destination.range, target.selection_range);
+    let argument = prepare_call(&mut client, value);
+    assert_eq!(argument.uri, target.uri);
+    assert_eq!(argument.selection_range, target.selection_range);
+
     client.change(&fixture.api_file, 2, &format!("\n{API}"));
     assert!(
         client
@@ -233,6 +243,41 @@ fn type_hierarchy_resolves_cross_package_subtraits_and_nominal_implementors() {
     assert_eq!(
         names,
         ["Child", "Handle", "NativeRecord", "Shade", "Worker"]
+    );
+
+    let handle = children.iter().find(|item| item.name == "Handle").unwrap();
+    let worker = children.iter().find(|item| item.name == "Worker").unwrap();
+    for (spelling, expected) in [
+        ("Alias =", handle),
+        ("Alias)", handle),
+        ("parameter:", handle),
+        ("Alias {", handle),
+        ("local =", handle),
+        ("local }", handle),
+        ("item: local", handle),
+        ("Active::color", worker),
+    ] {
+        let value = location(&fixture.app_file, APP, spelling);
+        let result = client
+            .roundtrip::<GotoTypeDefinition>(definition_at(&fixture.app_file, value.position))
+            .unwrap()
+            .unwrap();
+        let GotoDefinitionResponse::Scalar(site) = result else {
+            panic!("one nominal type for {spelling}");
+        };
+        assert_eq!(site.uri, expected.uri, "{spelling}");
+        assert_eq!(site.range, expected.selection_range, "{spelling}");
+        let root = prepare_type(&mut client, value);
+        assert_eq!(root.uri, expected.uri);
+        assert_eq!(root.selection_range, expected.selection_range);
+    }
+
+    let keyword = location(&fixture.app_file, APP, "val local =");
+    assert!(
+        client
+            .roundtrip::<GotoTypeDefinition>(definition_at(&fixture.app_file, keyword.position))
+            .unwrap()
+            .is_none()
     );
 
     for child in &children {

@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP17 have completed independent review.
-LSP18 continues with cross-package call and type navigation. The first milestone is a complete
+LSP18 continues with concrete implementations and physical file selection. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -965,6 +965,31 @@ for `p05::part_092::acu` (one result), 1.84 ms for `part_092::` (12),
 and 8.75 ms for `len` (21 including libraries). `accumulate` returned 200
 before and after, with p95 3.41 and 4.20 ms. Disk caches were uncontrolled.
 Excluded generation, compilation, startup and editor display.
+
+**LSP18 · Call and type targets.** Follow the pinned rust-analyzer
+[call hierarchy](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/call_hierarchy.rs#L32-L131)
+and [type selection](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/goto_type_definition.rs#L81-L105).
+Kagari uses checked static call targets, full caller ranges, the selected
+body's typed sites and the existing nominal identities. A nested argument
+in `choose(f, aliased)(42)` used to jump to `Fn::call`. Restricting
+callee selection to an authored name preserves the argument's identity
+without losing the outer call. A binding or pattern used to inherit the
+return type of an enclosing block. Type hierarchy and type definition now
+share the checked name, including incomplete nested signatures, field
+substitution and a type alias in `Alias::make()`.
+
+VS Code 1.151.1 resolved five type sites to Data, then Data to Parent,
+and returned the inner and outer call with their exact ranges. Zed 1.33.0
+advertised call hierarchy, with no type hierarchy capability in the trace.
+Independent review found and verified the alias, missing-body and unrelated
+block cases. Rechecks covered 239 targeted assertions, 110 extra name and
+field checks, 943 requests across 16 versions, 60 immediate cancellations
+and 900 call sites in both directions after cancellation. Named variant
+labels without field declarations return no target. The separate stdio
+suite passed 244 requests across reexports, shared roots, inline modules,
+library tabs and UTF-16 positions. Focused tests passed (54 library, six
+server and five type tests), as did fixture formatting and checking both
+packages. Structure, workspace fmt and Clippy and diff checks passed.
 
 ## Measurement baseline
 

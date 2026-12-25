@@ -1,4 +1,4 @@
-//! Constructor facts shared by field completion and missing-entry actions.
+//! Constructor facts shared by field completion, type navigation and missing-entry actions.
 
 use crate::{
     file::{FileQueries, VisibleBinding},
