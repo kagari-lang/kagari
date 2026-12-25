@@ -3991,6 +3991,15 @@ preserves source-free loading and retained-generation cleanup.
 
 ## Toolchain distribution and modes
 
+[Package creation](spec/toolchain-tools.md#creating-a-package) is local CLI
+work. The CLI owns directory selection, starter files and exclusive writes.
+The package loader shares the manifest name rule with the CLI and checks the
+existing family length bound before acquisition. No workspace membership or
+dependency resolution changes are needed. Local selection covers CLI help,
+running a new application, building a library, preserving an existing script
+and rejecting invalid inputs before writes. The full workspace and non-Windows
+filesystem checks remain with CI.
+
 The current workspace product names are:
 
 | Role | Package / command |

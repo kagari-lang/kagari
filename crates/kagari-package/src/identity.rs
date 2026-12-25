@@ -4,6 +4,8 @@ use kagari_base::identity::{PackageDependency, PackageId};
 use kagari_source::package::PackageSelectionFingerprint;
 use semver::Version;
 
+pub(crate) const MAX_PACKAGE_NAME_BYTES: usize = 256;
+
 /// A package name and its acquisition origin, independent of versions and source edits.
 ///
 /// Filesystem origins use the canonical manifest key, virtual origins use an
@@ -76,7 +78,9 @@ impl PackageFamily {
     }
 
     fn validate(&self) -> Result<(), PackageError> {
-        if self.name.is_empty() || self.name.len() > 256 || self.name.chars().any(char::is_control)
+        if self.name.is_empty()
+            || self.name.len() > MAX_PACKAGE_NAME_BYTES
+            || self.name.chars().any(char::is_control)
         {
             return Err(PackageError::input(
                 "package family",

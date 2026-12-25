@@ -3,6 +3,7 @@ mod args;
 mod checking;
 mod compact;
 mod contracts;
+mod create;
 mod delivery;
 mod disassembly;
 mod explain;
@@ -75,6 +76,10 @@ fn report_error(error: CliError, output: OutputOptions) -> u8 {
 fn run_cli(cli: Cli) -> Result<i32, CliError> {
     compact::require_jit_feature(cli.jit)?;
     match cli.command {
+        Command::Create {
+            destination,
+            options,
+        } => create::run(destination, options),
         Command::FormatProject { project, options } => format_project::run(&project, &options),
         Command::Format { source, options } => formatting::run(&source, &options),
         Command::BuildAot {

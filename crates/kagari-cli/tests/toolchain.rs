@@ -17,6 +17,7 @@ use kagari_stdlib::{io, portable};
 use std::{fs, path::Path};
 
 mod contracts;
+mod create;
 mod libraries;
 mod managed;
 mod support;
@@ -521,12 +522,11 @@ fn help_is_discoverable_and_does_not_require_a_target() {
     for heading in ["Core:", "Code Quality:", "Inspection:"] {
         assert!(top.contains(heading), "{top}");
     }
-    assert!(top.contains("explain"), "{top}");
-    assert!(top.contains("compile"), "{top}");
-    assert!(top.contains("clean"), "{top}");
     for command in [
-        "run", "build", "compile", "clean", "check", "fmt", "lint", "explain", "inspect",
+        "new", "init", "run", "build", "compile", "clean", "check", "fmt", "lint", "explain",
+        "inspect",
     ] {
+        assert!(top.contains(command), "{top}");
         let command_help = help(&["help", command]);
         assert_eq!(help(&[command, "--help"]), command_help);
         assert_eq!(help(&[command, "-h"]), command_help);
@@ -535,6 +535,12 @@ fn help_is_discoverable_and_does_not_require_a_target() {
             "{command_help}"
         );
         match command {
+            "new" | "init" => {
+                assert!(
+                    command_help.contains("--name") && command_help.contains("--lib"),
+                    "{command_help}"
+                );
+            }
             "build" => {
                 for phrase in [
                     "--app",

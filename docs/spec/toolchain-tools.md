@@ -14,6 +14,37 @@ and required language checks as CLI compilation; neither emits MIR, bytecode or
 native products. See [CLI loading](module-loading.md#cli-loading) for dependency
 resolution, filesystem boundaries, output defaults and execution commands.
 
+## Creating a package
+
+Use `kg new PATH` to create a directory and its missing parents. Use
+`kg init [PATH]` in an existing directory, defaulting to the current directory.
+Both commands accept `--lib` and `--name NAME`.
+
+```sh
+kg new hello
+cd hello
+kg run
+```
+
+The application prints `Hello, Kagari!`. To create a library, run
+`kg new game-rules --lib` and use `kg build` inside it. Both commands write
+[`Kagari.toml`](packages.md) with version `0.1.0`, using the directory name
+unless overridden by `--name`. They create a `.gitignore` containing
+`/target/` only when absent. They do not initialize Git, change a parent
+workspace, resolve dependencies or create a lockfile.
+
+An empty package starts with `src/main.kgr` or, with `--lib`, `src/lib.kgr`.
+For existing sources, `kg init` selects the first regular file in this order:
+`src/main.kgr`, `main.kgr`, `src/lib.kgr`, `lib.kgr`. With `--lib` it only
+considers the two library roots. It records the selected path without moving,
+editing or checking the source. Use `kg check` to validate it.
+
+`new` rejects an existing destination. `init` rejects an existing manifest,
+including a workspace manifest. Both validate the package name before writing.
+The destination directory, `src` and inspected files must not be links or
+Windows reparse points. File creation is exclusive. A write failure can leave
+previously created files in place. The manifest is written last.
+
 ## Explicit root compiler
 
 `kg compile` compiles one explicit root without searching for projects, locks or

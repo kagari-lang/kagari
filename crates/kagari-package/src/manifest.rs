@@ -5,7 +5,7 @@ mod normalize;
 #[cfg(test)]
 mod tests;
 
-use crate::error::PackageError;
+use crate::{error::PackageError, identity::MAX_PACKAGE_NAME_BYTES};
 use kagari_base::{cancellation::CancellationToken, identifier::is_package_alias};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
@@ -16,6 +16,18 @@ pub const MANIFEST_NAME: &str = "Kagari.toml";
 pub const LOCK_NAME: &str = "Kagari.lock";
 pub const DEFAULT_ROOT: &str = "src/lib.kgr";
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+
+/// Checks the spelling and identity length of a manifest package name.
+/// Package names may contain hyphens and keywords, unlike import aliases.
+pub fn is_package_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= MAX_PACKAGE_NAME_BYTES
+        && name != "_"
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
 
 /// Parsed configuration. Use [`Manifest::normalize`] to apply dependency inheritance.
 ///

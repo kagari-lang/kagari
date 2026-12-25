@@ -60,6 +60,9 @@ the subcommand, as in `kg build --frozen`.
 
 | Task | Command form | Effect |
 | --- | --- | --- |
+| Create a package | `kg new hello` | Creates a runnable application in a new directory. Add `--lib` for a library. |
+| Initialize a directory | `kg init [PATH]` | Uses the current directory by default. Preserves existing source files and refuses to overwrite a manifest. |
+| Clean build products | `kg clean` | Removes managed dev and release products for the workspace. Keeps explicit exports. |
 | Check syntax only | `kg check --syntax-only file.kgr` | Parses one file; does not establish type correctness. |
 | Check language rules | `kg check file.kgr` | Reports required diagnostics, without execution or executable output. |
 | Check style too | `kg lint file.kgr` | Performs required checks and adds optional lint findings. |
@@ -68,6 +71,12 @@ the subcommand, as in `kg build --frozen`.
 | Build a single-file artifact | `kg build file.kgr -o output.kbc` | Writes bytecode without running it. The default output is `file.kbc` next to the source. |
 | Execute an artifact | `kg run output.kbc` | Validates and interprets the artifact without reading source or package manifests. Required native bindings must still match. |
 | Inspect an artifact | `kg inspect output.kbc --list-functions` | Validates the artifact and lists its functions without executing them. |
+
+Run `cd hello` followed by `kg run` to print `Hello, Kagari!`. Both
+`new` and `init` accept `--name NAME` to override the directory name.
+For an existing script, run `kg init` in its directory. It looks for
+`src/main.kgr`, `main.kgr`, `src/lib.kgr`, then `lib.kgr`. With `--lib`,
+only library roots are considered.
 
 For a concrete artifact round trip, keep disposable output under `target/` in
 this checkout:

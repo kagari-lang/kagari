@@ -90,6 +90,10 @@ impl OutputOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
+    Create {
+        destination: Destination,
+        options: CreateArgs,
+    },
     Lint {
         source: PathBuf,
         policy: Policy,
@@ -210,6 +214,8 @@ const TOP_HELP: &str = "\
 {usage-heading} {usage}
 
 Core:
+  new      Create a package in a new directory
+  init     Initialize a package in an existing directory
   run      Run a project, source file, package or application
   build    Compile to a .kbc package or a .kapp application
   compile  Compile an explicit root without project discovery
@@ -238,6 +244,23 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Create a package in a new directory.
+    New {
+        /// Directory to create.
+        path: PathBuf,
+
+        #[command(flatten)]
+        options: CreateArgs,
+    },
+    /// Initialize an existing directory, preserving existing sources and .gitignore.
+    Init {
+        /// Package directory (defaults to the current directory).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        #[command(flatten)]
+        options: CreateArgs,
+    },
     /// Run a project, source file, bytecode package or application.
     Run(RunArgs),
     /// Compile to a linkable bytecode package or a runnable application.
@@ -279,6 +302,23 @@ enum Operation {
     },
     /// Verify and disassemble bytecode without executing it.
     Inspect(InspectArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Destination {
+    New(PathBuf),
+    Existing(PathBuf),
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateArgs {
+    /// Override the package name inferred from the directory.
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// Create a library (src/lib.kgr) instead of an application (src/main.kgr).
+    #[arg(long)]
+    pub lib: bool,
 }
 
 #[derive(Args)]
@@ -610,6 +650,20 @@ impl Cli {
             .map_err(argument_error)?;
         let options = Arguments::from_arg_matches(&matches)?;
         let (output, command) = match options.command {
+            Operation::New { path, options } => (
+                OutputOptions::default(),
+                Command::Create {
+                    destination: Destination::New(path),
+                    options,
+                },
+            ),
+            Operation::Init { path, options } => (
+                OutputOptions::default(),
+                Command::Create {
+                    destination: Destination::Existing(path),
+                    options,
+                },
+            ),
             Operation::Run(args) => return args.into_cli(),
             Operation::Build(args) => (args.diagnostics, args.into_command()?),
             Operation::Compile {
