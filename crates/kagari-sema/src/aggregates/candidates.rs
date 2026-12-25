@@ -713,6 +713,51 @@ impl<'a> CatalogView<'a> {
         self.indexes.candidates.methods.visible(&self.filter)
     }
 
+    /// Checks the associated value namespace of a variant or inherent constant.
+    /// Includes specialized and wildcard headers without proving applicability
+    /// to one instance. Returns `None` when the receiver cannot be identified.
+    pub fn associated_value_name_in_use(
+        &self,
+        member: &DefinitionId,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<bool>, Cancelled> {
+        cancel.check()?;
+        let head = if let Some(variant) = self.variant(member) {
+            Some(TypeHead::Nominal(variant.owner.clone()))
+        } else {
+            self.indexes
+                .candidates
+                .consts
+                .by_id(member, &self.filter)
+                .and_then(|(_, item)| type_head(&item.owner))
+        };
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        if let TypeHead::Nominal(id) = &head
+            && let Some(item) = self.enumeration(id)
+        {
+            for variant in &item.variants {
+                cancel.check()?;
+                if variant.name == name {
+                    return Ok(Some(true));
+                }
+            }
+        }
+        for method in self.methods_for_head(Some(head.clone()), cancel) {
+            if method?.site.name == name {
+                return Ok(Some(true));
+            }
+        }
+        for constant in self.consts_for_head(Some(head), cancel) {
+            if constant?.1.site.name == name {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
+    }
+
     /// Visible receiver candidates in definition order. Callers still check access and bounds.
     pub fn inherent_methods_for<'probe>(
         &'probe self,

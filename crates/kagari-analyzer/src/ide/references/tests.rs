@@ -368,6 +368,54 @@ fn alternative_patterns_share_one_identity_and_protect_shorthand_fields() {
 }
 
 #[test]
+fn rename_checks_changed_imports_and_globs_without_analyzing_untouched_bodies() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-imports.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let glob = put(
+        &mut sources,
+        "glob.kgr",
+        ModuleIdentity::new("lib", ["glob"]).unwrap(),
+        include_str!("../../../tests/fixtures/lsp/refactor/glob.kgr"),
+    );
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
+    let queries = WorkspaceQueries::new(&views, &views, &physical, Some(&index));
+    let rename = |old: &str, replacement| {
+        queries
+            .rename(
+                file,
+                INPUT.find(old).unwrap(),
+                Some(replacement),
+                |_| true,
+                &cancel,
+            )
+            .unwrap()
+    };
+    // The named import would silently take over the untouched second().
+    assert!(rename("first", "second").is_none());
+    // A strong declaration hides exposed in the facade. The new name
+    // reaches a consumer with neither spelling in its source.
+    assert!(rename("exposed", "occupied").is_none());
+    // The untouched type import would also start binding a value named second.
+    assert!(rename("exposed", "Reserved").is_none());
+    assert!(views[0].module(glob).unwrap().checked_analysis().is_none());
+    // An associated function's module alias can itself be re-exported.
+    assert!(rename("forwarded", "available").is_none());
+    let plan = rename("protected", "available").unwrap();
+    let edited: Vec<_> = plan.changes.iter().map(|site| site.range.start).collect();
+    assert_eq!(
+        edited,
+        [
+            INPUT.find("protected").unwrap(),
+            INPUT.rfind("protected").unwrap()
+        ]
+    );
+}
+
+#[test]
 fn variant_patterns_follow_import_routes_without_capturing_new_bindings() {
     const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/variant-alias.kgr");
     let cancel = CancellationToken::default();
@@ -402,6 +450,12 @@ fn variant_patterns_follow_import_routes_without_capturing_new_bindings() {
     // A strong function hides the old variant behind a re-export, but
     // the new name could pass through both globs into an untouched arm.
     assert!(rename(INPUT.find("Down,").unwrap(), "visible").is_none());
+    let tuple = INPUT.find("A(Flag)").unwrap();
+    assert!(rename(tuple, "wrap").is_none());
+    assert!(rename(tuple, "LIMIT").is_none());
+    let constant = INPUT.find("LIMIT").unwrap();
+    assert!(rename(constant, "A").is_none());
+    assert_eq!(rename(constant, "MAX").unwrap().changes.len(), 2);
     assert!(rename(INPUT.find("OTHER: i32 =").unwrap(), "VALUE").is_none());
 }
 

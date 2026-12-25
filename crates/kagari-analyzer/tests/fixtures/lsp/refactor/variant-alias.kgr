@@ -16,6 +16,22 @@ enum Event {
     },
 }
 
+impl Event {
+    const LIMIT: i32 = 8;
+
+    fn wrap(value: Flag) -> Event {
+        Event::A(value)
+    }
+}
+
+fn limit() -> i32 {
+    Event::LIMIT
+}
+
+fn from_flag(value: Flag) -> Event {
+    Event::wrap(value)
+}
+
 const OTHER: i32 = 10;
 
 fn load() -> Message {

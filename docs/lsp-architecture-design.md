@@ -1017,8 +1017,19 @@ edit, verify the symbol in the relevant consumer views.
       introduce a binding. Reject a variant rename that could turn an
       existing pattern into a constructor test. Globs can introduce a
       new spelling even if an intermediate re-export hid the old one.
-      This check can decline a safe edit when a glob is unrelated or the
-      matching name is a plain `val` binding.
+    - [Rename admission](../crates/kagari-analyzer/src/ide/references/edit/imports.rs)
+      checks the module receiving the new spelling, each edited unaliased
+      import leaf and the actual glob routes out of those scopes. A strong
+      import can take over an existing call without a diagnostic. Two
+      globs can conflict in a file spelling neither name. Follow resolved
+      glob namespaces and visibility through the existing reverse graph.
+      Check both categories, since an untouched type import can also
+      acquire a value. For variants and inherent constants, use the
+      [receiver index](../crates/kagari-sema/src/aggregates/candidates.rs)
+      to check associated names, including methods. Inspect lowered
+      patterns only where the variant could enter scope. No additional
+      body analysis is needed. A potential conflict can suppress a safe
+      edit, including a plain `val` matching a new variant.
   - **`workspace/willRenameFiles`:** Scoped to verified **same-parent module
     renames** (e.g., `math.kgr` → `calc.kgr`), reusing `ReferenceSite !=
     RenameEdit`: rewrites `mod`, `use` target segments, expression paths (e.g.,

@@ -1,5 +1,7 @@
 //! Edit admission for identifier and same-parent file renames.
 
+mod imports;
+
 use super::{
     BindingRenames, RenamePlan, WorkspaceQueries, location_key, physical_span, spelling,
     target::Target,
@@ -8,15 +10,7 @@ use crate::{
     file::FileQueries,
     ide::highlight::occurrences::{Occurrences, Symbol},
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId},
-    span::Span,
-};
-use kagari_hir::{
-    hir::pattern::PatternKind,
-    imports::{ImportKind, ResolvedTarget},
-};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
@@ -146,23 +140,7 @@ impl WorkspaceQueries<'_> {
             return Ok(None);
         }
         let replacement = new_name.filter(|&replacement| replacement != name);
-        let variant = match &target.symbol {
-            Symbol::Declaration(DeclarationId::Definition(id))
-                if id.kind() == Some(DefinitionKind::Variant) =>
-            {
-                Some(id)
-            }
-            _ => None,
-        };
-        let mut ids = self.candidates(&target.scope, name, cancel)?;
-        // A glob consumer can acquire a new bare variant without ever
-        // spelling the old one. Inspect its existing pattern names too.
-        if let (Some(_), Some(replacement), Some(files)) = (variant, replacement, &mut ids) {
-            match self.candidates(&target.scope, replacement, cancel)? {
-                Some(other) => files.extend(other),
-                None => ids = None,
-            }
-        }
+        let ids = self.candidates(&target.scope, name, cancel)?;
         let mut all = EditSet::new();
         let mut per_view = Vec::with_capacity(self.consumers.len());
         let mut rejected = false;
@@ -194,12 +172,6 @@ impl WorkspaceQueries<'_> {
                         }
                         return Ok(());
                     }
-                    if let (Some(variant), Some(replacement)) = (variant, replacement)
-                        && captures_pattern(module, variant, name, replacement, cancel)?
-                    {
-                        rejected = true;
-                        return Ok(());
-                    }
                     let mut matches = EditSet::new();
                     for site in sites.sites() {
                         cancel.check()?;
@@ -210,16 +182,14 @@ impl WorkspaceQueries<'_> {
                             let location = physical_span(document, site.span);
                             if !editable(document.id())
                                 || site.ambiguous_alias
-                                || new_name
-                                    .filter(|&replacement| replacement != name)
-                                    .is_some_and(|replacement| {
-                                        collides_with_declared(
-                                            module,
-                                            target,
-                                            replacement,
-                                            site.declaration,
-                                        )
-                                    })
+                                || replacement.is_some_and(|replacement| {
+                                    collides_with_declared(
+                                        module,
+                                        target,
+                                        replacement,
+                                        site.declaration,
+                                    )
+                                })
                             {
                                 rejected = true;
                                 break;
@@ -265,6 +235,12 @@ impl WorkspaceQueries<'_> {
             if rejected {
                 return Ok(None);
             }
+            if !edits.is_empty()
+                && let Some(replacement) = replacement
+                && imports::captures(view, scope, target, name, replacement, &edits, cancel)?
+            {
+                return Ok(None);
+            }
             all.extend(edits.iter().map(|(key, site)| (*key, *site)));
             per_view.push((view, edits));
         }
@@ -299,16 +275,8 @@ fn collides_with_declared(
     name: &str,
     declaration: bool,
 ) -> bool {
-    if let Some(alias) = target.alias {
-        let introduces_alias = module
-            .names()
-            .imports
-            .directives
-            .iter()
-            .any(|directive| directive.span == Some(alias));
-        return introduces_alias && scope_has_name(module, name);
-    }
-    if !declaration {
+    // Explicit aliases are module bindings checked by the import walk.
+    if target.alias.is_some() || !declaration {
         return false;
     }
     match &target.symbol {
@@ -329,43 +297,6 @@ fn scope_has_name(module: ModuleView<'_>, name: &str) -> bool {
             .candidates(name, namespace)
             .is_some()
     })
-}
-
-/// Renaming a visible variant can turn an untouched binding into a
-/// constructor test. The program may still type check and select a new arm.
-fn captures_pattern(
-    module: ModuleView<'_>,
-    variant: &DefinitionId,
-    old: &str,
-    name: &str,
-    cancel: &CancellationToken,
-) -> Result<bool, AnalysisError> {
-    let names = module.names();
-    let visible = matches!(
-        names.imports.scope.lookup(old, NameNamespace::Value).and_then(|binding| binding.target()),
-        Some(ResolvedTarget::Source(item)) if names.catalog.source_definition(&item) == Some(variant)
-    );
-    // The old name may be hidden behind a stronger binding in an
-    // intermediate re-export. Its replacement can still flow through a glob.
-    if !visible
-        && !names
-            .imports
-            .directives
-            .iter()
-            .any(|d| matches!(d.kind, ImportKind::Glob))
-    {
-        return Ok(false);
-    }
-    let nodes = &module.lowered().module.nodes;
-    for (_, pattern) in nodes.patterns() {
-        cancel.check()?;
-        if let PatternKind::Name { local } = pattern.kind
-            && nodes.local(local).name == name
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 impl<'a> BindingRenames<'a> {
@@ -590,7 +521,16 @@ fn collides_with_uses(
                     other.declaration.name == name && Some(other.declaration.origin) == origin
                 });
             if local || scope_has_name(module, name) {
-                return Ok(true);
+                // The name after a group brace can be just as qualified
+                // as the one after ::. Check the binding introduced by a
+                // use at its module, not the path segment as a bare use.
+                if !module.names().imports.directives.iter().any(|directive| {
+                    directive.root_span.is_some_and(|root| {
+                        root.range.start <= token.span.start && token.span.end <= root.range.end
+                    })
+                }) {
+                    return Ok(true);
+                }
             }
         }
         previous = Some(token.kind.clone());

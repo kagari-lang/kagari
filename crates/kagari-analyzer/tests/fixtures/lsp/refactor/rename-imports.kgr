@@ -1,0 +1,61 @@
+mod source {
+    pub fn first() -> i32 {
+        1
+    }
+
+    pub fn exposed() -> i32 {
+        3
+    }
+
+    pub fn protected() -> i32 {
+        4
+    }
+}
+
+mod fallback {
+    pub fn second() -> i32 {
+        2
+    }
+
+    pub fn available() -> i32 {
+        6
+    }
+}
+
+mod facade {
+    pub use crate::source::*;
+
+    pub struct Reserved {}
+
+    impl Reserved {
+        pub fn original() -> i32 {
+            8
+        }
+    }
+
+    pub use self::Reserved::original as forwarded;
+
+    pub fn exposed() -> i32 {
+        7
+    }
+}
+
+mod consumer {
+    use crate::facade::first;
+    use crate::facade::forwarded;
+    use crate::facade::Reserved as second;
+    use crate::fallback::*;
+    use crate::source::{protected as kept};
+
+    pub fn get() -> i32 {
+        second() + available() + kept()
+    }
+}
+
+mod other {
+    pub fn occupied() -> i32 {
+        5
+    }
+}
+
+mod glob;

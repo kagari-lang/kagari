@@ -1041,6 +1041,37 @@ answers agreed, including 271 highlights, 90 import edits and 180 hints.
 Five Sema, eleven library and sixteen server tests passed, as did structure,
 workspace formatting, Clippy and diff checks.
 
+**LSP18 · Rename through imports.** Final cross-review found two silent
+captures in rename and a related auto-import issue. Keep them within
+the existing edit admission work. Compare rust-analyzer's
+[local conflict annotations](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-db/src/rename.rs#L684-L694).
+Kagari rejects unsafe multi-file edits before publication. In the
+[reproduction](../crates/kagari-analyzer/tests/fixtures/lsp/refactor/rename-imports.kgr),
+add `fn main() -> i32 { consumer::get() }` and run the package.
+Renaming `first` to `second` previously changed the exit code from 12
+to 11 without an error. Renaming the original `exposed` to `occupied`
+instead produced E0106 in a separate file containing only two globs.
+Renaming it to `Reserved` changed 12 to 13. The existing type import
+`Reserved as second` gained a value under the same alias.
+
+Follow actual edited unaliased leaves and resolved glob targets through
+the existing reverse reader index. Check destination bindings and bare
+variant patterns at those scopes, including a facade hiding the old name.
+Preserve unchanged explicit aliases. Drop the extra body search for the
+replacement variant spelling. No resolver replay or persistent index.
+Check the visible receiver's variants, methods and constants using the
+same Sema buckets as member selection. A tuple variant taking a method's
+name changed `Flag::second(0)` from a call to a constructor (exit 42 to
+0). The reverse collision of an inherent constant with a variant raised
+E0229. Withhold the edit for an unresolved associated owner.
+
+The independent reviewer reproduced the old failures and confirmed
+both directions, including qualified and aliased imports and two package
+orders. Eight accepted constant/variant edits preserved exact text,
+diagnostics and targets. Two Sema, nine library and three protocol
+tests passed, as did 244 additional stdio requests, fixture checks,
+structure, workspace formatting, Clippy and diff checks.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,
