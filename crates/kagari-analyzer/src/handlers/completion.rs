@@ -12,7 +12,8 @@ use kagari_analyzer::{
     AnalyzerQueries,
     ide::{
         completion::{
-            CompletionCandidate, CompletionKind, CompletionRelevance, imported_call_parameters,
+            CompletionCandidate, CompletionKind, CompletionRelevance, ModuleSlot,
+            imported_call_parameters,
         },
         imports::{ImportRank, ImportSuggestion, SourceEdit},
     },
@@ -38,13 +39,14 @@ use serde_json::{Value, to_value};
 use std::{
     collections::BTreeMap,
     hash::{BuildHasher, Hash, Hasher, RandomState},
+    slice,
     sync::LazyLock,
 };
 
 // Authenticate the issued target and edit against the live owners, without
 // retaining a candidate list or exposing an analysis-local declaration slot.
 static RESOLVE_STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-const DISPLAYED_AUTO_IMPORTS: usize = 64;
+const DISPLAYED_DISCOVERIES: usize = 64;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -77,9 +79,10 @@ struct AgreedCompletion {
     replacement: Span,
     // Each candidate retains its own context's logical documentation owner.
     candidates: Candidates,
+    module_slot: Option<ModuleSlot>,
     imports: Vec<ImportSuggestion>,
     allow_call: bool,
-    deferred_imports: bool,
+    deferred_matches: bool,
 }
 
 pub(crate) fn run(
@@ -107,9 +110,24 @@ pub(crate) fn run(
             CallableSnippets::None
         };
         let mut newline = None;
-        let visible = select_candidates(&completions.candidates, cancel)?;
-        incomplete = completions.deferred_imports || visible.truncated;
-        for candidates in visible.items {
+        let modules;
+        let visible =
+            if let (Some(slot), Some(paths)) = (&completions.module_slot, request.module_files) {
+                let prefix = &input.text()[completions.replacement.start..offset];
+                let files = slot
+                    .discover(paths, prefix, cancel)
+                    .map_err(|_| "completion cancelled")?;
+                let truncated = files.len() > DISPLAYED_DISCOVERIES;
+                modules = files.take(DISPLAYED_DISCOVERIES).collect::<Vec<_>>();
+                Visible {
+                    items: modules.iter().map(slice::from_ref).collect(),
+                    truncated,
+                }
+            } else {
+                select_candidates(&completions.candidates, cancel)?
+            };
+        incomplete = completions.deferred_matches || visible.truncated;
+        for (index, candidates) in visible.items.into_iter().enumerate() {
             check_cancel(cancel)?;
             let mut data = CompletionResolveData::new(input, &uri, offset);
             data.origin = candidates[0].origin;
@@ -180,6 +198,8 @@ pub(crate) fn run(
                     });
                 }
                 import_sort_key(*rank, label, &import.path)
+            } else if completions.module_slot.is_some() {
+                format!("{index:04}")
             } else {
                 format!("{}_{label}_{:02}", bucket(relevance), *kind as u8)
             };
@@ -207,11 +227,11 @@ pub(crate) fn run(
                 },
             )?);
         }
-        incomplete |= completions.imports.len() > DISPLAYED_AUTO_IMPORTS;
+        incomplete |= completions.imports.len() > DISPLAYED_DISCOVERIES;
         completions.imports.sort_unstable_by(|a, b| {
             (a.rank, &a.label, &a.path, &a.target).cmp(&(b.rank, &b.label, &b.path, &b.target))
         });
-        completions.imports.truncate(DISPLAYED_AUTO_IMPORTS);
+        completions.imports.truncate(DISPLAYED_DISCOVERIES);
         for mut suggestion in completions.imports {
             check_cancel(cancel)?;
             let mut data = CompletionResolveData::new(input, &uri, offset);
@@ -314,12 +334,12 @@ fn select_candidates<'a>(
             items.push(group.as_slice());
         }
     }
-    let truncated = methods.len() > DISPLAYED_AUTO_IMPORTS;
+    let truncated = methods.len() > DISPLAYED_DISCOVERIES;
     methods.sort_unstable_by_key(|(key, _)| *key);
     items.extend(
         methods
             .into_iter()
-            .take(DISPLAYED_AUTO_IMPORTS)
+            .take(DISPLAYED_DISCOVERIES)
             .map(|(_, group)| group),
     );
     Ok(Visible { items, truncated })
@@ -439,11 +459,16 @@ fn agreed_completion(
                 .or_insert(Some(candidate));
         }
         if let Some(prior) = &mut agreed {
-            if prior.replacement != list.replacement {
+            let same_slot = match (&mut prior.module_slot, list.module_slot) {
+                (Some(prior), Some(slot)) => prior.agree(slot),
+                (None, None) => true,
+                _ => false,
+            };
+            if prior.replacement != list.replacement || !same_slot {
                 return Ok(None);
             }
             prior.allow_call &= list.allow_call;
-            prior.deferred_imports |= list.deferred_imports;
+            prior.deferred_matches |= list.deferred_matches;
             prior.imports.retain(|suggestion| {
                 list.imports
                     .binary_search_by(|candidate| {
@@ -465,13 +490,14 @@ fn agreed_completion(
         } else {
             agreed = Some(AgreedCompletion {
                 replacement: list.replacement,
+                module_slot: list.module_slot,
                 candidates: unique
                     .into_iter()
                     .filter_map(|(label, candidate)| Some((label, vec![candidate?])))
                     .collect(),
                 imports: list.imports,
                 allow_call: list.allow_call,
-                deferred_imports: list.deferred_imports,
+                deferred_matches: list.deferred_matches,
             });
         }
     }
@@ -724,6 +750,7 @@ mod tests {
     ) -> RequestInput<'a> {
         RequestInput {
             open_files: &[],
+            module_files: None,
             views,
             owner_versions: versions,
             lexical: None,

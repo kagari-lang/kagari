@@ -5,7 +5,8 @@ pub(super) mod semantic_tokens;
 use crate::{
     coordinator::ContextOutcome,
     handlers::{
-        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, decode, formatting,
+        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, SemanticRequest, decode,
+        formatting,
         lifecycle::{self, ClientFeatures, Lifecycle},
         refactoring::{self, WorkspaceInputs},
     },
@@ -15,7 +16,9 @@ use crate::{
     state::{ContextKey, ContextVersion},
     transport::{TraceEvent, TraceSignatureReuse},
 };
-use kagari_analyzer::workspace::{ProjectionError, discovery::DeclarationScan};
+use kagari_analyzer::workspace::{
+    ProjectionError, discovery::DeclarationScan, module_files::ModuleFiles,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::{
@@ -99,6 +102,7 @@ struct FormatInput {
 struct DocumentInputs {
     views: Vec<Arc<ProjectView>>,
     owner_versions: Vec<ContextVersion>,
+    module_files: Option<ModuleFiles>,
     workspace: Option<WorkspaceInputs>,
 }
 
@@ -556,6 +560,22 @@ impl MainLoop<'_> {
             document.waited = true;
             Admission::Wait
         } else {
+            if matches!(
+                document.request,
+                DocumentRequest::Semantic(SemanticRequest::Completion, _)
+            ) && !library::reserved(document.file.name())
+                && owners
+                    .iter()
+                    .all(|key| matches!(key, ContextKey::Package(..)))
+            {
+                let graphs = owners.iter().filter_map(ContextKey::root).map(|root| {
+                    self.roots.entries[&root]
+                        .graph
+                        .as_deref()
+                        .expect("admitted package")
+                });
+                inputs.module_files = Some(ModuleFiles::new(self.text.open_paths(), graphs));
+            }
             inputs.workspace = needs_workspace.then(|| self.workspace_inputs(consumers));
             Admission::Document(inputs)
         }
@@ -652,6 +672,7 @@ impl MainLoop<'_> {
         let DocumentInputs {
             views,
             owner_versions,
+            module_files,
             workspace,
         } = inputs;
         if let DocumentRequest::SemanticTokens(tokens) = request {
@@ -718,6 +739,7 @@ impl MainLoop<'_> {
                 open_files: &open_files,
                 views: &views,
                 owner_versions: &owner_versions,
+                module_files: module_files.as_ref(),
                 lexical: lexical.as_deref(),
                 client,
                 workspace: workspace.as_ref(),

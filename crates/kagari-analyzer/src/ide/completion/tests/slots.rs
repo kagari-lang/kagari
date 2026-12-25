@@ -83,7 +83,7 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
             continue;
         };
         assert!(
-            !list.deferred_imports && list.imports.is_empty(),
+            !list.deferred_matches && list.imports.is_empty(),
             "{source}"
         );
         for item in &list.candidates {

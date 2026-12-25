@@ -28,6 +28,7 @@ pub mod discovery;
 mod disk_project;
 mod host_checks;
 mod local;
+pub mod module_files;
 mod project;
 
 #[cfg(test)]

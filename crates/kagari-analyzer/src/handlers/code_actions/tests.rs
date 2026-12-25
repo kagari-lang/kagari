@@ -64,6 +64,7 @@ impl Example {
     fn offers(&self, candidates: Vec<Candidate>) -> Vec<Offer> {
         let request = RequestInput {
             open_files: &[],
+            module_files: None,
             owner_versions: &[],
             views: &[],
             lexical: None,

@@ -6,6 +6,7 @@ mod context;
 mod detail;
 mod expected;
 mod impl_members;
+mod module_names;
 mod names;
 mod patterns;
 mod postfix;
@@ -52,7 +53,7 @@ use kagari_types::{
         substitution::{TypeSubstitution, TypeTransformError},
     },
 };
-use std::{borrow::Cow, fmt::Write, sync::Arc};
+use std::{borrow::Cow, collections::BTreeSet, fmt::Write, path::PathBuf, sync::Arc};
 
 /// Editor-facing classification of a completion candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -169,18 +170,32 @@ impl CompletionCandidate {
     }
 }
 
+/// File lookup requested by an external module declaration. Owners must
+/// agree on the physical directory, exclusions and edit before lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleSlot {
+    root: PathBuf,
+    parent: String,
+    editing: Option<String>,
+    declared: BTreeSet<String>,
+    external: BTreeSet<String>,
+    semicolon: bool,
+}
+
 /// Candidates sharing a physical UTF-8 byte replacement range in the requested file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionList {
     /// The whole name token, or the zero-width cursor when there is none.
     pub replacement: Span,
     pub candidates: Vec<CompletionCandidate>,
+    /// Optional name lookup for the workspace, with no disk I/O during analysis.
+    pub module_slot: Option<ModuleSlot>,
     /// Suggestions for a site that can receive an auto-import, ordered by label and target.
     pub imports: Vec<ImportSuggestion>,
     /// Adding invocation syntax is allowed in the current value position.
     pub allow_call: bool,
-    /// Extending the current prefix could reveal additional import matches.
-    pub deferred_imports: bool,
+    /// Extending the current prefix could reveal new import or module matches.
+    pub deferred_matches: bool,
 }
 
 impl CompletionSite<'_> {
@@ -288,8 +303,14 @@ impl SnapshotQueries<'_> {
         let bare_value = constant || function.is_some();
         let value_use = site.value_use();
         let mut imports = Vec::new();
-        let mut deferred_imports = false;
+        let mut deferred_matches = false;
+        let mut module_slot = None;
         let mut candidates = match &site.kind {
+            SiteKind::ModuleFile => {
+                module_slot = ModuleSlot::at(self.analysis, module, &site, cancel)?;
+                deferred_matches = module_slot.is_some() && imports::needs_refresh(site.prefix);
+                Vec::new()
+            }
             SiteKind::Names(role) => {
                 let role = *role;
                 let locals = query
@@ -304,7 +325,7 @@ impl SnapshotQueries<'_> {
                     &locals,
                     cancel,
                 )?;
-                deferred_imports =
+                deferred_matches =
                     role.import_namespace().is_some() && imports::needs_refresh(site.prefix);
                 if !site.prefix.is_empty()
                     && let Some(namespace) = role.import_namespace()
@@ -365,7 +386,7 @@ impl SnapshotQueries<'_> {
                         methods.then_some(&mut search),
                         cancel,
                     )?;
-                    deferred_imports = search.deferred;
+                    deferred_matches = search.deferred;
                     members
                 }
                 None => Vec::new(),
@@ -433,6 +454,7 @@ impl SnapshotQueries<'_> {
         Ok(Some(CompletionList {
             replacement: site.replacement,
             candidates,
+            module_slot,
             imports,
             allow_call: !bare_value
                 && value_use == ValueUse::Operand
@@ -443,7 +465,7 @@ impl SnapshotQueries<'_> {
                     SiteKind::Member(_) => true,
                     _ => false,
                 },
-            deferred_imports,
+            deferred_matches,
         }))
     }
 

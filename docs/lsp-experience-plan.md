@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
-**In progress.** LSP10 through LSP13 have completed independent review.
-LSP14 continues with external module names. The first milestone is a complete
+**In progress.** LSP10 through LSP14 have completed independent review.
+LSP15 starts with call and type information. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -557,6 +557,39 @@ for 44 library and seven protocol/handler tests, plus nine Syntax and
 seven Sema tests. The explicit annotation control also passed with an
 unresolved initializer. Structure, formatting, workspace Clippy and
 diff checks passed. Full suites and other platforms remain in CI.
+
+**LSP14 external modules.** rust-analyzer
+[uses its source-root inventory](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-completion/src/completions/mod_.rs).
+Kagari's committed graph knows bound files only. For a package
+`mod ¦` request, look at just the selected module directory on a
+worker, plus immediate child `mod.kgr` metadata and captured open names.
+Consume the existing per-root path set to exclude bindings in dependencies
+and consumers. Keep the semantic snapshot free of speculative files.
+Share the open path list across edits so ordinary completion does not copy
+every open name. TextState drops the list on open and close.
+
+Preserve semicolons and the following declaration. Refuse conflicting
+owners, Type bindings, flat/nested ambiguity and directory redirects.
+On Windows and macOS conservatively omit potential file aliases differing
+only by case. Type names remain case-sensitive. File names are advisory.
+A listing already in flight can retain the name of a closed, unbound
+overlay until the next request. Actual resolution uses package discovery.
+
+A warm single-package stdio replay used 4,096 empty `mNNNNN.kgr` files
+and `tiny.kgr` beside the entry. Same Windows dev settings as the import
+probe. After two warmups, 20 requests at `mod m00001¦` measured a median
+65.60 ms and p95 71.16 ms with all 4,097 results. Reusing match and
+display rules produced one exact candidate at 5.00 and 5.53 ms with
+cross-package exclusions enabled. The empty prefix returned 64 with
+refresh at 5.76 and 6.17 ms. All 20 immediate cancellations returned
+`-32800`. These are development comparisons excluding editor filtering.
+
+Independent review caught keyword replacement, case aliases, shared roots
+and cross-package collisions in both directions. The final stdio replay
+passed 122 plain and snippet assertions. Junctions were exercised on
+Windows. Seventeen library and 13 binary tests, structure, formatting,
+workspace Clippy and diff checks passed. Other platforms and full suites
+remain in CI.
 
 ## Measurement baseline
 

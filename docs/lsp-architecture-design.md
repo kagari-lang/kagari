@@ -1143,6 +1143,19 @@ uses the same access rules for reachable workspace, Core and Std declarations.
    retaining unbound parameter names for unresolved positions. Only
    signature help renders the label and reads declaration documentation.
 
+   A `mod` declaration requests an advisory list of
+   [external source names](../crates/kagari-analyzer/src/workspace/module_files.rs).
+   Only a package owner can supply this input. Intersect the directory and
+   edit across owners and take the union of conflicts. On the request
+   worker, inspect names in that directory and metadata for possible
+   `name/mod.kgr` entries. Include open paths, exclude previously bound
+   sources, ambiguous layouts, strong Type bindings and directory links.
+   Permit reselecting the declaration being edited. No file content is
+   opened and no new source identity is assigned. These names can reflect
+   disk changes before the next semantic refresh. Accepting the edit goes
+   through ordinary package discovery. Apply the import match classes and
+   refresh behavior before limiting displayed module choices.
+
    [Pattern completion](../crates/kagari-analyzer/src/ide/completion/patterns.rs)
    takes the selected pattern, scrutinee, initializer or payload type from
    Sema. Only a vacant new arm can use its scrutinee's checked coverage.

@@ -21,7 +21,7 @@ use crate::{
     language,
     state::{CodeLensConfig, CompletionConfig, ContextVersion, InlayHintConfig},
 };
-use kagari_analyzer::lexical_index::LexicalIndex;
+use kagari_analyzer::{lexical_index::LexicalIndex, workspace::module_files::ModuleFiles};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::{identity::FileId, source::SourceFile};
@@ -103,6 +103,8 @@ pub(crate) struct RequestInput<'a> {
     pub(crate) format: Option<&'a formatting::Settings>,
     pub(crate) generation: u64,
     pub(crate) open_files: &'a [FileId],
+    /// Only package-owned documents may request external module names.
+    pub(crate) module_files: Option<&'a ModuleFiles>,
 }
 
 impl DocumentRequest {

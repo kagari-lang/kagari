@@ -71,20 +71,20 @@ pub(super) fn needs_refresh(prefix: &str) -> bool {
 }
 
 /// Use one predicate for the postings shortlist and visible declarations.
-struct ImportMatcher<'a> {
+pub(super) struct ImportMatcher<'a> {
     needle: Cow<'a, str>,
     exact: bool,
 }
 
 impl<'a> ImportMatcher<'a> {
-    fn completion(prefix: &'a str) -> Self {
+    pub(super) fn completion(prefix: &'a str) -> Self {
         Self {
             needle: fold(prefix),
             exact: false,
         }
     }
 
-    fn rank(&self, name: &str) -> Option<ImportRank> {
+    pub(super) fn rank(&self, name: &str) -> Option<ImportRank> {
         let needle = self.needle.as_ref();
         if self.exact {
             return (needle == name).then_some(ImportRank::Exact);

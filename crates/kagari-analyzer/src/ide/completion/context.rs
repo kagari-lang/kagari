@@ -41,6 +41,7 @@ pub(super) struct CompletionSite<'a> {
 
 pub(super) enum SiteKind<'a> {
     Names(NameRole),
+    ModuleFile,
     Member(usize),
     Path {
         segments: Vec<&'a str>,
@@ -364,6 +365,17 @@ fn classify<'a>(
         .any(|node| matches!(node, NodeRef::UseDecl(_)));
     if let Some((_, separator)) = previous {
         match separator.lexical_kind() {
+            TokenKind::ModKw => {
+                let Some(NodeRef::ModuleDef(item)) = before.last() else {
+                    return Ok(None);
+                };
+                let own_name = item
+                    .name()
+                    .is_some_and(|name| name.body_span() == replacement);
+                return Ok((item.body().is_none()
+                    && (replacement.start == replacement.end || own_name))
+                    .then_some(SiteKind::ModuleFile));
+            }
             TokenKind::Dot if !import => return Ok(Some(SiteKind::Member(separator.span().end))),
             TokenKind::ColonColon => {
                 let Some(qualifier) = qualifier else {

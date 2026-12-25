@@ -57,7 +57,7 @@ pub struct DiscoveredGraphDelta {
 pub struct CommittedProjectGraph {
     root: PathBuf,
     graph: PackageGraph<FileId>,
-    paths: BTreeSet<String>,
+    pub(super) paths: Arc<BTreeSet<String>>,
     manifests: BTreeSet<String>,
     declarations: Option<Declarations>,
     exports: BTreeMap<FileId, ModuleIdentity>,
@@ -177,7 +177,7 @@ pub fn discover_project(
         bases.extend(observed);
     }
     if let Some(previous) = previous {
-        for path in &previous.paths {
+        for path in previous.paths.iter() {
             check_cancel(cancel)?;
             if bases.contains_key(path) {
                 continue;
@@ -263,7 +263,7 @@ impl DiscoveredGraphDelta {
         Ok(CommittedProjectGraph {
             root: self.root,
             graph: self.graph.bind_files(&ids),
-            paths,
+            paths: Arc::new(paths),
             manifests: self.manifests,
             declarations: self.declarations,
             exports,

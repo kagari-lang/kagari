@@ -14,10 +14,10 @@ use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand,
     CodeActionParams, CompletionItem, CompletionList, CompletionParams, CompletionResponse,
     CompletionTextEdit, Diagnostic, DiagnosticSeverity, DidChangeConfigurationParams,
-    DocumentChanges, Documentation, InsertTextFormat, Location, MarkupContent, MarkupKind,
-    MessageType, NumberOrString, OneOf, Position, Range, TextDocumentIdentifier,
-    TextDocumentPositionParams, TextEdit, Uri,
-    notification::DidChangeConfiguration,
+    DidCloseTextDocumentParams, DocumentChanges, Documentation, InsertTextFormat, Location,
+    MarkupContent, MarkupKind, MessageType, NumberOrString, OneOf, Position, Range,
+    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
+    notification::{DidChangeConfiguration, DidCloseTextDocument},
     request::{CodeActionRequest, CodeActionResolveRequest, Completion, ResolveCompletionItem},
 };
 use serde_json::{from_value, json};
@@ -488,6 +488,103 @@ fn a_method_import_uses_an_accessible_alias_and_preserves_existing_names() {
     let edited = apply_completion(&nested, item);
     assert!(edited.contains("use crate::lib::Public::nested::fetch_user;"));
     assert!(edited.contains("fetch_user()"));
+    client.shutdown();
+}
+
+#[test]
+fn module_declarations_follow_physical_files_and_live_overlays() {
+    let scratch = Scratch::new();
+    let text = COMPLETION
+        .replace("api;", "api; mod ")
+        .replace("hel()", "draft::helper()");
+    let root = scratch.package("modules", "mod api;");
+    let dependency = root.join("backend");
+    fs::create_dir(&dependency).unwrap();
+    fs::write(
+        dependency.join("Kagari.toml"),
+        "[package]\nname='backend'\nversion='1.0.0'\nroot='../provider.kgr'\n",
+    )
+    .unwrap();
+    let manifest = root.join("Kagari.toml");
+    let package = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!("{package}[dependencies]\nbackend={{path='backend'}}\n"),
+    )
+    .unwrap();
+    fs::write(root.join("provider.kgr"), API).unwrap();
+    if cfg!(any(windows, target_os = "macos")) {
+        fs::create_dir(root.join("Clash")).unwrap();
+        fs::write(root.join("Clash/mod.kgr"), "").unwrap();
+        fs::write(root.join("clash.kgr"), "").unwrap();
+    }
+    fs::write(root.join("api.kgr"), API).unwrap();
+    fs::write(root.join("for.kgr"), "").unwrap();
+    fs::write(root.join("bad-name.kgr"), "").unwrap();
+    fs::create_dir_all(root.join("tools/inbox")).unwrap();
+    fs::write(root.join("tools/mod.kgr"), "").unwrap();
+    fs::write(root.join("tools/inbox/mod.kgr"), "").unwrap();
+    fs::write(root.join("tools/taken.kgr"), "").unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+    let draft = file_uri(&root.join("draft.kgr"));
+    let conflict = file_uri(&root.join("tools.kgr"));
+    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
+    client.open(&file, 1, &text);
+    let position = find_range(&text, "api; mod ").end;
+    let [tools] = items(&mut client, &file, position).try_into().unwrap();
+    assert_eq!(tools.label, "tools");
+    assert_eq!(tools.detail.as_deref(), Some("tools/mod.kgr"));
+    assert_eq!(
+        apply_completion(&text, tools),
+        text.replace("; mod ", "; mod tools;")
+    );
+    client.open(&draft, 1, API);
+    client.open(&conflict, 1, "");
+    let [item] = items(&mut client, &file, position).try_into().unwrap();
+    assert_eq!(item.label, "draft");
+    let edited = apply_completion(&text, item);
+    client.change(&file, 2, &edited);
+    assert_eq!(
+        client.definition(&file, find_range(&edited, "helper").start),
+        Some(Location::new(draft.clone(), find_range(API, "helper")))
+    );
+    client.change(&file, 3, &text);
+    for uri in [draft, conflict] {
+        client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+            text_document: TextDocumentIdentifier::new(uri),
+        });
+    }
+    let [item] = items(&mut client, &file, position).try_into().unwrap();
+    assert_eq!(item.label, "tools");
+    // The dependency cannot see its consumer in its own semantic view.
+    // Binding the consumer's entry or child again would break the projection.
+    client.change(&file, 4, "mod api;");
+    let provider = file_uri(&root.join("provider.kgr"));
+    client.open(&provider, 1, "mod ");
+    let [item] = items(&mut client, &provider, Position::new(0, 4))
+        .try_into()
+        .unwrap();
+    assert_eq!(item.label, "tools");
+    let nested = "mod tools { struct Inbox {} mod taken; pub mod inpartial; }";
+    client.change(&file, 5, nested);
+    let [item] = items(&mut client, &file, find_range(nested, "mod in").end)
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        apply_completion(nested, item),
+        "mod tools { struct Inbox {} mod taken; pub mod inbox; }"
+    );
+    for (version, recover, anchor) in [
+        (6, "mod tools { struct inbox {} mod inb; }", "mod inb"),
+        (7, "mod pub mod next;", "mod "),
+        (8, "mod value struct T {}", "mod "),
+    ] {
+        client.change(&file, version, recover);
+        assert!(
+            items(&mut client, &file, find_range(recover, anchor).end).is_empty(),
+            "{recover}"
+        );
+    }
     client.shutdown();
 }
 
