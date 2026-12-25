@@ -283,10 +283,11 @@ pub(crate) fn anchor_items(
         .collect()
 }
 
-/// Use the constant's authored site when an initializer expression has no source extent.
+/// Fall back to the constant's name only for an unanchored initializer.
+/// A parser recovery point inside an expression already identifies the gap.
 pub(super) fn expr_diagnostic_span(module: &Module, expr: ExprId) -> Span {
     let span = module.expr_span(expr);
-    if span.start == span.end
+    if span == Span::default()
         && let HirOwner::Body(BodyOwner::Const(id)) = expr.owner()
     {
         module.item_site(Item::Const(id)).name_or_full()

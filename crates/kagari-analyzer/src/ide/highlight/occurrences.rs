@@ -444,15 +444,23 @@ impl Projection<'_> {
                 NodeRef::Pattern(pattern) => {
                     let span = pattern.body_span();
                     if let Some(ids) = fields.get(&(span.start, span.end)) {
-                        for (field, id) in pattern.fields().zip(*ids) {
+                        // Only successfully resolved labels have IDs. Recovery
+                        // must not shift a later ID onto an earlier field.
+                        let mut resolved = ids.iter().peekable();
+                        for field in pattern.fields() {
                             if cancel.check().is_err() {
                                 return false;
                             }
-                            self.push(
-                                Some(Symbol::definition(id)),
-                                field.name().map(|name| name.body_span()),
-                                OccurrenceKind::Read,
-                            );
+                            if let Some(name) = field.name()
+                                && let Some(id) =
+                                    resolved.next_if(|id| id.name() == Some(name.source_text()))
+                            {
+                                self.push(
+                                    Some(Symbol::definition(id)),
+                                    Some(name.body_span()),
+                                    OccurrenceKind::Read,
+                                );
+                            }
                         }
                     }
                 }

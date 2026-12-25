@@ -444,6 +444,7 @@ pub enum ExprPath<'a> {
     Absolute(PathNames<'a>),
     Applied {
         application: TypeRefId,
+        /// `None` for `Pair<i32>`, `Some("")` for the missing name in `Pair<i32>::`.
         member: Option<&'a str>,
     },
     Qualified {

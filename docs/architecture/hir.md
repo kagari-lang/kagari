@@ -786,6 +786,25 @@ leaf stores precede debug-local publication. Captures, lexical scope exit and GC
 roots retain their existing owners; backends neither re-resolve fields nor infer
 leaf types. See [declaration semantics](../spec/syntax.md#blocks-and-statements).
 
+### Missing path segments and fields
+
+In `pair(n::, x)` the path owns the separator and a missing terminal at
+the comma. The call still owns the comma and both slots. Syntax
+[`segments()`](../../crates/kagari-syntax/src/ast/access/misc.rs) enumerates
+only written names. Use `terminal()` to distinguish `n` from `n::`. HIR
+lookup sees `["n", ""]` for the latter. In `E<T>::` the applied path keeps
+the type arguments and an empty member. `E<T>` alone has no member.
+The empty name cannot bind a local or supply an editable source range.
+
+A colon starts an explicit field operand. In `Point { x: }` the missing
+operand keeps the parser's insertion point as an `ExprKind::Missing` or
+`PatternKind::Missing`, depending on the enclosing grammar. Only `Point { x }`
+uses shorthand. A missing pattern contributes no binding and proves no
+coverage. Its body fingerprint differs from a wildcard's. A missing label
+in `Point { : a, y: b }` leaves the later `y` intact. Resolved pattern field
+IDs enumerate successful selections in source order. Consumers must match
+them to their labels and require a complete mapping for coverage.
+
 ### Struct update facts
 
 For `Player { health: value, ..base }`, StructInit retains explicit fields in source

@@ -71,6 +71,16 @@ impl<'a> Ast<'a, PathExpr> {
         }
     }
 
+    /// The referenced name in `E`, `E<T>` or `E<T>::V`. A trailing separator
+    /// leaves this absent, even if the qualifier has a name.
+    pub fn terminal(self) -> Option<Ast<'a, Name>> {
+        match self.node {
+            PathExpr::Applied(path) if path.member.is_some() => self.name(),
+            PathExpr::Qualified(_) => self.qualified_type()?.member(),
+            PathExpr::Plain(_) | PathExpr::Applied(_) => self.path()?.terminal(),
+        }
+    }
+
     pub fn name_text(self) -> Option<String> {
         if let Some(qualified) = self.qualified_type() {
             return qualified.member()?.text();
@@ -282,6 +292,11 @@ impl<'a> Ast<'a, FieldInitList> {
 
 impl<'a> Ast<'a, FieldInit> {
     required_child!(name, Name, name);
+
+    /// True for `Point { x }`, false for both `x: value` and a recovered `x:`.
+    pub fn is_shorthand(self) -> bool {
+        self.node.value.is_none()
+    }
 
     pub fn name_text(self) -> Option<String> {
         self.name()?.text()

@@ -301,6 +301,48 @@ fn rename_cannot_cross_a_capture_barrier_or_an_incomplete_match_guard() {
 }
 
 #[test]
+fn missing_names_never_redirect_renames_to_a_qualifier_or_a_later_field() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/recovered-names.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    for (key, name, sites) in [
+        (
+            "Side + b",
+            "Side",
+            &["Side: i32", "Side);", "Side + b", "Side + c"][..],
+        ),
+        (
+            "Shelf {\n        Left",
+            "Shelf",
+            &["Shelf {\n        Left", "Shelf::, 1"],
+        ),
+        ("middle: b", "middle", &["middle: i32", "middle: b"]),
+        ("last: c", "last", &["last: i32", "last: c"]),
+    ] {
+        let offset = INPUT.find(key).unwrap();
+        let plan = queries
+            .rename(file, offset, Some("updated"), |_| true, &cancel)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing rename at {key}"));
+        let expected = sites
+            .iter()
+            .map(|site| {
+                let start = INPUT.find(site).unwrap();
+                physical_span(
+                    physical.file(file).unwrap(),
+                    Span::new(start, start + name.len()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(plan.changes, expected, "{key}");
+    }
+}
+
+#[test]
 fn alternative_patterns_share_one_identity_and_protect_shorthand_fields() {
     const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/alternatives.kgr");
     let cancel = CancellationToken::default();

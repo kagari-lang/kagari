@@ -219,7 +219,8 @@ impl ResolvedNames {
             PatternKind::Or(alternatives) => alternatives
                 .iter()
                 .any(|alternative| self.pattern_is_irrefutable(body, alternative)),
-            PatternKind::Range { .. }
+            PatternKind::Missing
+            | PatternKind::Range { .. }
             | PatternKind::Literal(_)
             | PatternKind::EnumVariant { .. } => false,
         }

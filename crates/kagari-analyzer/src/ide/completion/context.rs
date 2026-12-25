@@ -213,8 +213,8 @@ impl<'a> CompletionSite<'a> {
             }
             _ => None,
         };
-        // The parser leaves a dangling :: outside ordinary Path nodes. Inspect
-        // the typed name immediately before it, even when the leaf is missing.
+        // A trailing :: can belong to the path or to a separate suffix.
+        // In both cases the written qualifier identifies the lookup scope.
         let focus = qualifier
             .filter(|token| is_path_name(*token) || token.lexical_kind() == TokenKind::Gt)
             .map(LexicalToken::span)

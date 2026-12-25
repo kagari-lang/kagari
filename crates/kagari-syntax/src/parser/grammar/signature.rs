@@ -48,7 +48,7 @@ impl Parser<'_> {
             self.error_here(DiagnosticKind::ExpectedPath);
             return Required::Missing { at: self.anchor() };
         }
-        Required::Present(self.parse_started_path())
+        Required::Present(self.parse_started_path(false))
     }
 
     pub(crate) fn type_path_starts(&self) -> bool {
@@ -63,7 +63,7 @@ impl Parser<'_> {
     }
 
     /// The caller admits the root in its grammar position. `Self` is never a tail segment.
-    pub(crate) fn parse_started_path(&mut self) -> Path {
+    pub(crate) fn parse_started_path(&mut self, recover_value_tail: bool) -> Path {
         let mark = self.begin();
         let first = Name { token: self.take() };
         self.account_depth(1);
@@ -84,6 +84,23 @@ impl Parser<'_> {
                 Required::Present(name)
             };
             rest.push(PathSegment { separator, name });
+        }
+        // After a value or pattern path, :: can still start type arguments
+        // or a collection. Otherwise retain its missing name and leave the
+        // next token to the enclosing grammar. Imports own their own suffixes.
+        if recover_value_tail
+            && self.at(TokenKind::ColonColon)
+            && self.continue_parsing()
+            && self
+                .nth_nontrivia_kind(1)
+                .is_some_and(|next| !matches!(next, TokenKind::Lt | TokenKind::LBracket))
+        {
+            let separator = self.take();
+            self.error_here(DiagnosticKind::ExpectedPath);
+            rest.push(PathSegment {
+                separator,
+                name: Required::Missing { at: self.anchor() },
+            });
         }
         let site = self.end(mark);
         if rest.is_empty() {

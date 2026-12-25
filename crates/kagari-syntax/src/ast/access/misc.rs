@@ -53,6 +53,18 @@ impl<'a> Ast<'a, Path> {
         )
     }
 
+    /// The terminal name, or `None` after a trailing `::` even when a qualifier is present.
+    pub fn terminal(self) -> Option<Ast<'a, Name>> {
+        let name = match self.node {
+            Path::Single(name) => name,
+            Path::Segmented(path) => match path.rest.last() {
+                Some(segment) => segment.name.as_ref()?,
+                None => &path.first,
+            },
+        };
+        Some(self.with(name))
+    }
+
     /// Join present segment names with `::`, allocating normalized path text.
     /// This omits source trivia and missing segments; `source_text()` preserves
     /// exact spelling and `data()` retains malformed segment roles.

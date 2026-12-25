@@ -184,6 +184,9 @@ impl VariantSignature {
         let mut seen = vec![false; labels.len()];
         let mut slots = Vec::new();
         for name in written {
+            if name.is_empty() {
+                return Err("missing field name".into());
+            }
             let slot = *by_name
                 .get(name)
                 .ok_or_else(|| format!("unknown field `{name}`"))?;

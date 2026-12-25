@@ -34,7 +34,7 @@ impl Parser<'_> {
     fn parse_type_inner(&mut self) -> Built<TypeSyntax> {
         if self.type_path_starts() {
             let mark = self.begin();
-            let path = self.parse_started_path();
+            let path = self.parse_started_path(false);
             if self.at(TokenKind::Lt) {
                 let (arguments, _) = self.parse_generic_arg_list();
                 let site = self.end(mark);

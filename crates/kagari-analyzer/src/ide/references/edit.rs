@@ -460,10 +460,8 @@ impl<'a> BindingRenames<'a> {
 /// A named variant payload can have a field with no independent symbol.
 fn shorthand(node: NodeRef<'_>) -> Option<Span> {
     match node {
-        NodeRef::PatternField(field) if field.pattern().is_none() => {
-            Some(field.name()?.body_span())
-        }
-        NodeRef::FieldInit(field) if field.value().is_none() => Some(field.name()?.body_span()),
+        NodeRef::PatternField(field) if field.is_shorthand() => Some(field.name()?.body_span()),
+        NodeRef::FieldInit(field) if field.is_shorthand() => Some(field.name()?.body_span()),
         _ => None,
     }
 }

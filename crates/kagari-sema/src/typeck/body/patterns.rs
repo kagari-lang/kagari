@@ -81,7 +81,7 @@ impl<'a> BodyChecker<'a> {
         self.type_table
             .insert_pattern_type(pattern, expected.clone());
         match self.lowered.module.pattern(pattern).kind {
-            PatternKind::Wildcard => {}
+            PatternKind::Missing | PatternKind::Wildcard => {}
             PatternKind::Or(alternatives) => {
                 let original = env.clone();
                 let mut canonical = None;
@@ -263,6 +263,10 @@ impl<'a> BodyChecker<'a> {
                 let mut identities = Vec::new();
                 let mut seen = HashSet::default();
                 for field in fields.iter() {
+                    // Syntax has already diagnosed an absent label.
+                    if field.name.is_empty() {
+                        continue;
+                    }
                     if !seen.insert(field.name) {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {

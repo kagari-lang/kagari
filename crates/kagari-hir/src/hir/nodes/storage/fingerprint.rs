@@ -417,6 +417,7 @@ impl BodyEncoder<'_, '_> {
 
     fn pattern(&mut self, row: &Pattern) {
         match *row {
+            Pattern::Missing => self.tag(8),
             Pattern::Wildcard => self.tag(0),
             Pattern::Or(children) => {
                 self.tag(1);

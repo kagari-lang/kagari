@@ -70,6 +70,19 @@ fn incomplete_constructors_keep_alias_explicit_and_contextual_payload_types() {
 
 #[test]
 fn explicit_payload_values_keep_the_colon_and_use_the_named_slot_for_ranking() {
+    let missing = SOURCE
+        .replace("Fixed { amount };", "Fixed { : amount };")
+        .replace("Fixed { amount: _ }", "Fixed { : _ }");
+    let slot = completions(&missing);
+    for anchor in ["val item = Fixed { ", "(amount, Fixed { "] {
+        let list = slot(anchor);
+        let [field] = list.candidates.as_slice() else {
+            panic!("{anchor}: {list:?}")
+        };
+        assert_eq!(field.label, "amount");
+        assert!(field.insertion.is_none());
+        assert_eq!(list.replacement.start, list.replacement.end);
+    }
     let at = completions(SOURCE);
     let list = at("Applied::Hit { rea");
     let [key] = list.candidates.as_slice() else {

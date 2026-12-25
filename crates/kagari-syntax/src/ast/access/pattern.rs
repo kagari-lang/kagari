@@ -169,6 +169,11 @@ impl<'a> Ast<'a, PatternLiteral> {
 impl<'a> Ast<'a, PatternField> {
     required_child!(name, Name, name);
 
+    /// True for `Point { x }`, false for both `x: binding` and a recovered `x:`.
+    pub fn is_shorthand(self) -> bool {
+        self.node.pattern.is_none()
+    }
+
     pub fn pattern(self) -> Option<Ast<'a, Pattern>> {
         self.node
             .pattern

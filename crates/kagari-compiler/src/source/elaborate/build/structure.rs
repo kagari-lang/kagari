@@ -159,6 +159,7 @@ impl Builder<'_, '_> {
             }
         } else {
             match node.kind {
+                PatternKind::Missing => return Err(self.error(Some(span), "missing pattern")),
                 PatternKind::Wildcard => CheckedPatternKind::Wildcard,
                 PatternKind::Name { local } => {
                     CheckedPatternKind::Binding(self.local(local, span)?)

@@ -668,7 +668,10 @@ impl HirNodes {
                     self.visit_pattern_names(field.pattern, visit)?;
                 }
             }
-            PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::Range { .. } => {}
+            PatternKind::Missing
+            | PatternKind::Wildcard
+            | PatternKind::Literal(_)
+            | PatternKind::Range { .. } => {}
         }
         Ok(())
     }

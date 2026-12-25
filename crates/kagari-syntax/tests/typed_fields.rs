@@ -3,6 +3,7 @@
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_syntax::{
     ast::{
+        misc::Path,
         site::{RecoveryPart, Required},
         views::{ConditionView, ExprView, ItemView},
         visit::{ElementRef, NodeRef},
@@ -51,6 +52,64 @@ fn missing_condition_and_else_body_cannot_shift_field_roles() {
             );
         }
     }
+}
+
+#[test]
+fn missing_names_keep_their_consumed_separators_and_following_values() {
+    let text = "fn f(){val S{ : x } = s; S{ : pair(n::, x) }}";
+    let parsed = parse(
+        &SourceFile::new("missing-names", text),
+        ParseOptions::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let diagnostics = parsed.diagnostics();
+    let [pattern, field, segment] = diagnostics.as_slice() else {
+        panic!("unexpected diagnostics: {diagnostics:?}");
+    };
+    assert!(matches!(pattern.kind, DiagnosticKind::ExpectedFieldName));
+    assert!(matches!(field.kind, DiagnosticKind::ExpectedFieldName));
+    assert!(matches!(segment.kind, DiagnosticKind::ExpectedPath));
+    let comma = text.find(',').unwrap();
+    assert_eq!(segment.span.unwrap().start, comma);
+    let module = parsed.module();
+    let pattern = module
+        .descendants()
+        .find_map(|node| match node {
+            NodeRef::PatternField(field) => Some(field),
+            _ => None,
+        })
+        .unwrap();
+    assert!(pattern.name().is_none());
+    assert_eq!(pattern.pattern().unwrap().source_text(), "x");
+
+    let ItemView::FnDef(function) = module.items().next().unwrap() else {
+        panic!()
+    };
+    let ExprView::StructExpr(literal) = function.body().unwrap().tail_expr().unwrap() else {
+        panic!()
+    };
+    let field = literal.field_list().fields().next().unwrap();
+    assert!(field.name().is_none());
+    let Some(ExprView::CallExpr(call)) = field.value() else {
+        panic!()
+    };
+    let mut args = call.args();
+    let Some(ExprView::PathExpr(path)) = args.next() else {
+        panic!()
+    };
+    let path = path.path().unwrap();
+    assert_eq!(path.source_text(), "n::");
+    assert_eq!(path.segments().count(), 1);
+    let Path::Segmented(path) = path.data() else {
+        panic!()
+    };
+    assert!(matches!(path.rest[0].name, Required::Missing {at} if at as usize == comma));
+    let Some(ExprView::PathExpr(next)) = args.next() else {
+        panic!()
+    };
+    assert_eq!(next.source_text(), "x");
+    assert!(args.next().is_none());
 }
 
 #[test]

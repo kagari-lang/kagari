@@ -117,10 +117,14 @@ fn body_hits(
     };
     let mut record =
         |path: PathNames<'_>, spans: &[Span], full: Option<LookupHit>| -> Result<(), Cancelled> {
-            if spans.len() != path.len() {
+            // A missing terminal has a lookup slot but no editable span.
+            let qualifiers = path.qualifier().len();
+            if spans.len() != path.len()
+                && !(path.terminal() == Some("") && spans.len() == qualifiers)
+            {
                 return Ok(());
             }
-            for (index, &span) in spans.iter().take(path.qualifier().len()).enumerate() {
+            for (index, &span) in spans.iter().take(qualifiers).enumerate() {
                 cancel.check()?;
                 if at_offset(span, offset)
                     && let Some(hit) = qualify(path.prefix(index + 1))
@@ -128,7 +132,7 @@ fn body_hits(
                     hits.push((span, hit));
                 }
             }
-            if let (Some(&span), Some(hit)) = (spans.last(), full)
+            if let (Some(&span), Some(hit)) = (spans.get(qualifiers), full)
                 && at_offset(span, offset)
             {
                 hits.push((span, hit));

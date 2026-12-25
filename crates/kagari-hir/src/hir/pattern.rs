@@ -23,6 +23,9 @@ pub struct PatternView<'a> {
 /// outside ordinary declarations. Grouping adds no row.
 #[derive(Debug, Clone, Copy)]
 pub enum PatternKind<'a> {
+    /// A required pattern is absent in damaged source, for example after
+    /// the colon in `Point { x: }`. This binds no name and proves no coverage.
+    Missing,
     Wildcard,
     Or(PatternList<'a>),
     Range {
@@ -180,6 +183,7 @@ pub enum PatternBound<'a> {
 
 /// Transient construction input; the allocator checks and compacts all links before publishing a row.
 pub(crate) enum LoweredPattern<'a> {
+    Missing,
     Wildcard,
     Or(SmallVec<[PatternId; 4]>),
     Range {
@@ -223,6 +227,7 @@ pub(crate) struct LoweredPatternField {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Pattern {
+    Missing,
     Wildcard,
     Or(IdRange<LocalSlot<PatternId>>),
     Range {

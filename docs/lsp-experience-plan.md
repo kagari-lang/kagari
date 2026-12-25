@@ -1209,6 +1209,42 @@ async identities, UTF-16, empty receivers and adjacent arguments. A
 dangling path segment can still discard the containing expression. Check
 its grammar owner separately from destination projection.
 
+**LSP10 · Recovery inside value and pattern paths.** In
+`pair(n::, x)`, losing the comma's parent caused completion to call a
+function in a slot expecting its value. Follow the pinned rust-analyzer
+[path parser](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/parser/src/grammar/paths.rs#L65-L80)
+in letting the separator own a missing segment. Kagari preserves `::<`
+and `::[` for applications and collections. Type and import grammar keep
+their own suffix rules. Retain the original parse and its recovery points
+through HIR, with no second parse or synthesized editable name.
+
+In `Shelf::Shelf::` both written names are qualifiers. Resolve their
+prefixes in order. A missing member after type arguments also occupies
+a lookup slot. In `P { : a, b: x }`, keep the next label paired with its
+own field. In `P { b: }`, the colon precludes shorthand. Replace the
+synthetic pattern binding with a missing pattern. Preserve body identity
+checks, coverage rejection, the compiler error and the checker's validity
+diagnostic. At module presentation keep the parser range when the same
+missing expression also has a zero-width checker error there.
+
+Independent replay applied the completion and then renamed a local in 60
+field and 51 path cases, including comments and CRLF. Same-name modules
+and enums (28), import routes (12) and explicit generic qualifiers (24)
+matched the corresponding complete paths after a red-team counterexample
+caught an edit to the first `Shelf`. All 84 generic-case rename ranges
+matched. The 26 syntax controls cover import groups, globs, collections,
+type positions and applications. Recovered pattern slots also retain
+their own anchors and distinct fingerprints. Malformed fixtures keep
+their authored bytes.
+
+The final focused set passed 50 syntax, five HIR, 23 Sema, four
+compiler and 80 analyzer and protocol tests. Two selected Sema cases
+also passed after strengthening the internal and presented error ranges.
+In 39 edit snapshots the merge removed exactly 49 duplicate E0012 reports.
+All other diagnostics retained their ranges. The 212 pattern and 26
+qualified completion probes passed, alongside structure, formatting,
+workspace Clippy and diff checks. Full-workspace tests remain in CI.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,
@@ -1283,5 +1319,5 @@ cargo test --locked -p kagari-analyzer --bin kagari-analyzer tests::protocol_che
 
 Follow [local acceptance](../AGENTS.md) at implementation checkpoints.
 Full workspace tests and exhaustive platform matrices remain CI-only.
-This review establishes a server baseline. Host acceptance, before/after
-latency measurements and the proposed changes remain open.
+Repeat the release controls after the last recovery change and transfer
+the results to the performance baseline and editor guide at closure.

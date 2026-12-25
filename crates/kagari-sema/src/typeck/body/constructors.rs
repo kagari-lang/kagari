@@ -577,6 +577,11 @@ impl<'a> BodyChecker<'a> {
         for (index, (name, value_expr, value_ty, field_completes)) in field_tys.iter().enumerate() {
             let (first, target) = explicit[name];
             resolved.fields.push(target.map(|field| field.id.clone()));
+            // Preserve the unresolved slot. A missing label is a syntax error,
+            // not a repeated or unknown identifier.
+            if name.is_empty() {
+                continue;
+            }
             if index != first {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidStructInitializer {

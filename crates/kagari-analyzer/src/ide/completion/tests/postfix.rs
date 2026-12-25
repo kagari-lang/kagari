@@ -48,6 +48,11 @@ fn calls_preserve_existing_syntax_and_function_values_through_grouping() {
         ("fn f(cb:fn()) -> (fn(),bool) { (c¦,true) }", "cb", false),
         ("fn f(cb:fn()) -> [fn()] { [c¦; 2] }", "cb", false),
         (
+            "mod n { pub fn work() {} } fn f() -> (fn(),i32) { (n::¦,1) }",
+            "work",
+            false,
+        ),
+        (
             "fn f(cb:fn()) -> fn() -> fn() { || { return c¦; } }",
             "cb",
             false,

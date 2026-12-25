@@ -67,7 +67,7 @@ fn path_spans(path: Ast<'_, PathExpr>) -> Vec<Span> {
 fn type_site(path: Option<Ast<'_, Path>>, terminal: Option<Ast<'_, Name>>) -> TypeSite {
     TypeSite {
         name: path
-            .and_then(|path| path.segments().last())
+            .and_then(|path| path.terminal())
             .or(terminal)
             .map(|name| name.body_span()),
         path: path
@@ -149,15 +149,14 @@ impl<'a> SourceSites<'a> {
                 }
                 NodeRef::PathExpr(path) => {
                     let spans = path_spans(path);
-                    let owner = spans.iter().rev().nth(1).copied();
+                    // For `m::E::` every authored name is a qualifier. Navigation
+                    // resolves those prefixes, including any import aliases.
+                    let reference = path.terminal().map(|name| name.body_span());
+                    let owner = reference.and_then(|_| spans.iter().rev().nth(1).copied());
                     sites.expressions.insert(
                         key(path.body_span()),
                         ExpressionSite {
-                            reference: path
-                                .name()
-                                .or_else(|| path.path()?.segments().last())
-                                .or_else(|| path.qualified_type()?.member())
-                                .map(|name| name.body_span()),
+                            reference,
                             owner,
                             path: spans,
                             ..Default::default()
@@ -187,9 +186,7 @@ impl<'a> SourceSites<'a> {
                         ExpressionSite {
                             reference: expr
                                 .path()
-                                .and_then(|path| {
-                                    path.name().or_else(|| path.path()?.segments().last())
-                                })
+                                .and_then(|path| path.terminal())
                                 .map(|name| name.body_span()),
                             path: expr.path().map(path_spans).unwrap_or_default(),
                             fields: expr
@@ -210,14 +207,14 @@ impl<'a> SourceSites<'a> {
                             TypeSite {
                                 name: expr
                                     .path()
-                                    .and_then(|path| path.path()?.segments().last())
+                                    .and_then(|path| path.path()?.terminal())
                                     .map(|name| name.body_span()),
                                 ..Default::default()
                             },
                         );
                     }
                 }
-                NodeRef::FieldInit(field) if field.value().is_none() => {
+                NodeRef::FieldInit(field) if field.is_shorthand() => {
                     if let Some(name) = field.name() {
                         sites.expressions.insert(
                             key(name.body_span()),
@@ -255,7 +252,7 @@ impl<'a> SourceSites<'a> {
                         TypeSite {
                             name: reference
                                 .path()
-                                .and_then(|path| path.segments().last())
+                                .and_then(|path| path.terminal())
                                 .map(|name| name.body_span()),
                             ..Default::default()
                         },
@@ -337,11 +334,15 @@ impl<'a> SourceSites<'a> {
 
     pub(crate) fn pattern_reference_span(&self, id: PatternId) -> Option<Span> {
         let nodes = &self.lowered.module.nodes;
-        if let PatternKind::Name { local } = nodes.pattern(id).kind {
+        match nodes.pattern(id).kind {
             // Includes shorthand fields, which have no nested pattern syntax.
-            return Some(nodes.local_span(local));
+            PatternKind::Name { local } => Some(nodes.local_span(local)),
+            PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => self
+                .pattern_path_spans(id)
+                .get(path.qualifier().len())
+                .copied(),
+            _ => None,
         }
-        self.pattern_path_spans(id).last().copied()
     }
 
     pub(crate) fn pattern_path_spans(&self, id: PatternId) -> &[Span] {

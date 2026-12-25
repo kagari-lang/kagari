@@ -1152,7 +1152,9 @@ impl TypeTable {
         self.bodies.get(id)?.pattern_ranges.get(&id.relative())
     }
 
-    /// Returns the recorded field definitions in pattern field order, or `None` when no such fact was recorded.
+    /// Returns resolved field definitions in written order, or `None` without a matched struct.
+    /// An unknown, missing or duplicate label has no entry. Positional consumers
+    /// need a complete mapping. Tooling can match the retained names in order.
     pub fn pattern_fields(&self, id: PatternId) -> Option<&[DefinitionId]> {
         self.bodies
             .get(id)?

@@ -64,7 +64,7 @@ impl Lowerer {
                 pattern: stmt
                     .pattern()
                     .map(|pattern| self.lower_pattern(&pattern))
-                    .unwrap_or_else(|| self.synthetic_name_pattern("<missing>")),
+                    .unwrap_or_else(|| self.missing_pattern(&stmt.data().pattern)),
                 writeability: if stmt.is_var() {
                     Writeability::Var
                 } else {

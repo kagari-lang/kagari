@@ -83,6 +83,17 @@ fn enum_match_coverage_uses_checked_patterns_and_entire_payload_rows() {
         ]
     );
 
+    // The nested arm needs both a complete label mapping and actual
+    // subpatterns. Neither a missing field name nor a missing value covers Data.
+    for fields in ["right: true, : _, ..", "right: , .."] {
+        let damaged = source.replace("right: true, ..", fields);
+        let result = analyze_source(&SourceFile::new("damaged.kgr", &damaged)).unwrap();
+        assert!(result.diagnostics().iter().any(|diagnostic| {
+            matches!(&diagnostic.kind, DiagnosticKind::NonExhaustiveEnumMatch { uncovered_variants, .. }
+                if uncovered_variants == &["Data"]) && diagnostic.span.is_some_and(|span| &damaged[span.start..span.end] == "msg")
+        }), "{fields}: {:?}", result.diagnostics());
+    }
+
     // Completing the templates must work with or without a trailing comma.
     let mut repaired = source.to_string();
     insertions.sort_unstable();
