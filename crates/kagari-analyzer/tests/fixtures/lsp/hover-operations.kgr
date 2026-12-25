@@ -21,7 +21,7 @@ struct Number {
 
 impl<T> Reader<T> {
     /// Return the fallback.
-    fn pick(self, fallback: T) -> T {
+    pub(crate) fn pick(self, fallback: T) -> T {
         fallback
     }
 }

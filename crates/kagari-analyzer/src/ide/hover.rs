@@ -385,15 +385,17 @@ fn applied_label(
                 let hidden = hidden_types(file.module, &types, cancel)?;
                 // A foreign impl can carry private bounds. Show only the
                 // visible, substituted receiver of this checked method.
-                if let Some(text) = authored
-                    && text.container.is_none()
-                    && let Some(receiver) = receiver
-                    && hidden.is_empty()
-                    && !receiver.is_unresolved()
-                {
-                    text.container = Some(format!("impl {}", file.facts().declarations.display_type(&receiver)));
+                let mut label = contract.label(view, &hidden);
+                if let Some(text) = authored {
+                    label.insert_str(0, text.call_visibility);
+                    if text.container.is_none()
+                        && let Some(receiver) = receiver
+                        && hidden.is_empty()
+                        && !receiver.is_unresolved()
+                    {
+                        text.container = Some(format!("impl {}", file.facts().declarations.display_type(&receiver)));
+                    }
                 }
-                let label = contract.label(view, &hidden);
                 Ok(Some((label, types)))
             })?.unwrap_or(Ok(None));
         }
@@ -505,6 +507,7 @@ fn checked_header(
         .join(", ");
     authored::DeclarationText {
         container: None,
+        call_visibility: "",
         header: format!(
             "fn {}({params}) -> {}",
             signature.name(),

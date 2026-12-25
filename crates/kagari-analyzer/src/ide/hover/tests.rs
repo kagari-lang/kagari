@@ -142,7 +142,7 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
         (
             "keep",
             "keep(entry",
-            "crate::helpers\nfn keep(value: i32) -> i32",
+            "crate::helpers\npub fn keep(value: i32) -> i32",
             "Return the supplied value unchanged.",
         ),
         (
@@ -235,7 +235,7 @@ fn checked_calls_operators_and_constants_use_the_selected_body() {
     assert!(
         method
             .markdown
-            .contains("impl<T> Reader<T>\nfn pick(fallback: i32) -> i32"),
+            .contains("impl<T> Reader<T>\npub(crate) fn pick(fallback: i32) -> i32"),
         "{method:?}"
     );
     assert!(method.markdown.ends_with("Return the fallback."));

@@ -1142,6 +1142,25 @@ and eight conservative refusals. All 244 navigation and rename probes and the
 17 library and 18 protocol tests passed. Structure, workspace formatting,
 Clippy and diff checks passed.
 
+**LSP15 · Applied hover visibility.** The final release run of
+`crates/kagari-analyzer/benches/lsp_scale/run.py --files 1500` at
+`8a30c9a10` stopped on its public-function hover oracle. Replacing the
+authored header with a checked label lost `pub` in `scale_target`, even
+though the types and the definition were correct. Keep the declaration's
+visibility from the same [syntax visit](../crates/kagari-analyzer/src/ide/hover/authored.rs)
+and prefix only the applied hover. A signature-help label still begins
+with `fn`. Preserve private-type redaction and the checked return type.
+
+The unchanged scale oracle passed on the 36-file control. The two
+existing hover fixtures check public free functions and scoped inherent
+methods. Independent comparison restored visibility at 21 sites and
+kept eight others unchanged, including tuple variants. All 25 signature
+controls agreed. Eleven library and three binary tests, fixture format
+and check, workspace formatting, structure, Clippy and diff checks passed.
+The rebuilt release passed the original 300k-line workload and its
+unchanged hover and signature oracles. The 500-file rotation and
+three private/shared owner orders passed as well.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,

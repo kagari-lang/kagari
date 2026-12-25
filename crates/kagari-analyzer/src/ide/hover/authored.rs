@@ -11,6 +11,7 @@ use kagari_sema::{
 use kagari_syntax::{
     ast::{
         borrow::AstNode,
+        item::VisibilityKind,
         visit::{ElementRef, NodeRef},
     },
     token::TokenKind,
@@ -21,6 +22,9 @@ use std::{collections::HashSet, slice};
 pub(super) struct DeclarationText {
     pub(super) container: Option<String>,
     pub(super) header: String,
+    // Replacing the generic header with a checked call label must keep
+    // the declaration's access, even through a re-export.
+    pub(super) call_visibility: &'static str,
     pub(super) docs: String,
 }
 
@@ -59,6 +63,7 @@ pub(super) fn at(
             result = Some(DeclarationText {
                 container: container.take(),
                 header: header(node),
+                call_visibility: call_visibility(node),
                 docs: node.documentation(),
             });
             return false;
@@ -77,6 +82,20 @@ pub(super) fn at(
         preview(&mut text.header, module, id, requester, cancel)?;
     }
     Ok(result)
+}
+
+fn call_visibility(node: NodeRef<'_>) -> &'static str {
+    let visibility = match node {
+        NodeRef::FnDef(item) => item.visibility(),
+        NodeRef::MethodDef(item) => item.visibility(),
+        _ => return "",
+    };
+    match visibility {
+        VisibilityKind::Private => "",
+        VisibilityKind::Public => "pub ",
+        VisibilityKind::PublicCrate => "pub(crate) ",
+        VisibilityKind::PublicSuper => "pub(super) ",
+    }
 }
 
 fn header(node: NodeRef<'_>) -> String {
