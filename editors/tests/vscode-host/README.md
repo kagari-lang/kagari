@@ -56,8 +56,9 @@ unsaved editor edit and after a disk-only change. The suite then enables CodeLen
 through VS Code settings, resolves a reference count, and executes the peek command.
 
 The completion check accepts a callable suggestion from the actual editor,
-types at the argument tab stop, resolves documentation, and checks plain
-insertion after switching the setting off. Resetting the setting restores snippets.
+types at the argument tab stop, resolves documentation, selects a named
+placeholder with `fillArguments` and checks plain insertion after switching
+the setting off. Resetting the setting restores the default snippet.
 
 The formatting check executes **Format Document** on an unsaved draft with tab
 indentation, changes and resets the editor's width override, and verifies new

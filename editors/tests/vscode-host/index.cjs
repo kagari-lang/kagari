@@ -178,13 +178,14 @@ async function checkCallableCompletion(editor, original) {
   const completions = (resolveCount) => vscode.commands.executeCommand(
     'vscode.executeCompletionItemProvider', document.uri, position(), undefined, resolveCount);
   const itemName = (item) => typeof item.label === 'string' ? item.label : item.label.label;
-  const getItem = async (snippets) => {
+  const getItem = async (snippet) => {
     const { list, index } = await waitFor('configured callable completion', async () => {
       const list = await completions(0);
       const index = list?.items.findIndex((item) => itemName(item) === label) ?? -1;
       if (index < 0) return false;
       const item = list.items[index];
-      return snippets === (item.insertText instanceof vscode.SnippetString) && { list, index };
+      const text = item.insertText instanceof vscode.SnippetString ? item.insertText.value : item.insertText;
+      return text === (snippet ?? label) && { list, index };
     });
     const initial = list.items[index];
     assert.match(initial.detail, /fn.*i32.*i32/);
@@ -192,7 +193,7 @@ async function checkCallableCompletion(editor, original) {
     const item = (await completions(index + 1)).items.find((item) => itemName(item) === label);
     assert.equal(item.detail, initial.detail);
     assert.equal(item.documentation?.value, 'Adds one to a seed.');
-    if (snippets) assert.equal(item.insertText?.value, `${label}($1)$0`);
+    if (snippet) assert.equal(item.insertText?.value, snippet);
     else assert.equal(item.insertText, label);
   };
 
@@ -209,20 +210,26 @@ async function checkCallableCompletion(editor, original) {
 
   try {
     await replace(editor, draft, offset + prefix.length);
-    await getItem(true);
+    await getItem(`${label}($1)$0`);
     await accept(`${label}()`);
     assert.equal(document.offsetAt(editor.selection.active), offset + label.length + 1);
     await vscode.commands.executeCommand('type', { text: '41' });
     assert.equal(document.getText(), original);
 
+    await settings.update(option, 'fillArguments', vscode.ConfigurationTarget.Global);
+    await replace(editor, draft, offset + prefix.length);
+    await getItem('smoke_answer(${1:seed})$0');
+    await accept(`${label}(seed)`);
+    assert.equal(document.getText(editor.selection), 'seed');
+
     await settings.update(option, 'none', vscode.ConfigurationTarget.Global);
     await replace(editor, draft, offset + prefix.length);
-    await getItem(false);
+    await getItem();
     await accept(label);
 
     await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
     await replace(editor, draft, offset + prefix.length);
-    await getItem(true);
+    await getItem(`${label}($1)$0`);
     await record('[kagari-host] callable completion, lazy docs, tab stop, and live settings/reset passed');
   } finally {
     await settings.update(option, undefined, vscode.ConfigurationTarget.Global);

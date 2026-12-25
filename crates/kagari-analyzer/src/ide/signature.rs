@@ -10,10 +10,27 @@ use crate::{
     file::{FileQueries, SelectedBody},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_sema::{analysis::error::AnalysisError, db::ProjectView};
+use kagari_sema::{
+    aggregates::{EnumSignature, VariantSignature},
+    analysis::error::AnalysisError,
+    db::ProjectView,
+};
 use kagari_source::identity::{FileId, FileSpan};
 use kagari_syntax::ast::visit::NodeRef;
-use kagari_types::ty::Ty;
+use kagari_types::ty::{NominalTy, Ty};
+
+/// Only nonempty positional variants accept call syntax.
+pub(crate) fn tuple_payload(variant: &VariantSignature) -> Option<&[Ty]> {
+    (!variant.payload.is_empty() && variant.shape.labels().is_none()).then_some(&variant.payload)
+}
+
+pub(crate) fn enum_template(owner: &EnumSignature) -> Ty {
+    Ty::enumeration(NominalTy {
+        declaration: owner.id.clone(),
+        arguments: owner.generic_params.iter().map(|p| p.as_type()).collect(),
+        associated_types: Default::default(),
+    })
+}
 
 /// A parameter's byte range within the rendered signature label.
 #[derive(Debug, Clone, PartialEq, Eq)]

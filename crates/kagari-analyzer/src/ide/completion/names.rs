@@ -2,7 +2,7 @@
 
 use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, candidate,
-    context::{CompletionSite, NameRole, PathOwner, SiteKind, enclosing_loop},
+    context::{CompletionSite, NameRole, PathOwner, SiteKind, enclosing_loop, in_constant},
 };
 use crate::{
     file::{BindingScope, FileQueries, SelectedBody},
@@ -170,12 +170,11 @@ fn value_keywords(
     enclosing: &[NodeRef<'_>],
     result: &mut Vec<CompletionCandidate>,
 ) {
-    result.extend(
-        [
-            "async", "false", "for", "if", "loop", "match", "true", "while",
-        ]
-        .map(keyword),
-    );
+    result.extend(["false", "true"].map(keyword));
+    if in_constant(enclosing) {
+        return;
+    }
+    result.extend(["async", "for", "if", "loop", "match", "while"].map(keyword));
     let statement = matches!(role, NameRole::Statement | NameRole::AfterIf);
     if statement {
         result.extend(["fn", "val", "var"].map(keyword));
@@ -198,7 +197,7 @@ fn value_keywords(
                 result.push(keyword("return"));
                 break;
             }
-            NodeRef::StaticDef(_) | NodeRef::ConstDef(_) | NodeRef::ModuleBody(_) => break,
+            NodeRef::StaticDef(_) | NodeRef::ModuleBody(_) => break,
             _ => {}
         }
     }

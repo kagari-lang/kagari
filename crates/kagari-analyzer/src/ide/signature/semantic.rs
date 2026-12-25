@@ -1,4 +1,4 @@
-use super::{Parameter, SignatureInfo, syntax::ActiveCall};
+use super::{Parameter, SignatureInfo, enum_template, syntax::ActiveCall, tuple_payload};
 use crate::{
     file::{FileFacts, FileQueries},
     snapshot::SnapshotQueries,
@@ -18,7 +18,7 @@ use kagari_sema::{
     types::TyExt,
 };
 use kagari_types::ty::{
-    NominalTy, Ty, TyKind,
+    Ty, TyKind,
     substitution::{TypeSubstitution, TypeTransformError},
 };
 
@@ -124,9 +124,9 @@ fn with_variant<T>(
     let Some(variant) = target.variant.as_ref().and_then(|id| catalog.variant(id)) else {
         return Ok(None);
     };
-    if variant.payload.is_empty() || variant.shape.labels().is_some() {
+    let Some(declared) = tuple_payload(variant) else {
         return Ok(None);
-    }
+    };
     // The checked target survives inference failure. Fill only the missing
     // arguments from its declaration, e.g. `Ok(1)` can retain `Result<i32, E>`.
     let mut result = table
@@ -137,18 +137,14 @@ fn with_variant<T>(
         let Some(owner) = catalog.enumeration(&target.enumeration) else {
             return Ok(None);
         };
-        result.recover_from(&Ty::enumeration(NominalTy {
-            declaration: owner.id.clone(),
-            arguments: owner.generic_params.iter().map(|p| p.as_type()).collect(),
-            associated_types: Default::default(),
-        }));
+        result.recover_from(&enum_template(owner));
     }
     let TyKind::Enum(owner) = result.kind() else {
         return Ok(None);
     };
     let substitution = TypeSubstitution::for_owner(&owner.declaration, &owner.arguments);
-    let mut payload = Vec::with_capacity(variant.payload.len());
-    for ty in &variant.payload {
+    let mut payload = Vec::with_capacity(declared.len());
+    for ty in declared {
         cancel.check()?;
         if !ty.contains_parameter() {
             payload.push(ty.clone());

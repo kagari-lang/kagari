@@ -26,13 +26,17 @@ pub(super) fn future_output<'a>(declarations: &Declarations, ty: &'a Ty) -> Opti
     })
 }
 
-pub(super) fn await_output<'a>(declarations: &Declarations, ty: &'a Ty) -> Option<&'a Ty> {
-    future_output(declarations, ty).or_else(|| {
-        storage_output(ty, |id| {
-            language_type(id, "kagari-core", "task", "Task")
-                && declarations.canonical_source_name(id).is_some()
+impl Declarations {
+    /// Returns the completed type of a checked `Future<T>` or `Task<T>` in this scope.
+    /// The caller determines whether the enclosing body permits suspension.
+    pub fn await_output<'a>(&self, ty: &'a Ty) -> Option<&'a Ty> {
+        future_output(self, ty).or_else(|| {
+            storage_output(ty, |id| {
+                language_type(id, "kagari-core", "task", "Task")
+                    && self.canonical_source_name(id).is_some()
+            })
         })
-    })
+    }
 }
 
 fn storage_output(ty: &Ty, matches: impl FnOnce(&DefinitionId) -> bool) -> Option<&Ty> {

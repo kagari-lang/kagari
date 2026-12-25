@@ -1113,8 +1113,11 @@ It must also account for a file shared between package selections.
    exact edits covered by the stamp. Avoid a second candidate search,
    blanket name checks and a server-side list cache.
 4. Follow [LSP 3.17 completion](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_completion)
-   for deferred properties. Resolve documentation only. Keep edits, sort
-   and filter keys and snippet unchanged.
+   for deferred properties. Resolve documentation only, respecting explicit
+   property lists and the preferred documentation format. Include label
+   details, commands, insertion modes, sort and filter keys, presentation
+   flags, commit characters and edits in the stamp. Treat an omitted
+   plain-text format the same as its explicit default.
 
 #### Completion providers and presentation
 
@@ -1125,8 +1128,8 @@ uses the same access rules for reachable workspace, Core and Std declarations.
 1. **Cursor classification and candidate providers (`LSP07`):**
    The physical parse supplies the replacement span, typed prefix, selected
    path owner and next non-trivia token. Completion follows a direct
-   destination through parentheses and block tails, including an empty
-   final slot after a completed block. It stops at unrelated expressions,
+   destination through parentheses, block tails, `if` branches and `match`
+   results, including an empty final slot after a completed block. It stops at unrelated expressions,
    bindings, closure boundaries and unresolved calls. Assignment places,
    field substitutions and written types come from Sema. Conditions, guards
    and short-circuit operands require `bool` by language rule.
@@ -1181,16 +1184,27 @@ uses the same access rules for reachable workspace, Core and Std declarations.
      - Populate `detail` eagerly on initial completion (binding/field `Ty`,
        compact function/method signature `fn(self, x: f64) -> Self`, or
        auto-import module path).
-     - Track `ClientFeatures.completion_snippet_support` from
-       `initialize.capabilities.textDocument.completion.completionItem.snippetSupport`.
-     - When enabled (default `kagari.completion.callableSnippets = "addParentheses"`,
-       configurable to `"none"`), functions and methods emit
-       `InsertTextFormat::SNIPPET` (`foo()$0` for zero-arg or `self`-only calls,
-       `foo($1)$0` when parameters are required), **suppressing parentheses**
-       when the next non-trivia token is already `(` or when completing inside a
-       `use` path or function-value position without call syntax.
-     - Keep `documentation` lazy in `completionItem/resolve` so initial lists
-       remain small and fast.
+     - When the client supports label details, show the agreed signature or
+       import path next to the label. Keep the spelling as the filter key.
+     - For snippets, `kagari.completion.callableSnippets` defaults to
+       `addParentheses`. Functions, methods, function-valued locals and tuple
+       constructors insert `foo()$0` for no explicit arguments and
+       `foo($1)$0` otherwise. `fillArguments` requires agreed arity and
+       supplies a tab stop per argument. Use escaped, agreed parameter names
+       or anonymous slots. Drop an implicit receiver. Keep bare spellings in
+       `none` mode, without snippet support, at a function-value destination,
+       in a constant, import or pattern, on an assignment target, before
+       `::` or when a call already exists, including through parentheses.
+     - [Templates](../crates/kagari-analyzer/src/ide/completion/templates.rs)
+       extend legal keyword entries at open slots. Retain surrounding
+       punctuation and line endings. Leave base indentation to clients
+       that adjust it. Plain clients receive the keyword only. Postfix
+       `.await` keeps the receiver intact and uses Sema's installed
+       `Future` or `Task` result in the nearest async context.
+     - VS Code attaches its own parameter-hint command on the initial list
+       for nonempty calls when enabled. Exclude the adapter command during
+       resolve. Zed can request hints before applying a separate import.
+       A manual request after acceptance sees the imported function.
 
 ### 5.8 Built-in Standard Library Sources & Optional Host Declaration Export
 

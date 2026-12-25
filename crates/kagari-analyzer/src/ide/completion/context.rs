@@ -8,7 +8,7 @@ use kagari_base::{
 };
 use kagari_syntax::{
     ast::{
-        borrow::Ast,
+        borrow::{Ast, AstNode},
         item::ImplBlock,
         misc::Path,
         module::ModuleSyntax,
@@ -102,7 +102,50 @@ impl NameRole {
     }
 }
 
+/// Uses of the edited name that constrain adding invocation syntax.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ValueUse {
+    Operand,
+    Callee,
+    Place,
+    Qualifier,
+}
+
 impl<'a> CompletionSite<'a> {
+    pub(super) fn value_use(&self) -> ValueUse {
+        match self.following {
+            Some(TokenKind::LParen) => return ValueUse::Callee,
+            Some(TokenKind::ColonColon) => return ValueUse::Qualifier,
+            _ => {}
+        }
+        // A callee or assignment target can be parenthesized. Stop at the
+        // first other expression so an argument or index stays an operand.
+        let mut nodes = self.enclosing.iter().rev().copied();
+        let Some(leaf @ (NodeRef::PathExpr(_) | NodeRef::FieldExpr(_))) =
+            nodes.find(|node| node.expression().is_some())
+        else {
+            return ValueUse::Operand;
+        };
+        let mut span = leaf.body_span();
+        for parent in nodes {
+            match parent {
+                NodeRef::ParenExpr(_) => span = parent.body_span(),
+                NodeRef::AssignStmt(stmt)
+                    if stmt.target().is_some_and(|it| it.body_span() == span) =>
+                {
+                    return ValueUse::Place;
+                }
+                NodeRef::CallExpr(call)
+                    if call.callee().is_some_and(|it| it.body_span() == span) =>
+                {
+                    return ValueUse::Callee;
+                }
+                _ => break,
+            }
+        }
+        ValueUse::Operand
+    }
+
     pub(super) fn at(
         syntax: &'a ModuleSyntax,
         offset: usize,
@@ -555,6 +598,14 @@ fn attribute_head<'a>(
         }
     }
     Ok(None)
+}
+
+/// Module and associated constants share the restricted initializer language.
+/// A recovered block there does not introduce a runtime statement slot.
+pub(super) fn in_constant(enclosing: &[NodeRef<'_>]) -> bool {
+    enclosing
+        .iter()
+        .any(|node| matches!(node, NodeRef::ConstDef(_)))
 }
 
 fn is_path_name(token: LexicalToken<'_>) -> bool {

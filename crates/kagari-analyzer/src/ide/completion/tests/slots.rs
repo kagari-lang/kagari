@@ -18,6 +18,10 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
         ("struct S { ¦ }", &["pub", "val", "var"][..]),
         ("struct S { pub(crate) v¦", &["val", "var"]),
         ("struct S { var na¦: i32 }", &[]),
+        ("value struct S { ¦ }", &["pub", "val"]),
+        ("value struct S { val n: i32, v¦ }", &["pub", "val"]),
+        ("value struct S { pub v¦ }", &["val"]),
+        ("value struct S { pub(crate) ¦", &["val"]),
         ("fn foo(¦) {}", &[]),
         ("trait A { fn get(s¦", &["self"]),
         ("impl S { fn get(self, ¦) {} }", &[]),
@@ -26,21 +30,49 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
         ("fn f<¦>() {}", &[]),
         ("pub fn ne¦", &[]),
         ("enum E { Name { ¦ } }", &[]),
-        ("pub(super) native ¦", &["async", "fn", "struct"]),
+        (
+            "pub(super) native ¦",
+            &["async", "async fn", "fn", "struct"],
+        ),
         ("pub async f¦", &["fn"]),
         ("value ¦", &["struct"]),
         ("static ¦", &["val", "var"]),
+        ("mod m { static ¦ }", &["val", "var"]),
+        ("fn f<T>() { static v¦ }", &["val", "var"]),
+        ("fn f() { val g = || { static ¦ }; }", &[]),
+        ("fn f() { val g = async { static ¦ }; }", &[]),
+        (
+            "fn f() { val g = || { fn inner() { static ¦ } }; }",
+            &["val", "var"],
+        ),
+        ("static val S: i32 = { static ¦ };", &[]),
+        ("struct S { static ¦ }", &[]),
+        ("mod m { struct S { val n:i32, static v¦ } }", &[]),
+        ("struct S { async ¦ }", &[]),
+        ("impl S { static ¦ }", &[]),
+        ("trait T { static ¦ }", &[]),
+        ("const C: i32 = { async f¦ };", &[]),
+        ("const C: i32 = if true {} else ¦;", &[]),
         ("pub(¦)", &["crate", "super"]),
-        ("trait A { ¦ }", &["async", "const", "fn", "native", "type"]),
+        ("trait A { ¦ }", &["const", "fn", "type"]),
+        ("trait T { async ¦ }", &[]),
+        ("trait T { native ¦ }", &[]),
+        ("trait T { fn f() { async f¦ } }", &["fn"]),
         ("trait A { pub ¦", &[]),
         ("fn f() { while true { break ¦ } }", &[]),
-        ("impl A { ¦", &["async", "const", "fn", "native", "pub"]),
-        ("impl A { pub ¦", &["async", "const", "fn", "native"]),
+        (
+            "impl A { ¦",
+            &["async", "async fn", "const", "fn", "native", "pub"],
+        ),
+        (
+            "impl A { pub ¦",
+            &["async", "async fn", "const", "fn", "native"],
+        ),
         ("impl Read f¦", &["for", "where"]),
         ("impl Read for Set ¦", &["where"]),
         ("fn f<T>() -> T wh¦", &["where"]),
         ("fn f() { for (a,b) i¦", &["in"]),
-        ("fn f() { if yes {} else ¦", &["if"]),
+        ("fn f() { if yes {} else ¦", &["if", "if else"]),
         ("fn f() { val Some(x) = next() el¦", &["as", "else"]),
         ("fn f() { match x { Some(y) ¦", &["if"]),
         ("use crate::thing ¦", &["as"]),
@@ -54,18 +86,115 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
             !list.deferred_imports && list.imports.is_empty(),
             "{source}"
         );
-        assert!(
-            list.candidates
-                .iter()
-                .all(|item| item.kind == CompletionKind::Keyword),
-            "{source}"
-        );
+        for item in &list.candidates {
+            if matches!(item.label.as_str(), "async fn" | "if else") {
+                assert_eq!(item.kind, CompletionKind::Snippet, "{source}");
+                assert!(item.snippet.is_some(), "{source}");
+            } else {
+                assert_eq!(item.kind, CompletionKind::Keyword, "{source}");
+            }
+        }
         let labels: Vec<_> = list
             .candidates
             .iter()
             .map(|item| item.label.as_str())
             .collect();
         assert_eq!(labels, expected, "{source}");
+    }
+}
+
+#[test]
+fn templates_preserve_existing_declarations_delimiters_and_continuations() {
+    for (source, label, expected) in [
+        ("pub async f¦", "fn", Some("fn ${1:name}($2) {\n    $0\n}")),
+        ("native async f¦;", "fn", Some("fn ${1:name}($2)")),
+        ("trait T { ¦ }", "fn", Some("fn ${1:name}($2);$0")),
+        ("impl S { native ¦ }", "fn", Some("fn ${1:name}($2);$0")),
+        (
+            "impl T { ¦ }",
+            "async fn",
+            Some("async fn ${1:name}($2) {\n    $0\n}"),
+        ),
+        (
+            "trait T { fn f() { ¦ } }",
+            "async fn",
+            Some("async fn ${1:name}($2) {\n    $0\n}"),
+        ),
+        (
+            "static val S: i32 = { f¦ };",
+            "fn",
+            Some("fn ${1:name}($2) {\n    $0\n}"),
+        ),
+        (
+            "value struct S { pub v¦ }",
+            "val",
+            Some("val ${1:name}: ${2:i32}$0"),
+        ),
+        (
+            "struct S { pub v¦, val id: i32 }",
+            "var",
+            Some("var ${1:name}: ${2:i32}$0"),
+        ),
+        (
+            "static ¦",
+            "val",
+            Some("val ${1:name}: ${2:i32} = ${3:0};$0"),
+        ),
+        (
+            "fn f() { if v¦ {} }",
+            "val",
+            Some("val ${1:pattern} = ${2:value}$0"),
+        ),
+        ("fn f() { va¦; }", "val", Some("val ${1:name} = ${2:value}")),
+        (
+            "fn f() { if true {} va¦ }",
+            "var",
+            Some("var ${1:name} = ${2:value};$0"),
+        ),
+        ("fn f() { match x { Some(y) ¦", "if", None),
+        ("impl Read f¦", "for", None),
+        ("fn f() { i¦ (ready) {} }", "if", None),
+        ("fn f() { v¦ name = 1; }", "val", None),
+    ] {
+        let list = complete(source).unwrap_or_else(|| panic!("missing completion at {source}"));
+        let mut items = list.candidates.iter().filter(|item| item.label == label);
+        let item = items
+            .next()
+            .unwrap_or_else(|| panic!("missing {label} at {source}"));
+        assert_eq!(item.snippet, expected, "{source}");
+        assert!(items.next().is_none(), "duplicate {label} at {source}");
+    }
+}
+
+#[test]
+fn structural_choices_follow_the_replaced_words_grammar_slot() {
+    for (source, expected) in [
+        (
+            "mod m { ¦ }",
+            &["async fn", "enum", "fn", "impl", "struct", "trait"][..],
+        ),
+        (
+            "fn f() { ¦ }",
+            &[
+                "async fn", "fn", "for", "if", "if else", "loop", "match", "val", "var", "while",
+            ],
+        ),
+        (
+            "fn f() { call(¦, 1); }",
+            &["if", "if else", "loop", "match"],
+        ),
+        ("fn f() { val x = ¦; }", &["if", "if else", "loop", "match"]),
+        ("fn f() { val y = \"{x¦}\"; }", &[]),
+        ("fn f() { if¦ ready {} }", &[]),
+    ] {
+        let list = complete(source).unwrap_or_else(|| panic!("missing completion at {source}"));
+        let templates: Vec<_> = list
+            .candidates
+            .iter()
+            .filter(|item| item.snippet.is_some())
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(templates, expected, "{source}");
     }
 }
 
@@ -78,6 +207,21 @@ fn incomplete_operands_keep_their_namespace_and_continuations() {
             &["var", "break"][..],
         ),
         ("fn f(x:bool) { if val Some(y) = ¦", &["x"], &["val", "y"]),
+        (
+            "const MAX = 42; const C: i32 = m¦;",
+            &["MAX", "true", "false"],
+            &["async", "for", "if", "if else", "loop", "match", "while"],
+        ),
+        (
+            "const C: i32 = { f¦ };",
+            &["false"],
+            &["async fn", "fn", "val", "var", "static", "if"],
+        ),
+        (
+            "trait T { const C: bool = ¦; }",
+            &["true", "false"],
+            &["if", "match", "loop"],
+        ),
         ("fn f(x:i32) { match ¦", &["x"], &["val", "break"]),
         (
             "const OK = true; fn f(x:bool) { match x { ¦",

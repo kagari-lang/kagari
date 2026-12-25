@@ -32,9 +32,14 @@ arguments and environment variables directly to the executable.
 }
 ```
 
-The default `addParentheses` adds parentheses and argument tab stops in call
-positions. Set `callableSnippets` to `none` to insert only the callable name.
-Set it back to `addParentheses` to restore the default in a running session.
+The default `addParentheses` adds parentheses and a single tab stop for a
+nonempty argument list. Use `fillArguments` for one tab stop per argument,
+with parameter names where available. Use `none` to insert only the name.
+Switch modes in a running session. Function values and tuple variants
+also support call insertion. An existing `(` suppresses the added call.
+If automatic signature help ran before an auto-import was applied, use
+**Show Signature Help** inside the completed call.
+
 **Format** uses project `[format]` settings from `Kagari.tools.toml` and Zed's
 indentation style and tab size. Set `format.maxWidth` in the language server's
 `settings` object if you need to override the project width. Tree-sitter indent

@@ -1,7 +1,9 @@
 //! LSP completion projection and validation of the client-roundtripped resolve data.
 
+mod render;
+
 use crate::{
-    handlers::RequestInput,
+    handlers::{RequestInput, lifecycle::CompletionDocs},
     language::{offset, range},
     protocol::source_uri,
     state::{CallableSnippets, ContextVersion},
@@ -10,7 +12,7 @@ use kagari_analyzer::{
     AnalyzerQueries,
     ide::{
         completion::{
-            CompletionCandidate, CompletionKind, CompletionRelevance, imported_call_arguments,
+            CompletionCandidate, CompletionKind, CompletionRelevance, imported_call_parameters,
         },
         imports::{ImportSuggestion, SourceEdit},
     },
@@ -27,8 +29,9 @@ use kagari_source::{
     source::SourceFile,
 };
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionList, CompletionTextEdit, Documentation,
-    InsertTextFormat, MarkupContent, MarkupKind, Position, Range, TextEdit, Uri,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList,
+    CompletionTextEdit, Documentation, InsertTextFormat, MarkupContent, MarkupKind, Position,
+    Range, TextEdit, Uri,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, to_value};
@@ -75,7 +78,6 @@ struct AgreedCompletion {
     // Each candidate retains its own context's logical documentation owner.
     candidates: Candidates,
     imports: Vec<ImportSuggestion>,
-    following_paren: bool,
     allow_call: bool,
     deferred_imports: bool,
 }
@@ -99,10 +101,12 @@ pub(crate) fn run(
         let uri = source_uri(input.name()).ok_or("completion input has no document URI")?;
         let edit_range = replacement_range(input, &completions)?;
         let owner_stamp = owner_stamp(&contexts);
-        let snippets = request.client.completion_snippets
-            && request.completion.callable_snippets == CallableSnippets::AddParentheses
-            && completions.allow_call
-            && !completions.following_paren;
+        let calls = if request.client.completion_snippets && completions.allow_call {
+            request.completion.callable_snippets
+        } else {
+            CallableSnippets::None
+        };
+        let mut newline = None;
         for ((label, kind), candidates) in &completions.candidates {
             check_cancel(cancel)?;
             let mut data = CompletionResolveData::new(input, &uri, offset);
@@ -125,17 +129,39 @@ pub(crate) fn run(
                 .all(|item| item.detail == first.detail)
                 .then(|| first.detail.clone())
                 .flatten();
-            let arguments = first.call_arguments().filter(|arguments| {
-                snippets
+            let spelling = first.insertion.as_deref().unwrap_or(label);
+            let template = first.snippet.filter(|_| {
+                request.client.completion_snippets
                     && candidates
                         .iter()
-                        .all(|item| item.call_arguments() == Some(*arguments))
+                        .all(|candidate| candidate.snippet == first.snippet)
             });
-            let (edit, format) = primary_edit(
-                edit_range,
-                first.insertion.as_deref().unwrap_or(label),
-                arguments,
-            );
+            if *kind == CompletionKind::Snippet && template.is_none() {
+                continue;
+            }
+            let snippet = if let Some(template) = template {
+                let separator = newline.get_or_insert_with(|| {
+                    render::line_break(
+                        input,
+                        completions.replacement.start,
+                        request.client.adjusts_indentation,
+                    )
+                });
+                Some(template.replace('\n', separator))
+            } else {
+                render::call(
+                    spelling,
+                    calls,
+                    candidates.iter().map(|item| item.parameters.as_ref()),
+                    cancel,
+                )?
+            };
+            let (edit, format) = render::primary_edit(edit_range, spelling, snippet);
+            let label_details = if request.client.completion_labels && first.parameters.is_some() {
+                detail.as_deref().and_then(render::signature)
+            } else {
+                None
+            };
             let filter = if *kind == CompletionKind::Attribute
                 && input.text()[completions.replacement.start..completions.replacement.end]
                     .starts_with('"')
@@ -148,6 +174,7 @@ pub(crate) fn run(
                 owner_stamp,
                 CompletionItem {
                     label: label.clone(),
+                    label_details,
                     kind: Some(item_kind(*kind)),
                     detail,
                     filter_text: Some(filter.to_owned()),
@@ -178,19 +205,40 @@ pub(crate) fn run(
                 .transpose()?
                 .map(|edit| vec![edit]);
             let sort_text = Some(format!("4_{}_{}", suggestion.label, suggestion.path));
-            let arguments = if snippets {
-                agreed_call_arguments(&contexts, &suggestion, cancel)?
-            } else {
+            let snippet = if calls == CallableSnippets::None {
                 None
+            } else {
+                let parameters = contexts
+                    .iter()
+                    .map(|context| {
+                        imported_call_parameters(context.view, &suggestion.target, cancel)
+                            .map_err(|err| err.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                render::call(
+                    &suggestion.replacement,
+                    calls,
+                    parameters.iter().map(Option::as_ref),
+                    cancel,
+                )?
             };
-            let (edit, format) = primary_edit(edit_range, &suggestion.replacement, arguments);
+            let (edit, format) = render::primary_edit(edit_range, &suggestion.replacement, snippet);
+            let label_details =
+                request
+                    .client
+                    .completion_labels
+                    .then(|| CompletionItemLabelDetails {
+                        detail: None,
+                        description: Some(suggestion.path.clone()),
+                    });
             items.push(data.issue(
                 owner_stamp,
                 CompletionItem {
                     kind: Some(import_kind(&suggestion)),
                     filter_text: Some(suggestion.label.clone()),
                     label: suggestion.label,
-                    detail: Some(suggestion.path),
+                    detail: label_details.is_none().then_some(suggestion.path),
+                    label_details,
                     text_edit: Some(edit),
                     insert_text_format: Some(format),
                     sort_text,
@@ -219,26 +267,6 @@ fn bucket(relevance: CompletionRelevance) -> &'static str {
         CompletionRelevance::Scope => "2",
         CompletionRelevance::Implicit => "3",
     }
-}
-
-fn agreed_call_arguments(
-    contexts: &[Context<'_>],
-    suggestion: &ImportSuggestion,
-    cancel: &CancellationToken,
-) -> Result<Option<bool>, String> {
-    let mut agreed = None;
-    for context in contexts {
-        let arguments = imported_call_arguments(context.view, &suggestion.target, cancel)
-            .map_err(|err| err.to_string())?;
-        let Some(arguments) = arguments else {
-            return Ok(None);
-        };
-        if agreed.is_some_and(|prior| prior != arguments) {
-            return Ok(None);
-        }
-        agreed = Some(arguments);
-    }
-    Ok(agreed)
 }
 
 impl ResolveRequest {
@@ -274,12 +302,17 @@ impl ResolveRequest {
         if contexts.is_empty() || data.stamp != data.signature(owner_stamp(&contexts), &item) {
             return Err("completion item identity is invalid or stale".into());
         }
-        item.documentation = agreed_documentation(&contexts, &data, cancel)?.map(|value| {
-            Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value,
-            })
-        });
+        item.documentation = match request.client.completion_docs {
+            CompletionDocs::Disabled => None,
+            format => agreed_documentation(&contexts, &data, cancel)?.map(|value| {
+                let kind = if matches!(format, CompletionDocs::PlainText) {
+                    MarkupKind::PlainText
+                } else {
+                    MarkupKind::Markdown
+                };
+                Documentation::MarkupContent(MarkupContent { kind, value })
+            }),
+        };
         check_cancel(cancel)?;
         to_value(item).map_err(|err| err.to_string())
     }
@@ -331,9 +364,7 @@ fn agreed_completion(
                 .or_insert(Some(candidate));
         }
         if let Some(prior) = &mut agreed {
-            if prior.replacement != list.replacement
-                || prior.following_paren != list.following_paren
-            {
+            if prior.replacement != list.replacement {
                 return Ok(None);
             }
             prior.allow_call &= list.allow_call;
@@ -364,7 +395,6 @@ fn agreed_completion(
                     .filter_map(|(label, candidate)| Some((label, vec![candidate?])))
                     .collect(),
                 imports: list.imports,
-                following_paren: list.following_paren,
                 allow_call: list.allow_call,
                 deferred_imports: list.deferred_imports,
             });
@@ -461,7 +491,16 @@ impl CompletionResolveData {
             &item.sort_text,
             &item.filter_text,
             &item.insert_text,
-            item.command.is_some(),
+            item.label_details
+                .as_ref()
+                .map(|label| (&label.detail, &label.description)),
+            item.command
+                .as_ref()
+                .map(|command| (&command.title, &command.command, &command.arguments)),
+            &item.commit_characters,
+            item.preselect,
+            item.deprecated,
+            to_value(&item.tags).expect("completion tags serialize as integers"),
         )
             .hash(&mut hasher);
         match item.text_edit.as_ref() {
@@ -526,19 +565,6 @@ fn replacement_range(input: &SourceFile, completions: &AgreedCompletion) -> Resu
     range(input, completions.replacement).ok_or_else(|| "invalid completion edit range".into())
 }
 
-fn primary_edit(
-    range: Range,
-    spelling: &str,
-    arguments: Option<bool>,
-) -> (CompletionTextEdit, InsertTextFormat) {
-    let (text, format) = match arguments {
-        Some(true) => (format!("{spelling}($1)$0"), InsertTextFormat::SNIPPET),
-        Some(false) => (format!("{spelling}()$0"), InsertTextFormat::SNIPPET),
-        None => (spelling.to_owned(), InsertTextFormat::PLAIN_TEXT),
-    };
-    (CompletionTextEdit::Edit(TextEdit::new(range, text)), format)
-}
-
 fn item_kind(kind: CompletionKind) -> CompletionItemKind {
     match kind {
         CompletionKind::Binding => CompletionItemKind::VARIABLE,
@@ -556,7 +582,7 @@ fn item_kind(kind: CompletionKind) -> CompletionItemKind {
         CompletionKind::TypeAlias | CompletionKind::Primitive => CompletionItemKind::CLASS,
         CompletionKind::TypeParameter => CompletionItemKind::TYPE_PARAMETER,
         CompletionKind::Attribute => CompletionItemKind::PROPERTY,
-        CompletionKind::Stub => CompletionItemKind::SNIPPET,
+        CompletionKind::Stub | CompletionKind::Snippet => CompletionItemKind::SNIPPET,
     }
 }
 

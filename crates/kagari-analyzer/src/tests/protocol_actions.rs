@@ -30,6 +30,7 @@ const CONFLICT: &str = include_str!("../../tests/fixtures/lsp/actions-namespace-
 const TRAIT: &str = include_str!("../../tests/fixtures/lsp/actions-trait.kgr");
 const ORGANIZE: &str = include_str!("../../tests/fixtures/lsp/actions-organize.kgr");
 const RENDER: &str = include_str!("../../tests/fixtures/lsp/completion-render.kgr");
+const CALLS: &str = include_str!("../../tests/fixtures/lsp/signature-values.kgr");
 
 #[test]
 fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
@@ -38,7 +39,12 @@ fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
         let root = scratch.package("render", RENDER);
         let file = file_uri(&root.join("root.kgr"));
         let capabilities: ClientCapabilities = from_value(json!({
-            "textDocument": {"completion": {"completionItem": {"snippetSupport": support}}}
+            "textDocument": {"completion": {"completionItem": {
+                "snippetSupport": support,
+                "labelDetailsSupport": support,
+                "documentationFormat": ["plaintext", "markdown"],
+                "resolveSupport": { "properties": if support { vec!["documentation"] } else { vec!["detail"] } }
+            }}}
         }))
         .unwrap();
         let mut client = TestLspClient::start_with_capabilities(
@@ -58,6 +64,22 @@ fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
         assert_eq!(choose.detail.as_deref(), Some("fn(index: i32) -> Color"));
         assert_eq!(choose.filter_text.as_deref(), Some("choose"));
         assert!(choose.documentation.is_none());
+        assert_eq!(
+            choose
+                .label_details
+                .as_ref()
+                .and_then(|label| label.detail.as_deref()),
+            support.then_some("(index: i32) -> Color")
+        );
+        if support {
+            let mut altered = choose.clone();
+            altered.label_details.as_mut().unwrap().detail = Some("()".into());
+            let rejected = client
+                .roundtrip::<ResolveCompletionItem>(altered)
+                .unwrap_err();
+            assert_eq!(rejected.code, ErrorCode::RequestFailed as i32);
+            assert!(rejected.message.contains("identity"));
+        }
         check_primary(&choose, support, "choose($1)$0", "choose");
         check_primary(
             &read(&mut client, "preset = palette::EM", "empty"),
@@ -77,6 +99,7 @@ fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
         let mut round_tripped = choose.clone();
         if !support {
             round_tripped.insert_text_format = None;
+            round_tripped.documentation = Some(Documentation::String("client note".into()));
         }
         let applicable = client
             .roundtrip::<ResolveCompletionItem>(round_tripped)
@@ -86,20 +109,24 @@ fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
         assert_eq!(applicable.sort_text, choose.sort_text);
         assert_eq!(
             applicable.documentation,
-            Some(Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
+            support.then_some(Documentation::MarkupContent(MarkupContent {
+                kind: MarkupKind::PlainText,
                 value: "Selects a color from the requested index.".into(),
             }))
         );
         if support {
-            for (value, enabled) in [("none", false), ("addParentheses", true)] {
+            for (value, expected) in [
+                ("none", None),
+                ("fillArguments", Some("choose(${1:index})$0")),
+                ("addParentheses", Some("choose($1)$0")),
+            ] {
                 client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
                     settings: json!({"kagari": {"completion": {"callableSnippets": value}}}),
                 });
                 check_primary(
                     &read(&mut client, "candidate = palette::CHOO", "choose"),
-                    enabled,
-                    "choose($1)$0",
+                    expected.is_some(),
+                    expected.unwrap_or_default(),
                     "choose",
                 );
             }
@@ -117,6 +144,64 @@ fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
                 );
             }
         }
+        client.shutdown();
+    }
+}
+
+#[test]
+fn call_slots_and_indented_templates_respect_negotiation_and_existing_punctuation() {
+    let scratch = Scratch::new();
+    let text = CALLS
+        .replace("Some(1)", "So")
+        .replace("Event::Pair(12, Some(true))", "Event::Pa")
+        .replace("callback(f(1, true), false)", "ca");
+    let root = scratch.package("calls", &text);
+    let file = file_uri(&root.join("root.kgr"));
+    for snippets in [false, true] {
+        let capabilities = from_value(json!({
+            "textDocument": {"completion": {"completionItem": {"snippetSupport": snippets}}}
+        }))
+        .unwrap();
+        let mut client = TestLspClient::start_with_capabilities(
+            &scratch.0,
+            &[&root],
+            Hooks::default(),
+            capabilities,
+        );
+        client.open(&file, 1, &text);
+        client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+            settings: json!({"kagari": {"completion": {"callableSnippets": "fillArguments"}}}),
+        });
+        for (anchor, label, template) in [
+            ("_some = So", "Some", "Some($1)$0"),
+            ("Event::Pa", "Pair", "Pair($1, $2)$0"),
+            ("\n    ca", "callback", "callback($1, $2)$0"),
+        ] {
+            let list = items(&mut client, &file, find_range(&text, anchor).end);
+            let item = list.iter().find(|item| item.label == label).unwrap();
+            check_primary(item, snippets, template, label);
+            if label == "Pair" {
+                for other in ["Empty", "Named"] {
+                    check_primary(
+                        list.iter().find(|item| item.label == other).unwrap(),
+                        false,
+                        "",
+                        other,
+                    );
+                }
+            }
+        }
+        let input = "fn f() {\r\n    i;\r\n}";
+        client.change(&file, 2, input);
+        let list = items(&mut client, &file, Position::new(1, 5));
+        let branch = list.iter().find(|item| item.label == "if").unwrap();
+        check_primary(
+            branch,
+            snippets,
+            "if ${1:condition} {\r\n        $0\r\n    }",
+            "if",
+        );
+        assert_eq!(list.iter().any(|item| item.label == "if else"), snippets);
         client.shutdown();
     }
 }
@@ -228,7 +313,7 @@ fn auto_import_is_applicable_before_resolve_and_preserved_by_documentation() {
     // Even a client that supports deferred edits can keep filtering the
     // original list after the corresponding revision has expired.
     let capabilities: ClientCapabilities = from_value(json!({
-        "textDocument": { "completion": { "completionItem": { "resolveSupport": {
+        "textDocument": { "completion": { "completionItem": { "labelDetailsSupport": true, "resolveSupport": {
             "properties": ["documentation", "additionalTextEdits"]
         } } } }
     }))
@@ -244,6 +329,12 @@ fn auto_import_is_applicable_before_resolve_and_preserved_by_documentation() {
         .into_iter()
         .find(|item| item.label == "helper")
         .expect("auto-import helper");
+    assert_eq!(
+        item.label_details
+            .as_ref()
+            .and_then(|label| label.description.as_deref()),
+        Some("crate::api::helper")
+    );
     let edited = apply_completion(COMPLETION, item.clone());
     let mut altered = item.clone();
     altered.additional_text_edits = Some(vec![TextEdit::new(

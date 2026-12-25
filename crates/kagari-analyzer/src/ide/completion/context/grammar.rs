@@ -1,16 +1,16 @@
 //! A gap belongs to the grammar element immediately to its left. The
 //! replacement word may have been parsed as the next statement or item.
 
-use super::{Cursor, MODULE, NameRole, SiteKind, enclosing_loop, previous_token};
+use super::{Cursor, MODULE, NameRole, SiteKind, enclosing_loop, in_constant, previous_token};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_syntax::{
     ast::{borrow::AstNode, views::TypeView, visit::NodeRef},
     token::TokenKind,
 };
 
-const FIELD: NameRole = NameRole::Keywords(&["pub", "val", "var"]);
 const BINDING: NameRole = NameRole::Keywords(&["val", "var"]);
-const TRAIT: NameRole = NameRole::Keywords(&["async", "const", "fn", "native", "type"]);
+// A trait cannot declare async methods or close the implicit Self of a Native method.
+const TRAIT: NameRole = NameRole::Keywords(&["const", "fn", "type"]);
 const IMPL: NameRole = NameRole::Keywords(&["async", "const", "fn", "native", "pub"]);
 const WHERE: NameRole = NameRole::Keywords(&["where"]);
 const AS: NameRole = NameRole::Keywords(&["as"]);
@@ -45,6 +45,27 @@ pub(super) fn after<'a>(
     };
     let token = previous.lexical_kind();
     let owner = nodes.last().copied();
+    // A field or variant list can recover a missing close before an item
+    // keyword, leaving a sibling item that still follows the list delimiter.
+    if matches!(
+        token,
+        TokenKind::StaticKw | TokenKind::AsyncKw | TokenKind::NativeKw
+    ) && let Some(NodeRef::ModuleBody(module)) = container(nodes)
+        && let Some((_, left)) = previous_token(cursor.body, index, cancel)?
+        && (left.lexical_kind() == TokenKind::Comma
+            || left.lexical_kind() == TokenKind::LBrace
+                && (module.data().open.is_none() || module.body_span().start != left.span().start))
+    {
+        return Ok(None);
+    }
+    // These continuations bypass ordinary value-keyword collection.
+    if matches!(
+        token,
+        TokenKind::AsyncKw | TokenKind::ElseKw | TokenKind::RBracket
+    ) && in_constant(nodes)
+    {
+        return Ok(None);
+    }
     if matches!(token, TokenKind::LParen | TokenKind::RParen)
         && visibility_scope(cursor, index, token == TokenKind::RParen, cancel)?
     {
@@ -60,12 +81,13 @@ pub(super) fn after<'a>(
         TokenKind::PubKw => after_visibility(nodes, previous.span().start),
         TokenKind::NativeKw => match container(nodes) {
             Some(NodeRef::ModuleBody(_)) => Some(NameRole::Keywords(&["async", "fn", "struct"])),
-            Some(NodeRef::TraitDef(_) | NodeRef::ImplBlock(_)) => {
-                Some(NameRole::Keywords(&["async", "fn"]))
-            }
+            Some(NodeRef::ImplBlock(_)) => Some(NameRole::Keywords(&["async", "fn"])),
             _ => None,
         },
         TokenKind::AsyncKw => {
+            if matches!(container(nodes), Some(NodeRef::TraitDef(_))) {
+                return Ok(None);
+            }
             let local_item = matches!(owner, Some(NodeRef::AsyncBlockExpr(_)))
                 && matches!(
                     nodes.iter().rev().nth(1),
@@ -91,7 +113,9 @@ pub(super) fn after<'a>(
         {
             Some(NameRole::Keywords(&["struct"]))
         }
-        TokenKind::StaticKw => Some(BINDING),
+        // The parser retains a StaticDef only for module and named-body statics.
+        // A rejected declaration in an anonymous body or member list is an error node.
+        TokenKind::StaticKw => matches!(owner, Some(NodeRef::StaticDef(_))).then_some(BINDING),
         TokenKind::FnKw | TokenKind::TypeKw | TokenKind::ConstKw => {
             if let Some(NodeRef::ImplBlock(implementation)) = container(nodes)
                 && implementation.trait_ref().is_some()
@@ -152,7 +176,7 @@ pub(super) fn after<'a>(
             Some(NodeRef::ParamList(_)) => (token == TokenKind::LParen
                 && matches!(nodes.iter().rev().nth(1), Some(NodeRef::MethodDef(_))))
             .then_some(NameRole::Keywords(&["self"])),
-            Some(NodeRef::FieldList(_)) => Some(FIELD),
+            Some(NodeRef::FieldList(_)) => Some(field_start(nodes, false)),
             Some(
                 NodeRef::VariantList(_)
                 | NodeRef::NamedPayload(_)
@@ -258,9 +282,21 @@ fn container<'a>(nodes: &[NodeRef<'a>]) -> Option<NodeRef<'a>> {
     })
 }
 
+fn field_start(nodes: &[NodeRef<'_>], after_visibility: bool) -> NameRole {
+    let value = nodes.iter().rev().any(
+        |node| matches!(node, NodeRef::StructDef(item) if item.value_modifier_span().is_some()),
+    );
+    match (value, after_visibility) {
+        (true, false) => NameRole::Keywords(&["pub", "val"]),
+        (true, true) => NameRole::Keywords(&["val"]),
+        (false, false) => NameRole::Keywords(&["pub", "val", "var"]),
+        (false, true) => BINDING,
+    }
+}
+
 fn after_visibility(nodes: &[NodeRef<'_>], at: usize) -> Option<NameRole> {
     match container(nodes)? {
-        NodeRef::FieldList(_) => Some(BINDING),
+        NodeRef::FieldList(_) => Some(field_start(nodes, true)),
         NodeRef::ImplBlock(implementation) if implementation.trait_ref().is_none() => {
             Some(NameRole::Keywords(&["async", "const", "fn", "native"]))
         }
@@ -279,7 +315,7 @@ fn body_start<'a>(nodes: &[NodeRef<'a>]) -> Option<SiteKind<'a>> {
     let role = match container(nodes)? {
         NodeRef::ModuleBody(_) => MODULE,
         NodeRef::BlockExpr(_) => NameRole::Statement,
-        NodeRef::FieldList(_) => FIELD,
+        NodeRef::FieldList(_) => field_start(nodes, false),
         NodeRef::MatchArmList(_) => NameRole::Pattern,
         NodeRef::TraitDef(_) => TRAIT,
         NodeRef::ImplBlock(implementation) if implementation.trait_ref().is_some() => {

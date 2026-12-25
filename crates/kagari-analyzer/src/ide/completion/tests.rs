@@ -1,4 +1,4 @@
-use super::CompletionKind;
+use super::{CallParameters, CompletionKind};
 use crate::{
     AnalyzerQueries,
     lexical_index::LexicalIndex,
@@ -265,7 +265,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             .iter()
             .any(|item| item.label == "hidden")
     );
-    assert!(qualifier.following_paren);
+    assert!(!qualifier.allow_call);
     for (anchor, head, label, kind, detail, arguments) in [
         (
             "local = identity",
@@ -273,7 +273,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "identity",
             CompletionKind::Function,
             "fn(value: i32) -> i32",
-            true,
+            vec!["value".into()],
         ),
         (
             "SizedValue<i32>::same",
@@ -281,7 +281,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "same",
             CompletionKind::Method,
             "fn(item: i32) -> i32",
-            true,
+            vec!["item".into()],
         ),
         (
             "<Reader as Read>::fallback",
@@ -289,7 +289,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "fallback",
             CompletionKind::Method,
             "fn() -> i32",
-            false,
+            vec![],
         ),
     ] {
         let list = complete(anchor, head.len());
@@ -305,7 +305,11 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "duplicate candidate for {anchor}"
         );
         assert_eq!(candidate.detail.as_deref(), Some(detail), "{anchor}");
-        assert_eq!(candidate.call_arguments(), Some(arguments), "{anchor}");
+        assert_eq!(
+            candidate.parameters,
+            Some(CallParameters::Named(arguments)),
+            "{anchor}"
+        );
     }
     for (anchor, head, label, kind) in [
         ("super::twice", "super::", "twice", CompletionKind::Function),
@@ -505,4 +509,5 @@ fn analyze_with(
     (file, view)
 }
 
+mod postfix;
 mod slots;

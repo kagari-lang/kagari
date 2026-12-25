@@ -7,17 +7,22 @@ mod detail;
 mod expected;
 mod impl_members;
 mod names;
+mod postfix;
 mod struct_fields;
+mod templates;
 
 #[cfg(test)]
 mod specialized_tests;
 #[cfg(test)]
 mod tests;
 
-use self::context::{CompletionSite, NameRole, SiteKind};
+use self::context::{CompletionSite, NameRole, SiteKind, ValueUse};
 use crate::{
     file::{FileQueries, SelectedBody},
-    ide::imports::{self, ImportQuery, ImportSuggestion},
+    ide::{
+        imports::{self, ImportQuery, ImportSuggestion},
+        signature::tuple_payload,
+    },
     lexical_index::LexicalIndex,
     snapshot::SnapshotQueries,
 };
@@ -66,6 +71,7 @@ pub enum CompletionKind {
     Primitive,
     Attribute,
     Stub,
+    Snippet,
 }
 
 /// Relevance tiers within the available semantic scope, strongest first.
@@ -81,6 +87,24 @@ pub enum CompletionRelevance {
     Implicit,
 }
 
+/// Explicit call slots at the insertion site, excluding an implicit receiver.
+/// Tuple constructors have slots without being first-class function values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallParameters {
+    Named(Vec<String>),
+    Positional(usize),
+}
+
+impl CallParameters {
+    /// Number of arguments the caller supplies.
+    pub fn arity(&self) -> usize {
+        match self {
+            Self::Named(names) => names.len(),
+            Self::Positional(arity) => *arity,
+        }
+    }
+}
+
 /// A lightweight insertion candidate scoped to the originating semantic snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionCandidate {
@@ -93,6 +117,10 @@ pub struct CompletionCandidate {
     pub origin: Option<FileSpan>,
     /// An authored replacement when the source insertion differs from the label.
     pub insertion: Option<String>,
+    /// Optional editor template with relative indentation and LF line endings.
+    pub snippet: Option<&'static str>,
+    /// Call syntax supported by this candidate in an invocation position.
+    pub parameters: Option<CallParameters>,
     /// Checked value type, including the full function type of a callable.
     pub ty: Option<Ty>,
     /// Display text computed without loading declaration documentation.
@@ -108,9 +136,14 @@ impl CompletionCandidate {
             declaration: None,
             origin: None,
             insertion: None,
+            snippet: None,
+            parameters: None,
             ty: None,
             detail: None,
-            relevance: if matches!(kind, CompletionKind::Keyword | CompletionKind::Primitive) {
+            relevance: if matches!(
+                kind,
+                CompletionKind::Keyword | CompletionKind::Primitive | CompletionKind::Snippet
+            ) {
                 CompletionRelevance::Implicit
             } else {
                 CompletionRelevance::Scope
@@ -118,24 +151,11 @@ impl CompletionCandidate {
         }
     }
 
-    /// Returns whether a callable requires an argument placeholder.
-    pub fn call_arguments(&self) -> Option<bool> {
-        match self.callable()? {
-            TyKind::Function { params, .. } => Some(!params.is_empty()),
-            _ => None,
-        }
-    }
-
-    fn callable(&self) -> Option<&TyKind> {
-        if matches!(self.kind, CompletionKind::Function | CompletionKind::Method) {
-            self.ty.as_ref().map(Ty::kind)
-        } else {
-            None
-        }
-    }
-
-    fn ranking_type(&self, function_value: bool) -> Option<&Ty> {
-        if !function_value && let Some(TyKind::Function { result, .. }) = self.callable() {
+    fn ranking_type(&self, bare_value: bool) -> Option<&Ty> {
+        if !bare_value
+            && self.parameters.is_some()
+            && let Some(TyKind::Function { result, .. }) = self.ty.as_ref().map(Ty::kind)
+        {
             Some(result)
         } else {
             self.ty.as_ref()
@@ -151,9 +171,7 @@ pub struct CompletionList {
     pub candidates: Vec<CompletionCandidate>,
     /// Suggestions for a site that can receive an auto-import, ordered by label and target.
     pub imports: Vec<ImportSuggestion>,
-    /// Whether the written name already has a following argument list.
-    pub following_paren: bool,
-    /// Calls would change the role of a value or import instead of filling it.
+    /// Adding invocation syntax is allowed in the current value position.
     pub allow_call: bool,
     /// Auto-import providers defer their search until a prefix is present.
     pub deferred_imports: bool,
@@ -253,9 +271,10 @@ impl SnapshotQueries<'_> {
             .flatten();
         let query = selected.as_ref().map(|body| body.queries(cancel));
         let expected = expected::at(module, &site, query.as_ref(), cancel)?;
-        let function_value = expected
-            .as_ref()
-            .is_some_and(|destination| matches!(destination.ty.kind(), TyKind::Function { .. }));
+        let bare_value = context::in_constant(&site.enclosing)
+            || expected.as_ref().is_some_and(|destination| {
+                matches!(destination.ty.kind(), TyKind::Function { .. })
+            });
         let mut imports = Vec::new();
         let mut deferred_imports = false;
         let mut candidates = match &site.kind {
@@ -307,7 +326,7 @@ impl SnapshotQueries<'_> {
                 candidates
             }
             SiteKind::Member(anchor) => match &query {
-                Some(query) => self.member_candidates(query, *anchor, cancel)?,
+                Some(query) => self.member_candidates(&site, query, *anchor, cancel)?,
                 None => Vec::new(),
             },
             SiteKind::Path { role, .. } => {
@@ -325,22 +344,21 @@ impl SnapshotQueries<'_> {
             }
             SiteKind::Attribute { segments } => attributes::candidates(segments, module, &site),
         };
+        templates::attach(&site, &mut candidates);
         candidates.sort_by(|a, b| (&a.label, a.kind).cmp(&(&b.label, b.kind)));
         candidates.dedup();
         for candidate in &mut candidates {
             cancel.check()?;
             detail::enrich(self.analysis, candidate, cancel)?;
             if let Some(expected) = &expected
-                && (candidate.ranking_type(function_value) == Some(&expected.ty)
+                && (candidate.ranking_type(bare_value) == Some(&expected.ty)
                     || variant_of(candidate, &expected.ty))
             {
                 candidate.relevance = if expected.name.as_deref() == Some(&candidate.label) {
                     CompletionRelevance::ExpectedNamed
-                } else if !function_value
-                    && matches!(
-                        candidate.kind,
-                        CompletionKind::Function | CompletionKind::Method
-                    )
+                } else if !bare_value
+                    && candidate.parameters.is_some()
+                    && candidate.kind != CompletionKind::Variant
                 {
                     CompletionRelevance::ExpectedCall
                 } else if candidate.relevance == CompletionRelevance::Local {
@@ -355,8 +373,8 @@ impl SnapshotQueries<'_> {
             replacement: site.replacement,
             candidates,
             imports,
-            following_paren: site.following == Some(TokenKind::LParen),
-            allow_call: !function_value
+            allow_call: !bare_value
+                && site.value_use() == ValueUse::Operand
                 && match site.kind {
                     SiteKind::Names(role) | SiteKind::Path { role, .. } => {
                         role.import_namespace() == Some(NameNamespace::Value)
@@ -370,6 +388,7 @@ impl SnapshotQueries<'_> {
 
     fn member_candidates(
         &self,
+        site: &CompletionSite<'_>,
         file: &FileQueries<'_>,
         anchor: usize,
         cancel: &CancellationToken,
@@ -391,6 +410,7 @@ impl SnapshotQueries<'_> {
         };
         let module = file.module.source().module_identity();
         let mut candidates = Vec::new();
+        candidates.extend(postfix::await_candidate(site, file, &receiver));
         if let Some((fields, receiver)) = fields {
             let substitution =
                 TypeSubstitution::for_owner(receiver.declaration.clone(), &receiver.arguments);
@@ -440,20 +460,26 @@ fn variant_of(item: &CompletionCandidate, expected: &Ty) -> bool {
                 if variant.parent() == Some(&nominal.declaration))
 }
 
-/// Returns the argument placeholder policy for a callable selected by auto-import.
-/// This borrows its signature without analyzing the body or loading documentation.
-pub fn imported_call_arguments(
+/// Projects call slots for an agreed auto-import without checking a body or reading docs.
+pub fn imported_call_parameters(
     view: &ProjectView,
     id: &DefinitionId,
     cancel: &CancellationToken,
-) -> Result<Option<bool>, AnalysisError> {
+) -> Result<Option<CallParameters>, AnalysisError> {
+    if id.kind() == Some(DefinitionKind::Variant) {
+        let catalog = view.aggregates(cancel)?.scope(cancel)?;
+        return Ok(catalog
+            .variant(id)
+            .and_then(tuple_payload)
+            .map(|payload| CallParameters::Positional(payload.len())));
+    }
     if id.kind() != Some(DefinitionKind::Function) {
         return Ok(None);
     }
     let Some(owner) = view.module_by_identity(id.module()) else {
         return Ok(None);
     };
-    Ok(detail::function(owner, id, cancel)?.map(|signature| !signature.params.is_empty()))
+    Ok(detail::function(owner, id, cancel)?.map(detail::parameters))
 }
 
 pub(crate) fn candidate(declaration: &Declaration, kind: CompletionKind) -> CompletionCandidate {

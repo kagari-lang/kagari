@@ -71,8 +71,8 @@
           "description": "Publish Kagari lint diagnostics for open files."
         },
         "kagari.completion.callableSnippets": {
-          "type": "string", "enum": ["addParentheses", "none"], "default": "addParentheses", "scope": "window",
-          "description": "Add parentheses and argument tab stops to function and method completions in call positions."
+          "type": "string", "enum": ["addParentheses", "fillArguments", "none"], "default": "addParentheses", "scope": "window",
+          "description": "Choose a single argument tab stop, one tab stop per parameter, or name-only insertion for calls."
         },
         "kagari.format.maxWidth": {
           "type": ["integer", "null"], "minimum": 20, "maximum": 1000, "default": null, "scope": "window",

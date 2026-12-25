@@ -35,7 +35,7 @@ function parseOptions(args) {
   assert.ok(!(args.includes('--index-only') && option('build-json')), '--index-only cannot consume a WASM build');
   const indent = args.includes('--indent');
   const completion = option('completion');
-  assert.ok(completion === undefined || ['addParentheses', 'none'].includes(completion), 'Expected --completion=addParentheses or --completion=none');
+  assert.ok(completion === undefined || ['addParentheses', 'fillArguments', 'none'].includes(completion), 'Expected --completion=addParentheses, fillArguments or none');
   assert.ok(!(args.includes('--index-only') && (completion || indent)), '--completion and --indent require the WASM build');
   assert.ok(!(completion && indent), 'Choose either --completion or --indent');
   return { option, durationMs, indexOnly: args.includes('--index-only'),
@@ -73,7 +73,7 @@ async function prepareCompletion(source, mode) {
   const position = { line, character: start + prefix.length };
   const range = { start: { line, character: start }, end: position };
   await writeFile(source, endOfPrefix + after);
-  const snippets = mode === 'addParentheses';
+  const snippets = mode !== 'none';
   return { position, range, snippets, expected: before + (snippets ? call : 'answer') + after };
 }
 
@@ -274,7 +274,7 @@ async function main() {
   if (args.includes('--help')) {
     console.log('node scripts/test-zed-host.mjs [--index-only | --build-json=<build.json>] '
       + '[--sdk=<SDK host root>] [--wsl=<installed distribution>] [--download-sdk] [--cli=<Zed CLI>] '
-      + '[--analyzer=<binary>] [--binary-setting] [--manual] [--completion=addParentheses|none | --indent] [--duration-ms=30000]');
+      + '[--analyzer=<binary>] [--binary-setting] [--manual] [--completion=addParentheses|fillArguments|none | --indent] [--duration-ms=30000]');
     return;
   }
   const { option, durationMs, indexOnly, download, manual, useBinarySetting, completion, indent } = parseOptions(args);

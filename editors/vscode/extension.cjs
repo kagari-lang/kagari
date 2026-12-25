@@ -45,12 +45,39 @@ async function stopClient() {
   await active?.dispose();
 }
 
+// Snippet acceptance bypasses the typing trigger for "(". Install the
+// command on the initial list, even if Tab wins the race with documentation.
+const parameterHints = { command: 'editor.action.triggerParameterHints', title: 'Trigger Parameter Hints' };
+
+async function provideCompletionItem(document, position, context, token, next) {
+  const list = await next(document, position, context, token);
+  if (list && vscode.workspace.getConfiguration('editor.parameterHints', document).get('enabled', true)) {
+    for (const item of list.items ?? list) {
+      if (!item.command && item.insertText instanceof vscode.SnippetString
+          && /\(\$(?:1\b|\{1:)/.test(item.insertText.value)) {
+        item.command = parameterHints;
+      }
+    }
+  }
+  return list;
+}
+
+async function resolveCompletionItem(item, token, next) {
+  if (item.command !== parameterHints) return next(item, token);
+  // Keep the protocol item's prototype and data, excluding only our command.
+  const issued = Object.assign(Object.create(Object.getPrototypeOf(item)), item, { command: undefined });
+  const resolved = await next(issued, token);
+  if (resolved && !resolved.command) resolved.command = parameterHints;
+  return resolved;
+}
+
 async function startClient(output, files) {
   await stopClient();
   const options = serverOptions(vscode.workspace.getConfiguration('kagari'));
   client = new LanguageClient('kagari', 'Kagari', options, {
     documentSelector: [{ scheme: 'file', language: 'kagari' }, { scheme: 'untitled', language: 'kagari' }],
     synchronize: { fileEvents: files },
+    middleware: { provideCompletionItem, resolveCompletionItem },
     outputChannel: output,
     revealOutputChannelOn: RevealOutputChannelOn.Never,
   });

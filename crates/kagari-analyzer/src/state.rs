@@ -110,6 +110,7 @@ pub(crate) struct CompletionConfig {
 pub(crate) enum CallableSnippets {
     #[default]
     AddParentheses,
+    FillArguments,
     None,
 }
 

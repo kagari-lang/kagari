@@ -1,7 +1,8 @@
 use crate::{
     file::FileQueries,
     ide::completion::{
-        CompletionCandidate, CompletionKind, CompletionRelevance, callable_detail, candidate,
+        CallParameters, CompletionCandidate, CompletionKind, CompletionRelevance, callable_detail,
+        candidate,
     },
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -305,6 +306,12 @@ pub(crate) fn method_detail<'a>(
             (*name, label)
         }),
         &result,
+    ));
+    item.parameters = Some(CallParameters::Named(
+        parameters
+            .iter()
+            .map(|(name, _, _)| (*name).to_owned())
+            .collect(),
     ));
     item.ty = Some(Ty::new(TyKind::Function {
         params: parameters.into_iter().map(|(_, _, ty)| ty).collect(),

@@ -1,5 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::file::FileQueries;
+use crate::ide::completion::CallParameters;
 use crate::query_tests::with_standard_sources;
 use kagari_base::identity::DefinitionKind;
 use kagari_core_source::add_foundation;
@@ -92,7 +93,10 @@ fn generic<T: Read>(value: T) { value. }
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1, "{name}: {candidates:?}");
         let candidate = matching[0];
-        assert_eq!(candidate.call_arguments(), Some(false));
+        assert_eq!(
+            candidate.parameters,
+            Some(CallParameters::Named(Vec::new()))
+        );
         assert_eq!(candidate.detail.as_deref(), Some("fn() -> i32"));
         let DeclarationId::Definition(identity) = candidate.declaration.as_ref().unwrap() else {
             panic!("source identity")
@@ -179,7 +183,10 @@ fn floats(value: Box<f64>) { value. }
             .iter()
             .find(|method| method.label == "choose")
             .expect("generic method remains available");
-        assert_eq!(choose.call_arguments(), Some(true));
+        assert_eq!(
+            choose.parameters,
+            Some(CallParameters::Named(vec!["value".into()]))
+        );
         assert_eq!(choose.detail.as_deref(), Some("fn(value: U) -> U"));
     }
 }

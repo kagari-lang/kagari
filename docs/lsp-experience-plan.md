@@ -1,6 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
-**In progress.** LSP10 and import integrity land first. The first milestone is a complete
+**In progress.** LSP10 through LSP13 have completed independent review.
+LSP14 starts with import discovery. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -293,7 +294,8 @@ conflicts in both namespaces. Keep `use … as _` participation intact.
 
 Reuse accessible field and variant facts for shorthand field values,
 patterns and match arms. Try a closure skeleton only with a known
-callable destination. Keep module file discovery within approved roots.
+callable destination. Check variant discovery through an applied type
+alias such as `type V = a::E<i32>` when completing `V::Pai¦`. Keep module file discovery within approved roots.
 Share insertion rules with the corresponding repair when they coincide.
 
 ### LSP15 — Understand a call without leaving the line
@@ -432,6 +434,37 @@ pre-LSP06 trace switch. Keep cache touches distinct from projected size.
 The focused Sema cold/warm control, 25 publication, protocol, discovery,
 save and lint tests, structure, formatting and workspace Clippy passed.
 Broader platform coverage remains in CI.
+
+**LSP13.** Candidates now carry explicit named or positional call
+slots. Tuple variants keep their own construction rules. Only agreed
+edits get tab stops. Grammar supplies structural templates and Sema
+supplies the installed awaitable result. Review exposed duplicate calls
+on grouped callees, assignment targets and explicit generic applications,
+invalid field, constant and anonymous-static templates, and ignored
+documentation preferences. Corrections keep function values bare across
+`if` and `match` result slots. For a following call after `.await` the
+output must have a known function type. Generic callable bounds alone
+do not authorize the suggestion.
+
+Both isolated hosts passed eight acceptance cases including named and
+anonymous slots, mid-list Tab, rapid imports and nested indentation.
+Zed requested a signature before the separate import change. An explicit
+request after insertion returned the checked declaration. VS Code's
+adapter now attaches parameter hints before resolve, respects the editor
+switch and strips only its local command on the way back. Holding the
+actual resolve response past Tab in a local debug transport still showed
+the parameter before delivery. All eight inspected resolve requests kept
+the exact issued item. That delayed run closed its TCP stream during
+editor teardown after saving. Normal startup and shutdown are covered
+by the separate development and installed-extension smoke tests.
+
+Independent binary review passed the 27 call and template controls,
+24 static contexts, four capability combinations and stale and altered
+resolve controls. Focused analyzer tests passed (38 library, 17 binary),
+as did the Sema async callable contract, 26 VS Code and 34 Zed tests,
+both VS Code native extension modes, structure, formatting, workspace
+Clippy and diff checks. The opt-in Zed WASM check belongs to LSP16.
+The full platform matrix remains in CI.
 
 ## Measurement baseline
 

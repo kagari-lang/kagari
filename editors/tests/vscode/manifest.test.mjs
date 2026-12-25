@@ -49,7 +49,7 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(settings['kagari.server.trace'].default, 'off');
   assert.equal(settings['kagari.lint.enabled'].default, true);
   const callableSnippets = settings['kagari.completion.callableSnippets'];
-  assert.deepEqual(callableSnippets.enum, ['addParentheses', 'none']);
+  assert.deepEqual(callableSnippets.enum, ['addParentheses', 'fillArguments', 'none']);
   assert.equal(callableSnippets.default, 'addParentheses');
   assert.equal(callableSnippets.scope, 'window');
   const maxWidth = settings['kagari.format.maxWidth'];

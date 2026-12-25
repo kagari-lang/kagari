@@ -149,14 +149,32 @@ pub(super) fn at(
             }
             NodeRef::BindingCondition(_) => return Ok(None),
             NodeRef::IfExpr(branch) => {
+                if value.is_some()
+                    && (branch.then_branch().map(|then| then.body_span()) == value
+                        || same_expression(branch.else_branch(), value))
+                {
+                    value = Some(node.body_span());
+                    continue;
+                }
                 return Ok(Destination::condition(branch.condition(), value));
             }
             NodeRef::WhileExpr(branch) => {
                 return Ok(Destination::condition(branch.condition(), value));
             }
             NodeRef::MatchArm(arm) => {
+                if in_value(arm.expr(), TokenKind::FatArrow) {
+                    value = Some(node.body_span());
+                    continue;
+                }
                 return Ok(in_value(arm.guard(), TokenKind::IfKw)
                     .then(|| Destination::unnamed(Ty::builtin(BuiltinType::Bool))));
+            }
+            NodeRef::MatchExpr(branch) => {
+                if value.is_none() || same_expression(branch.scrutinee(), value) {
+                    return Ok(None);
+                }
+                value = Some(node.body_span());
+                continue;
             }
             NodeRef::ReturnExpr(expression) if same_expression(expression.expr(), value) => {
                 return annotation_type(
