@@ -4113,6 +4113,11 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the current rule set.
 
+[LSP10–LSP18](lsp-experience-plan.md) are active editor work after LSP09.
+Start with a measured edit sequence in Zed, preserving working member queries
+while fixing scope, ranking, diagnostic noise and accepted edits. The plan
+owns host checks, follow-ups and deferrals. This adds no gate to step 04.
+
 LSP09 is implemented before step 04. Its [A–E sequence](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export)
 owns the source projection, editor defaults, Host publication, navigation
 and acceptance. LSP01–LSP08 passed local acceptance. The [language server architecture](architecture.md#language-server-foundation)

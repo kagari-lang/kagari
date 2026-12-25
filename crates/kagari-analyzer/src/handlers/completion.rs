@@ -35,7 +35,6 @@ use serde_json::{Value, to_value};
 use std::{
     collections::BTreeMap,
     hash::{BuildHasher, Hash, Hasher, RandomState},
-    slice,
     sync::LazyLock,
 };
 
@@ -55,8 +54,6 @@ struct CompletionResolveData {
     origin: Option<FileSpan>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     documentation_owners: Vec<ModuleIdentity>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    deferred_import: Option<SourceEdit>,
     stamp: String,
 }
 
@@ -172,17 +169,14 @@ pub(crate) fn run(
             let mut data = CompletionResolveData::new(input, &uri, offset);
             data.origin = Some(suggestion.origin);
             data.documentation_owners = vec![suggestion.target.module().clone(); contexts.len()];
-            let additional_text_edits = if request.client.completion_additional_edits {
-                data.deferred_import = suggestion.import.take();
-                None
-            } else {
-                suggestion
-                    .import
-                    .take()
-                    .map(|edit| import_edit(input, edit))
-                    .transpose()?
-                    .map(|edit| vec![edit])
-            };
+            // Clients can filter this list across subsequent edits. The issued
+            // revision may expire before resolve, so acceptance must stand alone.
+            let additional_text_edits = suggestion
+                .import
+                .take()
+                .map(|edit| import_edit(input, edit))
+                .transpose()?
+                .map(|edit| vec![edit]);
             let sort_text = Some(format!("4_{}_{}", suggestion.label, suggestion.path));
             let arguments = if snippets {
                 agreed_call_arguments(&contexts, &suggestion, cancel)?
@@ -266,7 +260,7 @@ impl ResolveRequest {
         cancel: &CancellationToken,
     ) -> Result<Value, String> {
         check_cancel(cancel)?;
-        let Self { mut data, mut item } = self;
+        let Self { data, mut item } = self;
         // Routing has already resolved the URI to this normalized source.
         if data.file != input.id() || data.revision != input.revision() {
             return Err(
@@ -276,26 +270,6 @@ impl ResolveRequest {
         let contexts = owner_contexts(request);
         if contexts.is_empty() || data.stamp != data.signature(owner_stamp(&contexts), &item) {
             return Err("completion item identity is invalid or stale".into());
-        }
-        if let Some(edit) = data.deferred_import.take() {
-            let expected = import_edit(input, edit)?;
-            let primary = match item.text_edit.as_ref() {
-                Some(CompletionTextEdit::Edit(edit)) => edit.range,
-                Some(CompletionTextEdit::InsertAndReplace(edit)) => edit.replace,
-                None => return Err("missing completion primary edit".into()),
-            };
-            let additional = expected.range;
-            if additional.end >= primary.start && primary.end >= additional.start {
-                return Err("completion import edit overlaps the primary edit".into());
-            }
-            if item
-                .additional_text_edits
-                .as_deref()
-                .is_some_and(|edits| edits != slice::from_ref(&expected))
-            {
-                return Err("completion import edits do not match the issued item".into());
-            }
-            item.additional_text_edits = Some(vec![expected]);
         }
         item.documentation = agreed_documentation(&contexts, &data, cancel)?.map(|value| {
             Documentation::MarkupContent(MarkupContent {
@@ -434,7 +408,6 @@ impl CompletionResolveData {
             offset,
             origin: None,
             documentation_owners: Vec::new(),
-            deferred_import: None,
             stamp: String::new(),
         }
     }
@@ -453,10 +426,6 @@ impl CompletionResolveData {
         let origin = self
             .origin
             .map(|site| (site.file, site.revision, site.range.start, site.range.end));
-        let import = self
-            .deferred_import
-            .as_ref()
-            .map(|edit| (edit.span.start, edit.span.end, &edit.text));
         let mut hasher = RESOLVE_STAMPS.build_hasher();
         (
             owner_stamp,
@@ -466,7 +435,6 @@ impl CompletionResolveData {
             self.offset,
             origin,
             &self.documentation_owners,
-            import,
         )
             .hash(&mut hasher);
 
@@ -502,15 +470,13 @@ impl CompletionResolveData {
                 (2_u8, edit.insert, edit.replace, &edit.new_text).hash(&mut hasher);
             }
         }
-        if self.deferred_import.is_none() {
-            item.additional_text_edits
-                .as_ref()
-                .map(Vec::len)
-                .hash(&mut hasher);
-            if let Some(edits) = &item.additional_text_edits {
-                for edit in edits {
-                    (edit.range, &edit.new_text).hash(&mut hasher);
-                }
+        item.additional_text_edits
+            .as_ref()
+            .map(Vec::len)
+            .hash(&mut hasher);
+        if let Some(edits) = &item.additional_text_edits {
+            for edit in edits {
+                (edit.range, &edit.new_text).hash(&mut hasher);
             }
         }
         format!("{:016x}", hasher.finish())

@@ -2,10 +2,10 @@
 
 use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, candidate,
-    context::{CompletionSite, NameRole, PathOwner, SiteKind},
+    context::{CompletionSite, NameRole, PathOwner, SiteKind, enclosing_loop},
 };
 use crate::{
-    file::{FileQueries, SelectedBody, VisibleBinding},
+    file::{BindingScope, FileQueries, SelectedBody},
     methods::method_detail,
 };
 use kagari_base::{
@@ -44,23 +44,47 @@ use kagari_types::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+impl NameRole {
+    /// Qualified leaves obey the same grammar as unqualified names.
+    pub(super) fn accepts(self, kind: CompletionKind) -> bool {
+        match self {
+            Self::Bound => matches!(kind, CompletionKind::Trait | CompletionKind::Module),
+            Self::Pattern => matches!(
+                kind,
+                CompletionKind::Module
+                    | CompletionKind::Variant
+                    | CompletionKind::Const
+                    | CompletionKind::Struct
+                    | CompletionKind::Enum
+                    | CompletionKind::TypeAlias
+            ),
+            _ => true,
+        }
+    }
+}
+
 pub(super) fn in_scope(
     view: &ProjectView,
     module: ModuleView<'_>,
     role: NameRole,
     enclosing: &[NodeRef<'_>],
-    locals: &[VisibleBinding],
+    locals: &BindingScope<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    if let NameRole::Keywords(words) = role {
+        return Ok(words.iter().copied().map(keyword).collect());
+    }
     let mut result = Vec::new();
     let mut shadowed = BTreeSet::new();
-    if matches!(role, NameRole::Type | NameRole::Bound) {
+    if role == NameRole::Type {
         generic_parameters(module, enclosing, &mut result, &mut shadowed, cancel)?;
-    } else {
-        for binding in locals {
+    } else if role.is_value() {
+        for binding in &locals.visible {
             cancel.check()?;
             let declaration = &binding.declaration;
-            shadowed.insert(declaration.name.clone());
+            if role == NameRole::Interpolation && declaration.name == "self" {
+                continue;
+            }
             let kind = match &declaration.id {
                 DeclarationId::Definition(id) if id.kind() == Some(DefinitionKind::Function) => {
                     CompletionKind::Function
@@ -76,14 +100,18 @@ pub(super) fn in_scope(
             result.push(item);
         }
     }
-    let namespace = matches!(role, NameRole::Type | NameRole::Bound).then_some(NameNamespace::Type);
+    let namespace = match role {
+        NameRole::Type | NameRole::Bound => Some(NameNamespace::Type),
+        NameRole::Interpolation => Some(NameNamespace::Value),
+        _ => None,
+    };
     let names = module.names();
     for spelling in names.catalog.scope_spellings(&names.items) {
         cancel.check()?;
         for category in NameNamespace::ALL {
             if namespace.is_some_and(|required| category != required)
-                || (shadowed.contains(spelling)
-                    && (namespace.is_some() || category == NameNamespace::Value))
+                || shadowed.contains(spelling)
+                || (category == NameNamespace::Value && locals.occupied.contains(spelling))
                 || (matches!(role, NameRole::Type)
                     && builtin_type(spelling).is_some_and(|ty| ty != BuiltinType::String))
             {
@@ -95,7 +123,7 @@ pub(super) fn in_scope(
             if let Some(item) = outcome
                 .hit()
                 .and_then(|hit| target(view, module, spelling, hit))
-                && (!matches!(role, NameRole::Bound) || item.kind == CompletionKind::Trait)
+                && role.accepts(item.kind)
             {
                 result.push(item);
             }
@@ -111,37 +139,13 @@ pub(super) fn in_scope(
             }
         }
     }
-    let keywords: &[&str] = match role {
-        NameRole::Module => &[
-            "async", "const", "enum", "fn", "impl", "mod", "native", "pub", "static", "struct",
-            "trait", "type", "use", "value",
-        ],
-        NameRole::Statement => &[
-            "async", "await", "const", "false", "fn", "for", "if", "loop", "match", "return",
-            "static", "true", "val", "var", "while",
-        ],
-        NameRole::Expression => &[
-            "async", "await", "false", "for", "if", "loop", "match", "return", "true", "while",
-        ],
-        NameRole::Type | NameRole::Bound => &[],
-    };
-    for &keyword in keywords {
-        if !shadowed.contains(keyword) {
-            result.push(CompletionCandidate::plain(keyword, CompletionKind::Keyword));
-        }
+    if role == NameRole::Interpolation {
+        return Ok(result);
     }
-    if matches!(role, NameRole::Statement | NameRole::Expression)
-        && enclosing.iter().any(|node| {
-            matches!(
-                node,
-                NodeRef::LoopExpr(_) | NodeRef::WhileExpr(_) | NodeRef::ForExpr(_)
-            )
-        })
-    {
-        result.extend(
-            ["break", "continue"]
-                .map(|text| CompletionCandidate::plain(text, CompletionKind::Keyword)),
-        );
+    if role == NameRole::Pattern {
+        result.extend(["true", "false"].map(keyword));
+    } else if role.is_value() {
+        value_keywords(role, enclosing, &mut result);
     }
     for spelling in ["crate", "super", "self"] {
         if let Some(item) = names
@@ -157,6 +161,67 @@ pub(super) fn in_scope(
     Ok(result)
 }
 
+fn keyword(word: &str) -> CompletionCandidate {
+    CompletionCandidate::plain(word, CompletionKind::Keyword)
+}
+
+fn value_keywords(
+    role: NameRole,
+    enclosing: &[NodeRef<'_>],
+    result: &mut Vec<CompletionCandidate>,
+) {
+    result.extend(
+        [
+            "async", "false", "for", "if", "loop", "match", "true", "while",
+        ]
+        .map(keyword),
+    );
+    let statement = matches!(role, NameRole::Statement | NameRole::AfterIf);
+    if statement {
+        result.extend(["fn", "val", "var"].map(keyword));
+    }
+    if role == NameRole::AfterIf {
+        result.push(keyword("else"));
+    } else if role == NameRole::Condition {
+        result.push(keyword("val"));
+    }
+    for node in enclosing.iter().rev() {
+        match node {
+            NodeRef::FnDef(_) | NodeRef::MethodDef(_) => {
+                result.push(keyword("return"));
+                if statement {
+                    result.push(keyword("static"));
+                }
+                break;
+            }
+            NodeRef::ClosureExpr(_) | NodeRef::AsyncBlockExpr(_) => {
+                result.push(keyword("return"));
+                break;
+            }
+            NodeRef::StaticDef(_) | NodeRef::ConstDef(_) | NodeRef::ModuleBody(_) => break,
+            _ => {}
+        }
+    }
+    if enclosing_loop(enclosing).is_some() {
+        result.extend(["break", "continue"].map(keyword));
+    }
+}
+
+/// A named local function owns its own generic environment. A method,
+/// unlike a local function, also sees its trait or impl parameters.
+fn generic_scope<'a, 's>(enclosing: &'s [NodeRef<'a>]) -> &'s [NodeRef<'a>] {
+    let first = enclosing
+        .iter()
+        .rposition(|node| {
+            matches!(
+                node,
+                NodeRef::ModuleBody(_) | NodeRef::FnDef(_) | NodeRef::StaticDef(_)
+            )
+        })
+        .unwrap_or(0);
+    &enclosing[first..]
+}
+
 fn generic_parameters(
     module: ModuleView<'_>,
     enclosing: &[NodeRef<'_>],
@@ -164,7 +229,7 @@ fn generic_parameters(
     shadowed: &mut BTreeSet<String>,
     cancel: &CancellationToken,
 ) -> Result<(), AnalysisError> {
-    for &node in enclosing.iter().rev() {
+    for &node in generic_scope(enclosing).iter().rev() {
         cancel.check()?;
         if matches!(node, NodeRef::TraitDef(_) | NodeRef::ImplBlock(_))
             && shadowed.insert("Self".into())
@@ -192,10 +257,6 @@ fn generic_parameters(
                 item.relevance = CompletionRelevance::Local;
                 result.push(item);
             }
-        }
-        // A module boundary starts a separate declaration environment.
-        if matches!(node, NodeRef::ModuleBody(_)) {
-            break;
         }
     }
     Ok(())
@@ -225,7 +286,7 @@ pub(super) fn in_path(
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
     let SiteKind::Path {
         segments,
-        namespace,
+        role,
         owner,
         ..
     } = &site.kind
@@ -233,24 +294,38 @@ pub(super) fn in_path(
         unreachable!("completion path selected by the cursor classifier");
     };
     let segments = segments.as_slice();
-    let namespace = *namespace;
+    let namespace = match role {
+        NameRole::Import => None,
+        NameRole::Type | NameRole::Bound => Some(NameNamespace::Type),
+        _ => Some(NameNamespace::Value),
+    };
     if let (Some(PathOwner::Qualified(qualified)), Some(namespace)) = (*owner, namespace) {
         return qualified_items(view, module, qualified, namespace, body, cancel);
     }
     if segments.is_empty() {
-        let mut candidates = in_scope(view, module, NameRole::Module, &[], &[], cancel)?;
-        candidates.retain(|candidate| !matches!(candidate.kind, CompletionKind::Keyword));
-        return Ok(candidates);
+        return in_scope(
+            view,
+            module,
+            NameRole::Import,
+            &[],
+            &BindingScope::default(),
+            cancel,
+        );
     }
+    let scope = generic_scope(&site.enclosing);
     if namespace.is_some() && segments == ["Self"] {
+        if !scope
+            .iter()
+            .any(|node| matches!(node, NodeRef::ImplBlock(_) | NodeRef::TraitDef(_)))
+        {
+            return Ok(Vec::new());
+        }
         return self_items(view, module, namespace, site.replacement.start, cancel);
     }
     if let ([name], Some(namespace)) = (segments, namespace)
-        && site
-            .enclosing
+        && scope
             .iter()
             .rev()
-            .take_while(|node| !matches!(node, NodeRef::ModuleBody(_)))
             .filter_map(|node| type_parameters(*node))
             .flat_map(|parameters| parameters.params())
             .any(|parameter| {

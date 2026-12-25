@@ -1,0 +1,454 @@
+# Kagari LSP authoring and reading experience (LSP10–LSP18)
+
+**In progress.** LSP10 and import integrity land first. The first milestone is a complete
+edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
+follow the call to its definition. Preserve accurate diagnostics and the
+same final source when repeating this in VS Code.
+
+Build on [LSP01–LSP09](lsp-architecture-design.md) and the
+[language server foundation](architecture.md#language-server-foundation).
+The [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
+tracks this work separately from compiler execution milestones.
+
+## Delivery order
+
+| Phase | Priority | Observable outcome |
+| --- | --- | --- |
+| LSP10 | P0 | Incomplete syntax preserves legal names and excludes unavailable bindings. |
+| LSP11 | P0 | Expected types and names rank useful choices first. |
+| LSP12 | P0 | Continuous edits preserve responsiveness and suppress redundant diagnostics. |
+| LSP13 | P0 | Accepting a call or snippet leaves a valid edit and the right cursor. |
+| LSP14 | P1 | Discover missing imports and methods and complete common typed expressions. |
+| LSP15 | P1 | Read signatures, inferred types, ownership and diagnostics in context. |
+| LSP16 | P1 | Continue typing and format a selection without disturbing surrounding code. |
+| LSP17 | P1 | Apply a correct local repair or refactor with minimal edits. |
+| LSP18 | P2 | Navigate larger projects, implementations and library definitions. |
+
+Measure the same editing sequence before LSP10 and after each affected change.
+Run the import acceptance check from LSP13 immediately. A confirmed lost
+edit takes precedence over ranking. Finish the two edit sequences before
+expanding snippet templates or postfix support. Keep each change in the
+existing owner.
+
+## Reproduced starting points
+
+These observations come from the Windows release analyzer at `aa502537e`,
+via stdio in a temporary package with one open file. The caret marker `¦`
+is removed before sending the text. Start `kagari-analyzer --stdio` with
+the package root URI, open `src/main.kgr`, then send versioned changes and
+explicit requests. Counts describe that sample only.
+
+| Edit or request | Observed response | Required change |
+| --- | --- | --- |
+| `fn f(foo:i32) { val bar = fo¦` at EOF | Neither name was offered. | Keep `foo` visible. |
+| Same text ending in `fo¦ }` vs `fo¦; }` | Missing semicolon exposed `bar` in its own initializer. | Exclude the new binding in both, preserve a shadowed outer name. |
+| `for x in ¦ {}` | `x` was offered in the iterable. | Introduce it only in the loop body. |
+| `loop { val g = \|x:i32\| { ¦ }; }` | `break` and `continue` appeared. Inserting `break;` produced E0312. | Stop jump lookup at the closure. |
+| `struct S { ¦ }` and `fn foo(¦) {}` | Unrelated module items appeared. Field modifiers were missing. | Classify the slot before collecting candidates. |
+| `call(name: i32, active: bool)` called as `call(0, ¦)` | `abc: bool` and `active: bool` tied on type. | Prefer `active` among equally suitable locals. |
+| `user.¦;` → `user.n¦;` → `user.name¦;` | Two E0031 diagnostics on adjacent ranges, then E0101 on the member expression, then neither. | Keep member completion, reduce duplicate and transient feedback. |
+| `fn f() -> Option<i32> { ¦ }` → `S¦` | `Some` and `None` gained expected-type rank only after typing. | Use the return destination at an empty tail. |
+| `Some(¦)` and `Some(1¦)` | Neither returned a signature. `Some` and a local callback completed as bare names. | Offer tuple constructor signatures and call syntax where appropriate. |
+| Search for unimported `fetch_user` with `fe` vs `fu` | Only `fe` found it. | Support useful abbreviations and apply the import safely. |
+
+Keep working behavior as a control. With a known receiver, `user.¦` and
+`make().¦` returned members even at EOF and after an unrelated broken
+statement. A named function already gained parentheses in call position and
+kept its bare name before `(` and in a typed function-value initializer.
+These are server replies. A client can filter, reorder or reuse
+a list before displaying it.
+
+### Two sequences to capture in full
+
+1. In a package with `struct User { val name: i32 }`, keep a separate
+   `fn broken() -> i32 { true }` above `fn demo(user: User) { user.¦; }`.
+   Send full changes for `.`, `.n`, `.na`, `.nam` and `.name`, pausing about
+   140 ms between changes. After the first results, each member edit produced
+   an empty publication followed by a nonempty one. E0229 was present in every
+   settled result. Record every version and range. A wait for the next
+   nonempty list misses the intermediate clear. At `.name` only E0229
+   should remain. Change `true` to `1` and check the settled clean result.
+2. Declare `mod other { pub fn fetch_user(id: i32) -> i32 { id } }` and type
+   `fn main() { fe¦; }`. With snippets and deferred additional edits enabled,
+   the complete list (`isIncomplete = false`) included `fetch_user($1)$0`.
+   Resolving it added `use crate::other::fetch_user;`. Insert `t`, then resolve
+   an untouched copy of the first item. The server correctly rejected it
+   with `-32803`. A fresh request and resolve succeeded. Check whether each
+   host actually requests a fresh list before accepting.
+
+Applying the fresh edits in the probe and filling the argument with `1`
+produced the following buffer. A definition request on the call selected
+the exact `fetch_user` declaration in the same file.
+
+```text
+use crate::other::fetch_user;
+mod other { pub fn fetch_user(id: i32) -> i32 { id } }
+fn main() { fetch_user(1); }
+```
+
+In each host, check the single import, argument and semicolon, follow the
+call and return. Undo to `fet;` with no import, recording whether argument
+entry was a separate step. Redo and verify the accepted text. Keep the
+existing cross-file definition probe as a separate control.
+
+### Native host controls
+
+- VS Code 1.151.1 with vscode-languageclient 9.0.1 reused the `f` list
+  while typing `e` after 180 ms, then `t` after 360 ms, with automatic
+  suggestions set to 50 ms. Resolve correctly rejected the older revision.
+  Acceptance inserted the call without the import, producing E0101. The
+  failure also occurred when typing immediately after explicit invocation.
+- Zed 1.33.0 resolved the item early at ordinary typing speed. At roughly
+  20 ms per key it reused the initial list, rejected stale resolve and saved
+  a call without its import. With a resolved item it applied the two edits
+  in sequence. A signature request before the second change could return empty.
+  With the member sequence, captured frames lost and regained the underline
+  under the unchanged `true` while `user.n` stayed visible. This confirms a
+  visible gap on that run. Sampling does not establish typical duration.
+- In a fresh stateless profile Zed sometimes missed first activation during
+  extension reindexing. Opening the file after loading, relaunching with
+  the index ready or restarting the language server worked. Verify again
+  in LSP16. In VS Code a failed executable path left the client in
+  `startFailed`. Correcting it once should recover and report the original
+  failure accurately.
+
+## Architecture and reference points
+
+The comparison uses rust-analyzer at
+[35f0e07](https://github.com/rust-lang/rust-analyzer/tree/35f0e07db01539ecb07d1e486982d025a309521f).
+Borrow the editing behavior where Kagari has the corresponding facts.
+
+| Reference mechanism | Kagari decision |
+| --- | --- |
+| [Completion context][ra-context] inserts a marker into a speculative reparse while retaining the original file. | First use the recovered tree and the actual cursor. Consider local syntax speculation only for a remaining reproduced ambiguity. Keep semantic identities and edits in original coordinates. |
+| [Completion relevance][ra-rank] includes type, name and locality. | Extend the current ordering with checked destination facts. Keep unknown types neutral. No parallel inference or tuning of numeric weights. |
+| [Completion handler][ra-list] requests fresh lists on further typing. | Issue the edit immediately. Use requery where typing can reveal new matches. Keep exact issued item and revision checks. |
+| [Import search][ra-import] distinguishes short prefixes from longer fuzzy queries. | Reuse the lexical index for discovery and check eligible targets in the selected package contexts. |
+| [Diagnostic collection][ra-diag] compares results by generation and source. | Trace invalidation separately from outgoing notifications. Keep Kagari's existing per-context publication owner. |
+| [Signature help][ra-signature] handles tuple variants. [Parameter hints][ra-hints] hide redundant names. | Reuse the checked target and authored parameter names where known. A payload can have a type without a name. |
+| [Typing assists][ra-typing] special-case a small set of characters. | Check client indentation and pairing first. Introduce a server edit only for a demonstrated gap with an unambiguous range. |
+
+[ra-context]: https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-completion/src/context.rs#L812-L818
+[ra-rank]: https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-completion/src/item.rs#L161-L200
+[ra-list]: https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/rust-analyzer/src/handlers/request.rs#L1194-L1200
+[ra-import]: https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-completion/src/completions/flyimport.rs#L433-L452
+[ra-diag]: https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/rust-analyzer/src/diagnostics.rs#L201-L235
+[ra-signature]: https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/signature_help.rs#L219-L235
+[ra-hints]: https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/inlay_hints/param_name.rs#L185-L206
+[ra-typing]: https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/typing.rs#L37-L92
+
+Keep [the existing boundaries](lsp-architecture-design.md) and
+[repository rules](../AGENTS.md). The analyzer stays frontend-only. Syntax
+owns recovery, Sema owns checked facts and `ide/` owns queries in byte
+coordinates. Handlers negotiate features, agree results across owners,
+project UTF-16 edits and validate resolve data. Main Loop owns versions and
+publication. Editors own keybindings, presentation and tool launch.
+
+Remove wrong fallback candidates and repeated work at their producers.
+Migrate consumers of shared call facts together where needed. Preserve
+cancellation without partial results, visibility, overlay precedence,
+context agreement and revision checks. Never choose one owner to resolve a
+disagreement. No additional analysis database, persistent completion session
+or background index is planned.
+
+## P0 — Finish an edit
+
+### LSP10 — Find the missing slot and its scope
+
+Start with [context](../crates/kagari-analyzer/src/ide/completion/context.rs)
+and [scope](../crates/kagari-analyzer/src/scope.rs).
+A recovered statement can end at the cursor before its initializer is
+complete. A missing brace can put that cursor outside a strict containment
+test. Distinguish a real delimiter, recovery at EOF including trailing trivia,
+and the token being replaced. Cover trailing whitespace inside an inline
+module. Keep reference and import conflict checks correct when changing
+the shared scope query.
+
+For a missing loop body, [HIR lowering](../crates/kagari-hir/src/lower/expr.rs)
+can reserve a block spanning the entire loop. Scope uses the block start
+to introduce the pattern. Require evidence of a real body before offering
+the binding. Widening all end offsets would leave this failure intact.
+
+- Resolve visibility from the binding's introduction point. Check outer
+  shadowing, a following statement, `for` iterable versus body, `if val`,
+  `while val`, `val … else` and match patterns, guards and arms.
+- Use the [grammar](kagari.ebnf) to narrow [name collection](../crates/kagari-analyzer/src/ide/completion/names.rs).
+  Distinguish a new name from a use, field `val` or `var` from module items,
+  and a first method receiver (`self` only) from other parameters.
+  Respect trait and impl bodies, modifier tails (`pub`, `async`, `native`,
+  `value`), `where`, `impl … for`, `in`, `else` and `as`.
+- Test incomplete conditions, match heads and nested loops across closures.
+  Drop standalone `await` and illegal jumps. Keep comments and string text
+  quiet while preserving legal interpolation and attribute arguments.
+  Check explicit requests after `.`, `::`, whitespace and deletion.
+
+### LSP11 — Rank the intended value
+
+[Expected types](../crates/kagari-analyzer/src/ide/completion/expected.rs)
+already cover typed initializers, calls, returns and populated tails.
+Handle an empty tail, assignment RHS, field values and boolean conditions
+where the destination is known. Reuse checked substitutions. A partially
+written nested call must use its own active argument.
+
+Extend [the five existing buckets](../crates/kagari-analyzer/src/handlers/completion.rs)
+with a name tie-break within comparable type matches. Prefer the parameter or
+field name, then locality and stable spelling. Keep a same-named wrong type
+below a known match. Preserve useful candidates when types are unresolved.
+For the `active` and `Some` cases compare server `sortText`, visible first
+choice and Tab result, including filtering after one more character.
+Verify mid-identifier replacement preserves adjacent punctuation.
+
+### LSP12 — Keep feedback current during continuous edits
+
+[Publication](../crates/kagari-analyzer/src/main_loop/publication.rs)
+prunes invalid buckets and can publish an empty merge before replacement
+analysis finishes. Check same-turn duplicate sends first. If host traces
+show a visible gap across turns, consider coalescing only the outgoing
+clear for a superseded open-file edit. Bound any wait with the existing
+event loop and a fixed deadline that further edits cannot extend. Specify
+the change in the publication contract before implementing it.
+
+Invalidate stale facts immediately. Never restamp old results. Deliver
+a confirmed clean result immediately. If owner A reports clean before
+owner B reports E0229, A alone cannot establish a clean file. Use existing
+[current open results](../crates/kagari-analyzer/src/diagnostics.rs) across
+owners and enabled sources. Publish a current error promptly. On failure,
+cancellation without a successor or timeout, recompute the live merge
+before sending anything. Keep explicit clears on close, changed ownership,
+pending discovery, dependency and manifest invalidation or disabled lint.
+Exercise shared files, reversed worker completion and a save overlapping a
+dirty overlay.
+
+Trace the two E0031 ranges to their producers. Collapse only proven
+duplicate causes. Keep distinct mistakes, valid type errors elsewhere
+and full settled diagnostics. Verify repair through an actual empty
+result. Avoid suppressing a code wholesale or delaying interactive work.
+
+### LSP13 — Accept a completion and continue typing
+
+1. **Import integrity first.** In the `fe` → `fet` sequence, verify the
+   actual final buffer contains one import and one call, then undo. Compare
+   a new completion request with filtering an existing list. The observed
+   VS Code failure moved this slice to LSP10. Return the already computed
+   import on the initial list. Delete the duplicate deferred payload and
+   capability branch. Keep issuer overlap checks, owner agreement and
+   stale or altered item rejection. Only documentation needs resolve.
+2. **Calls and signature help.** Use the checked call shape for functions,
+   methods without implicit receivers, function-valued locals and tuple
+   variants (`Some`, `Ok`, `Err`). Ordinary `call_resolution` and
+   [enum constructor facts](../crates/kagari-sema/src/typeck/body/constructors.rs)
+   have distinct producers. A known tuple target can provide the declared
+   signature even when inference fails. Leave unit and named variants alone.
+   Keep `none` and `addParentheses`. For optional `fillArguments`, agree on
+   the final edit across owners. One and two parameters both satisfy the
+   current nonempty flag. Use anonymous placeholders if only names differ.
+   Preserve existing suppression before `(`, in imports and in function-value
+   positions. Check tab stops, nested commas, closing a call, returning to
+   its parent and plain-text fallback.
+3. **Later snippets.** Try `fn`, `async fn`, `val`, `var`, `if`, `if else`,
+   `for`, `while`, `loop` and `match` in legal slots. Escape
+   placeholders, preserve indentation and line endings. Expand declaration
+   templates to structs, enums, traits, impls and other items only where
+   they save editing and avoid duplicate host entries.
+4. **Later postfix support.** Offer `.await` in an async context using
+   [Sema's rules](../crates/kagari-sema/src/typeck/body/asynchronous.rs)
+   for installed `Future<T>` and `Task<T>`. Defer receiver rewrites
+   (`.if`, `.for`, `.match`, `.val`, `.var`, `.return`) until type, precedence,
+   comment retention and once-only evaluation are established. A
+   [completion edit](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#completionItem)
+   must contain the request position on one line. Skip multiline rewrites.
+
+Negotiate label details for signature and import path. Resolve only agreed,
+advertised fields. Cover the full immutable payload including any new label
+details and command values in the existing resolve signature. Keep any
+VS Code parameter-hint command inside the supporting adapter. Verify
+the same edit with snippets, label details and lazy resolution disabled.
+
+## P1 — Broaden everyday editing
+
+### LSP14 — Discover names and complete typed constructs
+
+[Import discovery](../crates/kagari-analyzer/src/ide/imports.rs) currently
+uses substring matching and the handler truncates an alphabetical list.
+Keep case-insensitive substring results (`ec` → `Vec`). Evaluate longer
+ordered subsequences (`fusr`) alongside them. If `fu` misses and `fus`
+matches, even an empty `fu` import list needs a fresh query on the next
+keystroke. Test this separately from accepting an already offered import. Update the LSP08
+matching contract before changing it. Ensure the [lexical shortlist](../crates/kagari-analyzer/src/lexical_index.rs)
+admits every supported match. Rank after owner agreement and before the
+display cap. Check the client filter can still select the result.
+
+Measure a common short prefix through a longer abbreviation on the scale
+workload. Non-exact search visits the postings vocabulary. Import layout
+can revisit the same file per match before truncation. Count those visits
+and cancellations. Share [layout work](../crates/kagari-analyzer/src/ide/imports/layout.rs)
+within a request if repeated. Keep this cost separate from compiler preparation.
+
+For missing [trait methods](../crates/kagari-analyzer/src/methods.rs),
+start from the typed receiver and reachable names. Offer an import only
+when lookup would select the intended visible method in every owner.
+Keep inherent and in-scope methods first. Avoid a scan of all traits per
+keystroke. Test aliases, re-exports, duplicate paths, shadowing and
+conflicts in both namespaces. Keep `use … as _` participation intact.
+
+Reuse accessible field and variant facts for shorthand field values,
+patterns and match arms. Try a closure skeleton only with a known
+callable destination. Keep module file discovery within approved roots.
+Share insertion rules with the corresponding repair when they coincide.
+
+### LSP15 — Understand a call without leaving the line
+
+- Start with parameter labels for ambiguous arguments such as adjacent
+  literals. Skip self, unknown names and obvious `name` → `name` pairs.
+  [Signature help](../crates/kagari-analyzer/src/ide/signature/semantic.rs)
+  currently walks module expressions to find a call. Repeating that for
+  each hint would multiply work. Use the [hint traversal](../crates/kagari-analyzer/src/ide/inlay_hints.rs)
+  with checked expression IDs, sharing signature projection with LSP13.
+  Compare a narrow viewport with a call-heavy body. Avoid per-call rescans.
+- Show enclosing module or impl, authored docs and the applied signature
+  on hover. Fall back to the declaration when necessary. Explain `?`,
+  `.await` and overloaded operators from checked resolution. Bound aggregate
+  previews and display constants only when already evaluated.
+- Link accessible type components in compound hints when supported.
+  Offer annotation insertion only for valid source spellings with the
+  same meaning at the insertion site. Check plain labels and stale edits.
+- Negotiate unnecessary tags for `unused_binding` and `unused_parameter`,
+  library modifiers for actual library declarations and any mutable
+  modifier separately from `modification`, which denotes a write.
+  Check the diagnostic range before dimming code with side effects.
+
+### LSP16 — Keep typing and format locally
+
+Exercise newline after braces, nested match arms, comments, multiline
+calls, paired quotes and closing delimiters in both editors. Check
+[Zed language rules](../editors/zed/languages/kagari/config.toml) and
+the VS Code language configuration before adding server behavior.
+Avoid unconditional `|` or angle-bracket pairing.
+
+[FMT03](spec/toolchain-tools.md) already accepts a complete top-level
+item before an independently damaged sibling. Test that path through
+[range formatting](../crates/kagari-analyzer/src/handlers/formatting.rs).
+Defer nested selections or earlier damage until the formatter can prove
+preservation of surrounding bytes, comments, parse and shifted diagnostics.
+Keep unsafe selections edit-free.
+
+### LSP17 — Repair the error at the cursor
+
+Extend [existing actions](../crates/kagari-analyzer/src/ide/code_actions.rs)
+from typed evidence. Start with `unnecessary_var`, unused names when a
+rename is safe, and `val` → `var` only for a confirmed writable-local
+repair. Preserve references, explicit access and evaluation. Recheck the
+result against the triggering diagnostic and unrelated controls.
+
+For missing fields and non-exhaustive matches, reuse checked coverage,
+payload shapes and comma placement. Prefer type-correct shorthand or
+explicit editable scaffolding. Never silently insert a nonterminating
+`loop {}` or an invented default as a fix. Leave ambiguous cases alone.
+Preserve the existing explicit trait-stub action.
+
+Offer add/remove annotation where inference is preserved. Defer removing
+imports until a sound unused-import analysis preserves public re-exports,
+trait dispatch and package participation. Defer extract variable/function
+until captures, control flow, once-only order, mutation and traps can be
+preserved. Advertise only implemented kinds. Retain existing resolve and
+version checks for diagnostic and selection actions.
+
+## P2 — LSP18 — Navigate beyond the current file
+
+Start with adjacent import folding, document symbol detail and qualified
+workspace search. Check definition, references, rename and return navigation
+for shadowed locals, aliases, shared files and installed library sources.
+Include concrete-type impl blocks where available. Keep dependency and
+library results below workspace matches and read-only definitions protected.
+Use the existing lexical index and semantic confirmation.
+
+Check existing call and type hierarchy across packages. Defer linked editing.
+Keep manifest schema support client-side. Defer a Run lens until the editor
+can identify the selected package and working directory for `kg run` without
+guessing an entry point or executing code without user action.
+
+## Checkpoint evidence
+
+**LSP10 and the LSP13 import fix.** Scope now separates the real syntax
+anchor from the visible declaration prefix. This preserves shadowing at EOF
+without extending closed scopes. Inaccessible outer locals still block
+bare completions, imports and renames. Grammar slots use the retained tree.
+Only the ordinary first method receiver is valid. Non-overlapping imports
+are eager, with qualified fallback where extending the prefix could move a
+later import column. The same edit is authenticated on resolve.
+
+The isolated VS Code host passed explicit, rapid and slow acceptance with
+one import, argument, jump, return, undo and redo. Zed passed the rapid
+sequence and saved the expected text. Zed requested an extra list during
+the passing run. Request timing can vary. Signature requests before the
+separate import change remain a client ordering limitation. Independent review
+added guard, capture, rename and cursor-boundary controls. Focused
+completion, references, identity, patterns, statics and protocol tests
+passed (49 library and 15 binary). Structure, formatting, workspace Clippy
+and diff checks passed. Full platform coverage remains in CI.
+
+## Measurement baseline
+
+On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,
+release Fat LTO with default features and parallelism, the 1,500-file
+[scale workload](frontend-benchmarks.md) opened a fresh server with one
+check thread and zero debounce. Disk caches were uncontrolled. After two
+warmups per method, 20 samples gave p95 completion 21.68 ms, hover 1.88 ms,
+definition 1.54 ms and signature help 1.45 ms. Broken edit to diagnostic
+was 21.63 ms. First open to publication was 513 ms after initial discovery.
+Compilation and generation are excluded.
+
+The original runner stopped at the first edit because the 302-document
+probe context touched only two parse cache entries. The baseline used the
+cold context count, checked the edited package and revision and retained
+the independent answer oracles. [Sema](../crates/kagari-sema/src/db/edits.rs)
+can skip unchanged documents. In LSP12 measure the input count directly
+for navigation and rotation and keep cache touches separate.
+
+## Acceptance and limits
+
+1. **Cold start.** Open a fresh package and a loose file separately. Record
+   editor and analyzer versions, binary path, workspace root, initialization
+   options, negotiated capabilities, first request and reply. Check failure
+   reporting for a missing executable and recovery after restart. Distinguish
+   no activation, no request, an empty response and client filtering.
+2. **Warm edit.** Run both sequences above. Record displayed choices,
+   caret and diagnostic versions. Try explicit invocation first. Repeat
+   with automatic suggestions and signature help enabled, recording host
+   settings and delay. [Server triggers](../crates/kagari-analyzer/src/handlers/lifecycle.rs)
+   cover `.` and `:` for completion, `(` and `,` for signatures. Letters,
+   deletion, snippet acceptance and `)` depend on host behavior. The
+   140 ms interval reproduces publications only. Replay rapid edits,
+   backspace and save. Compare fresh and warm answers after repair.
+   The [Zed probe](../editors/zed/README.md#isolated-native-editor-smoke)
+   checks zero-argument acceptance and F12 separately. Use it and the
+   [VS Code harness](../editors/tests/vscode-host/README.md) as controls.
+   Exercise uncovered gestures in the hosts. Ship settings alongside each
+   supported adapter and document unsupported capabilities.
+3. **Scale.** Use [existing workloads](frontend-benchmarks.md) and the
+   [warm p95 targets](lsp-architecture-design.md#performance-targets-illustrative-budgets-for-a-300k-loc-warm-session).
+   Separate ingestion, queue and shared preparation wait, query, publication
+   and client display. Compare a private edit and a shared file, recording
+   cancellations and stale drops. The [compiler pipeline work](implementation-roadmap.md#compiler-pipeline-audit-and-remediation)
+   owns repeated preparation and overlapping checks. Confirm clean completion
+   through [current analysis](../crates/kagari-analyzer/benches/lsp_scale/run.py)
+   even when an empty publication arrives early. Record environment,
+   features, parallelism, workload and cache state.
+
+Use the [test layers](lsp-architecture-design.md#7-testing--verification-architecture-four-layer-pyramid)
+and [fixture rules](testing.md). Strengthen existing focused scenarios.
+Keep scope, ranking and edit oracles in the library. Use memory transport
+for notification order, stale or altered resolve data, negotiated fallbacks,
+shared contexts, cancellation and UTF-16 boundaries. Sample real stdio and
+host interactions for the risks above. Example focused filters are
+
+```text
+cargo test --locked -p kagari-analyzer --lib ide::completion
+cargo test --locked -p kagari-analyzer --bin kagari-analyzer handlers::completion
+cargo test --locked -p kagari-analyzer --bin kagari-analyzer tests::protocol_checks
+```
+
+Follow [local acceptance](../AGENTS.md) at implementation checkpoints.
+Full workspace tests and exhaustive platform matrices remain CI-only.
+This review establishes a server baseline. Host acceptance, before/after
+latency measurements and the proposed changes remain open.

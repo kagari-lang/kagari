@@ -14,7 +14,7 @@ use kagari_syntax::{
     },
     token::TokenKind,
 };
-use kagari_types::{names::NameNamespace, ty::Ty};
+use kagari_types::ty::Ty;
 
 #[cfg(test)]
 mod tests;
@@ -30,8 +30,7 @@ pub(super) fn at(
         SiteKind::Names(NameRole::Expression | NameRole::Statement)
             | SiteKind::Member(_)
             | SiteKind::Path {
-                namespace: Some(NameNamespace::Value),
-                import: false,
+                role: NameRole::Expression,
                 ..
             }
     ) {

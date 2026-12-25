@@ -188,75 +188,69 @@ fn auto_import_limit_applies_after_checked_selection_and_is_retriggerable() {
 }
 
 #[test]
-fn completion_auto_import_negotiates_additional_edits_and_resolves_after_application() {
-    for deferred in [false, true] {
-        let scratch = Scratch::new();
-        let root = scratch.package("actions", COMPLETION);
-        fs::write(root.join("api.kgr"), API).unwrap();
-        let file = file_uri(&root.join("root.kgr"));
-        let api = file_uri(&root.join("api.kgr"));
-        let properties = if deferred {
-            vec!["additionalTextEdits"]
-        } else {
-            Vec::new()
-        };
-        let capabilities: ClientCapabilities = from_value(json!({
-            "textDocument": { "completion": { "completionItem": { "resolveSupport": { "properties": properties } } } }
-        })).unwrap();
-        let mut client = TestLspClient::start_with_capabilities(
-            &scratch.0,
-            &[&root],
-            Hooks::default(),
-            capabilities,
-        );
-        client.open(&file, 1, COMPLETION);
-        let item = items(&mut client, &file, find_range(COMPLETION, "    hel").end)
-            .into_iter()
-            .find(|item| item.label == "helper")
-            .expect("auto-import helper");
-        assert_eq!(item.additional_text_edits.is_none(), deferred);
-        let mut altered = item.clone();
-        altered.additional_text_edits = Some(vec![TextEdit::new(
-            Range::new(Position::new(0, 0), Position::new(0, 0)),
-            "use crate::api::hidden;\n".into(),
-        )]);
-        let rejected = client
-            .roundtrip::<ResolveCompletionItem>(altered)
-            .unwrap_err();
-        assert_eq!(rejected.code, ErrorCode::RequestFailed as i32);
-        assert!(
-            rejected
-                .message
-                .contains(if deferred { "edits" } else { "identity" })
-        );
-        let applicable = client
-            .roundtrip::<ResolveCompletionItem>(item.clone())
-            .unwrap();
-        assert_eq!(applicable.text_edit, item.text_edit);
-        assert_eq!(applicable.sort_text, item.sort_text);
-        assert_eq!(
-            applicable.documentation,
-            Some(Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value: "Returns the provider value.".into(),
-            }))
-        );
-        if !deferred {
-            assert_eq!(applicable.additional_text_edits, item.additional_text_edits);
-        }
-        let edited = apply_completion(COMPLETION, applicable);
-        let expected = COMPLETION
-            .replacen("mod api;", "use crate::api::helper;\nmod api;", 1)
-            .replace("hel()", "helper()");
-        assert_eq!(edited, expected);
-        assert_eq!(edited.matches("use crate::api::helper;").count(), 1);
-        client.change(&file, 2, &edited);
-        assert_eq!(
-            client.definition(&file, find_range(&edited, "helper()").start),
-            Some(Location::new(api, find_range(API, "helper")))
-        );
-        client.shutdown();
-    }
+fn auto_import_is_applicable_before_resolve_and_preserved_by_documentation() {
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", COMPLETION);
+    fs::write(root.join("api.kgr"), API).unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+    let api = file_uri(&root.join("api.kgr"));
+    // Even a client that supports deferred edits can keep filtering the
+    // original list after the corresponding revision has expired.
+    let capabilities: ClientCapabilities = from_value(json!({
+        "textDocument": { "completion": { "completionItem": { "resolveSupport": {
+            "properties": ["documentation", "additionalTextEdits"]
+        } } } }
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 1, COMPLETION);
+    let item = items(&mut client, &file, find_range(COMPLETION, "    hel").end)
+        .into_iter()
+        .find(|item| item.label == "helper")
+        .expect("auto-import helper");
+    let edited = apply_completion(COMPLETION, item.clone());
+    let mut altered = item.clone();
+    altered.additional_text_edits = Some(vec![TextEdit::new(
+        Range::new(Position::new(0, 0), Position::new(0, 0)),
+        "use crate::api::hidden;\n".into(),
+    )]);
+    let rejected = client
+        .roundtrip::<ResolveCompletionItem>(altered)
+        .unwrap_err();
+    assert_eq!(rejected.code, ErrorCode::RequestFailed as i32);
+    assert!(rejected.message.contains("identity"));
+    let applicable = client
+        .roundtrip::<ResolveCompletionItem>(item.clone())
+        .unwrap();
+    assert_eq!(applicable.text_edit, item.text_edit);
+    assert_eq!(applicable.sort_text, item.sort_text);
+    assert_eq!(
+        applicable.documentation,
+        Some(Documentation::MarkupContent(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: "Returns the provider value.".into(),
+        }))
+    );
+    assert_eq!(applicable.additional_text_edits, item.additional_text_edits);
+    let expected = COMPLETION
+        .replacen("mod api;", "use crate::api::helper;\nmod api;", 1)
+        .replace("hel()", "helper()");
+    assert_eq!(edited, expected);
+    assert_eq!(edited.matches("use crate::api::helper;").count(), 1);
+    client.change(&file, 2, &edited);
+    let stale = client.roundtrip::<ResolveCompletionItem>(item).unwrap_err();
+    assert_eq!(stale.code, ErrorCode::RequestFailed as i32);
+    assert!(stale.message.contains("revision"));
+    assert_eq!(
+        client.definition(&file, find_range(&edited, "helper()").start),
+        Some(Location::new(api, find_range(API, "helper")))
+    );
+    client.shutdown();
 }
 
 #[test]

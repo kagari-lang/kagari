@@ -1,6 +1,6 @@
 //! Visible fields of the checked constructor or struct pattern at the cursor.
 
-use super::{CompletionCandidate, CompletionKind, CompletionRelevance, candidate};
+use super::{CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, candidate};
 use crate::file::{FileFacts, FileQueries};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -24,11 +24,12 @@ struct FieldOwner<'a> {
 pub(super) fn candidates(
     module: ModuleView<'_>,
     node: NodeRef<'_>,
-    replacement: Span,
+    site: &CompletionSite<'_>,
     file: &FileQueries<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
     let facts = file.facts();
+    let replacement = site.replacement;
     let mut written = HashSet::new();
     let mut needs_value = false;
     let owner = match node {
@@ -72,7 +73,10 @@ pub(super) fn candidates(
         .filter(|applied| &applied.declaration == owner.declaration)
         .map(|applied| TypeSubstitution::for_owner(&structure.id, &applied.arguments));
     let locals: HashMap<_, _> = needs_value
-        .then(|| file.visible_bindings(replacement.start))
+        .then(|| {
+            let (anchor, before) = site.lexical_position();
+            file.bindings_in_scope(anchor, before).visible
+        })
         .into_iter()
         .flatten()
         .map(|binding| (binding.declaration.name, binding.ty))

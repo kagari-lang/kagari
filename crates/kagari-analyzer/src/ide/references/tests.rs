@@ -219,6 +219,35 @@ fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
 }
 
 #[test]
+fn rename_cannot_cross_a_capture_barrier_or_an_incomplete_match_guard() {
+    let cancel = CancellationToken::default();
+    for input in [
+        "fn helper() {} fn f(taken:i32) { fn g() { helper();",
+        "fn helper()->bool { true } fn f(x:i32) { match x { taken if helper()",
+    ] {
+        let mut sources = SourceDatabase::default();
+        let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), input);
+        let physical = sources.snapshot();
+        let views = [project(&physical, None, "lib", &cancel)];
+        let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+        let rename = |name| {
+            queries
+                .rename(
+                    file,
+                    input.find("helper").unwrap(),
+                    Some(name),
+                    |_| true,
+                    &cancel,
+                )
+                .unwrap()
+        };
+        let control = rename("available").unwrap();
+        assert_eq!(control.changes.len(), 2, "{input}");
+        assert!(rename("taken").is_none(), "{input}");
+    }
+}
+
+#[test]
 fn shared_use_with_different_provider_targets_cannot_be_renamed() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();

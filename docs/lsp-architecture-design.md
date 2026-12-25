@@ -899,9 +899,9 @@ pub(crate) struct LexicalIndex {
     qualified-path insertion as the completion item's **primary `textEdit`**
     (never in `additionalTextEdits`, which `lsp-types 0.97.0` forbids from
     overlapping the primary edit), or omit the unsafe `use` edit. Non-overlapping
-    `use` insertions go in `additionalTextEdits` (deferred to
-    `completionItem/resolve` only when the client advertises `additionalTextEdits`
-    in `resolveSupport.properties`).
+    `use` insertions go in the initial item's `additionalTextEdits`. A client
+    filtering a cached list can accept the primary edit after the original
+    revision expires for resolve.
   - **Multi-selection conflict rejection:** If the same physical span resolves
     to conflicting declarations or incompatible meanings across two owning
     workspace selections, `prepareRename` / `rename` rejects the unsafe rename
@@ -1084,14 +1084,12 @@ It must also account for a file shared between package selections.
 3. For a matching view, read the selected declaration and agreed documentation
    directly. Reuse already established visibility and insertion decisions
    wherever the issued identity and retained facts establish them. The
-   current stateless stamp alone cannot recover missing facts. If needed,
-   look up only that target or reconstruct the one deferred import edit and
-   compare it with the issued identity. Check a newly produced edit for
-   overlap. Avoid a second candidate search, blanket name checks and a
-   server-side list cache.
+   import provider establishes disjoint edits before issuance. Keep those
+   exact edits covered by the stamp. Avoid a second candidate search,
+   blanket name checks and a server-side list cache.
 4. Follow [LSP 3.17 completion](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_completion)
-   for deferred properties. Keep primary edit, sort and filter keys and
-   snippet unchanged. Defer additional edits only with client support.
+   for deferred properties. Resolve documentation only. Keep edits, sort
+   and filter keys and snippet unchanged.
 
 #### Completion providers and presentation
 

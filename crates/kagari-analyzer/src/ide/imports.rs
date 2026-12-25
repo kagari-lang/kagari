@@ -2,11 +2,7 @@
 
 mod layout;
 
-use crate::{
-    AnalyzerQueries,
-    file::{SelectedBody, VisibleBinding},
-    lexical_index::LexicalIndex,
-};
+use crate::{AnalyzerQueries, file::SelectedBody, lexical_index::LexicalIndex};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
@@ -20,11 +16,10 @@ use kagari_sema::{
 };
 use kagari_source::{identity::FileSpan, source::SourceFile};
 use kagari_types::names::NameNamespace;
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// A replacement in the captured physical document, in UTF-8 bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceEdit {
     pub span: Span,
     pub text: String,
@@ -66,7 +61,11 @@ pub fn suggestions(
     let selected = SelectedBody::at(importer, query.span.start, cancel)?;
     let locals = selected
         .as_ref()
-        .map(|body| body.queries(cancel).visible_bindings(query.span.start))
+        .map(|body| {
+            body.queries(cancel)
+                .bindings_in_scope(query.span.start, query.span.start)
+                .occupied
+        })
         .unwrap_or_default();
     suggestions_at(view, importer, source, query, lexical, &locals, cancel)
 }
@@ -77,7 +76,7 @@ pub(super) fn suggestions_at(
     source: &SourceFile,
     query: ImportQuery<'_>,
     lexical: Option<&LexicalIndex>,
-    locals: &[VisibleBinding],
+    shadowed_names: &HashSet<&str>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ImportSuggestion>, AnalysisError> {
     let folded = (!query.exact).then(|| query.spelling.to_lowercase());
@@ -133,9 +132,7 @@ pub(super) fn suggestions_at(
                 else {
                     continue;
                 };
-                let shadowed = locals
-                    .iter()
-                    .any(|binding| binding.declaration.name == name);
+                let shadowed = shadowed_names.contains(name);
                 let names = importer.names();
                 let current =
                     names
@@ -161,7 +158,7 @@ pub(super) fn suggestions_at(
                 let import = (!conflict)
                     .then(|| layout::insert(importer, source, &path))
                     .flatten()
-                    .filter(|edit| disjoint(edit.span, query.span));
+                    .filter(|edit| independent_insertion(edit.span, source, query));
                 let replacement = if import.is_some() { &label } else { &path }.clone();
                 suggestions.insert(
                     (label.clone(), target.clone()),
@@ -238,8 +235,16 @@ pub(super) fn module_prefixes(
         .collect()
 }
 
-fn disjoint(insertion: Span, replacement: Span) -> bool {
-    insertion.end < replacement.start || replacement.end < insertion.start
+fn independent_insertion(insertion: Span, source: &SourceFile, query: ImportQuery<'_>) -> bool {
+    // A client may extend a completion prefix without requerying. A later
+    // column on the same line would move. Exact code actions are versioned.
+    insertion.end < query.span.start
+        || (query.span.end < insertion.start
+            && (query.exact
+                || source
+                    .text()
+                    .get(query.span.end..insertion.start)
+                    .is_some_and(|gap| gap.contains('\n'))))
 }
 
 /// Sorts and deduplicates safe local import runs in the enclosing module.

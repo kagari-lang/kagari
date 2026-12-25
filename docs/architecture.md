@@ -2358,6 +2358,9 @@ Auto-import matches reachable spellings case-insensitively. Lexical postings
 exclude only semantic sources they cover at the selected physical revision.
 The response defers empty-prefix auto-imports and limits published import items
 after all owning views agree. This limit does not apply to program validity.
+An import completion includes its non-overlapping `use` edit immediately.
+Clients can filter the list while typing and accept a candidate even after
+the original revision has expired for documentation resolve.
 
 A [derive request](spec/syntax.md#built-in-derive) links to the virtual
 Core trait. A method use links back to the requested name when the

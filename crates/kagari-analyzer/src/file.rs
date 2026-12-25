@@ -27,7 +27,7 @@ use kagari_sema::{
     },
 };
 use kagari_types::ty::Ty;
-use std::cell::OnceCell;
+use std::{cell::OnceCell, collections::HashSet};
 
 /// A visible lexical declaration paired with its checked type in this snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,13 @@ pub struct VisibleBinding {
     pub ty: Ty,
     /// Binding declaration valid only in the originating file analysis.
     pub declaration: Declaration,
+}
+
+/// Even an inaccessible outer binding blocks module fallback in a local function.
+#[derive(Default)]
+pub(crate) struct BindingScope<'a> {
+    pub(crate) visible: Vec<VisibleBinding>,
+    pub(crate) occupied: HashSet<&'a str>,
 }
 
 /// Editor queries over one module or a selected body in its exact lowering.
@@ -568,9 +575,14 @@ impl<'a> FileQueries<'a> {
 
     /// Collects visible lexical bindings and their checked types at a source byte offset.
     pub fn visible_bindings(&self, offset: usize) -> Vec<VisibleBinding> {
+        self.bindings_in_scope(offset, offset).visible
+    }
+
+    pub(crate) fn bindings_in_scope(&self, anchor: usize, offset: usize) -> BindingScope<'a> {
         let facts = self.facts();
-        ScopeIndex::at(facts.lowered, facts.names, offset, &self.cancel)
-            .visible_bindings(offset)
+        let (bindings, occupied) =
+            ScopeIndex::at(facts.lowered, facts.names, anchor, offset, &self.cancel);
+        let visible = bindings
             .into_iter()
             .filter_map(|binding| {
                 let declaration = facts.declarations.target(binding.resolved.clone())?.clone();
@@ -587,7 +599,8 @@ impl<'a> FileQueries<'a> {
                 .unwrap_or(Ty::unknown());
                 Some(VisibleBinding { declaration, ty })
             })
-            .collect()
+            .collect();
+        BindingScope { visible, occupied }
     }
 }
 

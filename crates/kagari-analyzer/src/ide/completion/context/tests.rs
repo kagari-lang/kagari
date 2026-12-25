@@ -5,7 +5,6 @@ use kagari_syntax::{
     ast::{module::ModuleSyntax, visit::NodeRef},
     parser::{ParseOptions, parse},
 };
-use kagari_types::names::NameNamespace;
 
 const SITES: &str = include_str!("../../../../tests/fixtures/lsp/completion-sites.kgr");
 
@@ -13,7 +12,7 @@ const SITES: &str = include_str!("../../../../tests/fixtures/lsp/completion-site
 fn typed_sites_keep_import_groups_field_keys_and_value_positions_distinct() {
     let syntax = parsed(SITES);
     let site = at(&syntax, "nested::{qu");
-    assert_path(&site.kind, &["crate", "nested"], None, true);
+    assert_path(&site.kind, &["crate", "nested"], NameRole::Import);
     assert_eq!(site.prefix, "qu");
     assert_eq!(
         &SITES[site.replacement.start..site.replacement.end],
@@ -22,12 +21,7 @@ fn typed_sites_keep_import_groups_field_keys_and_value_positions_distinct() {
     assert!(!site.following_paren);
 
     let site = at(&syntax, "val count: i32 = crate::nested::qu");
-    assert_path(
-        &site.kind,
-        &["crate", "nested"],
-        Some(NameNamespace::Value),
-        false,
-    );
+    assert_path(&site.kind, &["crate", "nested"], NameRole::Expression);
     assert!(site.following_paren);
     assert!(
         site.enclosing
@@ -57,7 +51,7 @@ fn typed_sites_keep_import_groups_field_keys_and_value_positions_distinct() {
     ));
     assert!(matches!(
         at(&syntax, "val Point { x: fir").kind,
-        SiteKind::Names(NameRole::Expression)
+        SiteKind::Names(NameRole::Pattern)
     ));
     assert!(matches!(
         at(&syntax, "impl Check for Point {").kind,
@@ -90,7 +84,7 @@ fn typed_sites_keep_import_groups_field_keys_and_value_positions_distinct() {
     }
     assert!(matches!(
         at(&syntax, "\"report {fi").kind,
-        SiteKind::Names(NameRole::Expression)
+        SiteKind::Names(NameRole::Interpolation)
     ));
 }
 
@@ -130,19 +124,13 @@ fn missing_roles_recover_without_substituting_an_unrelated_scope() {
 
     let syntax = parsed(&SITES.replacen("crate::nested::query()", "crate::nested::", 1));
     let site = at(&syntax, "val count: i32 = crate::nested::");
-    assert_path(
-        &site.kind,
-        &["crate", "nested"],
-        Some(NameNamespace::Value),
-        false,
-    );
+    assert_path(&site.kind, &["crate", "nested"], NameRole::Expression);
 
     let syntax = parsed(&SITES.replacen("point: Point", "point: crate::Point", 1));
     assert_path(
         &at(&syntax, "(point: crate::Po").kind,
         &["crate"],
-        Some(NameNamespace::Type),
-        false,
+        NameRole::Type,
     );
 
     let syntax = parsed(SITES.split_once("    val message").unwrap().0);
@@ -159,8 +147,7 @@ fn missing_roles_recover_without_substituting_an_unrelated_scope() {
     assert_path(
         &at(&syntax, "nested::{ ").kind,
         &["crate", "nested"],
-        None,
-        true,
+        NameRole::Import,
     );
 
     let syntax = parsed(&SITES.replacen("#[tool::allow(\"unused_parameter\")]", "#[tool::]", 1));
@@ -183,26 +170,26 @@ fn applied_and_qualified_paths_retain_their_typed_receiver_after_the_angle() {
             "crate::Point<i32>::",
             "= crate::Point<i32>::",
             &["crate", "Point"][..],
-            NameNamespace::Value,
+            NameRole::Expression,
         ),
         (
             "crate::nested::query()",
             "<Point as Check>::",
             "= <Point as Check>::",
             &["Check"][..],
-            NameNamespace::Value,
+            NameRole::Expression,
         ),
         (
             "val count: i32 =",
             "val count: <Point as Check>:: =",
             "val count: <Point as Check>::",
             &["Check"][..],
-            NameNamespace::Type,
+            NameRole::Type,
         ),
     ] {
         let syntax = parsed(&SITES.replacen(before, edited, 1));
         let site = at(&syntax, anchor);
-        assert_path(&site.kind, qualifier, Some(namespace), false);
+        assert_path(&site.kind, qualifier, namespace);
         match site.kind {
             SiteKind::Path {
                 owner: Some(PathOwner::Qualified(qualified)),
@@ -239,22 +226,10 @@ fn at<'a>(syntax: &'a ModuleSyntax, before: &str) -> CompletionSite<'a> {
         .unwrap_or_else(|| panic!("no completion at {before:?}"))
 }
 
-fn assert_path(
-    kind: &SiteKind<'_>,
-    prefix: &[&str],
-    expected_namespace: Option<NameNamespace>,
-    import_site: bool,
-) {
-    let SiteKind::Path {
-        segments,
-        namespace,
-        import,
-        ..
-    } = kind
-    else {
+fn assert_path(kind: &SiteKind<'_>, prefix: &[&str], expected_role: NameRole) {
+    let SiteKind::Path { segments, role, .. } = kind else {
         panic!("expected path beginning with {prefix:?}");
     };
     assert_eq!(segments, prefix);
-    assert_eq!(*namespace, expected_namespace);
-    assert_eq!(*import, import_site);
+    assert_eq!(*role, expected_role);
 }

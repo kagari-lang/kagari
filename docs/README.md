@@ -253,6 +253,10 @@ work and acceptance criteria.
   administration. LSP01–LSP08 and selected local acceptance are complete. The
   [language server architecture](architecture.md#language-server-foundation)
   owns edits over committed snapshots, completion and resolve.
+- [LSP authoring and reading experience](lsp-experience-plan.md) tracks
+  LSP10–LSP18. Start with incomplete edits, ranking, diagnostics and accepting
+  calls in Zed and VS Code. Follow with imports, reading, formatting, repairs
+  and navigation.
 - [KBC disassembly CI follow-up](implementation-roadmap.md#kbc-disassembly): the
   [offline command and selection contract](spec/toolchain-tools.md#kbc-disassembly)
   is implemented; full workspace and feature/backend/platform acceptance remains

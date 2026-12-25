@@ -33,6 +33,10 @@ use kagari_sema::{
     declarations::{Declaration, DeclarationId},
 };
 use kagari_source::identity::{FileId, FileSpan};
+use kagari_syntax::{
+    ast::{borrow::AstNode, visit::NodeRef},
+    token::TokenKind,
+};
 use kagari_types::{
     names::NameNamespace,
     ty::{
@@ -152,6 +156,52 @@ pub struct CompletionList {
     pub deferred_imports: bool,
 }
 
+impl CompletionSite<'_> {
+    /// Select a real syntax byte for scope lookup, and the declaration prefix
+    /// preceding the edit. No semantic span is widened across its closing token.
+    fn lexical_position(&self) -> (usize, usize) {
+        let offset = self.replacement.start;
+        let Some(left) = self.previous.filter(|_| self.replacement.end == offset) else {
+            return (offset, offset);
+        };
+        let start = left.span().start;
+        match left.lexical_kind() {
+            TokenKind::Pipe
+                if let [
+                    ..,
+                    NodeRef::ClosureExpr(closure),
+                    NodeRef::ClosureParamList(_),
+                ] = self.enclosing.as_slice() =>
+            {
+                // A typed body may start after whitespace beyond the closing pipe.
+                (
+                    start,
+                    closure.body().map_or(start, |body| body.body_span().start),
+                )
+            }
+            TokenKind::Semi | TokenKind::RBrace
+                if !matches!(self.kind, SiteKind::Names(NameRole::Expression)) =>
+            {
+                // The terminator can belong to a completed static or block.
+                // At EOF the parent can end on it too. Use its opener.
+                let anchor = self.enclosing.iter().rev().find_map(|node| {
+                    if !matches!(node, NodeRef::BlockExpr(_) | NodeRef::ModuleBody(_)) {
+                        return None;
+                    }
+                    let span = node.body_span();
+                    Some(if offset >= span.end {
+                        span.start
+                    } else {
+                        offset
+                    })
+                });
+                (anchor.unwrap_or(offset), offset)
+            }
+            _ => (start, start),
+        }
+    }
+}
+
 impl SnapshotQueries<'_> {
     /// Completes names, paths, fields and authored constructs using the syntax
     /// and semantic context at the physical cursor.
@@ -177,20 +227,20 @@ impl SnapshotQueries<'_> {
         let Some(site) = CompletionSite::at(&syntax, offset, cancel)? else {
             return Ok(None);
         };
-        let Some(module) = self.analysis_at(file, offset) else {
+        let (anchor, before) = site.lexical_position();
+        let Some(module) = self.analysis_at(file, anchor) else {
             return Ok(None);
         };
         let query_offset = match &site.kind {
             SiteKind::Member(anchor) => Some(*anchor),
-            SiteKind::Names(NameRole::Expression | NameRole::Statement)
-            | SiteKind::Path {
-                namespace: Some(NameNamespace::Value),
-                import: false,
+            SiteKind::Names(role) if role.is_value() => Some(anchor),
+            SiteKind::Path {
+                role: NameRole::Expression,
                 ..
             }
-            | SiteKind::StructField(_) => Some(offset),
+            | SiteKind::StructField(_) => Some(anchor),
             SiteKind::Names(NameRole::Type | NameRole::Bound) if !site.prefix.is_empty() => {
-                Some(offset)
+                Some(anchor)
             }
             _ => None,
         };
@@ -210,7 +260,7 @@ impl SnapshotQueries<'_> {
                 let role = *role;
                 let locals = query
                     .as_ref()
-                    .map(|query| query.visible_bindings(offset))
+                    .map(|query| query.bindings_in_scope(anchor, before))
                     .unwrap_or_default();
                 let candidates = names::in_scope(
                     self.analysis,
@@ -220,27 +270,29 @@ impl SnapshotQueries<'_> {
                     &locals,
                     cancel,
                 )?;
-                if site.prefix.is_empty() && !matches!(role, NameRole::Module) {
-                    deferred_imports = true;
-                } else if !matches!(role, NameRole::Module) {
-                    let namespace = if matches!(role, NameRole::Type | NameRole::Bound) {
-                        NameNamespace::Type
-                    } else {
-                        NameNamespace::Value
-                    };
+                if site.prefix.is_empty() {
+                    deferred_imports = role.import_namespace().is_some();
+                } else if let Some(namespace) = role.import_namespace() {
                     let import = ImportQuery {
                         span: site.replacement,
                         spelling: site.prefix,
                         namespace,
                         exact: false,
                     };
+                    let mut occupied = locals.occupied;
+                    occupied.extend(
+                        candidates
+                            .iter()
+                            .filter(|item| item.kind == CompletionKind::TypeParameter)
+                            .map(|item| item.label.as_str()),
+                    );
                     imports = imports::suggestions_at(
                         self.analysis,
                         module,
                         physical.source(),
                         import,
                         lexical,
-                        &locals,
+                        &occupied,
                         cancel,
                     )?;
                     if matches!(role, NameRole::Bound) {
@@ -255,13 +307,14 @@ impl SnapshotQueries<'_> {
                 Some(query) => self.member_candidates(query, *anchor, cancel)?,
                 None => Vec::new(),
             },
-            SiteKind::Path { .. } => {
-                names::in_path(self.analysis, module, &site, query.as_ref(), cancel)?
+            SiteKind::Path { role, .. } => {
+                let mut items =
+                    names::in_path(self.analysis, module, &site, query.as_ref(), cancel)?;
+                items.retain(|item| role.accepts(item.kind));
+                items
             }
             SiteKind::StructField(node) => match &query {
-                Some(query) => {
-                    struct_fields::candidates(module, *node, site.replacement, query, cancel)?
-                }
+                Some(query) => struct_fields::candidates(module, *node, &site, query, cancel)?,
                 None => Vec::new(),
             },
             SiteKind::ImplMember(node) => {
@@ -288,11 +341,13 @@ impl SnapshotQueries<'_> {
             imports,
             following_paren: site.following_paren,
             allow_call: !function_value
-                && !matches!(
-                    site.kind,
-                    SiteKind::Path { import: true, .. }
-                        | SiteKind::Names(NameRole::Type | NameRole::Bound | NameRole::Module)
-                ),
+                && match site.kind {
+                    SiteKind::Names(role) | SiteKind::Path { role, .. } => {
+                        role.import_namespace() == Some(NameNamespace::Value)
+                    }
+                    SiteKind::Member(_) => true,
+                    _ => false,
+                },
             deferred_imports,
         }))
     }

@@ -286,12 +286,11 @@ fn collides_with_uses(
         if sites.contains_key(&location_key(location))
             && !matches!(previous, Some(TokenKind::ColonColon | TokenKind::Dot))
         {
-            let local = queries
-                .visible_bindings(token.span.start)
-                .iter()
-                .any(|other| {
+            let scope = queries.bindings_in_scope(token.span.start, token.span.start);
+            let local = scope.occupied.contains(name)
+                && !scope.visible.iter().any(|other| {
                     other.declaration.name == name
-                        && Some(other.declaration.origin) != target.origin
+                        && Some(other.declaration.origin) == target.origin
                 });
             if local || scope_has_name(module, name) {
                 return Ok(true);
