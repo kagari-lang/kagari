@@ -1114,6 +1114,34 @@ sites. All 294 navigation and hover comparisons agreed, with another
 E0050 behavior. Four library and four protocol tests passed. Structure,
 workspace formatting, Clippy and diff checks passed.
 
+**LSP18 · Auto-import and pattern capture.** The final cross-review
+reproduced a silent change in an untouched `match`. With an alias
+`pub use self::Flag::Active as _active`, accepting a completion or fix
+for `_active` could make `_active if c` stop matching `Idle`. Both edits
+resolved the original error. Importing a same-named type also brings
+the variant into scope. A child reading its parent through a glob sees
+the change even for a private import.
+
+Share [the glob traversal](../crates/kagari-analyzer/src/ide/imports/conflicts.rs)
+with rename. Check downstream names in both namespaces and the
+affected lowered patterns for variants. Reuse them within one query.
+Keep the existing qualified replacement and verify its resolution.
+Avoid a second semantic pass or a persistent index.
+
+Before the change the new regression inserted a `use` at byte 219
+instead of qualifying the failing reference. After both type and value
+edits the file checks clean and definition still selects the local
+pattern. The explicit-import control still gets a named import.
+Twenty stdio cases used an independent error as a publication witness.
+The independent comparison found 36 silent changes and six new E0106
+errors in 112 prior edits. All 112 now preserve meaning. Eighteen use
+a qualified spelling conservatively, including when a stronger child
+binding hides the glob. Another 48 visibility cases passed. A paired
+replay of 112 renames preserved the same 76 edits, 28 protected sites
+and eight conservative refusals. All 244 navigation and rename probes and the
+17 library and 18 protocol tests passed. Structure, workspace formatting,
+Clippy and diff checks passed.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,

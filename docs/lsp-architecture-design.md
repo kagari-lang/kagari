@@ -1064,6 +1064,18 @@ edit, verify the symbol in the relevant consumer views.
     `use` insertions go in the initial item's `additionalTextEdits`. A client
     filtering a cached list can accept the primary edit after the original
     revision expires for resolve.
+
+    A private named import can also reach a child through `use super::*`.
+    [Import and rename checks](../crates/kagari-analyzer/src/ide/imports/conflicts.rs)
+    follow the same resolved glob routes. For example, importing a type
+    `_active` can also import a variant re-exported under that name. A
+    pre-existing `match x { _active if c => 1, _ => 2 }` would then test
+    that variant instead of binding every value, with no diagnostic.
+    Qualify the new reference if a downstream scope already has the
+    name, either imported slot brings a variant matching a pattern, or
+    the graph cannot identify affected scopes. Reuse those scopes within
+    the request. Collect lowered pattern names only for the first variant
+    candidate. An anonymous trait import introduces neither spelling.
   - **Multi-selection conflict rejection:** If the same physical span resolves
     to conflicting declarations or incompatible meanings across two owning
     workspace selections, `prepareRename` / `rename` rejects the unsafe rename

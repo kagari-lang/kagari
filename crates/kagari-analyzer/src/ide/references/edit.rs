@@ -8,7 +8,10 @@ use super::{
 };
 use crate::{
     file::FileQueries,
-    ide::highlight::occurrences::{Occurrences, Symbol},
+    ide::{
+        highlight::occurrences::{Occurrences, Symbol},
+        imports::conflicts::scope_has_name,
+    },
     sites::generics::{self, GenericScopes},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
@@ -26,7 +29,7 @@ use kagari_syntax::{
     lexer::lex,
     token::TokenKind,
 };
-use kagari_types::{names::NameNamespace, scalar::BuiltinType, surface::builtin_type};
+use kagari_types::{scalar::BuiltinType, surface::builtin_type};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 type EditSet = BTreeMap<(FileId, usize, usize), FileSpan>;
@@ -298,17 +301,6 @@ fn collides_with_declared(
         }
         _ => scope_has_name(module, name),
     }
-}
-
-fn scope_has_name(module: ModuleView<'_>, name: &str) -> bool {
-    NameNamespace::ALL.into_iter().any(|namespace| {
-        module
-            .names()
-            .imports
-            .scope
-            .candidates(name, namespace)
-            .is_some()
-    })
 }
 
 impl<'a> BindingRenames<'a> {

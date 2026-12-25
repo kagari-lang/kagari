@@ -1,50 +1,17 @@
-//! Follow changed bindings through the existing reverse import graph.
-//! A glob can introduce a collision without spelling either identifier.
+//! Identify the module bindings changed by the actual rename edits.
 
-use super::{EditSet, scope_has_name};
+use super::EditSet;
 use crate::ide::{
     highlight::occurrences::Symbol,
+    imports::conflicts::{Export, destinations, pattern_names, scope_has_name},
     references::target::{Scope, Target},
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_hir::{
-    hir::pattern::PatternKind,
-    imports::{ImportKind, NamespaceId, ResolvedTarget},
-};
-use kagari_sema::{
-    analysis::error::AnalysisError,
-    db::{ModuleView, ProjectView},
-    declarations::DeclarationId,
-};
-use kagari_types::visibility::Visibility;
-use std::collections::HashSet;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Export<'a> {
-    owner: &'a ModuleIdentity,
-    visibility: Visibility,
-    // A variant starts in the enum namespace, not its containing module.
-    enumeration: Option<&'a DefinitionId>,
-}
-
-impl Export<'_> {
-    fn imported_by(self, module: ModuleView<'_>, target: &ResolvedTarget) -> bool {
-        let catalog = &module.names().catalog;
-        match target {
-            ResolvedTarget::Namespace(NamespaceId::Associated(source))
-            | ResolvedTarget::Source(source) => {
-                self.enumeration.is_some() && catalog.source_definition(source) == self.enumeration
-            }
-            ResolvedTarget::Namespace(namespace) => {
-                self.enumeration.is_none()
-                    && catalog.module_for_namespace(namespace) == Some(self.owner)
-            }
-        }
-    }
-}
+use kagari_hir::imports::ImportKind;
+use kagari_sema::{analysis::error::AnalysisError, db::ProjectView, declarations::DeclarationId};
 
 pub(super) fn captures(
     view: &ProjectView,
@@ -120,69 +87,21 @@ pub(super) fn captures(
         }
     }
 
-    let mut visited = HashSet::new();
-    while let Some(export) = pending.pop() {
+    let Some(modules) = destinations(view, pending, cancel)? else {
+        return Ok(true);
+    };
+    for module in modules {
         cancel.check()?;
-        if !visited.insert(export) {
-            continue;
-        }
-        if export.enumeration.is_none()
-            && let Some(module) = view.module_by_identity(export.owner)
-            // A use of an existing type can start importing a value
-            // under its alias (or vice versa). Check both categories.
-            && (scope_has_name(module, new)
-                || variant.is_some() && captures_pattern(module, new, cancel)?)
-        {
+        // An existing type import can start binding a value under its alias.
+        if scope_has_name(module, new) {
             return Ok(true);
         }
-
-        // A stronger binding can hide the old spelling in an intermediate
-        // facade. Follow the glob itself, even if it has no hit for old.
-        let Some(readers) = view.module_graph().binding_readers(export.owner) else {
-            return Ok(true);
-        };
-        for reader in readers
-            .iter()
-            .chain(export.enumeration.map(|_| export.owner))
-        {
-            cancel.check()?;
-            if !export.visibility.allows(export.owner, reader) {
-                continue;
-            }
-            let Some(module) = view.module_by_identity(reader) else {
-                continue;
-            };
-            for directive in &module.names().imports.directives {
-                cancel.check()?;
-                if matches!(directive.kind, ImportKind::Glob)
-                    && let Some(resolved) = directive.resolution.target()
-                    && export.imported_by(module, resolved)
-                {
-                    pending.push(Export {
-                        owner: reader,
-                        visibility: directive.visibility,
-                        enumeration: None,
-                    });
+        if variant.is_some() {
+            for binding in pattern_names(module, cancel) {
+                if binding? == new {
+                    return Ok(true);
                 }
             }
-        }
-    }
-    Ok(false)
-}
-
-/// A new bare variant can silently change an unconditional binding into a test.
-fn captures_pattern(
-    module: ModuleView<'_>,
-    name: &str,
-    cancel: &CancellationToken,
-) -> Result<bool, AnalysisError> {
-    let nodes = &module.lowered().module.nodes;
-    for (_, pattern) in nodes.patterns() {
-        cancel.check()?;
-        if let PatternKind::Name { local } = pattern.kind
-            && nodes.local(local).name == name
-        {
-            return Ok(true);
         }
     }
     Ok(false)

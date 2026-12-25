@@ -1,6 +1,9 @@
-use crate::ide::{
-    code_actions::semantic_fixes,
-    imports::{self, ImportQuery},
+use crate::{
+    AnalyzerQueries,
+    ide::{
+        code_actions::semantic_fixes,
+        imports::{self, ImportQuery},
+    },
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 use kagari_core_source::include_foundation;
@@ -68,6 +71,74 @@ fn auto_import_edits_merge_groups_and_preserve_both_namespaces() {
     edited.replace_range(span.start..span.end, &candidate.replacement);
     let (edited, id) = analyze(&edited, &cancel);
     assert!(edited.diagnostics(id, &cancel).unwrap().is_empty());
+}
+
+#[test]
+fn a_named_import_must_not_turn_a_pattern_binding_into_a_variant_test() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/actions-pattern-import.kgr");
+    let cancel = CancellationToken::default();
+    let (view, id) = analyze(SOURCE, &cancel);
+    let input = view.source(id).unwrap();
+    let diagnostics = view.diagnostics(id, &cancel).unwrap();
+    let mut applied = SOURCE.to_owned();
+    let sites = [
+        SOURCE.rfind("_active").unwrap(),
+        SOURCE.find("_active)").unwrap(),
+    ];
+    for (index, start) in sites.into_iter().enumerate() {
+        let span = Span::new(start, start + "_active".len());
+        let diagnostic = diagnostics.iter().find(|d| d.span == Some(span)).unwrap();
+        assert!(matches!(
+            (index, &diagnostic.kind),
+            (0, DiagnosticKind::UnknownName { .. }) | (1, DiagnosticKind::UnknownType { .. })
+        ));
+        let plans = semantic_fixes(&view, input, diagnostic, None, &cancel).unwrap();
+        let [plan] = plans.as_slice() else {
+            panic!("{plans:?}");
+        };
+        let [edit] = plan.edits.as_slice() else {
+            panic!("{plan:?}");
+        };
+        assert_eq!(edit.span, span);
+        assert_eq!(edit.text, "crate::palette::_active");
+        applied.replace_range(span.start..span.end, &edit.text);
+
+        let list = view
+            .queries()
+            .completion(id, start + 3, None, &cancel)
+            .unwrap()
+            .unwrap();
+        let candidate = list
+            .imports
+            .iter()
+            .find(|item| item.label == "_active")
+            .unwrap();
+        assert_eq!(candidate.replacement, edit.text);
+        assert!(candidate.import.is_none());
+    }
+    let (updated, id) = analyze(&applied, &cancel);
+    assert!(updated.diagnostics(id, &cancel).unwrap().is_empty());
+    let binding = applied.find("_active if").unwrap();
+    let head = updated
+        .queries()
+        .definition_at(id, binding, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.origin.range.start, binding);
+
+    // Only a matching pattern on the actual glob route blocks this use.
+    let safe = SOURCE.replace("use super::*;", "use super::Flag;");
+    let (view, id) = analyze(&safe, &cancel);
+    let list = view
+        .queries()
+        .completion(id, safe.rfind("_active").unwrap() + 3, None, &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(
+        list.imports
+            .iter()
+            .any(|item| item.label == "_active" && item.import.is_some())
+    );
 }
 
 #[test]

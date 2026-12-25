@@ -1,14 +1,15 @@
 //! Verified import suggestions over the retained namespace catalog and syntax.
 
+pub(super) mod conflicts;
 mod layout;
 mod paths;
 pub(crate) mod traits;
 
-use self::{layout::Layout, paths::Reexports};
+use self::{conflicts::PrivateImports, layout::Layout, paths::Reexports};
 use crate::{AnalyzerQueries, file::SelectedBody, lexical_index::LexicalIndex};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_hir::imports::{
@@ -182,6 +183,7 @@ pub(super) fn suggestions_at(
         })
         .transpose()?;
     let mut layout = None;
+    let mut private_imports = None;
     let mut suggestions = BTreeMap::new();
     let mut exports = Reexports::default();
     for module in view.modules() {
@@ -222,8 +224,11 @@ pub(super) fn suggestions_at(
             };
             for prefix in paths.iter() {
                 let path = format!("{prefix}::{name}");
-                let Some((target, importable)) =
-                    import_target(importer, &path, query.namespace, cancel)?
+                let Some(ImportTarget {
+                    target,
+                    importable,
+                    variant,
+                }) = import_target(importer, &path, query.namespace, cancel)?
                 else {
                     continue;
                 };
@@ -257,7 +262,18 @@ pub(super) fn suggestions_at(
                             .catalog
                             .lookup_name(&names.items, name, other, cancel)?,
                     );
-                let import = if conflict || !importable {
+                let can_insert = if conflict || !importable {
+                    false
+                } else {
+                    let checks = match &mut private_imports {
+                        Some(checks) => checks,
+                        None => {
+                            private_imports.insert(PrivateImports::new(view, importer, cancel)?)
+                        }
+                    };
+                    !checks.captures(name, variant, cancel)?
+                };
+                let import = if !can_insert {
                     None
                 } else {
                     let layout = layout_for(&mut layout, importer, source, cancel)?;
@@ -294,6 +310,12 @@ pub(super) fn suggestions_at(
     Ok(suggestions.into_values().collect())
 }
 
+struct ImportTarget {
+    target: DefinitionId,
+    importable: bool,
+    variant: bool,
+}
+
 /// A use leaf checks both namespaces, including for an anonymous alias.
 /// An inaccessible sibling can forbid importing an otherwise visible target.
 fn import_target(
@@ -301,7 +323,7 @@ fn import_target(
     path: &str,
     namespace: NameNamespace,
     cancel: &CancellationToken,
-) -> Result<Option<(DefinitionId, bool)>, Cancelled> {
+) -> Result<Option<ImportTarget>, Cancelled> {
     let names = importer.names();
     let Some(unit) = names.items.source_unit() else {
         return Ok(None);
@@ -318,11 +340,18 @@ fn import_target(
     else {
         return Ok(None);
     };
-    let legal = matches!(
-        lookup(other_namespace(namespace))?,
-        LookupResult::Found(_) | LookupResult::Missing
-    );
-    Ok(Some((target, legal)))
+    let other = lookup(other_namespace(namespace))?;
+    let importable = matches!(other, LookupResult::Found(_) | LookupResult::Missing);
+    let variant = target.kind() == Some(DefinitionKind::Variant)
+        || other
+            .hit()
+            .and_then(|hit| definition(importer, &hit.target))
+            .is_some_and(|id| id.kind() == Some(DefinitionKind::Variant));
+    Ok(Some(ImportTarget {
+        target,
+        importable,
+        variant,
+    }))
 }
 
 fn other_namespace(namespace: NameNamespace) -> NameNamespace {

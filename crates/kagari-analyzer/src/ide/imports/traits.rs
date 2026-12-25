@@ -114,9 +114,9 @@ fn visible_path<'a>(
             {
                 continue;
             }
-            if let Some((resolved, true)) =
-                import_target(importer, &path, NameNamespace::Type, cancel)?
-                && &resolved == target
+            if let Some(resolved) = import_target(importer, &path, NameNamespace::Type, cancel)?
+                && resolved.importable
+                && &resolved.target == target
             {
                 best = Some(path);
                 found = true;
