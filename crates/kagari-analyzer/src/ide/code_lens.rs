@@ -44,7 +44,7 @@ pub fn sites(
     if !references && !implementations {
         return Ok(Vec::new());
     }
-    let symbols = document_symbols(input, cancel)?;
+    let symbols = document_symbols(input, false, cancel)?;
     let mut output = Vec::new();
     collect(&symbols, references, implementations, cancel, &mut output)?;
     Ok(output)

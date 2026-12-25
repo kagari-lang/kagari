@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP17 have completed independent review.
-LSP18 starts with folding and document symbols. The first milestone is a complete
+LSP18 continues with qualified workspace search and navigation. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -885,6 +885,31 @@ The fixture passed format and check. Focused tests passed (18 analyzer
 library and 21 binary), as did formatting, structure, workspace Clippy
 and diff checks. Full
 workspace tests remain with CI.
+
+**LSP18 · File structure.** The pinned rust-analyzer
+[outline](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/file_structure.rs#L84-L163)
+keeps details separate from declaration names. Its
+[grouping](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/folding_ranges.rs#L336-L392)
+checks visibility and adjacency. Kagari uses the same syntax boundary,
+excluding missing terminators and damaged imports. The lexical index
+and code lenses skip details. A method on `Shape<i32>` displayed
+`fn<U>(self, value: U) -> U` in VS Code, with selection on the actual
+target, even after a supplementary character and comments.
+
+Independent review and a separate VS Code check found that grouping
+`use a;` with `use b; fn visible() {}` hid the function. Follow the
+[protocol projection](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/rust-analyzer/src/lsp/to_proto.rs#L957-L982)
+for clients requesting only lines. Keep an occupied suffix visible and
+drop an empty result. VS Code now leaves the function visible and folds
+ordinary imports. Zed's character-based negotiation retains exact ranges.
+The review compared 282 import cases and 1,187 outline inputs, including
+damaged syntax and UTF-16. Selection text and nesting agreed on 12,008
+symbols. In 1,644 dual-capability cases, line projection merged 273
+redundant pairs without dropping distinct nested ranges. A match arm and
+its block now give one line fold and two precise folds. Focused tests
+passed (nine library and five binary), along with
+formatting, structure, workspace Clippy and diff checks. The malformed
+import fixture intentionally preserves recovery input. CI remains pending.
 
 ## Measurement baseline
 

@@ -62,6 +62,30 @@ fn folds_authored_bodies_and_comments_but_not_single_line_arms() {
 }
 
 #[test]
+fn adjacent_imports_follow_authored_groups_without_crossing_recovery() {
+    // Keep the missing path segment and terminator in the last group.
+    let text = include_str!("../../../tests/fixtures/lsp/syntax-import-runs.kgr");
+    let input = SourceFile::new("imports.kgr", text);
+    let folds = folding_ranges(&input, &CancellationToken::default()).unwrap();
+    let groups = folds
+        .iter()
+        .filter(|fold| fold.kind == FoldKind::Imports)
+        .map(|fold| &text[fold.span.start..fold.span.end])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        groups,
+        [
+            "use crate::a;\nuse crate::b;\nuse crate::c;",
+            "pub use crate::e;\npub use crate::f;",
+            "pub(crate) use crate::h;\npub(crate) use crate::i;",
+            "use super::a;\n    use super::pair::{\n        Left,\n        Right,\n    };\n    use super::c;",
+            "\n        Left,\n        Right,\n    ",
+            "use four;\nuse five;",
+        ]
+    );
+}
+
+#[test]
 fn unclosed_body_does_not_fold_using_a_nested_closing_brace() {
     let input = SourceFile::new(
         "partial.kgr",

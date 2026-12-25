@@ -6,7 +6,12 @@ use kagari_base::{
 };
 use kagari_source::source::SourceFile;
 use kagari_syntax::{
-    ast::visit::NodeRef,
+    ast::{
+        borrow::{Ast, AstNode},
+        misc::{GenericParamList, ParamList},
+        ty::TypeSyntax,
+        visit::NodeRef,
+    },
     parser::{Parse, ParseOptions, parse},
 };
 
@@ -36,6 +41,8 @@ pub enum SymbolKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
     pub name: String,
+    /// Authored signature, generics, or type, without the body or initializer.
+    pub detail: Option<String>,
     pub kind: SymbolKind,
     /// Declaration extent, including directly attached line docs.
     pub range: Span,
@@ -47,36 +54,34 @@ pub struct Symbol {
 /// Returns module declarations and their members in authored order.
 /// Imports, local declarations and missing names are not outline entries. No
 /// external file or semantic context is consulted, even for recovered syntax.
+/// Omit details for callers that only consume names and navigation sites.
 ///
 /// # Errors
 ///
 /// Returns [`Cancelled`] if cancellation is observed.
 pub fn document_symbols(
     input: &SourceFile,
+    details: bool,
     cancel: &CancellationToken,
 ) -> Result<Vec<Symbol>, Cancelled> {
     let parsed = parse(input, ParseOptions::default(), cancel)?;
-    parsed_symbols(&parsed, cancel)
+    parsed_symbols(&parsed, details, cancel)
 }
 
 pub(crate) fn parsed_symbols(
     parsed: &Parse,
+    details: bool,
     cancel: &CancellationToken,
 ) -> Result<Vec<Symbol>, Cancelled> {
     let mut symbols = Vec::new();
-    collect(
-        parsed.module().body().into(),
-        parsed.source().text(),
-        &mut symbols,
-        cancel,
-    )?;
+    collect(parsed.module().body().into(), &mut symbols, details, cancel)?;
     Ok(symbols)
 }
 
 fn collect(
     node: NodeRef<'_>,
-    text: &str,
     output: &mut Vec<Symbol>,
+    details: bool,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     cancel.check()?;
@@ -86,11 +91,11 @@ fn collect(
         | NodeRef::VariantList(_)
         | NodeRef::NamedPayload(_) => {
             for child in node.children() {
-                collect(child, text, output, cancel)?;
+                collect(child, output, details, cancel)?;
             }
         }
         _ => {
-            if let Some(mut symbol) = declaration(node, text) {
+            if let Some(mut symbol) = declaration(node, details, cancel)? {
                 if matches!(
                     symbol.kind,
                     SymbolKind::Module
@@ -102,7 +107,7 @@ fn collect(
                         | SymbolKind::NativeType
                 ) {
                     for child in node.children() {
-                        collect(child, text, &mut symbol.children, cancel)?;
+                        collect(child, &mut symbol.children, details, cancel)?;
                     }
                 }
                 output.push(symbol);
@@ -112,7 +117,11 @@ fn collect(
     cancel.check()
 }
 
-fn declaration(node: NodeRef<'_>, text: &str) -> Option<Symbol> {
+fn declaration(
+    node: NodeRef<'_>,
+    details: bool,
+    cancel: &CancellationToken,
+) -> Result<Option<Symbol>, Cancelled> {
     let kind = match node {
         NodeRef::ModuleDef(_) => SymbolKind::Module,
         NodeRef::FnDef(_) => SymbolKind::Function,
@@ -128,43 +137,142 @@ fn declaration(node: NodeRef<'_>, text: &str) -> Option<Symbol> {
         NodeRef::TypeAlias(_) => SymbolKind::TypeAlias,
         NodeRef::AssociatedType(_) => SymbolKind::AssociatedType,
         NodeRef::NativeTypeDef(_) => SymbolKind::NativeType,
-        _ => return None,
+        _ => return Ok(None),
     };
     let (name, selection_range) = match node {
         NodeRef::ImplBlock(implementation) => {
-            let target = implementation.target_type()?;
-            let target_text = target.source_text().trim();
-            if target_text.is_empty() {
-                return None;
-            }
-            let header = match implementation.trait_ref() {
-                Some(trait_ref) => format!("impl {} for {target_text}", trait_ref.source_text()),
-                None => format!("impl {target_text}"),
+            let Some(target) = implementation.target_type() else {
+                return Ok(None);
             };
-            (
-                header.split_whitespace().collect::<Vec<_>>().join(" "),
-                target.body_span(),
-            )
+            if target.source_text().is_empty() {
+                return Ok(None);
+            }
+            let mut header = String::from("impl ");
+            if let Some(trait_ref) = implementation.trait_ref() {
+                append(&mut header, trait_ref.into(), cancel)?;
+                header.push_str(" for ");
+            }
+            append(&mut header, target.into(), cancel)?;
+            (header, target.body_span())
         }
         other => {
             let name = match other {
-                NodeRef::PayloadField(field) => field.name()?,
-                _ => other.declaration_name()?,
+                NodeRef::PayloadField(field) => field.name(),
+                _ => other.declaration_name(),
+            };
+            let Some(name) = name else {
+                return Ok(None);
             };
             (name.source_text().to_owned(), name.body_span())
         }
     };
-    let range = declaration_range(node, text);
-    (range.start <= selection_range.start && selection_range.end <= range.end).then_some(Symbol {
-        name,
-        kind,
-        range,
-        selection_range,
-        children: Vec::new(),
-    })
+    let range = declaration_range(node);
+    Ok(
+        (range.start <= selection_range.start && selection_range.end <= range.end).then_some(
+            Symbol {
+                name,
+                detail: if details { detail(node, cancel)? } else { None },
+                kind,
+                range,
+                selection_range,
+                children: Vec::new(),
+            },
+        ),
+    )
 }
 
-fn declaration_range(node: NodeRef<'_>, text: &str) -> Span {
+fn detail(node: NodeRef<'_>, cancel: &CancellationToken) -> Result<Option<String>, Cancelled> {
+    let part = match node {
+        NodeRef::FnDef(item) if item.data().result.is_none() || item.return_type().is_some() => {
+            return signature(
+                item.is_async(),
+                item.generic_params(),
+                item.param_list(),
+                item.return_type(),
+                cancel,
+            );
+        }
+        NodeRef::MethodDef(item)
+            if item.data().result.is_none() || item.return_type().is_some() =>
+        {
+            return signature(
+                item.is_async(),
+                item.generic_params(),
+                item.param_list(),
+                item.return_type(),
+                cancel,
+            );
+        }
+        NodeRef::ConstDef(item) => item.ty().map(NodeRef::Type),
+        NodeRef::StaticDef(item) => item.ty().map(NodeRef::Type),
+        NodeRef::TypeAlias(item) => item.ty().map(NodeRef::Type),
+        NodeRef::AssociatedType(item) => item.ty().map(NodeRef::Type),
+        NodeRef::Field(item) => item.ty().map(NodeRef::Type),
+        NodeRef::PayloadField(item) => item.ty().map(NodeRef::Type),
+        NodeRef::StructDef(item) => item.generic_params().map(NodeRef::GenericParamList),
+        NodeRef::NativeTypeDef(item) => item.generic_params().map(NodeRef::GenericParamList),
+        NodeRef::TraitDef(item) => item.generic_params().map(NodeRef::GenericParamList),
+        NodeRef::EnumDef(item) => item.generic_params().map(NodeRef::GenericParamList),
+        NodeRef::Variant(item) => item.payload_types().map(NodeRef::TuplePayload),
+        _ => None,
+    };
+    let mut text = String::new();
+    if let Some(part) = part {
+        append(&mut text, part, cancel)?;
+    }
+    Ok((!text.is_empty()).then_some(text))
+}
+
+fn signature(
+    asynchronous: bool,
+    generics: Option<Ast<'_, GenericParamList>>,
+    params: Ast<'_, ParamList>,
+    result: Option<Ast<'_, TypeSyntax>>,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, Cancelled> {
+    if params.data().open.as_ref().is_none() || params.data().close.as_ref().is_none() {
+        return Ok(None);
+    }
+    let mut text = String::from(if asynchronous { "async fn" } else { "fn" });
+    if let Some(generics) = generics {
+        append(&mut text, generics.into(), cancel)?;
+    }
+    append(&mut text, params.into(), cancel)?;
+    if let Some(result) = result {
+        text.push_str(" -> ");
+        append(&mut text, result.into(), cancel)?;
+    }
+    Ok(Some(text))
+}
+
+// Preserve the authored type and parameter tokens. A comment is a separator,
+// never a line break or embedded documentation in the one-line outline.
+fn append(
+    text: &mut String,
+    node: NodeRef<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), Cancelled> {
+    let mut gap = false;
+    for token in node.tokens() {
+        cancel.check()?;
+        if token.lexical_kind().is_trivia() {
+            gap = true;
+            continue;
+        }
+        if gap
+            && !text.ends_with(['(', '[', '<'])
+            && !matches!(token.text(), ")" | "]" | ">" | "," | ":")
+        {
+            text.push(' ');
+        }
+        text.push_str(token.text());
+        gap = false;
+    }
+    Ok(())
+}
+
+fn declaration_range(node: NodeRef<'_>) -> Span {
+    let text = node.source().text();
     let mut range = node.body_span();
     let leading_start = node.full_span().start;
     let Some((mut preceding, indent)) = text

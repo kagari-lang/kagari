@@ -92,7 +92,7 @@ impl FileSummary {
             })
             .collect::<Result<_, Cancelled>>()?;
         let mut outline = Vec::new();
-        let mut pending: Vec<_> = parsed_symbols(&parsed, cancel)?
+        let mut pending: Vec<_> = parsed_symbols(&parsed, false, cancel)?
             .into_iter()
             .rev()
             .map(|symbol| (symbol, None))

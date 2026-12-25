@@ -880,6 +880,21 @@ identical text change. Only the actual LSP version belongs in each
 
 ### 5.5 Two-Stage Lexical Index & Sound Rename Model (`kagari-analyzer/src/lexical_index.rs`)
 
+[Document symbols](../crates/kagari-analyzer/src/ide/symbols.rs) come from
+the requested overlay, including incomplete declarations with a real name.
+Keep the name and selection separate from the detail. Only the document
+outline needs the authored signature, generics or field type. Omit comments
+and bodies. The lexical index and code lenses skip this formatting.
+
+[Import folds](../crates/kagari-analyzer/src/ide/structure/folding.rs)
+group consecutive complete declarations of equal visibility across one
+line break. Comments between declarations, blank lines, attributes and
+syntax errors interrupt the group. Delimited syntax ranges leave braces
+outside. For `lineFoldingOnly`, the [adapter](../crates/kagari-analyzer/src/handlers/symbols.rs)
+omits columns and leaves a final line visible when it contains text after
+the range. For example, folding `use a;` and `use b; fn start() {}` must
+keep `start` visible. Suppress an empty fold after this adjustment.
+
 ```rust
 #[derive(Debug, Clone)]
 pub(crate) struct OutlineSymbol {

@@ -6,7 +6,10 @@ use kagari_base::{
 };
 use kagari_source::{line_index::PositionEncoding, source::SourceFile};
 use kagari_syntax::{
-    ast::visit::{ElementRef, LexicalToken, NodeRef},
+    ast::{
+        item::VisibilityKind,
+        visit::{ElementRef, LexicalToken, NodeRef},
+    },
     kind::SyntaxKind,
     parser::Parse,
 };
@@ -17,20 +20,76 @@ pub(super) fn collect(parsed: &Parse, cancel: &CancellationToken) -> Result<Vec<
     let source = parsed.source();
     let mut folds = Vec::new();
     let module = parsed.module();
+    let mut imports: Option<ImportRun> = None;
+    // Syntax diagnostics are emitted at the parser cursor. Advance through
+    // them once, in the same physical order as the import declarations.
+    let mut errors = parsed
+        .diagnostics()
+        .iter()
+        .filter_map(|d| d.span)
+        .peekable();
     NodeRef::from(module.body()).visit(&mut |node| {
         if cancel.check().is_err() {
             return false;
+        }
+        if let NodeRef::UseDecl(item) = node {
+            let span = item.body_span();
+            // A missing terminator on the previous item can point at this
+            // item's first token. The previous item has no written semicolon.
+            while errors.next_if(|e| e.start <= span.start).is_some() {}
+            if item.data().terminator.as_ref().is_some()
+                && node.attributes().next().is_none()
+                && errors.peek().is_none_or(|e| e.start >= span.end)
+            {
+                let visibility = item.visibility();
+                if let Some(run) = &mut imports
+                    && run.visibility == visibility
+                    && adjacent(&source.text()[run.span.end..span.start])
+                {
+                    run.span.end = span.end;
+                    run.grouped = true;
+                } else {
+                    finish_imports(
+                        &mut folds,
+                        imports.replace(ImportRun {
+                            span,
+                            visibility,
+                            grouped: false,
+                        }),
+                    );
+                }
+            }
         }
         if let Some(fold) = syntax_fold(node) {
             push_multiline(source, &mut folds, fold);
         }
         true
     });
+    finish_imports(&mut folds, imports);
     collect_comments(parsed, &mut folds, cancel)?;
     folds.sort_unstable_by_key(|fold| (fold.span.start, Reverse(fold.span.end)));
     folds.dedup();
     cancel.check()?;
     Ok(folds)
+}
+
+struct ImportRun {
+    span: Span,
+    visibility: VisibilityKind,
+    grouped: bool,
+}
+
+fn adjacent(gap: &str) -> bool {
+    gap.trim().is_empty() && gap.bytes().filter(|&byte| byte == b'\n').count() == 1
+}
+
+fn finish_imports(folds: &mut Vec<Fold>, run: Option<ImportRun>) {
+    if let Some(run) = run.filter(|run| run.grouped) {
+        folds.push(Fold {
+            span: run.span,
+            kind: FoldKind::Imports,
+        });
+    }
 }
 
 fn syntax_fold(node: NodeRef<'_>) -> Option<Fold> {
@@ -111,7 +170,7 @@ fn collect_comments(
             {
                 if let Some(previous) = &mut run {
                     let gap = &text[previous.end..span.start];
-                    if gap.bytes().filter(|&byte| byte == b'\n').count() == 1 {
+                    if adjacent(gap) {
                         previous.end = span.end;
                         continue;
                     }

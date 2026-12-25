@@ -28,8 +28,9 @@ pub struct Fold {
     pub kind: FoldKind,
 }
 
-/// Returns multiline syntax bodies, match arms, grouped imports, and comments
-/// in source order. Delimited folds leave both braces outside their span.
+/// Returns multiline syntax bodies, match arms, imports and comments in
+/// source order. Adjacent complete imports of the same visibility form a
+/// fold. Delimited folds leave both braces outside their span.
 ///
 /// # Errors
 ///

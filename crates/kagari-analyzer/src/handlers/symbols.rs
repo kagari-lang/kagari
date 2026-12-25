@@ -19,7 +19,7 @@ pub(crate) fn document_symbols(
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
     let symbols =
-        symbols::document_symbols(input, cancel).map_err(|_| "document symbols cancelled")?;
+        symbols::document_symbols(input, true, cancel).map_err(|_| "document symbols cancelled")?;
     let response = symbols
         .into_iter()
         .map(|symbol| project_symbol(input, symbol, cancel))
@@ -29,13 +29,18 @@ pub(crate) fn document_symbols(
 
 pub(crate) fn folding_ranges(
     input: &SourceFile,
+    lines_only: bool,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
     let folds = structure::folding_ranges(input, cancel).map_err(|_| "folding ranges cancelled")?;
-    let response = folds
+    let mut response = folds
         .into_iter()
-        .map(|fold| project_fold(input, fold, cancel))
+        .filter_map(|fold| project_fold(input, fold, lines_only, cancel).transpose())
         .collect::<Result<Vec<_>, _>>()?;
+    if lines_only {
+        // A match arm and its block can become the same line interval.
+        response.dedup();
+    }
     serialize(response, cancel)
 }
 
@@ -79,7 +84,7 @@ fn project_symbol(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(DocumentSymbol {
         name: symbol.name,
-        detail: None,
+        detail: symbol.detail,
         kind: symbol_kind(symbol.kind),
         tags: None,
         deprecated: None,
@@ -109,22 +114,37 @@ pub(super) fn symbol_kind(kind: SymbolKind) -> LspKind {
 fn project_fold(
     input: &SourceFile,
     fold: Fold,
+    lines_only: bool,
     cancel: &CancellationToken,
-) -> Result<FoldingRange, String> {
+) -> Result<Option<FoldingRange>, String> {
     cancel.check().map_err(|_| "folding ranges cancelled")?;
     let range = project_range(input, fold.span)?;
-    Ok(FoldingRange {
+    let mut end_line = range.end.line;
+    // A line-only client hides the whole last line, including a closing
+    // delimiter, a following declaration or a comment outside this fold.
+    if lines_only
+        && input.text()[fold.span.end..]
+            .chars()
+            .take_while(|&ch| ch != '\n')
+            .any(|ch| !ch.is_whitespace())
+    {
+        end_line = end_line.saturating_sub(1);
+        if end_line <= range.start.line {
+            return Ok(None);
+        }
+    }
+    Ok(Some(FoldingRange {
         start_line: range.start.line,
-        start_character: Some(range.start.character),
-        end_line: range.end.line,
-        end_character: Some(range.end.character),
+        start_character: (!lines_only).then_some(range.start.character),
+        end_line,
+        end_character: (!lines_only).then_some(range.end.character),
         kind: Some(match fold.kind {
             FoldKind::Region => FoldingRangeKind::Region,
             FoldKind::Imports => FoldingRangeKind::Imports,
             FoldKind::Comment => FoldingRangeKind::Comment,
         }),
         collapsed_text: None,
-    })
+    }))
 }
 
 fn project_selection(
@@ -166,11 +186,41 @@ mod tests {
     };
 
     #[test]
+    fn line_only_folding_merges_the_arm_with_its_block() {
+        let text = include_str!("../../tests/fixtures/lsp/syntax-structure.kgr");
+        let input = SourceFile::new("memory://arms.kgr", text);
+        let start = text
+            .lines()
+            .position(|line| line.contains("_ => {"))
+            .unwrap() as u32;
+        let at_arm = |lines_only| {
+            let folds: Vec<FoldingRange> = from_value(
+                folding_ranges(&input, lines_only, &CancellationToken::default()).unwrap(),
+            )
+            .unwrap();
+            folds
+                .into_iter()
+                .filter(|fold| fold.start_line == start)
+                .collect::<Vec<_>>()
+        };
+        let exact = at_arm(false);
+        assert_eq!(exact.len(), 2);
+        assert_ne!(exact[0].start_character, exact[1].start_character);
+        let lines = at_arm(true);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].end_line, start + 1);
+    }
+
+    #[test]
     fn syntax_adapters_project_utf16_coordinates_from_the_same_snapshot() {
         // CRLF and a supplementary character distinguish line and column encodings.
         let input = SourceFile::new(
             "memory://utf16.kgr",
-            "fn read() /* 中😀 */ {\r\n    /* 中😀 */ call((value))\r\n}\r\n",
+            concat!(
+                "fn read() /* 中😀 */ {\r\n    /* 中😀 */ call((value))\r\n}\r\n",
+                "impl /* 中😀 */ Shape<i32> { fn scale<U>(self, value: /* note */ U) -> U { value } }\r\n",
+                "/* 中😀 */ use a;\r\nuse b; fn visible() {}\r\n"
+            ),
         );
         let cancel = CancellationToken::default();
         let symbols: Vec<DocumentSymbol> =
@@ -181,10 +231,21 @@ mod tests {
             Range::new(Position::new(0, 3), Position::new(0, 7))
         );
         assert_eq!(symbols[0].range.end, Position::new(2, 1));
+        let implementation = &symbols[1];
+        assert_eq!(implementation.name, "impl Shape<i32>");
+        assert_eq!(
+            implementation.selection_range,
+            Range::new(Position::new(3, 15), Position::new(3, 25))
+        );
+        let methods = implementation.children.as_ref().unwrap();
+        assert_eq!(
+            methods[0].detail.as_deref(),
+            Some("fn<U>(self, value: U) -> U")
+        );
 
         let folds: Vec<FoldingRange> =
-            from_value(folding_ranges(&input, &cancel).unwrap()).unwrap();
-        assert_eq!(folds.len(), 1);
+            from_value(folding_ranges(&input, false, &cancel).unwrap()).unwrap();
+        assert_eq!(folds.len(), 2);
         assert_eq!(folds[0].kind, Some(FoldingRangeKind::Region));
         assert_eq!(
             (folds[0].start_line, folds[0].start_character),
@@ -192,7 +253,23 @@ mod tests {
         );
         assert_eq!((folds[0].end_line, folds[0].end_character), (2, Some(0)));
 
-        let positions = vec![Position::new(1, 22), Position::new(3, 0)];
+        assert_eq!(folds[1].kind, Some(FoldingRangeKind::Imports));
+        assert_eq!(
+            (folds[1].start_line, folds[1].start_character),
+            (4, Some(10))
+        );
+        assert_eq!((folds[1].end_line, folds[1].end_character), (5, Some(6)));
+        let lines: Vec<FoldingRange> =
+            from_value(folding_ranges(&input, true, &cancel).unwrap()).unwrap();
+        // Keep the closing brace and the declaration after the second import visible.
+        assert_eq!(lines.len(), 1);
+        assert_eq!((lines[0].start_line, lines[0].end_line), (0, 1));
+        assert_eq!(
+            (lines[0].start_character, lines[0].end_character),
+            (None, None)
+        );
+
+        let positions = vec![Position::new(1, 22), Position::new(6, 0)];
         let selections: Vec<SelectionRange> =
             from_value(selection_ranges(&input, positions, &cancel).unwrap()).unwrap();
         assert_eq!(selections.len(), 2);
@@ -206,7 +283,7 @@ mod tests {
         );
         assert_eq!(
             selections[1].range,
-            Range::new(Position::new(0, 0), Position::new(3, 0))
+            Range::new(Position::new(0, 0), Position::new(6, 0))
         );
         assert!(selections[1].parent.is_none());
         assert_eq!(

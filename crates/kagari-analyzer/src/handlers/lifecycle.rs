@@ -43,6 +43,7 @@ pub(crate) struct ClientFeatures {
     pub(crate) document_changes: bool,
     pub(crate) inlay_edit: bool,
     pub(crate) unused_tag: bool,
+    pub(crate) line_folding_only: bool,
     pub(crate) refresh_inlay_hints: bool,
     pub(crate) refresh_code_lenses: bool,
 }
@@ -89,6 +90,9 @@ impl ClientFeatures {
                 .and_then(|text| text.publish_diagnostics.as_ref())
                 .and_then(|diagnostics| diagnostics.tag_support.as_ref())
                 .is_some_and(|tags| tags.value_set.contains(&DiagnosticTag::UNNECESSARY)),
+            line_folding_only: text
+                .and_then(|text| text.folding_range.as_ref())
+                .is_some_and(|cap| cap.line_folding_only == Some(true)),
             inlay_edit: text
                 .and_then(|text| text.inlay_hint.as_ref())
                 .and_then(|hint| hint.resolve_support.as_ref())

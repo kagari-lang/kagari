@@ -411,7 +411,9 @@ impl DocumentRequest {
                 code_actions::resolve(input, request, *action, cancel)
             }
             Self::Symbols(_) => symbols::document_symbols(input, cancel),
-            Self::Folding(_) => symbols::folding_ranges(input, cancel),
+            Self::Folding(_) => {
+                symbols::folding_ranges(input, request.client.line_folding_only, cancel)
+            }
             Self::Selection(params) => symbols::selection_ranges(input, params.positions, cancel),
             Self::Formatting(params) => {
                 let options = request
