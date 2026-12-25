@@ -452,6 +452,58 @@ fn rename_respects_type_parameters_at_bare_type_sites() {
 }
 
 #[test]
+fn rename_follows_trait_paths_and_module_constants_in_range_patterns() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-paths.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, name, |_| true, &cancel)
+            .unwrap()
+    };
+    let positions = |word: &str| {
+        INPUT
+            .match_indices(word)
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let check = |word: &str, expected: &[usize]| {
+        let plan = rename(*expected.last().unwrap(), Some("updated")).unwrap();
+        let ranges = plan
+            .changes
+            .iter()
+            .map(|site| site.range)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ranges,
+            expected
+                .iter()
+                .map(|&at| Span::new(at, at + word.len()))
+                .collect::<Vec<_>>(),
+            "{word}"
+        );
+    };
+    for name in ["policy", "Bounds", "START"] {
+        check(name, &positions(name));
+    }
+    // The parameter shadows ordinary reads of LOW, but not range endpoints.
+    let [constant, import, param, read, lower] = positions("LOW")[..] else {
+        panic!("expected five LOW sites");
+    };
+    check("LOW", &[constant, import, lower]);
+    check("LOW", &[param, read]);
+
+    for offset in positions("Item").into_iter().chain(positions("BOTTOM")) {
+        assert!(rename(offset, None).is_none());
+        assert!(rename(offset, Some("updated")).is_none());
+    }
+}
+
+#[test]
 fn generic_receivers_follow_checked_members_even_after_projection_normalization() {
     const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-types.kgr");
     let cancel = CancellationToken::default();

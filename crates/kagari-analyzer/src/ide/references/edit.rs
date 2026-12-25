@@ -14,7 +14,11 @@ use crate::{
     },
     sites::generics::{self, GenericScopes},
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
+};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
@@ -70,15 +74,8 @@ impl WorkspaceQueries<'_> {
                 return Ok(None);
             }
             if let Symbol::Declaration(DeclarationId::Definition(id)) = &target.symbol
-                && id.kind() == Some(DefinitionKind::Method)
-                && id.parent().is_some_and(|parent| {
-                    matches!(
-                        parent.kind(),
-                        Some(DefinitionKind::Trait | DefinitionKind::Impl)
-                    )
-                })
+                && !self.can_rename_member(id)
             {
-                // Method names can participate in a trait contract across receiver types.
                 return Ok(None);
             }
         }
@@ -95,6 +92,33 @@ impl WorkspaceQueries<'_> {
             &target.name
         };
         self.rename_target(&target, name, new_name, editable, cancel)
+    }
+
+    // A single member edit cannot update a trait contract across implementations,
+    // associated type bindings and projections. Inherent constants are independent.
+    fn can_rename_member(&self, id: &DefinitionId) -> bool {
+        let Some(parent) = id.parent() else {
+            return true;
+        };
+        if !matches!(
+            parent.kind(),
+            Some(DefinitionKind::Trait | DefinitionKind::Impl)
+        ) {
+            return true;
+        }
+        match id.kind() {
+            Some(DefinitionKind::Method | DefinitionKind::AssociatedType) => false,
+            Some(DefinitionKind::Const) => self.owners.iter().all(|view| {
+                let Some(module) = view.module_by_identity(parent.module()) else {
+                    return false;
+                };
+                module
+                    .declarations()
+                    .impl_target(parent)
+                    .is_some_and(|slot| module.items().impls[slot.index()].trait_ref.is_none())
+            }),
+            _ => true,
+        }
     }
 
     /// Plans the source side of renaming a physical non-root module in place.

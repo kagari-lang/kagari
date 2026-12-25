@@ -9,7 +9,7 @@ use kagari_hir::{
     hir::{
         expr::{ExprKind, ExprPath},
         path::PathNames,
-        pattern::PatternKind,
+        pattern::{PatternBound, PatternKind},
         place::PlaceKind,
     },
     imports::{
@@ -207,6 +207,20 @@ fn body_hits(
                         &[nodes.local_span(local)],
                         selected_value(path, variant),
                     )?;
+                }
+            }
+            PatternKind::Range { start, end, .. } => {
+                for (bound, span) in [start, end].into_iter().zip(sites.range_bound_spans(id)) {
+                    if let (PatternBound::Path(path), Some(span)) = (bound, span)
+                        && at_offset(span, offset)
+                        && let Some(constant) = names.pattern_bound_const(path)
+                    {
+                        record(
+                            path,
+                            &[span],
+                            selected_value(path, &ResolvedName::Const(constant)),
+                        )?;
+                    }
                 }
             }
             PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => {

@@ -20,7 +20,7 @@ use kagari_syntax::ast::{
     item::UseTree,
     misc::{Name, Path},
     module::ModuleSyntax,
-    views::TypeView,
+    views::{PatternBoundView, TypeView},
     visit::NodeRef,
 };
 use std::collections::HashMap;
@@ -48,6 +48,7 @@ pub(crate) struct SourceSites<'a> {
     generic_receivers: HashMap<usize, GenericParamId>,
     types: HashMap<(usize, usize), TypeSite>,
     patterns: HashMap<(usize, usize), Vec<Span>>,
+    range_bounds: HashMap<(usize, usize), [Option<Span>; 2]>,
     pub(crate) imports: Vec<Vec<(usize, Span)>>,
 }
 
@@ -108,6 +109,7 @@ impl<'a> SourceSites<'a> {
             generic_receivers: HashMap::new(),
             types: HashMap::new(),
             patterns: HashMap::new(),
+            range_bounds: HashMap::new(),
             imports: Vec::new(),
         };
         let mut receivers = lowered
@@ -230,6 +232,15 @@ impl<'a> SourceSites<'a> {
                         sites
                             .patterns
                             .insert(key(pattern.body_span()), path_spans(path));
+                    } else if let Some(bounds) = pattern.range_bounds() {
+                        // Keep left and right in place even for `0..=MAX` or a missing end.
+                        let spans = bounds.map(|bound| match bound {
+                            Some(PatternBoundView::Path(path)) => Some(path.body_span()),
+                            _ => None,
+                        });
+                        if spans.iter().any(Option::is_some) {
+                            sites.range_bounds.insert(key(pattern.body_span()), spans);
+                        }
                     }
                 }
                 NodeRef::Type(ty) => {
@@ -249,13 +260,7 @@ impl<'a> SourceSites<'a> {
                 NodeRef::TraitRef(reference) => {
                     sites.types.insert(
                         key(reference.body_span()),
-                        TypeSite {
-                            name: reference
-                                .path()
-                                .and_then(|path| path.terminal())
-                                .map(|name| name.body_span()),
-                            ..Default::default()
-                        },
+                        type_site(reference.path(), None),
                     );
                 }
                 _ => {}
@@ -349,6 +354,13 @@ impl<'a> SourceSites<'a> {
         self.patterns
             .get(&key(self.lowered.module.pattern_span(id)))
             .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn range_bound_spans(&self, id: PatternId) -> [Option<Span>; 2] {
+        self.range_bounds
+            .get(&key(self.lowered.module.pattern_span(id)))
+            .copied()
+            .unwrap_or_default()
     }
 
     pub(crate) fn type_name_span(&self, id: TypeRefId) -> Option<Span> {

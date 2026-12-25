@@ -3,7 +3,6 @@
 //! name resolution supplies identities while this stage validates type compatibility.
 
 use crate::{
-    resolver::resolved::{ResolvedName, project_name},
     typeck::{BodyTypeEnv, body::BodyChecker, queries::SemaQueries, scalar::ScalarValue},
     typed_imports::types::aliases::{CanonicalAlias, resolved_alias},
 };
@@ -19,7 +18,6 @@ use kagari_hir::{
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
-    names::NameNamespace,
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -422,21 +420,10 @@ impl<'a> BodyChecker<'a> {
             PatternBound::Literal(literal) => {
                 ScalarValue::parse_expected(&literal.value, None, literal.negative).ok()
             }
-            PatternBound::Path(path) => path.single_name().and_then(|name| {
-                let target = self
-                    .declarations
-                    .names()
-                    .lookup(name, NameNamespace::Value)?
-                    .target()?;
-                match project_name(
-                    &self.names.catalog,
-                    &target,
-                    self.declarations.names().source_unit(),
-                )? {
-                    ResolvedName::Const(id) => self.queries().local_constant(id).cloned(),
-                    _ => None,
-                }
-            }),
+            PatternBound::Path(path) => self
+                .names
+                .pattern_bound_const(path)
+                .and_then(|id| self.queries().local_constant(id).cloned()),
             PatternBound::NonPlainPath(_) | PatternBound::Missing => None,
         };
         if value.is_none() {

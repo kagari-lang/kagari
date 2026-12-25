@@ -1245,6 +1245,35 @@ All other diagnostics retained their ranges. The 212 pattern and 26
 qualified completion probes passed, alongside structure, formatting,
 workspace Clippy and diff checks. Full-workspace tests remain in CI.
 
+**LSP18 · Trait references and scalar range bounds.** Final independent
+reviews broke valid programs by renaming `policy` in
+`impl policy::Limit for Row`, an imported alias in a bound, and a constant
+in `LOW..=START`. A trait path kept only its terminal span. The two range
+endpoints had checked values but no navigation sites. Reuse the type
+projection for the entire trait reference and the current module's
+[range constant lookup](../crates/kagari-sema/src/resolver/resolved.rs)
+for both checking and navigation. Preserve the left and right positions
+and import routes, including an alias for a local constant. A parameter
+called `LOW` still owns ordinary reads. This requires no second parse,
+new persistent reference table or change to the scalar rules.
+
+The pinned rust-analyzer [rename implementation](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-db/src/rename.rs#L395-L408)
+maps an implementation member to its trait declaration before collecting
+usages. Kagari cannot yet coordinate the contract with all implementing
+items, equalities and projections. Decline preparation and rename for
+associated types and trait constants. Preserve independent inherent
+constant edits and the existing method policy.
+
+The two reviewers exchanged and reproduced the counterexamples. On the
+patched server 78 valid positions had the expected edits and references,
+34 applied edits kept the program clean and eight contract positions
+declined both requests. Five damaged range patterns retained their
+previous errors. The [fixture](../crates/kagari-analyzer/tests/fixtures/lsp/refactor/rename-paths.kgr)
+distinguishes the bound from the parameter and the alias from its target.
+The fixture format check, 16 analyzer library, four protocol and three
+Sema tests, structure, workspace formatting, Clippy and diff checks passed.
+The full test and platform matrices remain with CI.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,
