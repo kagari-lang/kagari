@@ -8,6 +8,7 @@ use super::{
 use crate::{
     file::{BindingScope, FileQueries, SelectedBody},
     methods::method_detail,
+    sites::generics::{starts_generic_scope, type_parameters},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -37,7 +38,7 @@ use kagari_sema::{
     },
     types::TypeSubstitution,
 };
-use kagari_syntax::ast::{borrow::Ast, misc::GenericParamList, ty::QualifiedType, visit::NodeRef};
+use kagari_syntax::ast::{borrow::Ast, ty::QualifiedType, visit::NodeRef};
 use kagari_types::{
     names::NameNamespace,
     scalar::BuiltinType,
@@ -208,17 +209,10 @@ fn value_keywords(
     }
 }
 
-/// A named local function owns its own generic environment. A method,
-/// unlike a local function, also sees its trait or impl parameters.
 fn generic_scope<'a, 's>(enclosing: &'s [NodeRef<'a>]) -> &'s [NodeRef<'a>] {
     let first = enclosing
         .iter()
-        .rposition(|node| {
-            matches!(
-                node,
-                NodeRef::ModuleBody(_) | NodeRef::FnDef(_) | NodeRef::StaticDef(_)
-            )
-        })
+        .rposition(|node| starts_generic_scope(*node))
         .unwrap_or(0);
     &enclosing[first..]
 }
@@ -261,21 +255,6 @@ fn generic_parameters(
         }
     }
     Ok(())
-}
-
-fn type_parameters(node: NodeRef<'_>) -> Option<Ast<'_, GenericParamList>> {
-    match node {
-        NodeRef::FnDef(node) => node.generic_params(),
-        NodeRef::MethodDef(node) => node.generic_params(),
-        NodeRef::StructDef(node) => node.generic_params(),
-        NodeRef::EnumDef(node) => node.generic_params(),
-        NodeRef::TraitDef(node) => node.generic_params(),
-        NodeRef::ImplBlock(node) => node.generic_params(),
-        NodeRef::TypeAlias(node) => node.generic_params(),
-        NodeRef::NativeTypeDef(node) => node.generic_params(),
-        NodeRef::AssociatedType(node) => node.generic_params(),
-        _ => None,
-    }
 }
 
 pub(super) fn in_path(

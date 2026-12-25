@@ -368,6 +368,98 @@ fn alternative_patterns_share_one_identity_and_protect_shorthand_fields() {
 }
 
 #[test]
+fn rename_respects_type_parameters_at_bare_type_sites() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-types.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let rename = |offset, replacement| {
+        queries
+            .rename(file, offset, Some(replacement), |_| true, &cancel)
+            .unwrap()
+    };
+    let user = INPUT.find("User").unwrap();
+    let outer = INPUT.find("impl<T>").unwrap() + "impl<".len();
+    let method = INPUT.find("U>").unwrap();
+    let param = INPUT.find("V:").unwrap();
+    assert!(rename(user, "T").is_none());
+    assert!(rename(user, "i32").is_none());
+    assert!(rename(outer, "U").is_none());
+    assert!(rename(method, "T").is_none());
+    assert!(rename(param, "W").is_none());
+    assert!(rename(param, "i32").is_none());
+    assert!(rename(INPUT.find("Bound").unwrap(), "V").is_none());
+
+    // keep's T cannot capture a qualified name or a type in a named local function.
+    let sites = INPUT
+        .match_indices("Stable")
+        .map(|(offset, _)| offset)
+        .collect::<Vec<_>>();
+    let plan = rename(sites[0], "T").unwrap();
+    assert_eq!(
+        plan.changes
+            .iter()
+            .map(|site| site.range.start)
+            .collect::<Vec<_>>(),
+        sites
+    );
+    assert_eq!(rename(method, "V").unwrap().changes.len(), 2);
+}
+
+#[test]
+fn generic_receivers_follow_checked_members_even_after_projection_normalization() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-types.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let rename = |offset, replacement| {
+        queries
+            .rename(file, offset, Some(replacement), |_| true, &cancel)
+            .unwrap()
+    };
+    let positions = INPUT
+        .match_indices('P')
+        .map(|(start, _)| start)
+        .collect::<Vec<_>>();
+    assert_eq!(positions.len(), 5);
+    for &prefix in &positions[2..] {
+        let definition = views[0]
+            .queries()
+            .definition_at(file, prefix, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(definition.origin.range.start, positions[0]);
+    }
+    let edits = rename(positions[3], "R").unwrap().changes;
+    assert_eq!(
+        edits
+            .iter()
+            .map(|site| site.range.start)
+            .collect::<Vec<_>>(),
+        positions
+    );
+    // Owner::LIMIT would move from a concrete constant to the trait contract.
+    assert!(rename(INPUT.find("Owner").unwrap(), "P").is_none());
+
+    // A real module shadows the parameter for this ordinary type lookup.
+    let real = INPUT.find("Real>").unwrap();
+    let changes = rename(real, "R").unwrap().changes;
+    assert_eq!(
+        changes
+            .iter()
+            .map(|site| site.range.start)
+            .collect::<Vec<_>>(),
+        [real, INPUT.find("Real,").unwrap()]
+    );
+}
+
+#[test]
 fn rename_checks_changed_imports_and_globs_without_analyzing_untouched_bodies() {
     const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-imports.kgr");
     let cancel = CancellationToken::default();

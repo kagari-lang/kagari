@@ -1011,6 +1011,19 @@ edit, verify the symbol in the relevant consumer views.
     - Renaming the local alias `damage` rewrites only the alias binding and its
       uses, leaving `calculate` untouched. Determine the alias's visibility
       in each consumer's own projection of a shared file.
+    - On a bare type path, a generic binder or a scalar type can take
+      precedence over the edited declaration. Check the whole path
+      against each edit. Share [generic scope boundaries](../crates/kagari-analyzer/src/sites/generics.rs)
+      with completion. Keep the enclosing trait or impl for a method.
+      A named local function starts afresh. Do not treat the terminal of
+      `crate::User` as a bare type or a value call as a type reference.
+      In `T::Output`, `T::LIMIT` and `T::make()`, a two-part path may
+      select a generic receiver. Verify the checked associated type,
+      constant receiver or static trait call before assigning the prefix
+      to its binder. This survives a projection normalized to a concrete
+      type. An ordinary module with the same name retains its own uses.
+      A type rename can be declined when an existing static method would
+      still resolve despite a same-named generic parameter.
     - [Body provenance](../crates/kagari-analyzer/src/navigation.rs)
       checks value paths against the resolver at expressions, assignment
       roots and variant patterns. A bare pattern can be a variant or

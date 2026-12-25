@@ -1,0 +1,55 @@
+struct User {}
+
+struct Stable {}
+
+trait Bound {
+    type Output;
+
+    const LIMIT: i32;
+
+    fn read(self) -> Self::Output;
+
+    fn fallback() -> i32 {
+        3
+    }
+}
+
+struct Owner {}
+
+impl crate::Owner {
+    pub const LIMIT: i32 = 10;
+}
+
+fn read<P: Bound<Output = i32>>(p: P) -> P::Output {
+    p.read() + P::LIMIT + P::fallback() + Owner::LIMIT
+}
+
+mod Real {
+    pub struct Output {}
+}
+
+fn shadow<Real>(p: Real, other: Real::Output) -> Real::Output {
+    other
+}
+
+struct Wrap<T> {
+    val item: T,
+}
+
+impl<T> Wrap<T> {
+    fn convert<U>(self, x: T, y: U, user: User) -> T {
+        x
+    }
+}
+
+fn pair<V: Bound, W>(x: V, y: W, n: i32) -> V {
+    x
+}
+
+fn keep<T>(x: crate::Stable, y: T) -> crate::Stable {
+    fn local(z: Stable) -> Stable {
+        z
+    }
+
+    local(x)
+}

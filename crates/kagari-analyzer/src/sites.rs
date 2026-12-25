@@ -1,12 +1,15 @@
 //! Query-local reference sites projected from the exact retained syntax and HIR origins.
 
+pub(crate) mod generics;
+
+use self::generics::GenericScopes;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };
 use kagari_hir::{
     hir::{
-        ids::{ExprId, PatternId, PlaceId, TypeRefId},
+        ids::{ExprId, GenericParamId, PatternId, PlaceId, TypeRefId},
         pattern::PatternKind,
     },
     lower::LoweredModule,
@@ -42,6 +45,7 @@ struct TypeSite {
 pub(crate) struct SourceSites<'a> {
     lowered: &'a LoweredModule,
     expressions: HashMap<(usize, usize), ExpressionSite>,
+    generic_receivers: HashMap<usize, GenericParamId>,
     types: HashMap<(usize, usize), TypeSite>,
     patterns: HashMap<(usize, usize), Vec<Span>>,
     pub(crate) imports: Vec<Vec<(usize, Span)>>,
@@ -101,10 +105,17 @@ impl<'a> SourceSites<'a> {
         let mut sites = Self {
             lowered,
             expressions: HashMap::new(),
+            generic_receivers: HashMap::new(),
             types: HashMap::new(),
             patterns: HashMap::new(),
             imports: Vec::new(),
         };
+        let mut receivers = lowered
+            .module
+            .headers
+            .generic_parameter_ids()
+            .next()
+            .map(|_| GenericScopes::default());
         syntax.visit_owned(&mut |node| {
             if cancel.check().is_err() {
                 return false;
@@ -120,6 +131,11 @@ impl<'a> SourceSites<'a> {
                 if offset < span.start || span.end < offset {
                     return false;
                 }
+            }
+            if let Some(receivers) = &mut receivers
+                && receivers.visit(node, &mut sites, cancel).is_err()
+            {
+                return false;
             }
             match node {
                 NodeRef::FieldExpr(field) => {

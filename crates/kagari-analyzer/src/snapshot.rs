@@ -315,9 +315,13 @@ impl<'a> SnapshotQueries<'a> {
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<CursorTarget<'a>>, AnalysisError> {
-        if let Some(Some(ResolvedTypeTarget::AssociatedType(member))) =
-            type_reference_target_at(module.lowered(), sites, table, offset)
-        {
+        if let Some(Some(ResolvedTypeTarget::AssociatedType(member))) = type_reference_target_at(
+            module.lowered(),
+            sites,
+            table,
+            module.declarations(),
+            offset,
+        ) {
             let Some(node) = self.analysis.module_graph().node(member.module()) else {
                 return Ok(None);
             };

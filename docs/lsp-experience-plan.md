@@ -1072,6 +1072,38 @@ diagnostics and targets. Two Sema, nine library and three protocol
 tests passed, as did 244 additional stdio requests, fixture checks,
 structure, workspace formatting, Clippy and diff checks.
 
+**LSP18 · Type parameter capture.** Compare rust-analyzer's
+[rename visitor](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/hir/src/semantics.rs#L784-L813).
+It starts at the owning expression for a local. Kagari also needs
+header sites. In `fn wrap<T>(a: User) -> User { a }`, renaming
+`User` to `T` silently retargeted both types to the parameter. A
+sibling binder or `i32` can produce similar captures. Follow
+[type lookup](../crates/kagari-sema/src/typeck/ty.rs) for unqualified
+paths and share generic ownership with completion. During the existing
+shorthand walk, check the proposed name only inside scopes containing an
+edit. Keep explicit paths and named local function boundaries. Index a
+parameter list lazily on first lookup within that syntax traversal, then
+release it on leaving its owner. Reuse that projection for navigation.
+Confirm a candidate head of `P::member` using the selected operation.
+This covers associated types normalized by equalities, static trait
+calls and constants. In the opposite direction, renaming `Y` to `T`
+silently redirected `Y::LIMIT` from 10 to the bound's value of 3. Decline
+potential captures, even if an inherent method could still resolve.
+
+The independent review checked 213 cursor positions in 67 scenarios
+including same-named modules, projections, closures and shadowing.
+Of 142 additional renames, 100 succeeded, 38 unsafe rewrites and four
+potentially safe inherent method cases were declined. Structure, workspace
+formatting, Clippy and diff checks passed. The focused completion and
+reference suite (47 passed, one failure) exposed a separate regression.
+
+**LSP18 · Local static completion follow-up.** Reproduce with
+`cargo test --locked -p kagari-analyzer --lib recovered_scopes_keep_the_declaration_visible_before_the_edit`.
+In `static val foo:i32 = $0 0;`, LSP18's nested signature isolation at
+`b84f11346` classified the `=` anchor as part of a header, so completion
+lost `foo`. The typed prefix still works. Keep the signature boundary
+for navigation and restore the static's initializer scope at the gap.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,

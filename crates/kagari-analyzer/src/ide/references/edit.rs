@@ -9,6 +9,7 @@ use super::{
 use crate::{
     file::FileQueries,
     ide::highlight::occurrences::{Occurrences, Symbol},
+    sites::generics::{self, GenericScopes},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
 use kagari_sema::{
@@ -20,8 +21,12 @@ use kagari_source::{
     identity::{FileId, FileSpan},
     source::SourceFile,
 };
-use kagari_syntax::{ast::visit::NodeRef, lexer::lex, token::TokenKind};
-use kagari_types::names::NameNamespace;
+use kagari_syntax::{
+    ast::{views::TypeView, visit::NodeRef},
+    lexer::lex,
+    token::TokenKind,
+};
+use kagari_types::{names::NameNamespace, scalar::BuiltinType, surface::builtin_type};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 type EditSet = BTreeMap<(FileId, usize, usize), FileSpan>;
@@ -211,7 +216,14 @@ impl WorkspaceQueries<'_> {
                             return Ok(());
                         }
                     }
-                    if touches_shorthand(module, document, &matches, cancel)? {
+                    if collides_with_syntax(
+                        module,
+                        document,
+                        &matches,
+                        symbol,
+                        replacement,
+                        cancel,
+                    )? {
                         rejected = true;
                         return Ok(());
                     }
@@ -464,13 +476,39 @@ fn shorthand(node: NodeRef<'_>) -> Option<Span> {
     }
 }
 
-fn touches_shorthand(
+/// Match the whole path to an edit. A qualified type such as crate::Item
+/// cannot resolve to a generic parameter or a builtin after the rename.
+fn type_spelling(node: NodeRef<'_>, symbol: &Symbol) -> Option<Span> {
+    let path = match node {
+        // In Type::VALUE the receiver is itself a bare type. A
+        // module qualifier does not use the generic environment.
+        NodeRef::Path(_) if !matches!(symbol, Symbol::Namespace(_)) => {
+            return Some(generics::receiver(node)?.body_span());
+        }
+        NodeRef::GenericParam(param) => return Some(param.name()?.body_span()),
+        NodeRef::TraitRef(reference) => reference.path()?,
+        NodeRef::Type(ty) => match ty.view() {
+            TypeView::Named(path) => path,
+            TypeView::Applied(applied) => applied.path()?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(path.body_span())
+}
+
+fn collides_with_syntax(
     module: ModuleView<'_>,
     document: &SourceFile,
     edits: &EditSet,
+    symbol: &Symbol,
+    replacement: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<bool, AnalysisError> {
     let mut found = false;
+    let builtin =
+        matches!(replacement.and_then(builtin_type), Some(ty) if ty != BuiltinType::String);
+    let mut scopes = GenericScopes::default();
     module.syntax().visit_owned(&mut |node| {
         if found || cancel.check().is_err() {
             return false;
@@ -483,7 +521,19 @@ fn touches_shorthand(
         {
             return false;
         }
-        found = shorthand(node).is_some();
+        if shorthand(node).is_some() {
+            found = true;
+            return false;
+        }
+        let Some(name) = replacement else {
+            return true;
+        };
+        scopes.enter(node);
+        if let Some(site) = type_spelling(node, symbol)
+            && edits.contains_key(&(document.id(), site.start, site.end))
+        {
+            found = builtin || !matches!(scopes.binding(site.start, name, cancel), Ok(None));
+        }
         !found
     });
     cancel.check()?;

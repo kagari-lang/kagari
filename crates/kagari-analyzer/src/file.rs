@@ -414,6 +414,16 @@ impl<'a> FileQueries<'a> {
             .nodes
             .expressions()
             .filter_map(|(id, expr)| {
+                if let Some((span, binder)) = sites.generic_expr_receiver(
+                    id,
+                    &expr.kind,
+                    facts.typed.type_table(),
+                    facts.declarations,
+                ) && span.start <= offset
+                    && offset < span.end
+                {
+                    return Some((span, binder));
+                }
                 let span = match &expr.kind {
                     ExprKind::Field { .. }
                     | ExprKind::Name { .. }
@@ -630,7 +640,7 @@ pub(crate) fn type_reference_at<'a>(
     declarations: &'a Declarations,
     offset: usize,
 ) -> Option<Option<&'a Declaration>> {
-    type_reference_target_at(lowered, sites, table, offset).map(|target| {
+    type_reference_target_at(lowered, sites, table, declarations, offset).map(|target| {
         target.and_then(|target| match target {
             ResolvedTypeTarget::Source(id) => declarations
                 .get(&DeclarationId::Definition(id.clone()))
@@ -654,6 +664,7 @@ pub(crate) fn type_reference_target_at(
     lowered: &LoweredModule,
     sites: &SourceSites<'_>,
     table: &impl TypeReferenceFacts,
+    declarations: &Declarations,
     offset: usize,
 ) -> Option<Option<ResolvedTypeTarget>> {
     let (type_id, _) = lowered
@@ -663,7 +674,19 @@ pub(crate) fn type_reference_target_at(
         .filter(|(_, span)| span.start <= offset && offset < span.end)
         .min_by_key(|(_, span)| span.end - span.start)?;
     let resolved = table.type_ref(type_id)?;
-
+    if let Some((span, binder)) = resolved
+        .target
+        .as_ref()
+        .and_then(|target| sites.generic_type_receiver(type_id, target, declarations))
+        && span.start <= offset
+        && offset < span.end
+        && let DeclarationId::GenericParameter { owner, position } = &binder.id
+    {
+        return Some(Some(ResolvedTypeTarget::Generic {
+            owner: owner.clone(),
+            position: *position,
+        }));
+    }
     let target = sites
         .type_name_span(type_id)
         .filter(|span| span.start <= offset && offset < span.end)

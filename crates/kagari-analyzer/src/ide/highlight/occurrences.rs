@@ -209,6 +209,16 @@ impl Projection<'_> {
             let Some(target) = types.type_ref(id).and_then(|ty| ty.target.as_ref()) else {
                 continue;
             };
+            if let Some((span, binder)) =
+                self.sites
+                    .generic_type_receiver(id, target, &facts.declarations)
+            {
+                self.push(
+                    Some(Symbol::Declaration(binder.id.clone())),
+                    Some(span),
+                    OccurrenceKind::Text,
+                );
+            }
             let symbol = match target {
                 ResolvedTypeTarget::Source(id) | ResolvedTypeTarget::AssociatedType(id) => {
                     Symbol::definition(id)
@@ -234,6 +244,16 @@ impl Projection<'_> {
         let types = facts.typed.type_table();
         for (id, expr) in facts.lowered.module.nodes.expressions() {
             cancel.check()?;
+            if let Some((span, binder)) =
+                self.sites
+                    .generic_expr_receiver(id, &expr.kind, types, &facts.declarations)
+            {
+                self.push(
+                    Some(Symbol::Declaration(binder.id.clone())),
+                    Some(span),
+                    OccurrenceKind::Text,
+                );
+            }
             let span = self.sites.expr_reference_span(id);
             match expr.kind {
                 ExprKind::Name { .. } => {
