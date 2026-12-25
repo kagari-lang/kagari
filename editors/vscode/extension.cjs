@@ -87,14 +87,21 @@ async function resolveCompletionItem(item, token, next) {
 async function startClient(output, files) {
   await stopClient();
   const options = serverOptions(vscode.workspace.getConfiguration('kagari'));
-  client = new KagariLanguageClient('kagari', 'Kagari', options, {
+  const next = new KagariLanguageClient('kagari', 'Kagari', options, {
     documentSelector: [{ scheme: 'file', language: 'kagari' }, { scheme: 'untitled', language: 'kagari' }],
     synchronize: { fileEvents: files },
     middleware: { provideCompletionItem, resolveCompletionItem },
     outputChannel: output,
     revealOutputChannelOn: RevealOutputChannelOn.Never,
   });
-  await client.start();
+  try {
+    await next.start();
+  } catch (error) {
+    // A failed spawn creates diagnostics but has no connection to stop.
+    next.diagnostics?.dispose();
+    throw error;
+  }
+  client = next;
   await sendSettings();
 }
 
@@ -123,7 +130,7 @@ function activate(context) {
   const files = vscode.workspace.createFileSystemWatcher('**/{*.kgr,Kagari.toml,Kagari.lock}');
   const update = (restart) => {
     pending = pending.then(() => restart ? startClient(output, files) : sendSettings()).catch((error) => {
-      output.appendLine(`Kagari language server: ${error.message}`);
+      output.appendLine(`Kagari language server: ${error?.message ?? error}`);
     });
     return pending;
   };

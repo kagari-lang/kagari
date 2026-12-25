@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
-**In progress.** LSP10 through LSP15 have completed independent review.
-LSP16 is next. The first milestone is a complete
+**In progress.** LSP10 through LSP16 have completed independent review.
+LSP17 starts with binding identity and rename. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -709,6 +709,45 @@ second binding leaves E0307. Check indexed physical-file selection in LSP18.
 Editor unit tests passed (26 VS Code and 34 Zed, optional WASM build skipped).
 Final focused tests passed (3 library, 5 server and 1 Sema), as did fixture
 formatting, structure, workspace fmt and Clippy, and diff checks.
+
+**LSP16 · Editing, formatting and activation.** Follow the host boundary
+in rust-analyzer's [editor rules](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/editors/code/src/config.ts#L156-L227)
+and the Zed 1.33 [pair and override configuration](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/language_core/src/language_config.rs)
+and [syntax indentation](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/language/src/buffer.rs#L3542-L3616).
+Use existing editor settings and syntax queries. No keystroke RPC.
+Remove the redundant VS Code brace rule. Let the host split empty pairs
+and handle simple trailing commas locally. Zed now splits empty pairs,
+indents grouping and indexing, pairs quotes before punctuation and
+continues doc comments without changing ordinary `////` lines into docs.
+A string override disables comment continuation within multiline literals.
+Zed moves an adjacent closer to its owning line after a nonempty list's
+trailing comma. VS Code's pre-existing line-based doc rule can continue
+a prefix inside a multiline string. Neither limitation warrants a second
+parser in an extension.
+
+Native controls used isolated Windows profiles with a workspace package
+and a loose file, the preceding dev server over stdio, four spaces, full
+auto-indent in VS Code, no format-on-save and external checks off.
+Compared 22 initial and 17 boundary gestures in each host, including
+nested arms, calls, comment-like strings and both quotes. Both editors
+applied a selection ahead of a broken function and refused a selection
+in the damage. FMT03 and the server's revision guard already own this.
+VS Code 1.151.1 now retains only successfully started clients and releases
+failed diagnostics. A single path correction after a missing binary restored
+both workspace folders, imports, signature help and definitions. Development
+and installed VSIX suites passed. With a new Zed 1.33.0 profile and no index,
+grammar loading succeeded but both package and loose-file launches could
+send no initialize request until a language-server restart. Naming the
+server explicitly did not prevent this. Pre-indexing or opening after
+activation worked. Correcting a missing binary after a failed restart
+also worked. The extension cannot start itself before host registration.
+
+Independent red review caught the four-slash regression. Final checks
+covered 106 Zed grammar positions, 23 VS Code indentation cases, 12 client
+lifecycle cases and stdio formatting (14 positive and idempotent, 70
+refused, 16 lifecycle). Three focused server tests and the local structure,
+fmt, Clippy and diff checks passed. Editor suites passed (26 VS Code, 34
+Zed). Ran the optional WASM build separately using Windows WASI SDK 34.0.
 
 ## Measurement baseline
 

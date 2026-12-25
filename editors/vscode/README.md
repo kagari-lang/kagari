@@ -78,6 +78,10 @@ code settings.
 | `kagari.codeLens.*` | Enable reference or implementation counts, each off by default. |
 | `kagari.checkOnSave.*` | Choose the in-process checker, a configured external command, or disabled checks. |
 
+After a failed launch, check **Kagari Language Server** in Output and
+correct `kagari.server.path`. The extension starts a fresh client on that
+change. The same window can stay open.
+
 Accepting a call with argument placeholders opens parameter hints when
 `editor.parameterHints.enabled` is on. Existing calls, function-value
 positions and imports keep the bare name.
@@ -95,8 +99,14 @@ the editor's location peek view.
 **Format Document** and **Format Selection** use the analyzer. The project
 `[format]` section in `Kagari.tools.toml` supplies formatting defaults. VS Code
 passes the active editor's indentation style and tab size with each request.
-Enter between braces splits them onto separate lines and places the cursor on
-the indented line. Enter also continues `///` and `//!` doc comments.
+A selection inside a complete top-level item before a broken sibling
+can format the whole item. A selection spanning the damage gets no edit.
+
+Enter inside empty `()`, `[]` or `{}` leaves an indented line between
+the delimiters. At the end of a simple call or array, Enter after a
+trailing comma can also move the closer to its own line. Enter continues
+`///` and `//!` documentation comments. This last rule is line-based and
+can also insert a prefix on a matching line inside a multiline string.
 
 ## Scope and maintenance
 

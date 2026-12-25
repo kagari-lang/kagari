@@ -17,9 +17,11 @@ test('all shipped queries compile against the shipped grammar', () => {
   assert.equal(manifest.lib.kind, 'Rust');
   assert.deepEqual(config.path_suffixes, ['kgr']);
   assert.equal(config.grammar, 'kagari');
-  assert.deepEqual(config.line_comments, ['// ']);
+  assert.deepEqual(config.line_comments, ['// ', '/// ', '//! ', '//// ']);
+  assert.deepEqual(config.overrides.string.line_comments, []);
   assert.deepEqual(config.block_comment, ['/*', '*/']);
-  assert.equal(config.autoclose_before, ')]}', 'Allow pairing before existing closers, including an interpolation boundary');
+  for (const next of ')]},;') assert.ok(config.autoclose_before.includes(next), next);
+  assert.deepEqual(config.brackets.filter(pair => pair.newline).map(pair => pair.start), ['(', '[', '{']);
   assert.deepEqual(config.brackets.map(pair => pair.start), ['(', '[', '{', '"', "'"]);
   for (const pair of config.brackets) assert.deepEqual(pair.not_in, ['string', 'comment']);
 });
@@ -39,7 +41,7 @@ test('indent ranges begin after code openers and end before their own closers', 
     ['use_group', '{', '}'], ['field_declarations', '{', '}'], ['enum_item', '{', '}'],
     ['enum_variant', '(', ')'], ['parameters', '(', ')'], ['block', '{', '}'],
     ['array_expression', '[', ']'], ['arguments', '(', ')'], ['struct_expression', '{', '}'],
-    ['match_expression', '{', '}'],
+    ['match_expression', '{', '}'], ['index_expression', '[', ']'], ['parenthesized_expression', '(', ')'],
   ]) {
     assert.ok(ranges.some(range => range.every((part, index) => part === expected[index])), expected.join(' '));
   }

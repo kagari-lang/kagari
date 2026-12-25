@@ -18,6 +18,12 @@ Build the analyzer from the repository root with
 An explicit path takes precedence over worktree PATH discovery. Zed passes
 arguments and environment variables directly to the executable.
 
+If a file opened during extension indexing has syntax colors but no
+completion or navigation, run **Editor: Restart Language Server** after
+indexing finishes. In a fresh Zed 1.33 profile a file can open before the
+server is started. For a launch failure, check the executable path in
+Zed's log, correct it and restart the server if needed.
+
 ```json
 {
   "lsp": {
@@ -58,6 +64,15 @@ would change inference.
 indentation style and tab size. Set `format.maxWidth` in the language server's
 `settings` object if you need to override the project width. Tree-sitter indent
 queries align bracketed contents and closing delimiters as you edit.
+**Format Selections** can format a complete top-level item ahead of a
+broken sibling. Selections touching the damage stay unchanged.
+
+Enter inside empty `()`, `[]` or `{}` creates an indented line and a
+separate closing line. Between a trailing comma and an existing closer,
+Zed 1.33 moves the closer to its own line. Start the multiline list by
+pressing Enter inside the empty pair to get the inner line immediately.
+Line comments continue with their prefix. Multiline strings disable
+comment continuation.
 
 From `editors/`, after `npm ci`:
 
@@ -234,9 +249,9 @@ Inspect selected shared examples in an isolated instance.
 1. `.kgr` selects Kagari and syntax highlighting remains available whenever the
    analyzer is absent.
 2. Light/dark themes render representative and incomplete inputs correctly.
-3. Toggle line/block comments and exercise `()`, `{}`, `[]` and double quotes in
-   code, strings, nested comments and interpolation holes. No global `<`/`>` or
-   single-quote string pairing is configured.
+3. Toggle line/block comments and exercise `()`, `{}`, `[]`, double quotes and
+   character quotes in code, strings, nested comments and interpolation holes.
+   Neither `<` nor `|` auto-pairs.
 4. Delete/restore quotes, interpolation braces and comment delimiters; later lines
    recover without stale string/comment classification. Unclosed multiline strings
    legitimately retain subsequent lines as text until their real delimiter or EOF.
@@ -249,7 +264,7 @@ owns pending CI/platform acceptance.
 
 Pairing has two independent gates in the pinned host: the smallest matching editing
 scope must allow a pair, and the following character must allow insertion. Kagari
-sets `autoclose_before = ")]}"` explicitly so `"{value|}"` initially permits
+sets `autoclose_before = ")]},;"` explicitly so `"{value|}"` initially permits
 code pairing (`|` denotes the caret). Typing an expression makes the hole invalid;
 only a name and optional adjacent `:?` are accepted. Strings/comments still
 suppress pairing, including before whitespace. An empty interpolation override

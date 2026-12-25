@@ -49,7 +49,10 @@ successful assertion reports, rejects failure reports and verifies load origin.
 ## What the assertions establish
 
 The suite opens a standalone file and verifies that VS Code recognizes `.kgr`
-and activates the bundled client. The client launches the real analyzer over
+and activates the bundled client. In development mode the first launch uses
+a missing executable. The test observes no definitions, corrects the path
+once and requires working cross-root navigation. Installed mode starts
+with the working executable. The client launches the real analyzer over
 stdio, initializes with both workspace folders, and resolves a qualified call
 to the exact URI and name range in each root. It repeats navigation after an
 unsaved editor edit and after a disk-only change. The suite then enables CodeLens
@@ -62,13 +65,14 @@ the setting off. Resetting the setting restores the default snippet.
 
 The formatting check executes **Format Document** on an unsaved draft with tab
 indentation, changes and resets the editor's width override, and verifies new
-project settings after disk-only changes and deletion. The Enter checks verify
-brace splitting, opening and closing delimiter indentation, and continuation
-of both doc comment prefixes.
+project settings after disk-only changes and deletion. **Format Selection**
+formats a complete item before a damaged sibling and leaves the damaged
+selection unchanged. The Enter checks cover nested match arms, calls,
+arrays, trailing commas, closing indentation and both doc comment prefixes.
 
 In both Default Light Modern and Default Dark Modern, the suite checks line and
 block comment toggling, double and single quote pairing in code, suppression of
-angle bracket autoclose, bracket suppression in string and comment text, code
+angle bracket and pipe autoclose, bracket suppression in string and comment text, code
 pairing inside an identifier interpolation hole, and a nested bracket jump.
 
 This is automated host acceptance, **not visual acceptance**. Public VS Code APIs
