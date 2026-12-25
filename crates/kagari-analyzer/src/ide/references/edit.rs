@@ -1,14 +1,25 @@
 //! Edit admission for identifier and same-parent file renames.
 
 use super::{RenamePlan, WorkspaceQueries, location_key, physical_span, spelling, target::Target};
-use crate::{file::FileQueries, ide::highlight::occurrences::Symbol};
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
+use crate::{
+    file::FileQueries,
+    ide::highlight::occurrences::{Occurrences, Symbol},
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
+};
+use kagari_hir::{
+    hir::pattern::PatternKind,
+    imports::{ImportKind, ResolvedTarget},
+};
 use kagari_sema::{analysis::error::AnalysisError, db::ModuleView, declarations::DeclarationId};
 use kagari_source::{
     identity::{FileId, FileSpan},
     source::SourceFile,
 };
-use kagari_syntax::{lexer::lex, token::TokenKind};
+use kagari_syntax::{ast::visit::NodeRef, lexer::lex, token::TokenKind};
 use kagari_types::names::NameNamespace;
 use std::collections::BTreeMap;
 
@@ -62,7 +73,19 @@ impl WorkspaceQueries<'_> {
                 return Ok(None);
             }
         }
-        self.rename_target(&target, new_name, editable, cancel)
+        let name = if target.alias.is_some() {
+            let Some(name) = self
+                .physical
+                .file(file)
+                .and_then(|doc| spelling(doc, target.selected))
+            else {
+                return Ok(None);
+            };
+            name
+        } else {
+            &target.name
+        };
+        self.rename_target(&target, name, new_name, editable, cancel)
     }
 
     /// Plans the source side of renaming a physical non-root module in place.
@@ -95,48 +118,72 @@ impl WorkspaceQueries<'_> {
         let Some(target) = module_target else {
             return Ok(None);
         };
-        self.rename_target(&target, Some(name), editable, cancel)
+        self.rename_target(&target, &target.name, Some(name), editable, cancel)
     }
 
     fn rename_target(
         &self,
         target: &Target,
+        name: &str,
         new_name: Option<&str>,
         editable: impl Fn(FileId) -> bool,
         cancel: &CancellationToken,
     ) -> Result<Option<RenamePlan>, AnalysisError> {
-        let alias = target.alias_scope(self.consumers, cancel)?;
-        let (scope, name) = alias
-            .as_ref()
-            .map_or((&target.scope, target.name.as_str()), |(scope, name)| {
-                (scope, name.as_str())
-            });
         let Some(origin) = target.alias.or(target.origin) else {
             return Ok(None);
         };
-        if !editable(origin.file) || target.alias.is_some() && alias.is_none() {
+        if !editable(origin.file) {
             return Ok(None);
         }
         if new_name.is_some_and(|replacement| !valid_identifier(replacement)) {
             return Ok(None);
         }
-        let ids = self.candidates(name, cancel)?;
+        let replacement = new_name.filter(|&replacement| replacement != name);
+        let variant = match &target.symbol {
+            Symbol::Declaration(DeclarationId::Definition(id))
+                if id.kind() == Some(DefinitionKind::Variant) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
+        let mut ids = self.candidates(&target.scope, name, cancel)?;
+        // A glob consumer can acquire a new bare variant without ever
+        // spelling the old one. Inspect its existing pattern names too.
+        if let (Some(_), Some(replacement), Some(files)) = (variant, replacement, &mut ids) {
+            match self.candidates(&target.scope, replacement, cancel)? {
+                Some(other) => files.extend(other),
+                None => ids = None,
+            }
+        }
         let mut all = EditSet::new();
         let mut per_view = Vec::with_capacity(self.consumers.len());
         let mut rejected = false;
         for view in self.consumers {
             let mut edits = EditSet::new();
+            let alias = target.alias_scope(view, cancel)?;
+            if target.alias.is_some() && alias.is_none() {
+                per_view.push((view, edits));
+                continue;
+            }
+            let scope = alias.as_ref().unwrap_or(&target.scope);
             self.visit(
                 view,
                 target,
                 scope,
                 ids.as_ref(),
                 cancel,
-                |module, document, sites| {
+                |module, document, sites, symbol| {
+                    if let (Some(variant), Some(replacement)) = (variant, replacement)
+                        && captures_pattern(module, variant, name, replacement, cancel)?
+                    {
+                        rejected = true;
+                        return Ok(());
+                    }
                     let mut matches = EditSet::new();
                     for site in sites.sites() {
                         cancel.check()?;
-                        if target.matches(sites, site, document)
+                        if site.symbol == *symbol
                             && spelling(document, site.span) == Some(name)
                             && site.alias == target.alias
                         {
@@ -167,15 +214,26 @@ impl WorkspaceQueries<'_> {
                         cancel.check()?;
                         let location = physical_span(document, site.span);
                         if matches.contains_key(&location_key(location))
-                            && (!target.matches(sites, site, document)
-                                || site.alias != target.alias)
+                            && (site.symbol != *symbol || site.alias != target.alias)
                         {
                             // One identifier can name two bindings, e.g. a field shorthand.
                             rejected = true;
                             return Ok(());
                         }
                     }
-                    if let Some(replacement) = new_name.filter(|&replacement| replacement != name)
+                    if ambiguous_edits(
+                        module,
+                        document,
+                        sites,
+                        &matches,
+                        origin,
+                        replacement.filter(|_| target.symbol.is_binding()),
+                        cancel,
+                    )? {
+                        rejected = true;
+                        return Ok(());
+                    }
+                    if let Some(replacement) = replacement
                         && collides_with_uses(
                             module,
                             target,
@@ -259,6 +317,101 @@ fn scope_has_name(module: ModuleView<'_>, name: &str) -> bool {
             .candidates(name, namespace)
             .is_some()
     })
+}
+
+/// Renaming a visible variant can turn an untouched binding into a
+/// constructor test. The program may still type check and select a new arm.
+fn captures_pattern(
+    module: ModuleView<'_>,
+    variant: &DefinitionId,
+    old: &str,
+    name: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, AnalysisError> {
+    let names = module.names();
+    let visible = matches!(
+        names.imports.scope.lookup(old, NameNamespace::Value).and_then(|binding| binding.target()),
+        Some(ResolvedTarget::Source(item)) if names.catalog.source_definition(&item) == Some(variant)
+    );
+    // The old name may be hidden behind a stronger binding in an
+    // intermediate re-export. Its replacement can still flow through a glob.
+    if !visible
+        && !names
+            .imports
+            .directives
+            .iter()
+            .any(|d| matches!(d.kind, ImportKind::Glob))
+    {
+        return Ok(false);
+    }
+    let nodes = &module.lowered().module.nodes;
+    for (_, pattern) in nodes.patterns() {
+        cancel.check()?;
+        if let PatternKind::Name { local } = pattern.kind
+            && nodes.local(local).name == name
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A payload shorthand can also name a field with no independent symbol
+/// (e.g. a named enum variant). A pattern or parameter list introduces all
+/// its names together, before they are visible to the ordinary scope check.
+fn ambiguous_edits(
+    module: ModuleView<'_>,
+    document: &SourceFile,
+    sites: &Occurrences,
+    edits: &EditSet,
+    origin: FileSpan,
+    replacement: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<bool, AnalysisError> {
+    let mut group = None;
+    let mut shorthand = false;
+    module.syntax().visit_owned(&mut |node| {
+        if shorthand || cancel.check().is_err() {
+            return false;
+        }
+        let span = node.body_span();
+        if edits
+            .range((document.id(), span.start, 0)..(document.id(), span.end, 0))
+            .next()
+            .is_none()
+        {
+            return false;
+        }
+        match node {
+            NodeRef::PatternField(field) => shorthand = field.pattern().is_none(),
+            NodeRef::FieldInit(field) => shorthand = field.value().is_none(),
+            NodeRef::Pattern(_) | NodeRef::ParamList(_) | NodeRef::ClosureParamList(_)
+                if span.start <= origin.range.start && origin.range.end <= span.end =>
+            {
+                group.get_or_insert(span);
+            }
+            _ => {}
+        }
+        true
+    });
+    cancel.check()?;
+    if shorthand {
+        return Ok(true);
+    }
+    if let Some((span, name)) = group.zip(replacement) {
+        for site in sites.sites() {
+            cancel.check()?;
+            if site.declaration
+                && site.symbol.is_binding()
+                && span.start <= site.span.start
+                && site.span.end <= span.end
+                && spelling(document, site.span) == Some(name)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn collides_with_uses(

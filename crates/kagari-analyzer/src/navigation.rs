@@ -6,7 +6,12 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::{
-    hir::expr::{ExprKind, ExprPath},
+    hir::{
+        expr::{ExprKind, ExprPath},
+        path::PathNames,
+        pattern::PatternKind,
+        place::PlaceKind,
+    },
     imports::{
         BindingOrigin, DirectiveResolution, ImportKind, ResolvedTarget,
         bindings::LookupOutcome,
@@ -16,9 +21,10 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_sema::{
+    AnalyzedModule,
     analysis::error::AnalysisError,
     db::ModuleView,
-    resolver::resolved::{ResolvedNames, project_name},
+    resolver::resolved::{ResolvedName, ResolvedNames, project_name},
     typeck::table::{ResolvedTypeTarget, TypeReferenceFacts},
 };
 use kagari_types::names::NameNamespace;
@@ -81,7 +87,7 @@ fn type_hits(
     Ok(hits)
 }
 
-fn expression_hits(
+fn body_hits(
     lowered: &LoweredModule,
     names: &ResolvedNames,
     offset: Option<usize>,
@@ -89,51 +95,31 @@ fn expression_hits(
     hits: &mut Vec<(Span, LookupHit)>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    for (id, expr) in lowered.module.nodes.expressions() {
-        cancel.check()?;
-        if !at_offset(lowered.module.expr_span(id), offset) {
-            continue;
+    let nodes = &lowered.module.nodes;
+    let qualify = |path: PathNames<'_>| {
+        names
+            .catalog
+            .resolve_path(&names.items, path, NameNamespace::Type, cancel)
+    };
+    let selected_value = |path, selected: &ResolvedName| {
+        if matches!(selected, ResolvedName::Local(_) | ResolvedName::Param(_)) {
+            return None;
         }
-        let ExprKind::Name { path } = &expr.kind else {
-            continue;
-        };
-        // The qualified receiver and trait are type sites; the member is selected
-        // by the checker, never by the lexical value namespace.
-        if matches!(path, ExprPath::Qualified { .. }) {
-            continue;
-        }
-        let path = path.names(&lowered.module.nodes);
-        let qualify = |path| {
-            names
-                .catalog
-                .resolve_path(&names.items, path, NameNamespace::Type, cancel)
-        };
-        let selected = names.expr_resolution(id);
-        let full = names
+        // Keep the route only when the catalog and body resolver chose the
+        // same target. A shadowing local has no module provenance.
+        names
             .catalog
             .resolve_path(&names.items, path, NameNamespace::Value, cancel)
             .filter(|hit| {
-                selected.as_ref().is_some_and(|selected| {
-                    project_name(&names.catalog, &hit.target, names.items.source_unit()).as_ref()
-                        == Some(selected)
-                })
-            });
-        // A lexical binding must not acquire module provenance just because the
-        // catalog also contains that spelling (including hoisted local functions).
-        if selected.is_some() && full.is_none() {
-            continue;
-        }
-        if let Some(member) = names.qualified_member(id)
-            && !qualify(path.qualifier())
-                .and_then(|hit| {
-                    project_name(&names.catalog, &hit.target, names.items.source_unit())
-                })
-                .is_some_and(|owner| owner == member.owner)
-        {
-            continue;
-        }
-        let spans = sites.expr_path_spans(id);
-        if spans.len() == path.len() {
+                project_name(&names.catalog, &hit.target, names.items.source_unit()).as_ref()
+                    == Some(selected)
+            })
+    };
+    let mut record =
+        |path: PathNames<'_>, spans: &[Span], full: Option<LookupHit>| -> Result<(), Cancelled> {
+            if spans.len() != path.len() {
+                return Ok(());
+            }
             for (index, &span) in spans.iter().take(path.qualifier().len()).enumerate() {
                 cancel.check()?;
                 if at_offset(span, offset)
@@ -147,16 +133,87 @@ fn expression_hits(
             {
                 hits.push((span, hit));
             }
-        } else if spans.is_empty()
-            && let Some(hit) = full
+            Ok(())
+        };
+    for (id, expr) in nodes.expressions() {
+        cancel.check()?;
+        if !at_offset(nodes.expr_span(id), offset) {
+            continue;
+        }
+        let (ExprKind::Name { path } | ExprKind::StructInit { path, .. }) = expr.kind else {
+            continue;
+        };
+        // Qualified trait members are selected by the checker.
+        if matches!(path, ExprPath::Qualified { .. }) {
+            continue;
+        }
+        let path = path.names(nodes);
+        let full = if let Some(selected) = names.expr_resolution(id) {
+            let Some(hit) = selected_value(path, &selected) else {
+                continue;
+            };
+            Some(hit)
+        } else if matches!(expr.kind, ExprKind::StructInit { .. }) {
+            qualify(path)
+        } else {
+            None
+        };
+        if let Some(member) = names.qualified_member(id)
+            && !qualify(path.qualifier())
+                .and_then(|hit| {
+                    project_name(&names.catalog, &hit.target, names.items.source_unit())
+                })
+                .is_some_and(|owner| owner == member.owner)
         {
-            // Synthetic shorthand name expressions have no PathExpr syntax.
+            continue;
+        }
+        let spans = sites.expr_path_spans(id);
+        if spans.is_empty() && path.len() == 1 {
+            // Initializer shorthand has no PathExpr syntax.
             let span = sites
                 .expr_reference_span(id)
-                .unwrap_or_else(|| lowered.module.expr_span(id));
-            if at_offset(span, offset) {
-                hits.push((span, hit));
+                .unwrap_or_else(|| nodes.expr_span(id));
+            record(path, &[span], full)?;
+        } else {
+            record(path, spans, full)?;
+        }
+    }
+    for (id, place) in nodes.places() {
+        cancel.check()?;
+        if at_offset(nodes.place_span(id), offset)
+            && let PlaceKind::Name(path) = place.kind
+            && let Some(selected) = names.place_resolution(id)
+            && let Some(hit) = selected_value(path, &selected)
+        {
+            record(path, sites.place_path_spans(id), Some(hit))?;
+        }
+    }
+    for (id, pattern) in nodes.patterns() {
+        cancel.check()?;
+        if !at_offset(nodes.pattern_span(id), offset) {
+            continue;
+        }
+        let selected = names.pattern_variant(id);
+        match pattern.kind {
+            PatternKind::Name { local } => {
+                if let Some(variant) = selected {
+                    let path = PathNames::single(nodes.local(local).name);
+                    record(
+                        path,
+                        &[nodes.local_span(local)],
+                        selected_value(path, variant),
+                    )?;
+                }
             }
+            PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => {
+                let hit = match selected {
+                    Some(variant) => selected_value(path, variant),
+                    None if matches!(pattern.kind, PatternKind::Struct { .. }) => qualify(path),
+                    None => None,
+                };
+                record(path, sites.pattern_path_spans(id), hit)?;
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -262,16 +319,18 @@ impl<'a> NavigationIndex<'a> {
         cancel.check()?;
         let facts = analysis.analyze(cancel)?.facts();
         let sites = SourceSites::build(&facts.lowered, &analysis.syntax(), cancel)?;
-        let mut hits = type_hits(analysis, facts.typed.type_table(), None, &sites, cancel)?;
-        expression_hits(
-            &facts.lowered,
-            &facts.names,
-            None,
-            &sites,
-            &mut hits,
-            cancel,
-        )?;
-        import_hits(analysis.names(), None, &sites, &mut hits, cancel)?;
+        Self::with_sites(analysis, facts, &sites, cancel)
+    }
+
+    pub(crate) fn with_sites(
+        analysis: ModuleView<'a>,
+        facts: &AnalyzedModule,
+        sites: &SourceSites<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        let mut hits = type_hits(analysis, facts.typed.type_table(), None, sites, cancel)?;
+        body_hits(&facts.lowered, &facts.names, None, sites, &mut hits, cancel)?;
+        import_hits(analysis.names(), None, sites, &mut hits, cancel)?;
         cancel.check()?;
         Ok(Self { analysis, hits })
     }
@@ -297,7 +356,7 @@ pub(crate) fn cursor_hits(
 ) -> Result<Vec<(Span, LookupHit)>, Cancelled> {
     let mut hits = type_hits(module, table, Some(offset), sites, cancel)?;
     if let Some(names) = names {
-        expression_hits(
+        body_hits(
             module.lowered(),
             names,
             Some(offset),

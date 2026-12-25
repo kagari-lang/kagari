@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP16 have completed independent review.
-LSP17 starts with binding identity and rename. The first milestone is a complete
+LSP17 continues with local repairs. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -748,6 +748,59 @@ lifecycle cases and stdio formatting (14 positive and idempotent, 70
 refused, 16 lifecycle). Three focused server tests and the local structure,
 fmt, Clippy and diff checks passed. Editor suites passed (26 VS Code, 34
 Zed). Ran the optional WASM build separately using Windows WASI SDK 34.0.
+
+**LSP17 · Binding identity (also LSP18).** The [rust-analyzer binding
+lowerer](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/hir-def/src/expr_store/lower.rs#L2996-L3025)
+and [source projection](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/hir/src/lib.rs#L3377-L3388)
+distinguish a local from its several written pattern sites. Keep Kagari's
+separate HIR leaves. The query-local projection links later leaves to the
+first branch's resolver identity and drops the temporary links after use.
+Reject renames that also alter a shorthand field or introduce a sibling
+collision. Before, renaming the first binding in `A(x) | B(x) => x` left
+`B(x)` and caused E0307. Both native editors now applied all three edits
+from the second branch. VS Code also selected the first declaration and
+reported all three references.
+
+Independent review also reproduced a silent change in behavior. After
+renaming `use self::Flag::Up as ready`, an untouched `ready` in a pattern
+became an unconditional binding. The program still compiled but returned
+1 instead of 2 for `Down`. Use Sema's selected variant and HIR name site
+even for a shorthand field. Navigation now shares the retained syntax
+projection for constructor paths, patterns and assignment roots. The
+explicit edit preserved 2. Decline dual-use shorthand and possible capture
+of a new pattern name, including through a glob with an upstream shadow.
+This conservative rule can withhold a safe rename with an unrelated
+glob or a same-named plain `val` binding. A shared private alias uses each consumer's visibility.
+Both root orders agreed on the two edits with a shared backend and refused
+them with distinct providers.
+
+A consumer was rescanning the module's occurrences for each possible
+binding use. Map the declaration once per consumer module and use existing
+file membership for the known file or lexical candidates. Same Windows
+dev setup as LSP15, default features and lints, one check worker, zero
+debounce and one fresh package per size. One function contains 256, 1,024
+or 4,096 independent underscore-prefixed locals and the above final match.
+After a clean publication and two warmups, 20 warm stdio requests per
+method found the same three sites. Median/p95 milliseconds before and
+after replacing the rescan in the otherwise OR-aware build were
+
+| Locals | References before | References after | Rename before | Rename after |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 1.15 / 1.31 | 0.83 / 0.94 | 1.58 / 1.73 | 1.28 / 1.40 |
+| 1,024 | 7.70 / 7.88 | 2.57 / 2.86 | 9.75 / 11.70 | 4.36 / 4.71 |
+| 4,096 | 102.80 / 141.87 | 12.28 / 13.06 | 111.92 / 128.86 | 21.08 / 23.93 |
+
+The projection also avoids rebuilding the syntax sites. A follow-up
+4,096-local sample under the same setup returned 9.02 / 10.59 ms for
+references and 17.52 / 20.49 ms for rename. These are local observations,
+not release latency bounds. Independent review checked nested OR bindings,
+shadowing, glob and named re-exports, captures, shared files and writes.
+Focused tests passed (25 library and five binary) including definition,
+references, rename, alias provenance and protocol round trips. Shared
+aliases round-tripped in both root orders. A manually requested rename in
+malformed syntax may still reach only resolved sites. Unused-name actions
+require lint evidence from valid bodies. Structure, formatting, workspace
+Clippy and diff checks passed. Full workspace tests remain in CI.
 
 ## Measurement baseline
 

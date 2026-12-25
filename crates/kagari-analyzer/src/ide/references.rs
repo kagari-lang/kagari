@@ -84,7 +84,7 @@ impl<'a> WorkspaceQueries<'a> {
         include_declaration: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<FileSpan>, AnalysisError> {
-        let ids = self.candidates(&target.name, cancel)?;
+        let ids = self.candidates(&target.scope, &target.name, cancel)?;
         let mut locations = BTreeMap::new();
         for consumer in self.consumers {
             self.visit(
@@ -93,10 +93,10 @@ impl<'a> WorkspaceQueries<'a> {
                 &target.scope,
                 ids.as_ref(),
                 cancel,
-                |_, document, sites| {
+                |_, document, sites, symbol| {
                     for site in sites.sites() {
                         cancel.check()?;
-                        if target.matches(sites, site, document)
+                        if site.symbol == *symbol
                             && (site.alias.is_some()
                                 || site.ambiguous_alias
                                 || spelling(document, site.span) == Some(&target.name))
@@ -230,9 +230,13 @@ impl<'a> WorkspaceQueries<'a> {
 
     fn candidates(
         &self,
+        scope: &Scope,
         name: &str,
         cancel: &CancellationToken,
     ) -> Result<Option<BTreeSet<FileId>>, AnalysisError> {
+        if let Scope::Local(file) = scope {
+            return Ok(Some(BTreeSet::from([*file])));
+        }
         match self.lexical {
             Some(index) => Ok(index.candidates(name, self.physical, cancel)?),
             None => Ok(None),
@@ -246,32 +250,45 @@ impl<'a> WorkspaceQueries<'a> {
         scope: &Scope,
         ids: Option<&BTreeSet<FileId>>,
         cancel: &CancellationToken,
-        mut visit: impl FnMut(ModuleView<'_>, &SourceFile, &Occurrences) -> Result<(), AnalysisError>,
+        mut visit: impl FnMut(
+            ModuleView<'_>,
+            &SourceFile,
+            &Occurrences,
+            &Symbol,
+        ) -> Result<(), AnalysisError>,
     ) -> Result<(), AnalysisError> {
         if let Some(owner) = target.owner()
             && view.module_by_identity(owner).is_none()
         {
             return Ok(());
         }
-        for module in view.modules() {
+        let scan = |module: ModuleView<'_>| {
             cancel.check()?;
             let file = module.source().origin_id();
-            if !scope.allows(module.identity(), file) || ids.is_some_and(|ids| !ids.contains(&file))
-            {
-                continue;
+            if !scope.allows(module.identity(), file) {
+                return Ok(());
             }
             // Foundation and copied declaration sources can be navigation targets;
             // the workspace index tracks authored physical inputs only.
             let Some(document) = self.physical.file(file) else {
-                continue;
+                return Ok(());
             };
             if document.revision() != module.source().revision() {
-                continue;
+                return Ok(());
             }
             let sites = Occurrences::build(view, module, document, cancel)?;
-            visit(module, document, &sites)?;
+            if let Some(symbol) = target.symbol_in(&sites, document, cancel)? {
+                visit(module, document, &sites, symbol)?;
+            }
+            Ok(())
+        };
+        match ids {
+            Some(ids) => view
+                .modules_for_files(ids.iter().copied(), cancel)?
+                .into_iter()
+                .try_for_each(scan),
+            None => view.modules().try_for_each(scan),
         }
-        Ok(())
     }
 }
 

@@ -907,7 +907,9 @@ pub(crate) struct LexicalIndex {
      they never mention `calculate`).
   3. **Exact Kagari visibility scopes (never narrower than language visibility):**
      Candidate scope is computed from the symbol's **actual visibility**:
-     - Function-local bindings: enclosing function body only.
+     - Function-local bindings belong to one body. Select the physical
+       file directly and match that binding's checked identity, including
+       uses in closures.
      - `private` module items: declaring module + its entire descendant
        submodule file subtree (accessible via `super::`).
      - `pub(super)` items: parent module + the parent's entire descendant
@@ -915,12 +917,13 @@ pub(crate) struct LexicalIndex {
        calling `super::a::tick()`!).
      - `pub(crate)` items: all files of the owning package/crate.
      - `pub` items: all consumer workspace selections (item 1 above).
-  4. **Conservative fallback when index is warming up:** If
-     `WorldSnapshot.lexical_index` is `None` (initial cold-start scan still
-     running) or missing a file revision, fall back conservatively to scanning
-     **all files across every consumer selection's `ProjectView`** (e.g., both
-     `lib` and `app`, not just `lib`!) so cold-index and hot-index return
-     identical reference and rename sets.
+  4. **Selecting physical files.** For a file-local scope the file is
+     already known. Otherwise a complete lexical index selects candidates.
+     With an absent or incomplete index scan the visible scope of every
+     consumer. Use `ProjectView::modules_for_files` for selected files,
+     including their inline modules. Project the physical binding declaration
+     to the consumer's own local ID once per module. All occurrences in that
+     module compare against this ID. Cold and warm sets must agree.
   5. **Call edges are distinct from references (`callHierarchy`):**
      `incomingCalls` and `outgoingCalls` share a dedicated Sema **"checked call
      site → static callee target"** relation—never blindly reusing `references`
@@ -932,12 +935,28 @@ pub(crate) struct LexicalIndex {
   - `references` returns **all** semantic reference sites resolving to the
     canonical `DeclarationId` across all consumer selections, including calls
     made through explicit aliases (`damage()`).
+  - An OR pattern can have several declaration locations for one local.
+    The resolver publishes the first alternative's identity. For navigation,
+    references, highlights and rename, [the declaration projection](../crates/kagari-analyzer/src/declarations.rs)
+    associates further leaves by spelling within each alternative group.
+    Nested groups lead back to the outer canonical binding. A rename
+    covers every declaration and use. Reject a collision within one pattern
+    or parameter list and reject edits that also name shorthand fields.
   - `rename` distinguishes direct spellings from explicit `as alias` rebindings:
     - Renaming the target declaration `calculate` rewrites direct references and
       the target segment of `use math::calculate as damage;`, while **preserving**
       the local alias identifier `damage` and calls to `damage()`.
     - Renaming the local alias `damage` rewrites only the alias binding and its
-      uses, leaving `calculate` untouched.
+      uses, leaving `calculate` untouched. Determine the alias's visibility
+      in each consumer's own projection of a shared file.
+    - [Body provenance](../crates/kagari-analyzer/src/navigation.rs)
+      checks value paths against the resolver at expressions, assignment
+      roots and variant patterns. A bare pattern can be a variant or
+      introduce a binding. Reject a variant rename that could turn an
+      existing pattern into a constructor test. Globs can introduce a
+      new spelling even if an intermediate re-export hid the old one.
+      This check can decline a safe edit when a glob is unrelated or the
+      matching name is a plain `val` binding.
   - **`workspace/willRenameFiles`:** Scoped to verified **same-parent module
     renames** (e.g., `math.kgr` → `calc.kgr`), reusing `ReferenceSite !=
     RenameEdit`: rewrites `mod`, `use` target segments, expression paths (e.g.,

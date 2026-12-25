@@ -1,0 +1,5 @@
+use lib::sum as total;
+
+fn run() -> i32 {
+    total() + lib::sum()
+}

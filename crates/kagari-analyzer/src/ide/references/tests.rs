@@ -1,4 +1,5 @@
 use super::*;
+use crate::ide::highlight::OccurrenceKind;
 
 use kagari_base::identity::ModuleIdentity;
 use kagari_core_source::include_foundation;
@@ -21,16 +22,16 @@ fn put(sources: &mut SourceDatabase, file: &str, module: ModuleIdentity, text: &
 
 fn project(
     physical: &SourceSnapshot,
-    app_dependency: Option<&str>,
+    client: Option<&str>,
     library: &str,
     cancel: &CancellationToken,
 ) -> Arc<ProjectView> {
     let mut packages = BTreeMap::from([(library.into(), PackageScope::default())]);
-    if let Some(dependency) = app_dependency {
+    if let Some(client) = client {
         packages.insert(
-            "app".into(),
+            client.into(),
             PackageScope {
-                dependency_aliases: [("lib".into(), dependency.into())].into(),
+                dependency_aliases: [("lib".into(), library.into())].into(),
                 ..Default::default()
             },
         );
@@ -39,6 +40,9 @@ fn project(
     let source = physical
         .project_modules(
             |file| {
+                if file.module_identity().package() == "app" {
+                    return client.map(ModuleIdentity::root);
+                }
                 packages
                     .scopes()
                     .contains_key(file.module_identity().package())
@@ -116,7 +120,7 @@ fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
     let app = put(&mut sources, "app.kgr", ModuleIdentity::root("app"), APP);
     let physical = sources.snapshot();
     let lib_view = project(&physical, None, "lib", &cancel);
-    let app_view = project(&physical, Some("lib"), "lib", &cancel);
+    let app_view = project(&physical, Some("app"), "lib", &cancel);
     let owners = [lib_view.clone()];
     let consumers = [lib_view, app_view];
     let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
@@ -142,7 +146,10 @@ fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
     );
 
     let selected = hot.select(math, offset, &cancel).unwrap().unwrap();
-    let candidates = hot.candidates(&selected.name, &cancel).unwrap().unwrap();
+    let candidates = hot
+        .candidates(&selected.scope, &selected.name, &cancel)
+        .unwrap()
+        .unwrap();
     let mut analyzed = BTreeSet::new();
     hot.visit(
         &consumers[1],
@@ -150,7 +157,7 @@ fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
         &selected.scope,
         Some(&candidates),
         &cancel,
-        |module, doc, _| {
+        |module, doc, _, _| {
             analyzed.insert((doc.id(), module.identity().clone()));
             Ok(())
         },
@@ -248,10 +255,115 @@ fn rename_cannot_cross_a_capture_barrier_or_an_incomplete_match_guard() {
 }
 
 #[test]
-fn shared_use_with_different_provider_targets_cannot_be_renamed() {
+fn alternative_patterns_share_one_identity_and_protect_shorthand_fields() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/alternatives.kgr");
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
-    let caller = "fn run() -> i32 { lib::sum() }";
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let snapshot = views[0].queries();
+    let hits = INPUT
+        .match_indices("hit")
+        .map(|(offset, name)| {
+            physical_span(
+                physical.file(file).unwrap(),
+                Span::new(offset, offset + name.len()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(hits.len(), 5);
+    let second = hits[1].range.start;
+    assert_eq!(
+        snapshot
+            .definition_at(file, second, &cancel)
+            .unwrap()
+            .unwrap()
+            .origin,
+        hits[0]
+    );
+    assert_eq!(
+        queries.references(file, second, false, &cancel).unwrap(),
+        hits[3..]
+    );
+    let highlights = snapshot
+        .document_highlights(file, second, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(highlights.len(), hits.len());
+    for (index, item) in highlights.iter().enumerate() {
+        assert_eq!(item.span, hits[index].range);
+        assert_eq!(
+            item.kind,
+            if index < 3 {
+                OccurrenceKind::Text
+            } else {
+                OccurrenceKind::Read
+            }
+        );
+    }
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, name, |_| true, &cancel)
+            .unwrap()
+    };
+    let plan = rename(hits[4].range.start, Some("points")).unwrap();
+    assert_eq!(plan.changes, hits);
+    // An unused binding has no use in the guard or arm to expose this collision.
+    let held = INPUT.find("held").unwrap();
+    assert!(rename(held, Some("hit")).is_none());
+    assert_eq!(rename(held, Some("_held")).unwrap().changes.len(), 3);
+    for pattern in ["score, _", "score: i32)"] {
+        let offset = INPUT.find(pattern).unwrap();
+        assert!(rename(offset, None).is_none());
+        assert!(rename(offset, Some("points")).is_none());
+    }
+}
+
+#[test]
+fn variant_patterns_follow_import_routes_without_capturing_new_bindings() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/variant-alias.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
+    let queries = WorkspaceQueries::new(&views, &views, &physical, Some(&index));
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, Some(name), |_| true, &cancel)
+            .unwrap()
+    };
+    for (name, replacement) in [("ready", "active"), ("Message", "Packet"), ("Up", "On")] {
+        let sites = INPUT
+            .match_indices(name)
+            .map(|(start, _)| {
+                physical_span(
+                    physical.file(file).unwrap(),
+                    Span::new(start, start + name.len()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let selected = sites.last().unwrap().range.start;
+        let changes = rename(selected, replacement).unwrap().changes;
+        assert_eq!(changes, sites, "{name}");
+    }
+    // If the import captures 'other', a previously unconditional arm
+    // will only match Flag::Up. The changed program still type checks.
+    assert!(rename(INPUT.find("ready").unwrap(), "other").is_none());
+    // A strong function hides the old variant behind a re-export, but
+    // the new name could pass through both globs into an untouched arm.
+    assert!(rename(INPUT.find("Down,").unwrap(), "visible").is_none());
+    assert!(rename(INPUT.find("OTHER: i32 =").unwrap(), "VALUE").is_none());
+}
+
+#[test]
+fn shared_rename_requires_the_same_provider_and_checks_each_private_alias_scope() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let caller = include_str!("../../../tests/fixtures/lsp/refactor/shared-alias.kgr");
     let physical_id = put(
         &mut sources,
         "client.kgr",
@@ -271,8 +383,24 @@ fn shared_use_with_different_provider_targets_cannot_be_renamed() {
         MATH,
     );
     let physical = sources.snapshot();
-    let one = project(&physical, Some("lib-one"), "lib-one", &cancel);
-    let two = project(&physical, Some("lib-two"), "lib-two", &cancel);
+    let one = project(&physical, Some("app"), "lib-one", &cancel);
+    let two = project(&physical, Some("second"), "lib-two", &cancel);
+    let shared = [
+        one.clone(),
+        project(&physical, Some("second"), "lib-one", &cancel),
+    ];
+    let agreed = WorkspaceQueries::new(&shared, &shared, &physical, None);
+    let usage = caller.find("total()").unwrap();
+    let plan = agreed
+        .rename(physical_id, usage, Some("add"), |_| true, &cancel)
+        .unwrap()
+        .unwrap();
+    let sites = plan
+        .changes
+        .iter()
+        .map(|edit| edit.range.start)
+        .collect::<Vec<_>>();
+    assert_eq!(sites, [caller.find("total;").unwrap(), usage]);
     let offset = caller.find("sum()").unwrap();
     assert_ne!(
         one.queries()
@@ -288,6 +416,12 @@ fn shared_use_with_different_provider_targets_cannot_be_renamed() {
     );
     let owners = [one, two];
     let queries = WorkspaceQueries::new(&owners, &owners, &physical, None);
+    assert!(
+        queries
+            .rename(physical_id, usage, Some("add"), |_| true, &cancel)
+            .unwrap()
+            .is_none()
+    );
     assert!(
         queries
             .rename(physical_id, offset, None, |_| true, &cancel)

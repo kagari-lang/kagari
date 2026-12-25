@@ -1,0 +1,20 @@
+enum E {
+    A(i32, i32),
+    B(i32, i32),
+    C {
+        score: i32,
+        extra: i32,
+    },
+}
+
+fn read(event: E) -> i32 {
+    match event {
+        E::A(hit, held) |(E::B(held, hit) | E::C { score: hit, extra: held }) if hit > 0 => hit,
+        E::A(score, _) | E::C { score, .. } => score,
+        _ => 0,
+    }
+}
+
+fn create(score: i32) -> E {
+    E::C { score, extra: 0 }
+}

@@ -364,6 +364,12 @@ impl ResolvedNames {
         self.read_body(id)?.expr_resolution(id, self.projection())
     }
 
+    /// Variant selected by the resolver for this pattern, before payload checking.
+    /// A bare name with no variant selection can introduce a local instead.
+    pub fn pattern_variant(&self, id: PatternId) -> Option<&ResolvedName> {
+        self.lexical.pattern_variants.get(&id)
+    }
+
     /// Returns the recorded place-root binding, or `None` when no binding was recorded.
     pub fn place_resolution(&self, id: PlaceId) -> Option<ResolvedName> {
         self.read_body(id)?.place_resolution(id, self.projection())
