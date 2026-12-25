@@ -3991,6 +3991,23 @@ preserves source-free loading and retained-generation cleanup.
 
 ## Toolchain distribution and modes
 
+The workspace [release profile](../Cargo.toml) enables Fat LTO for `kg`
+and other release targets following a reported runtime improvement. With
+[Cargo 1.100.1 profiles](https://doc.rust-lang.org/cargo/reference/profiles.html#lto),
+LLVM can optimize across Rust crate boundaries at final link. Cargo applies
+LTO to the profile and disallows package overrides. Bench and profiling
+inherit release. Embedding workspaces control their own profiles. This
+setting leaves script overflow semantics and JIT options unchanged.
+For comparisons with earlier binaries, record the LTO setting and measure
+link cost separately from execution. Use `CARGO_PROFILE_RELEASE_LTO=false`
+to reproduce the earlier default on the same revision.
+
+Local verification on Windows x64 MSVC with Rust 1.100.1 confirmed
+`-C lto=fat` on the default-feature `kg` binary. The expression example
+returned 42 from source and from its standalone bytecode with JIT off and
+eager. This checks the build and CLI behavior. No runtime speedup was
+measured here. Full workspace and cross-platform tests remain with CI.
+
 [Package creation](spec/toolchain-tools.md#creating-a-package) is local CLI
 work. The CLI owns directory selection, starter files and exclusive writes.
 The package loader shares the manifest name rule with the CLI and checks the
