@@ -1,5 +1,9 @@
 use lib::sum as total;
 
+type Local = lib::Amount;
+
+impl Local {}
+
 fn run() -> i32 {
     total() + lib::sum()
 }

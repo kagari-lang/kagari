@@ -48,13 +48,7 @@ impl SnapshotQueries<'_> {
                     | DefinitionKind::Trait,
                 ) => return Ok(Some(id)),
                 Some(DefinitionKind::TypeAlias) => {
-                    let Some(ty) = self.alias_target(&id, cancel)? else {
-                        return Ok(None);
-                    };
-                    // Id<T> = T has a nominal head only at a concrete use.
-                    if !matches!(ty.kind(), TyKind::Parameter(_)) {
-                        return Ok(nominal(ty));
-                    }
+                    return self.alias_nominal_at(&id, file, offset, cancel);
                 }
                 Some(DefinitionKind::Field) => {
                     return self.field_nominal(&id, query.as_ref(), offset, cancel);
@@ -68,6 +62,34 @@ impl SnapshotQueries<'_> {
         };
         cancel.check()?;
         Ok(ty.as_ref().and_then(nominal))
+    }
+
+    pub(super) fn alias_nominal_at(
+        &self,
+        id: &DefinitionId,
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<DefinitionId>, AnalysisError> {
+        let Some(owner) = self.analysis.module_by_identity(id.module()) else {
+            return Ok(None);
+        };
+        let aliases = owner.signature_declarations(cancel)?.imported_types();
+        let Some(alias) = aliases
+            .alias(id)
+            .filter(|alias| alias.error.is_none() && !alias.target.is_unresolved())
+        else {
+            return Ok(None);
+        };
+        // Id<T> = T has a nominal head only at a concrete use. Both type
+        // navigation and implementation search need that checked application.
+        if matches!(alias.target.kind(), TyKind::Parameter(_)) {
+            return Ok(self
+                .type_at(file, offset, cancel)?
+                .as_ref()
+                .and_then(nominal));
+        }
+        Ok(nominal(&alias.target))
     }
 
     fn field_nominal(

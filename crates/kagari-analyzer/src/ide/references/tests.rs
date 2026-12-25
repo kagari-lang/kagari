@@ -95,6 +95,52 @@ fn trait_method_implementations_point_to_derive_requests_and_written_methods() {
 }
 
 #[test]
+fn receiver_implementations_follow_the_nominal_across_aliases_and_inline_modules() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/refactor/impls.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), SOURCE);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
+    let queries = WorkspaceQueries::new(&views, &views, &physical, Some(&index));
+    let at = |name| {
+        queries
+            .implementations(file, SOURCE.find(name).unwrap(), &cancel)
+            .unwrap()
+    };
+    let site = |text: &str| {
+        let start = SOURCE.find(text).unwrap();
+        physical_span(
+            physical.file(file).unwrap(),
+            Span::new(start, start + text.len()),
+        )
+    };
+    let expected = [
+        site("Debug"),
+        site(
+            &SOURCE
+                [SOURCE.find("impl<T> State").unwrap()..SOURCE.find("\n\n    pub type").unwrap()],
+        ),
+        site("impl Light {}"),
+        site("impl api::State<i32> {\n    const LEVEL: i32 = 7;\n}"),
+        site("impl Named for Light {}"),
+    ];
+    assert_eq!(at("State<T>"), expected);
+    assert_eq!(at("Flag ="), expected);
+    assert_eq!(at("Light)"), expected);
+    assert_eq!(at("Id<Light>"), expected);
+    assert!(at("Id<T>").is_empty());
+    assert_eq!(at("State {}"), [site("impl State {}")]);
+    assert!(
+        views[0]
+            .modules()
+            .all(|module| module.checked_analysis().is_none()),
+        "selecting a typed receiver in a header must not force full module analysis"
+    );
+}
+
+#[test]
 fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
@@ -390,6 +436,15 @@ fn shared_rename_requires_the_same_provider_and_checks_each_private_alias_scope(
         project(&physical, Some("second"), "lib-one", &cancel),
     ];
     let agreed = WorkspaceQueries::new(&shared, &shared, &physical, None);
+    let local = caller.find("Local =").unwrap();
+    let implementation = caller.find("impl Local {}").unwrap();
+    assert_eq!(
+        agreed.implementations(physical_id, local, &cancel).unwrap(),
+        [physical_span(
+            physical.file(physical_id).unwrap(),
+            Span::new(implementation, implementation + "impl Local {}".len()),
+        )],
+    );
     let usage = caller.find("total()").unwrap();
     let plan = agreed
         .rename(physical_id, usage, Some("add"), |_| true, &cancel)
@@ -416,6 +471,12 @@ fn shared_rename_requires_the_same_provider_and_checks_each_private_alias_scope(
     );
     let owners = [one, two];
     let queries = WorkspaceQueries::new(&owners, &owners, &physical, None);
+    assert!(
+        queries
+            .implementations(physical_id, local, &cancel)
+            .unwrap()
+            .is_empty(),
+    );
     assert!(
         queries
             .rename(physical_id, usage, Some("add"), |_| true, &cancel)

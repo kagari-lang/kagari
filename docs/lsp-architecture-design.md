@@ -974,6 +974,19 @@ edit, verify the symbol in the relevant consumer views.
      Nested signatures, even those missing bodies, belong to the declaration
      arena. A missing name has no target. A named variant's label has no
      independent field declaration.
+  7. **Go to implementation.** Resolve only the selected name in each
+     owning projection. Require the same physical declaration and selected
+     identity. A transparent alias can have a local package ID in each
+     projection. Compare its expanded receiver and use the actual argument
+     of an identity alias. The trait and method paths retain their
+     contracts. For a named struct, enum, Host or Native type, return
+     written blocks and derive sites across consumers. The visible
+     [receiver bucket](../crates/kagari-sema/src/aggregates/candidates.rs)
+     gives the declared trait headers for that nominal type. This includes
+     generic and specialized heads and excludes blanket parameters, without
+     solving a concrete call. Inspect typed inherent headers separately to
+     cover empty blocks and blocks containing only associated constants.
+     Deduplicate exact source locations. No reference collection is needed.
 - **Explicit separation of `ReferenceSite` vs. `RenameEdit`, module renames, & dual-namespace import safety:**
   - `references` returns **all** semantic reference sites resolving to the
     canonical `DeclarationId` across all consumer selections, including calls

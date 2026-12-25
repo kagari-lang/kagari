@@ -85,22 +85,6 @@ impl<'a> SnapshotQueries<'a> {
             .transpose()
     }
 
-    pub(crate) fn alias_target(
-        &self,
-        id: &DefinitionId,
-        cancel: &CancellationToken,
-    ) -> Result<Option<&'a Ty>, AnalysisError> {
-        let Some(module) = self.analysis.module_by_identity(id.module()) else {
-            return Ok(None);
-        };
-        Ok(module
-            .signature_declarations(cancel)?
-            .imported_types()
-            .alias(id)
-            .filter(|alias| alias.error.is_none() && !alias.target.is_unresolved())
-            .map(|alias| &alias.target))
-    }
-
     /// Finds a semantic declaration at a physical use or declaration site.
     pub fn definition_at(
         &self,

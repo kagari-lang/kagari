@@ -595,6 +595,28 @@ impl<'a> CatalogView<'a> {
         })
     }
 
+    /// Visible trait implementations whose declared receiver has this nominal head.
+    /// Includes derived and generic headers. Unlike receiver matching, this
+    /// excludes blanket parameters and does not prove applicability to an instance.
+    pub fn declared_receiver_implementations<'probe>(
+        &'probe self,
+        id: &DefinitionId,
+        cancel: &'probe CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
+    {
+        self.require_all_candidates();
+        let candidates = &self.indexes.candidates;
+        let entries = candidates
+            .receiver_buckets
+            .get(&Some(TypeHead::Nominal(id.clone())));
+        checked(
+            &candidates.implementations,
+            entries.iter().copied(),
+            &self.filter,
+            || cancel.check(),
+        )
+    }
+
     /// Borrows the visible implementation declarations owned by one module.
     pub fn implementations_in(&self, owner: &ModuleIdentity) -> &'a [ImplementationSignature] {
         self.require_all_candidates();

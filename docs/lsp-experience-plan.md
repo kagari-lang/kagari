@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP17 have completed independent review.
-LSP18 continues with concrete implementations and physical file selection. The first milestone is a complete
+LSP18 continues with physical file selection. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -990,6 +990,31 @@ suite passed 244 requests across reexports, shared roots, inline modules,
 library tabs and UTF-16 positions. Focused tests passed (54 library, six
 server and five type tests), as did fixture formatting and checking both
 packages. Structure, workspace fmt and Clippy and diff checks passed.
+
+**LSP18 · Concrete implementations.** Compare rust-analyzer's
+[Go to Implementation](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/goto_implementation.rs#L56-L81)
+and [lookup by outer constructor](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/hir/src/lib.rs#L3857-L3905).
+Kagari already indexes declared trait receivers. Use that bucket for
+implementations and parents. Inherent headers can be empty, have only a
+constant or name an alias defined in another package. Neither the method
+index nor a name posting covers these. Check the typed headers without
+adding a second index. Selecting a declaration previously built every
+occurrence in the cursor module. A focused test verifies the module
+remains unchecked after implementation lookup on a header.
+
+Zed 1.33.0 and VS Code 1.151.1 both returned five destinations through
+the import and through `Id<Light>`, including the derive, empty block
+and constant-only block. Independent review found the applied identity
+alias and shared local alias initially had no results. Both were corrected.
+Across four packages all 26 nonempty results among 437 old positions
+were preserved. Additional controls covered 48 shared positions, 20 edits,
+stale hierarchy items and an Option source before and after opening it.
+After 45 cancellations the stress case returned 601 implementations
+and 600 direct parents. The independent stdio controls also passed
+15 cursor checks in each of four workspace configurations and 32 edit
+checks. Three Sema, ten library and nine server tests passed, as did
+fixture formatting and checks of the receiver and shared packages, structure, workspace
+fmt and Clippy and diff checks.
 
 ## Measurement baseline
 

@@ -79,7 +79,7 @@ fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
     let [a, b, c, d, e, f] =
         ["a", "b", "c", "d", "e", "f"].map(|module| id(module, DefinitionKind::Impl, ""));
     let int = Ty::builtin(BuiltinType::I32);
-    let boolean = Ty::builtin(BuiltinType::Bool);
+    let model = nominal(id("model", DefinitionKind::Struct, "Entry"));
     let parameter = |owner: &DefinitionId| NamedGenericParam {
         identity: GenericParam {
             owner: owner.into(),
@@ -99,7 +99,7 @@ fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
             generic,
             implementation(e.clone(), &foreign, int.clone()),
             implementation(d.clone(), &required, int.clone()),
-            implementation(c.clone(), &required, boolean),
+            implementation(c.clone(), &required, Ty::structure(model.clone())),
             blanket,
             implementation(a.clone(), &required, int.clone()),
         ],
@@ -133,6 +133,19 @@ fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
             .map(|candidate| candidate.unwrap().id.clone())
             .collect::<Vec<_>>()
     };
+    // An exact declaration search excludes the wildcard even when it
+    // could apply, without changing the ordinary solver's merged candidates.
+    assert_eq!(
+        discover(&view, &Ty::structure(model.clone())),
+        [b.clone(), c.clone()]
+    );
+    let declared = |view: &CatalogView<'_>| {
+        view.declared_receiver_implementations(&model.declaration, &cancel)
+            .map(|candidate| candidate.unwrap().id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(declared(&view), slice::from_ref(&c));
+
     let mut changes = CandidateReads::default();
     changes.changed(view.implementation_signature(&c).unwrap());
     view.reads.replace(Some(CandidateReads::default()));
@@ -154,6 +167,7 @@ fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
     let selected = selected.scope(&cancel).unwrap();
     assert_eq!(discover(&selected, &int), slice::from_ref(&d));
     assert_eq!(select(&selected, &int), [d]);
+    assert!(declared(&selected).is_empty());
 }
 
 #[test]
