@@ -784,6 +784,13 @@ save, disabling lint and close end the wait. Recompute the live merge
 on expiry or failure without a successor. An empty invalidation remains
 distinct from a current verdict in the trace.
 
+Lint presentation belongs to the analyzer's publication worker. Attach
+`Unnecessary` only to `unused_parameter` and `unused_binding` when the
+client lists it under `publishDiagnostics.tagSupport`. HIR provides the
+name span, including on annotated closures. Initializers and types stay
+visible. External tool messages cannot opt into this treatment by reusing
+a lint code.
+
 #### Compiler evidence and document versions
 
 The open-file worker and the in-process workspace checker share
@@ -1301,6 +1308,18 @@ uses the same access rules for reachable workspace, Core and Std declarations.
        for nonempty calls when enabled. Exclude the adapter command during
        resolve. Zed can request hints before applying a separate import.
        A manual request after acceptance sees the imported function.
+
+#### Semantic highlighting
+
+[Token classification](../crates/kagari-analyzer/src/ide/semantic_tokens.rs)
+shares resolved occurrences with highlights. A write is a `modification`.
+Mark references and declarations of `var` bindings, statics and fields as
+`mutable` when the client knows that modifier. A receiver read or the value
+in a shorthand field initialization remains a read. Classify
+`defaultLibrary` using the declaring module's physical file in the embedded
+[catalog](../crates/kagari-analyzer/src/library.rs), including through aliases.
+Use common properties across logical owners. Full, range and delta responses
+use the same negotiated legend.
 
 ### 5.8 Built-in Standard Library Sources & Optional Host Declaration Export
 

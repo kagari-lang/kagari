@@ -143,4 +143,7 @@ const MODIFIERS: &[(Modifier, &str)] = &[
     (Modifier::Async, "async"),
     (Modifier::Host, "host"),
     (Modifier::Native, "native"),
+    (Modifier::DefaultLibrary, "defaultLibrary"),
+    (Modifier::Modification, "modification"),
+    (Modifier::Mutable, "mutable"),
 ];

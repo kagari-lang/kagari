@@ -19,6 +19,7 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(manifest.browser, undefined);
   assert.deepEqual(manifest.contributes.languages.map(({ id, extensions }) => ({ id, extensions })),
     [{ id: 'kagari', extensions: ['.kgr'] }]);
+  assert.deepEqual(manifest.contributes.semanticTokenModifiers.map(({ id }) => id), ['mutable']);
   const [contribution] = manifest.contributes.grammars;
   assert.equal(contribution.language, 'kagari');
   assert.equal(contribution.scopeName, 'source.kagari');

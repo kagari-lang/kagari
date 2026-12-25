@@ -56,6 +56,14 @@ inference is independent of that annotation. With editor inlay hints enabled,
 hover a type component for its navigation target. A hint may stay readable
 even when the analyzer cannot safely insert the type.
 
+## Semantic highlighting
+
+Themes can style `*.mutable:kagari` for names declared with `var`,
+`*.modification:kagari` for writes and `*.defaultLibrary:kagari` for
+bundled library symbols. Unused diagnostics mark just the name. Rendering
+depends on the theme and the editor's semantic highlighting and unused
+code settings.
+
 ## Language server settings
 
 | Setting | Behavior |

@@ -59,6 +59,12 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     Catalog { paths, sources }
 });
 
+/// Only identities from the embedded catalog are library inputs. A source
+/// path, package spelling, or reserved URI alone cannot establish this.
+pub(crate) fn bundled(file: FileId) -> bool {
+    CATALOG.paths.contains_key(&file)
+}
+
 pub(crate) fn reserved(name: &str) -> bool {
     name.starts_with("kagari-core:")
         || name.starts_with("kagari-std:")

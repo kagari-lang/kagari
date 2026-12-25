@@ -28,6 +28,9 @@
     "package": "node ../scripts/package-vscode.mjs"
   },
   "contributes": {
+    "semanticTokenModifiers": [
+      { "id": "mutable", "description": "A Kagari binding or field declared with var." }
+    ],
     "iconThemes": [
       { "id": "kagari", "label": "Kagari", "path": "./kagari-icon-theme.json" }
     ],

@@ -357,15 +357,19 @@ impl Lowerer {
                 is_async: closure.is_async(),
                 params: closure
                     .params()
-                    .map(|param| ClosureParam {
-                        local: self.alloc_local(
-                            syntax_span(&param),
-                            param
-                                .name()
-                                .and_then(|name| name.text())
-                                .unwrap_or_default(),
-                        ),
-                        ty: param.ty().map(|ty| self.lower_type(&ty)),
+                    .map(|param| {
+                        let name = param.name();
+                        let span = name
+                            .as_ref()
+                            .map(token_span)
+                            .unwrap_or_else(|| syntax_span(&param));
+                        ClosureParam {
+                            local: self.alloc_local(
+                                span,
+                                name.and_then(|name| name.text()).unwrap_or_default(),
+                            ),
+                            ty: param.ty().map(|ty| self.lower_type(&ty)),
+                        }
                     })
                     .collect(),
                 body: closure

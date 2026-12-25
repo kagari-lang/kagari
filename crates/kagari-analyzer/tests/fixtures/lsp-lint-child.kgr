@@ -1,7 +1,17 @@
 fn quiet(ignored: i32) {}
 
 #[tool::warn("unused_parameter")]
-fn loud(visible: i32) {}
+fn loud(visible: i32) {
+    var unused = tick();
+    val _call = |arg: i32| tick();
+}
+
+static var COUNT: i32 = 0;
+
+fn tick() -> i32 {
+    COUNT += 1;
+    COUNT
+}
 
 fn error() {
     unknown_name();

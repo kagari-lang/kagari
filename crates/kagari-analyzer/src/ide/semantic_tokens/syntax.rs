@@ -76,10 +76,11 @@ fn header(node: NodeRef<'_>) -> Option<(Ast<'_, Name>, Style)> {
         NodeRef::StaticDef(item) => Style::new(Kind::Variable)
             .with(Modifier::Static, true)
             .with(Modifier::Readonly, item.is_val())
+            .with(Modifier::Mutable, item.is_var())
             .with(Modifier::Definition, item.initializer().is_some()),
-        NodeRef::Field(field) => {
-            Style::new(Kind::Property).with(Modifier::Readonly, field.is_val())
-        }
+        NodeRef::Field(field) => Style::new(Kind::Property)
+            .with(Modifier::Readonly, field.is_val())
+            .with(Modifier::Mutable, field.is_var()),
         NodeRef::PayloadField(field) => return Some((field.name()?, Style::new(Kind::Property))),
         NodeRef::GenericParam(param) => {
             return Some((param.name()?, Style::new(Kind::TypeParameter)));

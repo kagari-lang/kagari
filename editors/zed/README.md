@@ -40,6 +40,11 @@ also support call insertion. An existing `(` suppresses the added call.
 If automatic signature help ran before an auto-import was applied, use
 **Show Signature Help** inside the completed call.
 
+To layer semantic highlighting over syntax, set `"semantic_tokens": "combined"`
+under `languages.Kagari` in Zed. The server marks writes and bundled library
+symbols. Zed 1.33 does not request the additional `mutable` modifier.
+Unused diagnostics mark just the name. Exact colors depend on your theme.
+
 Enable **Inlay Hints** in Zed to see parameter names and inferred types.
 To hide argument labels alone, put `"inlayHints": { "parameterNames": false }`
 in the server's `settings` object.

@@ -13,11 +13,11 @@ use crate::{
     transport::TraceEvent,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_lint::{lint_files, policy::Policy};
+use kagari_lint::{lint_files, policy::Policy, registry::LintId};
 use kagari_source::{identity::FileId, source::SourceFile};
 use lsp_server::Notification;
 use lsp_types::{
-    Diagnostic, PublishDiagnosticsParams, Uri,
+    Diagnostic, DiagnosticTag, PublishDiagnosticsParams, Uri,
     notification::{Notification as NotificationMethod, PublishDiagnostics},
 };
 use serde::Serialize;
@@ -310,6 +310,7 @@ impl MainLoop<'_> {
             let version = slot.version;
             let cancel = run.cancel.clone();
             let lint_enabled = self.config.lint_enabled;
+            let unused_tag = self.client.unused_tag;
             let key = key.clone();
             #[cfg(test)]
             let hook = self.hooks.diagnostic.clone();
@@ -332,7 +333,7 @@ impl MainLoop<'_> {
                         return;
                     }
                 };
-                let mut lint = lint_for(&analysis, &files, lint_enabled, &cancel);
+                let mut lint = lint_for(&analysis, &files, lint_enabled, unused_tag, &cancel);
                 for (file, client_version) in files {
                     if cancel.check().is_err() {
                         break;
@@ -549,6 +550,7 @@ fn lint_for(
     analysis: &CheckAnalysis,
     files: &[(Arc<SourceFile>, i32)],
     enabled: bool,
+    unused_tag: bool,
     cancel: &CancellationToken,
 ) -> BTreeMap<FileId, Vec<Diagnostic>> {
     let mut by_file = BTreeMap::<_, Vec<_>>::new();
@@ -565,11 +567,21 @@ fn lint_for(
                     if cancel.check().is_err() {
                         return BTreeMap::new();
                     }
+                    // Only these rules report the binding name itself. Dimming
+                    // an entire statement could hide an effectful initializer.
+                    let unused = unused_tag
+                        && matches!(
+                            LintId::parse(&record.code),
+                            Some(LintId::UnusedBinding | LintId::UnusedParameter)
+                        );
                     if let Some(span) = record.span
                         && let Some(file) = selected.get(&span.file)
-                        && let Some(item) =
+                        && let Some(mut item) =
                             project(file, "kagari-lint", record, |id| view.source(id))
                     {
+                        if unused {
+                            item.tags = Some(vec![DiagnosticTag::UNNECESSARY]);
+                        }
                         by_file.entry(span.file).or_default().push(item);
                     }
                 }

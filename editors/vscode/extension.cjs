@@ -3,6 +3,18 @@ const vscode = require('vscode');
 const { LanguageClient, RevealOutputChannelOn } = require('vscode-languageclient/node');
 const { serverOptions } = require('./transport.cjs');
 
+// vscode-languageclient advertises only the built-in modifiers. Include
+// the additional one registered for Kagari themes in the extension manifest.
+class KagariLanguageClient extends LanguageClient {
+  fillInitializeParams(params) {
+    super.fillInitializeParams(params);
+    const tokens = params.capabilities.textDocument?.semanticTokens;
+    if (tokens && !tokens.tokenModifiers.includes('mutable')) {
+      tokens.tokenModifiers = [...tokens.tokenModifiers, 'mutable'];
+    }
+  }
+}
+
 let client;
 let pending = Promise.resolve();
 
@@ -75,7 +87,7 @@ async function resolveCompletionItem(item, token, next) {
 async function startClient(output, files) {
   await stopClient();
   const options = serverOptions(vscode.workspace.getConfiguration('kagari'));
-  client = new LanguageClient('kagari', 'Kagari', options, {
+  client = new KagariLanguageClient('kagari', 'Kagari', options, {
     documentSelector: [{ scheme: 'file', language: 'kagari' }, { scheme: 'untitled', language: 'kagari' }],
     synchronize: { fileEvents: files },
     middleware: { provideCompletionItem, resolveCompletionItem },

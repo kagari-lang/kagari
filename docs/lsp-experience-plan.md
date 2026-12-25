@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
-**In progress.** LSP10 through LSP14 have completed independent review.
-LSP15 continues with diagnostic tags and semantic modifiers. The first milestone is a complete
+**In progress.** LSP10 through LSP15 have completed independent review.
+LSP16 is next. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -337,7 +337,8 @@ Keep unsafe selections edit-free.
 ### LSP17 — Repair the error at the cursor
 
 Extend [existing actions](../crates/kagari-analyzer/src/ide/code_actions.rs)
-from typed evidence. Start with `unnecessary_var`, unused names when a
+from typed evidence. Fix shared OR-pattern binding references before
+using rename for unused names. Start with `unnecessary_var`, unused names when a
 rename is safe, and `val` → `var` only for a confirmed writable-local
 repair. Preserve references, explicit access and evaluation. Recheck the
 result against the triggering diagnostic and unrelated controls.
@@ -681,6 +682,33 @@ cost 99.19/106.93 ms median/p95 including transport, up from 64.42/69.79.
 Resolving one edit cost 0.098/0.107 ms. All 60 immediate cancellations
 returned RequestCancelled. Full-body responses remain costlier than a
 viewport. These timings do not measure editor rendering.
+
+**LSP15 · Diagnostics and semantic highlighting.** Compare the pinned
+[unused marker](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/rust-analyzer/src/diagnostics.rs#L368),
+[mutable and library checks](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/syntax_highlighting/highlight.rs#L650-L670)
+and [modifier projection](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/rust-analyzer/src/lsp/to_proto.rs#L905-L914).
+Use the existing binding declaration, lint identity, resolved occurrence,
+embedded file catalog and negotiated legend. Kagari separates a `var` slot
+from a write and from mutations through that slot. No extra index or theme.
+An unused name can have an effectful initializer. Attach the tag only to
+the primary name of a qualifying in-process lint. A typed closure exposed a
+wider HIR local span. Narrowing it at lowering also restored definition and
+rename without a special-case edit.
+
+Zed 1.33.0 with combined highlighting and VS Code 1.151.1 both returned
+two unnecessary names, `defaultLibrary` for Option and `modification` for
+the write in `var count = 0; count += 1; count`. Only VS Code requested
+`mutable`, now registered and advertised by its adapter. Independent
+red-team recheck passed 7 capability sets across 4 edits each, 4 shared
+root cases, 12 unused names, installed/user lookalikes, full/range/delta
+agreement and 16 typed closure navigation/rename sites. All four renamed
+programs passed `kg check`. The review also reproduced a pre-existing OR
+pattern rename defect on both builds. LSP17 must address that before using
+rename for unused names. In `A(value) | B(value) => value`, omitting the
+second binding leaves E0307. Check indexed physical-file selection in LSP18.
+Editor unit tests passed (26 VS Code and 34 Zed, optional WASM build skipped).
+Final focused tests passed (3 library, 5 server and 1 Sema), as did fixture
+formatting, structure, workspace fmt and Clippy, and diff checks.
 
 ## Measurement baseline
 

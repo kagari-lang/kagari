@@ -15,10 +15,12 @@ use kagari_base::{
     span::Span,
 };
 use kagari_sema::{
-    analysis::error::AnalysisError, db::ProjectView, declarations::DeclarationId,
+    analysis::error::AnalysisError,
+    db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
     resolver::resolved::ResolvedName,
 };
-use kagari_source::source::SourceFile;
+use kagari_source::{identity::FileId, source::SourceFile};
 use kagari_syntax::{
     ast::visit::NodeRef,
     parser::{ParseOptions, parse},
@@ -60,13 +62,19 @@ pub enum Modifier {
     Async,
     Host,
     Native,
+    /// The symbol is defined in a bundled source document.
+    DefaultLibrary,
+    /// This occurrence is the destination of a write.
+    Modification,
+    /// The binding, static or field was declared with `var`.
+    Mutable,
 }
 
 /// A category and set of language properties before client capability mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
     pub kind: Kind,
-    modifiers: u8,
+    modifiers: u16,
 }
 
 impl Style {
@@ -104,11 +112,13 @@ type Styles = BTreeMap<SiteKey, Style>;
 /// Collect exact, nonoverlapping physical tokens over a byte viewport. Semantic
 /// context disagreements leave the syntax color in place. Recovered syntax
 /// remains available even when a name has no checked meaning. An empty or
-/// invalid UTF-8 viewport returns no tokens.
+/// invalid UTF-8 viewport returns no tokens. The caller identifies installed
+/// library sources by physical file ID, including profile-specific preludes.
 pub fn classify(
     input: &SourceFile,
     views: &[Arc<ProjectView>],
     viewport: Span,
+    bundled: impl Fn(FileId) -> bool,
     cancel: &CancellationToken,
 ) -> Result<Vec<Token>, AnalysisError> {
     cancel.check()?;
@@ -128,10 +138,11 @@ pub fn classify(
         parse(input, ParseOptions::default(), cancel)?
     };
     let syntax = headers(NodeRef::from(parsed.module().body()), viewport, cancel)?;
+    let own_library = bundled(input.origin_id());
     let mut common: Option<Styles> = None;
     for view in views {
         cancel.check()?;
-        let semantic = resolved(view, input, viewport, cancel)?;
+        let semantic = resolved(view, input, viewport, &bundled, cancel)?;
         if let Some(common) = &mut common {
             common.retain(|key, style| {
                 semantic.get(key).is_some_and(|other| {
@@ -154,8 +165,13 @@ pub fn classify(
         let key = (span.start, span.end);
         let style = syntax
             .get(&key)
-            .or_else(|| common.get(&key))
-            .copied()
+            .map(|style| {
+                style.with(
+                    Modifier::DefaultLibrary,
+                    own_library && style.has(Modifier::Declaration),
+                )
+            })
+            .or_else(|| common.get(&key).copied())
             .or_else(|| lexical(token));
         if let Some(style) = style {
             result.push(Token {
@@ -174,6 +190,9 @@ fn intersects(span: Span, viewport: Span) -> bool {
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 enum Choice {
     Other,
+    // A write beats a navigation hit. In a shorthand initializer, the
+    // spelled value use still beats the implicit field destination.
+    Write,
     Read,
     BindingRead,
     Declaration,
@@ -183,6 +202,7 @@ fn resolved(
     view: &ProjectView,
     input: &SourceFile,
     viewport: Span,
+    bundled: &impl Fn(FileId) -> bool,
     cancel: &CancellationToken,
 ) -> Result<Styles, AnalysisError> {
     let mut choices = BTreeMap::<_, (Choice, Option<Style>)>::new();
@@ -210,35 +230,55 @@ fn resolved(
                 };
                 bindings.insert(
                     declaration.id.clone(),
-                    Style::new(kind).with(Modifier::Readonly, binding.writeability.is_val()),
+                    Style::new(kind)
+                        .with(Modifier::Readonly, binding.writeability.is_val())
+                        .with(Modifier::Mutable, binding.writeability.is_var()),
                 );
             }
         }
+        let owner = |id: &ModuleIdentity| {
+            if id == module.identity() {
+                Some(module)
+            } else {
+                view.module_by_identity(id)
+            }
+        };
         let occurrences = Occurrences::build(view, module, input, cancel)?;
         for site in occurrences
             .sites()
             .filter(|site| intersects(site.span, viewport))
         {
             cancel.check()?;
-            let style = match &site.symbol {
-                Symbol::Namespace(_) => Some(Style::new(Kind::Namespace)),
-                Symbol::Declaration(DeclarationId::GenericParameter { .. }) => {
-                    Some(Style::new(Kind::TypeParameter))
+            // Follow the definition through aliases and public re-exports.
+            let (style, origin) = match &site.symbol {
+                Symbol::Namespace(id) => (Some(Style::new(Kind::Namespace)), owner(id)),
+                Symbol::Declaration(DeclarationId::GenericParameter { owner: id, .. }) => {
+                    (Some(Style::new(Kind::TypeParameter)), owner(id.module()))
                 }
-                Symbol::Declaration(id @ DeclarationId::Binding(_)) => bindings.get(id).copied(),
+                Symbol::Declaration(id @ DeclarationId::Binding(_)) => {
+                    (bindings.get(id).copied(), Some(module))
+                }
                 Symbol::Declaration(DeclarationId::Definition(id)) => {
-                    definition_style(view, id, &mut metadata, cancel)?
+                    let target = owner(id.module());
+                    (definition_style(target, id, &mut metadata, cancel)?, target)
                 }
             };
             let Some(style) = style else {
                 continue;
             };
-            let style = style.with(Modifier::Declaration, site.declaration);
+            let style = style
+                .with(Modifier::Declaration, site.declaration)
+                .with(Modifier::Modification, site.kind == OccurrenceKind::Write)
+                .with(
+                    Modifier::DefaultLibrary,
+                    origin.is_some_and(|owner| bundled(owner.source().origin_id())),
+                );
             let choice = match (site.declaration, site.kind, site.symbol.is_binding()) {
                 (true, _, _) => Choice::Declaration,
                 (_, OccurrenceKind::Read, true) => Choice::BindingRead,
                 (_, OccurrenceKind::Read, false) => Choice::Read,
-                _ => Choice::Other,
+                (_, OccurrenceKind::Write, _) => Choice::Write,
+                (_, OccurrenceKind::Text, _) => Choice::Other,
             };
             let entry = choices
                 .entry((site.span.start, site.span.end))
@@ -257,7 +297,7 @@ fn resolved(
 }
 
 fn definition_style(
-    view: &ProjectView,
+    module: Option<ModuleView<'_>>,
     id: &DefinitionId,
     metadata: &mut BTreeMap<ModuleIdentity, Styles>,
     cancel: &CancellationToken,
@@ -292,7 +332,7 @@ fn definition_style(
     ) {
         return Ok(Some(basic));
     }
-    let Some(module) = view.module_by_identity(id.module()) else {
+    let Some(module) = module else {
         return Ok(Some(basic));
     };
     let key = DeclarationId::Definition(id.clone());
