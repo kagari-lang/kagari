@@ -237,11 +237,9 @@ fn collect(
         }
         if query.organize {
             let mut edits = Vec::new();
-            for module in view.modules() {
+            for module in view.modules_for_file(input.id()) {
                 poll(cancel)?;
-                if module.source().origin_id() == input.id() {
-                    edits.extend(imports::organize(module, input));
-                }
+                edits.extend(imports::organize(module, input));
             }
             if !edits.is_empty() {
                 next.push(Candidate::indexed(

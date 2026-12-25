@@ -58,18 +58,14 @@ impl<'a> SnapshotQueries<'a> {
     pub fn analysis_at(&self, file: FileId, offset: usize) -> Option<ModuleView<'a>> {
         let physical = self.analysis.module(file)?;
         self.analysis
-            .modules()
-            .filter(|candidate| {
-                let source = candidate.source();
-                source.origin_id() == file
-                    && source
-                        .inline_range()
-                        .is_some_and(|range| range.start <= offset && offset < range.end)
+            .inline_modules(file)
+            .filter_map(|module| {
+                let range = module.source().inline_range()?;
+                (range.start <= offset && offset < range.end)
+                    .then_some((range.end - range.start, module))
             })
-            .min_by_key(|candidate| {
-                let range = candidate.source().inline_range().expect("inline candidate");
-                range.end - range.start
-            })
+            .min_by_key(|(width, _)| *width)
+            .map(|(_, module)| module)
             .or(Some(physical))
     }
 

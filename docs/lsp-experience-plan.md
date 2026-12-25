@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
-**In progress.** LSP10 through LSP17 have completed independent review.
-LSP18 continues with physical file selection. The first milestone is a complete
+**Final acceptance.** LSP10 through LSP18 have passed checkpoint review.
+Repeat the release and host controls before closing. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -1015,6 +1015,31 @@ and 600 direct parents. The independent stdio controls also passed
 checks. Three Sema, ten library and nine server tests passed, as did
 fixture formatting and checks of the receiver and shared packages, structure, workspace
 fmt and Clippy and diff checks.
+
+**LSP18 · Physical file selection.** Compare rust-analyzer's
+[file-to-module selection](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/hir/src/semantics/source_to_def.rs#L196-L231).
+Its per-query map covers multiple crates and macro inclusions. Kagari's
+retained project already indexes inline modules by physical origin.
+Borrow it directly, checking the exact requested module before entering
+nested ranges. An independently supplied extent has an origin but can
+lack a physical parent. Keep that distinction in both bulk and cursor
+queries. Reuse the same index for inlay hints, tokens, highlights and
+organizing imports. No new cache.
+
+On the Windows setup below, workspace dev profile, default features and
+parallelism, a single-threaded in-process probe created 16/300/3,000
+physical files with one extra pair of nested modules in the first file.
+Check each selected module, then alternate root, child and nested offsets
+500 times per batch. Exclude preparation, warm twice and take 20 mean
+nanoseconds per lookup samples with opaque inputs and outputs. Median
+140/2,838/55,144 ns became 96/121/159 ns. Repeat medians were
+141/2,417/68,448 and 96/127/158 ns. This measures only cursor routing.
+
+Independent review verified the standalone extent, compared 763 requests
+on each build across edits and tested 54 cancellations. All recovered
+answers agreed, including 271 highlights, 90 import edits and 180 hints.
+Five Sema, eleven library and sixteen server tests passed, as did structure,
+workspace formatting, Clippy and diff checks.
 
 ## Measurement baseline
 

@@ -952,7 +952,13 @@ edit, verify the symbol in the relevant consumer views.
      already known. Otherwise a complete lexical index selects candidates.
      With an absent or incomplete index scan the visible scope of every
      consumer. Use `ProjectView::modules_for_files` for selected files,
-     including their inline modules. Project the physical binding declaration
+     including their inline modules. A single document uses the same
+     [origin index](../crates/kagari-sema/src/db/views.rs) without sorting
+     a batch. Hint, token, highlight and import queries borrow the physical
+     module when present and each inline module. Cursor lookup requires
+     the exact requested module first, then picks the narrowest containing
+     inline range. A separately supplied extent can have an absent parent.
+     Project the physical binding declaration
      to the consumer's own local ID once per module. All occurrences in that
      module compare against this ID. Cold and warm sets must agree.
   5. **Call edges are distinct from references (`callHierarchy`):**

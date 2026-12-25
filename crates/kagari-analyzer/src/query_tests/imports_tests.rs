@@ -1,16 +1,15 @@
-use crate::file::FileQueries;
-use crate::{AnalyzerQueries, query_tests::with_foundation};
+use crate::{AnalyzerQueries, file::FileQueries, query_tests::with_foundation};
 use kagari_base::identity::*;
 use kagari_hir::imports::*;
-use kagari_source::identity::*;
-use kagari_types::{names::NameNamespace, ty::Ty};
-
 use kagari_sema::db::{ProjectView, SemanticDb};
-
 use kagari_source::{
     diagnostic::DiagnosticKind,
-    source_database::{SourceDatabase, SourceLayer},
+    identity::*,
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
+use kagari_types::{names::NameNamespace, ty::Ty};
+use std::sync::Arc;
 
 fn identity(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("pkg", name.split("::")).unwrap()
@@ -32,7 +31,8 @@ pub(super) fn analyze(db: &SourceDatabase) -> ProjectView {
 fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
     let mut db = SourceDatabase::default();
     let text = "// 中文😀\r\nmod child {
-    use super::*; pub fn value() -> i32 { 42 } pub fn call() -> i32 { value() } }";
+    use super::*; pub fn value() -> i32 { 42 } pub fn call() -> i32 { value() }
+    mod nested { fn inner() {} } }";
     let root = insert(&mut db, "root", text);
     let mut analysis = SemanticDb::default();
     let first = analysis
@@ -40,6 +40,11 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
         .unwrap();
     let child = identity("root::child");
     let child_id = first.module_graph().node(&child).unwrap().file;
+    let nested = first
+        .queries()
+        .analysis_at(root, text.find("inner").unwrap())
+        .unwrap();
+    assert_eq!(*nested.identity(), identity("root::child::nested"));
     let reference = text.rfind("value()").unwrap();
     let target = first
         .queries()
@@ -50,6 +55,37 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
     assert_eq!(
         target.source_location().unwrap().range.start,
         text.find("value()").unwrap()
+    );
+    // An embedder can supply just a child extent. Its origin still names the
+    // parent file, but no cursor can enter that absent parent module.
+    let range = first
+        .module(child_id)
+        .unwrap()
+        .source()
+        .inline_range()
+        .unwrap();
+    let supplied = SourceFile::inline_module(
+        first.module(root).unwrap().source(),
+        "child",
+        child_id,
+        range,
+    )
+    .unwrap();
+    let isolated = SemanticDb::default()
+        .snapshot(
+            SourceSnapshot::single_file(Arc::new(supplied)),
+            &Default::default(),
+        )
+        .unwrap();
+    assert!(isolated.queries().analysis_at(root, 0).is_none());
+    assert_eq!(
+        isolated
+            .queries()
+            .analysis_at(child_id, reference)
+            .unwrap()
+            .source()
+            .id(),
+        child_id
     );
     db.set("mem://root", text.replace("42", "41"), SourceLayer::Overlay)
         .unwrap();

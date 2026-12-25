@@ -94,13 +94,12 @@ pub fn hints(
         return Ok(Vec::new());
     }
     let mut output = BTreeMap::new();
-    for module in view.modules() {
+    for module in view.modules_for_file(input.id()) {
         cancel.check()?;
         let source = module.source();
-        if source.origin_id() != input.id()
-            || source
-                .inline_range()
-                .is_some_and(|range| !sites::overlap(range, viewport))
+        if source
+            .inline_range()
+            .is_some_and(|range| !sites::overlap(range, viewport))
         {
             continue;
         }

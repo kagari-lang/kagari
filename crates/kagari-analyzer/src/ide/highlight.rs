@@ -53,10 +53,9 @@ impl SnapshotQueries<'_> {
         let mut ranges = BTreeMap::new();
         sites.collect(symbol, &mut ranges, cancel)?;
         if !symbol.is_binding() {
-            for module in self.analysis.modules() {
+            for module in self.analysis.modules_for_file(file) {
                 cancel.check()?;
-                let origin = module.source();
-                if origin.origin_id() == file && origin.id() != active.source().id() {
+                if module.source().id() != active.source().id() {
                     Occurrences::build(self.analysis, module, source, cancel)?.collect(
                         symbol,
                         &mut ranges,
