@@ -309,9 +309,45 @@ impl NamespaceCatalog {
             .source_definition(source.item)
     }
 
-    /// Whether a binding or qualified path in this importer already resolved
-    /// to the foreign definition. Other accessible paths need not be used.
-    pub fn references_definition(&self, importer: &SourceUnit, definition: &DefinitionId) -> bool {
+    /// Checks an already resolved reference or the type's actual declaration path.
+    /// A miss still permits a public re-export under another name. Batch such
+    /// misses through `any_exposed_type_definition` after checking direct paths.
+    pub fn directly_reaches_type(
+        &self,
+        importer: &SourceUnit,
+        definition: &DefinitionId,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        cancel.check()?;
+        if self.references_definition(importer, definition) {
+            return Ok(true);
+        }
+        let (Some(from), Some(name)) = (self.module_for_unit(importer), definition.name()) else {
+            return Ok(false);
+        };
+        let module = definition.module();
+        let own = (from.package() == module.package()).then_some("crate");
+        let aliases = self
+            .package_aliases(from)
+            .filter_map(|(alias, package)| (package == module.package()).then_some(alias));
+        let context = LookupContext::new(importer);
+        for root in own.into_iter().chain(aliases) {
+            let path = iter::once(root)
+                .chain(module.segments())
+                .chain(iter::once(name));
+            if let Some(hit) = self
+                .absolute_components(&context, path, NameNamespace::Type, cancel)?
+                .hit()
+                && let ResolvedTarget::Source(target) = hit.target
+                && self.source_definition(&target) == Some(definition)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn references_definition(&self, importer: &SourceUnit, definition: &DefinitionId) -> bool {
         let Some(facts) = self.imports_for_unit(importer) else {
             return false;
         };

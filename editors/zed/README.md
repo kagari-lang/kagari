@@ -40,6 +40,10 @@ also support call insertion. An existing `(` suppresses the added call.
 If automatic signature help ran before an auto-import was applied, use
 **Show Signature Help** inside the completed call.
 
+Enable **Inlay Hints** in Zed to see parameter names and inferred types.
+To hide argument labels alone, put `"inlayHints": { "parameterNames": false }`
+in the server's `settings` object.
+
 **Format** uses project `[format]` settings from `Kagari.tools.toml` and Zed's
 indentation style and tab size. Set `format.maxWidth` in the language server's
 `settings` object if you need to override the project width. Tree-sitter indent

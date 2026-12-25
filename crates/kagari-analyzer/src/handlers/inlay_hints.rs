@@ -5,7 +5,7 @@ use crate::{
     language::{offset, range},
     library::document_uri,
 };
-use kagari_analyzer::ide::inlay_hints::{self, Hint, HintKinds};
+use kagari_analyzer::ide::inlay_hints::{self, Hint, HintKind, HintKinds};
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::source::SourceFile;
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, InlayHintLabelPart, Location, Range};
@@ -23,6 +23,7 @@ pub(crate) fn run(
         .ok_or("invalid inlay hint range end")?;
     let config = request.inlay_hints;
     let options = HintKinds {
+        parameter_names: config.parameter_names,
         binding_types: config.binding_types,
         closure_parameter_types: config.closure_parameter_types,
         chained_types: config.chained_types,
@@ -58,28 +59,39 @@ pub(crate) fn run(
                 range(source, source.local_range(site)?)?,
             ))
         });
-        let label = InlayHintLabel::LabelParts(vec![
-            InlayHintLabelPart {
-                value: ": ".into(),
-                tooltip: None,
-                location: None,
-                command: None,
-            },
-            InlayHintLabelPart {
-                value: hint.label,
-                tooltip: None,
-                location,
-                command: None,
-            },
-        ]);
+        let (kind, label, padding_right) = match hint.kind {
+            HintKind::Parameter => (
+                InlayHintKind::PARAMETER,
+                InlayHintLabel::String(format!("{}:", hint.label)),
+                Some(true),
+            ),
+            HintKind::Type => (
+                InlayHintKind::TYPE,
+                InlayHintLabel::LabelParts(vec![
+                    InlayHintLabelPart {
+                        value: ": ".into(),
+                        tooltip: None,
+                        location: None,
+                        command: None,
+                    },
+                    InlayHintLabelPart {
+                        value: hint.label,
+                        tooltip: None,
+                        location,
+                        command: None,
+                    },
+                ]),
+                None,
+            ),
+        };
         hints.push(InlayHint {
             position,
             label,
-            kind: Some(InlayHintKind::TYPE),
+            kind: Some(kind),
             text_edits: None,
             tooltip: None,
             padding_left: None,
-            padding_right: None,
+            padding_right,
             data: None,
         });
     }

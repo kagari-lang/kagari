@@ -1,0 +1,52 @@
+use core::ops::Add;
+
+use core::option::{Option, Some};
+
+mod model {
+    use alloc::string::String;
+
+    pub host struct Record {
+        val secret: String,
+        pub val age: i32,
+    }
+
+    pub const SCORE: i32 = 6 * 7;
+}
+
+use crate::model::SCORE as INITIAL;
+
+struct Number {
+    val value: i32,
+}
+
+impl<T> Reader<T> {
+    /// Return the fallback.
+    fn pick(self, fallback: T) -> T {
+        fallback
+    }
+}
+
+struct Reader<T> {
+    val item: T,
+}
+
+impl Add<i32> for Number {
+    type Output = i32;
+
+    fn add(self, rhs: i32) -> i32 {
+        self.value + rhs
+    }
+}
+
+const LIMIT: i32 = 1 + 2;
+
+static val BASE: i32 = 5;
+
+fn read(x: Number, r: model::Record, reader: Reader<i32>) -> i32 {
+    val n = x + INITIAL;
+    reader.pick(n) + x.add(r.age) + LIMIT + BASE
+}
+
+async fn load(pending: core::task::Task<Option<i32>>) -> Option<bool> {
+    Some(pending.await? > 1)
+}

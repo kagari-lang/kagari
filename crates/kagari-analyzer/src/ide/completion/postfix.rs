@@ -4,9 +4,7 @@ use super::{
     CompletionCandidate, CompletionKind,
     context::{CompletionSite, ValueUse},
 };
-use crate::file::FileQueries;
-use kagari_hir::hir::{ids::BodyOwner, item::function::FunctionKind};
-use kagari_syntax::ast::visit::NodeRef;
+use crate::{file::FileQueries, ide::cursor::async_context};
 use kagari_types::ty::{Ty, TyKind};
 
 pub(super) fn await_candidate(
@@ -21,7 +19,7 @@ pub(super) fn await_candidate(
         ValueUse::Callee => matches!(output.kind(), TyKind::Function { .. }),
         ValueUse::Place | ValueUse::Qualifier => false,
     };
-    if !accepts || !async_context(site, file) {
+    if !accepts || !async_context(&site.enclosing, file) {
         return None;
     }
     let mut item = CompletionCandidate::plain("await", CompletionKind::Keyword);
@@ -30,25 +28,4 @@ pub(super) fn await_candidate(
         item.detail = Some(declarations.display_type(output));
     }
     Some(item)
-}
-
-fn async_context(site: &CompletionSite<'_>, file: &FileQueries<'_>) -> bool {
-    // Closures and async blocks share the selected named body's type table,
-    // but each establishes its own suspension context.
-    for node in site.enclosing.iter().rev() {
-        match node {
-            NodeRef::ClosureExpr(closure) => return closure.is_async(),
-            NodeRef::AsyncBlockExpr(_) => return true,
-            NodeRef::FnDef(_)
-            | NodeRef::MethodDef(_)
-            | NodeRef::StaticDef(_)
-            | NodeRef::ConstDef(_) => break,
-            _ => {}
-        }
-    }
-    let Some(BodyOwner::Function(id)) = file.body_owner() else {
-        return false;
-    };
-    let function = &file.module.items().functions[id.index()];
-    function.is_async && !matches!(function.kind, FunctionKind::TraitMethod(_))
 }

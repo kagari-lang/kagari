@@ -221,6 +221,13 @@ impl HirNodes {
             .map(move |(slot, span)| (PlaceId::new(self.arena, HirOwner::Body(owner), slot), span))
     }
 
+    /// Visits local binding addresses and spans in this body, including
+    /// closure parameters and individual leaves of destructuring patterns.
+    pub fn body_local_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (LocalId, Span)> {
+        self.body_sites(owner, BodySourceKind::Local)
+            .map(move |(slot, span)| (LocalId::new(self.arena, HirOwner::Body(owner), slot), span))
+    }
+
     /// Visits pattern addresses and spans belonging to this body alone.
     pub fn body_pattern_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (PatternId, Span)> {
         self.body_sites(owner, BodySourceKind::Pattern)

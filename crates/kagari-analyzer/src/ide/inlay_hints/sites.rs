@@ -17,9 +17,28 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Subjects {
+    pub(super) calls: BTreeMap<(usize, usize), Vec<Argument>>,
     pub(super) bindings: Vec<Span>,
     pub(super) closure_parameters: BTreeSet<(usize, usize)>,
     pub(super) receivers: BTreeSet<(usize, usize)>,
+}
+
+pub(super) struct Argument {
+    pub(super) index: usize,
+    pub(super) offset: usize,
+}
+
+impl Subjects {
+    pub(super) fn includes_local(&self, span: Span) -> bool {
+        // Declaration patterns are disjoint and visited in source order.
+        let index = self
+            .bindings
+            .partition_point(|pattern| pattern.end < span.end);
+        self.bindings
+            .get(index)
+            .is_some_and(|pattern| pattern.start <= span.start)
+            || self.closure_parameters.contains(&(span.start, span.end))
+    }
 }
 
 pub(super) fn gather(
@@ -70,7 +89,7 @@ impl Collector<'_> {
             _ => inherited,
         };
         if let Some(owner) = owner {
-            self.add(node, owner);
+            self.add(node, owner)?;
         }
         for next in node.children() {
             self.visit(next, owner)?;
@@ -78,8 +97,37 @@ impl Collector<'_> {
         Ok(())
     }
 
-    fn add(&mut self, node: NodeRef<'_>, owner: usize) {
+    fn add(&mut self, node: NodeRef<'_>, owner: usize) -> Result<(), Cancelled> {
         match node {
+            NodeRef::CallExpr(call) if self.kinds.parameter_names => {
+                // HIR erases parentheses and can compact a missing argument.
+                // Keep visible syntax positions and reject uncertain pairing.
+                let mut args = call.args();
+                let mut visible = Vec::new();
+                for (index, entry) in call.data().arguments.entries.iter().enumerate() {
+                    self.cancel.check()?;
+                    if entry.element.as_ref().is_none()
+                        || entry
+                            .separator
+                            .as_ref()
+                            .is_some_and(|comma| comma.as_ref().is_none())
+                    {
+                        return Ok(());
+                    }
+                    let offset = args.next().expect("present argument").body_span().start;
+                    if contains_point(self.viewport, offset) {
+                        visible.push(Argument { index, offset });
+                    }
+                }
+                if !visible.is_empty() {
+                    let span = call.body_span();
+                    self.bodies
+                        .entry(owner)
+                        .or_default()
+                        .calls
+                        .insert((span.start, span.end), visible);
+                }
+            }
             NodeRef::BindingStmt(binding)
                 if self.kinds.binding_types && binding.data().annotation.is_none() =>
             {
@@ -111,6 +159,7 @@ impl Collector<'_> {
             _ if self.kinds.chained_types => self.chain(node, owner),
             _ => {}
         }
+        Ok(())
     }
 
     fn chain(&mut self, node: NodeRef<'_>, owner: usize) {

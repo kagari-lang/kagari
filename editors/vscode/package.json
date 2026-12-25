@@ -78,6 +78,10 @@
           "type": ["integer", "null"], "minimum": 20, "maximum": 1000, "default": null, "scope": "window",
           "description": "Override the Kagari formatter's target line width. Leave unset to use the project's width."
         },
+        "kagari.inlayHints.parameterNames": {
+          "type": "boolean", "default": true, "scope": "window",
+          "description": "Label call arguments when the parameter name adds information."
+        },
         "kagari.inlayHints.bindingTypes": {
           "type": "boolean", "default": true, "scope": "window",
           "description": "Show inferred local binding types."

@@ -1140,8 +1140,22 @@ uses the same access rules for reachable workspace, Core and Std declarations.
    Omit the receiver for method syntax and unpack callable interfaces for
    ordinary calls. Tuple variants use the checked constructor target,
    substituting the known enum arguments into the declared payload and
-   retaining unbound parameter names for unresolved positions. Only
-   signature help renders the label and reads declaration documentation.
+   retaining unbound parameter names for unresolved positions. Signature
+   help and hover share applied labels. Recover missing names as anonymous
+   parameter slots. Read documentation from the original declaration.
+
+   [Argument hints](../crates/kagari-analyzer/src/ide/inlay_hints.rs)
+   collect visible argument starts from syntax, including parentheses.
+   A single pass over the selected body's expression sites supplies call
+   identities for both argument and chain hints. Skip damaged argument
+   lists and suppress redundant, anonymous or intentionally unused names.
+   The client can independently toggle `inlayHints.parameterNames`.
+
+   [Hover](../crates/kagari-analyzer/src/ide/hover.rs) keeps the enclosing
+   declaration and bounds aggregate previews. Read folded constants only
+   when evaluation has already produced them. For `?`, `.await` and overloaded
+   operators, match the direct syntax token to checked propagation, suspension
+   or dispatch. Do not borrow the type of an enclosing expression on recovery.
 
    A `mod` declaration requests an advisory list of
    [external source names](../crates/kagari-analyzer/src/workspace/module_files.rs).

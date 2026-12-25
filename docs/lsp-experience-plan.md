@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP14 have completed independent review.
-LSP15 starts with call and type information. The first milestone is a complete
+LSP15 has reached compound type hints and annotation edits. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -590,6 +590,52 @@ passed 122 plain and snippet assertions. Junctions were exercised on
 Windows. Seventeen library and 13 binary tests, structure, formatting,
 workspace Clippy and diff checks passed. Other platforms and full suites
 remain in CI.
+
+**LSP15 · Call hints and hover.** Follow [parameter hints][ra-hints] and
+[hover rendering](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide/src/hover/render.rs#L84)
+for name suppression and context. Use the single checked contract in
+Kagari for inlays, ranking, signature help and applied hover. Syntax owns
+parentheses, missing slots and the written callee (including aliases).
+Keep HIR body addresses and select the call by ID. An anonymous slot
+keeps its position without displaying recovery text. Operator hovers use
+checked dispatch, propagation and await results. Equality proofs and
+indexed assignment places without an expression call remain unexpanded.
+Constants come only from values already available. Bound the additional
+preview to six members and 480 source bytes. Authored documentation remains
+verbatim. Omit inaccessible owners and redact hidden inferred types.
+Shared files compare the relevant input and result types as well as text.
+
+The Windows development setup above, default features and lint settings,
+one check thread and warm stdio gave these medians in ms for a single
+function containing repeated `draw(1, 2);` calls. Start a fresh package per
+size, open through initial diagnostics, warm each range twice, measure 20
+requests and send 20 immediate cancellations. Counts include both labels.
+Generation and compilation are excluded.
+
+| Calls | Prior single line / full body, no argument labels | Single line / full body | Full p95 | Labels |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 0.12 / 0.49 | 0.16 / 2.31 | 2.75 | 512 |
+| 1,024 | 0.13 / 1.65 | 0.25 / 9.49 | 11.54 | 2,048 |
+| 4,096 | 0.27 / 6.34 | 0.60 / 39.65 | 41.45 | 8,192 |
+
+All 60 cancellations returned `-32800`. Independent review identified
+a namespace scan in the new visibility check. With 16,384 unrelated
+public structures in another module of a loose file, medians for
+`id(api::create())` returning a public struct and `i32 + i32` changed from
+19.82 and 23.20 ms to 0.42 and 0.40 ms after checking the actual declaration
+path first. Two warmups, five measured hovers each. The negative case of
+an inaccessible type still took 20.57 ms to rule out public re-exports.
+Batch this fallback across name components. Do not infer authority from
+a type's spelling.
+
+Independent review replayed 33 focused assertions, 84 shared-owner
+checks, alias and malformed cases, toggles, cancellation and retry.
+An authored field header can still contain the private type text from
+that declaration. Additional aggregate previews and inferred labels omit
+inaccessible names. Focused tests passed for 31 analyzer library cases,
+four protocol cases and three HIR cases. Both editor suites passed
+(26 VS Code and 34 Zed tests, optional WASI build skipped), as did
+structure, formatting, workspace Clippy and diff checks.
 
 ## Measurement baseline
 

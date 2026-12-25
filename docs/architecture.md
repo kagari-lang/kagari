@@ -2397,8 +2397,12 @@ issues full or viewport results and computes deltas in units of the flat LSP
 integer array. Token history belongs to the open document lifetime. Call
 hierarchy reads checked call sites, including protocol dispatch. Type hierarchy
 reads checked trait and implementation relations. Ranged inlay hints use
-selected-body facts. CodeLens issues syntax-only entries and resolves references
-or implementations on demand. Inlay hints are enabled by default. CodeLens
+selected-body facts. Parameter labels share checked calls with signature
+help and hover. Disable them independently with
+`kagari.inlayHints.parameterNames`. Hover reads existing constant values
+and checked operations without executing user code. CodeLens issues
+syntax-only entries and resolves references or implementations on demand.
+Inlay hints are enabled by default. CodeLens
 counts are enabled independently through `kagari.codeLens.references` and
 `kagari.codeLens.implementations` in the server configuration.
 

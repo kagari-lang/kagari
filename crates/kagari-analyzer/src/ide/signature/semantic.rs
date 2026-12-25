@@ -1,22 +1,27 @@
 use super::{Parameter, SignatureInfo, syntax::ActiveCall, with_tuple_signature};
 use crate::{
     file::{FileFacts, FileQueries},
+    ide::visibility::{hidden_types, redacted},
     snapshot::SnapshotQueries,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
+    identifier::is_identifier,
+    identity::definition::DefinitionId,
     span::Span,
 };
 use kagari_hir::hir::{expr::ExprKind, ids::ExprId};
 use kagari_sema::{
     analysis::error::AnalysisError,
     callable::{AppliedCallSignature, CallableSignature},
+    db::{ModuleView, ProjectView},
     declarations::{Declaration, DeclarationId},
     language::semantics::callable_signature,
     resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
 };
 use kagari_types::ty::{Ty, TyKind};
+use std::{collections::HashSet, iter};
 
 pub(super) fn at<T>(
     file: &FileQueries<'_>,
@@ -41,7 +46,9 @@ pub(super) fn at<T>(
     Ok(None)
 }
 
-fn with_contract<T>(
+/// Project an ordinary call at a checked HIR site, with the actual callee
+/// of that call (needed to distinguish Fn dispatch from a method call).
+pub(in crate::ide) fn with_contract<T>(
     file: &FileQueries<'_>,
     id: ExprId,
     callee: ExprId,
@@ -133,9 +140,9 @@ fn with_variant<T>(
     )
 }
 
-pub(super) struct Contract<'a> {
-    declaration: Option<&'a Declaration>,
-    parameters: Vec<(&'a str, &'a Ty)>,
+pub(in crate::ide) struct Contract<'a> {
+    pub(in crate::ide) declaration: Option<&'a Declaration>,
+    pub(in crate::ide) parameters: Vec<(&'a str, &'a Ty)>,
     result: &'a Ty,
 }
 
@@ -177,24 +184,43 @@ impl<'a> Contract<'a> {
             }
         }
         self.parameters.drain(..receiver.min(self.parameters.len()));
+        // Recovery names are internal markers. Keep the argument slot anonymous.
+        for (name, _) in &mut self.parameters {
+            if *name != "self" && !is_identifier(name) {
+                *name = "";
+            }
+        }
     }
 
-    pub(super) fn render(
+    pub(in crate::ide) fn types(&self) -> impl Iterator<Item = &'a Ty> + '_ {
+        self.parameters
+            .iter()
+            .map(|&(_, ty)| ty)
+            .chain(iter::once(self.result))
+    }
+
+    pub(in crate::ide) fn label(
         &self,
-        queries: &SnapshotQueries<'_>,
-        active_parameter: usize,
-        cancel: &CancellationToken,
-    ) -> Result<SignatureInfo, AnalysisError> {
+        view: &ProjectView,
+        hidden: &HashSet<DefinitionId>,
+    ) -> String {
+        self.format_label(view, hidden, |_, _| {})
+    }
+
+    fn format_label(
+        &self,
+        view: &ProjectView,
+        hidden: &HashSet<DefinitionId>,
+        mut record: impl FnMut(Span, &Ty),
+    ) -> String {
         let display = |ty: &Ty| {
-            ty.display_with(&|parameter| {
+            redacted(ty, hidden).display_with(&|parameter| {
                 let owner = parameter.owner.authored()?.clone();
                 let id = DeclarationId::GenericParameter {
                     owner,
                     position: parameter.position,
                 };
-                queries
-                    .analysis
-                    .declaration(&id)
+                view.declaration(&id)
                     .map(|declaration| declaration.name.as_str())
             })
         };
@@ -204,27 +230,38 @@ impl<'a> Contract<'a> {
             label.push_str(&declaration.name);
         }
         label.push('(');
-        let parameters = self
-            .parameters
-            .iter()
-            .map(|(name, ty)| {
-                if !label.ends_with('(') {
-                    label.push_str(", ");
-                }
-                let start = label.len();
-                if !name.is_empty() {
-                    label.push_str(name);
-                    label.push_str(": ");
-                }
-                label.push_str(&display(ty));
-                Parameter {
-                    label: Span::new(start, label.len()),
-                    ty: (*ty).clone(),
-                }
-            })
-            .collect();
+        for (index, &(name, ty)) in self.parameters.iter().enumerate() {
+            if index > 0 {
+                label.push_str(", ");
+            }
+            let start = label.len();
+            if !name.is_empty() {
+                label.push_str(name);
+                label.push_str(": ");
+            }
+            label.push_str(&display(ty));
+            record(Span::new(start, label.len()), ty);
+        }
         label.push_str(") -> ");
         label.push_str(&display(self.result));
+        label
+    }
+
+    pub(super) fn render(
+        &self,
+        queries: &SnapshotQueries<'_>,
+        module: ModuleView<'_>,
+        active_parameter: usize,
+        cancel: &CancellationToken,
+    ) -> Result<SignatureInfo, AnalysisError> {
+        let mut parameters = Vec::with_capacity(self.parameters.len());
+        let hidden = hidden_types(module, self.types(), cancel)?;
+        let label = self.format_label(queries.analysis, &hidden, |label, ty| {
+            parameters.push(Parameter {
+                label,
+                ty: ty.clone(),
+            });
+        });
         let documentation = match self.declaration {
             Some(Declaration {
                 id: DeclarationId::Definition(id),

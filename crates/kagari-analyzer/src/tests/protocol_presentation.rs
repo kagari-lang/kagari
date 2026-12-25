@@ -4,8 +4,8 @@ use super::harness::{Scratch, TestLspClient, file_uri};
 use crate::main_loop::Hooks;
 use kagari_source::{line_index::PositionEncoding, source::SourceFile};
 use lsp_types::{
-    CodeLens, CodeLensParams, DidChangeConfigurationParams, InlayHint, InlayHintLabel,
-    InlayHintParams, Location, Position, Range, TextDocumentIdentifier, Uri,
+    CodeLens, CodeLensParams, DidChangeConfigurationParams, InlayHint, InlayHintKind,
+    InlayHintLabel, InlayHintParams, Location, Position, Range, TextDocumentIdentifier, Uri,
     notification::DidChangeConfiguration,
     request::{CodeLensRequest, CodeLensResolve, InlayHintRequest},
 };
@@ -58,6 +58,18 @@ fn inlay_hints_clip_utf16_viewport_and_follow_live_toggles() {
         json!({"inlayHints": {"closureParameterTypes": false}}),
     );
     assert!(inlay(&mut client, &file, viewport).is_empty());
+
+    let arguments = include_str!("../../tests/fixtures/lsp/presentation-arguments.kgr");
+    client.change(&file, 2, arguments);
+    let digits = find_range(arguments, "22");
+    let [amount] = inlay(&mut client, &file, digits).try_into().unwrap();
+    assert_eq!(amount.kind, Some(InlayHintKind::PARAMETER));
+    assert_eq!(amount.position, digits.start);
+    assert!(matches!(amount.label, InlayHintLabel::String(name) if name == "amount:"));
+    assert_eq!(amount.padding_right, Some(true));
+    assert!(amount.text_edits.is_none());
+    configure(&client, json!({"inlayHints": {"parameterNames": false}}));
+    assert!(inlay(&mut client, &file, digits).is_empty());
     client.shutdown();
 }
 

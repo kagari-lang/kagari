@@ -1,15 +1,23 @@
-//! Inferred types for visible syntax, using the checked body that owns each site.
+//! Type and argument labels for visible syntax, using the checked body at each site.
 
 mod sites;
 #[cfg(test)]
 mod tests;
 
-use self::sites::Subjects;
+use self::sites::{Argument, Subjects};
+use crate::{
+    file::{FileQueries, SelectedBody},
+    ide::signature::semantic,
+};
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_hir::hir::item::Item;
+use kagari_hir::hir::{
+    expr::ExprKind,
+    ids::{BodyOwner, ExprId},
+    item::Item,
+};
 use kagari_sema::{
     analysis::error::AnalysisError,
-    db::{BodyView, ModuleView, ProjectView},
+    db::{ModuleView, ProjectView},
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
 };
@@ -20,15 +28,24 @@ use std::collections::BTreeMap;
 /// Presentation options independent of the request transport.
 #[derive(Debug, Clone, Copy)]
 pub struct HintKinds {
+    pub parameter_names: bool,
     pub binding_types: bool,
     pub closure_parameter_types: bool,
     pub chained_types: bool,
 }
 
-/// A checked inferred type with a physical byte insertion point and optional definition.
+/// Whether to prefix a call argument or suffix an expression or binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintKind {
+    Type,
+    Parameter,
+}
+
+/// A checked name or inferred type at a physical byte position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hint {
     pub offset: usize,
+    pub kind: HintKind,
     pub label: String,
     pub location: Option<FileSpan>,
 }
@@ -45,7 +62,10 @@ pub fn hints(
     cancel.check()?;
     if viewport.start >= viewport.end
         || input.text().get(viewport.start..viewport.end).is_none()
-        || !(kinds.binding_types || kinds.closure_parameter_types || kinds.chained_types)
+        || !(kinds.parameter_names
+            || kinds.binding_types
+            || kinds.closure_parameter_types
+            || kinds.chained_types)
         || !view
             .physical_sources()
             .file(input.id())
@@ -68,7 +88,7 @@ pub fn hints(
         if subjects.is_empty() {
             continue;
         }
-        for (item, name) in body_declarations(module) {
+        for (item, owner) in body_declarations(module) {
             cancel.check()?;
             let Some(site) = module.lowered().module.item_site(item).name else {
                 continue;
@@ -76,93 +96,149 @@ pub fn hints(
             let Some(subjects) = subjects.remove(&site.start) else {
                 continue;
             };
-            let Some(definition) = module.signature_declarations(cancel)?.definition(name) else {
-                continue;
-            };
-            let Some(body) = module.body(definition, cancel)? else {
-                continue;
-            };
-            collect(view, &body, viewport, &subjects, &mut output, cancel)?;
+            if let Some(body) = SelectedBody::for_owner(module, owner, site.start, cancel)? {
+                collect(
+                    view,
+                    &body.queries(cancel),
+                    viewport,
+                    &subjects,
+                    &mut output,
+                    cancel,
+                )?;
+            }
         }
     }
     Ok(output.into_values().collect())
 }
 
-fn body_declarations(module: ModuleView<'_>) -> impl Iterator<Item = (Item, ResolvedName)> {
+fn body_declarations(module: ModuleView<'_>) -> impl Iterator<Item = (Item, BodyOwner)> {
     module
         .items()
         .functions
         .iter()
-        .map(|item| (Item::Function(item.id), ResolvedName::Function(item.id)))
+        .map(|item| (Item::Function(item.id), BodyOwner::Function(item.id)))
         .chain(
             module
                 .items()
                 .consts
                 .iter()
-                .map(|item| (Item::Const(item.id), ResolvedName::Const(item.id))),
+                .map(|item| (Item::Const(item.id), BodyOwner::Const(item.id))),
         )
         .chain(
             module
                 .items()
                 .statics
                 .iter()
-                .map(|item| (Item::Static(item.id), ResolvedName::Static(item.id))),
+                .map(|item| (Item::Static(item.id), BodyOwner::Static(item.id))),
         )
 }
 
 fn collect(
     view: &ProjectView,
-    body: &BodyView<'_>,
+    file: &FileQueries<'_>,
     viewport: Span,
     subjects: &Subjects,
     output: &mut BTreeMap<usize, Hint>,
     cancel: &CancellationToken,
 ) -> Result<(), AnalysisError> {
-    let nodes = &body.lowered().module.nodes;
+    let facts = file.facts();
+    let module = &facts.lowered.module;
+    let owner = file.body_owner().expect("selected body");
+    let types = facts.typed.type_table();
     if !subjects.bindings.is_empty() || !subjects.closure_parameters.is_empty() {
-        for binding in body.names().bindings() {
+        for (local, span) in module.nodes.body_local_sites(owner) {
             cancel.check()?;
-            let ResolvedName::Local(local) = binding.resolved else {
-                continue;
-            };
-            if binding.owner != body.body_owner() {
-                continue;
-            }
-            let Some((_, span)) = nodes.try_local(local) else {
-                continue;
-            };
-            if !sites::contains_point(viewport, span.end) {
-                continue;
-            }
-            if (subjects
-                .closure_parameters
-                .contains(&(span.start, span.end))
-                || subjects
-                    .bindings
-                    .iter()
-                    .any(|pattern| pattern.start <= span.start && span.end <= pattern.end))
-                && let Some(ty) = body.type_table().local_type(local)
-                && let Some(hint) = label(view, body, span.end, &ty)
+            if sites::contains_point(viewport, span.end)
+                && subjects.includes_local(span)
+                && facts.names.binding(&ResolvedName::Local(local)).is_some()
+                && let Some(ty) = types.local_type(local)
+                && let Some(hint) = label(view, file, span.end, &ty)
             {
                 output.insert(hint.offset, hint);
             }
         }
     }
-    if !subjects.receivers.is_empty() {
-        for (expr, span) in nodes.body_expression_sites(body.body_owner()) {
-            cancel.check()?;
-            if subjects.receivers.contains(&(span.start, span.end))
-                && let Some(ty) = body.expr_type(expr)
-                && let Some(hint) = label(view, body, span.end, ty)
-            {
-                output.insert(hint.offset, hint);
-            }
+    if subjects.receivers.is_empty() && subjects.calls.is_empty() {
+        return Ok(());
+    }
+    for (expr, span) in module.nodes.body_expression_sites(owner) {
+        cancel.check()?;
+        let site = (span.start, span.end);
+        if subjects.receivers.contains(&site)
+            && let Some(ty) = types.expr_type(expr)
+            && let Some(hint) = label(view, file, span.end, &ty)
+        {
+            output.insert(hint.offset, hint);
+        }
+        if let Some(visible) = subjects.calls.get(&site) {
+            arguments(file, expr, visible, output, cancel)?;
         }
     }
     Ok(())
 }
 
-fn label(view: &ProjectView, body: &BodyView<'_>, offset: usize, ty: &Ty) -> Option<Hint> {
+fn arguments(
+    file: &FileQueries<'_>,
+    expr: ExprId,
+    visible: &[Argument],
+    output: &mut BTreeMap<usize, Hint>,
+    cancel: &CancellationToken,
+) -> Result<(), AnalysisError> {
+    let module = &file.facts().lowered.module;
+    let ExprKind::Call { callee, args, .. } = module.expr(expr).kind else {
+        return Ok(());
+    };
+    semantic::with_contract(file, expr, callee, cancel, |contract| {
+        if contract.parameters.len() != args.len() {
+            return Ok(());
+        }
+        for &Argument { index, offset } in visible {
+            cancel.check()?;
+            let Some(arg) = args.get(index) else { continue };
+            let name = contract.parameters[index].0;
+            if name.is_empty() || name == "self" || name.starts_with('_') {
+                continue;
+            }
+            let kind = module.expr(arg).kind;
+            if matches!(
+                kind,
+                ExprKind::Missing | ExprKind::Closure { .. } | ExprKind::Block(_)
+            ) {
+                continue;
+            }
+            let written = |expr| match module.expr(expr).kind {
+                ExprKind::Name { path } => path.names(&module.nodes).terminal(),
+                ExprKind::Field { name, .. } => Some(name),
+                _ => None,
+            };
+            if written(arg) == Some(name)
+                || (args.len() == 1
+                    && written(callee).is_some_and(|callee| {
+                        callee == name
+                            || callee
+                                .strip_suffix(name)
+                                .is_some_and(|prefix| prefix.ends_with('_'))
+                    }))
+            {
+                continue;
+            }
+            output.insert(
+                offset,
+                Hint {
+                    offset,
+                    kind: HintKind::Parameter,
+                    label: name.into(),
+                    location: None,
+                },
+            );
+        }
+        Ok::<_, AnalysisError>(())
+    })?
+    .transpose()?;
+    Ok(())
+}
+
+fn label(view: &ProjectView, file: &FileQueries<'_>, offset: usize, ty: &Ty) -> Option<Hint> {
     if ty.is_unresolved() {
         return None;
     }
@@ -189,11 +265,17 @@ fn label(view: &ProjectView, body: &BodyView<'_>, offset: usize, ty: &Ty) -> Opt
     };
     let location = id
         .as_ref()
-        .and_then(|id| body.declarations().get(id).or_else(|| view.declaration(id)))
+        .and_then(|id| {
+            file.facts()
+                .declarations
+                .get(id)
+                .or_else(|| view.declaration(id))
+        })
         .map(|declaration| declaration.origin);
     Some(Hint {
         offset,
-        label: body.declarations().display_type(ty),
+        kind: HintKind::Type,
+        label: file.facts().declarations.display_type(ty),
         location,
     })
 }

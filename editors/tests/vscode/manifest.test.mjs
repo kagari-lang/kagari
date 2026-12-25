@@ -58,6 +58,7 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(maxWidth.scope, 'window');
   assert.equal(maxWidth.minimum, 20);
   assert.equal(maxWidth.maximum, 1000);
+  assert.equal(settings['kagari.inlayHints.parameterNames'].default, true);
   assert.equal(settings['kagari.inlayHints.bindingTypes'].default, true);
   assert.equal(settings['kagari.inlayHints.closureParameterTypes'].default, true);
   assert.equal(settings['kagari.inlayHints.chainedTypes'].default, true);

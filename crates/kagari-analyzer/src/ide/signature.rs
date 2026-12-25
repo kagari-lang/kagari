@@ -1,6 +1,6 @@
 //! Signature help for an active call in a retained source revision.
 
-mod semantic;
+pub(super) mod semantic;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -139,7 +139,7 @@ pub fn signature_help_at(
         return Ok(None);
     };
     let signature = semantic::at(&body.queries(cancel), call, cancel, |contract| {
-        contract.render(&queries, call.parameter, cancel)
+        contract.render(&queries, module, call.parameter, cancel)
     })?
     .transpose()?;
     cancel.check()?;

@@ -1,0 +1,32 @@
+use self::set_width as configure;
+
+struct Window {
+    val left: i32,
+}
+
+impl Window {
+    fn shift(self, left: i32, right: i32) -> i32 {
+        self.left + left + right
+    }
+}
+
+fn pick<T>(first: T, second: T) -> T {
+    first
+}
+
+fn set_width(width: i32) -> i32 {
+    width
+}
+
+fn tagged(_tag: char, amount: i32) -> i32 {
+    amount
+}
+
+fn inspect(window: Window, right: i32, callback: fn(i32, i32) -> i32) -> i32 {
+    val shifted = window.shift(-2, pick((7), 9));
+    val direct = window.shift(window.left, right);
+    val named = pick(right, window.left);
+    val other = callback(10, 11);
+    val shown = tagged('😀', 22);
+    set_width(shifted + direct + named + other + shown + configure(77))
+}

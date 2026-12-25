@@ -59,7 +59,7 @@ language icons. Installing the extension leaves the current theme selected.
 | `kagari.lint.enabled` | Toggle open-file lint diagnostics. |
 | `kagari.completion.callableSnippets` | `addParentheses` adds parentheses and one tab stop for a nonempty argument list. `fillArguments` inserts a tab stop per argument, using declared names where available. `none` inserts the name alone. |
 | `kagari.format.maxWidth` | Override the formatter's target line width from 20 to 1000 columns. Reset the setting to use the project's width. |
-| `kagari.inlayHints.*` | Independently toggle local binding, closure parameter and chained expression type hints. |
+| `kagari.inlayHints.*` | Independently toggle call argument names and the types of local bindings, closure parameters and chained expressions. |
 | `kagari.codeLens.*` | Enable reference or implementation counts, each off by default. |
 | `kagari.checkOnSave.*` | Choose the in-process checker, a configured external command, or disabled checks. |
 

@@ -152,6 +152,7 @@ fn collection_targets_navigate_independently_of_operand_bindings() {
         assert_eq!(hover.declaration, declaration.source_location());
     }
     let kinds = HintKinds {
+        parameter_names: false,
         binding_types: true,
         closure_parameter_types: false,
         chained_types: false,

@@ -20,6 +20,7 @@ function schedulerSettings(settings) {
       maxWidth: settings.get('format.maxWidth') ?? undefined,
     },
     inlayHints: {
+      parameterNames: settings.get('inlayHints.parameterNames'),
       bindingTypes: settings.get('inlayHints.bindingTypes'),
       closureParameterTypes: settings.get('inlayHints.closureParameterTypes'),
       chainedTypes: settings.get('inlayHints.chainedTypes'),

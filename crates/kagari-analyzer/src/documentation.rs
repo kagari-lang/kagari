@@ -20,34 +20,39 @@ pub mod implementations;
 #[cfg(test)]
 mod tests;
 
+/// The named definition rendered by this component of a diagnostic type.
+pub(crate) fn type_definition(ty: &Ty) -> Option<&DefinitionId> {
+    match ty.kind() {
+        TyKind::Struct(n)
+        | TyKind::ValueStruct(n)
+        | TyKind::Enum(n)
+        | TyKind::Trait(n)
+        | TyKind::NativeObject(n)
+        | TyKind::Host(n) => Some(&n.declaration),
+        TyKind::Projection { interface, .. } => Some(&interface.declaration),
+        _ => None,
+    }
+}
+
 /// Check only declarations that appear in a rendered condition, including nested arguments.
 pub(crate) fn predicate_mentions(
     implementation: &ImplementationSignature,
     mut matches: impl FnMut(&DefinitionId) -> bool,
 ) -> bool {
-    fn contains(ty: &Ty, matches: &mut impl FnMut(&DefinitionId) -> bool) -> bool {
-        ty.any_component(|ty| match ty.kind() {
-            TyKind::Struct(n)
-            | TyKind::ValueStruct(n)
-            | TyKind::Enum(n)
-            | TyKind::Trait(n)
-            | TyKind::NativeObject(n)
-            | TyKind::Host(n) => matches(&n.declaration),
-            TyKind::Projection { interface, .. } => matches(&interface.declaration),
-            _ => false,
-        })
-    }
-
     implementation.bounds.iter().any(|(subject, bounds)| {
         !bounds.is_empty()
-            && (contains(subject, &mut matches)
+            && (subject.any_component(|ty| type_definition(ty).is_some_and(&mut matches))
                 || bounds.iter().any(|bound| {
                     matches(&bound.declaration)
                         || bound
                             .arguments
                             .iter()
                             .chain(bound.associated_types.values())
-                            .any(|ty| contains(ty, &mut matches))
+                            .any(|ty| {
+                                ty.any_component(|part| {
+                                    type_definition(part).is_some_and(&mut matches)
+                                })
+                            })
                 }))
     })
 }

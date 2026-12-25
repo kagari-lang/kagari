@@ -78,6 +78,7 @@ pub(crate) struct ServerConfig {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InlayHintConfig {
+    pub(crate) parameter_names: bool,
     pub(crate) binding_types: bool,
     pub(crate) closure_parameter_types: bool,
     pub(crate) chained_types: bool,
@@ -86,6 +87,7 @@ pub(crate) struct InlayHintConfig {
 impl Default for InlayHintConfig {
     fn default() -> Self {
         Self {
+            parameter_names: true,
             binding_types: true,
             closure_parameter_types: true,
             chained_types: true,
@@ -158,6 +160,7 @@ struct FormatUpdate {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct HintUpdate {
+    parameter_names: Option<bool>,
     binding_types: Option<bool>,
     closure_parameter_types: Option<bool>,
     chained_types: Option<bool>,
@@ -199,6 +202,9 @@ impl ServerConfig {
         self.max_check_threads = update.max_check_threads.unwrap_or(self.max_check_threads);
         self.lint_enabled = update.lint_enabled.unwrap_or(self.lint_enabled);
         let hints = update.inlay_hints;
+        self.inlay_hints.parameter_names = hints
+            .parameter_names
+            .unwrap_or(self.inlay_hints.parameter_names);
         self.inlay_hints.binding_types = hints
             .binding_types
             .unwrap_or(self.inlay_hints.binding_types);
