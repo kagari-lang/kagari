@@ -71,7 +71,10 @@ pub enum CompletionKind {
 /// Relevance tiers within the available semantic scope, strongest first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CompletionRelevance {
+    ExpectedNamed,
+    ExpectedLocal,
     Expected,
+    ExpectedCall,
     Local,
     #[default]
     Scope,
@@ -252,7 +255,7 @@ impl SnapshotQueries<'_> {
         let expected = expected::at(module, &site, query.as_ref(), cancel)?;
         let function_value = expected
             .as_ref()
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Function { .. }));
+            .is_some_and(|destination| matches!(destination.ty.kind(), TyKind::Function { .. }));
         let mut imports = Vec::new();
         let mut deferred_imports = false;
         let mut candidates = match &site.kind {
@@ -328,10 +331,23 @@ impl SnapshotQueries<'_> {
             cancel.check()?;
             detail::enrich(self.analysis, candidate, cancel)?;
             if let Some(expected) = &expected
-                && (candidate.ranking_type(function_value) == Some(expected)
-                    || variant_of(candidate, expected))
+                && (candidate.ranking_type(function_value) == Some(&expected.ty)
+                    || variant_of(candidate, &expected.ty))
             {
-                candidate.relevance = CompletionRelevance::Expected;
+                candidate.relevance = if expected.name.as_deref() == Some(&candidate.label) {
+                    CompletionRelevance::ExpectedNamed
+                } else if !function_value
+                    && matches!(
+                        candidate.kind,
+                        CompletionKind::Function | CompletionKind::Method
+                    )
+                {
+                    CompletionRelevance::ExpectedCall
+                } else if candidate.relevance == CompletionRelevance::Local {
+                    CompletionRelevance::ExpectedLocal
+                } else {
+                    CompletionRelevance::Expected
+                };
             }
         }
         cancel.check()?;
@@ -339,7 +355,7 @@ impl SnapshotQueries<'_> {
             replacement: site.replacement,
             candidates,
             imports,
-            following_paren: site.following_paren,
+            following_paren: site.following == Some(TokenKind::LParen),
             allow_call: !function_value
                 && match site.kind {
                     SiteKind::Names(role) | SiteKind::Path { role, .. } => {

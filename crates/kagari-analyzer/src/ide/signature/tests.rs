@@ -1,38 +1,47 @@
 use super::{SignatureInfo, signature_help_at};
+use crate::query_tests::with_foundation;
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/signature-calls.kgr");
+const VALUES: &str = include_str!("../../../tests/fixtures/lsp/signature-values.kgr");
 
-fn find_signature(source: &str, cursor: usize) -> Option<SignatureInfo> {
+fn signatures(source: &str) -> impl Fn(usize) -> Option<SignatureInfo> {
     let mut sources = SourceDatabase::default();
     let file = sources
         .set("signature.kgr", source.into(), SourceLayer::Base)
         .unwrap();
     let view = SemanticDb::default()
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(with_foundation(sources.snapshot()), &Default::default())
         .unwrap();
-    let result = signature_help_at(&view, file, cursor, &CancellationToken::default()).unwrap();
-    assert!(view.module(file).unwrap().checked_analysis().is_none());
-    result
+    move |cursor| {
+        let result = signature_help_at(&view, file, cursor, &CancellationToken::default()).unwrap();
+        assert!(view.module(file).unwrap().checked_analysis().is_none());
+        result
+    }
 }
 
 #[test]
 fn open_generic_call_uses_the_declared_contract_without_inferred_arguments() {
     let cursor = SOURCE.find("generic(1)").unwrap() + "generic(".len();
-    let signature = find_signature(&SOURCE[..cursor], cursor).unwrap();
+    let signature = signatures(&SOURCE[..cursor])(cursor).unwrap();
     assert_eq!(signature.active_parameter, 0);
     assert_eq!(signature.label, "fn generic(value: T) -> T");
     let parameter = signature.parameters[0].label;
     assert_eq!(&signature.label[parameter.start..parameter.end], "value: T");
+    assert_eq!(
+        signatures(SOURCE)(cursor).unwrap().label,
+        "fn generic(value: i32) -> i32"
+    );
 }
 
 #[test]
 fn nested_commas_and_trailing_trivia_select_the_outer_argument_slot() {
     let call = SOURCE.find("outer(inner(a, b), true)").unwrap();
     let outer_slot = call + "outer(inner(a, b), ".len();
-    let signature = find_signature(&SOURCE[..outer_slot], outer_slot).unwrap();
+    let unfinished = format!("mod child {{\n{}\n\n    ", &SOURCE[..outer_slot]);
+    let signature = signatures(&unfinished)(unfinished.len()).unwrap();
     assert_eq!(signature.active_parameter, 1);
     assert_eq!(
         signature.label,
@@ -50,23 +59,84 @@ fn nested_commas_and_trailing_trivia_select_the_outer_argument_slot() {
     assert_eq!(labels, ["first: (i32, i32)", "flag: bool"]);
 
     let inner_slot = call + "outer(inner(a, ".len();
-    let signature = find_signature(SOURCE, inner_slot).unwrap();
+    let complete = signatures(SOURCE);
+    let signature = complete(inner_slot).unwrap();
     assert_eq!(signature.active_parameter, 1);
     assert_eq!(signature.label, "fn inner(a: i32, b: i32) -> (i32, i32)");
     let after_call = call + "outer(inner(a, b), true)".len();
-    assert!(find_signature(SOURCE, after_call).is_none());
+    assert!(complete(after_call).is_none());
 
     // Keep the outer target valid: an unresolved inner callee must not pick it.
     let unresolved = SOURCE.replacen("outer(inner(a, b)", "outer(other(a, b)", 1);
-    assert!(find_signature(&unresolved, inner_slot).is_none());
+    assert!(signatures(&unresolved)(inner_slot).is_none());
 }
 
 #[test]
 fn trait_method_slots_omit_the_checked_receiver() {
     let source = include_str!("../../../tests/fixtures/native-signature-help.kgr");
     let cursor = source.find("verify(1)").unwrap() + "verify(".len();
-    let signature = find_signature(source, cursor).unwrap();
+    let signature = signatures(source)(cursor).unwrap();
     assert_eq!(signature.label, "fn verify(flag: bool) -> i32");
     assert_eq!(signature.parameters.len(), 1);
     assert_eq!(signature.active_parameter, 0);
+}
+
+#[test]
+fn tuple_constructors_use_applied_payloads_and_keep_the_template_on_inference_failure() {
+    let complete = signatures(VALUES);
+    let after = |anchor: &str| VALUES.find(anchor).unwrap() + anchor.len();
+    let some = after("= Some(");
+    let open = signatures(&VALUES[..some])(some).unwrap();
+    assert_eq!(open.label, "fn Some(T) -> Option<T>");
+    assert_eq!(
+        open.documentation.as_deref(),
+        Some("Contains one value of type `T`.")
+    );
+    assert_eq!(
+        complete(some + 1).unwrap().label,
+        "fn Some(i32) -> Option<i32>"
+    );
+    assert_eq!(
+        complete(after("= Ok(")).unwrap().label,
+        "fn Ok(i32) -> Result<i32, bool>"
+    );
+    assert_eq!(
+        complete(after("= Err(")).unwrap().label,
+        "fn Err(bool) -> Result<i32, bool>"
+    );
+    let partial = VALUES.replace("_ok: Result<i32, bool>", "_ok");
+    let cursor = partial.find("Ok(7)").unwrap() + "Ok(".len();
+    assert_eq!(
+        signatures(&partial)(cursor).unwrap().label,
+        "fn Ok(i32) -> Result<i32, E>"
+    );
+    let outer = complete(after("Event::Pair(12, Some(true)")).unwrap();
+    assert_eq!(outer.active_parameter, 1);
+    assert_eq!(
+        outer.label,
+        "fn Pair(i32, Option<bool>) -> Event<i32, bool>"
+    );
+    let parameter = outer.parameters[1].label;
+    assert_eq!(&outer.label[parameter.start..parameter.end], "Option<bool>");
+}
+
+#[test]
+fn unit_and_named_variants_do_not_offer_positional_parameters() {
+    for invalid in ["Event::Empty()", "Event::Named(12)"] {
+        let source = VALUES.replace("Event::Pair(12, Some(true))", invalid);
+        let cursor = source.find(invalid).unwrap() + invalid.find('(').unwrap() + 1;
+        assert!(signatures(&source)(cursor).is_none(), "{invalid}");
+    }
+}
+
+#[test]
+fn function_values_and_callable_bounds_keep_each_explicit_argument() {
+    let complete = signatures(VALUES);
+    let inner = VALUES.find("f(1, true)").unwrap() + "f(1, ".len();
+    let bound = complete(inner).unwrap();
+    assert_eq!(bound.label, "fn(i32, bool) -> i32");
+    assert_eq!(bound.active_parameter, 1);
+    let value = complete(inner + "true), ".len()).unwrap();
+    assert_eq!(value.label, "fn callback(i32, bool) -> i32");
+    assert_eq!(value.active_parameter, 1);
 }

@@ -3,6 +3,7 @@
 pub mod code_actions;
 pub mod code_lens;
 pub mod completion;
+mod cursor;
 pub mod hierarchy;
 pub mod highlight;
 pub mod hover;

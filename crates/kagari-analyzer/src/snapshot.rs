@@ -106,7 +106,7 @@ impl<'a> SnapshotQueries<'a> {
                     return Ok(None);
                 };
                 let body =
-                    SelectedBody::for_owner(module, ResolvedName::Function(owner), offset, cancel)?;
+                    SelectedBody::for_owner(module, BodyOwner::Function(owner), offset, cancel)?;
                 let declaration = body
                     .as_ref()
                     .and_then(|body| body.queries(cancel).definition_at(offset).cloned());

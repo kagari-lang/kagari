@@ -17,7 +17,6 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     db::{BodyView, ModuleView},
     declarations::Declaration,
-    resolver::resolved::ResolvedName,
     semantic::signatures::TypedParameter,
     typeck::ModuleSignatures,
 };
@@ -28,7 +27,7 @@ pub(crate) fn body_at(
     lowered: &LoweredModule,
     offset: usize,
     cancel: &CancellationToken,
-) -> Result<Option<ResolvedName>, Cancelled> {
+) -> Result<Option<BodyOwner>, Cancelled> {
     let module = &lowered.module;
     let headers = &module.headers;
     let owners = headers
@@ -57,17 +56,10 @@ pub(crate) fn body_at(
             && offset <= span.end
             && best.as_ref().is_none_or(|(best_len, _)| len < *best_len)
         {
-            best = Some((
-                len,
-                match owner {
-                    BodyOwner::Function(id) => ResolvedName::Function(id),
-                    BodyOwner::Const(id) => ResolvedName::Const(id),
-                    BodyOwner::Static(id) => ResolvedName::Static(id),
-                },
-            ));
+            best = Some((len, owner));
         }
     }
-    Ok(best.map(|(_, name)| name))
+    Ok(best.map(|(_, owner)| owner))
 }
 
 pub(crate) struct DeclaredParameter<'a> {

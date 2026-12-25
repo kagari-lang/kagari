@@ -8,7 +8,7 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_hir::{
-    hir::{expr::ExprKind, place::PlaceKind},
+    hir::{expr::ExprKind, ids::BodyOwner, place::PlaceKind},
     lower::LoweredModule,
 };
 use kagari_sema::{
@@ -55,7 +55,7 @@ pub struct FileQueries<'a> {
     pub(crate) module: ModuleView<'a>,
     facts: FileFacts<'a>,
     cancel: CancellationToken,
-    offset: Option<usize>,
+    selection: Option<(BodyOwner, usize)>,
     sites: OnceCell<SourceSites<'a>>,
 }
 
@@ -68,7 +68,7 @@ pub(crate) struct SelectedBody<'a> {
 
 #[derive(Debug)]
 enum Checked<'a> {
-    Module(&'a AnalyzedModule),
+    Module(&'a AnalyzedModule, BodyOwner),
     Body(Box<BodyView<'a>>),
 }
 
@@ -100,19 +100,24 @@ impl<'a> SelectedBody<'a> {
 
     pub(crate) fn for_owner(
         module: ModuleView<'a>,
-        owner: ResolvedName,
+        owner: BodyOwner,
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, AnalysisError> {
         if let Some(result) = module.checked_analysis() {
             return Ok(Some(Self {
                 module,
-                checked: Checked::Module(result.facts()),
+                checked: Checked::Module(result.facts(), owner),
                 offset,
             }));
         }
         let declarations = module.signature_declarations(cancel)?;
-        let Some(definition) = declarations.definition(owner) else {
+        let name = match owner {
+            BodyOwner::Function(id) => ResolvedName::Function(id),
+            BodyOwner::Const(id) => ResolvedName::Const(id),
+            BodyOwner::Static(id) => ResolvedName::Static(id),
+        };
+        let Some(definition) = declarations.definition(name) else {
             return Ok(None);
         };
         Ok(module.body(definition, cancel)?.map(|body| Self {
@@ -123,20 +128,23 @@ impl<'a> SelectedBody<'a> {
     }
 
     pub(crate) fn queries(&self, cancel: &CancellationToken) -> FileQueries<'_> {
-        let facts = match &self.checked {
-            Checked::Module(facts) => FileFacts::checked(facts),
-            Checked::Body(body) => FileFacts {
-                lowered: body.lowered(),
-                typed: body.facts(),
-                names: body.names(),
-                declarations: body.declarations(),
-                aggregates: body.aggregates(),
-                imported_functions: body.imported_functions(),
-                imported_statics: body.imported_statics(),
-                imported_constants: body.imported_constants(),
-            },
+        let (owner, facts) = match &self.checked {
+            Checked::Module(facts, owner) => (*owner, FileFacts::checked(facts)),
+            Checked::Body(body) => (
+                body.body_owner(),
+                FileFacts {
+                    lowered: body.lowered(),
+                    typed: body.facts(),
+                    names: body.names(),
+                    declarations: body.declarations(),
+                    aggregates: body.aggregates(),
+                    imported_functions: body.imported_functions(),
+                    imported_statics: body.imported_statics(),
+                    imported_constants: body.imported_constants(),
+                },
+            ),
         };
-        FileQueries::with_facts(self.module, facts, Some(self.offset), cancel)
+        FileQueries::with_facts(self.module, facts, Some((owner, self.offset)), cancel)
     }
 }
 
@@ -172,16 +180,20 @@ impl<'a> FileQueries<'a> {
     fn with_facts(
         module: ModuleView<'a>,
         facts: FileFacts<'a>,
-        offset: Option<usize>,
+        selection: Option<(BodyOwner, usize)>,
         cancel: &CancellationToken,
     ) -> Self {
         Self {
             module,
             facts,
             cancel: cancel.clone(),
-            offset,
+            selection,
             sites: OnceCell::new(),
         }
+    }
+
+    pub(crate) fn body_owner(&self) -> Option<BodyOwner> {
+        self.selection.map(|(owner, _)| owner)
     }
 
     pub(crate) fn facts(&self) -> FileFacts<'a> {
@@ -195,8 +207,8 @@ impl<'a> FileQueries<'a> {
         }
         let syntax = self.module.syntax();
         let lowered = self.module.lowered();
-        let sites = match self.offset {
-            Some(offset) => SourceSites::at(lowered, &syntax, offset, &self.cancel)?,
+        let sites = match self.selection {
+            Some((_, offset)) => SourceSites::at(lowered, &syntax, offset, &self.cancel)?,
             None => SourceSites::build(lowered, &syntax, &self.cancel)?,
         };
         Ok(self.sites.get_or_init(|| sites))

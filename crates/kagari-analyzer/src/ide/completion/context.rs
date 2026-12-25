@@ -1,5 +1,6 @@
 //! Cursor roles from the retained physical parse, including incomplete input.
 
+use crate::ide::cursor::{first_at_or_after, previous_token};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identifier::Keyword,
@@ -31,7 +32,7 @@ pub(super) struct CompletionSite<'a> {
     pub(super) kind: SiteKind<'a>,
     pub(super) prefix: &'a str,
     pub(super) replacement: Span,
-    pub(super) following_paren: bool,
+    pub(super) following: Option<TokenKind>,
     /// Last non-trivia token before the replacement, even in a recovered gap.
     pub(super) previous: Option<LexicalToken<'a>>,
     /// Physical syntax from the outer module through the innermost node at the site.
@@ -143,7 +144,7 @@ impl<'a> CompletionSite<'a> {
                         kind: SiteKind::Attribute { segments },
                         prefix: &text[replacement.start + 1..offset],
                         replacement,
-                        following_paren: false,
+                        following: None,
                         previous: None,
                         enclosing,
                     }));
@@ -196,11 +197,11 @@ impl<'a> CompletionSite<'a> {
         if word.is_none() {
             grammar::leave_completed(&mut enclosing, &kind, replacement.start);
         }
-        let mut following_paren = false;
+        let mut following = None;
         for token in body.tokens().skip(after) {
             cancel.check()?;
             if !token.lexical_kind().is_trivia() {
-                following_paren = token.lexical_kind() == TokenKind::LParen;
+                following = Some(token.lexical_kind());
                 break;
             }
         }
@@ -208,7 +209,7 @@ impl<'a> CompletionSite<'a> {
             kind,
             prefix: &text[replacement.start..offset],
             replacement,
-            following_paren,
+            following,
             previous: previous.map(|(_, token)| token),
             enclosing,
         }))
@@ -551,42 +552,6 @@ fn attribute_head<'a>(
                 break;
             }
             _ => break,
-        }
-    }
-    Ok(None)
-}
-
-fn first_at_or_after(body: NodeRef<'_>, offset: usize) -> usize {
-    let (mut start, mut end) = (0, body.tokens().len());
-    // nth is direct indexing into the retained lexical range.
-    while start < end {
-        let mid = start + (end - start) / 2;
-        let token = body
-            .tokens()
-            .nth(mid)
-            .expect("midpoint within retained tokens");
-        if token.span().start < offset {
-            start = mid + 1;
-        } else {
-            end = mid;
-        }
-    }
-    start
-}
-
-fn previous_token<'a>(
-    body: NodeRef<'a>,
-    before: usize,
-    cancel: &CancellationToken,
-) -> Result<Option<(usize, LexicalToken<'a>)>, Cancelled> {
-    for index in (0..before).rev() {
-        cancel.check()?;
-        let token = body
-            .tokens()
-            .nth(index)
-            .expect("index within retained tokens");
-        if !token.lexical_kind().is_trivia() {
-            return Ok(Some((index, token)));
         }
     }
     Ok(None)

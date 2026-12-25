@@ -1,0 +1,22 @@
+use core::ops::Fn;
+use core::option::{Option, Some};
+use core::result::{Err, Ok, Result};
+
+enum Event<T, E> {
+    Empty,
+    Pair(T, Option<E>),
+    Named {
+        value: T,
+    },
+}
+
+fn construct() {
+    val _some = Some(1);
+    val _ok: Result<i32, bool> = Ok(7);
+    val _err: Result<i32, bool> = Err(true);
+    val _event: Event<i32, bool> = Event::Pair(12, Some(true));
+}
+
+fn invoke<F: Fn (i32, bool) -> i32>(f: F, callback: fn(i32, bool) -> i32) -> i32 {
+    callback(f(1, true), false)
+}

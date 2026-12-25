@@ -387,6 +387,25 @@ completion, references, identity, patterns, statics and protocol tests
 passed (49 library and 15 binary). Structure, formatting, workspace Clippy
 and diff checks passed. Full platform coverage remains in CI.
 
+**LSP11 and LSP13 signature help.** The selected body supplies local
+annotation, assignment, field and call facts. Syntax supplies the next
+token, guard, short-circuit and empty-tail positions. An innermost
+unresolved call blocks accidental outer ranking. Tuple variants keep
+declared parameter types for inference holes. Named fields and explicit
+call parameters break ties only after type agreement. A separate prefix
+for callable results avoids selecting recursive `f()` ahead of `None` in
+VS Code, which reordered the tied list despite server ordering.
+
+In both isolated native hosts, Tab chose `active` before and after typing
+`a`, `None` in the empty tail and `Some` after `S`. Replacing `ac¦junk`
+preserved `);`. Automatic filtering was also exercised. Bare tuple
+constructor text still needs LSP13's call edit. Independent review prompted
+controls for a prior block tail, field assignment names and short-circuit
+conditions. Focused completion, signature, resolve and protocol actions
+passed (29 library and 15 binary tests), including the final assignment
+and boolean changes after the host build. Structure, formatting, workspace
+Clippy and diff checks passed. The full test matrix remains in CI.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,

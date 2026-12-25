@@ -1,3 +1,4 @@
+use crate::ide::cursor::{first_at_or_after, previous_token};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
@@ -22,9 +23,17 @@ pub(super) fn active_call(
     offset: usize,
     cancel: &CancellationToken,
 ) -> Result<Option<ActiveCall>, Cancelled> {
+    // The previous token still belongs to the enclosing call when trailing
+    // trivia extends beyond every recovered ancestor's syntax span.
+    let body = NodeRef::ModuleBody(syntax.body());
+    let Some((_, token)) = previous_token(body, first_at_or_after(body, offset), cancel)? else {
+        return Ok(None);
+    };
+    let anchor = token.span().start;
     let mut selected = None;
-    syntax.visit_owned(&mut |node| {
-        if cancel.check().is_err() || node.body_span().start > offset {
+    body.visit(&mut |node| {
+        let span = node.body_span();
+        if cancel.check().is_err() || anchor < span.start || anchor >= span.end {
             return false;
         }
         if let Some((open, call)) = call_at(node, offset, cancel)

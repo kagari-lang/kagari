@@ -1099,9 +1099,21 @@ uses the same access rules for reachable workspace, Core and Std declarations.
 
 1. **Cursor classification and candidate providers (`LSP07`):**
    The physical parse supplies the replacement span, typed prefix, selected
-   path owner and whether an opening parenthesis follows the site. Sema owns
-   expected types. Completion projects available checked destination types
-   for the request.
+   path owner and next non-trivia token. Completion follows a direct
+   destination through parentheses and block tails, including an empty
+   final slot after a completed block. It stops at unrelated expressions,
+   bindings, closure boundaries and unresolved calls. Assignment places,
+   field substitutions and written types come from Sema. Conditions, guards
+   and short-circuit operands require `bool` by language rule.
+
+   [Signature help](../crates/kagari-analyzer/src/ide/signature.rs) and
+   argument ranking project the same checked call in the selected body.
+   Syntax picks the innermost open call and explicit argument index.
+   Omit the receiver for method syntax and unpack callable interfaces for
+   ordinary calls. Tuple variants use the checked constructor target,
+   substituting the known enum arguments into the declared payload and
+   retaining unbound parameter names for unresolved positions. Only
+   signature help renders the label and reads declaration documentation.
 
    | Context Kind | Trigger / Position | Candidate Providers |
    | :--- | :--- | :--- |
@@ -1131,8 +1143,11 @@ uses the same access rules for reachable workspace, Core and Std declarations.
      truncation or when deferring auto-imports at an empty prefix. Use stable
      tie-breaking across requests.
    - **5-bucket `sort_text` ordering (no multi-dimensional scorer):**
-     - `0_`: Exact `expected_type` match (locals, enum variants of expected
-       enum, functions returning expected type, struct-field shorthand match);
+     - `0_` groups checked matches in order of matching parameter or
+       field name, other locals, values including expected enum variants
+       and field shorthand, then calls returning the expected type.
+       Distinct numeric prefixes preserve this order when clients compare
+       labels case-insensitively. Use the weakest agreed rank across owners.
      - `1_`: Local bindings & parameters / direct fields & inherent methods;
      - `2_`: Current-module items, `use` imports & in-scope trait methods;
      - `3_`: Prelude symbols, primitive types & context-valid keywords;

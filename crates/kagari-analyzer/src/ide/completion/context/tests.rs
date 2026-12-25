@@ -4,6 +4,7 @@ use kagari_source::source::SourceFile;
 use kagari_syntax::{
     ast::{module::ModuleSyntax, visit::NodeRef},
     parser::{ParseOptions, parse},
+    token::TokenKind,
 };
 
 const SITES: &str = include_str!("../../../../tests/fixtures/lsp/completion-sites.kgr");
@@ -18,11 +19,11 @@ fn typed_sites_keep_import_groups_field_keys_and_value_positions_distinct() {
         &SITES[site.replacement.start..site.replacement.end],
         "query"
     );
-    assert!(!site.following_paren);
+    assert_ne!(site.following, Some(TokenKind::LParen));
 
     let site = at(&syntax, "val count: i32 = crate::nested::qu");
     assert_path(&site.kind, &["crate", "nested"], NameRole::Expression);
-    assert!(site.following_paren);
+    assert_eq!(site.following, Some(TokenKind::LParen));
     assert!(
         site.enclosing
             .iter()

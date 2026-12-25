@@ -9,10 +9,7 @@ use crate::{
     AnalyzerQueries,
     file::{FileQueries, SelectedBody},
 };
-use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
-    span::Span,
-};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_sema::{analysis::error::AnalysisError, db::ProjectView};
 use kagari_source::identity::{FileId, FileSpan};
 use kagari_syntax::ast::visit::NodeRef;
@@ -52,37 +49,44 @@ pub fn signature_help_at(
     cancel: &CancellationToken,
 ) -> Result<Option<SignatureInfo>, AnalysisError> {
     cancel.check()?;
-    let queries = view.queries();
-    // A caret at a module's end can still belong to an unclosed call inside it.
-    let Some(module) = queries.analysis_at(file, offset.saturating_sub(1)) else {
+    let Some(physical) = view.module(file) else {
         return Ok(None);
     };
-    let Some(call) = syntax::active_call(&module.syntax(), offset, cancel)? else {
+    let Some(call) = syntax::active_call(&physical.syntax(), offset, cancel)? else {
+        return Ok(None);
+    };
+    // Trailing trivia can extend beyond the end of a recovered inline module.
+    let queries = view.queries();
+    let Some(module) = queries.analysis_at(file, call.span.start) else {
         return Ok(None);
     };
     let Some(body) = SelectedBody::at(module, call.span.start, cancel)? else {
         return Ok(None);
     };
-    let signature = semantic::signature(&queries, body.queries(cancel), call, cancel)?;
+    let signature = semantic::at(&body.queries(cancel), call, cancel, |contract| {
+        contract.render(&queries, call.parameter, cancel)
+    })?
+    .transpose()?;
     cancel.check()?;
     Ok(signature)
 }
 
-/// Projects the active argument type without rendering signature help or
-/// preparing the body a second time.
-pub(crate) fn argument_type_at(
+/// Projects the active parameter's type and optional authored name from the
+/// selected body, without rendering a label or loading documentation.
+pub(crate) fn argument_at(
     file: &FileQueries<'_>,
     expression: NodeRef<'_>,
     offset: usize,
     cancel: &CancellationToken,
-) -> Result<Option<Ty>, Cancelled> {
+) -> Result<Option<(Ty, Option<String>)>, AnalysisError> {
     let call = syntax::call_at(expression, offset, cancel);
     cancel.check()?;
     let Some((_, call)) = call else {
         return Ok(None);
     };
-    Ok(semantic::with_contract(file, call, cancel, |contract| {
-        contract.parameter_type(call.parameter)
-    })?
-    .flatten())
+    let argument = semantic::at(file, call, cancel, |contract| {
+        contract.argument(call.parameter)
+    })?;
+    cancel.check()?;
+    Ok(argument.flatten())
 }

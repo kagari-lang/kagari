@@ -105,9 +105,9 @@ fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
             }
             let list = items(&mut client, &file, find_range(RENDER, "= shade").end);
             for (label, prefix) in [
-                ("near", "0_"),
-                ("Red", "0_"),
-                ("choose", "0_"),
+                ("near", "0_1_"),
+                ("Red", "0_2_"),
+                ("choose", "0_3_"),
                 ("number", "1_"),
             ] {
                 let item = list.iter().find(|item| item.label == label).unwrap();
@@ -119,6 +119,37 @@ fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
         }
         client.shutdown();
     }
+}
+
+#[test]
+fn named_matches_break_type_ties_and_replace_the_entire_word_only() {
+    let scratch = Scratch::new();
+    let root = scratch.package("rank", RENDER);
+    let file = file_uri(&root.join("root.kgr"));
+    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
+    let text = RENDER
+        .replace("number: i32", "idx: i32, index: i32")
+        .replace("CHOO(1)", "choose(idx)");
+    client.open(&file, 1, &text);
+    for (version, ty, first) in [(1, "i32", "index"), (2, "bool", "idx")] {
+        let input = text.replace("idx: i32, index: i32", &format!("idx: i32, index: {ty}"));
+        if version == 2 {
+            client.change(&file, version, &input);
+        }
+        let position = find_range(&input, "existing = palette::choose(i").end;
+        let list = items(&mut client, &file, position);
+        let best = &list[0];
+        assert_eq!(best.label, first);
+        assert!(best.sort_text.as_deref().unwrap().starts_with("0_"));
+        let Some(CompletionTextEdit::Edit(edit)) = &best.text_edit else {
+            panic!("{best:?}")
+        };
+        let mut range = find_range(&input, "choose(idx");
+        range.start.character = range.end.character - 3;
+        assert_eq!(edit.range, range);
+        assert_eq!(edit.new_text, first);
+    }
+    client.shutdown();
 }
 
 fn check_primary(item: &CompletionItem, snippets: bool, snippet: &str, plain: &str) {

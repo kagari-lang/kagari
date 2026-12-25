@@ -209,12 +209,15 @@ pub(crate) fn run(
     .map_err(|err| err.to_string())
 }
 
-fn bucket(relevance: CompletionRelevance) -> u8 {
+fn bucket(relevance: CompletionRelevance) -> &'static str {
     match relevance {
-        CompletionRelevance::Expected => 0,
-        CompletionRelevance::Local => 1,
-        CompletionRelevance::Scope => 2,
-        CompletionRelevance::Implicit => 3,
+        CompletionRelevance::ExpectedNamed => "0_0",
+        CompletionRelevance::ExpectedLocal => "0_1",
+        CompletionRelevance::Expected => "0_2",
+        CompletionRelevance::ExpectedCall => "0_3",
+        CompletionRelevance::Local => "1",
+        CompletionRelevance::Scope => "2",
+        CompletionRelevance::Implicit => "3",
     }
 }
 
