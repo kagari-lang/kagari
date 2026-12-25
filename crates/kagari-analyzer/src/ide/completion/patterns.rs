@@ -4,7 +4,7 @@ use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, NameRole, SiteKind,
     candidate, expected, struct_fields,
 };
-use crate::{file::FileQueries, ide::imports};
+use crate::{file::FileQueries, ide::constructors};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identifier::is_identifier,
@@ -339,7 +339,7 @@ fn destination(
                         };
                         let substitution =
                             TypeSubstitution::for_owner(&owner.declaration, &owner.arguments);
-                        struct_fields::field_type(ty, Some(&substitution), cancel)?
+                        constructors::field_type(ty, Some(&substitution), cancel)?
                     }
                     _ => None,
                 };
@@ -390,18 +390,13 @@ fn enum_path(
     owner: &DefinitionId,
     cancel: &CancellationToken,
 ) -> Result<Option<String>, AnalysisError> {
-    let types = file.facts().declarations.imported_types();
     let mut best = None;
     for item in items {
         cancel.check()?;
         let Some(DeclarationId::Definition(id)) = &item.declaration else {
             continue;
         };
-        if id == owner
-            || types.alias(id).is_some_and(|alias| {
-                alias.parameters.is_empty() && alias.error.is_none() && &alias.target == expected
-            })
-        {
+        if constructors::denotes_enum(file, id, owner, expected) && item.label != "_" {
             let key = (item.label.len(), item.label.as_str());
             if is_identifier(&item.label) && best.is_none_or(|prior| key < prior) {
                 best = Some(key);
@@ -411,18 +406,7 @@ fn enum_path(
     if let Some((_, name)) = best {
         return Ok(Some(name.into()));
     }
-    let Some(name) = owner.name() else {
-        return Ok(None);
-    };
-    for prefix in imports::module_prefixes(view, file.module.identity(), owner.module()) {
-        let path = format!("{prefix}::{name}");
-        if imports::resolve(file.module, &path, NameNamespace::Type, cancel)?.as_ref()
-            == Some(owner)
-        {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
+    constructors::qualified_enum(view, file, owner, cancel)
 }
 
 fn prepare(
@@ -442,9 +426,7 @@ fn prepare(
         Some(TokenKind::LParen) if !positional => return false,
         Some(TokenKind::LBrace) if !named => return false,
         Some(TokenKind::LParen | TokenKind::LBrace) => {}
-        _ if named => spelling.push_str(" { .. }"),
-        _ if positional => spelling.push_str("(..)"),
-        _ => {}
+        _ => spelling.push_str(constructors::pattern_suffix(variant)),
     }
     if arm {
         let comma = if site.following == Some(TokenKind::Comma) {

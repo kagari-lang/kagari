@@ -1,112 +1,28 @@
 //! Visible labels of a checked braced constructor or pattern at the cursor.
 
 use super::{CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, candidate};
-use crate::file::FileQueries;
+use crate::{
+    file::FileQueries,
+    ide::constructors::{FieldOwner, as_struct, field_type, shorthand_values},
+};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
 use kagari_hir::{
     hir::{expr::ExprKind, ids::PatternId, pattern::PatternKind},
     imports::{ResolvedTarget, SourceItem},
 };
-use kagari_sema::{
-    analysis::error::AnalysisError, db::ModuleView, declarations::Declaration,
-    resolver::resolved::ResolvedName, types::NamedGenericParam,
-};
+use kagari_sema::{analysis::error::AnalysisError, resolver::resolved::ResolvedName};
 use kagari_syntax::{
     ast::{borrow::Ast, misc::Name, visit::NodeRef},
     token::TokenKind,
 };
-use kagari_types::{
-    names::NameNamespace,
-    ty::{
-        NominalTy, Ty, TyKind,
-        substitution::{TypeSubstitution, TypeTransformError},
-    },
-};
-use std::collections::{HashMap, HashSet};
+use kagari_types::{names::NameNamespace, ty::Ty};
+use std::collections::HashSet;
 
 #[cfg(test)]
 mod tests;
-
-struct FieldOwner<'a> {
-    // A struct definition or a selected named variant. The latter's binders
-    // belong to its parent enum.
-    declaration: &'a DefinitionId,
-    applied: Option<Ty>,
-}
-
-struct Field<'a> {
-    name: &'a str,
-    ty: &'a Ty,
-    declaration: &'a Declaration,
-    generics: &'a [NamedGenericParam],
-    visible: bool,
-}
-
-impl FieldOwner<'_> {
-    fn substitution(&self) -> Option<TypeSubstitution<'_>> {
-        let applied = self.applied.as_ref()?;
-        let nominal = match applied.kind() {
-            TyKind::Enum(owner) => owner,
-            _ => as_struct(applied).filter(|owner| &owner.declaration == self.declaration)?,
-        };
-        Some(TypeSubstitution::for_owner(
-            &nominal.declaration,
-            &nominal.arguments,
-        ))
-    }
-
-    fn fields<'a>(
-        &self,
-        module: ModuleView<'_>,
-        file: &FileQueries<'a>,
-        cancel: &CancellationToken,
-    ) -> Result<impl Iterator<Item = Field<'a>>, Cancelled> {
-        let catalog = file.facts().aggregates.scope(cancel)?;
-        let (structure, variant) = match self.declaration.kind() {
-            Some(DefinitionKind::Variant) => {
-                let selected = catalog.variant(self.declaration).and_then(|variant| {
-                    Some((
-                        variant,
-                        variant.shape.labels()?,
-                        catalog.enumeration(&variant.owner)?,
-                    ))
-                });
-                (None, selected)
-            }
-            _ => (catalog.structure(self.declaration), None),
-        };
-        let fields = structure.into_iter().flat_map(move |structure| {
-            structure.fields.iter().map(move |field| Field {
-                name: &field.name,
-                ty: &field.ty,
-                declaration: &field.declaration,
-                generics: &structure.generic_params,
-                visible: field
-                    .visibility
-                    .allows(field.owner.module(), module.identity()),
-            })
-        });
-        let payload = variant.into_iter().flat_map(|(variant, labels, owner)| {
-            labels
-                .iter()
-                .zip(&variant.payload)
-                .map(move |(name, ty)| Field {
-                    name,
-                    ty,
-                    // Labels have no separate declarations or visibility. The
-                    // variant and label together identify the selected payload.
-                    declaration: &variant.declaration,
-                    generics: &owner.generic_params,
-                    visible: true,
-                })
-        });
-        Ok(fields.chain(payload))
-    }
-}
 
 pub(super) fn expected_value(
     file: &FileQueries<'_>,
@@ -122,7 +38,7 @@ pub(super) fn expected_value(
         _ => None,
     };
     let Some(owner) = owner else { return Ok(None) };
-    for field in owner.fields(file.module, file, cancel)? {
+    for field in owner.fields(file, cancel)? {
         cancel.check()?;
         if field.name == name && field.visible {
             return field_type(field.ty, owner.substitution().as_ref(), cancel);
@@ -132,7 +48,6 @@ pub(super) fn expected_value(
 }
 
 pub(super) fn candidates(
-    module: ModuleView<'_>,
     node: NodeRef<'_>,
     site: &CompletionSite<'_>,
     file: &FileQueries<'_>,
@@ -209,17 +124,14 @@ pub(super) fn candidates(
     let mut occupied = None;
     let needs_comma = matches!(site.following, Some(TokenKind::Ident | TokenKind::DotDot));
     let substitution = owner.substitution();
-    let locals: HashMap<_, _> = needs_value
-        .then(|| {
-            let (anchor, before) = site.lexical_position();
-            file.bindings_in_scope(anchor, before).visible
-        })
-        .into_iter()
-        .flatten()
-        .map(|binding| (binding.declaration.name, binding.ty))
-        .collect();
+    let locals = if needs_value {
+        let (anchor, before) = site.lexical_position();
+        shorthand_values(file.bindings_in_scope(anchor, before).visible)
+    } else {
+        Default::default()
+    };
     let mut candidates = Vec::new();
-    for field in owner.fields(module, file, cancel)? {
+    for field in owner.fields(file, cancel)? {
         cancel.check()?;
         if written.contains(field.name) || !field.visible {
             continue;
@@ -317,25 +229,6 @@ fn names_variant(
     )
 }
 
-pub(super) fn field_type(
-    ty: &Ty,
-    substitution: Option<&TypeSubstitution<'_>>,
-    cancel: &CancellationToken,
-) -> Result<Option<Ty>, Cancelled> {
-    let ty = match substitution {
-        Some(substitution) => match substitution.apply(ty, cancel) {
-            Ok(applied) => applied,
-            Err(TypeTransformError::Cancelled) => return Err(Cancelled),
-            Err(TypeTransformError::LimitExceeded | TypeTransformError::InvalidContract) => {
-                return Ok(None);
-            }
-        },
-        None if ty.contains_parameter() || ty.contains_self_type() => return Ok(None),
-        None => ty.clone(),
-    };
-    Ok((!ty.is_unresolved()).then_some(ty))
-}
-
 fn literal_owner<'a>(
     file: &FileQueries<'a>,
     span: Span,
@@ -346,7 +239,6 @@ fn literal_owner<'a>(
     };
     let facts = file.facts();
     let module = &facts.lowered.module;
-    let table = facts.typed.type_table();
     for (id, range) in module.nodes.body_expression_sites(owner) {
         cancel.check()?;
         if range != span {
@@ -355,32 +247,14 @@ fn literal_owner<'a>(
         let ExprKind::StructInit { path, .. } = module.expr(id).kind else {
             continue;
         };
-        if let Some((variant, applied)) = table.named_variant(id) {
-            return Ok(Some(FieldOwner {
-                declaration: variant,
-                applied: applied.cloned(),
-            }));
+        if let Some(owner) = FieldOwner::checked(file, id) {
+            return Ok(Some(owner));
         }
-        let applied = table
-            .expr_type(id)
-            .filter(|ty| as_struct(ty).is_some())
-            .or_else(|| {
-                let reference = path.constructor_application()?;
-                Some(table.type_ref(reference)?.ty.clone())
-            });
-        let owner = if let Some(initializer) = table.struct_init(id) {
-            Some(&initializer.structure)
-        } else {
-            // An incomplete literal may lack inferred arguments but its path
-            // can still select the checker-owned constructor.
-            facts
-                .declarations
-                .struct_definition(path.names(&module.nodes), cancel)?
-        };
-        return Ok(owner.map(|declaration| FieldOwner {
-            declaration,
-            applied,
-        }));
+        // Only completion tolerates a path with no checked constructor.
+        let owner = facts
+            .declarations
+            .struct_definition(path.names(&module.nodes), cancel)?;
+        return Ok(owner.map(|declaration| FieldOwner::structure(file, id, declaration)));
     }
     Ok(None)
 }
@@ -425,11 +299,4 @@ fn pattern_owner<'a>(
         }
     }
     Ok(None)
-}
-
-fn as_struct(ty: &Ty) -> Option<&NominalTy> {
-    match ty.kind() {
-        TyKind::Struct(structure) | TyKind::ValueStruct(structure) => Some(structure),
-        _ => None,
-    }
 }

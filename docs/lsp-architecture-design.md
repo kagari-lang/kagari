@@ -825,6 +825,18 @@ insufficient. Check the exact local target, types of all its assignments
 and compound operators. Captures, including async blocks, exclude the
 edit because it could change a copied value into shared mutable storage.
 
+[Constructor repairs](../crates/kagari-analyzer/src/ide/code_actions/missing.rs)
+group the missing labels of one literal by code and range. They share
+[checked fields and variant payloads](../crates/kagari-analyzer/src/ide/constructors.rs)
+with completion. Preserve written expressions, guards, comments and order.
+Use an exactly typed visible parameter or local for shorthand. Local statics
+can run an initializer on read. For E0301 use Sema's uncovered variants
+and a path confirmed in the active module. Append catch-all payload patterns
+for partially covered variants. If any value is missing, explicitly offer
+a non-preferred action with unresolved `__todo` expressions only when that
+name is free. Require versioned edits even for a completed field list.
+Repair and replay use the same owner checks and parser depth limits.
+
 [Annotation rewrites](../crates/kagari-analyzer/src/ide/annotations.rs)
 accept a selection on a single `val` or `var` binding header or its whole
 statement. Use checked, valid bodies and independently typed initializers.
@@ -854,8 +866,8 @@ Compiler fixes require `workspace.workspaceEdit.documentChanges` and an
 open editable document with a known client version for every edit. An
 alternative is one group. One stale, overlapping or invalid edit withholds
 the entire group. `MaybeIncorrect` requires a choice and is never preferred.
-Templates and advice remain text. Existing single-file IDE actions can
-still use `changes` on clients without versioned edits.
+Compiler templates and advice remain text. Single-file IDE actions that
+allow unversioned edits can use `changes` on older clients.
 
 With `dataSupport` and `resolveSupport.properties` containing `edit`, the
 server returns a deferred action. The resolve payload carries one

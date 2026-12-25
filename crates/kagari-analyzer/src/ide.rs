@@ -4,6 +4,7 @@ mod annotations;
 pub mod code_actions;
 pub mod code_lens;
 pub mod completion;
+mod constructors;
 mod cursor;
 pub mod hierarchy;
 pub mod highlight;

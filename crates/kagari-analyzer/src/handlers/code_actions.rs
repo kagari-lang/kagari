@@ -18,6 +18,7 @@ use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_lint::{lint_files, policy::Policy, registry::LintId};
 use kagari_sema::db::ProjectView;
 use kagari_source::{
+    diagnostic::DiagnosticKind,
     identity::{FileId, Revision},
     presentation::DiagnosticSource,
     source::SourceFile,
@@ -286,6 +287,7 @@ fn fixes(
     };
     let mut plans = Vec::new();
     if !query.compiler.is_empty() {
+        let mut constructors = HashSet::new();
         for diagnostic in view
             .diagnostics(input.id(), cancel)
             .map_err(|error| error.to_string())?
@@ -295,6 +297,18 @@ fn fixes(
                 && let Some(trigger) = requested(&query.compiler, diagnostic.kind.code(), span)
                 && input.text().get(span.start..span.end).is_some()
             {
+                // E0222 can appear once per missing field on the same literal.
+                // The shared code and range identify a single aggregate repair,
+                // both in the original request and on single-trigger replay.
+                if matches!(
+                    diagnostic.kind,
+                    DiagnosticKind::InvalidStructInitializer { .. }
+                        | DiagnosticKind::NonExhaustiveEnumMatch { .. }
+                ) && (!request.client.document_changes
+                    || !constructors.insert((span.start, span.end, diagnostic.kind.code())))
+                {
+                    continue;
+                }
                 if request.client.document_changes {
                     let record = view.diagnostic_record(input.id(), &diagnostic, |source| {
                         if workspace.editable(source.id()) {

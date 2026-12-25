@@ -140,6 +140,96 @@ fn making_a_local_writable_requires_safe_writes_and_unchanged_capture_semantics(
     }
 }
 
+const AGGREGATES: &str = include_str!("../../../tests/fixtures/lsp/actions-missing.kgr");
+
+fn repair(source: &str, code: &str) -> Option<String> {
+    let cancel = CancellationToken::default();
+    let (view, id) = analyze(source, &cancel);
+    let diagnostics = view.diagnostics(id, &cancel).unwrap();
+    let item = diagnostics
+        .iter()
+        .find(|d| d.kind.code() == code)
+        .unwrap_or_else(|| panic!("{source}\n{diagnostics:?}"));
+    let plans = semantic_fixes(&view, view.source(id).unwrap(), item, None, &cancel).unwrap();
+    let [plan] = plans.as_slice() else {
+        assert!(plans.is_empty(), "{plans:?}");
+        return None;
+    };
+    let mut result = source.to_owned();
+    for edit in plan.edits.iter().rev() {
+        result.replace_range(edit.span.start..edit.span.end, &edit.text);
+    }
+    Some(result)
+}
+
+fn check_expressions(source: &str, placeholders: usize) {
+    let cancel = CancellationToken::default();
+    let (view, id) = analyze(source, &cancel);
+    let diagnostics = view.diagnostics(id, &cancel).unwrap();
+    assert_eq!(diagnostics.len(), placeholders, "{source}\n{diagnostics:?}");
+    for diagnostic in &diagnostics {
+        let span = diagnostic.span.unwrap();
+        assert_eq!(&source[span.start..span.end], "__todo");
+        assert_eq!(diagnostic.kind.code(), "E0101");
+    }
+}
+
+#[test]
+fn missing_labels_preserve_existing_effects_and_require_matching_visible_locals() {
+    let original = AGGREGATES.replace('\n', "\r\n");
+    let partial = original.replace(
+        "tick(), // Evaluate once.\r\n        ready,\r\n        amount,",
+        "tick() // Evaluate once.",
+    );
+    let fixed = repair(&partial, "E0222").unwrap();
+    assert_eq!(fixed, original);
+    check_expressions(&fixed, 0);
+
+    let empty = AGGREGATES.replace("Signal::Hit { ready, amount }", "Signal::Hit {}");
+    assert_eq!(repair(&empty, "E0222").unwrap(), AGGREGATES);
+
+    let shadow = empty.replace(
+        "Signal::Hit {}",
+        "static val amount: i32 = tick();\n    Signal::Hit {}",
+    );
+    let fixed = repair(&shadow, "E0222").unwrap();
+    assert!(
+        fixed.contains("Signal::Hit { ready, amount: __todo }"),
+        "{fixed}"
+    );
+    check_expressions(&fixed, 1);
+    let occupied = shadow.replace("Signal::Hit {}", "val __todo=1;\n    Signal::Hit {}");
+    assert!(repair(&occupied, "E0222").is_none());
+    for invalid in [
+        "Signal::Hit { ready, ready }",
+        "Signal::Hit { typo: ready }",
+    ] {
+        assert!(repair(&empty.replace("Signal::Hit {}", invalid), "E0222").is_none());
+    }
+}
+
+#[test]
+fn match_arms_use_checked_partial_payload_and_guard_coverage_in_order() {
+    let suffix = "        Signal::Pair(..) => 2,\n        Signal::Hit { .. } => 3,\n        Signal::Done => 4,\n";
+    let partial = AGGREGATES.replace(suffix, "");
+    let fixed = repair(&partial, "E0301").unwrap();
+    let expected = suffix
+        .replace("=> 2", "=> __todo")
+        .replace("=> 3", "=> __todo")
+        .replace("=> 4", "=> __todo");
+    assert_eq!(fixed, AGGREGATES.replace(suffix, &expected));
+    check_expressions(&fixed, 3);
+    check_expressions(&fixed.replace("__todo", "0"), 0);
+
+    let aliases = partial.replace("Signal<i32>", "Signal").replace(
+        "use crate::events::Signal;",
+        "type Other = crate::events::Signal<bool>;\ntype Signal = crate::events::Signal<i32>;",
+    );
+    let fixed = repair(&aliases, "E0301").unwrap();
+    assert!(fixed.contains(&expected), "{fixed}");
+    check_expressions(&fixed.replace("__todo", "0"), 0);
+}
+
 fn analyze(text: &str, cancel: &CancellationToken) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let module = ModuleIdentity::root("actions");

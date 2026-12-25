@@ -3,12 +3,9 @@
 use crate::{
     AnalyzerQueries,
     file::{FileFacts, FileQueries, SelectedBody},
-    ide::imports::SourceEdit,
+    ide::{cursor, imports::SourceEdit},
 };
-use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
-    span::Span,
-};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::hir::{
     expr::{ExprKind, literal::LiteralKind, ops::PrefixOp},
     ids::{BodyOwner, ExprId},
@@ -16,9 +13,7 @@ use kagari_hir::hir::{
     stmt::StmtKind,
 };
 use kagari_sema::{
-    analysis::error::AnalysisError,
-    db::{ModuleView, ProjectView},
-    resolver::resolved::ResolvedName,
+    analysis::error::AnalysisError, db::ProjectView, resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
 };
 use kagari_source::{literal::numeric_literal_parts, source::SourceFile};
@@ -39,32 +34,6 @@ mod tests;
 pub(super) struct BindingSite {
     pub(super) pattern: Span,
     pub(super) levels: usize,
-}
-
-/// A generated type may be deeper than its source alias. Carry conservative
-/// headroom during the existing syntax traversal, with no per-site reparse.
-pub(super) fn limits(module: ModuleView<'_>) -> ParseLimits {
-    let mut limits = module.syntax().physical_parse().options().limits;
-    if module.source().inline_range().is_some() {
-        // External module path segments cost nothing in this parse. Counting
-        // them too is a safe upper bound on the number of inline parents.
-        let ancestors = module.identity().path_len();
-        limits.max_nesting = limits.max_nesting.saturating_sub(ancestors);
-        limits.max_tree_depth = limits
-            .max_tree_depth
-            .saturating_sub(ancestors.saturating_mul(2));
-    }
-    limits
-}
-
-pub(super) fn inside(mut limits: ParseLimits, node: NodeRef<'_>) -> ParseLimits {
-    // A surrounding expression may enter the expression, prefix and
-    // block/if guards. Account for its syntax wrapper as well as the node.
-    if node.expression().is_some() {
-        limits.max_nesting = limits.max_nesting.saturating_sub(3);
-    }
-    limits.max_tree_depth = limits.max_tree_depth.saturating_sub(2);
-    limits
 }
 
 impl BindingSite {
@@ -114,7 +83,26 @@ pub(super) fn at(
     };
     let syntax = module.syntax();
     let root = NodeRef::ModuleBody(syntax.body());
-    let Some((site, annotation)) = selected(root, selection, limits(module), cancel)? else {
+    let Some((site, annotation)) = cursor::covering(
+        root,
+        selection,
+        cursor::limits(module),
+        cancel,
+        |node, limits| {
+            let NodeRef::BindingStmt(binding) = node else {
+                return None;
+            };
+            let pattern = binding.pattern()?.body_span();
+            binding.initializer()?;
+            binding.data().terminator.as_ref()?;
+            let annotation = binding.ty().map(|ty| ty.body_span());
+            (binding.data().annotation.is_some() == annotation.is_some()
+                && (selection == binding.body_span()
+                    || selection.end <= annotation.unwrap_or(pattern).end))
+                .then(|| (BindingSite::new(pattern, limits), annotation))
+        },
+    )?
+    else {
         return Ok(None);
     };
     let Some(body) = SelectedBody::at(module, site.pattern.start, cancel)? else {
@@ -122,43 +110,6 @@ pub(super) fn at(
     };
     let edits = edits(view, &body.queries(cancel), &[site], annotation, cancel)?;
     Ok(edits.into_values().next())
-}
-
-fn selected(
-    mut node: NodeRef<'_>,
-    selection: Span,
-    mut limits: ParseLimits,
-    cancel: &CancellationToken,
-) -> Result<Option<(BindingSite, Option<Span>)>, Cancelled> {
-    loop {
-        cancel.check()?;
-        limits = inside(limits, node);
-        if let NodeRef::BindingStmt(binding) = node
-            && let Some(pattern) = binding.pattern()
-            && binding.initializer().is_some()
-            && binding.data().terminator.as_ref().is_some()
-        {
-            let pattern = pattern.body_span();
-            let annotation = binding.ty().map(|ty| ty.body_span());
-            if binding.data().annotation.is_some() == annotation.is_some()
-                && (selection == binding.body_span()
-                    || selection.end <= annotation.unwrap_or(pattern).end)
-            {
-                return Ok(Some((BindingSite::new(pattern, limits), annotation)));
-            }
-        }
-        let mut found = None;
-        for child in node.children() {
-            cancel.check()?;
-            let span = child.body_span();
-            if span.start <= selection.start && selection.end <= span.end {
-                found = Some(child);
-                break;
-            }
-        }
-        let Some(child) = found else { return Ok(None) };
-        node = child;
-    }
 }
 
 fn edits(

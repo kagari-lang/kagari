@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
-**In progress.** LSP10 through LSP16 have completed independent review.
-LSP17 continues with missing fields and match arms. The first milestone is a complete
+**In progress.** LSP10 through LSP17 have completed independent review.
+LSP18 starts with folding and document symbols. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -846,6 +846,45 @@ unqualified local sites. The control with `_other` took 9.06 and 9.64 ms.
 Final focused tests passed (12 analyzer library, 23 binary including the
 eight moved completion tests, 12 lint and one CLI). Formatting, structure,
 workspace Clippy and diff checks passed. Broad CI coverage remains pending.
+
+**LSP17 · Missing fields and match arms.** In the same rust-analyzer
+revision, [field repairs](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-diagnostics/src/handlers/missing_fields.rs#L110-L176)
+use typed locals and can construct defaults. The [match assist](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-assists/src/handlers/add_missing_match_arms.rs#L41-L137)
+compares patterns and can emit editable Rust `todo!()` snippets. Kagari's
+checker already supplies guarded and partial coverage. Reuse its uncovered
+variants, checked constructor slots and the field and pattern facts shared
+with completion. Append only. A local static can run its initializer, so
+even a type match does not admit shorthand for it. Missing values use
+plain, deliberately unresolved `__todo` expressions in versioned edits
+with explicit titles. Reject a bound placeholder, unknown or duplicate
+fields, unreadable paths and insufficient parser headroom. Filling values
+can be required before generic inference or arm type checks succeed.
+
+In real Zed and VS Code, two E0222s on `S {}` offered one action. With
+matching arguments it produced `S { a, b }`. Removing `b` changed the
+title and produced `S { a, b: __todo }`. A partial match kept its first
+arm and appended tuple and named variants in order. VS Code reported a
+clean document after the placeholders were filled. A single literal
+with 512 missing labels returned one deferred action. Broad selections
+over 192 literals or matches returned 192 actions each and resolved a
+single target from its own selector.
+
+Independent stdio review exercised 123 inputs, including 116 triggering
+cases and 95 applied repairs. The once-only field and partial OR-pattern
+execution controls returned 24 and 21. Five shared-owner controls,
+capability fallbacks and stale resolve after undo were checked.
+Review found that a re-export as `Signal` through a private module worked
+in completion but produced no repair. A glob and a closed type alias had
+the same problem. Confirm visible spellings in the consuming module and
+share completion's check for the exact alias application. All three now
+insert `Signal::Done`. Zed applied the same repair through `Event::B`.
+The alias review repeated 22 targeted cases and 29 regressions. A
+qualified re-export alone, with neither a visible short name nor an
+accessible declaration path, may still have no offer in either feature.
+The fixture passed format and check. Focused tests passed (18 analyzer
+library and 21 binary), as did formatting, structure, workspace Clippy
+and diff checks. Full
+workspace tests remain with CI.
 
 ## Measurement baseline
 

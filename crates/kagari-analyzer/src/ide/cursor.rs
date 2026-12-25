@@ -1,9 +1,16 @@
 //! Token lookup and enclosing context for cursor queries on the retained parse.
 
 use crate::file::FileQueries;
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    span::Span,
+};
 use kagari_hir::hir::{ids::BodyOwner, item::function::FunctionKind};
-use kagari_syntax::ast::visit::{LexicalToken, NodeRef};
+use kagari_sema::db::ModuleView;
+use kagari_syntax::{
+    ast::visit::{LexicalToken, NodeRef},
+    parser::ParseLimits,
+};
 
 /// Closures and async blocks share the selected named body's type table,
 /// but each establishes its own suspension context.
@@ -60,4 +67,59 @@ pub(super) fn previous_token<'a>(
         }
     }
     Ok(None)
+}
+
+/// Reserve parser headroom for edits during the existing syntax traversal,
+/// including nesting consumed by an inline module outside this syntax root.
+pub(super) fn limits(module: ModuleView<'_>) -> ParseLimits {
+    let mut limits = module.syntax().physical_parse().options().limits;
+    if module.source().inline_range().is_some() {
+        // External module path segments cost nothing in this parse. Counting
+        // them too is a safe upper bound on the number of inline parents.
+        let ancestors = module.identity().path_len();
+        limits.max_nesting = limits.max_nesting.saturating_sub(ancestors);
+        limits.max_tree_depth = limits
+            .max_tree_depth
+            .saturating_sub(ancestors.saturating_mul(2));
+    }
+    limits
+}
+
+pub(super) fn inside(mut limits: ParseLimits, node: NodeRef<'_>) -> ParseLimits {
+    // A surrounding expression may enter the expression, prefix and
+    // block/if guards. Account for its syntax wrapper as well as the node.
+    if node.expression().is_some() {
+        limits.max_nesting = limits.max_nesting.saturating_sub(3);
+    }
+    limits.max_tree_depth = limits.max_tree_depth.saturating_sub(2);
+    limits
+}
+
+/// Visit the path covering the selection from the root inwards. Child
+/// ranges can be equal, so the caller selects a grammar role as well.
+pub(super) fn covering<'a, T>(
+    mut node: NodeRef<'a>,
+    selection: Span,
+    mut limits: ParseLimits,
+    cancel: &CancellationToken,
+    select: impl Fn(NodeRef<'a>, ParseLimits) -> Option<T>,
+) -> Result<Option<T>, Cancelled> {
+    loop {
+        cancel.check()?;
+        limits = inside(limits, node);
+        if let Some(value) = select(node, limits) {
+            return Ok(Some(value));
+        }
+        let mut found = None;
+        for child in node.children() {
+            cancel.check()?;
+            let span = child.body_span();
+            if span.start <= selection.start && selection.end <= span.end {
+                found = Some(child);
+                break;
+            }
+        }
+        let Some(child) = found else { return Ok(None) };
+        node = child;
+    }
 }

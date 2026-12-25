@@ -398,7 +398,7 @@ impl SnapshotQueries<'_> {
                 items
             }
             SiteKind::StructField(node) => match &query {
-                Some(query) => struct_fields::candidates(module, *node, &site, query, cancel)?,
+                Some(query) => struct_fields::candidates(*node, &site, query, cancel)?,
                 None => Vec::new(),
             },
             SiteKind::ImplMember(node) => {

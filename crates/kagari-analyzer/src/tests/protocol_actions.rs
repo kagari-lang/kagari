@@ -306,6 +306,53 @@ fn annotation_rewrites_use_the_selected_binding_and_current_document_version() {
 }
 
 #[test]
+fn missing_labels_replay_one_trigger_for_the_entire_literal() {
+    const INPUT: &str = include_str!("../../tests/fixtures/lsp/actions-missing.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "workspace": { "workspaceEdit": { "documentChanges": true } },
+        "textDocument": { "codeAction": { "resolveSupport": { "properties": ["edit"] }, "dataSupport": true } }
+    })).unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    let with_other_error = INPUT.replace("        Signal::Done => 4,\n", "");
+    let broken = with_other_error.replace("        ready,\n        amount,\n", "");
+    client.open(&file, 1, &broken);
+    let diagnostics = client.wait_diagnostics(&file, 1).diagnostics;
+    let labels = diagnostics
+        .iter()
+        .filter(|item| code_of(item, "E0222"))
+        .collect::<Vec<_>>();
+    let [first, second] = labels.as_slice() else {
+        panic!("{diagnostics:?}")
+    };
+    assert_eq!(first.range, second.range);
+    assert_ne!(first.message, second.message);
+    let single = quickfix(&mut client, &file, (*second).clone(), "Fill missing fields");
+    let all = actions(
+        &mut client,
+        &file,
+        Range::new(Position::default(), find_range(&broken, "=> 3,").end),
+        diagnostics,
+        CodeActionKind::QUICKFIX,
+    );
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.contains(&single));
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(single)
+        .unwrap();
+    let repaired = apply(&broken, vec![versioned_edit(&file, 1, resolved)]);
+    assert_eq!(repaired, with_other_error);
+    client.shutdown();
+}
+
+#[test]
 fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
     let scratch = Scratch::new();
     let root = scratch.package("actions", ARGUMENTS);
@@ -351,16 +398,21 @@ fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
         missing.message.contains("unguarded arm") && missing.message.contains("_ => <value>"),
         "{missing:?}"
     );
-    assert!(
-        actions(
-            &mut client,
-            &file,
-            missing.range,
-            vec![missing],
-            CodeActionKind::QUICKFIX
-        )
-        .is_empty()
+    // The compiler fallback stays advice. The IDE may separately add the
+    // uncovered variant with an explicit unresolved expression to fill in.
+    let scaffolds = actions(
+        &mut client,
+        &file,
+        missing.range,
+        vec![missing],
+        CodeActionKind::QUICKFIX,
     );
+    let [scaffold] = scaffolds.as_slice() else {
+        panic!("{scaffolds:?}")
+    };
+    assert_eq!(scaffold.title, "Add missing match arms with TODOs");
+    assert_ne!(scaffold.is_preferred, Some(true));
+    assert!(scaffold.edit.is_none() && scaffold.data.is_some());
 
     let choose = |client: &mut TestLspClient, diagnostic| {
         quickfix(
@@ -417,7 +469,36 @@ fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
     assert_eq!(updated, ARGUMENTS.replace("\"42\"", "42"));
     client.change(&file, 39, &updated);
     let after = client.wait_diagnostics(&file, 39);
-    assert!(after.diagnostics.iter().any(|d| code_of(d, "E0301")));
+    let missing = after
+        .diagnostics
+        .iter()
+        .find(|d| code_of(d, "E0301"))
+        .unwrap()
+        .clone();
+    let scaffold = quickfix(
+        &mut client,
+        &file,
+        missing,
+        "Add missing match arms with TODOs",
+    );
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(scaffold)
+        .unwrap();
+    let repaired = apply(&updated, vec![versioned_edit(&file, 39, resolved)]);
+    assert_eq!(
+        repaired,
+        updated.replace(
+            "Choice::Left => 1,",
+            "Choice::Left => 1,\n        Choice::Right => __todo,"
+        )
+    );
+    client.change(&file, 40, &repaired);
+    let after_scaffold = client.wait_diagnostics(&file, 40);
+    let [unresolved] = after_scaffold.diagnostics.as_slice() else {
+        panic!("{after_scaffold:?}")
+    };
+    assert!(code_of(unresolved, "E0101"));
+    assert_eq!(unresolved.range, find_range(&repaired, "__todo"));
     assert!(!after.diagnostics.iter().any(|d| code_of(d, "E0204")));
     client.shutdown();
 }

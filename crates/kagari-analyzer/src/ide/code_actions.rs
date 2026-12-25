@@ -1,6 +1,7 @@
 //! Source edits justified by a retained semantic snapshot.
 
 mod bindings;
+mod missing;
 #[cfg(test)]
 mod tests;
 mod trait_members;
@@ -76,6 +77,18 @@ pub fn semantic_fixes(
         return Ok(Vec::new());
     };
     match &diagnostic.kind {
+        DiagnosticKind::InvalidStructInitializer { .. } => {
+            Ok(missing::entries(view, source, span, None, cancel)?
+                .into_iter()
+                .collect())
+        }
+        DiagnosticKind::NonExhaustiveEnumMatch {
+            uncovered_variants, ..
+        } => Ok(
+            missing::entries(view, source, span, Some(uncovered_variants), cancel)?
+                .into_iter()
+                .collect(),
+        ),
         DiagnosticKind::UnknownName { name } => import_fixes(
             view,
             source,

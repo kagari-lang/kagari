@@ -1,9 +1,6 @@
 //! Selects hint subjects before any body is checked.
 
-use crate::ide::{
-    annotations::{self, BindingSite},
-    inlay_hints::HintKinds,
-};
+use crate::ide::{annotations::BindingSite, cursor, inlay_hints::HintKinds};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
@@ -62,7 +59,7 @@ pub(super) fn gather(
     collector.visit(
         NodeRef::ModuleBody(syntax.body()),
         None,
-        annotations::limits(module),
+        cursor::limits(module),
     )?;
     Ok(collector.bodies)
 }
@@ -94,7 +91,7 @@ impl Collector<'_> {
         if !overlap(node.body_span(), self.viewport) || matches!(node, NodeRef::ModuleDef(_)) {
             return Ok(());
         }
-        let limits = annotations::inside(limits, node);
+        let limits = cursor::inside(limits, node);
         let owner = match node {
             NodeRef::FnDef(_)
             | NodeRef::MethodDef(_)
