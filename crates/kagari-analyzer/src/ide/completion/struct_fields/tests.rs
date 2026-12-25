@@ -30,7 +30,7 @@ fn completions(source: &str) -> impl Fn(&str) -> CompletionList + '_ {
 fn incomplete_constructors_keep_alias_explicit_and_contextual_payload_types() {
     let text = SOURCE
         .replace("ready: state, amount", "ready: state, amjunk")
-        .replace("Fixed { amount }", "Fixed { amjunk }")
+        .replacen("Fixed { amount }", "Fixed { amjunk }", 1)
         .replace("amount, ready: state", "");
     let at = completions(&text);
     for (anchor, origin) in [
@@ -125,12 +125,16 @@ fn pattern_labels_require_a_matching_owner_and_stop_at_rest() {
 fn pattern_shorthand_respects_variant_aliases_and_lexical_shadowing() {
     let text = SOURCE
         .replace("Flags { None: _, active: _ }", "Flags { No, ac }")
-        .replace("ready: _, amount", "ready: amount, am");
+        .replace("ready: _, amount", "ready: amount, am")
+        .replace("amount: _ }) = pair", "am }) = pair")
+        .replace("Err(Fixed { amount })", "Err(Fixed { am })");
     let at = completions(&text);
     for (anchor, name, insertion) in [
         ("Flags { No", "None", Some("None: _")),
         ("Flags { No, ac", "active", Some("active: _")),
         ("val Flags { ac", "active", None),
+        ("(amount, Fixed { am", "amount", Some("amount: _")),
+        ("Err(Fixed { am", "amount", None),
         ("\n        Flags { ac", "active", None),
         (
             "Applied::Hit { ready: amount, am",

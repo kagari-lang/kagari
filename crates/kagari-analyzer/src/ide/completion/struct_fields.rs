@@ -10,10 +10,10 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::{
-    hir::{expr::ExprKind, ids::PatternId, pattern::PatternKind},
+    hir::{expr::ExprKind, pattern::PatternKind},
     imports::{ResolvedTarget, SourceItem},
 };
-use kagari_sema::{analysis::error::AnalysisError, resolver::resolved::ResolvedName};
+use kagari_sema::analysis::error::AnalysisError;
 use kagari_syntax::{
     ast::{borrow::Ast, misc::Name, visit::NodeRef},
     token::TokenKind,
@@ -33,7 +33,7 @@ pub(super) fn expected_value(
     let owner = match node {
         NodeRef::StructExpr(_) => literal_owner(file, node.body_span(), cancel)?,
         NodeRef::Pattern(_) => {
-            pattern_owner(file, node.body_span(), cancel)?.map(|(owner, _)| owner)
+            pattern_fields(file, node.body_span(), None, cancel)?.map(|fields| fields.owner)
         }
         _ => None,
     };
@@ -93,31 +93,17 @@ pub(super) fn candidates(
     };
     let literal = matches!(node, NodeRef::StructExpr(_));
     let bare = site.following != Some(TokenKind::Colon);
-    let mut bound = HashSet::new();
-    let owner = if literal {
+    let (owner, bound) = if literal {
         let Some(owner) = literal_owner(file, node.body_span(), cancel)? else {
             return Ok(Vec::new());
         };
-        owner
+        (owner, HashSet::new())
     } else {
-        let Some((owner, pattern)) = pattern_owner(file, node.body_span(), cancel)? else {
+        let Some(fields) = pattern_fields(file, node.body_span(), bare.then_some(site), cancel)?
+        else {
             return Ok(Vec::new());
         };
-        if bare {
-            let module = &facts.lowered.module;
-            module
-                .nodes
-                .try_for_each_pattern_binding(pattern, |local, name| {
-                    cancel.check()?;
-                    if module.local_span(local) != replacement
-                        && facts.names.binding(&ResolvedName::Local(local)).is_some()
-                    {
-                        bound.insert(name);
-                    }
-                    Ok::<_, Cancelled>(())
-                })?;
-        }
-        owner
+        (fields.owner, fields.bound)
     };
     let needs_value = literal && bare;
     let check_variant = !literal && bare && bare_variants(site);
@@ -259,44 +245,76 @@ fn literal_owner<'a>(
     Ok(None)
 }
 
-fn pattern_owner<'a>(
+struct PatternFields<'a> {
+    owner: FieldOwner<'a>,
+    bound: HashSet<&'a str>,
+}
+
+fn pattern_fields<'a>(
     file: &FileQueries<'a>,
     span: Span,
+    shorthand: Option<&CompletionSite<'_>>,
     cancel: &CancellationToken,
-) -> Result<Option<(FieldOwner<'a>, PatternId)>, Cancelled> {
-    let Some(owner) = file.body_owner() else {
+) -> Result<Option<PatternFields<'a>>, Cancelled> {
+    let Some(body) = file.body_owner() else {
         return Ok(None);
     };
     let facts = file.facts();
     let module = &facts.lowered.module;
     let table = facts.typed.type_table();
-    for (id, range) in module.nodes.body_pattern_sites(owner) {
+    let mut owner = None;
+    let mut bound = HashSet::new();
+    let parents = shorthand
+        .into_iter()
+        .flat_map(|site| &site.enclosing)
+        .filter_map(|node| match node {
+            NodeRef::Pattern(parent) if contains(parent.body_span(), span) => Some(*parent),
+            _ => None,
+        });
+    let root = parents.clone().next().map_or(span, |p| p.body_span());
+    for (id, range) in module.nodes.body_pattern_sites(body) {
         cancel.check()?;
-        if range != span || !matches!(module.pattern(id).kind, PatternKind::Struct { .. }) {
+        if !contains(root, range) {
             continue;
         }
-        if let Some(variant) = table.pattern_variant_target(id) {
-            return Ok(Some((
-                FieldOwner {
-                    declaration: variant,
-                    applied: table.pattern_type(id).cloned(),
-                },
-                id,
-            )));
-        }
-        // Even an empty field list records successful constructor matching.
-        if table.pattern_fields(id).is_some()
-            && let Some(ty) = table.pattern_type(id)
-            && let Some(nominal) = as_struct(ty)
-        {
-            return Ok(Some((
-                FieldOwner {
-                    declaration: &nominal.declaration,
-                    applied: Some(ty.clone()),
-                },
-                id,
-            )));
+        match module.pattern(id).kind {
+            PatternKind::Struct { .. } if range == span => {
+                let ty = table.pattern_type(id);
+                // Even an empty field list records successful constructor matching.
+                let declaration = table.pattern_variant_target(id).or_else(|| {
+                    table.pattern_fields(id)?;
+                    Some(&as_struct(ty?)?.declaration)
+                });
+                owner = declaration.map(|declaration| FieldOwner {
+                    declaration,
+                    applied: ty.cloned(),
+                });
+                if shorthand.is_none() {
+                    break;
+                }
+            }
+            PatternKind::Name { local }
+                if let Some(site) = shorthand
+                    && module.local_span(local) != site.replacement
+                    && facts.names.pattern_variant(id).is_none() =>
+            {
+                // The nearest shared pattern distinguishes simultaneous
+                // siblings (x, S { x }) from alternatives A(x) | B(x).
+                let alternative = parents
+                    .clone()
+                    .rev()
+                    .find(|parent| contains(parent.body_span(), range))
+                    .is_some_and(|parent| parent.is_or());
+                if !alternative {
+                    bound.insert(module.nodes.local(local).name);
+                }
+            }
+            _ => {}
         }
     }
-    Ok(None)
+    Ok(owner.map(|owner| PatternFields { owner, bound }))
+}
+
+fn contains(outer: Span, inner: Span) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
 }

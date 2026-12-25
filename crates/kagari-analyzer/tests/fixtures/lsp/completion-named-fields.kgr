@@ -35,6 +35,14 @@ fn inspect(event: Event<i32>) -> i32 {
     }
 }
 
+fn nested(pair: (i32, Fixed), result: Result<Fixed, Fixed>) -> i32 {
+    val (amount, Fixed { amount: _ }) = pair;
+    val value = match result {
+        Ok(Fixed { amount }) | Err(Fixed { amount }) => amount,
+    };
+    amount + value
+}
+
 enum Status {
     Active,
     Inactive,

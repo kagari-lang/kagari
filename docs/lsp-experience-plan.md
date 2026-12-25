@@ -1161,6 +1161,22 @@ The rebuilt release passed the original 300k-line workload and its
 unchanged hover and signature oracles. The 500-file rotation and
 three private/shared owner orders passed as well.
 
+**LSP14 · Nested pattern bindings.** Completing `am` in
+`val (amount, Fixed { am }) = pair` inserted a second binding and caused
+`E0307`. Reuse the selected body's pattern sites for the constructor
+and names in the outer pattern. The nearest shared syntax ancestor
+distinguishes siblings from separate alternatives. Offer `amount: _`
+for a sibling conflict, but keep the matching shorthand on either side
+of `|`. A field with an existing colon only needs the label. This extends
+the pattern context comparison above without a second resolver or index.
+
+Four library and eight protocol tests, fixture check and format, structure,
+workspace formatting, Clippy and diff checks passed. Independent replay
+found 211 correct completions in 212 cases (71 before) and 45 correct
+definition targets after insertion (17 before). A missing label just
+before a colon remains outside the recovered struct pattern in both
+builds. Track this separately from binding selection.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,
