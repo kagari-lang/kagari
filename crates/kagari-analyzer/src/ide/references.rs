@@ -8,6 +8,7 @@ mod tests;
 use self::target::{Scope, Target};
 use crate::{
     AnalyzerQueries,
+    file::FileQueries,
     ide::highlight::occurrences::{Occurrences, Symbol},
     lexical_index::LexicalIndex,
 };
@@ -15,7 +16,7 @@ use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, spa
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
-    declarations::DeclarationId,
+    declarations::{BindingId, DeclarationId},
 };
 use kagari_source::{
     identity::{FileId, FileSpan},
@@ -23,7 +24,7 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -36,6 +37,16 @@ pub struct WorkspaceQueries<'a> {
     consumers: &'a [Arc<ProjectView>],
     physical: &'a SourceSnapshot,
     lexical: Option<&'a LexicalIndex>,
+}
+
+/// Declaration sites and uses for local renames in one request. The IDs
+/// and borrowed spellings are only meaningful in this module projection.
+pub(crate) struct BindingRenames<'a> {
+    file: FileQueries<'a>,
+    document: &'a SourceFile,
+    declarations: BTreeMap<usize, (Span, BindingId)>,
+    uses: HashMap<BindingId, Vec<Span>>,
+    identifiers: HashSet<&'a str>,
 }
 
 /// A verified identifier rewrite in current physical source coordinates.

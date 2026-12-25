@@ -42,22 +42,28 @@ impl Example {
     }
 
     fn candidates(&self, suggestions: Vec<Suggestion>) -> Vec<Candidate> {
-        Candidate::suggestions(DiagnosticRecord {
-            severity: Severity::Error,
-            code: "E0204".into(),
-            slug: None,
-            truncated: false,
-            span: Some(self.primary),
-            message: "argument type mismatch".into(),
-            labels: vec![DiagnosticLabel {
-                style: LabelStyle::Secondary,
-                span: self.secondary,
-                message: "parameter declared here".into(),
-            }],
-            helps: Vec::new(),
-            notes: Vec::new(),
-            suggestions,
-        })
+        Candidate::suggestions(
+            DiagnosticRecord {
+                severity: Severity::Error,
+                code: "E0204".into(),
+                slug: None,
+                truncated: false,
+                span: Some(self.primary),
+                message: "argument type mismatch".into(),
+                labels: vec![DiagnosticLabel {
+                    style: LabelStyle::Secondary,
+                    span: self.secondary,
+                    message: "parameter declared here".into(),
+                }],
+                helps: Vec::new(),
+                notes: Vec::new(),
+                suggestions,
+            },
+            Trigger {
+                code: "E0204".into(),
+                range: range(&self.input, self.primary.range).unwrap(),
+            },
+        )
         .collect()
     }
 
@@ -234,10 +240,6 @@ fn conflicting_index_edits_do_not_leave_a_partial_action() {
             })
             .collect(),
     };
-    let candidate = Candidate::indexed(
-        &example.input,
-        CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
-        plan,
-    );
+    let candidate = Candidate::indexed(&example.input, Selector::Organize, plan);
     assert!(example.offers(vec![candidate]).is_empty());
 }

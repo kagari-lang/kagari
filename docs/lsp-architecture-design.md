@@ -814,6 +814,17 @@ disagreeing root. Each request pins the physical snapshot, open document
 versions and committed ownership graphs. Workers check editability only
 for actual targets. A code action does not wait for unrelated roots.
 
+[Local repairs](../crates/kagari-analyzer/src/ide/code_actions/bindings.rs)
+precede ordinary refactors. Unused names can be prefixed with an underscore
+only when local rename admission agrees across all sites and owners.
+One request shares each module's binding occurrences and written names,
+discarding them at the end. Preserve side effects and leave suppression
+as a separate choice. A verified unnecessary `var` can change to `val`
+on a simple initialized name. In the other direction, E0217 alone is
+insufficient. Check the exact local target, types of all its assignments
+and compound operators. Captures, including async blocks, exclude the
+edit because it could change a copied value into shared mutable storage.
+
 [Annotation rewrites](../crates/kagari-analyzer/src/ide/annotations.rs)
 accept a selection on a single `val` or `var` binding header or its whole
 statement. Use checked, valid bodies and independently typed initializers.
@@ -847,7 +858,9 @@ Templates and advice remain text. Existing single-file IDE actions can
 still use `changes` on clients without versioned edits.
 
 With `dataSupport` and `resolveSupport.properties` containing `edit`, the
-server returns a deferred action. On resolution it recomputes the plan and
+server returns a deferred action. The resolve payload carries one
+diagnostic selector, the annotation range or the organize operation.
+The selector contributes to the edit stamp. Resolution recomputes its plan and
 checks its identity against current inputs, including related locations.
 An unchanged source revision can have a new document version after an
 identical text change. Only the actual LSP version belongs in each

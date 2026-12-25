@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP16 have completed independent review.
-LSP17 continues with local repairs. The first milestone is a complete
+LSP17 continues with missing fields and match arms. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -801,6 +801,51 @@ aliases round-tripped in both root orders. A manually requested rename in
 malformed syntax may still reach only resolved sites. Unused-name actions
 require lint evidence from valid bodies. Structure, formatting, workspace
 Clippy and diff checks passed. Full workspace tests remain in CI.
+
+**LSP17 · Local repairs.** The pinned rust-analyzer
+[request handler](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/rust-analyzer/src/handlers/request.rs#L1498-L1600)
+combines assists with compiler fixes and rechecks the file version on
+resolve. Its [diagnostic adapter](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/rust-analyzer/src/diagnostics/flycheck_to_proto.rs#L599-L674)
+receives underscore suggestions from rustc. Kagari has in-process lint
+facts. A verified unused-name fix keeps writes, initializer effects and
+every declaration site. It shares local rename admission, including
+shorthand and shadowing checks. A single initialized name can change
+from `var` to `val` with the lint's proof. For E0217, confirm the local,
+every target and operand pair, and absence of capture even by an async
+block. Reject a group, field, index, parameter or static. Keep the Allow
+action separate. Both native editors applied all three kinds, with the
+repair first in Zed. VS Code also updated both OR declarations. Ungrouped
+edits preserve comments and line endings.
+
+Resolving one action now carries only its own selector. Check it as part
+of the existing stamp and recompute the corresponding plan in all owners.
+With 192 unused locals the first implementation repeated the entire
+diagnostic list in 193 deferred actions. Group bindings once per requested
+module and drop the scratch with the request. A fresh spelling absent
+from the document and module cannot collide with a local or import.
+Otherwise preserve scope checks. On the Windows dev setup above, one
+check worker, zero debounce, default features and lints, a fresh stdio
+session after initial publication, request one site then the entire
+function. For `val unusedN = 1;` the same 193 actions fell from 3,919,602
+to 66,137 compact JSON result bytes. Single local samples before, after
+selector reduction and after sharing bindings took 503, 156 and 12 ms
+respectively. With 192 separate E0217s the same 192 offers fell from
+3,605,075 to 65,723 bytes. For the 4,096-local rename case above, median
+and p95 were 18.44 / 21.50 ms before sharing and 12.43 / 13.11 ms after.
+
+Independent review applied 55 distinct edits and checked 27 execution
+pairs. Results agreed, including writes and initializer effects. Broad and
+single selections agreed on 21 unique edits on a mixed input. Both owner
+orders, same-named inline modules, shadowed variants, parser recovery and
+tampered or stale selectors were exercised. The test for the last empty
+publication now waits by version, since the nonempty diagnostic helper
+would skip the expected clear. With 192 functions taking `unused` and
+an unrelated parameter called `_unused`, median broad request time over
+five calls after one warmup fell from 34.22 to 10.25 ms by using the known
+unqualified local sites. The control with `_other` took 9.06 and 9.64 ms.
+Final focused tests passed (12 analyzer library, 23 binary including the
+eight moved completion tests, 12 lint and one CLI). Formatting, structure,
+workspace Clippy and diff checks passed. Broad CI coverage remains pending.
 
 ## Measurement baseline
 

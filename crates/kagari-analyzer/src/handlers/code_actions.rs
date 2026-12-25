@@ -11,11 +11,11 @@ use crate::{
     protocol::{source_name, source_uri},
 };
 use kagari_analyzer::ide::{
-    code_actions::{self, EditPlan},
+    code_actions::{self, EditPlan, LintFixes},
     imports,
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_lint::{lint_files, policy::Policy};
+use kagari_lint::{lint_files, policy::Policy, registry::LintId};
 use kagari_sema::db::ProjectView;
 use kagari_source::{
     identity::{FileId, Revision},
@@ -25,6 +25,7 @@ use kagari_source::{
 use lsp_types::{CodeAction, CodeActionKind, CodeActionParams, NumberOrString, Range, Uri};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, to_value};
+use std::collections::HashSet;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,25 +33,65 @@ struct ResolveData {
     uri: Uri,
     file: FileId,
     revision: Revision,
-    query: ActionQuery,
+    selector: Selector,
     stamp: String,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Default)]
 struct ActionQuery {
     range: Range,
-    compiler: Vec<Trigger>,
-    lints: Vec<Trigger>,
+    compiler: HashSet<Trigger>,
+    lints: HashSet<Trigger>,
     organize: bool,
     annotation: bool,
 }
 
-// Resolve needs only these selectors. Recompute evidence from the current view
-// instead of copying messages and related locations into every action.
-#[derive(Clone, Deserialize, Serialize)]
+// Every offer replays only its own evidence. Copying the complete request
+// into each action would multiply the diagnostics by the number of edits.
+#[derive(Clone, Deserialize, Serialize, Hash, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Trigger {
     range: Range,
     code: String,
+}
+
+#[derive(Clone, Deserialize, Serialize, Hash, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+enum Selector {
+    Compiler(Trigger),
+    Lint(Trigger),
+    Annotation(Range),
+    Organize,
+}
+
+impl Selector {
+    fn kind(&self) -> CodeActionKind {
+        match self {
+            Self::Compiler(_) | Self::Lint(_) => CodeActionKind::QUICKFIX,
+            Self::Annotation(_) => CodeActionKind::REFACTOR_REWRITE,
+            Self::Organize => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+        }
+    }
+
+    fn query(self) -> ActionQuery {
+        let mut query = ActionQuery::default();
+        match self {
+            Self::Compiler(trigger) => {
+                query.range = trigger.range;
+                query.compiler.insert(trigger);
+            }
+            Self::Lint(trigger) => {
+                query.range = trigger.range;
+                query.lints.insert(trigger);
+            }
+            Self::Annotation(range) => {
+                query.range = range;
+                query.annotation = true;
+            }
+            Self::Organize => query.organize = true,
+        }
+        query
+    }
 }
 
 pub(crate) fn run(
@@ -62,8 +103,8 @@ pub(crate) fn run(
     let only = params.context.only.as_deref().unwrap_or_default();
     let mut query = ActionQuery {
         range: params.range,
-        compiler: Vec::new(),
-        lints: Vec::new(),
+        compiler: HashSet::new(),
+        lints: HashSet::new(),
         annotation: only.is_empty()
             || only
                 .iter()
@@ -83,15 +124,20 @@ pub(crate) fn run(
                 range: diagnostic.range,
             };
             match diagnostic.source.as_deref() {
-                Some("kagari") => query.compiler.push(trigger),
-                Some("kagari-lint") => query.lints.push(trigger),
-                _ => {}
-            }
+                Some("kagari") => query.compiler.insert(trigger),
+                Some("kagari-lint") => query.lints.insert(trigger),
+                _ => continue,
+            };
         }
     }
     let uri = source_uri(input.name()).ok_or("code action input has no URI")?;
     let mut actions = Vec::new();
-    for Offer { mut action, stamp } in collect(input, request, &query, cancel)? {
+    for Offer {
+        mut action,
+        stamp,
+        selector,
+    } in collect(input, request, &query, cancel)?
+    {
         poll(cancel)?;
         if request.client.code_action_edit {
             action.edit = None;
@@ -101,7 +147,7 @@ pub(crate) fn run(
                     file: input.id(),
                     revision: input.revision(),
                     stamp,
-                    query: query.clone(),
+                    selector,
                 })
                 .map_err(|error| error.to_string())?,
             );
@@ -129,7 +175,7 @@ pub(crate) fn resolve(
     {
         return Err("code action input no longer matches the current document".into());
     }
-    let mut resolved = collect(input, request, &data.query, cancel)?
+    let mut resolved = collect(input, request, &data.selector.query(), cancel)?
         .into_iter()
         .find(|offer| offer.matches(&action, &data.stamp))
         .ok_or("code action identity is invalid or stale")?
@@ -167,13 +213,24 @@ fn collect(
     for view in request.views {
         poll(cancel)?;
         let mut next = Vec::new();
+        if !query.compiler.is_empty() || !query.lints.is_empty() {
+            next.extend(fixes(
+                input,
+                view,
+                request,
+                workspace,
+                query,
+                Span::new(at, end),
+                cancel,
+            )?);
+        }
         if query.annotation
             && let Some(plan) = code_actions::annotation(view, input, Span::new(at, end), cancel)
                 .map_err(|error| error.to_string())?
         {
             next.push(Candidate::indexed(
                 input,
-                CodeActionKind::REFACTOR_REWRITE,
+                Selector::Annotation(query.range),
                 plan,
             ));
         }
@@ -188,7 +245,7 @@ fn collect(
             if !edits.is_empty() {
                 next.push(Candidate::indexed(
                     input,
-                    CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+                    Selector::Organize,
                     EditPlan {
                         title: "Organize imports".into(),
                         edits,
@@ -196,17 +253,6 @@ fn collect(
                     },
                 ));
             }
-        }
-        if !query.compiler.is_empty() || !query.lints.is_empty() {
-            next.extend(fixes(
-                input,
-                view,
-                request,
-                workspace,
-                query,
-                Span::new(at, end),
-                cancel,
-            )?);
         }
         edits::intersect(&mut agreed, next);
     }
@@ -228,14 +274,15 @@ fn fixes(
     selection: Span,
     cancel: &CancellationToken,
 ) -> Result<Vec<Candidate>, String> {
-    let requested = |triggers: &[Trigger], code: &str, span: Span| {
-        span.start <= selection.end
-            && selection.start <= span.end
-            && range(input, span).is_some_and(|range| {
-                triggers
-                    .iter()
-                    .any(|trigger| trigger.range == range && trigger.code == code)
-            })
+    let requested = |triggers: &HashSet<Trigger>, code: &str, span: Span| {
+        if span.start > selection.end || selection.start > span.end {
+            return None;
+        }
+        let trigger = Trigger {
+            range: range(input, span)?,
+            code: code.to_owned(),
+        };
+        triggers.contains(&trigger).then_some(trigger)
     };
     let mut plans = Vec::new();
     if !query.compiler.is_empty() {
@@ -245,7 +292,7 @@ fn fixes(
         {
             poll(cancel)?;
             if let Some(span) = diagnostic.span
-                && requested(&query.compiler, diagnostic.kind.code(), span)
+                && let Some(trigger) = requested(&query.compiler, diagnostic.kind.code(), span)
                 && input.text().get(span.start..span.end).is_some()
             {
                 if request.client.document_changes {
@@ -257,14 +304,16 @@ fn fixes(
                         }
                     });
                     if !record.suggestions.is_empty() && record.span == input.span(span) {
-                        plans.extend(Candidate::suggestions(record));
+                        plans.extend(Candidate::suggestions(record, trigger.clone()));
                     }
                 }
                 plans.extend(
                     code_actions::semantic_fixes(view, input, &diagnostic, request.lexical, cancel)
                         .map_err(|error| error.to_string())?
                         .into_iter()
-                        .map(|plan| Candidate::indexed(input, CodeActionKind::QUICKFIX, plan)),
+                        .map(|plan| {
+                            Candidate::indexed(input, Selector::Compiler(trigger.clone()), plan)
+                        }),
                 );
             }
         }
@@ -273,17 +322,24 @@ fn fixes(
         let lints = lint_files(view, [input.id()], cancel)
             .and_then(|evidence| evidence.replay(&Policy::default(), cancel))
             .map_err(|error| error.to_string())?;
+        let mut fixes = LintFixes::new(view, input);
         for record in lints {
             poll(cancel)?;
             let Some(span) = record.span else { continue };
-            if requested(&query.lints, &record.code, span.range)
+            if let Some(trigger) = requested(&query.lints, &record.code, span.range)
                 && span.file == input.id()
                 && span.revision == input.revision()
-                && let Some(plan) =
-                    code_actions::unused_suppression(view, input, span.range, &record.code, cancel)
-                        .map_err(|error| error.to_string())?
+                && let Some(lint) = LintId::parse(&record.code)
             {
-                plans.push(Candidate::indexed(input, CodeActionKind::QUICKFIX, plan));
+                plans.extend(
+                    fixes
+                        .plans(span.range, lint, cancel)
+                        .map_err(|error| error.to_string())?
+                        .into_iter()
+                        .map(|plan| {
+                            Candidate::indexed(input, Selector::Lint(trigger.clone()), plan)
+                        }),
+                );
             }
         }
     }

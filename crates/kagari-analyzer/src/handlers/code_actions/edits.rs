@@ -1,6 +1,6 @@
 //! Compare evidence across project owners before merging equivalent edits.
 
-use super::poll;
+use super::{Selector, Trigger, poll};
 use crate::{
     handlers::{RequestInput, refactoring::WorkspaceInputs},
     language::range,
@@ -14,8 +14,8 @@ use kagari_source::{
     source::SourceFile,
 };
 use lsp_types::{
-    CodeAction, CodeActionKind, DocumentChanges, OneOf, OptionalVersionedTextDocumentIdentifier,
-    TextDocumentEdit, TextEdit, WorkspaceEdit,
+    CodeAction, DocumentChanges, OneOf, OptionalVersionedTextDocumentIdentifier, TextDocumentEdit,
+    TextEdit, WorkspaceEdit,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -34,14 +34,14 @@ enum Evidence {
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Candidate {
-    kind: CodeActionKind,
+    selector: Selector,
     title: String,
     edits: Vec<SourceEdit>,
     evidence: Evidence,
 }
 
 impl Candidate {
-    pub(super) fn indexed(input: &SourceFile, kind: CodeActionKind, plan: EditPlan) -> Self {
+    pub(super) fn indexed(input: &SourceFile, selector: Selector, plan: EditPlan) -> Self {
         let edits = plan
             .edits
             .into_iter()
@@ -54,10 +54,13 @@ impl Candidate {
                 replacement: edit.text,
             })
             .collect();
-        Self::new(kind, plan.title, edits, Evidence::Indexed(plan.target))
+        Self::new(selector, plan.title, edits, Evidence::Indexed(plan.target))
     }
 
-    pub(super) fn suggestions(mut record: DiagnosticRecord) -> impl Iterator<Item = Self> {
+    pub(super) fn suggestions(
+        mut record: DiagnosticRecord,
+        trigger: Trigger,
+    ) -> impl Iterator<Item = Self> {
         // A different set of alternatives must not invalidate an agreed alternative.
         let suggestions = mem::take(&mut record.suggestions);
         let cause = Arc::new(record);
@@ -68,7 +71,7 @@ impl Candidate {
                 applicability => {
                     let edits = suggestion.edits().to_vec();
                     Some(Self::new(
-                        CodeActionKind::QUICKFIX,
+                        Selector::Compiler(trigger.clone()),
                         suggestion.message,
                         edits,
                         Evidence::Compiler(cause.clone(), applicability),
@@ -78,14 +81,14 @@ impl Candidate {
     }
 
     fn new(
-        kind: CodeActionKind,
+        selector: Selector,
         title: String,
         mut edits: Vec<SourceEdit>,
         evidence: Evidence,
     ) -> Self {
         edits.sort_unstable_by_key(|edit| site(edit.span));
         Self {
-            kind,
+            selector,
             title,
             edits,
             evidence,
@@ -166,6 +169,7 @@ pub(super) fn intersect(agreed: &mut Option<Vec<Candidate>>, next: Vec<Candidate
 pub(super) struct Offer {
     pub(super) action: CodeAction,
     pub(super) stamp: String,
+    pub(super) selector: Selector,
 }
 
 impl Offer {
@@ -217,7 +221,7 @@ pub(super) fn offers(
             .collect();
         let stamp = STAMPS.hash_one((
             context,
-            candidate.kind.as_str(),
+            &candidate.selector,
             &candidate.title,
             &changes,
             evidence_stamp(workspace, &candidate.evidence),
@@ -232,12 +236,13 @@ pub(super) fn offers(
         result.push(Offer {
             action: CodeAction {
                 title: candidate.title.clone(),
-                kind: Some(candidate.kind.clone()),
+                kind: Some(candidate.selector.kind()),
                 is_preferred,
                 edit: Some(edit),
                 ..CodeAction::default()
             },
             stamp: format!("{stamp:016x}"),
+            selector: candidate.selector.clone(),
         });
     }
     Ok(result)

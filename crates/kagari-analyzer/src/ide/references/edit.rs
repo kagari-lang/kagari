@@ -1,6 +1,9 @@
 //! Edit admission for identifier and same-parent file renames.
 
-use super::{RenamePlan, WorkspaceQueries, location_key, physical_span, spelling, target::Target};
+use super::{
+    BindingRenames, RenamePlan, WorkspaceQueries, location_key, physical_span, spelling,
+    target::Target,
+};
 use crate::{
     file::FileQueries,
     ide::highlight::occurrences::{Occurrences, Symbol},
@@ -14,14 +17,18 @@ use kagari_hir::{
     hir::pattern::PatternKind,
     imports::{ImportKind, ResolvedTarget},
 };
-use kagari_sema::{analysis::error::AnalysisError, db::ModuleView, declarations::DeclarationId};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
+};
 use kagari_source::{
     identity::{FileId, FileSpan},
     source::SourceFile,
 };
 use kagari_syntax::{ast::visit::NodeRef, lexer::lex, token::TokenKind};
 use kagari_types::names::NameNamespace;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type EditSet = BTreeMap<(FileId, usize, usize), FileSpan>;
 
@@ -174,6 +181,19 @@ impl WorkspaceQueries<'_> {
                 ids.as_ref(),
                 cancel,
                 |module, document, sites, symbol| {
+                    if symbol.is_binding() {
+                        let locals = BindingRenames::project(module, document, sites, cancel)?;
+                        let Some(spans) = locals.plan(origin.range, replacement, cancel)? else {
+                            rejected = true;
+                            return Ok(());
+                        };
+                        for &span in spans {
+                            cancel.check()?;
+                            let site = physical_span(document, span);
+                            edits.insert(location_key(site), site);
+                        }
+                        return Ok(());
+                    }
                     if let (Some(variant), Some(replacement)) = (variant, replacement)
                         && captures_pattern(module, variant, name, replacement, cancel)?
                     {
@@ -221,22 +241,14 @@ impl WorkspaceQueries<'_> {
                             return Ok(());
                         }
                     }
-                    if ambiguous_edits(
-                        module,
-                        document,
-                        sites,
-                        &matches,
-                        origin,
-                        replacement.filter(|_| target.symbol.is_binding()),
-                        cancel,
-                    )? {
+                    if touches_shorthand(module, document, &matches, cancel)? {
                         rejected = true;
                         return Ok(());
                     }
                     if let Some(replacement) = replacement
                         && collides_with_uses(
                             module,
-                            target,
+                            target.origin,
                             document,
                             &matches,
                             replacement,
@@ -296,7 +308,7 @@ fn collides_with_declared(
             .any(|directive| directive.span == Some(alias));
         return introduces_alias && scope_has_name(module, name);
     }
-    if !declaration || target.symbol.is_binding() {
+    if !declaration {
         return false;
     }
     match &target.symbol {
@@ -356,22 +368,180 @@ fn captures_pattern(
     Ok(false)
 }
 
-/// A payload shorthand can also name a field with no independent symbol
-/// (e.g. a named enum variant). A pattern or parameter list introduces all
-/// its names together, before they are visible to the ordinary scope check.
-fn ambiguous_edits(
+impl<'a> BindingRenames<'a> {
+    pub(crate) fn for_module(
+        view: &ProjectView,
+        module: ModuleView<'a>,
+        document: &'a SourceFile,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        let sites = Occurrences::build(view, module, document, cancel)?;
+        Self::project(module, document, &sites, cancel)
+    }
+
+    fn project(
+        module: ModuleView<'a>,
+        document: &'a SourceFile,
+        sites: &Occurrences,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        let mut declarations = BTreeMap::new();
+        let mut uses = HashMap::<_, Vec<_>>::new();
+        let mut identifiers = HashSet::new();
+        let mut shared = HashSet::new();
+        let mut owners = HashMap::new();
+        for site in sites.sites() {
+            cancel.check()?;
+            if let Some(previous) = owners.insert(site.span.start, &site.symbol)
+                && previous != &site.symbol
+            {
+                shared.insert(site.span.start);
+            }
+            let Symbol::Declaration(DeclarationId::Binding(id)) = &site.symbol else {
+                continue;
+            };
+            if site.declaration {
+                declarations.insert(site.span.start, (site.span, id.clone()));
+            }
+            uses.entry(id.clone()).or_default().push(site.span);
+        }
+        let syntax = module.syntax();
+        for token in NodeRef::ModuleBody(syntax.body()).tokens() {
+            cancel.check()?;
+            if token.lexical_kind() == TokenKind::Ident
+                && let Some(name) = spelling(document, token.span())
+            {
+                identifiers.insert(name);
+            }
+        }
+        syntax.visit_owned(&mut |node| {
+            if let Some(span) = shorthand(node) {
+                shared.insert(span.start);
+            }
+            cancel.check().is_ok()
+        });
+        cancel.check()?;
+        for site in sites.sites() {
+            cancel.check()?;
+            if shared.contains(&site.span.start)
+                && let Symbol::Declaration(DeclarationId::Binding(id)) = &site.symbol
+            {
+                uses.remove(id);
+            }
+        }
+        Ok(Self {
+            file: FileQueries::new(module, cancel)?,
+            document,
+            declarations,
+            uses,
+            identifiers,
+        })
+    }
+
+    /// The caller supplies the physical declaration in this exact view.
+    pub(crate) fn plan(
+        &self,
+        origin: Span,
+        replacement: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&[Span]>, AnalysisError> {
+        let Some((span, binding)) = self.declarations.get(&origin.start) else {
+            return Ok(None);
+        };
+        let Some(sites) = self.uses.get(binding) else {
+            return Ok(None);
+        };
+        if *span != origin {
+            return Ok(None);
+        }
+        if let Some(name) = replacement {
+            if scope_has_name(self.file.module, name) {
+                return Ok(None);
+            }
+            // A new identifier absent from the whole source cannot
+            // shadow a lexical name or collide with a sibling pattern.
+            if self.identifiers.contains(name) {
+                if self.group_collision(origin, name, cancel)? {
+                    return Ok(None);
+                }
+                // A local cannot be a qualified member. Each projected
+                // declaration and use already supplies the lookup offset.
+                for span in sites {
+                    cancel.check()?;
+                    if self
+                        .file
+                        .bindings_in_scope(span.start, span.start)
+                        .occupied
+                        .contains(name)
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some(sites))
+    }
+
+    fn group_collision(
+        &self,
+        origin: Span,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, AnalysisError> {
+        // All parameters or pattern siblings are introduced together,
+        // before they are visible to the ordinary scope check.
+        let mut group = None;
+        self.file.module.syntax().visit_owned(&mut |node| {
+            let span = node.body_span();
+            if group.is_some()
+                || cancel.check().is_err()
+                || span.start > origin.start
+                || origin.end > span.end
+            {
+                return false;
+            }
+            if matches!(
+                node,
+                NodeRef::Pattern(_) | NodeRef::ParamList(_) | NodeRef::ClosureParamList(_)
+            ) {
+                group = Some(span);
+                return false;
+            }
+            true
+        });
+        cancel.check()?;
+        if let Some(group) = group {
+            for (_, (span, _)) in self.declarations.range(group.start..group.end) {
+                cancel.check()?;
+                if spelling(self.document, *span) == Some(name) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// A named variant payload can have a field with no independent symbol.
+fn shorthand(node: NodeRef<'_>) -> Option<Span> {
+    match node {
+        NodeRef::PatternField(field) if field.pattern().is_none() => {
+            Some(field.name()?.body_span())
+        }
+        NodeRef::FieldInit(field) if field.value().is_none() => Some(field.name()?.body_span()),
+        _ => None,
+    }
+}
+
+fn touches_shorthand(
     module: ModuleView<'_>,
     document: &SourceFile,
-    sites: &Occurrences,
     edits: &EditSet,
-    origin: FileSpan,
-    replacement: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<bool, AnalysisError> {
-    let mut group = None;
-    let mut shorthand = false;
+    let mut found = false;
     module.syntax().visit_owned(&mut |node| {
-        if shorthand || cancel.check().is_err() {
+        if found || cancel.check().is_err() {
             return false;
         }
         let span = node.body_span();
@@ -382,41 +552,16 @@ fn ambiguous_edits(
         {
             return false;
         }
-        match node {
-            NodeRef::PatternField(field) => shorthand = field.pattern().is_none(),
-            NodeRef::FieldInit(field) => shorthand = field.value().is_none(),
-            NodeRef::Pattern(_) | NodeRef::ParamList(_) | NodeRef::ClosureParamList(_)
-                if span.start <= origin.range.start && origin.range.end <= span.end =>
-            {
-                group.get_or_insert(span);
-            }
-            _ => {}
-        }
-        true
+        found = shorthand(node).is_some();
+        !found
     });
     cancel.check()?;
-    if shorthand {
-        return Ok(true);
-    }
-    if let Some((span, name)) = group.zip(replacement) {
-        for site in sites.sites() {
-            cancel.check()?;
-            if site.declaration
-                && site.symbol.is_binding()
-                && span.start <= site.span.start
-                && site.span.end <= span.end
-                && spelling(document, site.span) == Some(name)
-            {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    Ok(found)
 }
 
 fn collides_with_uses(
     module: ModuleView<'_>,
-    target: &Target,
+    origin: Option<FileSpan>,
     document: &SourceFile,
     sites: &EditSet,
     name: &str,
@@ -442,8 +587,7 @@ fn collides_with_uses(
             let scope = queries.bindings_in_scope(token.span.start, token.span.start);
             let local = scope.occupied.contains(name)
                 && !scope.visible.iter().any(|other| {
-                    other.declaration.name == name
-                        && Some(other.declaration.origin) == target.origin
+                    other.declaration.name == name && Some(other.declaration.origin) == origin
                 });
             if local || scope_has_name(module, name) {
                 return Ok(true);

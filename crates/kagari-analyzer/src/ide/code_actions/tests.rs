@@ -93,6 +93,53 @@ fn trait_stub_applies_the_implementation_type_arguments() {
     assert!(diagnostics.is_empty(), "{implemented}\n{diagnostics:?}");
 }
 
+#[test]
+fn making_a_local_writable_requires_safe_writes_and_unchanged_capture_semantics() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/actions-bindings.kgr");
+    let cancel = CancellationToken::default();
+    let input = INPUT
+        .replace("var /* count */", "val /* count */")
+        .replace('\n', "\r\n");
+    for (extra, expected) in [
+        ("current = 4;", true),
+        ("current = false;", false),
+        ("val read = || current;", false),
+        ("val read = async { current };", false),
+    ] {
+        let source = input.replace("current += step;", &format!("current += step; {extra}"));
+        let (view, file) = analyze(&source, &cancel);
+        let errors = view.diagnostics(file, &cancel).unwrap();
+        let start = source.find("current +=").unwrap();
+        let assignment = errors
+            .iter()
+            .find(|error| {
+                matches!(error.kind, DiagnosticKind::InvalidAssignmentTarget { .. })
+                    && error.span == Some(Span::new(start, start + "current".len()))
+            })
+            .unwrap_or_else(|| panic!("{source}: {errors:?}"));
+        let fixes =
+            semantic_fixes(&view, view.source(file).unwrap(), assignment, None, &cancel).unwrap();
+        if !expected {
+            assert!(fixes.is_empty(), "{source}: {fixes:?}");
+            continue;
+        }
+        let [plan] = fixes.as_slice() else {
+            panic!("{fixes:?}")
+        };
+        let [edit] = plan.edits.as_slice() else {
+            panic!("{plan:?}")
+        };
+        let mut repaired = source.clone();
+        repaired.replace_range(edit.span.start..edit.span.end, &edit.text);
+        assert_eq!(
+            repaired,
+            source.replacen("val /* count */", "var /* count */", 1)
+        );
+        let (view, file) = analyze(&repaired, &cancel);
+        assert!(view.diagnostics(file, &cancel).unwrap().is_empty());
+    }
+}
+
 fn analyze(text: &str, cancel: &CancellationToken) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let module = ModuleIdentity::root("actions");

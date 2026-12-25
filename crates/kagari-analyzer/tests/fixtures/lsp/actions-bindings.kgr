@@ -1,0 +1,12 @@
+fn start() -> i32 {
+    1
+}
+
+fn run() -> i32 {
+    var /* count */ current = start();
+    var pending = start();
+    pending = 2;
+    var step = start();
+    current += step;
+    current
+}
