@@ -274,18 +274,13 @@ fn invalid_struct_updates_preserve_following_statements_and_items() {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(
-            expr.field_list().update_base().is_some(),
-            has_base,
-            "{constructor}"
-        );
-        assert_eq!(
-            expr.field_list()
-                .update_base()
-                .and_then(|base| base.value())
-                .is_some(),
-            has_value
-        );
+        let base = expr.field_list().update_base();
+        assert_eq!(base.is_some(), has_base, "{constructor}");
+        let operand = base.and_then(|base| base.value());
+        assert_eq!(operand.is_some(), has_value, "{constructor}");
+        if let Some(operand) = operand {
+            assert_eq!(NodeRef::from(operand).text(), "base", "{constructor}");
+        }
         assert_eq!(expr.field_list().fields().count(), explicit_fields);
         assert_eq!(
             NodeRef::from(expr.field_list())

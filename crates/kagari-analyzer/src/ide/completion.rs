@@ -7,6 +7,7 @@ mod detail;
 mod expected;
 mod impl_members;
 mod names;
+mod patterns;
 mod postfix;
 mod struct_fields;
 mod templates;
@@ -51,7 +52,7 @@ use kagari_types::{
         substitution::{TypeSubstitution, TypeTransformError},
     },
 };
-use std::{fmt::Write, sync::Arc};
+use std::{borrow::Cow, fmt::Write, sync::Arc};
 
 /// Editor-facing classification of a completion candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -122,7 +123,7 @@ pub struct CompletionCandidate {
     /// An authored replacement when the source insertion differs from the label.
     pub insertion: Option<String>,
     /// Optional editor template with relative indentation and LF line endings.
-    pub snippet: Option<&'static str>,
+    pub snippet: Option<Cow<'static, str>>,
     /// Call syntax supported by this candidate in an invocation position.
     pub parameters: Option<CallParameters>,
     /// Checked value type, including the full function type of a callable.
@@ -260,8 +261,9 @@ impl SnapshotQueries<'_> {
         let query_offset = match &site.kind {
             SiteKind::Member(anchor) => Some(*anchor),
             SiteKind::Names(role) if role.is_value() => Some(anchor),
-            SiteKind::Path {
-                role: NameRole::Expression,
+            SiteKind::Names(NameRole::Pattern)
+            | SiteKind::Path {
+                role: NameRole::Expression | NameRole::Pattern,
                 ..
             }
             | SiteKind::StructField(_) => Some(anchor),
@@ -276,10 +278,14 @@ impl SnapshotQueries<'_> {
             .flatten();
         let query = selected.as_ref().map(|body| body.queries(cancel));
         let expected = expected::at(module, &site, query.as_ref(), cancel)?;
-        let bare_value = context::in_constant(&site.enclosing)
-            || expected.as_ref().is_some_and(|destination| {
-                matches!(destination.ty.kind(), TyKind::Function { .. })
+        let constant = context::in_constant(&site.enclosing);
+        let function = expected
+            .as_ref()
+            .and_then(|destination| match destination.ty.kind() {
+                TyKind::Function { params, .. } => Some((&destination.ty, params.len())),
+                _ => None,
             });
+        let bare_value = constant || function.is_some();
         let value_use = site.value_use();
         let mut imports = Vec::new();
         let mut deferred_imports = false;
@@ -379,15 +385,35 @@ impl SnapshotQueries<'_> {
             }
             SiteKind::Attribute { segments } => attributes::candidates(segments, module, &site),
         };
+        if let Some(file) = query.as_ref() {
+            patterns::complete(self.analysis, file, &site, &mut candidates, cancel)?;
+        }
+        if let Some((ty, arity)) = function
+            && !constant
+            && value_use == ValueUse::Operand
+            && matches!(site.kind, SiteKind::Names(_))
+            && templates::accepts_expression(&site)
+        {
+            let mut closure = CompletionCandidate::plain("closure", CompletionKind::Snippet);
+            closure.snippet = Some(templates::closure(arity, cancel)?.into());
+            closure.detail = Some(module.declarations().display_type(ty));
+            closure.ty = Some(ty.clone());
+            candidates.push(closure);
+        }
         templates::attach(&site, &mut candidates);
         candidates.sort_by(|a, b| (&a.label, a.kind).cmp(&(&b.label, b.kind)));
         candidates.dedup();
         for candidate in &mut candidates {
             cancel.check()?;
+            if let Some(expected) = &expected
+                && candidate.ty.is_none()
+                && variant_of(candidate, &expected.ty)
+            {
+                candidate.ty = Some(expected.ty.clone());
+            }
             detail::enrich(self.analysis, candidate, cancel)?;
             if let Some(expected) = &expected
-                && (candidate.ranking_type(bare_value) == Some(&expected.ty)
-                    || variant_of(candidate, &expected.ty))
+                && candidate.ranking_type(bare_value) == Some(&expected.ty)
             {
                 candidate.relevance = if expected.name.as_deref() == Some(&candidate.label) {
                     CompletionRelevance::ExpectedNamed

@@ -1,7 +1,8 @@
 //! Declaration references exposed by checked body projections.
 
 use crate::typeck::table::{
-    BodyCheckResult, CallTarget, ResolvedInterfaceImplementation, StoredCall, TypeTable,
+    BodyCheckResult, CallTarget, EnumConstructor, ResolvedInterfaceImplementation, StoredCall,
+    TypeTable,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -104,9 +105,22 @@ impl BodyCheckResult {
             }
         }
         for init in self.enum_constructors.values() {
-            refs.definition(&init.enumeration)?;
-            if let Some(variant) = &init.variant {
-                refs.definition(variant)?;
+            match init {
+                EnumConstructor::Resolved(init) => {
+                    refs.definition(&init.enumeration)?;
+                    if let Some(variant) = &init.variant {
+                        refs.definition(variant)?;
+                    }
+                }
+                EnumConstructor::IncompleteFields {
+                    variant,
+                    application,
+                } => {
+                    refs.definition(variant)?;
+                    if let Some(ty) = application {
+                        refs.record(ty)?;
+                    }
+                }
             }
         }
         for (receiver, interface) in self.callable_coercions.values() {

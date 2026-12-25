@@ -251,12 +251,13 @@ impl<'a> Ast<'a, FieldInitList> {
             })
     }
 
+    /// The `..base` entry is always last. Recovery keeps trailing input
+    /// outside the typed list, even when a second update was written.
     pub fn update_base(self) -> Option<Ast<'a, StructUpdateBase>> {
-        self.list(&self.node.entries)
-            .find_map(|entry| match entry.node {
-                StructEntry::Update(update) => Some(entry.with(update)),
-                StructEntry::Field(_) => None,
-            })
+        match self.node.entries.entries.last()?.element.as_ref()? {
+            StructEntry::Update(update) => Some(self.with(update)),
+            StructEntry::Field(_) => None,
+        }
     }
 }
 

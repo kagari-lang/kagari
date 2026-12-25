@@ -1,4 +1,4 @@
-use super::{Parameter, SignatureInfo, enum_template, syntax::ActiveCall, tuple_payload};
+use super::{Parameter, SignatureInfo, syntax::ActiveCall, with_tuple_signature};
 use crate::{
     file::{FileFacts, FileQueries},
     snapshot::SnapshotQueries,
@@ -15,12 +15,8 @@ use kagari_sema::{
     language::semantics::callable_signature,
     resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
-    types::TyExt,
 };
-use kagari_types::ty::{
-    Ty, TyKind,
-    substitution::{TypeSubstitution, TypeTransformError},
-};
+use kagari_types::ty::{Ty, TyKind};
 
 pub(super) fn at<T>(
     file: &FileQueries<'_>,
@@ -124,43 +120,17 @@ fn with_variant<T>(
     let Some(variant) = target.variant.as_ref().and_then(|id| catalog.variant(id)) else {
         return Ok(None);
     };
-    let Some(declared) = tuple_payload(variant) else {
-        return Ok(None);
-    };
-    // The checked target survives inference failure. Fill only the missing
-    // arguments from its declaration, e.g. `Ok(1)` can retain `Result<i32, E>`.
-    let mut result = table
-        .expr_type(id)
-        .filter(|ty| matches!(ty.kind(), TyKind::Enum(owner) if owner.declaration == target.enumeration))
-        .unwrap_or_else(Ty::unknown);
-    if result.is_unresolved() {
-        let Some(owner) = catalog.enumeration(&target.enumeration) else {
-            return Ok(None);
-        };
-        result.recover_from(&enum_template(owner));
-    }
-    let TyKind::Enum(owner) = result.kind() else {
-        return Ok(None);
-    };
-    let substitution = TypeSubstitution::for_owner(&owner.declaration, &owner.arguments);
-    let mut payload = Vec::with_capacity(declared.len());
-    for ty in declared {
-        cancel.check()?;
-        if !ty.contains_parameter() {
-            payload.push(ty.clone());
-            continue;
-        }
-        match substitution.apply(ty, cancel) {
-            Ok(ty) => payload.push(ty),
-            Err(TypeTransformError::Cancelled) => return Err(Cancelled),
-            Err(TypeTransformError::InvalidContract | TypeTransformError::LimitExceeded) => {
-                return Ok(None);
-            }
-        }
-    }
-    let mut contract = Contract::value(&payload, &result);
-    contract.declaration = Some(&variant.declaration);
-    Ok(Some(use_contract(&contract)))
+    with_tuple_signature(
+        &catalog,
+        variant,
+        table.expr_type(id),
+        cancel,
+        |payload, result| {
+            let mut contract = Contract::value(payload, result);
+            contract.declaration = Some(&variant.declaration);
+            use_contract(&contract)
+        },
+    )
 }
 
 pub(super) struct Contract<'a> {

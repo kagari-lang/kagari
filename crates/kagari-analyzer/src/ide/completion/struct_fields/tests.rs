@@ -1,0 +1,149 @@
+use crate::{
+    AnalyzerQueries,
+    ide::completion::{CompletionKind, CompletionList, CompletionRelevance},
+    query_tests::with_standard_sources,
+};
+use kagari_sema::db::SemanticDb;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+
+const SOURCE: &str = include_str!("../../../../tests/fixtures/lsp/completion-named-fields.kgr");
+
+fn completions(source: &str) -> impl Fn(&str) -> CompletionList + '_ {
+    let file = SourceFile::new("fields.kgr", source);
+    let id = file.id();
+    let view = SemanticDb::default()
+        .snapshot(
+            with_standard_sources(SourceSnapshot::single_file(file.into())),
+            &Default::default(),
+        )
+        .unwrap();
+    move |anchor| {
+        let offset = source.find(anchor).unwrap() + anchor.len();
+        view.queries()
+            .completion(id, offset, None, &Default::default())
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing completion after {anchor}"))
+    }
+}
+
+#[test]
+fn incomplete_constructors_keep_alias_explicit_and_contextual_payload_types() {
+    let text = SOURCE
+        .replace("ready: state, amount", "ready: state, amjunk")
+        .replace("Fixed { amount }", "Fixed { amjunk }")
+        .replace("amount, ready: state", "");
+    let at = completions(&text);
+    for (anchor, origin) in [
+        ("Fixed { am", "amount"),
+        ("Applied::Hit { ready: state, am", "Hit"),
+        ("\n    Hit { ready: state, am", "Hit"),
+    ] {
+        let list = at(anchor);
+        let [field] = list.candidates.as_slice() else {
+            panic!("unexpected labels after {anchor}: {list:?}");
+        };
+        assert_eq!(
+            &text[list.replacement.start..list.replacement.end],
+            "amjunk"
+        );
+        assert_eq!(field.kind, CompletionKind::Field);
+        assert_eq!(field.label, "amount");
+        assert_eq!(field.detail.as_deref(), Some("i32"));
+        assert_eq!(field.insertion, None);
+        assert_eq!(field.relevance, CompletionRelevance::Expected);
+        let range = field.origin.unwrap().range;
+        assert_eq!(&text[range.start..range.end], origin);
+    }
+    let list = at("Event<i32>::Hit {");
+    let [amount, ready] = list.candidates.as_slice() else {
+        panic!("unexpected labels: {list:?}");
+    };
+    assert_eq!(amount.label, "amount");
+    assert_eq!(amount.detail.as_deref(), Some("i32"));
+    assert_eq!(amount.insertion, None);
+    assert_eq!(amount.relevance, CompletionRelevance::Expected);
+    assert_eq!(ready.label, "ready");
+    assert_eq!(ready.detail.as_deref(), Some("bool"));
+    assert_eq!(ready.insertion.as_deref(), Some("ready: "));
+    assert_eq!(ready.relevance, CompletionRelevance::Local);
+}
+
+#[test]
+fn explicit_payload_values_keep_the_colon_and_use_the_named_slot_for_ranking() {
+    let at = completions(SOURCE);
+    let list = at("Applied::Hit { rea");
+    let [key] = list.candidates.as_slice() else {
+        panic!("unexpected keys: {list:?}");
+    };
+    assert_eq!(key.label, "ready");
+    assert_eq!(key.insertion, None);
+    assert_eq!(key.snippet, None);
+    let list = at("Applied::Hit { ready: st");
+    let rank = |name| {
+        list.candidates
+            .iter()
+            .find(|item| item.label == name)
+            .unwrap()
+            .relevance
+    };
+    assert_eq!(rank("state"), CompletionRelevance::ExpectedLocal);
+    assert_eq!(rank("ready"), CompletionRelevance::Local);
+}
+
+#[test]
+fn pattern_labels_require_a_matching_owner_and_stop_at_rest() {
+    let text = SOURCE.replace("ready: _, amount", "ready: _, am");
+    let list = completions(&text)("Applied::Hit { ready: _, am");
+    let [amount] = list.candidates.as_slice() else {
+        panic!("unexpected pattern fields: {list:?}");
+    };
+    assert_eq!(amount.label, "amount");
+    assert_eq!(amount.detail.as_deref(), Some("i32"));
+    assert_eq!(amount.insertion, None);
+    assert_eq!(amount.relevance, CompletionRelevance::Local);
+    let wrong = text.replace("Applied::Hit { ready: _", "Different::Hit { ready: _");
+    assert!(
+        completions(&wrong)("Different::Hit { ready: _, am")
+            .candidates
+            .is_empty()
+    );
+    let rest = text.replace("ready: _, am", "ready: _, ..,");
+    assert!(
+        completions(&rest)("Applied::Hit { ready: _, ..,")
+            .candidates
+            .is_empty()
+    );
+    let update = SOURCE.replace("Fixed { amount };", "Fixed { amount }; Fixed { ..item, };");
+    assert!(
+        completions(&update)("Fixed { ..item,")
+            .candidates
+            .is_empty()
+    );
+}
+
+#[test]
+fn pattern_shorthand_respects_variant_aliases_and_lexical_shadowing() {
+    let text = SOURCE
+        .replace("Flags { None: _, active: _ }", "Flags { No, ac }")
+        .replace("ready: _, amount", "ready: amount, am");
+    let at = completions(&text);
+    for (anchor, name, insertion) in [
+        ("Flags { No", "None", Some("None: _")),
+        ("Flags { No, ac", "active", Some("active: _")),
+        ("val Flags { ac", "active", None),
+        ("\n        Flags { ac", "active", None),
+        (
+            "Applied::Hit { ready: amount, am",
+            "amount",
+            Some("amount: _"),
+        ),
+    ] {
+        let list = at(anchor);
+        let field = list
+            .candidates
+            .iter()
+            .find(|item| item.label == name)
+            .unwrap();
+        assert_eq!(field.insertion.as_deref(), insertion, "{anchor}");
+    }
+}

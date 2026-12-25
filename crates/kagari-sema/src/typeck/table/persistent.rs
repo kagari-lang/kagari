@@ -11,7 +11,8 @@ use self::{
     dictionary::{Decoder, Dictionary, Encoder, Name, Type},
 };
 use super::{
-    BodyCheckResult, CallTarget, ResolvedEnumConstructor, ResolvedTypeRef, ResolvedTypeTarget,
+    BodyCheckResult, CallTarget, EnumConstructor, ResolvedEnumConstructor, ResolvedTypeRef,
+    ResolvedTypeTarget,
 };
 use crate::{
     aggregates::CatalogView,
@@ -222,6 +223,9 @@ impl<'a> Body<'a> {
                 protocol_receiver: project(facts.protocol_receivers.get(&slot), |ty| out.ty(ty))?,
                 field: project(facts.expr_fields.get(&slot), |id| out.name(id))?,
                 variant: project(facts.enum_constructors.get(&slot), |item| {
+                    let EnumConstructor::Resolved(item) = item else {
+                        return None;
+                    };
                     Some((
                         out.name(&item.enumeration)?,
                         out.name(item.variant.as_ref()?)?,
@@ -417,11 +421,11 @@ impl<'a> Body<'a> {
             if let Some((owner, variant)) = row.variant {
                 facts.enum_constructors.insert(
                     slot,
-                    ResolvedEnumConstructor {
+                    EnumConstructor::Resolved(ResolvedEnumConstructor {
                         enumeration: input.name(owner)?,
                         variant: Some(input.name(variant)?),
                         field_slots: None,
-                    },
+                    }),
                 );
             }
             if let Some(branch) = &row.branch {

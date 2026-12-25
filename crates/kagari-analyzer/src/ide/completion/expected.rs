@@ -128,17 +128,14 @@ pub(super) fn at(
                 else {
                     return Ok(None);
                 };
-                return Ok(struct_fields::expected_value(
-                    module,
-                    body,
-                    literal.body_span(),
-                    &name,
-                    cancel,
-                )?
-                .map(|ty| Destination {
-                    ty,
-                    name: Some(name),
-                }));
+                return Ok(
+                    struct_fields::expected_value(body, *literal, &name, cancel)?.map(|ty| {
+                        Destination {
+                            ty,
+                            name: Some(name),
+                        }
+                    }),
+                );
             }
             // Only short-circuit operands are always bool. Prefix ! and
             // ordinary binary operators may be overloaded.
@@ -274,7 +271,7 @@ fn return_annotation(enclosing: &[NodeRef<'_>]) -> Option<Span> {
     None
 }
 
-fn annotation_type(
+pub(super) fn annotation_type(
     module: ModuleView<'_>,
     body: Option<&FileQueries<'_>>,
     annotation: Option<Span>,

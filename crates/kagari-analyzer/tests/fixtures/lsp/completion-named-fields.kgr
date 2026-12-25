@@ -1,0 +1,56 @@
+use crate::events::Event;
+use crate::events::Event::Hit;
+use crate::Status::Active as active;
+
+mod events {
+    pub enum Event<T> {
+        Hit {
+            amount: T,
+            ready: bool,
+        },
+        Pair(T),
+    }
+}
+
+type Applied = events::Event<i32>;
+type Different = events::Event<bool>;
+
+struct Item<T> {
+    val amount: T,
+}
+
+type Fixed = Item<i32>;
+
+fn build(amount: i32, ready: i32, state: bool) -> Event<i32> {
+    val item = Fixed { amount };
+    val alias = Applied::Hit { ready: state, amount };
+    val explicit = Event<i32>::Hit { amount, ready: state };
+    Hit { ready: state, amount }
+}
+
+fn inspect(event: Event<i32>) -> i32 {
+    match event {
+        Applied::Hit { ready: _, amount } => amount,
+        Event::Pair(value) => value,
+    }
+}
+
+enum Status {
+    Active,
+    Inactive,
+}
+
+struct Flags {
+    val None: Option<i32>,
+    val active: bool,
+}
+
+fn flags(input: Flags) {
+    match input {
+        Flags { None: _, active: _ } => {},
+    }
+    val Flags { active, .. } = input;
+    match input {
+        Flags { active, .. } => {},
+    }
+}

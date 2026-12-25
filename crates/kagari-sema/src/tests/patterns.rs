@@ -5,7 +5,10 @@ use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 const POINT: &str = "struct Point { val x: i32, val y: i32 }";
 const NESTED: &str = "
@@ -359,8 +362,25 @@ fn named_variant_field_lists_require_declared_labels_and_shape() {
             "enum variants do not support struct update",
         ),
     ] {
-        let diagnostics = check_source(&format!("{header} fn f(e: E) -> E {{ {expr} }}"));
+        let result = analyze_source(&format!("{header} fn f(e: E) -> E {{ {expr} }}"));
+        let diagnostics = result.diagnostics();
         assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidStructInitializer { reason: r, .. } if r == reason)), "{expr}: {diagnostics:?}");
+        if reason == "missing field `y`" {
+            let facts = result.facts();
+            let module = &facts.lowered.module;
+            let body = module
+                .function_body(module.headers.functions[0].id)
+                .unwrap();
+            let id = module.block(body).tail_expr().unwrap();
+            let table = facts.typed.type_table();
+            let (variant, owner) = table.named_variant(id).unwrap();
+            assert_eq!(variant.name(), Some("Hit"));
+            assert!(
+                matches!(owner.map(Ty::kind), Some(TyKind::Enum(ty)) if Some(&ty.declaration) == variant.parent())
+            );
+            assert_eq!(table.expr_type(id), Some(Ty::error()));
+            assert!(table.enum_constructor(id).is_none());
+        }
     }
     for (pattern, reason) in [
         ("E::Hit { x }", "missing field `y`"),
@@ -368,10 +388,25 @@ fn named_variant_field_lists_require_declared_labels_and_shape() {
         ("E::Hit { z: _, .. }", "unknown field `z`"),
         ("E::End {}", "variant does not have named fields"),
     ] {
-        let diagnostics = check_source(&format!(
+        let result = analyze_source(&format!(
             "{header} fn f(e: E) {{ match e {{ {pattern} => (), _ => () }} }}"
         ));
+        let diagnostics = result.diagnostics();
         assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::PatternTypeMismatch {found, ..} if found == reason)), "{pattern}: {diagnostics:?}");
+        if reason == "missing field `y`" {
+            let facts = result.facts();
+            let table = facts.typed.type_table();
+            let module = &facts.lowered.module;
+            let owner = BodyOwner::Function(module.headers.functions[0].id);
+            let (id, variant) = module
+                .nodes
+                .body_pattern_sites(owner)
+                .find_map(|(id, _)| Some((id, table.pattern_variant_target(id)?)))
+                .unwrap();
+            assert_eq!(variant.name(), Some("Hit"));
+            assert!(table.pattern_variant(id).is_none());
+            assert!(table.pattern_slots(id).is_none());
+        }
     }
     let positional = check_source(&format!("{header} fn f() -> E {{ E::Hit(1, true) }}"));
     assert!(positional.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidCallTarget { type_name } if type_name.contains("use braces"))));

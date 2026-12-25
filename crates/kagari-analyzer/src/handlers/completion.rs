@@ -133,7 +133,7 @@ pub(crate) fn run(
                 .then(|| first.detail.clone())
                 .flatten();
             let spelling = first.insertion.as_deref().unwrap_or(label);
-            let template = first.snippet.filter(|_| {
+            let template = first.snippet.as_deref().filter(|_| {
                 request.client.completion_snippets
                     && candidates
                         .iter()

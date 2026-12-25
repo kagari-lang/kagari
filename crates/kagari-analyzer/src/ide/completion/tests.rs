@@ -514,5 +514,6 @@ fn analyze_with(
     (file, view)
 }
 
+mod patterns;
 mod postfix;
 mod slots;

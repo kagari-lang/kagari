@@ -101,6 +101,10 @@ fn struct_pattern_rest_preserves_fields_and_physical_token() {
             .filter(|token| token.kind() == SyntaxKind::DotDot)
             .collect::<Vec<_>>();
         assert_eq!(rests.len(), usize::from(has_rest));
+        assert_eq!(
+            pattern.field_rest_span(),
+            rests.first().map(|rest| rest.span())
+        );
         if let Some(rest) = rests.first() {
             let start = text.find("..").unwrap();
             assert_eq!(rest.span().start, start);
@@ -114,7 +118,7 @@ fn struct_pattern_rest_preserves_fields_and_physical_token() {
 fn struct_pattern_rest_is_local_and_distinct_from_ranges() {
     let text = "fn main() { match value { \
         Outer { point: Point { x, .. }, limit: 1..=MAX } => 1, \
-        (Point { .. }, MIN..MAX) => 2, \
+        (Point { x, .. }, MIN..MAX) => 2, \
         Some(Point { .. }) => 3, \
         (Point { .. }) => 4, \
         Point { .. } | Point { x, .. } => 5, \
@@ -141,6 +145,7 @@ fn struct_pattern_rest_is_local_and_distinct_from_ranges() {
         !outer.has_rest(),
         "nested rest must not apply to its parent"
     );
+    assert_eq!(outer.field_rest_span(), None);
     assert_eq!(outer.range_inclusive(), None);
     let fields = outer.fields().collect::<Vec<_>>();
     let nested = fields[0].pattern().unwrap();
@@ -161,6 +166,11 @@ fn struct_pattern_rest_is_local_and_distinct_from_ranges() {
     assert!(tuple.is_tuple());
     assert!(!tuple.has_rest());
     assert_eq!(tuple.range_inclusive(), None);
+    let comma = text.find(", MIN").unwrap();
+    let separators: Vec<_> = tuple.positional_commas().collect();
+    assert_eq!(separators.len(), 1);
+    assert_eq!(separators[0].start, comma);
+    assert_eq!(separators[0].end, comma + 1);
     let elements = tuple.elements().collect::<Vec<_>>();
     assert!(elements[0].has_rest());
     let exclusive = &elements[1];

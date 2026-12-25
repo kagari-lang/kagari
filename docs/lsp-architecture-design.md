@@ -1143,11 +1143,28 @@ uses the same access rules for reachable workspace, Core and Std declarations.
    retaining unbound parameter names for unresolved positions. Only
    signature help renders the label and reads declaration documentation.
 
+   [Pattern completion](../crates/kagari-analyzer/src/ide/completion/patterns.rs)
+   takes the selected pattern, scrutinee, initializer or payload type from
+   Sema. Only a vacant new arm can use its scrutinee's checked coverage.
+   A prefix can itself cover a variant. Preserve existing qualifiers,
+   guards, delimiters, arrows and payloads. Prefer an accessible alias or
+   a checked qualified path. Use an arm snippet only for a missing body.
+   A known callable destination also permits a closure snippet with the
+   corresponding arity.
+
+   [Braced fields](../crates/kagari-analyzer/src/ide/completion/struct_fields.rs)
+   use the selected declaration and its applied arguments. Incomplete
+   named slots can retain a target without proving a legal constructor
+   or contributing to checked pattern coverage. Literal shorthand requires
+   an exact in-scope local. Pattern shorthand must avoid accidental variant
+   tests or rebinding a sibling in that pattern. Preserve existing colons
+   and stop at a rest or update.
+
    | Context Kind | Trigger / Position | Candidate Providers |
    | :--- | :--- | :--- |
    | **`Dot`** | `receiver.\|` or `receiver.pre\|` | Accessible struct/host/native fields, inherent `self` methods, in-scope trait methods, checked trait imports and `.await` in async contexts. |
    | **`Path`** | `path::\|` or `path::pre\|` (expressions, types, patterns, `use` trees) | Module children & re-exports (`crate::`, `super::`, `self::`, `core::`, `std::`, dependency aliases); enum variants; struct/enum/primitive associated functions (`new`, `with_capacity`), associated constants, and associated types; `use` group entries. |
-   | **`StructField`** | `Point { \| }` / `match p { Point { \| } }` | Accessible fields of the target struct **excluding already-specified fields**; shorthand local bindings matching field name + type ranked highest. |
+   | **`StructField`** | `Point { \| }` / `match p { Point { \| } }` | Accessible fields of the target struct or named variant **excluding already-specified fields**; shorthand local bindings matching field name + type ranked highest. |
    | **`Type`** | `: \|`, `-> \|`, `impl \|`, `where T: \|`, generic type args | Visible types in current module, `use` imports, prelude types, in-scope generic params (`T`), `Self`, and primitive types (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `char`, `String`); trait-bound positions prioritize visible traits. Never suggests value locals or statement keywords. |
    | **`ExprOrStmt`** | Expressions, statements, module top-level, and `impl Trait` bodies | Local bindings (preserving shadowing), current-module top-level items (`fn`, `const`, `static`, `struct`, `enum`, `trait`, `type`, `mod`), `use`-imported items, prelude items (`Option`, `Some`, `None`, `Result`, `Ok`, `Err`, etc.), context-valid keywords, unimplemented trait-member stubs inside `impl Trait` blocks, and bounded auto-imports (including `core` and `std`). |
    | **`Attribute`** | `#[ \| ]` or `#[tool::\|]` | Builtin compiler attributes and `kagari-lint` policy attributes (`tool::allow`, `tool::warn`, `tool::deny` + rule names). |

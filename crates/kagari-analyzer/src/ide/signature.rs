@@ -9,22 +9,80 @@ use crate::{
     AnalyzerQueries,
     file::{FileQueries, SelectedBody},
 };
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    span::Span,
+};
 use kagari_sema::{
-    aggregates::{EnumSignature, VariantSignature},
+    aggregates::{CatalogView, EnumSignature, VariantSignature},
     analysis::error::AnalysisError,
     db::ProjectView,
+    types::TyExt,
 };
 use kagari_source::identity::{FileId, FileSpan};
 use kagari_syntax::ast::visit::NodeRef;
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_types::ty::{
+    NominalTy, Ty, TyKind,
+    substitution::{TypeSubstitution, TypeTransformError},
+};
 
 /// Only nonempty positional variants accept call syntax.
 pub(crate) fn tuple_payload(variant: &VariantSignature) -> Option<&[Ty]> {
     (!variant.payload.is_empty() && variant.shape.labels().is_none()).then_some(&variant.payload)
 }
 
-pub(crate) fn enum_template(owner: &EnumSignature) -> Ty {
+/// Project the same positional constructor for an applied completion or call.
+/// With no application, borrow the declaration's payload directly.
+pub(crate) fn with_tuple_signature<T>(
+    catalog: &CatalogView<'_>,
+    variant: &VariantSignature,
+    application: Option<Ty>,
+    cancel: &CancellationToken,
+    use_signature: impl FnOnce(&[Ty], &Ty) -> T,
+) -> Result<Option<T>, Cancelled> {
+    let Some(declared) = tuple_payload(variant) else {
+        return Ok(None);
+    };
+    let Some(mut result) = application.filter(
+        |ty| matches!(ty.kind(), TyKind::Enum(owner) if owner.declaration == variant.owner),
+    ) else {
+        return Ok(catalog
+            .enumeration(&variant.owner)
+            .map(|owner| use_signature(declared, &enum_template(owner))));
+    };
+    // Fill only unknown arguments. Ok(1) can still retain Result<i32, E>.
+    if result.is_unresolved() {
+        let Some(owner) = catalog.enumeration(&variant.owner) else {
+            return Ok(None);
+        };
+        result.recover_from(&enum_template(owner));
+    }
+    let TyKind::Enum(owner) = result.kind() else {
+        return Ok(None);
+    };
+    if owner.arguments.is_empty() {
+        return Ok(Some(use_signature(declared, &result)));
+    }
+    let substitution = TypeSubstitution::for_owner(&owner.declaration, &owner.arguments);
+    let mut payload = Vec::with_capacity(declared.len());
+    for ty in declared {
+        cancel.check()?;
+        if !ty.contains_parameter() {
+            payload.push(ty.clone());
+            continue;
+        }
+        match substitution.apply(ty, cancel) {
+            Ok(ty) => payload.push(ty),
+            Err(TypeTransformError::Cancelled) => return Err(Cancelled),
+            Err(TypeTransformError::InvalidContract | TypeTransformError::LimitExceeded) => {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(use_signature(&payload, &result)))
+}
+
+fn enum_template(owner: &EnumSignature) -> Ty {
     Ty::enumeration(NominalTy {
         declaration: owner.id.clone(),
         arguments: owner.generic_params.iter().map(|p| p.as_type()).collect(),

@@ -1,7 +1,7 @@
 //! Signature detail from the owner of an already selected declaration.
 
 use super::{CallParameters, CompletionCandidate, CompletionKind, callable_detail};
-use crate::ide::signature::{enum_template, tuple_payload};
+use crate::ide::signature::with_tuple_signature;
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_sema::{
     analysis::error::AnalysisError,
@@ -45,16 +45,21 @@ pub(super) fn enrich(
     };
     if item.kind == CompletionKind::Variant {
         let catalog = view.aggregates(cancel)?.scope(cancel)?;
-        if let Some(variant) = catalog.variant(id)
-            && let Some(payload) = tuple_payload(variant)
-            && let Some(enumeration) = catalog.enumeration(&variant.owner)
-        {
-            item.parameters = Some(CallParameters::Positional(payload.len()));
-            item.detail = Some(callable_detail(
-                |ty| owner.declarations().display_type(ty),
-                payload.iter().map(|ty| ("", ty)),
-                &enum_template(enumeration),
-            ));
+        if let Some(variant) = catalog.variant(id) {
+            with_tuple_signature(
+                &catalog,
+                variant,
+                item.ty.clone(),
+                cancel,
+                |payload, result| {
+                    item.parameters = Some(CallParameters::Positional(payload.len()));
+                    item.detail = Some(callable_detail(
+                        |ty| owner.declarations().display_type(ty),
+                        payload.iter().map(|ty| ("", ty)),
+                        result,
+                    ));
+                },
+            )?;
         }
         return Ok(());
     }

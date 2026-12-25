@@ -1,0 +1,39 @@
+mod data {
+    pub enum E<T> {
+        Done,
+        Pair(T, bool),
+        Hit {
+            score: T,
+        },
+    }
+}
+
+use crate::data::E::Hit;
+
+struct Hit {}
+
+type V = data::E<i32>;
+type Text = data::E<String>;
+type Open<T> = data::E<T>;
+
+fn make() -> V {
+    V::Pair(1, true)
+}
+
+fn inspect(x: V, active: bool) -> i32 {
+    match x {
+        V::Done => 0,
+        V::Pair(_, true) => 1,
+        V::Hit { .. } if active => 2,
+        V::Pair(..) => 3,
+        V::Hit { .. } => 4,
+    }
+}
+
+fn nested(x: Option<V>, None: i32) -> i32 {
+    match x {
+        Some(V::Pair(..)) => 1,
+        Some(_) => None,
+        Option::None => 0,
+    }
+}

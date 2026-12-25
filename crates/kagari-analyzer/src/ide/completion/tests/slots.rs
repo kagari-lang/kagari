@@ -161,8 +161,36 @@ fn templates_preserve_existing_declarations_delimiters_and_continuations() {
         let item = items
             .next()
             .unwrap_or_else(|| panic!("missing {label} at {source}"));
-        assert_eq!(item.snippet, expected, "{source}");
+        assert_eq!(item.snippet.as_deref(), expected, "{source}");
         assert!(items.next().is_none(), "duplicate {label} at {source}");
+    }
+}
+
+#[test]
+fn closure_templates_require_a_contextual_function_value() {
+    for (source, template) in [
+        ("fn f() { val callback: fn() = ¦; }", Some("|| { $0 }")),
+        ("fn f<T>() -> fn(T) -> T { cl¦ }", Some("|${1:arg}| { $0 }")),
+        ("fn f() { val unknown = cl¦; }", None),
+        ("fn f() { val x: fn(i32) = cl¦(value); }", None),
+        ("fn f() { val x: fn(i32) = module::cl¦; }", None),
+        ("const C: fn() = cl¦;", None),
+    ] {
+        let result = complete(source).unwrap_or_else(|| panic!("missing list for {source}"));
+        let closure = result
+            .candidates
+            .iter()
+            .find(|item| item.label == "closure");
+        assert_eq!(
+            closure.map(|item| item.kind),
+            template.map(|_| CompletionKind::Snippet),
+            "{source}"
+        );
+        assert_eq!(
+            closure.and_then(|item| item.snippet.as_deref()),
+            template,
+            "{source}"
+        );
     }
 }
 

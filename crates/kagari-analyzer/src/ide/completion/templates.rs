@@ -1,11 +1,45 @@
-//! Structural edits for admitted keywords. The protocol layer renders relative
+//! Structural edits for keywords and closures. The protocol layer renders relative
 //! indentation and line breaks, and keeps the ordinary spelling for plain text.
 
 use super::{CompletionCandidate, CompletionKind, CompletionSite, NameRole, SiteKind};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_syntax::{
     ast::{borrow::AstNode, visit::NodeRef},
     token::TokenKind,
 };
+use std::fmt::Write;
+
+pub(super) fn accepts_expression(site: &CompletionSite<'_>) -> bool {
+    matches!(
+        site.following,
+        None | Some(
+            TokenKind::Eof
+                | TokenKind::RBrace
+                | TokenKind::Semi
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::Comma
+        )
+    )
+}
+
+/// Context supplies the parameter types. Each name and the body get a tab stop.
+pub(super) fn closure(arity: usize, cancel: &CancellationToken) -> Result<String, Cancelled> {
+    let mut text = String::from("|");
+    for index in 1..=arity {
+        cancel.check()?;
+        if index > 1 {
+            text.push_str(", ");
+        }
+        if arity == 1 {
+            text.push_str("${1:arg}");
+        } else {
+            write!(text, "${{{index}:arg{index}}}").expect("write to String");
+        }
+    }
+    text.push_str("| { $0 }");
+    Ok(text)
+}
 
 pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionCandidate>) {
     let SiteKind::Names(role) = site.kind else {
@@ -18,12 +52,7 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
         None | Some(TokenKind::Eof | TokenKind::RBrace)
     );
     let semicolon = site.following == Some(TokenKind::Semi);
-    let expression = end
-        || semicolon
-        || matches!(
-            site.following,
-            Some(TokenKind::RParen | TokenKind::RBracket | TokenKind::Comma)
-        );
+    let expression = accepts_expression(site);
     let mut async_fn = None;
     let mut if_else = None;
     for item in candidates
@@ -43,7 +72,7 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
             "trait" if end => "trait ${1:Name} {\n    $0\n}",
             "impl" if end => "impl ${1:Type} {\n    $0\n}",
             "val" | "var" => {
-                item.snippet = binding(site, role, item.label == "var", end);
+                item.snippet = binding(site, role, item.label == "var", end).map(Into::into);
                 continue;
             }
             // A match guard and an impl's 'for' only continue the existing head.
@@ -57,12 +86,12 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
             "match" if expression => "match ${1:value} {\n    ${2:_} => {\n        $0\n    },\n}",
             _ => continue,
         };
-        item.snippet = Some(template);
+        item.snippet = Some(template.into());
     }
     for (label, snippet) in [("async fn", async_fn), ("if else", if_else)] {
         if let Some(snippet) = snippet {
             let mut item = CompletionCandidate::plain(label, CompletionKind::Snippet);
-            item.snippet = Some(snippet);
+            item.snippet = Some(snippet.into());
             candidates.push(item);
         }
     }

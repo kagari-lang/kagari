@@ -203,6 +203,16 @@ fn call_slots_and_indented_templates_respect_negotiation_and_existing_punctuatio
             "if",
         );
         assert_eq!(list.iter().any(|item| item.label == "if else"), snippets);
+
+        let argument = "fn apply(f: fn(i32, bool) -> i32) {} fn main() { apply(cl); }";
+        client.change(&file, 3, argument);
+        let list = items(&mut client, &file, find_range(argument, "apply(cl").end);
+        let closure = list.iter().find(|item| item.label == "closure");
+        assert_eq!(closure.is_some(), snippets);
+        if let Some(item) = closure {
+            check_primary(item, true, "|${1:arg1}, ${2:arg2}| { $0 }", "closure");
+            assert_eq!(item.detail.as_deref(), Some("fn(i32, bool) -> i32"));
+        }
         client.shutdown();
     }
 }

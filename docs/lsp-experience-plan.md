@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP13 have completed independent review.
-LSP14 continues with typed constructs and external module names. The first milestone is a complete
+LSP14 continues with external module names. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -528,6 +528,35 @@ generic methods, aliases, shadowing, name conflicts, duplicate paths and
 edits. The four-package boundary received a separate replay and review.
 Structure, formatting, workspace Clippy and diff checks passed. Full tests
 and other platforms remain in CI.
+
+**LSP14 typed constructs.** As in rust-analyzer's
+[pattern context](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-completion/src/completions/pattern.rs),
+distinguish a field, argument or match arm before proposing an edit.
+`type V = data::E<i32>` now supplies the checked signature for
+`V::Pair`. The same payload projection supplies signature help.
+A selected named variant can survive a missing field while checked
+construction and coverage still require complete slots. No partial
+construction is persisted. Literal shorthand, binding-safe pattern
+shorthand and closure tab stops use the checked types at the cursor.
+
+In `match x { V::Done => 0, ¦ }` offer missing arms from the scrutinee's
+coverage diagnostic. Replacing `V::Done¦` can itself change coverage.
+Keep this variant available and preserve guards, arrows and punctuation.
+Transfer the checked type through empty binding and named payload slots.
+An unimported re-export through a hidden module can require an explicit
+qualifier. A dangling `::` that loses its scrutinee during recovery can
+yield only names or no variants. Check local names in the selected braced
+pattern. Collisions across enclosing sibling patterns remain possible.
+
+Zed and VS Code accepted a closure, a qualified arm and a shorthand
+field in native probes. Independent review replayed 95 snippet and 91
+plain assertions, 36 shared-owner cases, 20 cancellations and seven
+UTF-16 and resolve sequences. Comparisons with the previous checkpoint
+preserved 145 diagnostic and 14 signature results. Focused checks passed
+for 44 library and seven protocol/handler tests, plus nine Syntax and
+seven Sema tests. The explicit annotation control also passed with an
+unresolved initializer. Structure, formatting, workspace Clippy and
+diff checks passed. Full suites and other platforms remain in CI.
 
 ## Measurement baseline
 

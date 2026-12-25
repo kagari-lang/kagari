@@ -3,6 +3,7 @@
 use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, candidate,
     context::{CompletionSite, NameRole, PathOwner, SiteKind, enclosing_loop, in_constant},
+    variant_of,
 };
 use crate::{
     file::{BindingScope, FileQueries, SelectedBody},
@@ -10,6 +11,7 @@ use crate::{
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
+    identifier::is_identifier,
     identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
@@ -357,7 +359,7 @@ pub(super) fn in_path(
             let Some(spec) = builtin_types().iter().find(|spec| spec.name == segments[0]) else {
                 return Ok(Vec::new());
             };
-            return inherent_items(module, &Ty::builtin(spec.ty), cancel);
+            return associated_values(module, None, &Ty::builtin(spec.ty), cancel);
         }
         _ => return Ok(Vec::new()),
     };
@@ -394,15 +396,26 @@ pub(super) fn in_path(
             }
         }
     }
+    let definition = match &hit.target {
+        ResolvedTarget::Source(source) => names.catalog.source_definition(source),
+        ResolvedTarget::Namespace(_) => None,
+    };
     if let Some(PathOwner::Applied(span)) = owner {
         if namespace == Some(NameNamespace::Value)
             && let [Some(receiver)] = checked_types(module, [*span], body, cancel)?
         {
-            result.extend(inherent_items(module, &receiver.ty, cancel)?);
+            if !receiver.ty.is_unresolved() {
+                for item in &mut result {
+                    cancel.check()?;
+                    if variant_of(item, &receiver.ty) {
+                        item.ty = Some(receiver.ty.clone());
+                    }
+                }
+            }
+            result.extend(associated_values(module, definition, &receiver.ty, cancel)?);
         }
     } else if namespace.is_some()
-        && let ResolvedTarget::Source(source) = hit.target
-        && let Some(id) = names.catalog.source_definition(&source)
+        && let Some(id) = definition
     {
         result.extend(associated_items(view, module, id, namespace, cancel)?);
     }
@@ -444,7 +457,7 @@ fn self_items(
             return Ok(Vec::new());
         };
         let mut result = if namespace == Some(NameNamespace::Value) {
-            inherent_items(module, &receiver.ty, cancel)?
+            associated_values(module, None, &receiver.ty, cancel)?
         } else {
             Vec::new()
         };
@@ -674,14 +687,14 @@ fn associated_items(
     let signatures = module.signature_declarations(cancel)?;
     let types = signatures.imported_types();
     if let Some(alias) = types.alias(owner)
-        && !alias.parameters.is_empty()
+        && (!alias.parameters.is_empty() || alias.error.is_some())
     {
         return Ok(Vec::new());
     }
     let Some(receiver) = types.by_declaration(owner) else {
         return Ok(Vec::new());
     };
-    inherent_items(module, &receiver.ty, cancel)
+    associated_values(module, Some(owner), &receiver.ty, cancel)
 }
 
 fn interface_items(
@@ -758,8 +771,9 @@ fn interface_items(
     Ok(by_name.into_values().flatten().collect())
 }
 
-fn inherent_items(
+fn associated_values(
     module: ModuleView<'_>,
+    path: Option<&DefinitionId>,
     receiver: &Ty,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
@@ -775,6 +789,21 @@ fn inherent_items(
         cancel,
     };
     let mut result = Vec::new();
+    // An alias has no import namespace. Its applied type selects variants in
+    // expressions and patterns only. Ordinary enums already use lookup_member.
+    if path.and_then(DefinitionId::kind) == Some(DefinitionKind::TypeAlias)
+        && let TyKind::Enum(ty) = receiver.kind()
+        && let Some(owner) = catalog.enumeration(&ty.declaration)
+    {
+        for variant in &owner.variants {
+            cancel.check()?;
+            if is_identifier(&variant.name) {
+                let mut item = candidate(&variant.declaration, CompletionKind::Variant);
+                item.ty = Some(receiver.clone());
+                result.push(item);
+            }
+        }
+    }
     for method in catalog.inherent_methods_for(receiver, cancel) {
         let method = method?;
         let Some(substitution) =
