@@ -514,11 +514,12 @@ impl<'a> BodyChecker<'a> {
         ty: &Ty,
         requested: Option<&DefinitionId>,
     ) -> Vec<NominalTy> {
-        self.checked_query(members::matching_interfaces(
+        self.checked_query(members::interfaces(
             self.aggregates,
             ty,
             requested,
             self.scope.assumptions(),
+            None,
             self.cancel,
         ))
         .unwrap_or_default()

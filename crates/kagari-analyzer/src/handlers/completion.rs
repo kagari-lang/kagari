@@ -14,13 +14,13 @@ use kagari_analyzer::{
         completion::{
             CompletionCandidate, CompletionKind, CompletionRelevance, imported_call_parameters,
         },
-        imports::{ImportSuggestion, SourceEdit},
+        imports::{ImportRank, ImportSuggestion, SourceEdit},
     },
     lexical_index::LexicalIndex,
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_sema::{db::ProjectView, declarations::DeclarationId};
@@ -65,7 +65,7 @@ pub(crate) struct ResolveRequest {
     item: CompletionItem,
 }
 
-type Label = (String, CompletionKind);
+type Label = (String, CompletionKind, Option<DefinitionId>);
 type Candidates = BTreeMap<Label, Vec<CompletionCandidate>>;
 
 struct Context<'a> {
@@ -107,7 +107,9 @@ pub(crate) fn run(
             CallableSnippets::None
         };
         let mut newline = None;
-        for ((label, kind), candidates) in &completions.candidates {
+        let visible = select_candidates(&completions.candidates, cancel)?;
+        incomplete = completions.deferred_imports || visible.truncated;
+        for candidates in visible.items {
             check_cancel(cancel)?;
             let mut data = CompletionResolveData::new(input, &uri, offset);
             data.origin = candidates[0].origin;
@@ -119,12 +121,13 @@ pub(crate) fn run(
                     .unwrap_or_default();
             }
             let first = &candidates[0];
+            let (label, kind) = (&first.label, &first.kind);
             let relevance = candidates
                 .iter()
                 .map(|candidate| candidate.relevance)
                 .max()
                 .unwrap_or_default();
-            let detail = candidates
+            let mut detail = candidates
                 .iter()
                 .all(|item| item.detail == first.detail)
                 .then(|| first.detail.clone())
@@ -157,10 +160,28 @@ pub(crate) fn run(
                 )?
             };
             let (edit, format) = render::primary_edit(edit_range, spelling, snippet);
-            let label_details = if request.client.completion_labels && first.parameters.is_some() {
-                detail.as_deref().and_then(render::signature)
+            let mut label_details =
+                if request.client.completion_labels && first.parameters.is_some() {
+                    detail.as_deref().and_then(render::signature)
+                } else {
+                    None
+                };
+            let mut additional_text_edits = None;
+            let sort_text = if let Some((import, rank)) = &first.trait_import {
+                additional_text_edits = Some(vec![import_edit(input, import.edit.clone())?]);
+                if request.client.completion_labels {
+                    label_details
+                        .get_or_insert_with(Default::default)
+                        .description = Some(import.path.clone());
+                } else {
+                    detail = Some(match detail {
+                        Some(signature) => format!("{signature} (from {})", import.path),
+                        None => import.path.clone(),
+                    });
+                }
+                import_sort_key(*rank, label, &import.path)
             } else {
-                None
+                format!("{}_{label}_{:02}", bucket(relevance), *kind as u8)
             };
             let filter = if *kind == CompletionKind::Attribute
                 && input.text()[completions.replacement.start..completions.replacement.end]
@@ -180,16 +201,16 @@ pub(crate) fn run(
                     filter_text: Some(filter.to_owned()),
                     text_edit: Some(edit),
                     insert_text_format: Some(format),
-                    sort_text: Some(format!("{}_{label}_{:02}", bucket(relevance), *kind as u8)),
+                    sort_text: Some(sort_text),
+                    additional_text_edits,
                     ..CompletionItem::default()
                 },
             )?);
         }
-        incomplete =
-            completions.deferred_imports || completions.imports.len() > DISPLAYED_AUTO_IMPORTS;
-        completions
-            .imports
-            .sort_by(|a, b| (&a.label, &a.path, &a.target).cmp(&(&b.label, &b.path, &b.target)));
+        incomplete |= completions.imports.len() > DISPLAYED_AUTO_IMPORTS;
+        completions.imports.sort_unstable_by(|a, b| {
+            (a.rank, &a.label, &a.path, &a.target).cmp(&(b.rank, &b.label, &b.path, &b.target))
+        });
         completions.imports.truncate(DISPLAYED_AUTO_IMPORTS);
         for mut suggestion in completions.imports {
             check_cancel(cancel)?;
@@ -204,7 +225,11 @@ pub(crate) fn run(
                 .map(|edit| import_edit(input, edit))
                 .transpose()?
                 .map(|edit| vec![edit]);
-            let sort_text = Some(format!("4_{}_{}", suggestion.label, suggestion.path));
+            let sort_text = Some(import_sort_key(
+                suggestion.rank,
+                &suggestion.label,
+                &suggestion.path,
+            ));
             let snippet = if calls == CallableSnippets::None {
                 None
             } else {
@@ -255,6 +280,49 @@ pub(crate) fn run(
         items,
     })
     .map_err(|err| err.to_string())
+}
+
+fn import_sort_key(rank: ImportRank, label: &str, path: &str) -> String {
+    let (class, end) = match rank {
+        ImportRank::Exact => (0, 0),
+        ImportRank::Prefix => (1, 0),
+        ImportRank::Substring => (2, 0),
+        ImportRank::Subsequence(end) => (3, end),
+    };
+    format!("4_{class}_{end:016x}_{label} {path}")
+}
+
+struct Visible<'a> {
+    items: Vec<&'a [CompletionCandidate]>,
+    truncated: bool,
+}
+
+/// Method imports occur only at a dot. Named imports use their own checked
+/// paths and never compete for the same slots in one completion list.
+fn select_candidates<'a>(
+    candidates: &'a Candidates,
+    cancel: &CancellationToken,
+) -> Result<Visible<'a>, String> {
+    let mut items = Vec::with_capacity(candidates.len());
+    let mut methods = Vec::new();
+    for group in candidates.values() {
+        check_cancel(cancel)?;
+        let first = &group[0];
+        if let Some((import, rank)) = &first.trait_import {
+            methods.push(((*rank, &first.label, &import.path), group.as_slice()));
+        } else {
+            items.push(group.as_slice());
+        }
+    }
+    let truncated = methods.len() > DISPLAYED_AUTO_IMPORTS;
+    methods.sort_unstable_by_key(|(key, _)| *key);
+    items.extend(
+        methods
+            .into_iter()
+            .take(DISPLAYED_AUTO_IMPORTS)
+            .map(|(_, group)| group),
+    );
+    Ok(Visible { items, truncated })
 }
 
 fn bucket(relevance: CompletionRelevance) -> &'static str {
@@ -359,7 +427,14 @@ fn agreed_completion(
         for candidate in list.candidates {
             check_cancel(cancel)?;
             unique
-                .entry((candidate.label.clone(), candidate.kind))
+                .entry((
+                    candidate.label.clone(),
+                    candidate.kind,
+                    candidate
+                        .trait_import
+                        .as_ref()
+                        .map(|(import, _)| import.target.clone()),
+                ))
                 .and_modify(|it| *it = None)
                 .or_insert(Some(candidate));
         }
@@ -425,6 +500,8 @@ fn import_kind(suggestion: &ImportSuggestion) -> CompletionItemKind {
 
 fn same_target(a: &CompletionCandidate, b: &CompletionCandidate) -> bool {
     a.insertion == b.insertion
+        && a.trait_import == b.trait_import
+        && (a.trait_import.is_none() || a.declaration == b.declaration)
         && match (a.origin, b.origin) {
             (Some(a), Some(b)) => a == b,
             (None, None) => a.declaration == b.declaration,
@@ -905,10 +982,15 @@ mod tests {
         let cursor = Position::new(1, 10);
         let left_items = complete(input, std::slice::from_ref(&left), cursor).items;
         let right_items = complete(input, std::slice::from_ref(&right), cursor).items;
-        assert_eq!(left_items.len(), 1);
-        assert_eq!(right_items.len(), 1);
-        assert_eq!(left_items[0].label, "length");
-        assert_eq!(right_items[0].label, "length");
+        for items in [&left_items, &right_items] {
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].label, "length");
+            assert_eq!(items[1].label, "measure");
+            assert_eq!(
+                items[1].additional_text_edits.as_ref().unwrap()[0].new_text,
+                "use dep::Measure as _;\n"
+            );
+        }
         let right_request = request(std::slice::from_ref(&right), &[ContextVersion(2)]);
         let cancel = CancellationToken::default();
         assert!(
@@ -934,9 +1016,13 @@ mod tests {
             complete_request(input, &request(&equivalent, &versions), cursor, &cancel).unwrap(),
         )
         .unwrap();
-        let [item] = list.items.as_slice() else {
-            panic!("{list:?}")
-        };
+        assert_eq!(list.items.len(), 2);
+        let item = &list.items[1];
+        assert_eq!(item.label, "measure");
+        assert_eq!(
+            item.additional_text_edits,
+            left_items[1].additional_text_edits
+        );
         let reordered = [second_left, left];
         let reversed_versions = [versions[1], versions[0]];
         let response: CompletionItem = from_value(

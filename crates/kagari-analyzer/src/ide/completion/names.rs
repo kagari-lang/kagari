@@ -498,7 +498,9 @@ fn generic_items(
     let aggregates = module.aggregates(cancel)?;
     let catalog = aggregates.scope(cancel)?;
     let bounds = tooling_members(catalog.expanded_bounds(&function.bounds, cancel))?;
-    let available = tooling_members(members::interfaces(&catalog, &receiver, &bounds, cancel))?;
+    let available = tooling_members(members::interfaces(
+        &catalog, &receiver, None, &bounds, None, cancel,
+    ))?;
     interface_items(
         view,
         module,
@@ -564,7 +566,9 @@ fn qualified_items(
     let available = tooling_members(members::interfaces(
         &catalog,
         &receiver_type.ty,
+        None,
         &bounds,
+        None,
         cancel,
     ))?;
     let Some(selected) = available

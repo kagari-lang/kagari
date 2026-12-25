@@ -1,14 +1,20 @@
 //! Verified import suggestions over the retained namespace catalog and syntax.
 
 mod layout;
+mod paths;
+pub(crate) mod traits;
 
+use self::{layout::Layout, paths::Reexports};
 use crate::{AnalyzerQueries, file::SelectedBody, lexical_index::LexicalIndex};
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_hir::imports::{ResolvedTarget, catalog::LookupResult};
+use kagari_hir::imports::{
+    ResolvedTarget,
+    catalog::{LookupContext, LookupResult},
+};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
@@ -16,7 +22,10 @@ use kagari_sema::{
 };
 use kagari_source::{identity::FileSpan, source::SourceFile};
 use kagari_types::names::NameNamespace;
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
 
 /// A replacement in the captured physical document, in UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +43,82 @@ pub struct ImportSuggestion {
     pub origin: FileSpan,
     pub replacement: String,
     pub import: Option<SourceEdit>,
+    pub rank: ImportRank,
+}
+
+/// A method-only import never introduces a type or value binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraitImport {
+    pub target: DefinitionId,
+    pub path: String,
+    pub edit: SourceEdit,
+}
+
+/// Ordered match classes for auto-imports after semantic agreement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ImportRank {
+    Exact,
+    Prefix,
+    Substring,
+    /// Byte offset just past the earliest ordered match.
+    Subsequence(usize),
+}
+
+/// A two-character query can miss a name that the next character reveals.
+/// Kagari identifiers are ASCII, so byte count is character count here.
+pub(super) fn needs_refresh(prefix: &str) -> bool {
+    prefix.len() < 3
+}
+
+/// Use one predicate for the postings shortlist and visible declarations.
+struct ImportMatcher<'a> {
+    needle: Cow<'a, str>,
+    exact: bool,
+}
+
+impl<'a> ImportMatcher<'a> {
+    fn completion(prefix: &'a str) -> Self {
+        Self {
+            needle: fold(prefix),
+            exact: false,
+        }
+    }
+
+    fn rank(&self, name: &str) -> Option<ImportRank> {
+        let needle = self.needle.as_ref();
+        if self.exact {
+            return (needle == name).then_some(ImportRank::Exact);
+        }
+        if name.len() < needle.len() {
+            return None;
+        }
+        let text = fold(name);
+        if text == needle {
+            return Some(ImportRank::Exact);
+        }
+        if text.starts_with(needle) {
+            return Some(ImportRank::Prefix);
+        }
+        if text.contains(needle) {
+            return Some(ImportRank::Substring);
+        }
+        if needs_refresh(needle) {
+            return None;
+        }
+        let mut remaining = text.bytes();
+        needle
+            .bytes()
+            .all(|b| remaining.any(|next| next == b))
+            .then(|| ImportRank::Subsequence(text.len() - remaining.len()))
+    }
+}
+
+fn fold(name: &str) -> Cow<'_, str> {
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 
 /// The replacement site and namespace selected by the editor query.
@@ -79,15 +164,26 @@ pub(super) fn suggestions_at(
     shadowed_names: &HashSet<&str>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ImportSuggestion>, AnalysisError> {
-    let folded = (!query.exact).then(|| query.spelling.to_lowercase());
-    let matches = |name: &str| match &folded {
-        Some(needle) => name.contains(query.spelling) || name.to_lowercase().contains(needle),
-        None => name == query.spelling,
+    let matcher = if query.exact {
+        ImportMatcher {
+            needle: Cow::Borrowed(query.spelling),
+            exact: true,
+        }
+    } else {
+        ImportMatcher::completion(query.spelling)
     };
     let shortlist = lexical
-        .map(|index| index.matching_files(query.exact.then_some(query.spelling), matches, cancel))
+        .map(|index| {
+            index.matching_files(
+                query.exact.then_some(query.spelling),
+                |name| matcher.rank(name).is_some(),
+                cancel,
+            )
+        })
         .transpose()?;
+    let mut layout = None;
     let mut suggestions = BTreeMap::new();
+    let mut exports = Reexports::default();
     for module in view.modules() {
         cancel.check()?;
         if module.identity() == importer.identity()
@@ -100,15 +196,12 @@ pub(super) fn suggestions_at(
         {
             continue;
         }
-        let prefixes = module_prefixes(view, importer.identity(), module.identity());
-        if prefixes.is_empty() {
-            continue;
-        }
+        let mut prefixes = None;
         for name in module.names().items.spellings() {
             cancel.check()?;
-            if !matches(name) {
+            let Some(rank) = matcher.rank(name) else {
                 continue;
-            }
+            };
             if module
                 .names()
                 .items
@@ -117,9 +210,21 @@ pub(super) fn suggestions_at(
             {
                 continue;
             }
-            for prefix in &prefixes {
+            let paths = match &mut prefixes {
+                Some(paths) => paths,
+                None => prefixes.insert(exports.find_paths(
+                    view,
+                    importer,
+                    module.identity(),
+                    None,
+                    cancel,
+                )?),
+            };
+            for prefix in paths.iter() {
                 let path = format!("{prefix}::{name}");
-                let Some(target) = resolve(importer, &path, query.namespace, cancel)? else {
+                let Some((target, importable)) =
+                    import_target(importer, &path, query.namespace, cancel)?
+                else {
                     continue;
                 };
                 let label = name.to_owned();
@@ -138,16 +243,13 @@ pub(super) fn suggestions_at(
                     names
                         .catalog
                         .lookup_name(&names.items, name, query.namespace, cancel)?;
-                let already_bound = !(shadowed && query.namespace == NameNamespace::Value)
+                let already_bound = !shadowed
                     && matches!(&current, LookupResult::Found(hit)
                         if definition(importer, &hit.target) == Some(&target));
                 if already_bound {
                     continue;
                 }
-                let other = match query.namespace {
-                    NameNamespace::Type => NameNamespace::Value,
-                    NameNamespace::Value => NameNamespace::Type,
-                };
+                let other = other_namespace(query.namespace);
                 let conflict = shadowed
                     || occupied(&current)
                     || occupied(
@@ -155,10 +257,24 @@ pub(super) fn suggestions_at(
                             .catalog
                             .lookup_name(&names.items, name, other, cancel)?,
                     );
-                let import = (!conflict)
-                    .then(|| layout::insert(importer, source, &path))
-                    .flatten()
-                    .filter(|edit| independent_insertion(edit.span, source, query));
+                let import = if conflict || !importable {
+                    None
+                } else {
+                    let layout = layout_for(&mut layout, importer, source, cancel)?;
+                    layout
+                        .grouped(&path)
+                        .or_else(|| layout.standalone(&path))
+                        .filter(|edit| {
+                            independent_insertion(edit.span, source, query.span, query.exact)
+                        })
+                };
+                // A written expression path starts in local scope. An absolute
+                // import can still work when that package alias is shadowed.
+                if import.is_none()
+                    && resolve(importer, &path, query.namespace, cancel)?.as_ref() != Some(&target)
+                {
+                    continue;
+                }
                 let replacement = if import.is_some() { &label } else { &path }.clone();
                 suggestions.insert(
                     (label.clone(), target.clone()),
@@ -169,12 +285,51 @@ pub(super) fn suggestions_at(
                         origin,
                         replacement,
                         import,
+                        rank,
                     },
                 );
             }
         }
     }
     Ok(suggestions.into_values().collect())
+}
+
+/// A use leaf checks both namespaces, including for an anonymous alias.
+/// An inaccessible sibling can forbid importing an otherwise visible target.
+fn import_target(
+    importer: ModuleView<'_>,
+    path: &str,
+    namespace: NameNamespace,
+    cancel: &CancellationToken,
+) -> Result<Option<(DefinitionId, bool)>, Cancelled> {
+    let names = importer.names();
+    let Some(unit) = names.items.source_unit() else {
+        return Ok(None);
+    };
+    let parts: Vec<_> = path.split("::").collect();
+    let lookup = |ns| {
+        names
+            .catalog
+            .absolute(&LookupContext::new(unit), &parts, ns, cancel)
+    };
+    let Some(target) = lookup(namespace)?
+        .hit()
+        .and_then(|hit| definition(importer, &hit.target).cloned())
+    else {
+        return Ok(None);
+    };
+    let legal = matches!(
+        lookup(other_namespace(namespace))?,
+        LookupResult::Found(_) | LookupResult::Missing
+    );
+    Ok(Some((target, legal)))
+}
+
+fn other_namespace(namespace: NameNamespace) -> NameNamespace {
+    match namespace {
+        NameNamespace::Type => NameNamespace::Value,
+        NameNamespace::Value => NameNamespace::Type,
+    }
 }
 
 fn occupied(resolution: &LookupResult) -> bool {
@@ -235,15 +390,27 @@ pub(super) fn module_prefixes(
         .collect()
 }
 
-fn independent_insertion(insertion: Span, source: &SourceFile, query: ImportQuery<'_>) -> bool {
+fn layout_for<'s, 'a>(
+    slot: &'s mut Option<Layout<'a>>,
+    module: ModuleView<'_>,
+    source: &'a SourceFile,
+    cancel: &CancellationToken,
+) -> Result<&'s Layout<'a>, Cancelled> {
+    Ok(match slot {
+        Some(layout) => layout,
+        None => slot.insert(Layout::collect(module, source, cancel)?),
+    })
+}
+
+fn independent_insertion(insertion: Span, source: &SourceFile, span: Span, exact: bool) -> bool {
     // A client may extend a completion prefix without requerying. A later
     // column on the same line would move. Exact code actions are versioned.
-    insertion.end < query.span.start
-        || (query.span.end < insertion.start
-            && (query.exact
+    insertion.end < span.start
+        || (span.end < insertion.start
+            && (exact
                 || source
                     .text()
-                    .get(query.span.end..insertion.start)
+                    .get(span.end..insertion.start)
                     .is_some_and(|gap| gap.contains('\n'))))
 }
 

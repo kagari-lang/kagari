@@ -341,6 +341,8 @@ For `Point: Draw`, the pass-scoped view probes `Draw`'s `Point` receiver bucket
 and its wildcard bucket in definition order; it does not inspect an unrelated
 `Serialize` impl. Membership in either bucket is not a proof: package reachability,
 header matching, bounds, and associated outputs still determine applicability.
+For receiver-only member discovery, use the same arena through the receiver
+buckets across traits, preserving definition order and wildcard candidates.
 An overlapping header in a different provider is compared only if some view
 reaches both providers. See [catalog ownership and reuse](hir.md#query-work-reuse-and-publication).
 

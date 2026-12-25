@@ -1,5 +1,31 @@
 use std::num::ParseError;
 
+mod extra {
+    pub trait Trig {
+        fn sin(self) -> i32 {
+            1
+        }
+
+        fn abs(self) -> i32 {
+            2
+        }
+
+        fn blocked(self) -> i32 {
+            3
+        }
+    }
+}
+
+impl extra::Trig for f64 {}
+
+trait Current {
+    fn blocked(self) -> i32 where Self: core::cmp::Ord {
+        4
+    }
+}
+
+impl Current for f64 {}
+
 fn inspect(value: f64) {
     value.
 }

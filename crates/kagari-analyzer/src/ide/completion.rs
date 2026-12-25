@@ -20,7 +20,9 @@ use self::context::{CompletionSite, NameRole, SiteKind, ValueUse};
 use crate::{
     file::{FileQueries, SelectedBody},
     ide::{
-        imports::{self, ImportQuery, ImportSuggestion},
+        imports::{
+            self, ImportQuery, ImportRank, ImportSuggestion, TraitImport, traits::MethodImports,
+        },
         signature::tuple_payload,
     },
     lexical_index::LexicalIndex,
@@ -49,7 +51,7 @@ use kagari_types::{
         substitution::{TypeSubstitution, TypeTransformError},
     },
 };
-use std::fmt::Write;
+use std::{fmt::Write, sync::Arc};
 
 /// Editor-facing classification of a completion candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -115,6 +117,8 @@ pub struct CompletionCandidate {
     pub declaration: Option<DeclarationId>,
     /// Revision-bearing authored site, when known, for agreement across views.
     pub origin: Option<FileSpan>,
+    /// The checked trait needed to make a receiver method available.
+    pub trait_import: Option<(Arc<TraitImport>, ImportRank)>,
     /// An authored replacement when the source insertion differs from the label.
     pub insertion: Option<String>,
     /// Optional editor template with relative indentation and LF line endings.
@@ -136,6 +140,7 @@ impl CompletionCandidate {
             declaration: None,
             origin: None,
             insertion: None,
+            trait_import: None,
             snippet: None,
             parameters: None,
             ty: None,
@@ -173,7 +178,7 @@ pub struct CompletionList {
     pub imports: Vec<ImportSuggestion>,
     /// Adding invocation syntax is allowed in the current value position.
     pub allow_call: bool,
-    /// Auto-import providers defer their search until a prefix is present.
+    /// Extending the current prefix could reveal additional import matches.
     pub deferred_imports: bool,
 }
 
@@ -275,6 +280,7 @@ impl SnapshotQueries<'_> {
             || expected.as_ref().is_some_and(|destination| {
                 matches!(destination.ty.kind(), TyKind::Function { .. })
             });
+        let value_use = site.value_use();
         let mut imports = Vec::new();
         let mut deferred_imports = false;
         let mut candidates = match &site.kind {
@@ -292,22 +298,29 @@ impl SnapshotQueries<'_> {
                     &locals,
                     cancel,
                 )?;
-                if site.prefix.is_empty() {
-                    deferred_imports = role.import_namespace().is_some();
-                } else if let Some(namespace) = role.import_namespace() {
+                deferred_imports =
+                    role.import_namespace().is_some() && imports::needs_refresh(site.prefix);
+                if !site.prefix.is_empty()
+                    && let Some(namespace) = role.import_namespace()
+                {
                     let import = ImportQuery {
                         span: site.replacement,
                         spelling: site.prefix,
                         namespace,
                         exact: false,
                     };
-                    let mut occupied = locals.occupied;
-                    occupied.extend(
-                        candidates
+                    let occupied = match namespace {
+                        NameNamespace::Value => locals.occupied,
+                        NameNamespace::Type => candidates
                             .iter()
-                            .filter(|item| item.kind == CompletionKind::TypeParameter)
-                            .map(|item| item.label.as_str()),
-                    );
+                            .filter(|item| {
+                                item.kind == CompletionKind::TypeParameter
+                                    || (item.kind == CompletionKind::Primitive
+                                        && item.label != "String")
+                            })
+                            .map(|item| item.label.as_str())
+                            .collect(),
+                    };
                     imports = imports::suggestions_at(
                         self.analysis,
                         module,
@@ -326,7 +339,29 @@ impl SnapshotQueries<'_> {
                 candidates
             }
             SiteKind::Member(anchor) => match &query {
-                Some(query) => self.member_candidates(&site, query, *anchor, cancel)?,
+                Some(query) => {
+                    let methods = match value_use {
+                        ValueUse::Callee | ValueUse::Qualifier => true,
+                        ValueUse::Operand => !bare_value,
+                        ValueUse::Place => false,
+                    };
+                    let mut search = MethodImports::new(
+                        self.analysis,
+                        query.module,
+                        physical.source(),
+                        site.replacement,
+                        site.prefix,
+                    );
+                    let members = self.member_candidates(
+                        &site,
+                        query,
+                        *anchor,
+                        methods.then_some(&mut search),
+                        cancel,
+                    )?;
+                    deferred_imports = search.deferred;
+                    members
+                }
                 None => Vec::new(),
             },
             SiteKind::Path { role, .. } => {
@@ -374,7 +409,7 @@ impl SnapshotQueries<'_> {
             candidates,
             imports,
             allow_call: !bare_value
-                && site.value_use() == ValueUse::Operand
+                && value_use == ValueUse::Operand
                 && match site.kind {
                     SiteKind::Names(role) | SiteKind::Path { role, .. } => {
                         role.import_namespace() == Some(NameNamespace::Value)
@@ -391,6 +426,7 @@ impl SnapshotQueries<'_> {
         site: &CompletionSite<'_>,
         file: &FileQueries<'_>,
         anchor: usize,
+        methods: Option<&mut MethodImports<'_>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
         let Some(receiver) = file.member_receiver_type(anchor) else {
@@ -432,7 +468,10 @@ impl SnapshotQueries<'_> {
             }
         }
         cancel.check()?;
-        for mut method in file.methods_for(&catalog, &receiver, anchor, cancel)? {
+        let Some(import) = methods else {
+            return Ok(candidates);
+        };
+        for mut method in file.methods_for(&catalog, &receiver, anchor, Some(import), cancel)? {
             cancel.check()?;
             if method.origin.is_none()
                 && let Some(id) = &method.declaration

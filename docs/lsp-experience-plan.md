@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP13 have completed independent review.
-LSP14 starts with import discovery. The first milestone is a complete
+LSP14 continues with typed constructs and external module names. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -465,6 +465,69 @@ as did the Sema async callable contract, 26 VS Code and 34 Zed tests,
 both VS Code native extension modes, structure, formatting, workspace
 Clippy and diff checks. The opt-in Zed WASM check belongs to LSP16.
 The full platform matrix remains in CI.
+
+**LSP14, import discovery.** One ASCII match rule covers postings and
+visible declarations. The client can requery after an empty short prefix.
+Both native hosts selected `fetch_user` ahead of `fail_bounds` at `fus`
+and kept it at `fusr` by local filtering. Starting at explicit `fu` and
+typing automatically from `f` both produced one import and `fetch_user(1);`.
+Exact repairs retain their case-sensitive predicate.
+
+For method imports, [rustc 1.85's per-trait grouping](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/ty/trait_def.rs#L89-L168)
+separates blanket implementations from simplified receiver keys. Kagari
+also needs discovery across traits. [Sema](../crates/kagari-sema/src/aggregates/candidates.rs)
+stores one additional member reference per implementation in the frozen
+index plus one range per distinct head. Merge the head and wildcard
+in definition order, then keep the existing visibility and matching checks.
+The six-header control visits two for arrays, one for an open receiver
+and four for i32. Keep potential matches that need call arguments or a
+result type as blockers. An implementation enabled through a new package
+could change the proof. Omit that method import even when its defining
+package already participates via another dependency. A four-package
+control verifies both the omission and activation. Other calls outside
+the selection can still acquire ambiguity after a trait import.
+
+Independent review exposed a repeated walk through a public facade for
+each trait. Filter by spelling first. For matching imports use existing
+[reverse readers](../crates/kagari-hir/src/imports/project.rs) and visit
+each facade once per owner and request. Keep only relevant trait or module
+bindings. Discard these and the module's import layout after the list.
+With 256, 512 and 1,024 traits in a private module, one public alias and
+one unique default method per trait on the same receiver, the median
+miss (`x.zzzzz`) changed from 16.66 / 58.65 / 226.84 ms to
+1.10 / 2.23 / 4.94 ms. A matching prefix (`x.unique_0`) changed from
+17.38 / 58.96 / 214.67 ms to 3.03 / 5.10 / 9.62 ms with the same item
+counts. These compare the first LSP14 prototype to the revised lookup,
+five cached requests per size after two warmups and a settled edit.
+
+The import probes used the machine and toolchain below, optimized dev
+with debug info, default features and parallelism, one check thread,
+zero debounce, uncontrolled disk cache, stdio round trips excluding build
+and open. On the 1,500-file workload expose `fetch_user` in part 124
+and 122 public `alpha_NNN_fetch_user` siblings in the probe package.
+Request `f`, `fe`, `fet`, `fetch_user`, `fu`, `fus`, `fusr` within longer
+identifiers in one warm open buffer. Before LSP14 even the full name
+lost to alphabetical truncation. After the change it wins every positive
+query. Only `fu` has no matches and now requests refresh.
+
+For the seven prefixes in that order, p95 in ms (two warmups and 20
+requests each) was 4.61, 4.84, 4.66, 4.59, 1.64, 1.64, 1.62 before and
+5.07, 7.50, 9.86, 8.36, 2.14, 6.96, 6.05 after. The new positive results
+cost more than the old misses. Each run also sent 20 immediate cancellations
+per prefix. All 140 returned `-32800` with worst per-prefix p95 under
+0.23 ms. Separate temporary counters over three requests per prefix
+confirmed one traversal of 269 vocabulary keys per request. Layout
+visits per request fell from 135, 123, 123, 123, 0, 0, 0 to
+1, 1, 1, 1, 0, 1, 1. These fixed-buffer results exclude edit preparation
+and client filtering.
+
+Eight focused Sema tests, 40 analyzer library tests and 16 protocol and
+handler tests passed. Reran the affected tests after restricting alias
+collection. Independent review and a 14-case stdio replay covered ambiguous
+generic methods, aliases, shadowing, name conflicts, duplicate paths and
+edits. The four-package boundary received a separate replay and review.
+Structure, formatting, workspace Clippy and diff checks passed. Full tests
+and other platforms remain in CI.
 
 ## Measurement baseline
 

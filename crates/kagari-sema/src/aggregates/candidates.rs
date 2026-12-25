@@ -315,6 +315,7 @@ type InherentConst = (DefinitionId, InherentConstSignature);
 #[derive(Default)]
 pub(super) struct CandidateBuilder {
     implementations: DraftArena<ImplementationSignature, TraitKey>,
+    receivers: HashMap<Option<TypeHead>, Vec<MemberRef<ImplementationSignature>>>,
     methods: DraftArena<InherentMethodSignature, Option<TypeHead>>,
     consts: DraftArena<InherentConst, Option<TypeHead>>,
 }
@@ -336,6 +337,7 @@ impl CandidateBuilder {
             let input = (!implementation.trait_type.arguments.is_empty())
                 .then(|| TraitBucket::FirstInput(input_head(&implementation.trait_type)));
             let member = self.implementations.push(module, id, implementation);
+            self.receivers.entry(head.clone()).or_default().push(member);
             if let Some(input) = input {
                 self.implementations
                     .bucket((trait_id.clone(), input), member);
@@ -367,6 +369,7 @@ impl CandidateBuilder {
         Ok(CandidateIndexes {
             implementations,
             trait_buckets: Arc::new(trait_buckets),
+            receiver_buckets: Arc::new(Buckets::freeze(self.receivers, cancel)?),
             methods,
             method_buckets: Arc::new(method_buckets),
             consts,
@@ -379,6 +382,7 @@ impl CandidateBuilder {
 pub(super) struct CandidateIndexes {
     implementations: Arena<ImplementationSignature>,
     trait_buckets: Arc<Buckets<TraitKey, ImplementationSignature>>,
+    receiver_buckets: Arc<Buckets<Option<TypeHead>, ImplementationSignature>>,
     methods: Arena<InherentMethodSignature>,
     method_buckets: Arc<Buckets<Option<TypeHead>, InherentMethodSignature>>,
     consts: Arena<InherentConst>,
@@ -556,7 +560,7 @@ impl<'a> CatalogView<'a> {
         head
     }
 
-    /// A whole-catalog scan or an untraced memo cannot prove a narrower read.
+    /// A lookup across traits or an untraced memo cannot prove a narrower read.
     pub(crate) fn require_all_candidates(&self) {
         self.reads.take();
     }
@@ -565,6 +569,30 @@ impl<'a> CatalogView<'a> {
     pub fn implementations(&self) -> impl Iterator<Item = &'a ImplementationSignature> {
         self.require_all_candidates();
         self.indexes.candidates.implementations(&self.filter)
+    }
+
+    /// Raw headers for receiver-only discovery, before checking substitutions.
+    /// This lookup requires equality with the written receiver after substitution.
+    /// A fixed outer constructor survives that substitution, so a receiver
+    /// without a head can only match a header in the wildcard bucket.
+    pub(super) fn receiver_implementations<'probe>(
+        &'probe self,
+        receiver: &Ty,
+        cancel: &'probe CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
+    {
+        // A newly added trait can supply the first matching implementation.
+        self.require_all_candidates();
+        let candidates = &self.indexes.candidates;
+        let buckets = &candidates.receiver_buckets;
+        let exact = match type_head(receiver) {
+            Some(head) => buckets.get(&Some(head)),
+            None => &[],
+        };
+        let entries = merge_by(exact, buckets.get(&None), |member| member.index);
+        checked(&candidates.implementations, entries, &self.filter, || {
+            cancel.check()
+        })
     }
 
     /// Borrows the visible implementation declarations owned by one module.

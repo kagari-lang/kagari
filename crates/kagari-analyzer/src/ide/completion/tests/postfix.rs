@@ -115,18 +115,21 @@ fn await_obeys_the_nearest_callable_and_member_role() {
             "trait S { async fn f(self, x:core::task::Task<i32>) { x.¦; } }",
             false,
         ),
-        (
-            "async fn f(x:core::task::Task<i32>) { (x.aw¦) = 1; }",
-            false,
-        ),
         ("async fn f(x:core::task::Task<i32>) { x.aw¦(); }", false),
         ("async fn f(x:core::task::Task<fn()>) { x.aw¦(); }", true),
     ] {
         let list = complete(source);
         let has = |label| list.candidates.iter().any(|item| item.label == label);
-        assert!(has("cancel"), "missing Task receiver at {source}");
+        assert!(has("cancel"), "{source}");
         assert_eq!(has("await"), offer, "{source}");
     }
+    let place = complete("async fn f(x:core::task::Task<i32>) { (x.aw¦) = 1; }");
+    assert!(
+        place
+            .candidates
+            .iter()
+            .all(|item| !matches!(item.label.as_str(), "await" | "cancel"))
+    );
 }
 
 #[test]

@@ -1,7 +1,10 @@
 //! Insert and reorder imports without detaching authored attributes or comments.
 
 use crate::ide::imports::SourceEdit;
-use kagari_base::span::Span;
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    span::Span,
+};
 use kagari_sema::db::ModuleView;
 use kagari_source::source::SourceFile;
 use kagari_syntax::{
@@ -12,93 +15,126 @@ use kagari_syntax::{
     },
     kind::SyntaxKind,
 };
-use std::mem;
+use std::{collections::HashMap, mem};
 
-pub(super) fn insert(
-    module: ModuleView<'_>,
-    source: &SourceFile,
-    path: &str,
-) -> Option<SourceEdit> {
-    let text = source.text();
-    let syntax = module.syntax();
-    let body = NodeRef::ModuleBody(syntax.body());
-    let mut last_import = None;
-    let (prefix, leaf) = path.rsplit_once("::")?;
-    for node in body.children() {
-        if let NodeRef::UseDecl(import) = node {
-            if plain(import)
-                && let Some(at) = group_position(import, prefix, text)
-            {
-                return Some(SourceEdit {
-                    span: Span::new(at, at),
-                    text: format!(", {leaf}"),
-                });
+/// One module in one request. Keep the first usable group per prefix
+/// and the line where an independent declaration can be inserted.
+pub(super) struct Layout<'a> {
+    groups: HashMap<String, usize>,
+    line: Option<Line<'a>>,
+}
+
+struct Line<'a> {
+    at: usize,
+    indent: &'a str,
+    end: &'a str,
+}
+
+impl<'a> Layout<'a> {
+    pub(super) fn collect(
+        module: ModuleView<'_>,
+        source: &'a SourceFile,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let text = source.text();
+        let syntax = module.syntax();
+        let body = NodeRef::ModuleBody(syntax.body());
+        let mut last = None;
+        let mut groups = HashMap::new();
+        let mut leading = None;
+        let mut first = None;
+        for element in body.elements() {
+            cancel.check()?;
+            match element {
+                ElementRef::Token(token) if first.is_none() && comment(token.kind()) => {
+                    if token.text().starts_with("//!") {
+                        leading = None;
+                    } else {
+                        leading.get_or_insert(token.span().start);
+                    }
+                }
+                ElementRef::Node(node) => {
+                    first.get_or_insert_with(|| leading.unwrap_or(node.body_span().start));
+                    if let NodeRef::UseDecl(import) = node {
+                        if plain(import)
+                            && let Some((prefix, at)) = group_position(import, text)
+                        {
+                            groups.entry(prefix).or_insert(at);
+                        }
+                        last = Some(node.body_span());
+                    }
+                }
+                _ => {}
             }
-            last_import = Some(node.body_span());
         }
-    }
-    if let Some(import) = last_import
-        && let Some(linebreak) = text[import.end..].find('\n')
-    {
-        let next = import.end + linebreak + 1;
-        let trailing = text[import.end..next].trim();
-        if trailing.is_empty() || trailing.starts_with("//") {
-            let indent = &text[line_start(text, import.start)..import.start];
-            if indentation(indent) {
-                return Some(SourceEdit {
-                    span: Span::new(next, next),
-                    text: format!("{indent}use {path};{}", newline(text)),
-                });
-            }
-        }
+        let line = last
+            .and_then(|import| after_import(text, import))
+            .or_else(|| first.map(|at| before(text, at)));
+        Ok(Self { groups, line })
     }
 
-    let mut leading = None;
-    for element in body.elements() {
-        match element {
-            ElementRef::Token(token)
-                if comment(token.kind()) && !token.text().starts_with("//!") =>
-            {
-                leading.get_or_insert(token.span().start);
-            }
-            ElementRef::Token(token) if token.text().starts_with("//!") => leading = None,
-            ElementRef::Node(node) => {
-                let at = leading.unwrap_or(node.body_span().start);
-                return Some(before_item(text, at, &format!("use {path};")));
-            }
-            _ => {}
+    pub(super) fn grouped(&self, path: &str) -> Option<SourceEdit> {
+        let (prefix, leaf) = path.rsplit_once("::")?;
+        let &at = self.groups.get(prefix)?;
+        Some(SourceEdit {
+            span: Span::new(at, at),
+            text: format!(", {leaf}"),
+        })
+    }
+
+    pub(super) fn standalone(&self, path: &str) -> Option<SourceEdit> {
+        Some(self.line.as_ref()?.insert(&format!("use {path};")))
+    }
+}
+
+fn after_import(text: &str, import: Span) -> Option<Line<'_>> {
+    let at = import.end + text[import.end..].find('\n')? + 1;
+    let trailing = text[import.end..at].trim();
+    let indent = &text[line_start(text, import.start)..import.start];
+    ((trailing.is_empty() || trailing.starts_with("//")) && indentation(indent)).then(|| Line {
+        at,
+        indent,
+        end: newline(text),
+    })
+}
+
+fn before(text: &str, offset: usize) -> Line<'_> {
+    let start = line_start(text, offset);
+    let indent = &text[start..offset];
+    if indentation(indent) {
+        Line {
+            at: start,
+            indent,
+            end: newline(text),
+        }
+    } else {
+        Line {
+            at: offset,
+            indent: "",
+            end: " ",
         }
     }
-    None
+}
+
+impl Line<'_> {
+    fn insert(&self, insertion: &str) -> SourceEdit {
+        SourceEdit {
+            span: Span::new(self.at, self.at),
+            text: format!("{}{insertion}{}", self.indent, self.end),
+        }
+    }
 }
 
 pub(super) fn before_item(text: &str, offset: usize, insertion: &str) -> SourceEdit {
-    let start = line_start(text, offset);
-    let prefix = &text[start..offset];
-    if indentation(prefix) {
-        SourceEdit {
-            span: Span::new(start, start),
-            text: format!("{prefix}{insertion}{}", newline(text)),
-        }
-    } else {
-        SourceEdit {
-            span: Span::new(offset, offset),
-            text: format!("{insertion} "),
-        }
-    }
+    before(text, offset).insert(insertion)
 }
 
-fn group_position(import: Ast<'_, UseDecl>, prefix: &str, source: &str) -> Option<usize> {
+fn group_position(import: Ast<'_, UseDecl>, source: &str) -> Option<(String, usize)> {
     let tree = import.tree()?;
-    let path = tree.path()?;
-    let authored = path
-        .source_text()
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect::<String>();
-    if authored != prefix || !matches!(tree.data().suffix, Some(UseSuffix::Group { .. })) {
+    if !matches!(tree.data().suffix, Some(UseSuffix::Group { .. })) {
         return None;
     }
+    let path = tree.path()?;
     let at = tree.nested_trees().last()?.body_span().end;
     // A single-line group can accept the new leaf without moving any trivia.
     let span = tree.body_span();
@@ -106,7 +142,15 @@ fn group_position(import: Ast<'_, UseDecl>, prefix: &str, source: &str) -> Optio
         && !NodeRef::UseDecl(import)
             .tokens()
             .any(|token| comment(token.kind())))
-    .then_some(at)
+    .then(|| {
+        (
+            path.source_text()
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect(),
+            at,
+        )
+    })
 }
 
 fn plain(import: Ast<'_, UseDecl>) -> bool {

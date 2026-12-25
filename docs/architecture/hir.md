@@ -1619,8 +1619,18 @@ The aggregate matcher charges each visited candidate, then rejects a different
 trait identity or argument arity before canonicalizing nested value types. That
 canonicalization cannot change either root property. Matching headers still use
 the shared precise matcher, including generic/blanket constraints, associated
-outputs and ambiguity checks. There is no persistent result cache or receiver
-index; the optimization changes preparation cost, not candidate order or budgets.
+outputs and ambiguity checks.
+
+For `point.draw()`, discovering which interfaces are available starts with a
+receiver and no trait name. The frozen catalog groups references to its
+existing implementation arena by outer receiver constructor. Discovery
+merges the exact head and wildcard bucket in definition order. A headless
+receiver can match only wildcard headers because substitution preserves a
+fixed outer constructor. Keep the package filter and full header check,
+including the equality of the substituted receiver, as well as cancellation
+and the existing selection limits. This cross-trait query still depends on
+all candidate inputs. Adding an implementation can introduce a previously
+unseen trait. No selected results survive outside the query.
 
 `ImplementationSearchContext` carries the caller's generic assumptions, candidate/
 depth limits and cancellation token. Searches check cancellation even when there

@@ -501,7 +501,9 @@ impl<'a> CatalogView<'a> {
             .find(|id| id.name() == Some(name) && id.occurrence() == Some(0))
     }
 
-    pub(crate) fn includes_module(&self, module: &ModuleIdentity) -> bool {
+    /// Whether this module participates in the current root's checked scope.
+    /// An unrestricted project catalog provides no evidence of participation.
+    pub fn includes_module(&self, module: &ModuleIdentity) -> bool {
         // Unrestricted indexes are not a root's explicit definition scope.
         !self.filter.is_all() && self.filter.contains(module)
     }

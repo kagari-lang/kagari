@@ -172,6 +172,11 @@ fn auto_import_qualifies_shadowed_names_and_unstable_edit_positions() {
     for (marked, label) in [
         ("mod api { pub struct User {} } fn f<User>(x: Us¦", "User"),
         (
+            "mod api { pub struct User {} } use crate::api::User; fn f<User>(x: Us¦",
+            "User",
+        ),
+        ("mod api { pub struct i32 {} } fn f(x: i3¦2) {}", "i32"),
+        (
             "mod api { pub fn fetch() {} } fn f(fetch:i32) { fn g() { fe¦",
             "fetch",
         ),

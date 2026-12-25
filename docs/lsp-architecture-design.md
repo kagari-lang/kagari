@@ -1145,7 +1145,7 @@ uses the same access rules for reachable workspace, Core and Std declarations.
 
    | Context Kind | Trigger / Position | Candidate Providers |
    | :--- | :--- | :--- |
-   | **`Dot`** | `receiver.\|` or `receiver.pre\|` | Accessible struct/host/native fields, inherent `self` methods, and **in-scope / prelude trait methods** (global search for out-of-scope traits is deferred). |
+   | **`Dot`** | `receiver.\|` or `receiver.pre\|` | Accessible struct/host/native fields, inherent `self` methods, in-scope trait methods, checked trait imports and `.await` in async contexts. |
    | **`Path`** | `path::\|` or `path::pre\|` (expressions, types, patterns, `use` trees) | Module children & re-exports (`crate::`, `super::`, `self::`, `core::`, `std::`, dependency aliases); enum variants; struct/enum/primitive associated functions (`new`, `with_capacity`), associated constants, and associated types; `use` group entries. |
    | **`StructField`** | `Point { \| }` / `match p { Point { \| } }` | Accessible fields of the target struct **excluding already-specified fields**; shorthand local bindings matching field name + type ranked highest. |
    | **`Type`** | `: \|`, `-> \|`, `impl \|`, `where T: \|`, generic type args | Visible types in current module, `use` imports, prelude types, in-scope generic params (`T`), `Self`, and primitive types (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `char`, `String`); trait-bound positions prioritize visible traits. Never suggests value locals or statement keywords. |
@@ -1160,16 +1160,43 @@ uses the same access rules for reachable workspace, Core and Std declarations.
    text suppressed. Cancellation yields no partial list.
 
 2. **Matching and rendering (`LSP08`).**
-   - Let the client filter bounded local and member lists. For auto-imports,
-     use the same case-insensitive substring rule in candidate selection and
-     matching. Both `vec` and `ec` can select `Vec`. A shortlist must cover every possible
-     match, including aliases, re-exports and visible foundation modules.
-     Search uncovered sources conservatively. Keep exact resolution and
-     refactoring case-sensitive.
-   - Check access, deduplicate and require agreement before displaying up
-     to 64 auto-imports. Larger projects remain valid. Set `is_incomplete` on
-     truncation or when deferring auto-imports at an empty prefix. Use stable
-     tie-breaking across requests.
+   - Let the client filter ordinary local and in-scope member lists.
+     For import completion, use the same case-insensitive predicate on
+     lexical postings and semantic names. Match exact names, prefixes,
+     substrings and, from three identifier characters, ordered subsequences
+     in that order. Within subsequences prefer the earliest end of
+     the matched characters, so `fus` ranks `fetch_user` ahead of `fail_bounds`.
+     Both `vec` and `ec` can select `Vec`. `fusr` can select
+     `fetch_user`. A shortlist must cover every possible match, including
+     aliases, re-exports and visible foundation modules. Search uncovered
+     sources conservatively. Keep exact repairs and resolution case-sensitive.
+   - Check access, deduplicate and require agreement across owners before
+     ranking and displaying up to 64 auto-imports. Use stable label and
+     path ties. Larger projects remain valid. Set `isIncomplete` on truncation
+     and for eligible prefixes shorter than three characters, including an
+     empty list at `fu`. Extending the query to `fus` can reveal new names.
+     An empty prefix still defers named imports. Keep a selected import on
+     the original item even when the client requests another list.
+   - A missing method starts at [the checked receiver](../crates/kagari-analyzer/src/methods.rs).
+     Reuse applicable interfaces, including their generic substitutions.
+     Exclude inherent and in-scope conflicts and count ambiguous applications
+     before filtering method bounds, just as call selection does. For a
+     required trait prefer its accessible declaration. For private modules
+     or transitive suppliers use existing binding readers to find re-exports.
+     Check absolute import resolution in both namespaces. Insert `as _` to
+     enable the method without binding a name. Keep different required
+     traits as separate choices and require agreement on method, trait,
+     path and edit before display. Limit the trait and every intermediary
+     package to the caller's current participation scope. A new package
+     can change the set of implementations. A name import only requires
+     an accessible path and can introduce a new package. Method selection
+     covers the completion site. Check other calls through ordinary analysis
+     of the resulting module.
+   - [Import layout](../crates/kagari-analyzer/src/ide/imports/layout.rs)
+     is local to one request and logical owner. Capture usable groups and
+     fallback line once at the first needed insertion. Keep existing
+     indentation, comments and line endings. A qualified fallback must also
+     resolve from the expression's scope. A dot has no qualified fallback.
    - **5-bucket `sort_text` ordering (no multi-dimensional scorer):**
      - `0_` groups checked matches in order of matching parameter or
        field name, other locals, values including expected enum variants

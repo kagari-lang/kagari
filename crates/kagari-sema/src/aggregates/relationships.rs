@@ -27,6 +27,7 @@ impl CatalogView<'_> {
         ty: &Ty,
         requested: Option<&DefinitionId>,
         assumptions: &GenericBounds,
+        mut needs_call: Option<&mut Vec<DefinitionId>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<NominalTy>, ImplementationSearchError> {
         cancel
@@ -49,16 +50,15 @@ impl CatalogView<'_> {
             },
             cancel,
         };
-        // A named constraint needs only its own declarations. Open
-        // receivers retain the whole trait bucket, including blankets.
+        // A named constraint probes its own trait. Member discovery starts
+        // from the receiver across traits. Both routes include blankets.
         let specific = requested
             .into_iter()
             .flat_map(|id| self.trait_implementations(id, Some(ty), cancel));
-        let all = requested.is_none().then(|| {
-            self.implementations()
-                .map(|item| cancel.check().map(|()| item))
-        });
-        for candidate in specific.chain(all.into_iter().flatten()) {
+        let by_receiver = requested
+            .is_none()
+            .then(|| self.receiver_implementations(ty, cancel));
+        for candidate in specific.chain(by_receiver.into_iter().flatten()) {
             let implementation = candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
             if open_receiver && !matches!((implementation.for_type).kind(), TyKind::Parameter(_)) {
                 continue;
@@ -85,8 +85,17 @@ impl CatalogView<'_> {
                     .generic_params
                     .iter()
                     .all(|p| substitution.contains_key(p))
-                    || implementation.for_type.substitute(&substitution) != *ty
                 {
+                    // A call can still supply the other arguments. Preserve
+                    // possible conflicts without claiming a selected header.
+                    if let Some(pending) = &mut needs_call
+                        && implementation.for_type.substitute(&substitution) == *ty
+                    {
+                        pending.push(implementation.trait_type.declaration.clone());
+                    }
+                    continue;
+                }
+                if implementation.for_type.substitute(&substitution) != *ty {
                     continue;
                 }
                 instantiated = implementation.trait_type.substitute(&substitution);

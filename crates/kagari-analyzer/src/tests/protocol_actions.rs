@@ -13,9 +13,10 @@ use lsp_server::ErrorCode;
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand,
     CodeActionParams, CompletionItem, CompletionList, CompletionParams, CompletionResponse,
-    CompletionTextEdit, Diagnostic, DidChangeConfigurationParams, DocumentChanges, Documentation,
-    InsertTextFormat, Location, MarkupContent, MarkupKind, MessageType, NumberOrString, OneOf,
-    Position, Range, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
+    CompletionTextEdit, Diagnostic, DiagnosticSeverity, DidChangeConfigurationParams,
+    DocumentChanges, Documentation, InsertTextFormat, Location, MarkupContent, MarkupKind,
+    MessageType, NumberOrString, OneOf, Position, Range, TextDocumentIdentifier,
+    TextDocumentPositionParams, TextEdit, Uri,
     notification::DidChangeConfiguration,
     request::{CodeActionRequest, CodeActionResolveRequest, Completion, ResolveCompletionItem},
 };
@@ -300,6 +301,29 @@ fn auto_import_limit_applies_after_checked_selection_and_is_retriggerable() {
     client.change(&api, 2, &provider(64));
     let exact = imports(completion_list(&mut client, &file, token.end));
     assert_eq!(exact, (false, first.1));
+
+    // A target after the alphabetical cutoff must outrank infix matches.
+    let mut many = (0..65)
+        .map(|index| format!("pub fn alpha_{index}_fetch_user() {{}}\n"))
+        .collect::<String>();
+    many.push_str("pub fn fetch_user() {}\npub fn fetch_user_data() {}\n");
+    client.change(&api, 3, &many);
+    for (version, prefix) in [(2, "fu"), (3, "fus"), (4, "Fusr"), (5, "fetch_user")] {
+        let text = INPUT.replace("NOMINAL_BOUNDARY", prefix);
+        client.change(&file, version, &text);
+        let (incomplete, matches) = imports(completion_list(
+            &mut client,
+            &file,
+            find_range(&text, prefix).end,
+        ));
+        assert!(incomplete, "{prefix}");
+        if prefix == "fu" {
+            assert!(matches.is_empty());
+        } else {
+            assert_eq!(matches.len(), 64);
+            assert_eq!(matches[..2], ["fetch_user", "fetch_user_data"], "{prefix}");
+        }
+    }
     client.shutdown();
 }
 
@@ -372,6 +396,88 @@ fn auto_import_is_applicable_before_resolve_and_preserved_by_documentation() {
         client.definition(&file, find_range(&edited, "helper()").start),
         Some(Location::new(api, find_range(API, "helper")))
     );
+    client.shutdown();
+}
+
+#[test]
+fn a_method_import_uses_an_accessible_alias_and_preserves_existing_names() {
+    const INPUT: &str = include_str!("../../tests/fixtures/lsp/completion-method-import.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("aliases", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "textDocument": {"completion": {"completionItem": {
+            "snippetSupport": true, "labelDetailsSupport": true
+        }}}
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    let methods = |client: &mut TestLspClient, text: &str| {
+        items(client, &file, find_range(text, "x.zo").end)
+            .into_iter()
+            .filter(|item| item.label == "zoom")
+            .collect::<Vec<_>>()
+    };
+    client.open(&file, 1, INPUT);
+    let [item] = methods(&mut client, INPUT).try_into().unwrap();
+    check_primary(&item, false, "", "zoom");
+    assert!(item.sort_text.as_deref().unwrap().starts_with("4_"));
+    let details = item.label_details.as_ref().unwrap();
+    assert_eq!(details.detail.as_deref(), Some("(depth: i32) -> i32"));
+    assert_eq!(details.description.as_deref(), Some("crate::lib::Lens"));
+    let edited = apply_completion(INPUT, item.clone());
+    assert_eq!(
+        edited,
+        INPUT
+            .replace("Helper, Tag", "Helper, Tag, Lens as _")
+            .replace("x.zo(", "x.zoom(")
+    );
+    let mut altered = item.clone();
+    altered.additional_text_edits = None;
+    assert!(
+        client
+            .roundtrip::<ResolveCompletionItem>(altered)
+            .unwrap_err()
+            .message
+            .contains("identity")
+    );
+    let resolved = client
+        .roundtrip::<ResolveCompletionItem>(item.clone())
+        .unwrap();
+    assert_eq!(item.additional_text_edits, resolved.additional_text_edits);
+    client.change(&file, 2, &edited);
+    let publication = client.wait_diagnostics(&file, 2);
+    let errors: Vec<_> = publication
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .collect();
+    assert!(
+        matches!(errors.as_slice(), [other] if code_of(other, "E0229")),
+        "{errors:?}"
+    );
+    let [in_scope] = methods(&mut client, &edited).try_into().unwrap();
+    assert!(in_scope.additional_text_edits.is_none());
+    assert!(!in_scope.sort_text.as_deref().unwrap().starts_with("4_"));
+
+    let blocked = INPUT.replace("pub use self::hidden::Zoom as OtherLens;", "fn Lens() {}");
+    client.change(&file, 3, &blocked);
+    assert!(methods(&mut client, &blocked).is_empty());
+
+    let nested = INPUT.replace("x.zo(2)", "fusr()");
+    client.change(&file, 4, &nested);
+    let item = items(&mut client, &file, find_range(&nested, "fusr").end)
+        .into_iter()
+        .find(|item| item.label == "fetch_user")
+        .unwrap();
+    let edited = apply_completion(&nested, item);
+    assert!(edited.contains("use crate::lib::Public::nested::fetch_user;"));
+    assert!(edited.contains("fetch_user()"));
     client.shutdown();
 }
 
