@@ -135,6 +135,15 @@ pub(super) fn capture_project(
     .map_err(display_error)?;
     let packages =
         resolve_local_sources(&input, &project, limits, cancel).map_err(display_error)?;
+    let members = project
+        .members
+        .values()
+        .map(|member| PackageSelection {
+            family: member.family.clone(),
+            version: member.manifest.version.clone(),
+            revision: SourceRevision::Local,
+        })
+        .collect();
     let manifests = input.paths.into_inner();
     let lookup_bytes = RefCell::default();
     let (graph, sources) = if let Some((overlays, previous)) = overlays {
@@ -146,24 +155,19 @@ pub(super) fn capture_project(
             read_error: RefCell::default(),
             lookup_bytes: Some(&lookup_bytes),
         };
-        let result = PackageGraph::discover(packages, &effective, volume, cancel)?;
+        let result = PackageGraph::discover(packages, &members, &effective, volume, cancel)?;
         if let Some(error) = effective.read_error.into_inner() {
             return Err(error.to_string());
         }
         result
     } else {
-        PackageGraph::discover(packages, &disk, volume, cancel)?
+        PackageGraph::discover(packages, &members, &disk, volume, cancel)?
     };
     // A physical source can have separate owners, but never two bindings in
     // the same importing closure. Package resolution checks family conflicts.
     if graph.owners.values().any(|owners| owners.len() > 1) {
-        for member in project.members.values() {
-            let root = PackageSelection {
-                family: member.family.clone(),
-                version: member.manifest.version.clone(),
-                revision: SourceRevision::Local,
-            };
-            graph.bindings(&graph.closure(&root, cancel)?)?;
+        for root in &members {
+            graph.bindings(&graph.closure(root, cancel)?)?;
         }
     }
     let imports = manifest

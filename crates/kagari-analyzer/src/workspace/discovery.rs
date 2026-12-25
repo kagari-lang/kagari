@@ -8,7 +8,10 @@ use super::{
         display_error, path_text,
     },
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
 use kagari_package::{
     filesystem::FilesystemSources,
     identity::PackageSelection,
@@ -20,6 +23,7 @@ use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceSnapshot, normalize_source_name},
 };
+use kagari_std_source::profile::Profile;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -283,13 +287,48 @@ impl CommittedProjectGraph {
         self.graph.owners.get(&file).map_or(&[], Vec::as_slice)
     }
 
-    /// Manifest package name and physical module path for each direct owner.
+    /// Authored package name, physical module and workspace membership per binding.
     /// A shared document can have a different binding in each package.
-    pub fn authored_modules(&self, file: FileId) -> impl Iterator<Item = (&str, &ModuleIdentity)> {
-        self.owners(file).iter().map(move |owner| {
-            let module = &self.graph.nodes[owner].files[&file];
-            (owner.family.name(), module)
+    pub fn authored_modules(
+        &self,
+        file: FileId,
+    ) -> impl Iterator<Item = (&str, &ModuleIdentity, bool)> {
+        self.owners(file)
+            .iter()
+            .map(move |owner| {
+                let node = &self.graph.nodes[owner];
+                (owner.family.name(), &node.files[&file], node.member)
+            })
+            .chain(
+                self.exports
+                    .get(&file)
+                    .map(|module| (module.package().as_str(), module, false)),
+            )
+    }
+
+    /// Exact package identities reached by a manifest alias in this root.
+    pub fn alias_targets<'a>(&'a self, name: &'a str) -> impl Iterator<Item = PackageId> + 'a {
+        self.graph.nodes.values().flat_map(move |node| {
+            let local = node
+                .local
+                .iter()
+                .filter(move |(alias, _)| alias.eq_ignore_ascii_case(name))
+                .map(|(_, target)| target.family.package_id());
+            let exported = node
+                .exported
+                .iter()
+                .filter(move |(alias, _)| alias.eq_ignore_ascii_case(name))
+                .map(|(_, target)| target.clone());
+            local.chain(exported)
         })
+    }
+
+    /// The same selection used for semantic inputs, including restricted exports.
+    pub fn std_profile(&self) -> Profile {
+        self.declarations
+            .as_ref()
+            .map(|d| d.profile)
+            .unwrap_or_default()
     }
 
     /// All available package contexts, including external local dependencies.

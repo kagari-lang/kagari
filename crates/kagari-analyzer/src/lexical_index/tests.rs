@@ -39,7 +39,9 @@ fn aliases_select_only_token_candidates_and_keep_other_owners_during_an_edit() {
     );
     assert_eq!(
         index
-            .prefixed("calc")
+            .declarations()
+            .filter(|(name, _)| name.starts_with("calc"))
+            .flat_map(|(_, entries)| entries)
             .map(|entry| entry.file)
             .collect::<Vec<_>>(),
         [files[0]]

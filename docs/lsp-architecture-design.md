@@ -895,42 +895,33 @@ omits columns and leaves a final line visible when it contains text after
 the range. For example, folding `use a;` and `use b; fn start() {}` must
 keep `start` visible. Suppress an empty fold after this adjustment.
 
-```rust
-#[derive(Debug, Clone)]
-pub(crate) struct OutlineSymbol {
-    pub(crate) name: Box<str>,
-    pub(crate) kind: OutlineKind, // Function | Struct | Enum | Trait | Impl | Const | Static | Module
-    pub(crate) span: kagari_base::span::Span,
-    pub(crate) container: Option<Box<str>>,
-}
+[Workspace search](../crates/kagari-analyzer/src/handlers/workspace_symbols.rs)
+scores each distinct project spelling once in the [lexical index](../crates/kagari-analyzer/src/lexical_index.rs).
+Its file summaries, declaration groups, identifier postings and counted
+alias edges share unchanged contents across physical snapshots. A query
+uses the committed graphs and open documents of that generation. Match
+the package and module bindings, then the inline declarations and written
+impl receiver path. Share path components across siblings. A qualifier
+is a case-insensitive suffix of that path. For example, `right::Item::ln`
+can find `len` on `impl crate::right::Item` without selecting
+`left::Item`. Only the final segment is fuzzy. A manifest alias can
+name the exact selected package. Opening an external file preserves its
+dependency rank.
 
-/// Recorded import/re-export alias edge (`use ...::target as alias;`) in a file.
-#[derive(Debug, Clone)]
-pub(crate) struct AliasEdge {
-    pub(crate) target_name: Box<str>,
-    pub(crate) alias_name: Box<str>,
-}
+Rank members and loose documents first, then external dependencies and
+finally the selected libraries. Choose the best matching owner of a
+shared physical site once. Keep the best 200 locations. A blank picker
+does not load libraries. Unqualified library matches require a name or
+prefix. The [embedded catalog](../crates/kagari-analyzer/src/library.rs)
+retains an outline per immutable file identity after its first successful
+query. Check the active profile on each request, including after a
+manifest or profile change. Only materialize selected locations, once
+per file per request. An editor can reorder the results.
 
-#[derive(Debug, Clone)]
-pub(crate) struct FileLexicalSummary {
-    pub(crate) revision: kagari_source::identity::Revision,
-    pub(crate) outline: Arc<[OutlineSymbol]>,
-    /// Sorted, deduplicated identifiers appearing in this file (lexer-only).
-    pub(crate) identifiers: Arc<[Box<str>]>,
-    /// Import/re-export alias edges used to expand lexical candidates soundly.
-    pub(crate) aliases: Arc<[AliasEdge]>,
-}
-
-/// Persistent immutable index updated per-file on edit (Copy-on-Write / structural sharing).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct LexicalIndex {
-    files: BTreeMap<FileId, Arc<FileLexicalSummary>>,
-    /// Inverted index: identifier -> sorted FileIds mentioning that token.
-    postings: HashMap<Box<str>, Arc<[FileId]>>,
-    /// Reverse alias graph: target_name -> local alias names introduced anywhere.
-    alias_names: HashMap<Box<str>, Arc<[Box<str>]>>,
-}
-```
+Search includes private and recovered declarations even while semantic
+analysis is pending. A result does not establish visibility or a legal
+import spelling. Before following a semantic reference or making an
+edit, verify the symbol in the relevant consumer views.
 
 - **Soundness rule — may over-select, must NEVER under-select:**
   1. **Workspace-wide consumer-selection expansion (critical for `app → lib`):**

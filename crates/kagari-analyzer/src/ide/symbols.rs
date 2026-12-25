@@ -10,6 +10,7 @@ use kagari_syntax::{
         borrow::{Ast, AstNode},
         misc::{GenericParamList, ParamList},
         ty::TypeSyntax,
+        views::TypeView,
         visit::NodeRef,
     },
     parser::{Parse, ParseOptions, parse},
@@ -48,6 +49,8 @@ pub struct Symbol {
     pub range: Span,
     /// Declared name, or the target type for an impl; contained by `range`.
     pub selection_range: Span,
+    /// Authored receiver path, without generic arguments, for impl members.
+    pub(crate) receiver_path: Box<[Span]>,
     pub children: Vec<Symbol>,
 }
 
@@ -139,6 +142,7 @@ fn declaration(
         NodeRef::NativeTypeDef(_) => SymbolKind::NativeType,
         _ => return Ok(None),
     };
+    let mut receiver_path = Box::default();
     let (name, selection_range) = match node {
         NodeRef::ImplBlock(implementation) => {
             let Some(target) = implementation.target_type() else {
@@ -147,6 +151,7 @@ fn declaration(
             if target.source_text().is_empty() {
                 return Ok(None);
             }
+            receiver_path = receiver(target).unwrap_or_default();
             let mut header = String::from("impl ");
             if let Some(trait_ref) = implementation.trait_ref() {
                 append(&mut header, trait_ref.into(), cancel)?;
@@ -175,10 +180,23 @@ fn declaration(
                 kind,
                 range,
                 selection_range,
+                receiver_path,
                 children: Vec::new(),
             },
         ),
     )
+}
+
+fn receiver(mut ty: Ast<'_, TypeSyntax>) -> Option<Box<[Span]>> {
+    let path = loop {
+        match ty.view() {
+            TypeView::Named(path) => break path,
+            TypeView::Applied(applied) => break applied.path()?,
+            TypeView::Grouped(group) => ty = group.ty()?,
+            _ => return None,
+        }
+    };
+    Some(path.segments().map(|name| name.body_span()).collect())
 }
 
 fn detail(node: NodeRef<'_>, cancel: &CancellationToken) -> Result<Option<String>, Cancelled> {

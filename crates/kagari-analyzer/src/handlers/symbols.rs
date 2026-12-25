@@ -107,7 +107,7 @@ pub(super) fn module_label(
     let package = roots
         .iter()
         .flat_map(|root| root.authored_modules(file))
-        .find_map(|(name, owner)| (owner.package() == module.package()).then_some(name))
+        .find_map(|(name, owner, _)| (owner.package() == module.package()).then_some(name))
         .or_else(|| library::package_alias(file, module.package()));
     let mut parts = package.into_iter().chain(module.segments());
     let mut label = parts.next()?.to_owned();

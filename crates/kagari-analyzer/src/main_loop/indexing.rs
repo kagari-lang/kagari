@@ -4,6 +4,7 @@ use crate::{
     handlers::workspace_symbols::WorkspaceSymbolWork,
     main_loop::{Event, MainLoop, discovery::DiscoveryState},
     scheduler::Pool,
+    state::ContextKey,
 };
 use kagari_analyzer::lexical_index::LexicalIndex;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -140,6 +141,10 @@ impl MainLoop<'_> {
             index: index.clone(),
             roots,
             open: self.text.open.keys().copied().collect(),
+            rootless: self
+                .contexts
+                .get(&ContextKey::Rootless)
+                .is_some_and(|slot| !slot.files.is_empty()),
         }))
     }
 }

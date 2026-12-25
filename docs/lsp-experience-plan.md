@@ -1,7 +1,7 @@
 # Kagari LSP authoring and reading experience (LSP10–LSP18)
 
 **In progress.** LSP10 through LSP17 have completed independent review.
-LSP18 continues with qualified workspace search and navigation. The first milestone is a complete
+LSP18 continues with cross-package call and type navigation. The first milestone is a complete
 edit in Zed. Type `fe`, add `t`, accept `fetch_user`, fill the argument and
 follow the call to its definition. Preserve accurate diagnostics and the
 same final source when repeating this in VS Code.
@@ -934,6 +934,37 @@ previous misses). All 72 distinct or invalid URIs and eight stale items
 were rejected. Eight focused library and 14 distinct binary tests passed
 with formatting, structure, workspace Clippy and diff checks. CI remains
 pending.
+
+**LSP18 · Qualified workspace search.** The pinned rust-analyzer
+[symbol search](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-db/src/symbol_index.rs#L224-L288)
+restricts a path to modules and separates library indexes. Kagari also
+returns declarations during recovery with semantic builds held. Use
+actual package membership, dependency aliases and module bindings from
+discovery plus the existing outline. Keep private entries. Do not expand
+imports or arbitrary re-export routes in this syntax query. Verify
+identity before acting on references or edits. Index only selected
+immutable library outlines on demand. The first version matched
+`rmenu` to a distant `VecDeque` impl. Require a prefix for unqualified
+library names. Keep subsequences in project files.
+
+Review found that `ToolKit` and `toolkit` differed and two unrelated
+`impl Item` receivers lost their qualifiers. Match all equivalent alias
+bindings and preserve the authored receiver path including relative
+prefixes. The independent rerun exercised 308 requests including shared
+owners, changed manifests, restricted profiles, UTF-16 and the 200-slot
+boundary. VS Code selected the right method by qualified path. Its command
+reordered the broad `len` response even though the two project items
+arrived first. The receiver fixture passed format and check. The combined
+focused set passed (three library and thirteen binary tests), as did
+formatting, structure, workspace Clippy and diff checks. CI is pending.
+
+Using the machine and toolchain below, optimized dev, default features,
+default build parallelism, one check thread and zero debounce, two warmups
+then 20 stdio samples on the 1,500-file workload gave warm p95 1.39 ms
+for `p05::part_092::acu` (one result), 1.84 ms for `part_092::` (12),
+and 8.75 ms for `len` (21 including libraries). `accumulate` returned 200
+before and after, with p95 3.41 and 4.20 ms. Disk caches were uncontrolled.
+Excluded generation, compilation, startup and editor display.
 
 ## Measurement baseline
 
