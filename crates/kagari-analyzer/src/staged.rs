@@ -79,6 +79,15 @@ pub(crate) fn body_at(
         };
         let full = module.item_site(local).full;
         if full.start <= offset && offset < full.end {
+            // The initializer owns the gap after its annotation, including
+            // '=' and parentheses outside a lowered or still missing root.
+            // The static's name and type remain in the declaration arena.
+            if let Item::Static(id) = local
+                && let Some(ty) = module.static_item(id).ty
+                && module.type_ref_span(ty).end <= offset
+            {
+                return Ok(Some(owner));
+            }
             return Ok(None);
         }
     }

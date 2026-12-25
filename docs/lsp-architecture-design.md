@@ -1206,6 +1206,10 @@ or signatures for headers. [ModuleView::body](../crates/kagari-sema/src/db/body.
 checks the selected owner with its prerequisites, which may include constants,
 runtime initializers and lexical ancestors. Reuse already checked facts for
 the same view. Keep whole-module checks for requests that need them.
+A local static's name and explicit type are header sites. Within the
+item, the initializer owns the gap after its annotation, including the
+`=` token and an empty expression. The static can see earlier statics
+and its own binding. It cannot capture an enclosing function parameter.
 
 [SourceSites](../crates/kagari-analyzer/src/sites.rs) borrows a lowering and
 walks its logical module. Share one lazy build within the request for that

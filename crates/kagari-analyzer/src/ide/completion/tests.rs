@@ -135,6 +135,7 @@ fn recovered_scopes_keep_the_declaration_visible_before_the_edit() {
         ("fn f(foo:i32) { if val bar = fo¦", "foo:i32"),
         ("fn f(foo:i32) { while val bar = fo¦", "foo:i32"),
         ("fn f(bar:i32) { static val foo:i32 = ¦ 0; }", "foo:i32"),
+        ("fn f(bar:i32) { static val foo:i32 = ¦", "foo:i32"),
         ("fn f(foo:i32) { static val seed:i32 = 0; ¦", "foo:i32"),
         ("fn f() { match Some(1) { Some(foo) if ¦", "foo)"),
         ("fn f() { match Some(1) { Some(foo) if fo¦", "foo)"),

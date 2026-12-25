@@ -1101,8 +1101,18 @@ reference suite (47 passed, one failure) exposed a separate regression.
 `cargo test --locked -p kagari-analyzer --lib recovered_scopes_keep_the_declaration_visible_before_the_edit`.
 In `static val foo:i32 = $0 0;`, LSP18's nested signature isolation at
 `b84f11346` classified the `=` anchor as part of a header, so completion
-lost `foo`. The typed prefix still works. Keep the signature boundary
-for navigation and restore the static's initializer scope at the gap.
+lost `foo`. Keep the header through the explicit type. Within the item,
+choose the static initializer after the type even when lowering omits
+outer parentheses or has no expression yet. Its existing capture barrier
+excludes outer parameters. The following statement still belongs to its
+original scope.
+
+The previously failing recovery test now passes, including a missing
+expression at EOF. Independent review recovered eleven missing completion
+sites. All 294 navigation and hover comparisons agreed, with another
+368 boundary checks. Two missing-type inputs retained their existing
+E0050 behavior. Four library and four protocol tests passed. Structure,
+workspace formatting, Clippy and diff checks passed.
 
 ## Measurement baseline
 
