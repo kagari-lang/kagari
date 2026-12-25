@@ -203,7 +203,13 @@ impl<'a> WorkspaceQueries<'a> {
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<Target>, AnalysisError> {
-        let Some(document) = self.physical.file(file) else {
+        // Embedded declarations can anchor a search without joining the
+        // editable document index. Only retained owners supply their text.
+        let Some(document) = self.physical.file(file).or_else(|| {
+            self.owners
+                .iter()
+                .find_map(|view| view.physical_sources().file(file))
+        }) else {
             return Ok(None);
         };
         let mut agreed: Option<Target> = None;

@@ -15,13 +15,16 @@ use lsp_types::{
     CompletionResponse, Diagnostic, DiagnosticSeverity, DidChangeConfigurationParams,
     DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
     DocumentFormattingParams, FileChangeType, FileEvent, FormattingOptions, GotoDefinitionResponse,
-    HoverParams, Location, NumberOrString, Position, Range, TextDocumentIdentifier,
-    TextDocumentPositionParams, TextEdit, Uri, WorkspaceFoldersChangeEvent,
+    HoverParams, Location, NumberOrString, Position, Range, ReferenceContext, ReferenceParams,
+    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri, WorkspaceFoldersChangeEvent,
     notification::{
         DidChangeConfiguration, DidChangeWatchedFiles, DidChangeWorkspaceFolders,
         DidCloseTextDocument,
     },
-    request::{CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest, Request},
+    request::{
+        CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest,
+        PrepareRenameRequest, References, Request,
+    },
 };
 use serde_json::{from_value, json};
 use std::{
@@ -877,6 +880,29 @@ fn library_locations_reopen_as_immutable_sources_and_navigate_again() {
     client.open(&tab, 1, &text);
     client.change(&tab, 2, "invalid edit");
     client.save(&tab);
+    let declaration = definition_at(&tab, location.range.start).text_document_position_params;
+    let uses = client
+        .roundtrip::<References>(ReferenceParams {
+            text_document_position: declaration.clone(),
+            context: ReferenceContext {
+                include_declaration: false,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap()
+        .unwrap();
+    let [usage] = uses.as_slice() else {
+        panic!("one caller in the open workspace: {uses:?}");
+    };
+    assert_eq!(usage.uri, uri);
+    assert_eq!(usage.range.start, caller.caret(0));
+    assert!(
+        client
+            .roundtrip::<PrepareRenameRequest>(declaration)
+            .unwrap()
+            .is_none()
+    );
     client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
         text_document: TextDocumentIdentifier::new(uri),
     });

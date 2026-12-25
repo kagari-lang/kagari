@@ -1,9 +1,10 @@
 //! LSP hierarchy items carry exact declaration and physical anchor identities.
 
 use crate::{
-    handlers::RequestInput,
-    language::{offset, range},
+    handlers::{RequestInput, symbols::module_label},
+    language::offset,
     library::document_uri,
+    protocol::source_name,
 };
 use kagari_analyzer::ide::hierarchy::{
     CallDirection, CallRelation, Hierarchy, HierarchyItem, HierarchyKind, TypeDirection, item,
@@ -218,13 +219,16 @@ impl Projection<'_, '_> {
             .request
             .workspace
             .ok_or("hierarchy request has no admitted workspace")?;
+        // Clients may escape a drive colon or other path bytes on the way
+        // back. Compare the same validated source keys used on didOpen.
+        let source = source_name(uri)?;
         for view in &workspace.views {
             let item = item(view, &definition, kind, cancel).map_err(|error| error.to_string())?;
             if let Some(item) = item
                 && item.selection == data.selection
-                && self
-                    .location(item.selection)
-                    .is_some_and(|location| &location.uri == uri && location.range == selected)
+                && let Some(location) = self.location(item.selection)
+                && location.range == selected
+                && source_name(&location.uri)? == source
             {
                 return Ok(Some(item));
             }
@@ -295,16 +299,7 @@ impl Projection<'_, '_> {
     }
 
     fn location(&self, site: FileSpan) -> Option<Location> {
-        if let Some(workspace) = self.request.workspace {
-            return workspace.location(site);
-        }
-        self.request.views.iter().find_map(|view| {
-            let file = view.source(site.file)?;
-            Some(Location::new(
-                document_uri(file)?,
-                range(file, file.local_range(site)?)?,
-            ))
-        })
+        self.request.workspace?.location(site)
     }
 
     fn coordinates(&self, item: &HierarchyItem) -> Option<ItemCoordinates> {
@@ -326,6 +321,11 @@ impl Projection<'_, '_> {
             range: full.range,
             selection: selection.range,
             kind,
+            detail: module_label(
+                &self.request.workspace?.graphs,
+                item.selection.file,
+                item.definition.module(),
+            ),
             data: to_value(ItemData::new(anchor, item)).ok()?,
         })
     }
@@ -336,7 +336,7 @@ impl Projection<'_, '_> {
             name: item.name.clone(),
             kind: item_site.kind,
             tags: None,
-            detail: Some(item.definition.module().to_string()),
+            detail: item_site.detail,
             uri: item_site.uri,
             range: item_site.range,
             selection_range: item_site.selection,
@@ -350,7 +350,7 @@ impl Projection<'_, '_> {
             name: item.name.clone(),
             kind: item_site.kind,
             tags: None,
-            detail: Some(item.definition.module().to_string()),
+            detail: item_site.detail,
             uri: item_site.uri,
             range: item_site.range,
             selection_range: item_site.selection,
@@ -374,6 +374,7 @@ struct ItemCoordinates {
     range: Range,
     selection: Range,
     kind: SymbolKind,
+    detail: Option<String>,
     data: Value,
 }
 

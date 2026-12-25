@@ -283,6 +283,15 @@ impl CommittedProjectGraph {
         self.graph.owners.get(&file).map_or(&[], Vec::as_slice)
     }
 
+    /// Manifest package name and physical module path for each direct owner.
+    /// A shared document can have a different binding in each package.
+    pub fn authored_modules(&self, file: FileId) -> impl Iterator<Item = (&str, &ModuleIdentity)> {
+        self.owners(file).iter().map(move |owner| {
+            let module = &self.graph.nodes[owner].files[&file];
+            (owner.family.name(), module)
+        })
+    }
+
     /// All available package contexts, including external local dependencies.
     pub fn selections(&self) -> impl Iterator<Item = &PackageSelection> {
         self.graph.nodes.keys()

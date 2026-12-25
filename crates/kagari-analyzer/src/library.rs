@@ -3,9 +3,10 @@
 
 use crate::protocol::source_uri;
 use blake3::Hasher;
-use kagari_core_source::packaged_modules;
+use kagari_base::identity::PackageId;
+use kagari_core_source::{LIBRARY as CORE, packaged_modules};
 use kagari_source::{identity::FileId, source::SourceFile, source_database::normalize_source_name};
-use kagari_std_source::profile::all_documents;
+use kagari_std_source::{LIBRARY as STD, profile::all_documents};
 use lsp_types::Uri;
 use std::{
     collections::BTreeMap,
@@ -63,6 +64,17 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 /// path, package spelling, or reserved URI alone cannot establish this.
 pub(crate) fn bundled(file: FileId) -> bool {
     CATALOG.paths.contains_key(&file)
+}
+
+pub(crate) fn package_alias(file: FileId, package: &PackageId) -> Option<&'static str> {
+    if !bundled(file) {
+        return None;
+    }
+    CORE.packages
+        .iter()
+        .chain(STD.packages)
+        .find(|source| source.id == package.as_str())
+        .and_then(|source| source.alias)
 }
 
 pub(crate) fn reserved(name: &str) -> bool {

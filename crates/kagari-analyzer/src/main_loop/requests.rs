@@ -403,6 +403,7 @@ impl MainLoop<'_> {
                             .values()
                             .map(|(_, view)| view.clone())
                             .collect(),
+                        false,
                     );
                     let lexical = self.world.lexical_index.clone();
                     self.submit_workspace(id, true, move |cancel| {
@@ -593,7 +594,8 @@ impl MainLoop<'_> {
                 });
                 inputs.module_files = Some(ModuleFiles::new(self.text.open_paths(), graphs));
             }
-            inputs.workspace = needs_workspace.then(|| self.workspace_inputs(consumers));
+            inputs.workspace = needs_workspace
+                .then(|| self.workspace_inputs(consumers, document.request.is_code_action()));
             Admission::Document(inputs)
         }
     }
@@ -606,7 +608,11 @@ impl MainLoop<'_> {
         }
     }
 
-    fn workspace_inputs(&self, views: Vec<Arc<ProjectView>>) -> WorkspaceInputs {
+    fn workspace_inputs(
+        &self,
+        views: Vec<Arc<ProjectView>>,
+        capture_versions: bool,
+    ) -> WorkspaceInputs {
         // A quick fix commonly touches only the open file. Check editability on
         // the worker for actual targets instead of walking all files on main.
         let graphs = self
@@ -615,12 +621,16 @@ impl MainLoop<'_> {
             .values()
             .filter_map(|root| root.graph.clone())
             .collect();
-        let versions = self
-            .text
-            .open
-            .iter()
-            .map(|(&id, document)| (id, document.version))
-            .collect();
+        // Only code actions replay edits against client document versions.
+        let versions = if capture_versions {
+            self.text
+                .open
+                .iter()
+                .map(|(&id, document)| (id, document.version))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         WorkspaceInputs {
             views,
             physical: self.world.sources.clone(),

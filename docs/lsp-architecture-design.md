@@ -1470,6 +1470,16 @@ hover and further navigation. Never read that copy as a project source, apply
 editor changes to it, or target it with formatting, rename or other edits.
 Do not include it in project discovery, save-triggered checks or publication.
 
+A [reference search](../crates/kagari-analyzer/src/ide/references.rs)
+can start on a library declaration. Resolve its identity in the retained
+owner's source snapshot and find project uses in the physical input index.
+Do not add library tabs to that editable index. A hierarchy item keeps its
+canonical declaration and physical selection, including the revision.
+On replay compare validated source keys and the current selection, since
+a client can re-encode a drive colon or filename. Display the manifest
+package or installed alias and module path. Omit synthetic package names.
+Only code actions need to capture the map of open document versions.
+
 [The rust-analyzer architecture](https://rust-analyzer.github.io/book/contributing/architecture.html)
 (living guide reviewed for LSP09) separates library roots from editable
 files. Kagari already owns the embedded text and has no required installed

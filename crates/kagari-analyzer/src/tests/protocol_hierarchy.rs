@@ -116,9 +116,27 @@ fn call_hierarchy_combines_consumer_calls_and_implicit_fn_dispatch() {
 
     let target = prepare_call(&mut client, location(&fixture.api_file, API, "target()"));
     assert_eq!(target.uri, fixture.api_file);
+    assert_eq!(target.detail.as_deref(), Some("api"));
     assert_eq!(target.kind, SymbolKind::FUNCTION);
+    let mut returned = target.clone();
+    returned.uri = fixture.app_file.clone();
+    assert!(
+        client
+            .roundtrip::<CallHierarchyIncomingCalls>(incoming(returned.clone()))
+            .unwrap()
+            .is_none()
+    );
+    // VS Code re-encodes file URIs. Use a filename escape to exercise the
+    // same identity check even on hosts without a drive letter.
+    returned.uri = target
+        .uri
+        .as_str()
+        .replace("root.kgr", "%72oot.kgr")
+        .parse()
+        .unwrap();
+    assert_ne!(returned.uri.as_str(), target.uri.as_str());
     let callers = client
-        .roundtrip::<CallHierarchyIncomingCalls>(incoming(target.clone()))
+        .roundtrip::<CallHierarchyIncomingCalls>(incoming(returned))
         .unwrap()
         .unwrap();
     let [caller] = callers.as_slice() else {
@@ -126,6 +144,7 @@ fn call_hierarchy_combines_consumer_calls_and_implicit_fn_dispatch() {
     };
     assert_eq!(caller.from.name, "real_caller");
     assert_eq!(caller.from.uri, fixture.app_file);
+    assert_eq!(caller.from.detail.as_deref(), Some("app"));
     let expected: Vec<_> = APP
         .match_indices("aliased()")
         .map(|(start, call)| Range::new(position(APP, start), position(APP, start + call.len())))
@@ -166,6 +185,7 @@ fn call_hierarchy_combines_consumer_calls_and_implicit_fn_dispatch() {
     };
     assert_eq!(edge.to.name, "call");
     assert_eq!(edge.to.kind, SymbolKind::METHOD);
+    assert_eq!(edge.to.detail.as_deref(), Some("core::ops"));
     assert_ne!(edge.to.uri, fixture.app_file);
     let from_site = prepare_call(&mut client, location(&fixture.app_file, APP, "f(21)"));
     assert_eq!(from_site.uri, edge.to.uri);
@@ -198,6 +218,7 @@ fn type_hierarchy_resolves_cross_package_subtraits_and_nominal_implementors() {
 
     let parent = prepare_type(&mut client, location(&fixture.api_file, API, "Parent {}"));
     assert_eq!(parent.uri, fixture.api_file);
+    assert_eq!(parent.detail.as_deref(), Some("api"));
     assert_eq!(parent.kind, SymbolKind::INTERFACE);
     let children = client
         .roundtrip::<TypeHierarchySubtypes>(TypeHierarchySubtypesParams {

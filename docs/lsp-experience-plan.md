@@ -911,6 +911,30 @@ passed (nine library and five binary), along with
 formatting, structure, workspace Clippy and diff checks. The malformed
 import fixture intentionally preserves recovery input. CI remains pending.
 
+**LSP18 · Library references and hierarchy identity.** The pinned
+[rust-analyzer URL adapter](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/rust-analyzer/src/global_state.rs#L977-L1003)
+looks up a VFS path. Kagari already validates and normalizes file URIs
+at open. A VS Code round trip changed `c:` to `c%3A`, so raw comparison
+lost all callers. Use the same source keys during hierarchy replay and
+keep selection, revision and declaration identity checks. The label comes
+from existing package owners or the embedded catalog. Only code actions
+copy document versions. Preparing a hierarchy needs the graph and the
+selected owners.
+
+The physical workspace excludes embedded sources. Starting references
+at a library declaration used to return no results, even after jumping
+there from a project use. Read that declaration in the retained owner
+view. Keep project uses, edits and permissions in the existing workspace
+model. VS Code followed `len` into `std::collections::sequence::vec`,
+showed both project references and callers and navigated back to the
+original cursor. Independent checks covered six library targets, cached
+and virtual URIs, alias rename, close and reopen and shared dependencies
+in both root orders. All 40 equivalent hierarchy URIs now worked (36
+previous misses). All 72 distinct or invalid URIs and eight stale items
+were rejected. Eight focused library and 14 distinct binary tests passed
+with formatting, structure, workspace Clippy and diff checks. CI remains
+pending.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,

@@ -328,13 +328,27 @@ impl DocumentRequest {
         )
     }
 
-    /// Code actions need physical edit targets, but only the input's owners vote on them.
+    pub(crate) fn is_code_action(&self) -> bool {
+        matches!(self, Self::CodeActions(..) | Self::ResolveAction(..))
+    }
+
+    /// Edit targets and hierarchy labels need the workspace graph. Only the
+    /// input's owners vote on actions and hierarchy root selection.
     pub(crate) fn needs_workspace_inputs(&self) -> bool {
-        self.needs_all_contexts() || matches!(self, Self::CodeActions(..) | Self::ResolveAction(..))
+        self.needs_all_contexts()
+            || self.is_code_action()
+            || matches!(
+                self,
+                Self::Semantic(
+                    SemanticRequest::PrepareCallHierarchy | SemanticRequest::PrepareTypeHierarchy,
+                    _
+                )
+            )
     }
 
     pub(crate) fn uses_lexical_index(&self) -> bool {
-        self.needs_workspace_inputs()
+        self.needs_all_contexts()
+            || self.is_code_action()
             || matches!(self, Self::Semantic(SemanticRequest::Completion, _))
     }
 

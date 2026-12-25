@@ -1,18 +1,22 @@
 //! LSP outline, folding, and selection adapters over a retained source snapshot.
 
-use crate::language;
-use kagari_analyzer::ide::{
-    structure::{self, Fold, FoldKind},
-    symbols::{self, Symbol, SymbolKind},
+use crate::{language, library};
+use kagari_analyzer::{
+    ide::{
+        structure::{self, Fold, FoldKind},
+        symbols::{self, Symbol, SymbolKind},
+    },
+    workspace::discovery::CommittedProjectGraph,
 };
-use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_source::source::SourceFile;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
+use kagari_source::{identity::FileId, source::SourceFile};
 use lsp_types::{
     DocumentSymbol, FoldingRange, FoldingRangeKind, Position, Range, SelectionRange,
     SymbolKind as LspKind,
 };
 use serde::Serialize;
 use serde_json::{Value, to_value};
+use std::sync::Arc;
 
 pub(crate) fn document_symbols(
     input: &SourceFile,
@@ -92,6 +96,26 @@ fn project_symbol(
         selection_range: project_range(input, symbol.selection_range)?,
         children: (!children.is_empty()).then_some(children),
     })
+}
+
+/// Separate client labels from canonical package IDs and synthetic file identities.
+pub(super) fn module_label(
+    roots: &[Arc<CommittedProjectGraph>],
+    file: FileId,
+    module: &ModuleIdentity,
+) -> Option<String> {
+    let package = roots
+        .iter()
+        .flat_map(|root| root.authored_modules(file))
+        .find_map(|(name, owner)| (owner.package() == module.package()).then_some(name))
+        .or_else(|| library::package_alias(file, module.package()));
+    let mut parts = package.into_iter().chain(module.segments());
+    let mut label = parts.next()?.to_owned();
+    for segment in parts {
+        label.push_str("::");
+        label.push_str(segment);
+    }
+    Some(label)
 }
 
 pub(super) fn symbol_kind(kind: SymbolKind) -> LspKind {
