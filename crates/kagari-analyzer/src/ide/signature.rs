@@ -154,7 +154,7 @@ pub(crate) fn argument_at(
     offset: usize,
     cancel: &CancellationToken,
 ) -> Result<Option<(Ty, Option<String>)>, AnalysisError> {
-    let call = syntax::call_at(expression, offset, cancel);
+    let call = syntax::call_at(expression, offset);
     cancel.check()?;
     let Some((_, call)) = call else {
         return Ok(None);

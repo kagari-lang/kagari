@@ -54,7 +54,7 @@ impl BodyChecker<'_> {
             }
         };
         let expected_result = if is_async {
-            expected_result.and_then(|ty| async_types::future_output(self.declarations, ty))
+            expected_result.and_then(|ty| self.declarations.future_output(ty))
         } else {
             expected_result
         };

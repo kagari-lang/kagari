@@ -78,6 +78,44 @@ fn completion_destinations_stop_at_unrelated_syntax_and_keep_missing_values() {
             Some(&boolean),
         ),
         ("fn a(x: i32) {} fn f() { a(unknown(¦)) }", None),
+        (
+            "fn a(x: i32, b: bool) {} fn f() { a(n¦!true) }",
+            Some(&integer),
+        ),
+        ("fn f() -> ((i32,i32),bool) { ((1,2), ¦) }", Some(&boolean)),
+        (
+            "fn f() -> fn() -> [(bool,i32)] { || [(true, n¦)] }",
+            Some(&integer),
+        ),
+        ("fn f() -> [bool] { [¦] }", Some(&boolean)),
+        ("fn f() -> [bool] { [true; n¦] }", None),
+        ("fn f() -> fn() -> bool { || ¦ }", Some(&boolean)),
+        (
+            "fn f() -> bool { val x = async { return n¦; }; true }",
+            None,
+        ),
+        (
+            "fn f() -> fn() -> bool { || { if true { return n¦; } false } }",
+            Some(&boolean),
+        ),
+        ("fn f() -> bool { (n¦, 1) }", None),
+        (
+            "fn f() -> (bool, bool, i32, bool) { (true, false 1, t¦) }",
+            Some(&boolean),
+        ),
+        ("fn f() -> bool { (ma¦).flag }", None),
+        ("fn f() -> [bool] { [¦.flag] }", None),
+        ("fn f() -> [bool] { [s.fl¦] }", Some(&boolean)),
+        ("fn f() -> [bool] { [(¦)] }", Some(&boolean)),
+        (
+            "fn f() -> fn() -> core::future::Future<bool> { async || t¦ }",
+            Some(&boolean),
+        ),
+        (
+            "fn f() -> core::future::Future<i32> { async { return n¦; } }",
+            Some(&integer),
+        ),
+        ("fn f() -> core::task::Task<bool> { async { t¦ } }", None),
     ] {
         let (before, after) = marked.split_once('¦').unwrap();
         assert_eq!(
@@ -90,6 +128,13 @@ fn completion_destinations_stop_at_unrelated_syntax_and_keep_missing_values() {
 
 #[test]
 fn field_values_use_the_applied_type_and_selected_field_name() {
+    let target = destination(
+        "fn take(pair:(i32,bool)) {} fn f() { take((1, t)); }",
+        "take((1, t",
+    )
+    .unwrap();
+    assert_eq!(target.ty, Ty::builtin(BuiltinType::Bool));
+    assert_eq!(target.name, None);
     for (text, anchor) in [
         (
             "struct S<T> { val x: T } fn f() { val s = S<bool> { x:  }; }",

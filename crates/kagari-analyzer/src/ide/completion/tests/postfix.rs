@@ -45,6 +45,14 @@ fn calls_preserve_existing_syntax_and_function_values_through_grouping() {
             false,
         ),
         ("fn work()->i32 { 1 } const C:i32 = wo¦;", "work", false),
+        ("fn f(cb:fn()) -> (fn(),bool) { (c¦,true) }", "cb", false),
+        ("fn f(cb:fn()) -> [fn()] { [c¦; 2] }", "cb", false),
+        (
+            "fn f(cb:fn()) -> fn() -> fn() { || { return c¦; } }",
+            "cb",
+            false,
+        ),
+        ("fn f(cb:fn()) { val g = || c¦; }", "cb", true),
         ("fn f(cb:fn()->bool) { if (c¦) {} }", "cb", true),
     ] {
         let list = complete(source);

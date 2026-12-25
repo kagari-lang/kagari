@@ -1177,6 +1177,38 @@ definition targets after insertion (17 before). A missing label just
 before a colon remains outside the recovered struct pattern in both
 builds. Track this separately from binding selection.
 
+**LSP13 · Callable components and argument slots.** In
+`val pair: (bool, fn(i32) -> i32) = (true, ide)`, accepting `identity`
+used to call it and introduce a type error. Walk up to a checked destination
+and project back through direct tuple and array elements, closure results
+and async blocks. An explicit return selects its nearest callable, as in
+rust-analyzer's [expected-type query](https://github.com/rust-lang/rust-analyzer/blob/35f0e07db01539ecb07d1e486982d025a309521f/crates/ide-completion/src/context/analysis.rs#L823-L846).
+Reuse Sema's `Future` identity check for async results. Receivers, repeat
+counts, missing contracts and mismatched types cannot inherit the result.
+Do not keep the outer parameter name for an inner component.
+
+[Syntax](../crates/kagari-syntax/src/ast/access/expr.rs) looks up slots
+in parser-ordered separators, including recovery anchors. Both signature
+help and argument completion use this lookup. Remove the analyzer's
+token materialization and second argument scan. When a comma is missing
+immediately after the edited word, its start still identifies the
+argument being replaced. The next insertion position can already belong
+to the next argument.
+
+The selected Sema callable suite initially failed at `callable.rs:425`.
+Since `f31bf05df`, `stop()` has an applied signature but `consume(stop())`
+retains only its selected declaration. Verify the declared parameter and
+result, both diverging expressions, the inner application and the missing
+outer application. Signature help still exposes the named parameters.
+No change to executable calls. Independent review confirmed the distinction.
+
+The focused set passed 12 syntax, eight Sema, 45 analyzer and 15
+protocol tests, plus structure, workspace formatting, Clippy and diff
+checks. Independent replay checked 172 protocol observations including
+async identities, UTF-16, empty receivers and adjacent arguments. A
+dangling path segment can still discard the containing expression. Check
+its grammar owner separately from destination projection.
+
 ## Measurement baseline
 
 On Windows 10, i7-10700F (16 logical processors), rustc 1.100.1 MSVC,

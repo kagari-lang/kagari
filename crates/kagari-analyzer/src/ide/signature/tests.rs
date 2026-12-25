@@ -58,6 +58,14 @@ fn nested_commas_and_trailing_trivia_select_the_outer_argument_slot() {
         .collect::<Vec<_>>();
     assert_eq!(labels, ["first: (i32, i32)", "flag: bool"]);
 
+    let missing = SOURCE.replacen("inner(a, b), true", "inner(a, b) true", 1);
+    assert_eq!(
+        signatures(&missing)(outer_slot - 1)
+            .unwrap()
+            .active_parameter,
+        1
+    );
+
     let inner_slot = call + "outer(inner(a, ".len();
     let complete = signatures(SOURCE);
     let signature = complete(inner_slot).unwrap();
@@ -69,6 +77,15 @@ fn nested_commas_and_trailing_trivia_select_the_outer_argument_slot() {
     // Keep the outer target valid: an unresolved inner callee must not pick it.
     let unresolved = SOURCE.replacen("outer(inner(a, b)", "outer(other(a, b)", 1);
     assert!(signatures(&unresolved)(inner_slot).is_none());
+}
+
+#[test]
+fn a_diverging_argument_keeps_the_named_declaration_visible() {
+    let source = SOURCE.replace("generic(1)", "inner(loop {}, 1)");
+    let cursor = source.find("inner(loop {}, ").unwrap() + "inner(loop {}, ".len();
+    let signature = signatures(&source)(cursor).unwrap();
+    assert_eq!(signature.active_parameter, 1);
+    assert_eq!(signature.label, "fn inner(a: i32, b: i32) -> (i32, i32)");
 }
 
 #[test]

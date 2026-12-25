@@ -105,8 +105,9 @@ pub struct ResolvedCall<R = ExprId, F = FunctionId> {
     pub receiver: Option<R>,
     /// Declaration parameter order; arguments may refer to an enclosing binder.
     pub type_arguments: Vec<Ty>,
-    /// Absent for incomplete calls, terminating callees and language helpers
-    /// whose operands are not an ordinary callable signature.
+    /// Can be absent for incomplete calls, terminating callees or language helpers.
+    /// For a named call like `consume(stop())` where `stop()` never returns,
+    /// the selection survives but only the inner call has an applied signature.
     pub signature: Option<AppliedCallSignature>,
 }
 

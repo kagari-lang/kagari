@@ -133,7 +133,12 @@ fn continued_lists_keep_recovery_positions_and_authored_token_order() {
 
 #[test]
 fn missing_list_elements_trailing_separators_and_skipped_input_remain_distinct() {
-    for text in ["fn f(){f(a,,b,)}", "fn f(){f(a @@@,b)}", "fn f(){f(a"] {
+    for text in [
+        "fn f(){f(a,,b,)}",
+        "fn f(){f(a b)}",
+        "fn f(){f(a @@@,b)}",
+        "fn f(){f(a",
+    ] {
         let parsed = parse(
             &SourceFile::new("arguments", text),
             ParseOptions::default(),
@@ -148,7 +153,15 @@ fn missing_list_elements_trailing_separators_and_skipped_input_remain_distinct()
         let ExprView::CallExpr(call) = function.body().unwrap().tail_expr().unwrap() else {
             panic!()
         };
+        let start = text.find('a').unwrap();
+        let (interior, first) = call.argument_slot(start).unwrap();
+        assert_eq!(first, 0);
+        assert_eq!(interior.start, start);
+        assert!(call.argument_slot(start - 1).is_none());
+        assert!(call.argument_slot(interior.end + 1).is_none());
         if text.contains(",,") {
+            assert_eq!(call.argument_slot(text.find('b').unwrap()).unwrap().1, 2);
+            assert_eq!(call.argument_slot(interior.end).unwrap().1, 3);
             let entries = &call.data().arguments.entries;
             assert_eq!(entries.len(), 3);
             assert!(matches!(entries[1].element, Required::Missing { .. }));
@@ -158,6 +171,9 @@ fn missing_list_elements_trailing_separators_and_skipped_input_remain_distinct()
                     .all(|entry| matches!(entry.separator, Some(Required::Present(_))))
             );
             assert_eq!(call.args().count(), 2);
+        } else if let Some(gap) = text.find(" b") {
+            assert_eq!(call.argument_slot(gap).unwrap().1, 0);
+            assert_eq!(call.argument_slot(gap + 1).unwrap().1, 1);
         } else if text.contains('@') {
             assert_eq!(call.args().count(), 2);
             let skipped = call.unexpected().collect::<Vec<_>>();
@@ -169,6 +185,7 @@ fn missing_list_elements_trailing_separators_and_skipped_input_remain_distinct()
         } else {
             assert!(
                 matches!(call.data().close, Required::Missing { at } if at as usize == text.len())
+                    && call.argument_slot(text.len()) == Some((interior, 0))
             );
         }
         assert_eq!(

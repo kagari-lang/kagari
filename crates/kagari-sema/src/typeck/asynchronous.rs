@@ -19,18 +19,21 @@ pub(super) fn future_type(
     }))
 }
 
-pub(super) fn future_output<'a>(declarations: &Declarations, ty: &'a Ty) -> Option<&'a Ty> {
-    storage_output(ty, |id| {
-        binding::matches(id, &binding::future_declaration())
-            && declarations.canonical_source_name(id).is_some()
-    })
-}
-
 impl Declarations {
+    /// Returns the result expected inside an async closure or block producing
+    /// the language's `Future<T>`. A task can be awaited but is never created
+    /// by either form.
+    pub fn future_output<'a>(&self, ty: &'a Ty) -> Option<&'a Ty> {
+        storage_output(ty, |id| {
+            binding::matches(id, &binding::future_declaration())
+                && self.canonical_source_name(id).is_some()
+        })
+    }
+
     /// Returns the completed type of a checked `Future<T>` or `Task<T>` in this scope.
     /// The caller determines whether the enclosing body permits suspension.
     pub fn await_output<'a>(&self, ty: &'a Ty) -> Option<&'a Ty> {
-        future_output(self, ty).or_else(|| {
+        self.future_output(ty).or_else(|| {
             storage_output(ty, |id| {
                 language_type(id, "kagari-core", "task", "Task")
                     && self.canonical_source_name(id).is_some()
