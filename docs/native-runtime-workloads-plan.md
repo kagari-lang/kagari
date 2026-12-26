@@ -23,14 +23,25 @@ to affected LLVM consumers within existing coverage.
 
 ## JIT performance priorities
 
+**Next research step.** Follow the [measurement-host protocol](#research-protocol-for-the-next-machine)
+before choosing a JIT or heap migration. No results from this study
+have been accepted yet.
+
 **Rechecked on the W6 collector, 2026-12-26.** The
 [post-GC comparisons](#post-gc-comparisons) cover JB1 with W3, JI1,
 JB2, JI3, NI08 with W5 and JI2, then JI4, in that order. See
 [integration](#post-gc-integration) for the combined change on one
-Mac. The Windows measurements below predate W6.
+Mac. The [Windows screen and Storage controls](#windows-awfy-and-the-redesign-decision)
+use W6 with the subsequent page fill change. The earlier Windows
+baseline below predates W6. Use the [whole-invocation model](#whole-invocation-awfy-work-model)
+to evaluate the [proposed native contract](#a-native-execution-contract-derived-from-observable-behavior)
+and its [remaining costs](#what-would-remain-relative-to-hotspot).
+Earlier isolated controls constrain the model but cannot supply additive savings.
 
-Each case must stay below 2.0× warmed JIT / HotSpot time on unchanged
-full AWFY. Use the median of paired ratios for this independent check.
+For NA07 and NA09 use the [wrapping run](../benchmarks/suites/awfy/README.md#hotspot-acceptance)
+against default HotSpot. Keep previous checked studies as mechanism and
+regression controls. Each case must stay below 2.0× warmed JIT / HotSpot
+time on unchanged full AWFY. Use the median of paired ratios for this independent check.
 The [scorecard](native-execution-architecture-design.md#scorecard) uses
 ratios of median process medians for the groups and suite. Target
 1.30× overall now and 1.20× longer term. Follow the [individual
@@ -1247,6 +1258,2010 @@ JIT cases also passed with cancellation enabled. Structure, formatting,
 workspace all-target Clippy and diff checks passed. Native LLVM and
 Windows AOT execution, cross-target code generation and the full test
 matrix remain for CI.
+
+### Windows AWFY and the redesign decision
+
+**Scope, 2026-12-26.** Assess the RS v2 proposal for a register ABI,
+broader inlining and a copying nursery against the
+[arithmetic-matched scorecard](native-execution-architecture-design.md#scorecard).
+Keep W6 and the current ABI as controls. Compare complete execution
+paths against the [same work model](#whole-invocation-awfy-work-model)
+before selecting an ABI, inlining or collector migration. No new roadmap
+phase starts here.
+
+**Windows baseline under the new scorecard, 2026-12-26.** Use `9f9559c18`
+with unrelated Sema and editor edits on Windows 11 x64 (26300),
+i9-12900K, Rust 1.101.0 MSVC, Cranelift 0.139.1 and Zulu 17.0.7+7 with
+`-Xss16m`. Reuse the same worker from
+`cargo build --release --locked -p kagari-bench --bin kagari-bench -p kagari-cli --bin kg`
+with default features and parallelism, fat LTO and a partially warm Cargo
+cache (273 s, SHA-256 prefix `92699b2ad2d9`). The official input list and
+ports are unchanged. Compile the 14 inputs serially once per policy,
+2.12 s off and 2.18 s on. All checked hashes matched the previous worker
+run and every wrapping artifact differed from its checked counterpart.
+Reuse cached Java classes (setup 0.31 s, digest prefix `d67eef0ef382`).
+
+**Primary timing.** Use the [full comparison](../benchmarks/suites/awfy/README.md#hotspot-acceptance)
+with four rounds, 30 warmups and 11 unbatched observations. Run fresh
+[driver processes](../benchmarks/tools/awfy.py#L218) serially with normal
+GC, eager JIT, default cancellation settings and no affinity. Alternate
+the first engine by case and round. Time warm execution only. Exclude
+setup, compilation, linking, JIT preparation and route probes. K denotes
+wrapping Kagari, J default HotSpot. All 112 processes passed the result
+checks and all 56 Kagari probes were full-native. System-wide utilization
+from CPU time deltas over worker lifetimes had a median of 17.2%
+(range 9.8–38.5%, from Windows `GetSystemTimes`). The machine was
+shared. These observations do not establish an isolated CPU cost.
+
+**Independent control.** A preceding window overlapped Rust compilation.
+We designated the entire second window as the primary run before it
+started. The first used the same products and sampling, adding C
+(checked) with the same worker. On even zero-based case indices use KJC, CJK, CKJ,
+JKC. Reverse each order on odd indices. All 168 processes passed and all
+112 Kagari probes were full-native.
+
+Times are median process medians in ms. The first five numeric columns
+come from the primary run. Divide K by J for group scoring. Use the
+median of within-round ratios and its range for the strict case gate.
+The final two columns are paired medians from the control, with the
+range for C/K. No control samples enter the primary score.
+
+| Case | K ms | J ms | K/J | Paired K/J (range) | Pairs ≥2× | Control K/J | Control C/K (range) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 28.538 | 20.679 | 1.380 | 1.364 (1.292–1.446) | 0/4 | 1.380 | 0.871 (0.810–0.911) |
+| Mandelbrot | 31.886 | 39.447 | 0.808 | 0.812 (0.765–0.821) | 0/4 | 0.858 | 0.980 (0.902–0.998) |
+| NBody | 14.936 | 9.958 | 1.500 | 1.507 (1.427–1.552) | 0/4 | 1.512 | 1.001 (0.914–1.090) |
+| Queens | 21.048 | 14.488 | 1.453 | 1.490 (1.180–1.737) | 0/4 | 1.562 | 0.983 (0.972–1.189) |
+| Permute | 18.965 | 13.139 | 1.443 | 1.446 (1.398–1.466) | 0/4 | 1.356 | 0.973 (0.955–1.306) |
+| List | 25.803 | 15.675 | 1.646 | 1.643 (1.244–1.671) | 0/4 | 1.590 | 0.855 (0.839–0.893) |
+| Towers | 21.635 | 15.875 | 1.363 | 1.368 (1.092–1.489) | 0/4 | 1.307 | 0.969 (0.795–1.085) |
+| Bounce | 17.474 | 10.062 | 1.737 | 1.696 (1.343–1.794) | 0/4 | 1.436 | 0.942 (0.893–0.976) |
+| Storage | 142.935 | 37.600 | 3.801 | 3.803 (3.548–4.176) | 4/4 | 4.105 | 1.020 (0.990–1.032) |
+| JSON | 136.075 | 48.891 | 2.783 | 2.786 (2.592–2.964) | 4/4 | 2.937 | 1.078 (0.942–1.306) |
+| Richards | 39.695 | 50.765 | 0.782 | 0.777 (0.764–0.787) | 0/4 | 0.800 | 1.005 (0.936–1.044) |
+| DeltaBlue | 27.995 | 10.468 | 2.674 | 2.689 (2.429–2.894) | 4/4 | 2.873 | 1.229 (1.053–1.660) |
+| CD | 58.996 | 23.373 | 2.524 | 2.535 (2.418–2.592) | 4/4 | 2.884 | 0.818 (0.571–0.942) |
+| Havlak | 175.637 | 27.469 | 6.394 | 6.124 (5.216–8.521) | 4/4 | 6.219 | 0.960 (0.839–1.226) |
+
+**Verdict.** The primary wrapping score is **1.834× overall, 1.551×
+micro and 2.481× macro**. All three exceed NA07 and the suite misses
+NA09. The median paired case ratio is 1.575×. Havlak is worst at 6.124×.
+The same five cases miss in every round. Dropping each round in turn
+gives overall scores of 1.804× to 1.870× with the same five misses.
+This measures sensitivity to the observed rounds, not a confidence
+interval. The 112 primary workers took 203.85 s including warmup and
+setup inside each process. The 168 control workers took 442.61 s.
+
+In the control window the wrapping score was 1.805× overall, 1.532×
+micro and 2.425× macro. The overall score ranged from 1.754× to 1.848×
+when omitting any one round, with the same five misses. The checked
+build with the same control Java denominators gave 1.767× overall.
+The geometric mean of within-case paired C/K medians was 0.973×.
+These are different statistics. The direction varies by case. The
+control does not justify a uniform time credit for removing overflow
+traps. The earlier 1.864× checked Windows screen used different processes
+and load. Do not treat the difference as a speedup. Keep the
+[Mac](#post-gc-integration) and source variants outside this baseline.
+
+Even granting Storage and Havlak parity with Java while holding the
+other twelve ratios fixed leaves **1.460× overall**. The proposed 1.13×
+projection now agrees on the arithmetic setting. Its assumed costs and
+cross-platform inputs still need independent evidence. Use the
+[joint constraints](#closing-the-work-and-time-budgets) below.
+
+#### Storage call placement on Windows
+
+This earlier checked control uses the same Release worker and [Storage](../benchmarks/suites/awfy/micro/storage.kgr)
+with Random and `main` calling `run(1000)`. Compile all six controls with
+`kg compile --single-file --strip-debug --overflow-checks on`. Source
+compilation took 0.10–2.18 s per process, excluded from timing. In the
+recursive function, substitute the child body zero, one or two times
+using fresh locals. Evaluate the next depth once and keep the increment,
+leaf draw, fresh arrays and ordered stores. Independently, either call
+the builder at depth seven or build the root in `benchmark` and call
+the builder at depth six for its four children. Each run checks 5,461
+visits per tree. In separate VM counts with `run(1)` and
+`kagari-bench --overflow-checks=on awfy count full 0 0 0 false storage 0 FILE`,
+all six executed 4,096 reference repeats, 1,365 parent array constructions
+and 5,460 reference stores. Builder calls below include the initial calls from
+`benchmark`. Subtract 4,096 draws plus one call each to `run`, `benchmark`,
+`Random::new` and `verify_result` from each one-tree `CallDirect` count.
+These are source and bytecode counts. Native call survival, register
+pressure and collection timing can all differ.
+
+Pin to logical CPU 6, reuse the KBCs and run
+`kagari-bench --overflow-checks=on awfy jit full 3 5 0 true storage 0 FILE`.
+Use six rounds in table order indexed from zero, adding offsets
+`0, 1, -1, 2, -2, 3` to the round modulo six. All 36 probes were
+full-native. Compare process medians within each round against row zero.
+
+| Levels per builder call | Root in benchmark | Builder calls/tree | Median ms | Paired change % (range) |
+| ---: | :---: | ---: | ---: | ---: |
+| 1 | No | 5,461 | 147.606 | baseline |
+| 1 | Yes | 5,460 | 148.396 | +0.76 (−4.05 to +2.82) |
+| 2 | No | 4,369 | 143.418 | −3.41 (−5.65 to +0.36) |
+| 2 | Yes | 1,092 | 134.019 | −8.90 (−13.58 to −7.60) |
+| 3 | No | 4,161 | 141.475 | −4.34 (−7.28 to −3.06) |
+| 3 | Yes | 260 | 129.089 | −12.50 (−17.67 to −8.65) |
+
+At three levels per call, starting at the root still calls the builder
+for all 4,096 leaves. Moving the root out leaves 4 + 256 calls and
+executes the leaf inside its parent. That version made about 95% fewer
+builder calls than the original and took about 13% less time. A fixed
+expansion depth alone cannot promise either saving. Keep these edits out of AWFY.
+The unedited CLI and suite artifacts differed in bytes. Four alternating
+pairs under the pinned settings gave 145.66 vs 146.90 ms, CLI change
+−0.76% (−3.06 to +1.32%). Keep both separate from the unpinned screen.
+
+#### Whole-invocation AWFY work model
+
+**Decision rule.** Compare complete designs on the same wrapping workload
+before selecting a migration. The RS labels below identify design
+hypotheses within the existing plan. Apply the model independently
+per platform. Freeze the [inputs](../benchmarks/suites/awfy/cases.csv),
+results, runtime limits, selection history, cancellation policy and the
+observation window. Keep source verification, code generation,
+installation, first entry, reload and retained
+memory outside warmed execution. Report affected bodies, emitted bytes,
+map bytes and compilation time separately. A larger inlined body pays for
+its code even if a cold branch never executes.
+
+**Common input.** Derive an ordered graph of semantic actions from both
+ports. Match visits, values, data dependencies, branch outcomes, object
+identities, stores and last uses. Record extra work in either port, such as
+Java lambdas and Kagari index conversions. Keep allocation *requests* in
+the graph even when a lowering can discharge them without materialization.
+An AWFY result alone cannot establish the graph. Storage checks visits
+without checking the shape or contents of the tree.
+
+```text
+G[b,r,0] = lower(actions for port r of input b, implementation[r])
+G[b,K,s] = transform[s](G[b,K,s-1])     H uses its own warmed compiled bodies
+(x[i+1], w[i]) = execute(G, x[i], next operation selected by x[i])
+W[b,r,s] = sum_i w[i]                   one vector over the whole window
+gap[b,s,k] = W[b,K,s,k] - W[b,H,0,k]    only for like units and scope
+```
+
+Here `b` is an input, `r` is Kagari or HotSpot and `s` is a cumulative
+design. Carry stack, live values, heap, allocation credit, remembered set
+and GC phase between events. Carry state across repetitions just as the
+worker does. Compute a hit or miss at its actual depth, length and heap
+position. A histogram of depths multiplied by an average miss rate loses
+this dependence. Recompute placement, liveness, layout and subsequent
+events after any change. A materialized object can move a later collection
+into a different tree. Deleting a call can extend a caller's live range.
+
+| Stage of execution | Count for each complete design, in execution order |
+| --- | --- |
+| Body and checks | Weight each final machine block by its visits. Separate useful loads, stores and arithmetic, retained checks and polls, guard failures and spills. Compare selected code versions on both sides. |
+| Call and return | Count surviving edges by target, argument and result moves, initialization, PC stores and actual returns. Charge the callee body to its own blocks. Inlining preserves logical depth, faults and call selection. |
+| Allocation and fill | Partition requests into eliminated, inline success, helper success, slow success and failure. Count attempted probes separately. Each success that materializes an object charges one layout and initializes it once. Separate useful bytes, padding, metadata, fills and copies. |
+| Mutation | For each committed reference store, use actual parent and child generation and mark phase. Distinguish barrier checks, first dirties, repeated writes, card bytes and enqueues. Count overwrites separately from initial fill. |
+| Transfer and recovery | At each exposure, publish exactly the pending suffix, then mark it exposed. Sum newly exposed depths. Finish only frames that require it. Price map stores on paths that execute them, scans at stops and reconstruction on actual exits. |
+| Collection | At each trigger follow live roots and remembered edges in the current graph. Count roots, scanned slots, unique live objects, copied and promoted bytes, page visits, old marking and frees. Update ages, relocated aliases, charges and debt before resuming. |
+
+These are different views of one execution. For instruction totals give
+each executed instruction exactly one owner, including paths through
+helpers, failures and GC. Never add events, bytes or inclusive samples
+to instructions. Compare each resource per invocation and per shared
+action. Show absolute extras for a zero reference and `unknown` for
+missing evidence. Distinguish a source count, a derived scenario, an
+observed count and a fitted cost. Do not replace an unknown with zero
+or a fixed percentage of HotSpot.
+
+For a concrete lowering use a row per executed machine block and incoming
+state class `j`. Let `v[j]` be its visits, `a[j,k]` its exclusive work
+in resource `k` and `m[j]` the number of instructions executed through
+the taken exit. Then `W[k] = sum(v[j] × a[j,k])` and
+`I = sum(v[j] × m[j])`. Split blocks at exits and account for helper
+bodies separately. Every block's visits must equal incoming edge counts
+plus external entries and its outgoing edges plus terminations. Require
+the same flow balance for allocation requests and committed results.
+Use joint counts, for example `visits[leaf, length, grant miss, depth]`.
+Two sites may share a row only while their work and successors agree.
+This permits analytic recurrence, ordered replay or measurement of the
+same quantities without a new production counter on every instruction.
+
+**Windows observations.** Use the [primary run](#windows-awfy-and-the-redesign-decision)
+environment, cached wrapping inputs and default concurrency. In a separate diagnostic
+build use `cargo build --locked --profile profiling -p kagari-bench --bin kagari-bench --features jit-dump,gc-stats`
+(444 s with a partially warm build cache, binary SHA-256 prefix
+`b6458300273f`). Run one fresh process per full case per engine serially.
+Set `KAGARI_JIT_METRICS=1` and run
+`kagari-bench --overflow-checks=off awfy jit full 40 1 0 true CASE 0 FILE`.
+Discard the separate route probe and the first 30 invocations. The worker
+allows one unbatched sample, so take the last ten warmups plus that sample
+from the [counters](../crates/kagari-runtime/src/jit_metrics.rs#L257).
+All 14 probes ran full-native and all results passed.
+
+On HotSpot use `java -Xss16m` with the cached upstream classes. Create the
+benchmark and MXBeans once. Call and check `innerBenchmarkLoop(size)`
+41 times. Save [current thread allocated byte](https://docs.oracle.com/en/java/javase/17/docs/api/jdk.management/com/sun/management/ThreadMXBean.html)
+deltas around each call in a preallocated array. Difference the G1 young
+and old [collection counts](https://docs.oracle.com/en/java/javase/17/docs/api/java.management/java/lang/management/GarbageCollectorMXBean.html)
+around calls 31–41. Print only after the window. Neither diagnostic supplies
+elapsed scores.
+
+All columns are rounded means per invocation except **GC**, which gives
+whole-window Kagari commits / G1 young collections. G1 reported zero old
+collections throughout. Collector definitions, available memory and
+concurrency differ. Compare frequency separately from pause and CPU work.
+Kagari bytes are charged storage, Java bytes approximate calling-thread
+allocation. Neither measures bus traffic. Private entries exclude outer
+entries. Chains count publications of pending chains, frames count their
+members. Finishes matched published frames here. Scans count traced edge
+slots. Only Java bytes and G1 counts are observed on the Java side here.
+
+| Case | K private | K chains | K frames | K objects | K bytes | Java bytes | GC over 11 | K scans |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 3,001 | 3,000 | 3,001 | 3,000 | 15,024,000 | 15,077,958 | 88 / 0 | 0 |
+| Mandelbrot | 1 | 0 | 0 | 0 | 0 | 0 | 0 / 0 | 0 |
+| NBody | 14 | 0 | 0 | 7 | 384 | 416 | 0 / 0 | 0 |
+| Queens | 1,141,001 | 10,001 | 11,001 | 40,005 | 1,280,112 | 1,360,000 | 8 / 1 | 5 |
+| Permute | 3,621,001 | 1,001 | 1,001 | 1,002 | 32,048 | 56,000 | 0 / 0 | 0 |
+| List | 4,296,001 | 57 | 822 | 46,501 | 1,488,016 | 1,116,000 | 9 / 0 | 7 |
+| Towers | 4,915,801 | 1 | 2 | 9,002 | 288,048 | 230,400 | 1 / 0 | 4 |
+| Bounce | 153,001 | 1,541 | 1,716 | 153,000 | 8,448,000 | 5,496,000 | 50 / 0 | 0 |
+| Storage | 5,463,001 | 23,848 | 83,152 | 5,462,001 | 346,432,016 | 213,672,000 | 2,044 / 3 | 4,896,158 |
+| JSON | 6,774,401 | 257,963 | 583,296 | 1,606,100 | 40,936,000 | 151,322,400 | 241 / 2 | 337,998 |
+| Richards | 6,580,701 | 301 | 402 | 3,600 | 176,000 | 115,200 | 1 / 0 | 3 |
+| DeltaBlue | 2,076,627 | 2,383 | 4,684 | 780,388 | 25,299,464 | 13,010,176 | 92 / 0 | 1,177,557 |
+| CD | 6,322,800 | 7,463 | 38,575 | 2,511,577 | 91,382,096 | 78,499,408 | 538 / 2 | 481,891 |
+| Havlak | 11,854,598 | 22,970 | 220,000 | 6,123,522 | 253,559,784 | 154,157,464 | 724 / 2 | 7,975,384 |
+
+Private entries, object counts and charged bytes were constant within
+each case. Java bytes varied within Sieve (15,048,000–15,096,000).
+A previous Java window gave 12,338,088 B for DeltaBlue and
+157,250,488 B for Havlak. Keep process variation visible. The Kagari
+non-time counters above, including each invocation's allocation,
+publication and scanning totals, matched the earlier checked diagnostic
+window on the same worker. Changing the arithmetic policy changes the
+emitted code but leaves these particular event counts intact. Richards
+has more private entries than Storage and beats Java. JSON charges far
+fewer bytes than Java yet misses the time gate. NBody has 14 private
+entries and no collection. Account for work inside surviving loops.
+
+**From Compact to machine work.** Run the same wrapping artifacts through
+`kagari-bench --overflow-checks=off awfy count full 0 0 0 false CASE 0 FILE`
+once each. The [VM observer](../benchmarks/src/profile.rs#L51) checks the
+result and counts executed opcodes. Under script calls sum `CallDirect`
+and `CallClosure` here. Compare `CallNative` with actual JIT helper entries
+for that opcode. Outer counts include entry through Runtime, separately
+from private entries above. For both policies, set `KAGARI_JIT_DUMP` to
+a fresh directory per case on the diagnostic worker with metrics enabled.
+Use the wrapping window above and one probed checked sample with zero
+warmups. Verify the projected overflow mode, then sum the byte lengths
+of all [finalized definitions](../benchmarks/README.md#inspect-jit-code).
+Text sizes include instrumentation and cold code and exclude alignment
+between definitions. They do not measure dynamic instruction counts.
+
+| Case | VM opcodes | VM script calls | VM Native calls | JIT Native helpers | JIT outer | Text B off | Text B on |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 313,212,009 | 9,001 | 0 | 0 | 1 | 6,508 | 6,596 |
+| Mandelbrot | 129,277,230 | 3 | 0 | 0 | 1 | 5,449 | 5,681 |
+| NBody | 196,000,752 | 250,016 | 9,250,037 | 0 | 1 | 30,973 | 31,312 |
+| Queens | 192,393,018 | 12,082,001 | 0 | 0 | 1 | 16,478 | 17,222 |
+| Permute | 221,251,013 | 18,740,001 | 0 | 0 | 1 | 11,608 | 11,832 |
+| List | 348,852,011 | 8,511,001 | 0 | 0 | 1 | 23,246 | 23,638 |
+| Towers | 282,526,213 | 19,668,601 | 0 | 0 | 1 | 20,820 | 21,313 |
+| Bounce | 235,141,509 | 10,393,501 | 1,500 | 0 | 1 | 87,816 | 90,880 |
+| Storage | 180,228,011 | 9,560,001 | 0 | 0 | 1 | 12,692 | 13,219 |
+| JSON | 141,955,234 | 6,895,002 | 7,172,600 | 241,898 | 1 | 247,289 | 249,410 |
+| Richards | 445,197,508 | 24,074,701 | 0 | 0 | 1 | 50,424 | 50,961 |
+| DeltaBlue | 93,035,662 | 7,634,094 | 2,929,467 | 311 | 1 | 233,168 | 235,911 |
+| CD | 366,043,357 | 26,428,623 | 1,432,319 | 3,142 | 1 | 306,094 | 308,122 |
+| Havlak | 366,459,714 | 28,797,037 | 19,894,977 | 8,310 | 3,340 | 265,573 | 268,433 |
+
+The counts cross-check the shared action graph below. For example,
+Sieve's 14,997,000 `ArrayGetScalar` and 33,207,000 `ArraySetScalar` and
+Queens' 14,520,000 and 7,670,000 match the independent derivations.
+NBody has 18,750,003 field writes including the three momentum adjustments.
+Its 9,250,037 Native opcodes leave no normal `CallNative` helper entries.
+Its 250,016 direct calls leave 14 private entries. Optimizing generic
+transfer on each source call would overstate the work available to remove.
+For Havlak, 3,302 direct and 37 closure helper entries plus the initial
+entry account for 3,340 outer entries. Preserve the distinction between
+a checked fallback route and interpreted execution.
+
+**Cross-stage accounting.** For a fixed exposure sequence let `E` count
+entries through the generic opcode helper and `h` the number redirected
+to successful non-exposing A1 paths. For a redesigned graph the resulting
+count is `E − h + d`, where `d` includes changed refill, failure and other
+transfer paths. Under unchanged successful control flow each remaining
+helper entry can publish at most one pending chain. Recompute exposed
+*frames* at each actual entry, including those now first exposed later.
+
+- JSON averages 258,800 opcode helper entries. The two slice sites
+  contribute 173,900 and 66,900. The scalar repeat contributes 15,700.
+  If all three sites hit and other paths stay fixed, about 2,300 helper
+  entries remain. The 240,800 wide slices still require their results.
+  Measure `d` and the new depth sequence before estimating B3 work.
+- Queens has 40,004 helper entries. The same optimistic A1 calculation
+  leaves four. Its 10,001 chains and 11,001 frames cannot be subtracted
+  a second time at B3. The 1.13M logical recursive solver entries persist.
+- Permute demonstrates why depth alone fails as a B4 budget. The input
+  gives 8.66M logical visits, including 5.04M base cases. The 3,621,001
+  private entries for the entire invocation already exclude most of
+  the source calls. A plain two-level expansion with 5.923M entries
+  would reintroduce work if it discarded the existing base-case path.
+- For C1 split allocation by size and eligibility *after* A3 and B4.
+  Even Sieve's 15.024 MB of charges and 88 collections per window had
+  zero traced edges. A collector targeting only tracing cannot explain
+  this case. Price reservation, fill, scanning and old work separately.
+
+#### Shared work on the new baseline
+
+Use a comparable logical action in each of the [Kagari ports](../benchmarks/suites/awfy)
+and [pinned Java programs](../benchmarks/upstream/awfy/java) before
+examining the implementation overhead. These counts describe a single
+full invocation. Derive them from the unchanged loops or replay the
+input in order, using the result oracle to check the replay. The same
+algorithm can have different index widths, temporary carriers and GC
+barriers. A logical write need not become a machine store. None of
+these counts implies a fixed number of cycles.
+
+| Input | Work on both sides | Consequence for the stage model |
+| --- | --- | --- |
+| Sieve | 3,000 arrays of 5,000 flags. Test 14,997,000 candidates. For each of 669 primes `p` mark `floor(5000/p) − 1` multiples per sieve, or 33,207,000 writes. | A1 can change allocation and fill. A2 must still account for marking and bounds in the surviving loops. |
+| Mandelbrot | 250,000 pixels. Replay the early exits through iteration 50 for 8,195,047 iterations and checksum 3,233,055. | Pure loop control. No object, GC or activation savings per pixel. |
+| NBody | In 250,000 steps, five bodies give 2,500,000 pairs, 15M velocity updates and 3.75M position updates, then one energy pass. | Check repeated field and mass loads and floating-point order in A2. Calls per step must be counted after expansion. |
+| Queens | 10,000 solves, 1.13M logical solver entries and 14.52M availability reads. | Recompute the nonuniform search tree below after B4. |
+| Permute | At depth `d` descend into `7 − d` children until depth 6. Per permutation the levels have `1,7,42,210,840,2520,5040` entries and there are 10,078 swaps. | Across 1,000 repetitions B4 grouping from the root in pairs still enters 5.923M groups. Moving the root outside leaves 2.737M. Do not replace a better existing expansion. |
+| List | Start from lengths 15, 10 and 6. Replay `tak` on lengths, counting `min(x,y)` paired advances per call. Per iteration 2,809 visits produce 18,050 pairs. | In 1,500 iterations 4,213,500 visits require 54.15M logical next-field reads in the comparison loop alone. Inlining changes call overhead and access reuse. |
+| Towers | 600 runs × 8,191 moves. Each move pops and pushes one disk with four reference assignments, or 19,658,400 assignments before optimization, excluding setup. | Recompute which stores and barriers remain after A2 and B4, then run C1 with the new edge sequence. |
+| Bounce | 7.5M ball updates, 15M axis decisions and 2,139,000 clamped axes. | Retain the clamp distribution at control-flow merges. |
+| Storage | 1,000 complete trees with 4,096,000 draws and 5,460,000 child commits. | Use the [ordered replay](#storage-from-source-to-collection) through every stage. |
+| JSON | 100 parses of the RAP document. Each covers 601 keys, 1,355 string values and 715 numbers. | Preserve text, escapes and number boundaries. The Kagari slice and publication counts depend on its representation. |
+| Richards | 100 schedules with 2,324,600 queued packets and 929,700 holds in total. | Guard against regressions from B2–B4 even with many surviving calls. |
+| DeltaBlue | Build 12,000 chain links, run 100 assignments, then construct 12,000 projection pairs and perform four changes. | A3 and B4 must preserve ordered endpoints and propagation. Charge the actual materialized closures once. |
+| CD | 200 frames × 250 aircraft and 10,830 detected collisions. | Keep the red-black tree and shared vectors. Distinguish insertion attempts from collision count and escaping results. |
+| Havlak | 1,500 small and 51 full traversals, including 265,863 full-pass node positions. | Price per-pass storage and surviving graph edges separately. The old-space lower bound below applies even with zero promotion. |
+
+In Permute, List, Towers and Queens, let `N[d]` count logical visits
+at depth `d`. If a call covers `s` levels and starts at depth `r`, sum
+`N[r + j × s]` over valid depths. The formula assumes complete expansion
+at the selected sites. Count residual calls on missed guards separately.
+For two-level bodies starting at the root this yields 1,987,500 `tak`
+entries, 3,276,600 `move_disks` entries and 530,000 `place_queen` entries.
+A three-level body gives 1,465,500, 2,808,600 and 390,000 respectively.
+These are topology scenarios for one function per case. Compare with the
+actual selected body and its code size before accepting the transformation.
+
+#### Cumulative redesign stages
+
+Apply these transformations to the same graph. At every row report the
+entire resulting vector against both baseline and HotSpot. The counts
+below constrain the row. They are not incremental credits. Until a
+lowering exists, show conditional counts or bounds. Never infer the
+remaining instructions from an opcode count.
+
+| Through | Recompute on the resulting graph | Constraint from the full input |
+| --- | --- | --- |
+| A1 | Reclassify eligible slices and scalar repeats, page attachment, quota misses and slow entries. Recompute exposure and subsequent heap state. | Queens has 40,000 scalar repeats, 10,001 chains and 11,001 published frames. JSON has 15,700 scalar repeats and 241,000 individual allocations. Avoiding one transfer need not prevent the next operation from exposing the same chain. |
+| A2 | Propagate values through proven joins and loops. Count surviving loads, checks and spills on both successors. | [Bounce](../benchmarks/suites/awfy/micro/bounce.kgr) has 7.5M updates and 15M second axis tests. Seed replay gives 1,426 axis clamps per 1,331 bounced updates per round. Preserve the effects of 15M position writes plus 4.278M clamp writes. At most 15M join reloads are candidates. |
+| A3 | Remove eligible carriers and closure storage after escape, identity and Host checks. Rebuild root sets and lifetimes. | Even eliminating every [CD result carrier](#individual-awfy-diagnoses) alone leaves 1,984,855 objects and 82,954,544 B, against about 78.5 MB on Java. A later inline gets no second credit for those 526,722 objects. |
+| B1 | Place live references at every collecting PC and map logical scopes. Count hot spills, map bytes, cold walks and restored values. | Storage still has 5.46M recursive edges under unchanged placement. The parent must survive every collecting child. One live value may cover several sites. |
+| B2 | Assign arguments and returns to registers or stack. Remove superseded home traffic only with a replacement initialization proof. | The Windows Storage path has 38.22M argument and clear stores on recursive edges. Queens has 2.24M. New spills, depth checks and selection remain to be counted. |
+| B3 | On each actual exit distinguish a non-collecting leaf, a collecting continuation and full reentry or fault. Recompute pending depth before the next exit. | JSON has about 241,898 Native transfers and 583,296 published frames per invocation on Windows. Neither number counts removable calls. Count retained roots, borrows, cancellation and return work even with zero publication on a path. |
+| B4 | Rebuild the call tree with final inlining, guards, size limits and escape results. Repeat A2 through B3 on this tree. | Storage can expose 4,161,000 or 260,000 builder boundaries at the same expansion depth. The 4,096,000 dynamic leaf requests still exist in either shape. |
+| C0 | Enumerate relocatable roots, handles, reentry and suspended state. Price extra spills, updates and rescans. | Same requests as B4. No removal of allocations or copies follows from changing root ownership. |
+| C1 | Change placement, survivor ages and eviction policy. Rerun the allocation sequence and barriers including direct old allocations, promotion and old debt. | The conditional Storage geometry below charges 266,744,016 B. Every full Havlak pass still allocates large arrays outside Eden under the proposed threshold. |
+| C2 | Inline proven reservation and barrier paths. Account for grants, refills, checked sizes, initialization, committed stores and remaining exits. | With unchanged C1 geometry and order, the same objects are allocated and copied. Only the route changes. The Storage scenario gives about 3,187 leaf grant misses per invocation. |
+| C3 | Recompute field offsets and aligned sizes per materialized object. Replay C1 and C2. | Packing the scalar field of Storage or Random leaves each at 16 B under eight-byte alignment. Array reference slots stay eight bytes. |
+| C4 | Compare the complete candidate with its predicted counts and the independent wrapping scorecard. | No transformation. Include preparation, first call, RSS, pauses, reload and embedding controls in their own units. |
+
+**Applying the same recurrence to a search.** The [Kagari Queens](../benchmarks/suites/awfy/micro/queens.kgr#L21)
+and [Java Queens](../benchmarks/upstream/awfy/java/Queens.java) solvers
+visit rows 0 through 7 in order, stopping at the first solution. Replay
+with occupied sets for row, sum and difference. Starting empty yields
+`[1, 1, 3, 11, 22, 36, 27, 12]` visits by column per solve. Of 876 row
+tests, 336 reach the sum test and 240 reach the difference test. There
+are 113 placements and 105 undos. Both ports therefore require the
+same 14.52M logical availability reads and 7.67M search writes over
+10,000 solves, excluding array initialization. The latter count is
+`10,000 × (4 × 113 + 3 × 105)`. With the first column at a call boundary,
+covering one, two or three levels per body gives 1.13M, 530,000 or
+390,000 solver entries. The logical reads and writes hold in all three
+cases. Compare physical field reloads, array accesses, spills and
+surviving calls from the final bodies. The same model handles unequal
+fan-out without assuming a fixed percentage of inlined calls.
+
+**Windows C2 placement.** In the separate Java allocation window for
+Queens and Storage add `-XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation`,
+a distinct `-XX:LogFile=FILE` and `-XX:CompileCommand=print,CLASS::METHOD`
+for each of Queens' `benchmark`, `queens` and `placeQueen`, Storage's
+`benchmark` and `buildTreeDepth`, and `java.util.Arrays::setAll` as
+applicable. Inspect the final C2 methods, actual call sites and inline
+scope chains. Do not transfer their compilation decisions to a timed
+process as a measurement.
+
+In the Queens dump `benchmark` calls `queens`. The first remaining
+`placeQueen` call in `queens` has two `placeQueen@43` scopes above
+`queens@66`. The recursive machine call again has two such scopes.
+Thus the normal path first enters the separate solver at column 2,
+then 4 and 6. This gives `(3 + 22 + 27) × 10,000 = 520,000` entries.
+Kagari's projected call graph retains the initial solver and self-call.
+Its total reconciles as `1 + 1,000 + 10,000 + 1,130,000 = 1,141,001`
+private entries. For just the solver the ratio is 2.17×. Two-level
+grouping from the root gives 530,000, within 2% of the reference
+boundary count. At the wrapping x64 solver self-call (wire 2, PC 30),
+the emitted path writes one reference argument, clears one slot and
+stores the PC. The 112 recursive edges per solve imply 2.24M word
+stores plus 1.12M PC stores. Exclude the initial solver call and the
+diagnostic entry counter. A B2 estimate assuming seven word stores
+like Storage would overstate this mechanism by a factor of 3.5. The
+logical checks and writes remain. Compare the resulting body size,
+spills and memory work as well.
+
+**Havlak sanity check.** Both [Kagari](../benchmarks/suites/awfy/macro/havlak.kgr#L433)
+and [Java](../benchmarks/upstream/awfy/java/havlak/LoopTesterApp.java#L115)
+create a finder per pass. Java's [size test](../benchmarks/upstream/awfy/java/havlak/HavlakLoopFinder.java#L176)
+uses an [instance field](../benchmarks/upstream/awfy/java/havlak/HavlakLoopFinder.java#L41)
+starting at zero. There is no cross-pass array reuse in that source.
+Keep 1,500 small passes, one retained and 50 discarded full passes.
+The 3,102 scalar repeats match two per finder. For just the 51 full
+passes, [two i32 arrays and a node Buffer](../benchmarks/suites/awfy/macro/havlak.kgr#L270)
+need at least `51 × 5,213 × (4 + 4 + 8) = 4,253,808` payload bytes
+with [these widths](../crates/kagari-exec/src/heap.rs#L96). All 153 exceed
+8 KiB individually. Count them in old space under C1 even if no young
+object is promoted. Vector backing, direct parent references and closure
+transport are separate port and representation differences.
+
+#### Storage from source to collection
+
+**One graph.** For each of 1,000 trees, reset the [seed](../benchmarks/suites/awfy/som/random.kgr)
+to 74,755. Visit the [Kagari](../benchmarks/suites/awfy/micro/storage.kgr)
+and [Java](../benchmarks/upstream/awfy/java/Storage.java) tree in preorder.
+At depth 0 through 5 allocate four slots, recurse four times, committing
+each child once on return. At depth 6 advance `seed = (1309 × seed + 13849)
+mod 65536` and allocate `seed mod 10 + 1` slots. The result dies at tree
+return. The two ports agree on 5,461,000 array requests, 27,880,000 slots
+and 5,460,000 child commits. Preserve all of them in this scenario.
+
+**Placement.** If a builder covers `s` consecutive levels beginning at
+level `r`, its physical entries under that exact lowering are
+`1000 × sum(4^j for j = r, r+s, ... ≤ 6)`. Setting `s = 3` and moving
+the root into the caller changes the last boundary from depth 6 to 4.
+The [Windows controls](#storage-call-placement-on-windows) count these
+source boundaries. In the Windows C2 dump, `benchmark` calls `setAll`
+under one `buildTreeDepth@42` scope. The recursive `setAll` machine
+call has two `setAll@17` scopes. As in the [arm64 C2 dump](#storage-versus-hotspot-on-arm64),
+the normal path has `1 + 16 + 256` entries per tree, or 273,000
+`Arrays.setAll` entries and zero separate leaf calls. The
+260,000-entry design is close in boundary count and leaf placement.
+Argument traffic, live maps and work inside each body are still unknown.
+On Windows the current 5,463,001 private entries include 2,001 other
+calls. About 19,092 leaf and 4,756 parent slow transfers together account
+for the 23,848 chains. They do not create extra arrays.
+
+**Bytes per request.** Current Kagari rounds `8 + 8n` to its first
+fitting [page class](../crates/kagari-runtime/src/heap/page.rs#L17).
+C1 keeps `8 + 8n`. The compressed Java layout uses `align8(16 + 4n)`.
+Include one 16 B Storage per Kagari invocation and 16 B Random per
+tree. For the Java scenario, use the matching C2 shape with 16 B
+Random, 273 surviving 24 B lambdas and a 16 B boxed count per tree.
+
+| Per invocation | W6 | C1–C3 scenario | Compressed Java shape |
+| --- | ---: | ---: | ---: |
+| Array bytes including padding | 346,416,000 | 266,728,000 | 207,088,000 |
+| Total allocated bytes | 346,432,016 | 266,744,016 | 213,672,000 |
+| Logical slot initialization plus replacement bytes | 266,720,000 | 266,720,000 | 133,360,000 |
+| Same plus array headers | 310,408,000 | 310,408,000 | 220,736,000 |
+
+The total allocation ratio drops from 1.62× to 1.25×. Initializing
+and replacing every slot still describes 2× the payload and 1.41×
+including headers. These are layout calculations. Dead stores, aligned
+clears, vector width and cache behavior affect actual writes and cycles.
+Never price the 79,688,000 B of removed class padding as saved fill.
+
+**Absolute stage comparison.** Use one illustrative lowering with
+unchanged materialization, the root moved out and three-level bodies
+from B4, and 32 MiB Eden from C1. Keep the dynamic reservation helper
+until C2. Each row is the work left per invocation. Group adjacent
+stages only where these columns coincide. The old home column counts
+only argument homes and clears on the normal recursive edge. In the
+wrapping Windows x64 diagnostic VCode for wire 2 (PC 46), two reference
+stores at offsets 56 and 64 are followed by five clears at 72 through
+104, then a separate 32-bit PC store. That is 38.22M word stores and
+5.46M PC stores, excluding the parent save, spills and diagnostic entry
+counter. The home count agrees with the earlier arm64 path. Assume B2
+replaces all seven word stores per recursive edge. The replacement cost
+includes register moves and spills, which are unknown. The helper
+column counts ordinary leaf probes, excluding slow exits.
+
+| Through | Builder or setAll entries | Calls into a leaf body | Old home stores | Leaf helper probes | Allocated MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| W6, A1–A3, B1 | 5,461,000 | 4,096,000 | 38,220,000 | 4,096,000 | 346.432 |
+| B2–B3 | 5,461,000 | 4,096,000 | 0 | 4,096,000 | 346.432 |
+| B4, C0 | 260,000 | 0 | 0 | 4,096,000 | 346.432 |
+| C1 | 260,000 | 0 | 0 | 4,096,000 | 266.744 |
+| C2–C4 | 260,000 | 0 | 0 | 0 | 266.744 |
+| HotSpot C2 shape | 273,000 | 0 | inapplicable | 0 | 213.672 |
+
+C2 moves 4,096,000 leaf reservations into the caller, retaining the
+grant misses below. A zero in a retired mechanism says nothing about
+its replacement. All rows still have 4,096,000 leaf fills and 5,460,000
+committed child stores. Only the current and HotSpot designs have observed
+machine paths. `C2` as a stage denotes RS-C2, distinct from HotSpot's
+optimizing compiler.
+
+**One policy for both layouts.** The following deterministic counterfactual
+isolates layout and request order. It does not simulate adaptive G1.
+Start with an empty Eden, one stream, 64 KiB grants, reusable grant tails
+and separate survivor space sufficient for one tree. Carry top and end
+across 41 invocations. Place auxiliary objects in execution order, with a
+Java lambda immediately after each parent at depths 0, 2 and 4. Include
+all objects in capacity. Report evacuation work for arrays only. No
+stress, quota clamp, pinned array, major interruption or other allocator
+uses Eden in this scenario.
+
+```text
+before each tree reset the live array prefix (bytes, objects, slots)
+for each request of size z in program order
+    if top + z > end
+        count one grant, recording whether this request is a leaf
+        if top + z > Eden capacity
+            count one minor and the entire live array prefix
+            top = 0
+        end = min(top + 65536, Eden capacity)
+    top += z
+    if array, extend the prefix by (z, 1, length)
+at tree return clear the prefix before allocating any boxed result
+```
+
+Every constructed array is reachable through active parents and completed
+children until return. No tree spans two minors here. Larger live ranges
+require following references and ages, including edges out of survivors.
+The [OpenJDK 17.0.7 allocator](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/memAllocator.cpp#L246-L328)
+can retain a TLAB, retire it or allocate outside it. Its actual miss rate
+cannot be inferred from this common grant rule.
+
+| Layout and Eden MiB | Grants | Grants on leaves | Minors | Array bytes copied | Array slots scanned |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Kagari 16 | 44,947 | 35,494 | 175 | 23,417,152 | 2,447,975 |
+| Java 16 | 36,004 | 27,532 | 140 | 14,462,400 | 1,947,794 |
+| Kagari 32 | 44,860 | 35,056 | 87 | 11,483,336 | 1,200,430 |
+| Java 32 | 35,934 | 27,575 | 70 | 7,069,760 | 952,068 |
+| Kagari 64 | 44,816 | 34,478 | 43 | 5,834,992 | 609,964 |
+| Java 64 | 35,899 | 27,424 | 35 | 3,356,792 | 451,992 |
+
+Totals cover invocations 31–41. Direct event replay and an independent
+search for the last fitting request in cumulative byte offsets agreed
+on all six rows. At 32 MiB the ratios are 1.25× for grants, 1.24× for
+minors, 1.62× for copied array bytes and 1.26× for scanned slots.
+In the first empty-heap Kagari invocation, omitting the 16,016 auxiliary
+bytes leaves seven minors but changes slots scanned from 116,862 to
+94,880. Position matters. The real Windows G1 window recorded three
+young collections against 70 in the equal-policy Java scenario. Even
+identical allocation code could leave a large policy and memory gap.
+
+#### Closing the work and time budgets
+
+**Historical checked instruction example.** Use the [arm64 evidence](#storage-versus-hotspot-on-arm64)
+only to illustrate the arithmetic. Neither instruction count calibrates
+the Windows wrapping baseline. Express the entire Storage instruction count in millions as
+`I = 4.096 × h + R`. Here `h` is the estimated complete normal leaf
+iteration, including parent loop, child, allocation and store. Define
+`R` by subtraction. It includes corrections for actual misses, all
+other execution, GC threads and estimation error. It is a signed
+remainder, not an independent GC measurement.
+
+| arm64 input or hypothesis | Instructions per normal leaf | R, millions | I, millions | I / HotSpot |
+| --- | ---: | ---: | ---: | ---: |
+| HotSpot reference | 68 | 87.472 | 366 | 1.00× |
+| Measured Kagari process with estimated path | 207.5 | 514.080 | 1,364 | 3.73× |
+| Give Kagari the entire HotSpot leaf, hold R fixed | 68 | 514.080 | 792.608 | 2.17× |
+| Illustrative 1.30× instruction budget at that leaf cost | 68 | 197.272 | 475.800 | 1.30× |
+
+This gives a joint constraint `R ≤ 475.8 − 4.096 × h` for that
+illustration. Even at the reference leaf cost about 317M more
+instructions must disappear elsewhere. At reference R the leaf can
+spend about 95 instructions. Recompute both terms when placement or
+collection changes. Precision here shows arithmetic on rounded estimates.
+The instruction example is independent of the elapsed-time target.
+The same runs showed a 3.73× instruction ratio and about 5.57× cycles.
+Throughput, stalls, scheduling and overlapping GC must be measured.
+
+For example, the observed aggregate cycles per instruction were about
+0.249 and 0.167. At unchanged Kagari throughput, a hypothetical 1.30×
+cycle budget permits only `1.30 × 61 × 1364 / 340 ≈ 318` million
+instructions. At reference throughput that budget permits 476 million.
+These are two points on the same joint constraint. They show why a count
+near HotSpot's is insufficient evidence of comparable elapsed time.
+
+**Joint elapsed constraint.** For each case let `r` be the baseline
+ratio of median process medians, `p` the median within-round ratio
+and `f` the candidate fraction of baseline elapsed time with the Java
+reference fixed. In a scenario applying one multiplier per case to
+all its rounds, require all of the following at once.
+
+```text
+sum over b in group of log(r[b] × f[b]) ≤ group size × log(target)
+p[b] × f[b] < 2 for every case
+overall 14 at 1.30, micro 9 at 1.30, macro 5 at 1.80
+```
+
+Use fresh paired observations for actual scoring. With unrounded
+Windows medians the geometric mean of `f` must be at most **0.7087**
+overall for NA07, **0.6542** for NA09, **0.8381** for micro and
+**0.7256** for macro. These are time fractions, independent of how
+the work changes. For each failing case, solve `f < 2 / p` separately.
+The boundary is strict. Values below are rounded.
+
+| Input | Paired K/J | Time reduction at the 2× boundary | Implication for a single mechanism |
+| --- | ---: | ---: | --- |
+| Storage | 3.803 | 47.4% | B4 changes call placement but leaves the fills and child stores. Recompute C1 tracing and C2 reservation. |
+| JSON | 2.786 | 28.2% | A1 can suppress Native transfers. B3 then sees a different set of published chains. |
+| DeltaBlue | 2.689 | 25.6% | Re-evaluate projection, closures and the retained graph together. |
+| CD | 2.535 | 21.1% | Even the illustrative A3 carrier deletion leaves most allocated bytes and the tree search. |
+| Havlak | 6.124 | 67.3% | Include large old allocations and retained edges even under a copying nursery. |
+
+For a candidate affecting only a set `S`, the allowed geometric mean
+of its resulting ratios in a group of size `n` is
+`(target^n / product(r outside S in group))^(1/size(S in group))`
+when the intersection is nonempty. If only the five cases above move,
+their mean must fall from 3.4034× to **1.2979×** for NA07 or **1.0373×**
+for NA09. Taking all five to parity gives 1.1844× overall but still
+**1.3372× micro**. With the other eight micro cases fixed, Storage alone
+would need 0.7758× or better. This is a consequence of this particular
+window. The per-case gate stays below 2×.
+
+**A feasible distribution of the time budget.** For illustration,
+suppose each of the five misses reaches a ratio of medians of 1.30×.
+With all other times fixed the suite would reach 1.301× and macro
+1.174×, but micro would still be 1.377×. The other eight micros
+average 1.3867× geometrically. They need a combined time factor of
+0.9375 or less in geometric mean. If only NBody, Queens, List,
+Towers and Bounce share that remaining work, their geometric mean
+time factor must be at most 0.9019. This follows by solving the same
+micro inequality for those five factors. A complete candidate therefore
+needs evidence for A2 and surviving calls as well as transfer and heap
+changes under this distribution. Recheck each paired gate separately.
+These values allocate a budget without predicting any stage's speedup.
+
+#### Testing the proposed architecture as a whole
+
+**Decision.** Keep the RS design as a candidate. The first question is
+whether the proposed changes reach enough of the elapsed work, including
+the cost of their replacements. Neither the need to replace W6 nor a
+Cranelift ceiling follows from the score.
+
+**Sensitivity, not a forecast.** On the Windows baseline substitute the
+slower ends of the proposed ratio ranges for ten cases. Use 1.19 for
+NBody, 1.20 each for Queens, List and Towers, 1.32 for Bounce, 1.52 for
+Storage, 0.89 for JSON, 1.18 for DeltaBlue, 1.32 for CD and 1.45 for
+Havlak. Keep Sieve, Mandelbrot, Permute and Richards at their measured
+ratios. This tests the proposed targets without importing arm64 times
+or assuming gains in the grouped controls.
+
+| Conditional ratios | Overall | Micro | Macro |
+| --- | ---: | ---: | ---: |
+| Only the five misses reach those ratios | 1.283× | 1.401× | 1.095× |
+| All ten reach those ratios | 1.182× | 1.234× | 1.095× |
+| All ten reach them, then every case takes 10% longer | 1.301× | 1.358× | 1.204× |
+
+The second row has only 5.3% uniform time headroom in micro at NA07.
+Paired gates still need measured rounds. Havlak is the strongest test
+of the assumptions. Its ratio of medians would have to fall from 6.394
+to 1.45, removing 77.3% of its time. Even a fourfold speedup of the
+entire invocation would leave 1.599×. For the less ambitious paired gate,
+if a fraction `p` of elapsed work gets four times faster and the rest
+stays fixed, `6.124 × (1 − p + p/4) < 2` needs more than 89.8% coverage.
+This is a break-even calculation. Exclusive critical-path work must
+support any claimed coverage.
+
+**Next architecture decision within the existing sequence.**
+
+1. Close the whole-run accounting first. Compare all 14 matched inputs
+   on one platform. Resolve the largest uncertainties in Havlak traversal
+   and object lifetimes, Storage recursive roots and fill, JSON transfers,
+   and the surviving micro loops. Reconcile with independent totals.
+2. Compare complete candidates under identical memory and execution limits.
+   Give both the same post-inline optimization, call placement and precise
+   recovery contract. Compare retaining W6 against adding a moving young
+   generation. Separate allocation speed from relocation and retain the
+   cost of spills, quotas, old work, pause tails and retained memory.
+3. Prototype the smallest complete candidate whose bounds can meet the
+   joint budget. Use the same backend for every case. Check predictions
+   against held-out full runs and the embedding controls. If a miss exceeds
+   the model's uncertainty, revise the responsible assumption before wider
+   migration. Keep existing paths until their consumers and guarantees
+   have been replaced.
+
+**When to commit to a redesign.** For each candidate freeze the combined
+lowering, GC policy and memory allowance first. Derive the complete
+vector and its uncertainty before timing. Check it against the executed
+bodies and whole-window counts on each engine. Reconcile total instructions
+and cycles on the same platform. For elapsed estimates use exclusive
+work along the critical path, with one model for both engines on that
+machine. Calibrate on whole invocations and check held-out runs. Keep
+concurrent work out of the serial sum. A residual large enough to change
+the decision leaves the result open. Report pause tails and memory as
+separate constraints. Preserve the [scorecard](native-execution-architecture-design.md#scorecard)
+and the [embedding controls](#execution-outside-awfy).
+
+#### Phase 1 · What each complete design must remove
+
+**Scope.** Use the Windows wrapping baseline and all 14 cases above.
+Candidate A combines the post-inline pass, precise recovery, private ABI,
+transfer changes and inlined reservation on non-moving W6 pages.
+Candidate B keeps that compiler and substitutes compact bump allocation
+and a moving young generation. Both owe the same semantics, memory
+limit, old-generation service and embedding controls. The letters here
+name complete candidates, distinct from the RS stage labels. This is a
+feasibility calculation. Neither candidate has executed.
+
+**Second observation of the same workload.** Use the [Windows sampler](../benchmarks/tools/windows.py#L269)
+on the same shared machine with default parallelism, one process at a
+time and no affinity. Sample the busiest thread at readiness every
+1.5–2.5 ms. Run `kagari-bench --overflow-checks=off awfy profile-jit CASE`
+with the release worker, then repeat with
+`cargo build --locked --profile profiling -p kagari-bench --bin kagari-bench --features kagari-codegen-cranelift/jit-dump`
+at `03a9113f5` (406 s, partially warm cache, SHA-256 prefix
+`07493283a082`). Benchmark and execution sources were unchanged between
+these builds. Set `KAGARI_JIT_DUMP` per case for the latter. This enables
+the backend [address map](../crates/kagari-codegen-cranelift/src/dump.rs#L74)
+without Runtime counters or the GC census. Both [windows](../benchmarks/src/profile.rs#L31)
+check three warmups then every call for at least ten seconds.
+For the cached Java classes use `-Xss16m -XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation -XX:LogFile=FILE -Xlog:gc:file=GCFILE`.
+Use the same benchmark instance for 30 checked warmups and at least
+four seconds of checked calls. Match sampled PCs to logged nmethod
+address ranges. This indicates compiler coverage, subject to code reuse.
+Unmatched samples include VM and system code. A suspended mutator
+cannot report collector thread work.
+
+Take [cycle readings](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime)
+for that thread and the [process](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryprocesscycletime)
+from just before sampling to the last successful sample in each mapped run. Divide each delta by completed
+calls times the observed fraction of the timed window. These approximate
+counts include instrumentation effects. Never convert them to elapsed
+time or add process cycles to thread cycles.
+
+**Disjoint accounting.** For compiled Kagari PCs decode at the sampled
+address with Capstone 5.0.7 x64. S covers call, return, push, pop,
+enter, leave and explicit RSP/RBP based memory operands except LEA.
+J covers the remaining generated body, including inlined allocation,
+checks, loops and barriers. S includes required work and misses some
+frame traffic. A sampled PC can follow a stall. These shares are neither
+spill counts nor retired instructions. For other PCs require a
+[range-checked physical symbol](../benchmarks/tools/windows.py#L153).
+
+| Bucket | Physical owner in the current worker |
+| --- | --- |
+| P | Runtime code lookup and dispatch, tier Body vector lookup, direct publication and finish, native call and effect dispatch, call handoff, scratch, commit and return, bank refresh and native ref/string admission |
+| D | JIT helpers for reserve, new buffer and repeat ref, page next-slot and advance, heap allocate, reserve, commit storage and finish string, including in-function fill |
+| G | Heap collection module, page sweep and heap reclaim |
+| U | All other samples including system libraries, unresolved addresses and remaining Native operations |
+
+Count one physical owner per sample. Never add inline frames, GC timers,
+or percentages from the source model to this partition. Use release
+anonymous-code share for S+J and the mapped build's relative shares
+within each side of that split. Use its raw partition separately as a
+sensitivity. The release address class is a proxy.
+
+**Model inputs and cross-check.** The six left columns are shares of
+Kagari samples in percent after the above adjustment. The next two
+give approximate million cycles per invocation for thread / process.
+The last column gives percent of HotSpot thread samples in C2 ranges.
+
+| Case | S | J | P | D | G | U | K cycles | H cycles | H C2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 0.15 | 87.35 | 3.62 | 0.18 | 0.00 | 8.69 | 85.5 / 85.5 | 67.4 / 68.4 | 99.0 |
+| Mandelbrot | 0.00 | 99.98 | 0.00 | 0.00 | 0.00 | 0.02 | 100.1 / 100.1 | 122.5 / 123.2 | 99.7 |
+| NBody | 1.31 | 98.67 | 0.00 | 0.00 | 0.00 | 0.02 | 47.7 / 47.7 | 31.1 / 31.2 | 99.7 |
+| Queens | 14.99 | 66.82 | 14.04 | 1.09 | 0.14 | 2.92 | 64.0 / 64.0 | 39.1 / 39.4 | 99.5 |
+| Permute | 22.78 | 75.51 | 1.20 | 0.07 | 0.00 | 0.44 | 59.7 / 59.7 | 40.5 / 40.8 | 99.7 |
+| List | 11.38 | 87.49 | 0.32 | 0.42 | 0.07 | 0.32 | 82.6 / 82.6 | 49.4 / 49.9 | 99.4 |
+| Towers | 21.30 | 78.35 | 0.07 | 0.15 | 0.04 | 0.09 | 68.2 / 68.2 | 46.3 / 46.7 | 99.4 |
+| Bounce | 0.91 | 91.66 | 1.77 | 1.93 | 0.28 | 3.46 | 55.2 / 55.2 | 30.9 / 31.3 | 99.5 |
+| Storage | 9.40 | 16.82 | 5.98 | 37.15 | 14.98 | 15.67 | 415.4 / 415.4 | 107.0 / 110.4 | 97.6 |
+| JSON | 3.42 | 19.41 | 54.12 | 3.91 | 2.27 | 16.87 | 440.8 / 440.8 | 145.2 / 149.3 | 85.9 |
+| Richards | 10.63 | 88.90 | 0.31 | 0.07 | 0.00 | 0.09 | 126.6 / 126.6 | 167.0 / 169.9 | 63.1 |
+| DeltaBlue | 6.77 | 55.22 | 3.35 | 8.07 | 19.28 | 7.30 | 88.7 / 88.7 | 31.4 / 33.3 | 86.2 |
+| CD | 8.18 | 59.95 | 11.70 | 7.80 | 3.87 | 8.49 | 181.6 / 181.6 | 74.6 / 76.9 | 97.5 |
+| Havlak | 6.43 | 28.93 | 13.89 | 11.88 | 31.84 | 7.03 | 549.6 / 549.6 | 86.3 / 103.0 | 93.6 |
+
+There were 59,353 release, 55,733 mapped Kagari and 22,132 HotSpot
+samples with no reported sampling errors. All 28 Kagari routes were
+full-native. In each mapped Kagari run the anonymous count agreed with
+the mapped code count. The largest absolute difference from the release
+share was 1.85 percentage points. Cycle readings covered 99.3–99.4% of
+K and 98.3–98.9% of H windows. Average sampled call times relative to the
+primary medians ranged from 0.889–1.053 for release, 0.994–1.107 for
+mapped K and 0.931–1.126 for H. Keep the original timing denominator.
+
+For a whole-case check let `x` be the sampled K/H thread cycle ratio
+and `r` the primary elapsed ratio of medians. Predict each held-out
+`r[i]` as `x[i] × median(r[j]/x[j] for j != i)`. The median absolute
+relative error is 3.0%, worst 10.3% (Queens), Havlak −2.5%. With process
+cycles the errors are 3.4%, 17.0% and −17.0% respectively. Both raw
+cycle ratios pick out the same five cases above 2×. Only elapsed paired
+rounds determine acceptance. This tests scale on the current architecture.
+It does not validate a decomposition or candidate speedup.
+
+**Joint projection.** For each case take the six shares as fractions.
+Lowercase coefficients are remaining cost per bucket, including the
+new work replacing it. For example, a reservation moved into a compiled
+body is charged once against D, a new spill against S. Use `e` only
+for additional work outside those prices, expressed relative to D+G.
+In a real candidate charge all relocation, barrier, old and root work
+where it occurs. This normalization makes no claim about what causes it.
+
+```text
+w = s S + j J + p P + d D + g G + u U
+m = max(w, min(1, 1/r)) + e (D + G)
+ratio of medians' = m r              paired median' = m paired_median
+```
+
+Apply the same `m` to all four K rounds of that case and recompute
+every gate. The floor withholds new wins beyond parity or a pre-existing
+lead. It is a planning convention, not a physical limit. With all
+coefficients one and no extra work the model recovers the primary run
+by construction. Zeroing just G leaves 1.729× overall and 4.174× paired
+Havlak. Zeroing D and G together leaves 1.606× overall, 1.422× micro,
+1.998× macro and three misses (JSON 2.614×, CD 2.239×, Havlak 3.447×).
+Zeroing **all** non-generated work still leaves Havlak 2.166×. Zeroing
+only generated work leaves it 3.959×. These are tests of coverage with
+the complement fixed. An architecture changing both sides must reprice
+both.
+
+**How hard must the complete change work?** Sweep the same coefficients
+over all 14 cases without fitting to any case. Stress levels I–III
+halve S, P and D successively, taking the remaining generated body
+through 20%, 35% and 50% reductions. Hold U fixed. Give B twice the
+reduction factor on G and charge an illustrative 5% of D+G extra.
+This deliberately tests an advantage for B. No measurements establish
+those factors. Vary G independently below. The last column ranges over
+both sample partitions and either all rounds or each common one-round
+omission with the original floor held fixed.
+
+| Design | s = p = d | j | g | e | Overall | Micro | Macro | Paired Havlak | Cases ≥2× | Havlak sensitivity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A I | 0.5 | 0.8 | 1 | 0 | 1.434 | 1.208 | 1.953 | 4.784 | 3 | 4.634–4.938 |
+| B I | 0.5 | 0.8 | 0.5 | 0.05 | 1.393 | 1.198 | 1.827 | 3.943 | 2 | 3.809–4.066 |
+| A II | 0.25 | 0.65 | 0.5 | 0 | 1.189 | 1.055 | 1.474 | 3.050 | 1 | 2.947–3.146 |
+| B II | 0.25 | 0.65 | 0.25 | 0.05 | 1.170 | 1.053 | 1.417 | 2.697 | 1 | 2.599–2.781 |
+| A III | 0.125 | 0.5 | 0.25 | 0 | 1.056 | 1.006 | 1.153 | 2.050 | 1 | 1.977–2.115 |
+| B III | 0.125 | 0.5 | 0.125 | 0.05 | 1.053 | 1.009 | 1.137 | 1.941 | 0 | 1.868–2.001 |
+
+At level II the paired ratios for A / B are Storage 1.796 / 1.753,
+JSON 1.281 / 1.274, DeltaBlue 1.543 / 1.450 and CD 1.428 / 1.418.
+Only Havlak misses. Replacing the primary rounds with the earlier
+loaded control gives 3.097 / 2.738 for Havlak at II and 2.082 / 1.971
+at III. These sensitivities exclude prediction error. Even the nominal
+B III pass changes under round omission. None is an acceptance result.
+
+**Solve the limiting inequality.** On Havlak the paired gate requires
+`m < 2 / paired_median ≈ 0.326565`, equivalent to less than 57.36 ms on the
+175.64 ms K median if all rounds scale uniformly. This differs from
+twice the Java median. At II, before G and extra costs, the common
+part alone takes 33.88% (59.51 ms). No collector can close that gap
+with those other terms fixed. At III, S+J alone must reach 26.81 ms
+versus **27.47 ms for the entire HotSpot invocation**. Add 5.66 ms
+for P+D and 12.35 ms for U. The remaining constraint is
+
+```text
+0.31838 g + 0.43721 e < 0.07137       (rounded, Havlak III)
+```
+
+A needs G below 22.42% of its present cost. B at the illustrated
+surcharge needs below 15.55%. Across both partitions and every omitted
+round those limits tighten to about 19.30% and 12.43%. The nominal
+B III margin is only 1.71 ms. At equal common costs B must save more
+than its surcharge. On this case that requires an additional 6.87
+percentage points of G at `e = 0.05`. Give A the same 12.5% G residual
+as B III and A reaches 1.807× paired. Give B the same 25% residual
+as A III and B lands at 2.184×. The sensitivity is to the work removed.
+The collector label establishes no advantage.
+
+**Separate capacity from relocation.** Replay [Storage](#storage-from-source-to-collection)
+again with a common trigger on the first request exceeding a young byte
+budget. For A charge the first fitting W6 class, for B the aligned size.
+Keep the same auxiliary objects, start state and order over 41 calls.
+Advance to each cutoff using cumulative request offsets. Count the
+reachable array prefix just before satisfying the triggering allocation.
+No tree crosses a second cutoff. The table sums calls 31–41.
+
+| Layout and budget | Cutoffs | Live arrays at cutoffs | Slots in those arrays | Charged live array bytes |
+| --- | ---: | ---: | ---: | ---: |
+| A classes, 2 MiB | 1,817 | 4,957,412 | 25,326,221 | 314,774,272 |
+| A classes, 32 MiB | 114 | 354,987 | 1,815,216 | 22,560,544 |
+| A classes, 40 MiB | 91 | 265,857 | 1,358,577 | 16,884,464 |
+| B compact, 32 MiB | 87 | 234,987 | 1,200,430 | 11,483,336 |
+
+The 2 MiB cutoff count agrees with observed W6 minors. Its one-pass
+prefix covers only 25.33M of 50.69M minor edge visits. W6 also recorded
+3.17M non-minor visits. The cutoff model predicts neither total tracing
+nor wall time. A promotes in place and pays subsequent old work. B
+must copy or promote, update pointers and handle overflow. A larger
+budget alone removes 1,703 of the 1,730 cutoffs between the first and
+last rows. B's two proposed 4 MiB survivor spaces motivate the 40 MiB
+sensitivity for A. None of these byte budgets equalizes committed RSS,
+fragmentation, old space or reserve. Hold the full memory cap fixed in
+an implementation comparison.
+
+The independent [census](../crates/kagari-runtime/src/heap/metrics.rs#L92)
+gives the following sums over the original eleven-call window. At each
+collection commit count occupied young objects and marked young objects
+before sweep. Count edges at every stop, including incremental old work.
+These are object fractions under W6. They cannot price B's copy bytes.
+
+| Case | Marked young / occupied young | Minor edge visits | Other edge visits |
+| --- | ---: | ---: | ---: |
+| Storage | 9,921,857 / 60,079,403 (16.5%) | 50,685,582 | 3,172,154 |
+| JSON | 2,111,522 / 17,690,373 (11.9%) | 3,360,543 | 357,436 |
+| DeltaBlue | 2,269,335 / 8,610,381 (26.4%) | 9,348,752 | 3,604,374 |
+| CD | 1,297,727 / 27,608,645 (4.7%) | 4,889,746 | 411,060 |
+| Havlak | 22,358,968 / 67,406,549 (33.2%) | 55,289,355 | 32,439,871 |
+
+All 14 edge sums match the per-invocation counters. In
+Havlak, 37.0% of visits occur outside minors. Even zero-cost young
+tracing leaves old work if the promotion stream stays unchanged. Replay
+the new stream before crediting reductions there.
+
+**A falsifiable condition on Havlak.** Of 1,286 mapped G samples,
+884 were in `Trace::edges`. If each edge visit costs the same across
+phases and the non-minor stream stays unchanged, those visits alone
+retain `(884/1286) × (32,439,871/87,729,226) = 25.42%` of G. Even with
+all other G work free, III would give 2.059× for A and 2.192× for B.
+Under this assumption the old edge term alone must fall by more than
+11.8% for A or 38.8% for B, with additional savings needed to pay for
+any remaining G work. A visit through a different layout or phase can
+cost a different amount. A new promotion schedule changes the stream.
+This is a testable dependency, not an unconditional lower bound.
+
+**Decision after phase 1.** Keep A with an enlarged budget as the
+nonmoving control for the proposed native contract below. The evidence
+does not select a moving nursery or rule out W6. Require a joint
+prediction for the same final bodies and heap policy across all 14
+before committing to either migration. Use Havlak to falsify it early.
+
+* Reconstruct the ordered allocation, last-use, promotion and mutation
+  stream including the retained graph and direct-old arrays. Replay A
+  and B under a common committed-memory cap. Reconcile W6 minor and
+  non-minor counts before trusting predictions for new policies.
+* From the same lowering, count physical calls, spills, checks, live
+  references, map updates and barriers. Replace the stress coefficients
+  with complete-path costs including fallbacks. Hold unrelated paths
+  and the arithmetic policy fixed. Carry uncertainty on U, IPC and
+  layout through the inequalities. For example, an extra 1% of the
+  original Havlak time already consumes the B III margin.
+* Proceed with moving collection only if its incremental saving exceeds copying,
+  relocation and old debt with margin and the whole scorecard holds.
+  If neither candidate fits, revisit surviving body and graph work
+  before broad migration. Validate with fresh held-out full runs and
+  the existing pause, RSS, startup, reload and Host controls.
+
+The accounting closes at sampled physical owners. Retired instructions,
+stall attribution, matched HotSpot root and spill counts, post-change
+lifetimes and exclusive costs of the new paths remain unmeasured.
+There is no empirical upper speed bound for either implementation.
+
+#### A native execution contract derived from observable behavior
+
+**Design C, proposed, not shipped.** A synchronous invocation may use
+any physical representation between observable operations. At a boundary
+the next consumer must be able to perform its exact operation using the
+selected program, live values and committed effects. That is the reason
+to save a value. A source call alone is insufficient reason. A stack
+map describes locations. It cannot replace a live value or a borrow.
+
+For example, consider `parent[i] = build(next_length())`. Suppose the
+length calculation advances a random seed and an allocation inside
+`build` runs out of space. The seed has already advanced. The collector
+needs the parent and other live references. The allocator needs the
+evaluated length and layout. The continuation needs the original checked
+destination or the data to rederive it. A debugger may need both logical
+functions. No consumer requires a second evaluation of `next_length`.
+A byte offset into a movable payload is usable only with its live base
+and a still-valid access proof. Preserve the original order of checks.
+
+**Ownership.** Keep the [verified program](spec/execution.md#common-executable-contract)
+as the portable input. Do not encode a register, a compiler decision or
+a machine map in Compact. Use one installed revision per synchronous
+turn, one native stack segment per uninterrupted entry from Runtime,
+and one authoritative location per live value at a stop. A segment
+means a bounded stretch of the existing machine stack.
+
+| Owner | Produces once | Consumed while executing |
+| --- | --- | --- |
+| Linker and actor | Sealed declarations, layouts, authority, stable slots and an adopted revision | Select the current implementation on ordinary calls. An exact direct edge is legal for the lifetime of its proofs. Keep admitted bodies, closures and Futures with their own providers and type environments. |
+| Shared optimizer | Final typed SSA with ordered effects, explicit failure edges, virtual objects, inline scopes and dependencies | Pick direct, guarded or general calls. Eliminate a temporary only if identity, resource failures, cleanup and observation permit. A virtual object observable on exit needs a reconstruction recipe with alias identity or must stay materialized. |
+| Machine backend | Actual private ABI, final code ranges, frame sizes, return PCs, root locations, continuation and origin records | Pass ordinary arguments and results in target registers with excess arguments on the stack. Use a context pointer for actor services. No mandatory parallel VM argument window, local clears or dynamically pushed logical PC per private edge. |
+| Runtime and heap | Per-entry anchor, code leases, storage bounds, scoped Host roots, heap and barrier state | Admit execution, perform slow operations, walk suspended segments, transfer results once and release owned resources. Only interpreter and explicit observation boundaries need their own frame format. |
+
+A native image and its maps have the same lifetime. Publish both
+atomically after checking every final callsite, frame offset, map and
+origin against that image. Index by exact image and stop/return PC.
+A general entry can bridge retained code through Runtime. Never select
+a map by the latest function ordinal. Retire code only after the last
+active or parked owner and reader releases it. Charge executable and
+metadata bytes separately. Rebuild affected consumers under the
+[patch rules](spec/jit.md#optimization-dependencies-across-patches),
+including absorbed callees, provider effects and stack bounds. Avoid
+per-call version checks where the [turn snapshot](spec/module-activation.md#selected-code-and-adoption)
+proves stability. Synchronous Host reentry sees that same adoption.
+A resumed old body keeps its own code but selects the newly adopted
+ordinary callees. Check saved target identity before using a specialized
+closure path. A guard miss uses the already evaluated arguments.
+
+**Derive the optimized body before assigning storage.** Propagate
+collecting, reentry, mutation and failure effects through recursive
+groups to a fixed point. Unknown calls take the conservative path.
+Use profile frequencies to select profitable inlining, target guards
+and loop paths, never as a proof of safety. After expansion rerun
+alias-aware load elimination, range proofs, escape analysis, scalar
+replacement and dead-store elimination across the joined body. Stop
+expansion on measured code growth, compile work or register pressure
+and retain a cheap real call. Recompute effects, live values, fault
+origins, physical storage and maps from the final graph. Invalidate
+facts across aliasing writes, reentry and relocation as appropriate.
+Preserve checked arithmetic where selected, floating-point order,
+actual commit points and all enabled call and taken-backedge polls.
+A clear cancellation poll cannot collect. The scored default has no
+cancellation load. These are independent decisions from call removal.
+
+**Three consumers of an exit.** Store immutable descriptions with code.
+Save dynamic data only when a consumer can need it.
+
+| Event | Values and action | Resume rule |
+| --- | --- | --- |
+| Pure call, sealed noncollecting leaf, fast allocation hit | Native dataflow, depth admission, required checks, initialized result and committed barrier. No root walk. | Continue in native code. Preserve any legitimate trap origin. |
+| Allocation miss or collecting descendant | Map live references in every suspended native caller. Keep evaluated operands, output location, owned cleanup and success/failure PC for the stopped operation. | Runtime collects only at an allowed boundary. Complete once, reload relocated references, rederive interior addresses and join the native successor. |
+| Host, interpreter or other reentrant call | Seal the suspended segment with an exit PC and frame pointer. Root arguments, intermediate values and results in their owning scopes. Revalidate dynamic authority, leases and borrows. | A nested entry links another anchor. Unlink in reverse order on success, trap, panic or cancellation. Preserve outer roots even during a second allocation in the callback. |
+| Fault or observation | Read inline scopes, body and exact Compact word PC. Materialize only promised values, at the observation point, before unwinding destroys their locations. | Unwind on terminal failure. Never restart an admitted operation. Select interpreter entry before execution for unsupported stepping or suspension. |
+
+In the example, the success edge publishes the new child once. On
+failure the seed stays advanced, the parent store has not happened
+and the fault belongs to the allocator's original word. A post-store
+failure cannot undo the child. A nested Rust callback may allocate
+while the outer parent is live. Crossing Rust requires an anchor even
+if no debugger is attached. No unrestricted Rust reference or borrowed
+payload crosses a moving point.
+
+**Physical realization.** Use a walkable frame convention on supported
+targets. Register the entry limit and outer owner once. At a stop walk
+only compiled frames between the recorded exit and entry, following
+validated frame links and actual return PCs. Visit each suspended
+segment across native/VM/Host nesting, plus independent VM, handle,
+static, task and parked roots. Never infer a frame by scanning Rust
+stack bytes. Bound native headroom before entry and recursive descent.
+Bound actual Scratch, leases, bridge arguments, inspection and cleanup
+capacity separately under [execution control](spec/security.md#execution-control).
+Reserve required failure-state capacity before effects. Preserve
+distinct exhaustion, allocation, cancellation and trap outcomes.
+
+OpenJDK 17.0.7 C2 [builds physical maps](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/buildOopMap.cpp#L100-L124)
+and separately [emits logical scopes](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/output.cpp#L963-L1090).
+Kagari can limit recovery to specified continuations and observation
+points. No arbitrary mid-instruction deoptimization is assumed. Use
+[Wasmtime's segmented walk](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/crates/wasmtime/src/runtime/vm/traphandlers/backtrace.rs#L124-L138)
+as a precedent for entry/exit anchors. Kagari owns its own nested
+borrow, version and failure lifetimes.
+
+The ABI permits register roots only with an exact saved context and
+writeback. The first Cranelift 0.139.1 lowering uses explicit writable
+[stack locations](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/ir/user_stack_maps.rs#L14-L45).
+For a local allocation miss, spill only on the taken cold edge. For a
+surviving call that can collect in a descendant, the parent **must
+already be recoverable before the call**. Reuse a valid slot or spill
+before the call, then reload any potentially moved value before use.
+Never count this cost as cold just because collection is rare. For
+Storage, one new 8 B save and reload at each of 260,000 surviving
+builder boundaries would mean 4.16 MB of access operands per invocation,
+before other live roots. It is an example, not measured bus traffic.
+All paths must expose every live copy needed after the stop. Rebuild
+aliases from the canonical relocated value. Decline unsupported code
+before entry if map, walker or machine-stack guarantees cannot be met.
+
+**Heap behind this interface.** Keep the choice of object motion out of
+the call ABI. For a concrete C target use one actor-local bump cursor,
+32 MiB of Eden and 64 KiB grants as replay parameters, 8 B references,
+direct old allocation above 8 KiB and for address-sensitive or
+non-relocatable payloads. Promote live young objects once into stable
+old storage. This follows the [one-survival contract](spec/runtime.md#collection-pressure-and-failure)
+and differs from the earlier two-survivor-space experiment. It can
+increase old work. Use the existing incremental old collection rules.
+Keep A with matched memory as a control. These sizes set no new
+validity limit and do not promise actual RSS or a speedup.
+
+A grant ends at the earliest of usable space, pacing or resource
+credit. Check size and alignment without wraparound. Pay actual charges
+including tails and peak growth. Recheck credit after Runtime changes
+it. Initialize before exposure. Track old-to-young edges and ongoing
+marking on committed writes. On metadata failure use the specified
+full-trace fallback. A collection cannot occur merely because a call
+or loop is present. In contrast to [G1 evacuation](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/g1/g1ParScanThreadState.cpp#L386-L433),
+one stopped actor owns relocation. Before irreversible forwarding
+identify live destinations and secure promotion, bookkeeping and fixup
+space, including any class rounding. Price the extra walk. Update all
+roots, remembered edges, handles and collector worklists before reuse.
+Do not copy identity or finalization ownership twice. Use the required
+fresh full trace before reporting a recoverable hard-limit failure.
+For unsupported limits or payload inventories select a nonmoving heap
+before activation. No speculative arena size may reject a valid program.
+The moving variant remains gated on the root and peak-space audit below.
+
+#### What would remain relative to HotSpot
+
+**Work eliminated and work exchanged.** C is the complete native
+contract above, distinct from the RS-C heap stages. It changes the unit
+of execution and recovery before choosing an allocator. Keep the
+[whole-invocation recurrence](#whole-invocation-awfy-work-model).
+Rebuild all dependent work in order, including work outside generated
+code. Never stack the following changes on the A/B elapsed estimates.
+
+| Event in one final execution | Candidate C work | Reason a gap can remain |
+| --- | --- | --- |
+| Normal private return | Zero Runtime frame publications and completions for this edge. Pay actual calls, arguments, spills, return and machine headroom. | Cranelift placement, code size, retained checks and register pressure. HotSpot can also spend registers or spill. |
+| Collecting call inside an expansion | One physical root location per distinct live reference needing preservation, plus required outputs and aliases. No tracing of dead logical locals. | A slot-only implementation can save more often than C2 with saved register locations. Walk only on an actual stop, price saves on every exposed edge. |
+| Dynamic dispatch or callback | Guards, residual target selection, exact reentry and borrow state, results and cleanup. No generic transfer for an operation proved local. | An unknown callback remains real. Count only executed crossings. AWFY does not establish the price of Rust host services. |
+| Allocation and mutation | Eliminated requests cost no physical reserve. For the rest count actual top checks, fill, grants, barriers, misses, promotion and old debt. | 8 B references, bounded actor memory, layout, remembered edges and stop frequency differ from compressed Java and adaptive G1. |
+| Observation, publication and reload | Metadata and code retention outside warm execution. Charge actual map reads, guard failures, spills, exits and repairs when taken. | The score does not include a live update or enabled cancellation. No arbitrary surcharge for either. Verify them independently. |
+
+**A concrete C2 comparison.** In the mapped Havlak run, match the
+`nmethod` ranges to the compilation tasks for `stepD` and
+`stepEProcessNonBackPreds` (IDs 423 and 420 in this run, 86 and 161
+samples). Both have a hot inline success for
+[findSet](../benchmarks/upstream/awfy/java/havlak/UnionFindNode.java#L36)
+and a Lambda allocation elimination record with that method at bytecode
+index 47 in its scope chain. This establishes two compiled paths, not a
+dynamic allocation count. The Kagari [find_set](../benchmarks/suites/awfy/macro/havlak.kgr#L217)
+body (wire 29, private definition 18 here) had 55 samples. Its emitted
+loop still sign-extends the parent index, compares it with capacity and
+loads an indexed reference. Java follows a parent reference directly.
+Kagari's [empty vector](../benchmarks/suites/awfy/som/vector.kgr#L12)
+also requests a Buffer where [Java](../benchmarks/upstream/awfy/java/som/Vector.java#L48)
+leaves storage null. These source differences survive arithmetic
+matching. Keep both official ports unchanged. Use separate matched
+representation controls to attribute any difference. Even matching
+C2's inline decision does not equate the two loops. The earlier
+[traversal audit](jit-inlining-escape-and-call-abi-design.md#traversals-on-the-w6-collector)
+found just three of eleven incomplete expansions first blocked by a
+frame requirement. The new contract does not resolve an unknown target
+or make further expansion profitable.
+
+**Forward calculation for a concrete lowering.** Withdraw the earlier
+1.143× scenario as an estimate. Its body cap and residual fraction were
+inputs. Neither follows from C. Start with the wrapping Compact programs,
+expand and lower them, execute the resulting memory policy, then price the
+result. H enters only after computing a time. Keep the earlier A/B
+break-even tests separate.
+
+**What actually ran.** T is an offline executable model of a subset of C.
+One generator consumes the release `kg inspect` listings of the same 14
+validated artifacts as the [Windows baseline](#windows-awfy-and-the-redesign-decision).
+Use reachable operations, ordinary native calls, local reference and
+scalar variables, switch dispatch for closures, direct primitive
+implementations, immediate or transparent simple options, allocated
+tuples and closures. Read the case size from volatile memory on every
+entry. A discarded constant-input build could fold away Mandelbrot.
+Run the original main and require result 1 and an empty root chain.
+
+T is specialized to these inputs. Unsupported paths abort. It has no
+VM transfer, general escape pass, production stack or quota enforcement,
+Host reentry, cancellation, reload, failure recovery or incremental old
+collector. There is no charge for generating the code in the warm score.
+These exclusions can lower costs. Explicit writable root lists, different
+code generation and synchronous old scans can raise them. T establishes
+neither a bound on C nor a replacement Kagari score.
+
+1. Visit direct sites depth first in Compact order. Clone at most 240
+   operations per compilation root, at most 64 per callee and five nested
+   expansions. Allow up to three occurrences of the root on a path and
+   one of another target before declining recursion. Retain residual
+   functions out of line. Compute may-collect transitively. Solve
+   `liveIn = use ∪ (liveOut − def)` backwards on the expanded graph.
+   Publish only nonempty lists of reference addresses, live-out minus
+   result around residual collecting calls and live-in on allocation
+   misses. Unlink on return. Ordinary private returns create zero VM
+   frames. Distinct locals can still hold the same pointer.
+2. Count aligned requests in order. Charge an 8 B header plus the payload
+   rounded up to 8 B. Use 8 B fields and references, 1 B byte and boolean
+   elements, 4 B i32 elements. A request above 8 KiB goes directly to old
+   space. Otherwise test the bump limit, extending the usable tail with
+   a grant up to 64 KiB on a miss. Collect when Eden cannot fit the next
+   request or a direct old request sees old debt at the threshold.
+   Initialize the object. Count reference store tests and record each old
+   parent once until the next minor if it acquires a young edge.
+3. At each stop trace young references from roots and dirty parents to
+   closure. Let P count discovered objects and F count reference fields
+   examined in those parents and objects. Reserve old slots, copy each
+   survivor once and forward. Scan F fields again and revisit roots to
+   repair pointers. Charge rounded old bytes for promoted and direct
+   requests, in 16 B steps through 64 B, then 128, 256, 512 and exact
+   aligned sizes above that. At or above the old allocation threshold
+   after a minor, trace old edges and inspect objects to release wholly
+   dead chunks, then reset debt. Count these two visits together as O.
+   Eden capacity and the old trigger both start at 32 MiB. Carry heap
+   state across all 41 invocations.
+4. Independently count dynamic visits in the optimized x64 assembly
+   before each basic block. Multiply visits by original instruction
+   counts, treating repeated string instructions as one. I covers
+   generated functions, entry and named allocation helpers outside the
+   named collectors. G covers the minor and major functions. Exclude
+   counter code, external library bodies and other outlined helpers.
+   This is partial instruction coverage. The estimate below uses I only
+   for the time outside collection. Adding G again would double count.
+
+**Execution work per invocation.** Millions, averaged over calls 31–41.
+Direct counts the sites left after expansion, closure counts dispatches,
+slots counts addresses supplied to root lists. Bounds and barriers count
+lowered tests before machine optimization. None of these is an exact
+machine spill, branch or call count. For example List has 3.095M residual
+direct calls and 2.582M observed call instructions in the covered code.
+Small positive numbers can round to zero throughout.
+
+| Case | Direct | Closure | Slots | Bounds | Barriers | Objects | I | G |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 0 | 0 | 0 | 48.204 | 0 | 0.003 | 713.84 | 0.00 |
+| Mandelbrot | 0.000001 | 0 | 0 | 0 | 0 | 0 | 127.38 | 0.00 |
+| NBody | 0.250 | 0 | 0 | 5.000 | 0 | 0.000007 | 182.75 | 0.00 |
+| Queens | 0.350 | 0 | 0.000048 | 22.190 | 0.040 | 0.040 | 338.46 | 0.00 |
+| Permute | 5.222 | 0 | 0.000001 | 40.312 | 0.001 | 0.001 | 398.30 | 0.00 |
+| List | 3.095 | 0 | 0.014 | 0 | 0 | 0.047 | 282.76 | 0.00 |
+| Towers | 4.914 | 0 | 0.000014 | 19.675 | 19.676 | 0.009 | 369.06 | 0.00 |
+| Bounce | 7.646 | 0 | 7.560 | 7.500 | 0 | 0.153 | 322.17 | 0.00 |
+| Storage | 0.260 | 0 | 2.354 | 5.460 | 5.460 | 5.462 | 425.54 | 11.44 |
+| JSON | 1.394 | 0 | 2.420 | 0.460 | 3.083 | 4.019 | 333.40 | 3.34 |
+| Richards | 0.000100 | 6.579 | 13.158 | 5.185 | 14.182 | 0.004 | 534.63 | 0.00 |
+| DeltaBlue | 0.505 | 1.992 | 5.259 | 2.473 | 0.996 | 0.781 | 171.27 | 60.52 |
+| CD | 4.143 | 0.281 | 9.518 | 0.527 | 1.802 | 3.337 | 401.48 | 1.90 |
+| Havlak | 3.749 | 1.507 | 9.391 | 13.981 | 5.515 | 6.516 | 533.45 | 602.42 |
+
+Cross-check the first invocation by opcode against the independent VM
+counts, including static initializers. Exclude synthetic capture loads
+and the expanded DeltaBlue range helpers that the VM fuses. All remaining
+differences are one fewer `LoadStaticRef` each for JSON and DeltaBlue and
+two fewer for CD with eager setup. Keep these differences explicit.
+The corresponding per-op counts in T were stable across all 11 measured
+calls. Matching results and counts do not prove full semantic equivalence.
+
+**Heap work compared with H.** Each pair reads T / H. Allocation, copy
+and old allocation are decimal MB per call. Grants versus TLAB fills and
+minor versus G1 young collections are totals over 11 calls. Major counts
+T full old passes. H had no G1 old collections in this diagnostic window.
+F and O are millions per call. T old allocation includes class rounding
+and direct requests. Copy compares T source bytes with H evacuation
+destination usage, including survivors. It does not equate promotion ages.
+
+| Case | Alloc MB | Grants / fills | Young | Major T | Copy MB | Old MB T | F | O |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 15.02 / 15.08 | 2541 / 39 | 5 / 0 | 0 | 0.000 / 0.000 | 0.00 | 0 | 0 |
+| Mandelbrot | 0.00 / 0.00 | 0 / 0 | 0 / 0 | 0 | 0.000 / 0.000 | 0.00 | 0 | 0 |
+| NBody | 0.00 / 0.00 | 0 / 0 | 0 / 0 | 0 | 0.000 / 0.000 | 0.00 | 0 | 0 |
+| Queens | 1.04 / 1.36 | 175 / 14 | 1 / 1 | 0 | 0.000 / 0.084 | 0.00 | 0.000000 | 0 |
+| Permute | 0.03 / 0.06 | 6 / 0 | 0 / 0 | 0 | 0.000 / 0.000 | 0.00 | 0 | 0 |
+| List | 1.12 / 1.12 | 189 / 14 | 1 / 0 | 0 | 0.000 / 0.000 | 0.00 | 0.000001 | 0 |
+| Towers | 0.22 / 0.23 | 37 / 2 | 0 / 0 | 0 | 0.000 / 0.000 | 0.00 | 0 | 0 |
+| Bounce | 7.24 / 5.50 | 1217 / 21 | 2 / 0 | 0 | 0.000 / 0.000 | 0.00 | 0 | 0 |
+| Storage | 266.74 / 213.67 | 44860 / 842 | 87 / 3 | 1 | 2.109 / 0.265 | 2.74 | 0.221 | 0.050 |
+| JSON | 74.08 / 151.32 | 12458 / 596 | 24 / 2 | 0 | 0.582 / 0.221 | 0.70 | 0.034 | 0 |
+| Richards | 0.13 / 0.12 | 22 / 2 | 0 / 0 | 0 | 0.000 / 0.000 | 0.00 | 0 | 0 |
+| DeltaBlue | 23.08 / 11.95 | 3111 / 42 | 6 / 0 | 3 | 6.417 / 0.000 | 11.86 | 0.971 | 0.275 |
+| CD | 95.78 / 78.50 | 16108 / 309 | 32 / 2 | 0 | 0.391 / 0.195 | 0.47 | 0.031 | 0 |
+| Havlak | 226.03 / 160.93 | 32909 / 603 | 65 / 2 | 32 | 92.643 / 0.381 | 140.85 | 7.732 | 3.766 |
+
+For H use a fresh 30+11 invocation window with current-thread allocated
+byte deltas, G1 beans and process-wide
+[TLAB fills](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/threadLocalAllocBuffer.cpp#L169-L175).
+Sum young and old [PLAB used](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/plab.cpp#L102-L117)
+plus [direct evacuation bytes](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/g1/g1EvacStats.cpp#L30-L43)
+from `-Xlog:gc+plab=debug,gc+tlab=trace,gc=info` between markers.
+Check both destination records per collection and zero failure usage.
+This is an allocation proxy. It is sensitive to adaptive sizing, warmup
+and other threads. H has no matching dynamic slot, instruction, edge or
+barrier census here. Do not impute zero or subtract T counters from
+Java source operations. The observed H elapsed denominator includes
+all of its runtime work.
+
+**From work to elapsed time.** Use separate instrumented builds for
+semantic counters, assembly visits and phase clocks. In the latter,
+split each invocation at trace, reservation plus copy, repair and old
+pass boundaries. Subtract their elapsed sum from the same invocation
+to obtain the remainder including execution, allocation, barriers,
+library work and stalls. For case i, pool the other 13 cases, using
+their full 11-call sums for each coefficient. No existing Kagari times,
+HotSpot times or target ratios enter this fit.
+
+```text
+x = (I, F + P, P, F, O)
+p[i,k] = sum(elapsed_ns[j,k] for j != i) / sum(x[j,k] for j != i)
+t[i,call] = sum(p[i,k] * x[i,call,k] for k in stages)
+estimate[i] = median(t[i,31..41])
+```
+
+Use mean I on each call and the actual per-call heap events. The
+all-case pooled unit prices for scale are 0.101, 4.66, 27.29, 4.82 and
+5.84 ns respectively. Refit without i for each row. These are empirical
+averages. P hides object size, F hides locality, O combines two walks,
+and I hides dependency chains and omitted code. Root processing and
+fixed stop costs are folded into the phase times. The comparison is
+retrospective cross-validation within one suite.
+
+**Independent timing check.** Same shared Windows 11 x64 26300,
+i9-12900K, cached wrapping artifacts and Java classes as above. Generate
+C++17 offline with MinGW GCC 8.3.0 x86_64, four build jobs,
+`-O3 -march=haswell -ffp-contract=off -fwrapv -fno-strict-aliasing -Wl,--stack,33554432`.
+Use Zulu 17.0.7+7, `-Xss16m`, default G1 and the unmodified Java worker.
+Setup and compilation are outside timing. Run fresh processes serially,
+30 warmups and 11 single invocations, four rounds alternating order
+by case and round. No diagnostic counters or GC logs in timed runs.
+Use the median of process medians in ms per side. Paired is the median
+of within-round ratios with the full range alongside. First two columns
+split the median predicted call. All four rounds stay in the result.
+
+| Case | Est. outside GC | Est. GC | Est. total | T ms | H ms | T/H | Paired | Range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 76.03 | 0.00 | 76.03 | 52.97 | 31.50 | 1.682 | 1.631 | 1.55–1.84 |
+| Mandelbrot | 12.12 | 0.00 | 12.12 | 36.94 | 41.93 | 0.881 | 0.902 | 0.81–0.94 |
+| NBody | 18.50 | 0.00 | 18.50 | 13.61 | 13.56 | 1.004 | 1.034 | 0.95–1.24 |
+| Queens | 34.56 | 0.00 | 34.56 | 25.43 | 17.10 | 1.487 | 1.505 | 1.28–1.55 |
+| Permute | 41.08 | 0.00 | 41.08 | 22.93 | 16.75 | 1.368 | 1.303 | 1.13–1.60 |
+| List | 29.10 | 0.00 | 29.10 | 20.57 | 23.44 | 0.877 | 0.887 | 0.82–1.09 |
+| Towers | 38.41 | 0.00 | 38.41 | 20.20 | 19.57 | 1.032 | 0.906 | 0.84–1.32 |
+| Bounce | 32.92 | 0.00 | 32.92 | 24.60 | 16.97 | 1.450 | 1.642 | 1.20–1.94 |
+| Storage | 42.42 | 3.69 | 46.11 | 47.92 | 43.49 | 1.102 | 1.156 | 0.94–1.18 |
+| JSON | 32.55 | 1.22 | 33.77 | 46.23 | 73.32 | 0.631 | 0.624 | 0.56–0.77 |
+| Richards | 54.81 | 0.00 | 54.81 | 45.70 | 69.19 | 0.660 | 0.647 | 0.57–0.67 |
+| DeltaBlue | 17.07 | 27.62 | 44.69 | 50.39 | 14.30 | 3.523 | 3.526 | 2.98–4.59 |
+| CD | 39.92 | 0.58 | 40.50 | 52.59 | 37.88 | 1.388 | 1.389 | 1.25–1.83 |
+| Havlak | 51.12 | 191.60 | 242.72 | 216.78 | 38.42 | 5.643 | 5.632 | 4.52–6.69 |
+
+The geometric means of predicted time divided by measured H are
+**1.450 / 1.421 / 1.504** overall, micro and macro. Pricing the mean
+work instead of the median call gives 1.420 overall. Uninstrumented
+T/H gives **1.323 / 1.178 / 1.630**. Omitting one common round gives
+1.304–1.364 overall. DeltaBlue and Havlak exceed the strict case gate
+in every round. Median absolute relative prediction error against T
+is **34.8%**, worst 90.2% on Towers. Mandelbrot alone takes 36.94 ms
+against 12.12 predicted. Reject this pricing model for acceptance or
+extrapolation to production C. An aggregate near the measured ratio
+can conceal opposing errors.
+
+**Test the lifetime mechanism.** Repeat the entire suite with W, changing
+the one constant that controls Eden and old debt from 32 to 256 MiB.
+Keep the 64 KiB grants, direct cutoff and all generated bodies. Confirm
+identical dynamic operation, direct, expanded, closure, object and byte
+totals for each case. This changes two coupled triggers and the available
+space. It does not isolate Eden or hold peak memory constant. Rotate
+T/W/H order by case, reverse it in round two, use fresh 30+11 processes.
+Report both ratios against the new H in this separate experiment. W
+estimates reuse T's mean I and held-out prices with W's own per-call
+heap counts. Young and major are W window totals, MB are W per-call means.
+
+| Case | Young | Major | Copy MB | Old MB | Est. W ms | T ms | W ms | H ms | T/H | W/H |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 1 | 0 | 0.00 | 0.00 | 76.03 | 43.91 | 48.47 | 27.34 | 1.61 | 1.77 |
+| Mandelbrot | 0 | 0 | 0.00 | 0.00 | 12.12 | 33.06 | 33.53 | 38.58 | 0.86 | 0.87 |
+| NBody | 0 | 0 | 0.00 | 0.00 | 18.50 | 12.54 | 12.05 | 11.12 | 1.13 | 1.08 |
+| Queens | 0 | 0 | 0.00 | 0.00 | 34.56 | 23.26 | 27.40 | 17.59 | 1.32 | 1.56 |
+| Permute | 0 | 0 | 0.00 | 0.00 | 41.08 | 17.84 | 17.59 | 13.34 | 1.34 | 1.32 |
+| List | 0 | 0 | 0.00 | 0.00 | 29.10 | 15.42 | 16.32 | 15.14 | 1.02 | 1.08 |
+| Towers | 0 | 0 | 0.00 | 0.00 | 38.41 | 13.39 | 12.27 | 16.69 | 0.80 | 0.74 |
+| Bounce | 1 | 0 | 0.00 | 0.00 | 32.92 | 20.97 | 21.80 | 11.24 | 1.87 | 1.94 |
+| Storage | 11 | 0 | 0.26 | 0.34 | 43.01 | 38.93 | 41.99 | 31.64 | 1.23 | 1.33 |
+| JSON | 3 | 0 | 0.05 | 0.06 | 32.55 | 37.30 | 36.44 | 51.22 | 0.73 | 0.71 |
+| Richards | 0 | 0 | 0.00 | 0.00 | 54.81 | 37.80 | 39.06 | 59.47 | 0.64 | 0.66 |
+| DeltaBlue | 0 | 0 | 0.00 | 4.58 | 17.07 | 44.87 | 20.56 | 16.44 | 2.73 | 1.25 |
+| CD | 4 | 0 | 0.05 | 0.05 | 39.92 | 47.85 | 50.07 | 35.29 | 1.36 | 1.42 |
+| Havlak | 8 | 4 | 91.11 | 139.02 | 259.11 | 180.97 | 269.12 | 29.33 | 6.17 | 9.18 |
+
+T/H and W/H are 1.330 and 1.328 overall in this control. Two rounds on
+a shared host cannot resolve that difference. Extend the *counting*
+window for the three lifetime cases to calls 31–74, verifying the first
+11 calls against the shorter runs. Keep separate phase-clock means for
+T below. They include zero-event calls and must not be subtracted from
+the independent medians.
+
+* **Storage.** The 9,560,001 direct call events minus 9,300,001 expansions
+  leave 260,000 direct calls. The 4,096,000 leaves, 1,365,000 internal
+  arrays and 1,001 other objects request 266,744,016 B. The 87 minors
+  match the earlier compact replay. An extra independent reachability
+  census before visiting remembered parents found exactly the replay's
+  234,987 arrays and 11,483,336 B from young roots. Including remembered
+  parents gives 474,847 arrays and 23,192,184 B over 11 calls. A parent
+  promoted midway through construction subsequently receives children.
+  Even after the tree dies, a minor scans that old parent until old
+  liveness is established. This accounts for 239,860 extra arrays.
+  The census leaves regular counter totals unchanged. T averaged 3.39 ms
+  in collection. W has 44 minors over 44 calls and copies 0.267 MB per
+  call. Eliminating most copying leaves initialization and traversal.
+* **DeltaBlue.** T still constructs 408,222 closures and dispatches
+  1,992,233 closure calls per invocation. T averages 23.07 ms outside
+  collection and 4.40 / 6.37 / 4.93 / 2.35 ms in trace, reservation
+  plus copy, repair and old work. W has zero minors in the timed
+  window. The next one at call 44 copies 92,767,536 B. Calls 44, 59
+  and 73 together copy 279,573,656 B, or 6.35 MB per call over the
+  extended window. The apparent 1.25× in W defers work. Report
+  sustained throughput over complete cycles and pauses separately.
+* **Havlak.** T dispatches 1,506,566 closure calls and constructs
+  1,642,393 closures. It promotes 2.535M objects and visits 7.732M
+  young or remembered fields **twice** per invocation. The old pass
+  adds 0.911M edges and 2.855M object inspections. The independent
+  phase means are 76.70 ms outside collection plus 49.60 / 67.88 /
+  37.71 / 20.77 ms, totaling 252.66 ms before rounding. H had two
+  young collections over 11 calls in the PLAB window, about 0.381 MB
+  of destination usage and 0.203 ms of logged pause per call. Timing
+  and memory policies differ. This cannot identify a C2 instruction
+  advantage of any particular size. W reduces minors from 65 to eight
+  but still copies 91.11 MB per call versus 92.64 MB for T. Each of
+  those eight stops copies 122.6–127.1 MB. Three calls avoid collection,
+  so the median still lands on a collecting call. The 44-call control
+  has 32 minors, 16 old passes and 4,009,539,992 B copied. Fewer stops
+  did not remove the live graph.
+
+**Design consequence.** Keep native execution and operation-specific
+recovery as a contract to test. Reject the inference that this plus
+one-survival promotion and a larger fixed Eden solves AWFY. Before
+choosing a heap, feed the same post-expansion graph into both the
+nonmoving control and moving candidate at matched peak space. Include
+the remembered closure, old debt and full cycles. Check whether closure
+and carrier materialization actually disappears and whether an object
+surviving one cutoff dies before the next. Distinguish a lifetime-policy
+change from a change to the mandatory one-survival contract. A change
+to that contract needs its own semantic review. On both engines collect
+comparable final instruction, branch, memory and stall data before
+pricing remaining body work. Revalidate with held-out paired runs,
+including the actual backend, incremental old service, required checks,
+pause tails and embedding controls. The production C ratio stays open.
+
+#### Which objects force the work
+
+The previous T experiment left two coupled choices. Which objects are
+retained at a young collection? Where do survivors go? Cross them on the
+same generated bodies, requests and reference mutations. Keep the same
+32 MiB **logical** young allocation interval, 8 KiB direct threshold,
+32 MiB old debt threshold, one-survival rule and synchronous old service.
+The interval can still end early on direct old pressure. The two
+nonmoving models charge the same hypothetical rounded bytes to the
+trigger as the moving models. Record actual page occupancy separately.
+
+| Start of young traversal | Copy and repair | Promote at the same address |
+| --- | --- | --- |
+| Young roots plus every remembered old parent | T | N |
+| Follow the entire graph from current roots through both generations | F | FN |
+
+These are four experimental configurations within C. F and FN follow
+reachable old fields even when unchanged.
+They omit the remembered-parent barrier and retire old storage only
+at the old threshold. Unreachable old payloads can contain obsolete
+pointers and are never traversed again. This is valid only for this
+closed graph with no weak handles, resurrection, finalizers or active
+incremental marker. F repairs references in all reached old objects.
+N and FN bump through 64 KiB pages. At a stop, flip survivor flags in
+place, retain every page containing a survivor and recycle the others.
+A major inspects the object headers of retained pages and releases only
+wholly dead pages. Page tails can cause extra refills. N and FN model a
+nonmoving alternative, distinct from [W6](../crates/kagari-runtime/src/heap/collection.rs#L257)
+with its own hole reuse and incremental work.
+
+**First establish liveness independently of the proposed fix.** Before
+copying in T, independently walk the full graph from current roots,
+ignoring remembered parents as entry points. Mark each root-reachable
+young object. Tag that cohort through promotion and count the ones still
+reachable at the next young stop. Use the original promoted cohort as
+the denominator, excluding the last stop without a successor. Verify
+that the census preserves every per-call baseline counter. This tests
+reachability at the recorded maps. It cannot detect omitted roots shared
+by both walks or prove that a reachable value will be used again.
+
+Calls 31–41, decimal MB per invocation. T live is the young subset of
+the independent walk. Eligible counts all T promotions with a following
+stop inside the window. Next counts the bytes from those cohorts still
+reachable then. F copy is a fresh execution including the change in old
+pressure. Fields are millions per invocation in the discovery pass before
+repair, including old fields reached by F. Stops are window totals.
+Show cases with at least 0.1 MB of mean copying in T.
+
+| Case | T copy | T live | Eligible | Next | F copy | T fields | F fields | T stops | F stops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Storage | 2.109 | 1.044 | 2.089 | 0.000 | 1.044 | 0.221 | 0.109 | 87 | 87 |
+| JSON | 0.582 | 0.299 | 0.551 | 0.000 | 0.299 | 0.034 | 0.018 | 24 | 24 |
+| DeltaBlue | 6.417 | 1.321 | 5.379 | 0.000 | 1.430 | 0.971 | 0.110 | 6 | 7 |
+| CD | 0.391 | 0.240 | 0.384 | 0.021 | 0.240 | 0.031 | 0.019 | 32 | 32 |
+| Havlak | 92.643 | 9.109 | 91.165 | 3.040 | 9.192 | 7.732 | 1.876 | 65 | 65 |
+
+Havlak has **83.53 MB per call** retained exclusively through remembered
+parents, 90.17% of T's promoted bytes. Only 3.33% of eligible promoted
+bytes are reachable at the next cutoff. DeltaBlue has 5.10 MB retained
+exclusively this way, and none of the eligible bytes survive to the next
+stop. This does not make arbitrary barrier removal safe. For example,
+a promoted parent may receive a new child, remain reachable and be the
+child's only owner. A collector must either visit that edge or establish
+that the parent is dead. The earlier Storage example exercises the
+opposite case when the parent has already died.
+
+**Locate the retaining parent.** At each T stop start two independent
+walks from *unreachable* dirty parents, excluding the full-root
+closure. Partition parents by reference-array versus other layout,
+then repeat with only reference arrays larger than 8 KiB in the first
+set. Walk only young children to match T. If the total excess is X
+and the two walks reach A and D bytes, count X − D exclusive to A,
+X − A exclusive to D and A + D − X shared. Reconcile both probes with T’s per-call counters and the earlier
+opcode comparison.
+
+Havlak has 82.199 MB exclusive to unreachable reference arrays. The
+narrower split finds **81.342 MB** exclusive to large reference arrays,
+2.091 MB shared and 0.102 MB exclusive to other parents. DeltaBlue
+has **4.840 MB** exclusive to large reference arrays. Storage has
+zero in this narrower class. T places every such large array directly
+in old space. Even if it dies before the first young stop, it can
+still hold an entire graph through the remembered set. This result
+describes T's policy. It does not attribute the same bytes to W6.
+
+**Change only the initial placement rule.** Run a separate all-case
+counting build P with T's remembered parents, repair and old service.
+Admit a reference array above 8 KiB to Eden when it fits the 32 MiB
+capacity. A large request takes a slow grant at least as large as
+itself. Keep other direct allocations unchanged. Surviving arrays
+still move and become old at the first stop. Verify the same logical
+opcode counts, allocated objects and bytes on all 154 calls.
+
+| Case | Redirected objects / call | Redirected MB / call | T → P copy MB / call | T → P fields M / call | T → P young stops | T → P major stops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Havlak | 828 | 28.222 | 92.643 → 16.489 | 7.732 → 1.092 | 65 → 74 | 32 → 6 |
+| DeltaBlue | 76 | 4.581 | 6.417 → 3.153 | 0.971 → 0.254 | 6 → 8 | 3 → 1 |
+
+The other 12 cases redirect no requests and match every T counter.
+P moves the cutoffs and some arrays still promote, so the independent
+parent partition is not a prediction of bytes saved. Havlak does less
+discovery work in P than F even while copying more. P has no timed
+result. This experiment tests movable payloads. It does not establish
+a stable-address implementation, peak reservation safety or latency.
+
+**Escape versus survival.** Track closures allocated in the window,
+counting the first publication through a heap store or initialization,
+or the first physical return of the closure itself, whichever happens
+first. Include references copied into arrays. Calls passing a closure
+to a synchronous helper are allowed. Track the tag through promotion.
+Counts and bytes below are per invocation including zero-copy calls.
+
+| Case | Created | First stored | First returned | Allocated bytes | Copied bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Richards | 600 | 600 | 0 | 9600 | 0 |
+| DeltaBlue | 408222 | 168027 | 0 | 7874648 | 1.45 |
+| CD | 1200 | 0 | 0 | 24000 | 48 |
+| Havlak | 1642393 | 0 | 0 | 41188168 | 50.91 |
+
+The 41.19 MB of Havlak closures affect allocation pressure, yet only
+about 51 bytes per call enter the copy stream. The [path visitor](../benchmarks/suites/awfy/macro/havlak.kgr#L228)
+is one example of a closure used by a traversal. All 1,551 observed
+scalar cells per call were stored into heap objects. A compiler still
+has to follow captures, calls, aliases and identity across every path.
+Storage in a removable parent need not force a cell onto the heap.
+An observed lack of publication cannot license scalar replacement.
+[OpenJDK 17.0.7 C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/escape.cpp#L217-L243)
+separately tests escape and scalar replaceability. Do not subtract
+closure allocation bytes from copied bytes or assign a speedup to them.
+
+**Work and time on the same inputs.** For each of the 154 calls per
+configuration, match per-opcode counts, direct and closure events, object
+count and requested bytes against T. Within each traversal pair also
+match stop counts, fields visited, survivor counts, old trigger debt,
+major counts and old edges. Actual bytes moved are zero in N and FN.
+This checks the effect of changing placement at matched traversal.
+Retain each variant's own sequence of stops. Reuse the previous
+leave-one-case-out coefficients to predict F, keeping T's mean I as a
+proxy for the body and using F's own heap work. This deliberately misses
+changed barrier code and old-field locality. No transfer of copy prices
+to page retention.
+
+Use the same compiler, flags, machine, cached inputs and Java worker as
+T. Build four at a time. Time one process at a time after diagnostic
+runs. Two new rounds of 30+11 per configuration and H rotate the order
+T/N/F/FN/H by case and reverse it on the second round. The 140 timed
+workers contribute 1,540 measured calls. Values are ms and ratios of
+each side’s median across the two process medians. Use raw within-round ratios
+for the strict case check. Timing excludes diagnostic traversals.
+
+| Case | T | N | F | FN | H | Est. F | T/H | N/H | F/H | FN/H |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 49.65 | 42.77 | 54.67 | 45.60 | 24.99 | 76.03 | 1.99 | 1.71 | 2.19 | 1.82 |
+| Mandelbrot | 33.37 | 36.66 | 38.74 | 39.37 | 40.72 | 12.12 | 0.82 | 0.90 | 0.95 | 0.97 |
+| NBody | 19.03 | 15.71 | 13.71 | 17.04 | 12.80 | 18.50 | 1.49 | 1.23 | 1.07 | 1.33 |
+| Queens | 31.84 | 33.45 | 26.42 | 24.78 | 17.10 | 34.56 | 1.86 | 1.96 | 1.55 | 1.45 |
+| Permute | 21.22 | 20.42 | 18.09 | 16.96 | 14.16 | 41.08 | 1.50 | 1.44 | 1.28 | 1.20 |
+| List | 22.70 | 13.02 | 17.87 | 15.64 | 26.46 | 29.10 | 0.86 | 0.49 | 0.68 | 0.59 |
+| Towers | 17.23 | 12.04 | 9.68 | 9.39 | 18.57 | 38.41 | 0.93 | 0.65 | 0.52 | 0.51 |
+| Bounce | 26.03 | 35.06 | 29.96 | 25.86 | 15.74 | 32.92 | 1.65 | 2.23 | 1.90 | 1.64 |
+| Storage | 50.30 | 50.78 | 43.61 | 46.64 | 46.24 | 44.24 | 1.09 | 1.10 | 0.94 | 1.01 |
+| JSON | 37.93 | 36.74 | 35.96 | 39.38 | 63.78 | 33.05 | 0.59 | 0.58 | 0.56 | 0.62 |
+| Richards | 39.21 | 36.33 | 32.08 | 31.03 | 50.42 | 54.81 | 0.78 | 0.72 | 0.64 | 0.62 |
+| DeltaBlue | 34.15 | 26.55 | 17.42 | 17.18 | 10.23 | 19.50 | 3.34 | 2.59 | 1.70 | 1.68 |
+| CD | 39.85 | 43.27 | 37.30 | 43.56 | 35.13 | 40.24 | 1.13 | 1.23 | 1.06 | 1.24 |
+| Havlak | 211.71 | 151.62 | 82.09 | 91.94 | 34.64 | 81.59 | 6.11 | 4.38 | 2.37 | 2.65 |
+
+Across the whole suite T/N/F/FN score **1.393 / 1.256 / 1.109 /
+1.109**. Round totals for F are 1.160 and 1.078, and for FN 1.178
+and 1.046. There is no stable winner between those two. T here is
+a fresh control. Do not splice the earlier 1.323 into these ratios.
+The F estimate is 1.391 with 32.9% median absolute relative error.
+The close estimate for Havlak alone cannot validate the prices.
+
+Havlak T → F takes 172.59 → 85.55 and 250.83 → 78.63 ms. Holding
+the traversal at T and changing only placement to N gives 148.35
+and 154.89 ms. With full traversal, changing placement to FN gives
+80.04 and 103.85 ms. The direction of the placement result changes
+between rounds. The traversal bundle includes the change in barrier
+code and old debt. It has the larger observed effect here. DeltaBlue
+T → F is 32.03 → 17.10 and 36.26 → 17.75 ms. Neither F nor FN
+clears the full scorecard. The median paired Havlak ratios are 2.456
+and 2.672. Sieve also fails for F at 2.207. It has essentially no
+copy work. Even Mandelbrot, with no managed allocation, varies across
+builds and rounds. Do not interpret small deltas as heap effects.
+
+**Space and old work.** Check charged data pages against a 512 MiB ceiling
+in each counting build. For moving heaps include Eden and old
+chunks during promotion. For nonmoving heaps include currently assigned
+pages and direct old chunks. The backing pool in N and FN reserves
+512 MiB of address space and may retain recycled pages. This measure
+excludes free pages, metadata, worklists, allocator overhead and native
+stack. It cannot establish equal committed memory or peak RSS.
+
+| Peak charged MiB through call 41 | T | N | F | FN |
+| --- | ---: | ---: | ---: | ---: |
+| Storage | 64.50 | 68.50 | 64.12 | 73.62 |
+| JSON | 59.56 | 105.06 | 46.25 | 71.38 |
+| DeltaBlue | 79.39 | 77.45 | 76.45 | 73.96 |
+| CD | 50.56 | 109.88 | 43.56 | 84.25 |
+| Havlak | 89.05 | 95.61 | 77.53 | 98.16 |
+
+Havlak old header inspections rise from 2.855M in T to 8.029M in N
+and from 0.393M in F to 1.450M in FN. F cuts the window's major count
+from 32 to 13. Changing placement and retaining the old debt schedule
+can exchange copying for fragmentation and later scans. A window with
+zero majors cannot establish steady retention.
+
+**Check H's different heap policy.** In new untimed Java processes
+repeat the same 30+11 input with default G1 (H), fixed 512 MiB heap
+(L), then the same heap with `-Xmn32m` (Y). Count current-thread
+allocation and window-wide evacuation as above with G1 heap and PLAB
+logs. G1's [adaptive young target](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/g1/g1Policy.cpp#L220-L257)
+and [remembered card scan](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/g1/g1RemSet.cpp#L765-L800)
+differ from both T and F. Y includes survivor regions in its young
+budget. It cannot equate the Eden interval, object layout or promotion
+age. Stops are window totals. Destination and old destination are
+decimal MB per call.
+
+| Case | H stops | L stops | Y stops | H dest | L dest | Y dest | Y old |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Storage | 3 | 8 | 73 | 0.280 | 0.073 | 0.691 | 0.00 |
+| JSON | 2 | 5 | 51 | 0.215 | 0.059 | 0.633 | 0.00 |
+| DeltaBlue | 0 | 1 | 4 | 0.000 | 0.223 | 0.847 | 0.00 |
+| CD | 2 | 3 | 27 | 0.189 | 0.278 | 0.197 | 0.00 |
+| Havlak | 2 | 5 | 55 | 0.630 | 1.878 | 11.292 | 2.41 |
+
+For Havlak the observed G1 destination volume rises from 0.630 to
+11.292 MB as the collection window changes. At 32 MiB only 2.41 MB
+per call go to old destinations. The rest use survivor space. Compare
+F's 9.192 MB of one-survival promotion with those two quantities
+separately. The original 92.643 versus 0.381 MB observation cannot
+be interpreted as an intrinsic copying disadvantage. H's allocation
+volume also varies across these processes. Keep the default H as the
+only timing denominator.
+
+**Decision within C.** Separate placement of large reference buffers
+from their lifetime classification. Preserve the one-survival rule
+and test young ownership of large, stable-address buffers with the
+same data and metadata budget at the heap owner. Keep F as a
+reachability oracle. A complete traversal scales with the entire live
+old graph at every young stop. These AWFY inputs do not price that
+on a large persistent actor. Keep remembered edges for correctness
+unless the selected traversal demonstrably covers them. Require
+real slot reuse, actual incremental old service, bounded pauses,
+reentry and long-lived roots before choosing a production policy.
+For the remaining body gap measure surviving path objects, callback
+expansion and indexed loads against C2's final paths. The current
+two-round experiment cannot establish CPU parity or production C's
+final ratio.
+
+#### What needs redesign
+
+**Migration and rejection criteria.** C is a design decision within
+the existing [recovery review](jit-inlining-escape-and-call-abi-design.md#design-required-before-general-non-leaf-expansion).
+Today's [local reference](../crates/kagari-exec/src/jit.rs#L149)
+can block [expansion](../crates/kagari-codegen/src/compact/graph/flow.rs#L274).
+A [stateful transfer](../crates/kagari-runtime/src/vm/jit.rs#L763)
+can [publish](../crates/kagari-runtime/src/vm/jit/direct.rs#L35) the
+pending chain, then finish each published child. The earlier JSON
+control added four callers with constant slice count. Publications
+rose from 50,003 to 250,015. The extra recursion also costs time.
+Use the current implementation and A as controls until the following
+consumers migrate.
+
+1. Before implementation amend [optimized synchronous calls](spec/execution.md#optimized-synchronous-calls)
+   and the [native ABI](spec/jit.md#runtime-abi-and-safepoints) to allow
+   a complete walkable segment to publish live roots and logical
+   frames without constructing a bank frame for every suspended call.
+   Until then the current full-chain rule governs. Keep Compact, VM,
+   public ingress, AOT and unsupported platforms on their existing
+   contracts. The private convention is installation-local. No format
+   change or general deoptimizer is required.
+2. Start with one complete path from expanded Storage through a real
+   recursive parent and a collecting miss on W6. Use the same lowering
+   for the full suite. Check exact root sets against a VM oracle,
+   including partially prepared arguments, live parent as sole alias,
+   double allocation, cold failure, nested Host reentry and a resumed
+   old caller. Check final tree contents and seed, precise fault origin,
+   cleanup, cancellation, reload, and true stack and quota failures.
+   Reject bad maps before entry. An unexpected fault after entry must
+   propagate through the admitted path without replay.
+3. Migrate tracing, inspection, completion, reentry and failure consumers
+   together for that native convention. Remove native-only spare PC
+   writes, bank clears and publication/finish loops when their last
+   consumer moves. Never require both representations on a migrated
+   edge. Keep VM bridges, independent root oracles and dynamic checks.
+   Compare matched complete runs with execution and memory limits held
+   fixed, including first call, code and map size, compile work, peak
+   RSS, pause tails and the [embedding controls](#execution-outside-awfy).
+4. Gate motion separately. Prove every writable root and payload visitor
+   before enabling it. Verify adversarial promotion, reference equality,
+   handle generation, old-to-young mutation, collection failure, panic
+   and finalization. Reject motion if the net saving cannot pay for
+   spill, scan, forwarding, fixup, peak reserve and old work. Retain
+   the native contract independently of that outcome.
+
+**Additional constraints on motion.** LLVM needs its own
+[relocation lowering](https://llvm.org/docs/Statepoints.html#base-derived-pointers)
+for references used after a moving safepoint.
+
+- Separate bump allocation from object relocation. Compare reservation
+  and fill on the same flat stream and full tree. Test collection frequency,
+  survivors, old work, pause distributions and retained bytes separately
+  on Havlak and multiple actors. Keep [actual storage charges](spec/runtime.md#collection-pressure-and-failure)
+  including padding and cards. A 72-byte young array promoted into a
+  128-byte old slot needs 56 more charged bytes. A logical-size charge
+  changes this contract. Reserve for live Eden overflow as well as aged
+  survivors before any irreversible forwarding.
+- Keeping young survivors changes the [one-survival rule](spec/runtime.md#collection-pressure-and-failure).
+  A handle held through two Minors can still name a young object after
+  [the recent interval clears](../crates/kagari-runtime/src/heap/roots.rs#L204).
+  Rescan it or retain its location and price that work. A flush at Remark
+  alone misses [Start followed directly by Finish](../crates/kagari-runtime/src/heap/collection.rs#L263).
+  Even zero promotion does not suppress the [volume trigger](../crates/kagari-runtime/src/heap/collection.rs#L240)
+  for reclaiming abandoned old graphs. Resolve these cases before choosing
+  a nursery policy.
+- Keep [field reuse](../crates/kagari-codegen/src/compact/graph/memory.rs#L135)
+  separate. Bounce can test merging a scalar from both predecessors
+  without moving either committed store or changing overflow behavior.
+  If the collector moves objects, even a `val` reference field in an old
+  object can be rewritten during evacuation. [Cranelift readonly](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/ir/memflags.rs#L347-L357)
+  requires a guarantee about the physical bytes after the load.
+
+#### Research protocol for the next machine
+
+**Planned study within the existing execution cost review.** Start here
+on the measurement host. The decision is which changes the production
+JIT and Runtime need to meet the [scorecard](native-execution-architecture-design.md#scorecard).
+Keep the smallest design supported by complete runs. A finding that
+none qualifies is a valid outcome. Progress depends on evidence. There
+is no deadline, scheduled run or prescribed duration.
+
+Use the matching checkout and follow its [repository rules](../AGENTS.md),
+the [work model](#whole-invocation-awfy-work-model), the [native contract](#a-native-execution-contract-derived-from-observable-behavior)
+and the [migration gates](#what-needs-redesign). This protocol governs
+the next experiments. Earlier T/N/F/FN/P results describe offline
+prototypes. Do not require their generators, local logs, downloaded
+reports, a particular workstation or the separate redesign proposal.
+Keep new probes and logs under ignored `target/` on the measurement host.
+Use isolated experimental builds for changed mechanisms. Leave the
+production tree, public contracts, benchmarks and acceptance rules
+intact during research. A subsequent implementation decision is separate.
+
+**Correct the starting assumptions.**
+
+- W6 already allocates [individual blocks](../crates/kagari-runtime/src/heap.rs#L446).
+  A [new large array](../crates/kagari-runtime/src/heap/storage/arrays.rs#L144)
+  carries LARGE independently of [OLD](../crates/kagari-exec/src/heap.rs#L28).
+  A [minor](../crates/kagari-runtime/src/heap/collection.rs#L522) processes
+  the young suffix and [advances the boundary](../crates/kagari-runtime/src/heap/collection/sweep.rs#L80)
+  after [survivors become old](../crates/kagari-runtime/src/heap/storage.rs#L725).
+  There is already [card tracking](../crates/kagari-runtime/src/heap/barrier.rs#L25)
+  and [hole reuse](../crates/kagari-runtime/src/heap/tests/generations.rs#L22).
+  The 81.342 MB attributed to direct-old arrays in T cannot be entered
+  as a W6 saving. Measure retention after **actual** promotion.
+- Derive storage from the [installed layout](../crates/kagari-exec/src/layout/storage.rs#L240).
+  In particular [packed enum widths](../crates/kagari-exec/src/layout/storage.rs#L429)
+  can change Havlak's `Buffer<BlockClass>` from the prototype's pointer
+  slots to bytes. Confirm the selected descriptor and allocation counts
+  before grouping large arrays. Count tags, cards and occupancy data.
+- The previous five cases with substantial copying give F/FN geometric
+  means of 1.179/1.280 versus 1.109/1.109 across all 14. The other nine
+  include tiny nonzero copies. Recompute the split locally as a diagnostic
+  only. A changed barrier, code layout or processor placement can affect
+  even a case with zero collections. Treat the earlier 1.143 scenario,
+  the proposed 1.08–1.20 range and any claimed per-feature savings as
+  unvalidated. Keep full traversal as a reachability oracle.
+
+##### 1. Establish a reproducible local baseline
+
+From the repository root, record Git revision and relevant diff, platform,
+CPU topology, memory, toolchain, JVM distribution and effective options,
+profile, features, parallelism, cache state and input hashes. Check
+[benchmark setup](../benchmarks/README.md) and the [14 cases](../benchmarks/suites/awfy/cases.csv).
+Use a supported native host. Report platform-specific gaps explicitly.
+Build on that machine. Keep a copy and hash of each ordinary worker
+before rebuilding with instrumentation. Run serially without competing
+builds, with normal GC and the default warmed HotSpot denominator.
+
+```sh
+cargo build --release --locked -p kagari-bench --bin kagari-bench -p kagari-cli --bin kg
+uv run python scripts/bench.py run awfy --full --engines jit,java-jit --overflow-checks off --runs 4 --warmups 30 --samples 11
+```
+
+Follow [HotSpot acceptance](../benchmarks/suites/awfy/README.md#hotspot-acceptance).
+Require all 112 process results and 56 full-native Kagari routes.
+Keep process samples, execution order, warmup and GC window boundaries.
+Separate startup, compilation, first call and steady execution. Keep
+checked arithmetic and changed Java heap limits in separate controls.
+For runtime-only comparisons save both Release executables and use
+the [paired driver](../benchmarks/tools/awfy_pair.py) with their paths
+in place of WORKER_A and WORKER_B.
+
+```sh
+uv run python benchmarks/tools/awfy_pair.py WORKER_A WORKER_B --full --engines jit --overflow-checks off --runs 4 --warmups 30 --samples 11
+```
+
+Require matching input and artifact hashes for that comparison. When a
+producer changes, report emitted differences separately and run the
+complete wrapping comparison against Java again. Never replace the
+denominator with a worker-to-worker ratio. Compare two copies of the
+same executable first to establish run variation. Include an independent
+layout control for claims sensitive to function addresses. On hybrid
+CPUs identify cores from the host topology. Keep any process-affinity
+control symmetric and separate from default scoring. Record unavailable
+counters as unknown. Do not change machine-wide power settings.
+
+##### 2. Account for the actual W6 run
+
+Use separate [JIT diagnostics](../benchmarks/suites/awfy/README.md#native-transfers-and-managed-storage)
+and [GC frame measurements](../benchmarks/README.md#gc-frames).
+Match the wrapping artifacts and invocation sequence. The README's
+checked diagnostic example needs the wrapping policy for this study.
+Do not include the route probe in the measured window. Existing counters
+give totals. Add missing observations only in the isolated diagnostic
+build. Never use its durations as the ordinary elapsed samples.
+
+| Observation | Required reconciliation |
+| --- | --- |
+| Final compiled body and runtime crossings | Per site count expanded and surviving direct and closure calls, guarded targets, exact allocations, root locations, published frames, helper calls, barriers and residual checks. Separate algorithm work inside a callback from dispatch. Inspect each configuration's own emitted code. |
+| Allocation and pressure | Per site and physical kind record logical requests, objects actually reserved, payload, charged bytes, direct versus page placement, refill, slack, card metadata and the precise trigger for each stop. Distinguish virtual objects and materialization. |
+| Tracing and survival | Join each allocation to its root and edge history, first stop, promotion, next stop and reclamation. Track object identity across slot reuse. Count discovered objects, visited cards and fields, bytes moved, repair visits, old work and outstanding sweep debt. |
+| External comparison | Match source operations and outputs between ports, then measure each engine's own code, runtime, library and collector work. Report Java thread allocation, G1 evacuation destinations, ages, pauses and worker counts separately. Do not turn elapsed time into a guessed instruction count. |
+
+At matched stops run a non-mutating shadow traversal from all strong
+roots through both generations in a separate replay. Respect weak,
+native and finalization semantics. Compare young objects retained by
+the actual minor with the root-reachable young set. Any missing required
+object invalidates the candidate. Partition the excess by remembered
+parent type, direct placement versus later promotion and size, counting
+shared descendants once. If the independent walk is unavailable, leave
+the attribution open. Compare the root recording itself to an independent
+VM or fixture oracle. Reconcile per-call counters and final state with
+the unmodified execution. Do not accept Storage's count alone as a
+tree-content check.
+
+**Decision point.** Identify which cases are limited by generated
+execution, crossings, allocation, young work or old work. Retain unknown
+time explicitly. If W6 already avoids T's large-array pathology, drop
+that justification for a heap rewrite. If observed collector costs and
+their uncertainty cannot account for a miss, prioritize the compiler
+comparison. Take a heap alternative forward only for measured pressure,
+fragmentation, pause or retention costs it can plausibly change.
+
+##### 3. Compare complete alternatives with one change at a time
+
+Use the same full inputs, observable limits, result checks and initial
+heap state. Freeze the lowering and policy before measuring each row.
+These are research comparisons, not new feature flags or production
+phases. Establish the current JIT on W6 first. Record unsupported rows
+and their blocking dependency rather than substituting the C++ prototype.
+
+| Comparison | Keep fixed | Change and decision |
+| --- | --- | --- |
+| Native recovery on W6 | Object layout, W6, call targets and expansion choices where possible | Test walkable native calls on the [Storage recovery path](#what-needs-redesign), then the same lowering across AWFY. Count required saves, map bytes, stack bounds, exits and code growth against deleted publications. Check spills in final code even when objects never move. |
+| Optimizer on W6 | Selected recovery contract and heap | Specialize known closure arguments, retain residual edges, then apply escape and alias proofs and loop simplification. Record each resulting graph and rerun its whole heap history. Test Havlak and DeltaBlue callbacks, JSON transfers and Sieve, Queens and Permute loops. |
+| Region allocation with one survival | One frozen compiler, representation, age rule, barrier semantics, large-object treatment and resource limits | Compare W6 with a nonmoving block/line allocator with real hole reuse. Measure refills, wasted tails, reused lines, pinned fragments and old-region inspections. Reject a comparison based on the old whole-page N proxy. |
+| Second-survival promotion | The same allocator, compiler, memory limits and trigger accounting | Compare K=1 to an isolated K=2 experiment only after the safety cases below. If age is the suspected cause on W6, isolate age there first. Price the extra young tracing, retained edges, pressure and major transitions. |
+| Final interaction | Full contract and scorecard | Run the selected combination end to end and repeat its decisive comparison with the original compiler or heap restored. Preserve a moving control only if measured fragmentation or other costs warrant its relocation work. |
+
+Use [Immix, PLDI 2008](https://doi.org/10.1145/1375581.1375586) for
+block allocation and line reuse. Its opportunistic copying and reported
+performance do not establish the cost of a permanently nonmoving actor.
+Treat 32 KiB blocks, 128 B lines and 32 MiB young space as experimental
+settings. Preserve production defaults as a control. If a decision
+depends on collection boundaries, repeat the relevant pair with
+16 and 64 MiB intervals at equal hard limits where feasible. Compare
+the actual stop locations, survival and outstanding debt. Charge backing
+retained by sparse survivors, free lists, cards, mark maps, worklists
+and old debt against a common resource envelope. Keep logical event
+replays for attribution and run real pressure policies for selection.
+Report peak committed memory and process RSS separately.
+
+**Correctness gates before timing a candidate.**
+
+- Follow [call selection](spec/module-activation.md#live-installations-and-call-selection).
+  Keep retained closure targets and type environments distinct from
+  current ordinary inner calls. Verify aliasing and identity, exact
+  trap and committed effects, root cleanup, cancellation, quota and
+  depth failure, Host retention and synchronous reentry on the admitted
+  path. No store replay. Require proof of physical immutability for
+  readonly loads. Address stability alone is insufficient.
+- The [current contract](spec/runtime.md#collection-pressure-and-failure)
+  promotes every survivor immediately. A K=2 experiment cannot count
+  as production acceptance. Exercise a rooted young parent surviving
+  once, taking a new child and surviving again. The parent now becomes
+  old while the child stays young. The promotion must expose the edge
+  before the next minor even if no store barrier fired. Drop every
+  other child root and check identity and value through the next stop.
+  Repeat on separate cards of one parent. A queued array still needs
+  each affected card recorded. Check stale-card cleanup and a failed
+  metadata reservation after a committed store.
+- Cover [recent roots](../crates/kagari-runtime/src/heap/roots.rs#L203),
+  weak references, release and slot reuse, incremental marking including
+  [direct finish](../crates/kagari-runtime/src/heap/collection.rs#L263),
+  aborted marking, sweeping and finalization. Specify exactly how age,
+  mark state and mixed-age blocks survive each transition. Reuse
+  [generation controls](../crates/kagari-runtime/src/heap/tests/generations.rs#L81).
+  A missing edge, changed error or observable reordering disqualifies
+  the row until repaired.
+
+##### 4. Price the work and decide
+
+Before looking at confirmation times, save one forecast per candidate
+and case. Use exclusive serial phases and the same costing rules on
+both engines. Count body dependencies and throughput, actual loads,
+branches, cache misses, external calls and fill traffic. Separate stop,
+root, card, field, object, line, large-block, copy-byte, repair and old
+costs. Account for overlap and parallel GC separately. Do not add
+stalls already included in measured throughput. Fit on complete training
+windows only. Hold out entire cases and a different resident-heap size.
+Do not fit a missing counter to the desired answer. Publish per-case
+predicted and measured times, signed residuals and median and worst
+absolute relative errors. If uncertainty crosses a gate, leave that
+prediction unresolved.
+
+Run the [graph, links, drop and buffer controls](../benchmarks/README.md#gc-frames)
+alongside full AWFY. Compare churn with zero and approximately 200 MiB
+of persistent data at equal node counts when supported. Vary one
+survival or mutation input at a time. Include sparse live lines and
+one persistent parent with widely separated dirty slots. Observe
+through complete major and sweep cycles where triggered. Extend the
+diagnostic window when a short run hides debt. Report no-cycle cases,
+outstanding work, pause tails, peak space, compilation and first entry
+separately. Never substitute this extended window for the scorer.
+
+Confirm with fresh balanced runs. Report group geometric means of
+ratios of median process medians and all 14 paired medians, ranges
+and counts at or above 2×. Retain the [official limits](native-execution-architecture-design.md#scorecard)
+of 1.30× overall at NA07, 1.20× at NA09, 1.30× micro and 1.80× macro,
+and strictly below 2× paired for every case. If a result reverses with
+order, layout or a common omitted round, report that sensitivity.
+Prefer W6 when no alternative demonstrates a repeatable net advantage
+under the memory, pause and embedding constraints.
+
+**Selection rule.** Keep the compiler improvements that still win on
+W6 with the required checks. Select line reuse only if it improves
+the measured allocation or retention problem after accounting for
+line pinning and sweep work. Select delayed promotion for further
+contract review only if the saved old work outweighs added young
+visits, barriers and retention across complete cycles. If neither
+heap change earns its cost, recommend the verified compiler changes
+on W6 and identify any remaining scorecard miss. Never infer the
+combined result from the sum of isolated improvements.
+
+**Handoff.** After each comparison record input and binary hashes,
+commands, build settings, validation, raw sample location, counters,
+unknowns, failed attempts and the next unresolved decision. Resume
+from the last verified comparison. Invalidate downstream evidence
+when its inputs change. Finish with one recommended architecture or
+a rejection, the work removed and added per stage, residual gap to
+HotSpot, correctness and resource tradeoffs, smallest migration order
+and explicit rejection criteria. Keep lasting conclusions and a
+reproducible method here. Separate local evidence from pending CI.
+Stop when the decision is supported or the remaining questions have
+a named blocker and no independent comparison can resolve them.
 
 ### Java controls and attribution
 

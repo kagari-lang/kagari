@@ -194,7 +194,11 @@ effects. Compare its generated code to the actual hit, miss and failure paths.
 For a loop over a million values, one installation lookup, one lookup per
 activation and one per element are three different designs.
 
-For a controlled change estimate the execution difference as
+For AWFY architecture decisions, derive the [complete work of both
+engines](native-runtime-workloads-plan.md#whole-invocation-awfy-work-model)
+on each resulting execution graph. Recompute downstream counts when
+placement, lifetimes or heap state change. After deriving both totals,
+reconcile a controlled difference with
 
 ```text
 saving ≈ Σ [(old count − new count) × old unit cost
@@ -2380,7 +2384,7 @@ Keep changes in language behavior separate from backend performance.
 
 | Phase | Scope | Evidence required to advance |
 | --- | --- | --- |
-| NA00 | Freeze controls, coverage, workloads, machines and measurement protocol. Reproduce the [Windows reload baseline](#windows-reload-baseline) and isolate Scratch and changed work. Map current costs to owners. | Reproduce checked AWFY, hand-CLIF kernels and Go controls, both cold placements, rare arms, current and retained calls, and a stateful Host tick. Separate route counters from unobserved timing. Record the first lost fact for each selected case. |
+| NA00 | Freeze controls, coverage, workloads, machines and measurement protocol. Reproduce the [Windows reload baseline](#windows-reload-baseline) and isolate Scratch and changed work. Map current costs to owners. | Reproduce the [AWFY scorecard](#scorecard) and separate checked control, hand-CLIF kernels and Go controls, both cold placements, rare arms, current and retained calls, and a stateful Host tick. Separate route counters from unobserved timing. Record the first lost fact for each selected case. |
 | NA01 | Migrate D07 and D14 independently with spec, implementation and regression coverage. Build executable scalar and reference `NativeSsa` from verified operations. Track [proof lifetimes](#assumptions-across-publication) and suspension origins. Separate use facts and ordinary targets from expansion policy. | Compare source and stripped execution, including masked shifts and the D14 static update yielding 12. Exercise joins, late loop writes, overwritten slots, wrong hints and exact fault PCs. Measure preparation, memory, coverage and final code. Lower a real loop and surviving call through the production JIT. Begin effect and range analysis here. |
 | NA02 | Remove frame quotas and move precise private counts to diagnostics in separate changes. Deliver private scalar calls with native argument passing and separate platform helpers. | Migrate specs, SDK and consumers together. Exercise real storage exhaustion, machine stack, reentry, recursion, cancellation and retained selection. Check 26/27 and 128/129 against an unchanged interpreter storage layout. Measure counters separately from ABI changes. Inspect surviving recursive and wide calls for interpreter staging and per-call version checks. Keep managed handoff intact. |
 | NA03 | Introduce managed calls, precise shadow roots, code leases, fault metadata and mixed-stack transitions. | Pass the handoff case, Host panic and reentry, forced GC, diagnostic capture, v1/v2 closures, stored interfaces, queued and parked work. Demonstrate private managed calls and [cold retained calls](#native-routes-after-adoption) without per-call interpreter publication or Runtime dispatch for pure native edges. Remove superseded frame machinery on these paths. |
@@ -15787,7 +15791,7 @@ programs.
 | Game logic | Trace a player lookup and damage update through aliases, missing players and changed bindings. Use [ray sampling](../examples/numeric-sampling.kgr) for hit/miss paths with a boxed `f64` payload. |
 | Collections and enums | Exercise [Vec and iterator operations](../benchmarks/suites/matched/micro_ops/abstraction.kgr), [enum and result chains](../benchmarks/suites/matched/micro_ops/data.kgr) and [HashMap lookup](../library/std/std/collections/hash.kgr). Check empty, populated and reentrant cases, including user-defined equality. |
 | Runtime boundaries | Force collection, Host reentry and cancellation around a committed prefix. Verify original failure locations, root release and actor reuse across adoption and resume. |
-| Regression screen | Diagnose Towers and DeltaBlue independently. Keep unrelated arithmetic and allocation controls. Review all 14 checked AWFY cases at integrated acceptance under the [scorecard](#scorecard). |
+| Regression screen | Diagnose Towers and DeltaBlue independently. Keep unrelated arithmetic and allocation controls. Review all 14 AWFY cases under the [scorecard](#scorecard) and keep the checked regression screen separate. |
 
 **Decision.** Require a measured reduction in the intended work and a
 repeatable benefit outside the motivating benchmark. Record regressions,
@@ -15860,8 +15864,24 @@ parallelism, cache state, inputs, warmup, process order, medians and variation.
 Use independent processes, alternate engine order and time unobserved runs.
 Separate source compilation, verification, native preparation, linking,
 adoption, first call and warm execution. Preserve official inputs and oracles.
-Report checked and wrapping separately. Never substitute a wrapping result
-for a checked target or exclude a slow case after seeing the results.
+
+**AWFY arithmetic for NA07 and NA09.** Score the release JIT with the
+[script policy](spec/value-semantics.md#explicit-integer-arithmetic) set
+explicitly to `--overflow-checks off` against the unmodified Java programs
+on warmed default HotSpot. This matches [Java 17 ordinary integer arithmetic](https://docs.oracle.com/javase/specs/jls/se17/html/jls-4.html#jls-4.2.2)
+for same-width addition, subtraction, multiplication and negation. Account
+for promotions, index widths, shifts, division, conversions and port-specific
+work separately. Keep all checks required by the selected semantics,
+including bounds, allocation limits and cancellation. A release Rust binary
+alone does not select the script policy.
+
+Keep `--overflow-checks on` as an independent correctness and regression
+control. For the cost of the policy compare on/off process medians within
+the same round using the same worker and separately compiled artifacts.
+Never mix policies in a score, reuse historical checked times as a wrapping
+baseline or exclude a slow case after seeing results. The [daily regression
+workflow](../benchmarks/suites/awfy/README.md#daily-workflow) remains checked.
+Hand-CLIF comparisons still match the selected semantics on both sides.
 
 **AWFY equivalence.** Freeze the suite revision, algorithms, object model,
 inputs and oracles for each comparison. Keep ordinary shared structs in the
@@ -15884,7 +15904,7 @@ cannot establish an absolute theoretical ceiling.
 | Comparison | Required result |
 | --- | --- |
 | Production JIT vs equivalent hand-written Cranelift | Geometric mean ≤1.10×. Compute ≤1.05×, branches and proven fields ≤1.10×, arrays ≤1.15×, surviving calls ≤1.25× and recursion ≤1.30×. Match widths, work, checks and call shape. List unmatched managed costs separately. |
-| Full checked AWFY vs warmed HotSpot | **NA07 ≤1.30× overall**, micro ≤1.30× and macro ≤1.80×. **NA09 ≤1.20× overall** with the group bounds retained. Both stages also require every case below 2× under the paired comparison below. |
+| Full AWFY with `--overflow-checks off` vs warmed HotSpot | **NA07 ≤1.30× overall**, micro ≤1.30× and macro ≤1.80×. **NA09 ≤1.20× overall** with the group bounds retained. Both stages also require every case below 2× under the paired comparison below. |
 | Stability | Keep unrelated hot routes stable across 16, 32 and 128 boundaries with cold and rare arms. Unused Host registration ≤1.10× its matched control. Apply the separate [reload budgets](#hot-reload-acceptance). Investigate repeatable interpreter increases above 3% overall or 5% individually. |
 | Go controls | Run the [14-case Go controls](../benchmarks/suites/awfy/go/README.md#comparison-protocol) and document representation and arithmetic differences. Keep the [historical nine-case comparison](jit-v2-architecture-design.md#go-controls-at-the-nine-official-micro-sizes) separate. Score [LLVM performance](llvm-aot-design.md#performance-objectives) independently under LA. |
 
@@ -15901,7 +15921,7 @@ Score the ordinary release JIT with normal collection and supported
 reload semantics, using the declared script overflow policy. Record any
 required-entry or diagnostic configuration separately. Keep fixed-image
 optimizations and the hot-reload path distinguishable. A benchmark-only
-backend, a disabled safety check or an interpreted script body disqualifies
+backend, a skipped required check or an interpreted script body disqualifies
 a native result. Retain failed and unsupported rows as open evidence.
 
 ### Hot reload acceptance

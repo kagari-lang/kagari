@@ -160,6 +160,26 @@ with JDK 17). Both use `-Xss16m`; only `java-int` uses `-Xint`. `java-jit`
 means JVM defaults, not verified C2 compilation or convergence. No system Lua,
 external benchmark checkout or JDK is needed for VM and vendored Lua runs.
 
+### HotSpot acceptance
+
+For the [NA07 and NA09 scorecard](../../../docs/native-execution-architecture-design.md#scorecard)
+use all 14 full inputs, ordinary GC, a release JIT worker and explicit
+wrapping script arithmetic. The default checked policy still applies
+to `quick` and `accept`. A checked JIT result cannot fill this score.
+
+```sh
+uv run python scripts/bench.py run awfy --full --engines jit,java-jit --overflow-checks off --runs 4 --warmups 30 --samples 11
+```
+
+Use fresh processes and only complete, verified, full-native JIT rows.
+For each case divide the median JIT process median by the median HotSpot
+process median. Take geometric means for micro, macro and all cases.
+Separately divide the two process medians within each round and report
+the median, range and number of pairs at or above 2×. Lower is better.
+These ratios use the recorded process times, independently of the
+Lua comparison. Use [paired runtime changes](#paired-runtime-changes)
+with `--compare-overflow` for the separate cost of checked arithmetic.
+
 ### Paired runtime changes
 
 For a VM or JIT change, save the two Release workers before timing. Build

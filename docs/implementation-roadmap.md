@@ -28,8 +28,12 @@ array construction, result flow and nested calls. Keep the remaining
 values, then remeasure retained storage and page demand at 25–26.
 Revisit [general non-leaf expansion](jit-inlining-escape-and-call-abi-design.md#design-required-before-general-non-leaf-expansion)
 only with a concrete recovery design. The [AWFY scorecard](native-execution-architecture-design.md#scorecard)
-requires ≤1.30× overall now, ≤1.20× longer term and every case below
-2× in both stages. The Mac result is 1.738× overall with six misses.
+uses `--overflow-checks off` against default HotSpot. It requires ≤1.30×
+overall now, ≤1.20× longer term and every case below 2× in both stages.
+Use the [Windows baseline](native-runtime-workloads-plan.md#windows-awfy-and-the-redesign-decision)
+for this policy. Use the [research protocol](native-runtime-workloads-plan.md#research-protocol-for-the-next-machine)
+to establish local W6 costs before selecting a redesign. The earlier
+1.738× Mac result is a checked control.
 Follow the [individual diagnoses](native-runtime-workloads-plan.md#individual-awfy-diagnoses)
 to isolate each cause before changing shared code. Retain Windows and
 cross-ABI controls before accepting the full scorecard.
@@ -4002,7 +4006,8 @@ NA07 evaluates synchronous Cranelift JIT performance. NA08 delivers the
 NA09 verifies the [integrated interpreter and JIT](native-execution-architecture-design.md#closing-the-plan)
 and requires the [JIT scorecard](native-execution-architecture-design.md#scorecard),
 including ≤1.10× matched hand-CLIF and ≤1.20× warmed HotSpot across all
-14 checked AWFY workloads. Keep unresolved performance and coverage gaps
+14 AWFY workloads with `--overflow-checks off`. Keep checked regression
+coverage separate. Keep unresolved performance and coverage gaps
 in this migration until accepted.
 
 ### Deferred native execution API boundary review
