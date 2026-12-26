@@ -73,7 +73,7 @@ paths, including loop-carried arguments, agree. An equivalent sign
 test must trap at the checked operation's original word and width.
 
 Once imports are linked, exact installed adapters may authorize length, capacity,
-packed reads, Buffer reads and writes, numeric and character operations,
+packed reads, Buffer construction and access, numeric and character operations,
 immutable text queries and checked range moves.
 This route requires the exact active installation without exclusions
 or sticky failure. Both cancellation modes use the same route. When
@@ -87,6 +87,28 @@ the verified input and activation must rule out a violation. Registering
 a schema alone creates no proxies. On a failed guard,
 call the original operation at the same word PC and preserve its outgoing
 arguments. Keep other providers and result adapters behind Runtime.
+
+Installed checked and overflowing integer methods may produce the
+components of the [specified result](value-semantics.md#explicit-integer-arithmetic)
+directly. Preserve the linked Option case order and the complete
+verified destination for general replay. In particular None clears
+the inactive payload and Some(0) is present. Only an exact active
+case proof permits reading a forwarded payload. A zero divisor or
+signed minimum divided by −1 must select None without issuing an
+invalid division or remainder. Preserve the call poll and argument
+retirement even if a consumer uses only the flag. Materialize any
+representation required by an actual receiver before publication.
+
+An exact, installed scalar binding may name a closed function from
+[Exec](../../crates/kagari-exec/src/abi/leaf.rs). It must be bounded,
+nonallocating and infallible for every valid input, and cannot unwind,
+reenter or access Runtime state. Preserve operand order, the call poll
+and the selected provider. A matching signature alone grants no authority.
+Only the in-process JIT may embed its C entry. Floating arguments and
+results retain their widths. A boolean result crosses this boundary as
+a canonical u32. The VM uses the same function on checked scalar words.
+Offline code keeps the original import even for a Core function.
+This selection grants no proof of repeatability for extended math.
 
 ## Optional background compilation
 
@@ -472,6 +494,12 @@ the zero-stride Unit case. For verified String operands
 and installed String length, the extent counts initialized UTF-8 bytes,
 including immutable literals.
 
+A fixed-width Buffer constructor can pass the linked physical kind and
+original u64 count to a noncollecting reservation. It must produce
+fresh initialized, vacant storage even at length zero or replay without
+consuming a slot. A Guard or managed range operation commits once. Its
+completion status carries no result and a committed edit forbids replay.
+
 A non-parameter fixed array root with exactly one reachable writer,
 including hidden writes, may also carry its immutable length across
 transitions. The successful constructor must dominate every direct use.
@@ -548,13 +576,24 @@ The definition pins the rows and Actor attachment protects the leaves
 across collection and reentry. No base crosses a frame replacement.
 All literal operations retain their recoverable frame and root maps.
 
+An active installation may return the shared empty or ASCII literal
+for an exact String slice only when Runtime permits sharing. Check the
+original full-width range and both UTF-8 boundaries before publication.
+A finite quota always uses ordinary admission. A miss replays the
+original call with the same inputs, roots and fault location.
+
 String equality succeeds immediately on identical references. Only
 distinct references need header loads. Unequal byte lengths decide
 inequality before reading either tail. Equal one-byte lengths permit
 two byte loads. For other equal lengths within one poll batch the
-context's `compare_bytes` returns a C integer with zero indicating
-equality. Neither pointer escapes. Longer comparisons preserve Runtime's
-polls. Cell reads and scalar writes can use the field
+context's `compare_bytes` returns a C integer with the sign of the
+unsigned lexicographic order. Zero indicates equality. Neither pointer
+escapes. For ordering compare only the common extent, skipping an empty
+prefix. Equal prefixes use the full byte lengths. The installed result
+must be the exact immediate Ordering or Some(Ordering) from the linked
+layout. Longer common extents keep Runtime's inter-batch polls.
+
+Cell reads and scalar writes can use the field
 layout. Cell reference writes retain Runtime parkability checks. Ranges,
 strings and tuples being hashed, and checked character hashes use the
 ordinary effect callback. A verified built-in integer, boolean or
@@ -703,6 +742,9 @@ allocator. Reference arrays and boxed variants never require this record.
 A generated closure requires a live binding in the actor's weak callable
 table or room to install one before exposing the initialized object.
 Instances of the same tagged body in the same lease may share a binding.
+Generated code may reserve from the existing bitmap only when the
+nonzero tag is in the actor table and its binding selects the executing
+image. A miss leaves the bit and charge untouched for Runtime to resolve.
 Each instance still has its own identity, capture tails and allocation
 charge. Sweep retires a tagged binding only when no instance is reachable
 in that actor. Untagged bindings expire before individual address reuse.
@@ -717,8 +759,13 @@ left-to-right initialization, writes, loop-carried values and faults.
 A field lane can acquire a join parameter. Identities with different
 definitions cannot merge. An identity comparison, unknown use or
 publication still needs storage. A rooted child cannot lose its last
-owner across a possible collection. Host-checked construction keeps
-the physical path. Heap quotas charge actual storage only.
+owner across a possible collection. Heap quotas charge actual storage
+only. A closure immediately before a partially expanded call can defer
+its checked construction to the original call path only if the bypass
+also tests that this activation excludes all issued Host handles. Even
+an always-empty traversal needs this test. Otherwise perform the original
+retention check before the call poll. Keep the evaluated captures live
+until the decision. Never move a staged argument window.
 
 A [guarded allocation](../../crates/kagari-codegen/src/compact/graph/escape/sink.rs)
 can move to the first observation that dominates all escapes. No
@@ -731,6 +778,16 @@ arguments. Two destinations retaining it see one identity. The bypass
 preserves each call poll and clears the unused home. The physical path
 can repeat only total reads and calculations without observable effects.
 No proof survives a change of the selected implementation.
+
+A [private decision](../../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
+may borrow a sunk factory's root-free struct or tuple fields for one
+machine call. The checked, currently selected callee must be a total
+leaf returning a scalar. It cannot use identity, read a header, retain a
+reference, write, trap, poll or enter Runtime. An aligned outgoing scalar
+snapshot supplies the verified field offsets. The address must never
+enter a root bank, a result or a recoverable frame. Include the machine
+edge in stack admission and invalidation. The bypass owns the displaced
+call poll. A residual transfer keeps its own original calls and polls.
 
 An installed Array copy_within or Buffer copy with nonzero root-free
 storage can use a [single range move](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/bulk.rs).

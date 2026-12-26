@@ -104,7 +104,10 @@ pub fn field<B: Memory>(
         Transfer::WriteRoot(src) => {
             let word = b.root(src)?;
             b.store(ptr, offset, Area::Field, word);
-            barrier(b, ptr, None);
+            // Only a new edge can make this parent need another scan.
+            if b.immediate(src).is_none() {
+                barrier(b, ptr, None);
+            }
         }
         Transfer::ReadScalar(dst) => {
             let value = if variant && miss.is_none() && layout.refs == 0 && layout.scalars == 1 {
@@ -253,13 +256,18 @@ pub fn buffer<B: Memory>(
     pc: usize,
     op: InstalledOp,
     args: CallArgs,
+    result: JitSlot,
     miss: Option<B::Miss>,
     admit: impl FnOnce(&mut B, B::Miss),
 ) -> Result<(), BackendCompileError> {
     let arg = |b: &B, index| scalar_arg(args.scalars, b.body(), index);
     let position = arg(b, 0)?;
-    let (kind, packed, action) = match op {
-        InstalledOp::ReadScalar(kind, dst)
+    let (kind, packed, action) = match (op, result) {
+        (InstalledOp::Read(kind @ ArrayKind::Wide), JitSlot::Group(ScalarGroup::Two(_), None))
+        | (InstalledOp::Read(kind @ ArrayKind::Ref), JitSlot::Root(_)) => {
+            (kind, None, Move::Read(result))
+        }
+        (InstalledOp::Read(kind), JitSlot::Scalar(_))
             if !matches!(
                 kind,
                 ArrayKind::Ref
@@ -269,18 +277,12 @@ pub fn buffer<B: Memory>(
                     | ArrayKind::Product
             ) =>
         {
-            (kind, None, Move::Read(JitSlot::Scalar(dst)))
+            (kind, None, Move::Read(result))
         }
-        InstalledOp::ReadPacked(layout, dst) => {
-            (layout.kind(), Some(layout), Move::Read(JitSlot::Root(dst)))
+        (InstalledOp::ReadPacked(layout), JitSlot::Root(_)) => {
+            (layout.kind(), Some(layout), Move::Read(result))
         }
-        InstalledOp::ReadRoot(dst) => (ArrayKind::Ref, None, Move::Read(JitSlot::Root(dst))),
-        InstalledOp::ReadWide(ids) => (
-            ArrayKind::Wide,
-            None,
-            Move::Read(JitSlot::Group(ScalarGroup::Two(ids), None)),
-        ),
-        InstalledOp::WriteWide => (
+        (InstalledOp::Write(ArrayKind::Wide), JitSlot::Empty) => (
             ArrayKind::Wide,
             None,
             Move::WriteWide {
@@ -288,16 +290,16 @@ pub fn buffer<B: Memory>(
                 payload: bits(b, arg(b, 2)?)?,
             },
         ),
-        InstalledOp::WritePacked(layout) => (
+        (InstalledOp::WritePacked(layout), JitSlot::Empty) => (
             layout.kind(),
             Some(layout),
             Move::Write(b.root_arg(args, 1)?),
         ),
-        InstalledOp::Write(ArrayKind::Ref) => {
+        (InstalledOp::Write(ArrayKind::Ref), JitSlot::Empty) => {
             admit(b, miss.ok_or_else(|| invalid("unguarded reference store"))?);
             (ArrayKind::Ref, None, Move::Write(b.root_arg(args, 1)?))
         }
-        InstalledOp::Write(kind)
+        (InstalledOp::Write(kind), JitSlot::Empty)
             if !matches!(
                 kind,
                 ArrayKind::Wide | ArrayKind::Never | ArrayKind::Product

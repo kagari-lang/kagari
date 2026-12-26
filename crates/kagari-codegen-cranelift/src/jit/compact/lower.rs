@@ -219,7 +219,7 @@ fn lower_context(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, credit, body, plan.renews)?;
+    let calls = CallLowering::new(&mut builder, credit, body, plan.renews);
 
     let root_base = credit.map(|_| builder.declare_var(pointer));
     let pending = declared.filter(|core| core.framed()).map(|_| {
@@ -570,7 +570,13 @@ impl<'a> BodyLowering<'a> {
 
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
-            JitInstruction::FrameFits { pc, dst, need } => {
+            JitInstruction::Probe { ref call, view } => self.probe(call, view, cancel)?,
+            JitInstruction::FrameFits {
+                pc,
+                dst,
+                need,
+                check_captures,
+            } => {
                 let ready = match self.plan.prefix_route(pc) {
                     Some((_, Admission::Reserved)) => self.builder.ins().iconst(types::I8, 1),
                     Some((child, Admission::Check { need, .. })) => {
@@ -578,6 +584,12 @@ impl<'a> BodyLowering<'a> {
                         call::capacity(&mut self.builder, available, need)
                     }
                     None => call::capacity(&mut self.builder, self.calls.credit()?, need),
+                };
+                let ready = if check_captures {
+                    let free = self.no_host_handles();
+                    self.builder.ins().band(ready, free)
+                } else {
+                    ready
                 };
                 self.write(dst, ValueType::Bool, ready)?;
             }
@@ -590,7 +602,12 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::BindArrayLength { root, length } => {
                 self.bind_array_length(root, length)?
             }
-            JitInstruction::Primitive { pc, kind, args } => self.primitive(pc, kind, args)?,
+            JitInstruction::Primitive {
+                pc,
+                kind,
+                args,
+                result,
+            } => self.primitive(pc, kind, args, result)?,
             JitInstruction::Construct(site) => self.window_effect(site.pc as usize, site.args)?,
             JitInstruction::Concat { pc, args, .. } => self.window_effect(pc, args)?,
             JitInstruction::ArrayRepeat {

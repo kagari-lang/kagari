@@ -93,6 +93,8 @@ struct Cost {
     minimum: usize,
     total: bool,
     reaches_cycle: bool,
+    // At least one block continues down a single recursive chain.
+    single_recursion: bool,
     // A successful scalar decision can avoid a nested transfer even
     // without recursion or a fresh aggregate to sink.
     guarded_transfer: bool,
@@ -124,9 +126,7 @@ impl Cost {
             bytes,
             growth,
             minimum: growth,
-            total: false,
-            reaches_cycle: false,
-            guarded_transfer: false,
+            ..Self::default()
         }
     }
 }
@@ -387,11 +387,20 @@ impl Expander<'_> {
             // must keep its original call. Retry only the independent sites.
             let mut rejected = BTreeSet::new();
             for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+                // A speculative leaf could repeat work on the residual
+                // arm. Keep it only if it removed a materialization.
+                if let Op::Probe { call, view: None } = op {
+                    partial_skipped.insert(body.ssa.working.physical(call.pc));
+                }
                 if facts.needs_frame(&body, self.index, op)
                     && let Some(key) = super::origin(op)
                 {
                     rejected.insert(body.ssa.working.physical(key));
                 }
+            }
+            if partial_skipped.len() != old {
+                self.budget.spend(cost.steps, cost.bytes)?;
+                continue;
             }
             if rejected.is_empty() {
                 if !facts.recoverable(&body, self.index) {

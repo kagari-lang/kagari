@@ -9,7 +9,10 @@ use kagari_exec::{
         JitTrapOrigin, TagStorage,
         text::LiteralSource,
     },
-    layout::storage::{Domain, PackedEnum},
+    layout::{
+        storage::{Domain, PackedEnum},
+        transport::ScalarGroup,
+    },
 };
 
 /// Exercise the fused loop a second time without a physical child frame.
@@ -572,7 +575,8 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
                 StageRoot { src: 2, dst: 65 },
                 Primitive {
                     pc: 3,
-                    kind: InstalledOp::ReadScalar(ArrayKind::I16, 3),
+                    kind: InstalledOp::Read(ArrayKind::I16),
+                    result: JitSlot::Scalar(3),
                     args: CallArgs {
                         deferred: true,
                         ref_base: 33,
@@ -661,9 +665,10 @@ fn installed_packed_buffer_preserves_a_committed_write_on_later_read_fault() {
         arguments: Vec::new(),
         associated_types: Default::default(),
     });
-    let access = |pc, kind, first, roots| Primitive {
+    let access = |pc, kind, result, first, roots| Primitive {
         pc,
         kind,
+        result,
         args: CallArgs {
             deferred: true,
             ref_base: 3,
@@ -699,8 +704,8 @@ fn installed_packed_buffer_preserves_a_committed_write_on_later_read_fault() {
             parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![
-                access(3, InstalledOp::WritePacked(layout), 0, 2),
-                access(5, InstalledOp::ReadPacked(layout, 4), 3, 1),
+                access(3, InstalledOp::WritePacked(layout), JitSlot::Empty, 0, 2),
+                access(5, InstalledOp::ReadPacked(layout), JitSlot::Root(4), 3, 1),
             ],
             terminator: Return {
                 pc: 7,
@@ -786,9 +791,10 @@ fn wide_buffer_copy_replays_both_words_through_the_retained_entry() {
         }
     }
 
-    let access = |pc, kind, first, count| Primitive {
+    let access = |pc, kind, result, first, count| Primitive {
         pc,
         kind,
+        result,
         args: CallArgs {
             deferred: true,
             ref_base: 1,
@@ -822,8 +828,14 @@ fn wide_buffer_copy_replays_both_words_through_the_retained_entry() {
             parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![
-                access(3, InstalledOp::ReadWide([4, 3]), 0, 1),
-                access(5, InstalledOp::WriteWide, 2, 3),
+                access(
+                    3,
+                    InstalledOp::Read(ArrayKind::Wide),
+                    JitSlot::Group(ScalarGroup::Two([4, 3]), None),
+                    0,
+                    1,
+                ),
+                access(5, InstalledOp::Write(ArrayKind::Wide), JitSlot::Empty, 2, 3),
             ],
             terminator: Return {
                 pc: 7,
@@ -910,6 +922,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let write = |pc, first| Primitive {
         pc,
         kind: InstalledOp::Write(ArrayKind::Ref),
+        result: JitSlot::Empty,
         args: CallArgs {
             deferred: true,
             ref_base: 2,

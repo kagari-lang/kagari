@@ -2,11 +2,15 @@
 //! both its recovery site and its typed inputs, even for a sparse callee.
 use super::{Op, Result, Term, Ty, Values, declarations, invalid, terminal, ty};
 use crate::compact::graph::{
-    Budget, Poll, check_cancel, inline::splice::relocate, origin, values::snapshot,
+    Budget, Poll, check_cancel, escape,
+    inline::{prefix, splice::relocate},
+    origin,
+    values::snapshot,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    CallTarget, FieldShape, Home, JitBody, JitCapacity, JitSlot, ProductTransfer, Transfer,
+    CallTarget, Constructor, ConstructorKind, FieldShape, Home, JitBody, JitCapacity, JitSlot,
+    ProductTransfer, Transfer,
     rename::{self, Rename},
     working::{InlineScope, WorkingSet},
 };
@@ -242,6 +246,56 @@ fn instance(
     Ok(())
 }
 
+/// A borrowed field address cannot carry a header, a root, or a different
+/// application with the same word count. Check its immutable factory and
+/// the relocation of the exact constructor operands, including constants.
+fn view(
+    body: &JitBody,
+    root: u32,
+    site: Constructor,
+    origins: &[(&JitBody, &Op)],
+    budget: &mut Budget,
+) -> Result<()> {
+    let scope = body
+        .ssa
+        .working
+        .scope(site.pc as usize)
+        .ok_or_else(|| invalid("missing private field origin"))?;
+    if site.requires_host_check
+        || !matches!(site.kind, ConstructorKind::Struct | ConstructorKind::Tuple)
+    {
+        return Err(invalid("invalid private field layout"));
+    }
+    for &(source, op) in origins {
+        let Some(original) = escape::constructor(op) else {
+            continue;
+        };
+        let from = original.args.scalars;
+        let to = site.args.scalars;
+        if original.kind != site.kind
+            || original.args.roots != 0
+            || from.first.checked_add(scope.operands) != Some(to.first)
+            || from.count != to.count
+            || ty(source, original.dst)? != ty(body, root)?
+        {
+            continue;
+        }
+        let n = usize::from(from.count);
+        budget.spend(n, 0)?;
+        let operands = &body.ssa.operands;
+        let before = &source.ssa.operands[from.first as usize..from.first as usize + n];
+        let after = &operands[to.first as usize..to.first as usize + n];
+        if before
+            .iter()
+            .map(|&id| scope.definition(id, operands))
+            .eq(after.iter().copied().map(Some))
+        {
+            return Ok(());
+        }
+    }
+    Err(invalid("private argument does not match its factory"))
+}
+
 pub(super) fn verify(
     body: &JitBody,
     input: &[Option<JitBody>],
@@ -390,7 +444,7 @@ pub(super) fn verify(
         }
     }
     let mut remaining = Vec::new();
-    for (block, values) in body.blocks.iter().zip(nodes) {
+    for (id, (block, values)) in body.blocks.iter().zip(nodes).enumerate() {
         check_cancel(cancel)?;
         for (op, actual) in block.instructions.iter().zip(values) {
             remaining.extend(Poll::before(op));
@@ -402,8 +456,23 @@ pub(super) fn verify(
                 return Err(invalid("SSA root conversion signature"));
             }
             let Some(pc) = origin(op) else { continue };
-            if let Op::FrameFits { dst, need, .. } = *op {
-                if !fragments.contains_key(&pc)
+            if let Op::FrameFits {
+                dst,
+                need,
+                check_captures,
+                ..
+            } = *op
+            {
+                let Some(fragment) = fragments.get(&pc) else {
+                    return Err(invalid("missing SSA partial call"));
+                };
+                // Any deferred retention check must guard the bypass,
+                // even when the decision has a constant result.
+                let slow = &body.blocks[fragment.residual].instructions;
+                if check_captures
+                    != slow
+                        .iter()
+                        .any(|op| matches!(op, Op::Allocate(plan) if plan.site.requires_host_check))
                     || body.value_type(dst) != Some(ValueType::Bool)
                     || !ops.get(&pc).into_iter().flatten().any(|&(_, op)| {
                         let Op::Direct(site) = op else { return false };
@@ -419,7 +488,15 @@ pub(super) fn verify(
                 continue;
             }
             if let Op::Poll { .. } = op {
-                if !entries.contains_key(&pc)
+                let displaced = work
+                    .scope(pc)
+                    .and_then(|s| fragments.get(&s.call))
+                    .is_some_and(|f| f.success == id)
+                    && ops
+                        .get(&pc)
+                        .is_some_and(|ops| ops.iter().any(|(_, o)| matches!(o, Op::Direct(_))));
+                if !displaced
+                    && !entries.contains_key(&pc)
                     && !ops.get(&pc).is_some_and(|list| {
                         list.iter().any(|(_, op)| matches!(op, Op::Poll { .. }))
                     })
@@ -459,6 +536,43 @@ pub(super) fn verify(
                 }
                 continue;
             }
+            // Only the argument representation and the placement of the
+            // poll change. Keep the original direct-call signature checks.
+            let (direct, inputs);
+            let (op, actual) = if let Op::Probe { call, view: borrow } = op {
+                let leaf = input
+                    .get(call.target)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| invalid("missing private decision"))?;
+                if call.captures.is_some()
+                    || !call.args.deferred
+                    || !matches!(call.result, JitSlot::Scalar(_))
+                    || !work
+                        .scope(pc)
+                        .is_some_and(|s| fragments.contains_key(&s.call))
+                {
+                    return Err(invalid("invalid private decision"));
+                }
+                for b in &leaf.blocks {
+                    budget.spend(1 + b.instructions.len(), 0)?;
+                    if !prefix::control(&b.terminator) || !b.instructions.iter().all(prefix::total)
+                    {
+                        return Err(invalid("private decision may observe a borrowed root"));
+                    }
+                }
+                if let Some((i, site)) = *borrow {
+                    let root = call.args.deferred_roots(&body.ssa.operands)[i];
+                    let origins = ops
+                        .get(&(site.pc as usize))
+                        .ok_or_else(|| invalid("missing SSA factory"))?;
+                    view(body, root, site, origins, budget)?;
+                }
+                direct = Op::Direct(call.clone());
+                inputs = Values::instruction(&direct, body, budget)?;
+                (&direct, &inputs)
+            } else {
+                (op, actual)
+            };
             let key = identity(op);
             let mut matched = false;
             for &(source, original) in ops.get(&pc).into_iter().flatten() {

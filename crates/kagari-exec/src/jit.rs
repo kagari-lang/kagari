@@ -19,6 +19,7 @@ use std::{
 
 use crate::{
     abi::{
+        leaf::Leaf,
         native::NativeCodeOwner,
         representation::{SlotType, ValueType},
     },
@@ -29,7 +30,10 @@ use crate::{
         storage::{ArrayStorage, PackedEnum, Product},
         transport::{GroupLayout, ScalarGroup},
     },
-    numeric_exec::{method::NumericMethod, payload::operation::ScalarOperation},
+    numeric_exec::{
+        method::{IntegerMethodContract, NumericMethod},
+        payload::operation::ScalarOperation,
+    },
     operations::LoopPredicate,
     protocol_exec::hashing::ScalarHash,
     roots,
@@ -441,6 +445,14 @@ pub enum JitInstruction {
     Call(CallSite),
     /// A direct candidate in this compilation with the original call on a miss.
     Direct(Box<DirectCall>),
+    /// Total private decision inside a partial expansion. A virtual argument
+    /// supplies its scalar fields only for the duration of the machine call.
+    /// The success block owns the displaced poll. The residual call remains
+    /// responsible for its own polls and every observable effect.
+    Probe {
+        call: Box<DirectCall>,
+        view: Option<(usize, Constructor)>,
+    },
     /// A bounded group of exact-signature generated bodies. Dispatch
     /// requires the live receiver to match the selected definition.
     Dispatch(Box<ClosureDispatch>),
@@ -453,6 +465,9 @@ pub enum JitInstruction {
         pc: usize,
         dst: u32,
         need: u64,
+        /// The skipped constructor must check the capture unless this
+        /// activation excludes issued Host handles.
+        check_captures: bool,
     },
     /// A displaced call or a finite operation with explicit entry and
     /// exit checks retains its original word through working graph edits.
@@ -464,6 +479,8 @@ pub enum JitInstruction {
         pc: usize,
         kind: InstalledOp,
         args: CallArgs,
+        /// Original checked destination, including every definition on replay.
+        result: JitSlot,
     },
     /// Run the original constructor at this PC unless the linker supplies
     /// a reservation. Only the verifier can rule out a Host storage check.
@@ -585,6 +602,7 @@ impl JitInstruction {
             | Self::Constant { .. }
             | Self::Copy { .. }
             | Self::Numeric { .. }
+            | Self::Probe { .. }
             | Self::Poll { .. }
             | Self::ReleaseWindow
             | Self::FrameFits { .. }
@@ -683,8 +701,8 @@ pub struct Allocation {
 }
 
 /// Linked header and request. A struct leaves the tag clear for
-/// [JitVmCtx::struct_epoch]. Reservations needing Runtime metadata
-/// never supply a bitmap, even if they fit an ordinary page.
+/// [JitVmCtx::struct_epoch]. A closure can use its bitmap only with
+/// the matching live binding in [JitBanks::closure_rows].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocationLayout {
     pub header: u64,
@@ -705,16 +723,16 @@ pub struct BitmapSlot {
     pub counter: Option<u16>,
 }
 
-/// Sealed adapter and exact result bank from the linked call site.
+/// Sealed computation selected for the original call and result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstalledOp {
-    Intrinsic(Intrinsic, u32),
-    ReadScalar(ArrayKind, u32),
-    ReadRoot(u32),
-    /// Two independent scalar destinations for an occupied ordinal and payload.
-    ReadWide([u32; 2]),
-    /// The index precedes both the ordinal and its full-width payload.
-    WriteWide,
+    Intrinsic(Intrinsic),
+    /// Only a checked result carries the ordinal of Some in the installed Option.
+    IntegerPair {
+        contract: IntegerMethodContract,
+        some: Option<u16>,
+    },
+    Read(ArrayKind),
     /// Overlap-safe movement of root-free array slots. The destination
     /// is the receiver for copy_within or the second root for Buffer copy.
     CopyRange {
@@ -723,30 +741,32 @@ pub enum InstalledOp {
     },
     /// The destination is an immediate in the root bank. Zero in storage
     /// denotes vacancy and must fault before publishing the destination.
-    ReadPacked(PackedEnum, u32),
+    ReadPacked(PackedEnum),
     Write(ArrayKind),
     /// A canonical immediate from the root bank creates no managed edge.
     WritePacked(PackedEnum),
-    /// Installed Native slot completing without a safepoint on a hit.
-    /// A Unit operation has no destination and commits exactly once.
-    NativeLeaf {
-        slot: u32,
-        dst: Option<u32>,
-    },
+    /// A shared empty or single-byte string, otherwise replay the original slice.
+    StringSlice,
+    /// Linked immediate roots in Less, Equal, Greater order.
+    StringCompare([usize; 3]),
+    /// Fresh, vacant storage in the linked physical representation.
+    NewBuffer(ArrayKind),
+    /// Guard or managed move with an installed slot and no result.
+    UnitLeaf(u32),
 }
 
 impl InstalledOp {
     /// The first evaluated root and scalar supply the owner and index.
     pub fn indexed(self) -> bool {
         match self {
-            Self::ReadScalar(..)
-            | Self::ReadRoot(_)
-            | Self::ReadWide(_)
-            | Self::ReadPacked(..)
-            | Self::WriteWide
-            | Self::Write(_)
-            | Self::WritePacked(_) => true,
-            Self::Intrinsic(..) | Self::CopyRange { .. } | Self::NativeLeaf { .. } => false,
+            Self::Read(_) | Self::ReadPacked(_) | Self::Write(_) | Self::WritePacked(_) => true,
+            Self::Intrinsic(_)
+            | Self::IntegerPair { .. }
+            | Self::CopyRange { .. }
+            | Self::StringSlice
+            | Self::StringCompare(_)
+            | Self::NewBuffer(_)
+            | Self::UnitLeaf(_) => false,
         }
     }
 
@@ -754,15 +774,15 @@ impl InstalledOp {
     /// edge can also require Runtime storage and parking checks.
     pub fn effect(self) -> NativeEffect {
         match self {
-            Self::Intrinsic(..)
-            | Self::ReadScalar(..)
-            | Self::ReadRoot(_)
-            | Self::ReadWide(_)
-            | Self::ReadPacked(..) => NativeEffect::Local,
-            Self::Write(ArrayKind::Ref) | Self::NativeLeaf { .. } => NativeEffect::Runtime,
-            Self::CopyRange { .. } | Self::Write(_) | Self::WriteWide | Self::WritePacked(_) => {
-                NativeEffect::Store
+            Self::Intrinsic(_) | Self::IntegerPair { .. } | Self::Read(_) | Self::ReadPacked(_) => {
+                NativeEffect::Local
             }
+            Self::Write(ArrayKind::Ref)
+            | Self::StringSlice
+            | Self::StringCompare(_)
+            | Self::NewBuffer(_)
+            | Self::UnitLeaf(_) => NativeEffect::Runtime,
+            Self::CopyRange { .. } | Self::Write(_) | Self::WritePacked(_) => NativeEffect::Store,
         }
     }
 }
@@ -771,6 +791,7 @@ impl InstalledOp {
 /// general entry must still issue the original Native call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intrinsic {
+    Scalar(&'static Leaf),
     Numeric(NumericMethod),
     Text(text::TextQuery),
     Character(text::CharQuery),
@@ -898,9 +919,8 @@ impl CallSite {
     }
 }
 
-/// Guarded predictions in one image. An input-specific group only
-/// describes callers that pass constructors to this formal. It has
-/// no value for standalone code if all those callers expand the body.
+/// Guarded predictions for one call. Each arm uses this site's
+/// placement and must test the current receiver before entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureDispatch {
     /// Original operation for replay, even without predicted arms.
@@ -909,7 +929,6 @@ pub struct ClosureDispatch {
     /// Absent when direct predictions already cover the signature.
     pub signature: Option<u32>,
     pub arms: Box<[DirectCall]>,
-    pub from_input: bool,
 }
 
 /// Verified caller inputs. The selected body owns its frame layout.
@@ -1583,7 +1602,8 @@ pub struct JitVmCtx {
     pub constants: *const u8,
     /// Noncollecting comparison of equal-length byte ranges. String equality
     /// limits calls to one poll batch. Affix queries can compare a whole pattern.
-    /// Both pointers must address the supplied byte count. Zero means equal.
+    /// Both pointers must address the supplied byte count. The sign is
+    /// the lexicographic order of unsigned bytes, with zero for equality.
     pub compare_bytes: unsafe extern "C" fn(*const c_void, *const c_void, usize) -> c_int,
     /// No Host capability has been issued in this actor. Required when
     /// a constructor lacks an opaque-input proof or a Buffer accepts
@@ -1601,14 +1621,17 @@ pub struct JitVmCtx {
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
     /// Pure builtin hash. Takes no execution state and cannot observe roots.
     pub hash_scalar: extern "C" fn(ScalarHash, u64) -> u64,
-    /// Try an installed Native slot with the exact initialized root and
-    /// scalar argument windows and the private depth for Guard ownership.
-    /// Null leaves the call untouched. On success, root a reference result
-    /// before any transfer. Unit uses its non-null receiver only
-    /// to signal a committed edit. The leaf cannot collect, reenter or
-    /// change the banks, and must never report a miss after a commit.
-    pub native_leaf: Option<
-        unsafe extern "C" fn(*mut c_void, u32, *const *mut c_void, *const u64, usize) -> *mut u8,
+    /// Active, unbounded actor only. Immutable short strings in heap layout.
+    /// A null table requires the ordinary checked slice.
+    pub short_text: *const u8,
+    /// Allocate a fresh vacant Buffer. Null leaves the call untouched.
+    /// The caller roots the result before any transfer.
+    pub new_buffer: Option<unsafe extern "C" fn(*mut c_void, ArrayKind, u64) -> *mut u8>,
+    /// A Guard or move borrows the exact argument windows and the
+    /// private depth. Zero leaves the call untouched. A committed
+    /// operation must return one. No collection, reentry or bank changes.
+    pub unit_leaf: Option<
+        unsafe extern "C" fn(*mut c_void, u32, *const *mut c_void, *const u64, usize) -> i32,
     >,
     /// Only on a native trap escaping the public entry. Zero names the
     /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.

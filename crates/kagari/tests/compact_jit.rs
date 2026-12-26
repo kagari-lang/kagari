@@ -12,6 +12,8 @@ mod derive;
 mod effect_calls;
 #[path = "compact_jit/fields.rs"]
 mod fields;
+#[path = "compact_jit/materialization.rs"]
+mod materialization;
 #[path = "compact_jit/pending.rs"]
 mod pending;
 #[path = "compact_jit/reference_calls.rs"]

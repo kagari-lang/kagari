@@ -2,8 +2,8 @@
 //! can also carry already evaluated inputs or callee parameter indices.
 
 use super::{
-    CallTarget, DirectCall, EnumOp, InstalledOp, JitInstruction, JitSlot, ProductTransfer,
-    ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
+    CallTarget, DirectCall, EnumOp, JitInstruction, JitSlot, ProductTransfer, ScalarCondition,
+    ScalarOperand, ScalarTerminator, Transfer,
 };
 
 pub trait Rename {
@@ -193,7 +193,7 @@ pub fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             target(&mut site.target, names);
             output(&mut site.result, names);
         }
-        JitInstruction::Direct(site) => {
+        JitInstruction::Direct(site) | JitInstruction::Probe { call: site, .. } => {
             direct(site, names);
             output(&mut site.result, names);
         }
@@ -211,22 +211,7 @@ pub fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             }
         }
         JitInstruction::Poll { .. } | JitInstruction::ReleaseWindow => {}
-        JitInstruction::Primitive { kind, .. } => match kind {
-            InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => names.write(dst),
-            InstalledOp::ReadWide(words) => {
-                for dst in words {
-                    names.write(dst);
-                }
-            }
-            InstalledOp::ReadRoot(dst)
-            | InstalledOp::ReadPacked(_, dst)
-            | InstalledOp::NativeLeaf { dst: Some(dst), .. } => names.write_root(dst),
-            InstalledOp::CopyRange { .. }
-            | InstalledOp::WriteWide
-            | InstalledOp::Write(_)
-            | InstalledOp::WritePacked(_)
-            | InstalledOp::NativeLeaf { dst: None, .. } => {}
-        },
+        JitInstruction::Primitive { result, .. } => output(result, names),
         JitInstruction::ArrayRepeat {
             value, count, dst, ..
         } => {

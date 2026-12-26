@@ -334,7 +334,7 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn commit_components(
+    pub(in crate::vm) fn commit_components(
         &mut self,
         caller: CallFrame,
         slot: u32,

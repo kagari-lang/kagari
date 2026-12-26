@@ -311,18 +311,18 @@ of the existing owner and a concrete lifetime and removal decision.
 
 ### General Native calls
 
-**Target for JB2, extending [NI07](#ni07-scalar-math).** Adding an
+**JB2 extends [NI07](#ni07-scalar-math).** Adding an
 approved function with a supported signature should change only its
 definition and registration. The optimizer and backends need no function
 names. Keep one ordinary Native import, one installed selection and one
 implementation of the computation. A Rust call can survive in the
 machine code without entering the VM. Inlining it is a separate decision.
 
-For example, [Std](../crates/kagari-stdlib/src/math.rs#L95) binds
-`sin` to a closed operation and `asin` to an ordinary Rust function.
-The latter goes through [a captured thunk](../crates/kagari-runtime/src/native/binding/scalar.rs#L43)
-even when the function captures nothing. On an eligible installation both
-should reduce to the same sequence for `x: f64`.
+[Std](../crates/kagari-stdlib/src/math.rs) selects the same closed call
+mechanism for `sin` and `asin`. A generic function, such as `powi`,
+keeps the [checked thunk](../crates/kagari-runtime/src/native/binding/scalar.rs).
+On an eligible installation a closed call reduces to this sequence for
+`x: f64`.
 
 ```text
 evaluate x once → required call poll → C call with f64 → f64 in SSA
@@ -379,41 +379,20 @@ a second dispatch table, a permission bitset or a new bytecode. An
 instruction can replace a call only with equivalent semantics. A math
 symbol in the system library cannot stand in for the installed provider.
 
-1. **Define only closed leaves in Exec.** Generalize the existing
-   [closed math definitions](../crates/kagari-exec/src/numeric_exec/method.rs#L101).
-   A private Rust macro groups audited function items by signature. For
-   example, these rows describe three named statics.
-
-   ```text
-   (f64)      -> f64    SIN64 = f64::sin, ASIN64 = f64::asin
-   (f64, f64) -> f64    ATAN2_64 = f64::atan2
-   ```
-
-   Generate a nonzero-sized immutable static per item with private
-   construction. Derive the exact builtin signature, checked VM word
-   adapter and typed `extern "C"` entry from that row. Both adapters
-   invoke the same Rust item, whose type is checked by Rust. No captured
-   closure, public pointer constructor or exported macro accepting
-   arbitrary code. Store only a shared static reference in the installed
-   operation. Use identity of the named static if equality is needed
-   within the process. Never compare function addresses for identity.
-   Resolve the C target only during in-process lowering, e.g. via a
-   generated accessor. No unsafe `Send` or `Sync` for an erased pointer.
-   A standalone Rust 1.100.1 probe with separate definition and registration
-   crates checked typed statics, blanket registration and VM word calls
-   for f64 sin, f32 asin and binary f64 atan2. It covered signed zero,
-   malformed f32 words and argument order. It did not exercise the JIT.
-2. **Register the selected definition once.** Implement the private
-   `IntoOperation<Leaf>` for `&'static Leaf`. This reuses the existing
-   [module registration](../crates/kagari-runtime/src/native/bundled.rs#L142)
-   without another factory or a new arity implementation.
-   For example, `m.method(header, "asin", &ASIN64)` replaces the ordinary
-   binding. Keep selectors, feature selection and import ownership in
-   Core or Std. Do not synthesize registrations by scanning Exec.
-   Reuse `Operation::exact`. Single scalar replies use `NativeInvoker::Scalar`
-   and one new `ScalarPrimitive` case. No parallel `Bound` thunk for the same item.
-   For optional Std keep unselected definitions unreferenced and check
-   the stripped Core-only build. Do not pull Std into Runtime.
+1. **Define only closed leaves in Exec.** The [definition](../crates/kagari-exec/src/abi/leaf.rs)
+   owns an immutable static per reviewed function. A private macro derives
+   its exact builtin signature, checked VM word adapter and typed C entry
+   from one Rust item. Equality uses static identity. The installed
+   operation borrows the definition. Only in-process lowering asks for
+   the address. The JIT never needs a function-name table or a raw
+   pointer in a transferable instruction.
+2. **Register the selected definition once.** Core and Std choose these
+   statics through the same module API as ordinary callbacks.
+   [IntoOperation](../crates/kagari-runtime/src/native/binding.rs) feeds
+   `Operation::exact`, `NativeInvoker::Scalar` and a single scalar leaf
+   variant. No additional Bound adapter is registered. Selection covers
+   sin, cos, tan, asin, atan2 and Core is_finite at both float widths.
+   See [measurements and exclusions](native-runtime-workloads-plan.md#post-gc-comparisons).
 3. **Admit through the existing [linker](../crates/kagari-runtime/src/native/binding/link.rs).**
    Enforce concrete provider identity, substitution, receiver mode,
    ordered parameters, result and authority. Require a closed application
@@ -512,9 +491,8 @@ site must fail compilation before execution.
   Preserve current inner calls, retained providers, invalidation, stale
   worker rejection and atomic adoption. No per-element epoch check.
 - **Exclude process calls at [offline selection](../crates/kagari-runtime/src/native/binding/link.rs#L89).**
-  Today it accepts exact Core scalar adapters. Adding a Core leaf without
-  filtering it there could turn a legal call into an unsupported offline
-  body. Keep the ordinary import for offline Cranelift and LLVM, including
+  The Core selector excludes process calls before projection.
+  A matching Core declaration alone cannot make an address portable. Keep the ordinary import for offline Cranelift and LLVM, including
   Core. Preserve other portable operations. Keep a defensive backend
   rejection for a leaked process target. Never persist a pointer, key or
   authorization in KBC, maps, serialized caches or object files.
@@ -1815,7 +1793,7 @@ Full backend and platform coverage remains with CI.
 | Phase | Integration and decision |
 | --- | --- |
 | **NI07 · After 04** | [Measured scalar math](#ni07-scalar-math) uses closed installed leaves in VM and JIT. Extend the [scalar call contract](#scalar-call-contract) under [JB2](native-runtime-workloads-plan.md#jit-performance-priorities). Keep effectful services and offline process calls on their Runtime paths. |
-| **NI08 · Steps 24–26** | Use [one result model](value-layout-design.md#one-value-across-native-and-script) for Native and Script. Follow [producer and consumer controls](native-runtime-workloads-plan.md#ni08-value-flow-and-deletion-gates) through actual calls and storage. Recheck VL5 without introducing a Native-only representation. |
+| **NI08 · Steps 24–26** | Checked and overflowing integers use [the existing result model](value-layout-design.md#connect-the-existing-producers). Follow [producer and consumer controls](native-runtime-workloads-plan.md#ni08-value-flow-and-deletion-gates) through actual calls and storage. Recheck VL5 without introducing a Native-only representation. |
 | **NI09 · Alongside 28** | Evaluate ordinary cross-function AOT expansion separately from NI02. Compare static and reloadable builds. Preserve [current inner calls](spec/module-activation.md#live-installations-and-call-selection) from retained closures, Futures and admitted frames. Include a changed callee and an unrelated update. Keep rebindable edges wherever assumptions can expire. |
 | **NI10 · At 30** | Recheck integrated execution, build costs, memory and reload. When the demo repository is available, pin its revision and inputs for ray-craft (pixel math), planck-2d and neon-pinball (physics), arena-sim (concurrent ticks) and mini-sql (text and allocation). Report external coverage separately from repository controls. |
 

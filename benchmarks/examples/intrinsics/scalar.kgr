@@ -1,3 +1,5 @@
+use core::option::{Some, None};
+
 fn helper_imin(x: i32) -> i32 {
     if x < 127 {
         x
@@ -459,6 +461,36 @@ pub fn sinval_fn(n: i32, seed: i32) -> f64 {
     acc
 }
 
+fn helper_asinval(x: f64) -> f64 {
+    x.asin()
+}
+
+pub fn asinval_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = ((z as f64) - 256.0) / 256.0;
+        val v = x.asin();
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
+pub fn asinval_fn(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = ((z as f64) - 256.0) / 256.0;
+        val v = helper_asinval(x);
+        acc += v;
+        i += 1;
+    }
+    acc
+}
+
 fn general_imin(x: i32, limit: i32) -> i32 {
     if x < limit {
         x
@@ -633,6 +665,104 @@ pub fn checked_expr(n: i32, seed: i32) -> f64 {
         } else {
             x + 128
         };
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn checked_match(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 2147483136 + z;
+        val v = match x.checked_add(128) {
+            Some(y) => y,
+            None => 0,
+        };
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn wideadd_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 18446744073709551104u64 + (z as u64);
+        val sum = x.checked_add(128u64).unwrap_or(0u64);
+        val v = (sum >> 32u32) ^ (sum & 511u64);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn wideadd_match(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 18446744073709551104u64 + (z as u64);
+        val sum = match x.checked_add(128u64) {
+            Some(y) => y,
+            None => 0u64,
+        };
+        val v = (sum >> 32u32) ^ (sum & 511u64);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn wideadd_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 18446744073709551104u64 + (z as u64);
+        val sum = if x > 18446744073709551487u64 {
+            0u64
+        } else {
+            x + 128u64
+        };
+        val v = (sum >> 32u32) ^ (sum & 511u64);
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn pairadd_lib(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 18446744073709551104u64 + (z as u64);
+        val (sum, overflow) = x.overflowing_add(128u64);
+        val v =
+            (sum & 511u64) +
+                if overflow {
+                    512u64
+                } else {
+                    0u64
+                };
+        acc += v as f64;
+        i += 1;
+    }
+    acc
+}
+
+pub fn pairadd_expr(n: i32, seed: i32) -> f64 {
+    var acc = 0.0;
+    var i = 0;
+    while i < n {
+        val z = ((i * 73) + seed) & 511;
+        val x = 18446744073709551104u64 + (z as u64);
+        val v = (x & 511u64) + 128u64;
         acc += v as f64;
         i += 1;
     }

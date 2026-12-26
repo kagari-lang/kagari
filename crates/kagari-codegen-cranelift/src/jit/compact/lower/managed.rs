@@ -8,7 +8,10 @@ mod text;
 use std::mem::offset_of;
 
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
-use kagari_codegen::{compact::physical::access, diagnostic::BackendCompileError};
+use kagari_codegen::{
+    compact::physical::{access, numeric::integer_pair},
+    diagnostic::BackendCompileError,
+};
 use kagari_exec::{
     heap,
     jit::{
@@ -284,7 +287,11 @@ impl BodyLowering<'_> {
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
-        self.store_root(dst, value)
+        self.store_root(dst, value)?;
+        if let Some(fields) = self.flow.immediate(src) {
+            self.flow.bind_immediate(dst, fields);
+        }
+        Ok(())
     }
 
     pub(super) fn stage_copy(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
@@ -352,13 +359,17 @@ impl BodyLowering<'_> {
         })
     }
 
-    pub(super) fn require_no_host_handles(&mut self, miss: ir::Block) {
-        let absent = self.builder.ins().load(
+    pub(super) fn no_host_handles(&mut self) -> ir::Value {
+        self.builder.ins().load(
             types::I8,
             MemFlagsData::trusted(),
             self.vmctx,
             offset_of!(JitVmCtx, no_host_handles) as i32,
-        );
+        )
+    }
+
+    pub(super) fn require_no_host_handles(&mut self, miss: ir::Block) {
+        let absent = self.no_host_handles();
         self.require(absent, miss);
     }
 
@@ -367,25 +378,21 @@ impl BodyLowering<'_> {
         pc: usize,
         kind: InstalledOp,
         mut args: CallArgs,
+        result: JitSlot,
     ) -> Result<(), BackendCompileError> {
         let guarded = kind.effect() == NativeEffect::Runtime;
-        // Replays publish roots through the banks. Reserve the full scalar
-        // reply even if only one of its components is subsequently read.
-        let result = match kind {
-            InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => {
-                JitSlot::Scalar(dst)
-            }
-            InstalledOp::ReadWide(ids) => JitSlot::Group(ScalarGroup::Two(ids), None),
-            _ => JitSlot::Empty,
-        };
         if !guarded && !self.plan.installed {
             // A general entry cannot assume the installed operation.
             self.prepare_outgoing()?;
             return self.replay(pc, args, result, false, self.cancel);
         }
         self.poll_call(pc)?;
-        if let InstalledOp::Intrinsic(op, dst) = kind {
+        if let (InstalledOp::Intrinsic(op), JitSlot::Scalar(dst)) = (kind, result) {
             self.intrinsic(pc, op, args, dst)?;
+            return self.retire_staged();
+        }
+        if let InstalledOp::IntegerPair { contract, some } = kind {
+            integer_pair(self, contract, some, args.scalars, result)?;
             return self.retire_staged();
         }
         if let InstalledOp::CopyRange { element, within } = kind {
@@ -395,7 +402,7 @@ impl BodyLowering<'_> {
         let receiver = u32::from(args.ref_base);
         // A Native leaf borrows the real bank on both hit and miss.
         // Stage once and retire that prefix on a successful private return.
-        if matches!(kind, InstalledOp::NativeLeaf { .. }) && args.deferred {
+        if matches!(kind, InstalledOp::UnitLeaf(_)) && args.deferred {
             for (i, &src) in args
                 .root_values(&self.flow.body.ssa.operands)
                 .iter()
@@ -411,10 +418,41 @@ impl BodyLowering<'_> {
         {
             self.require_current(miss)?;
         }
-        if let InstalledOp::NativeLeaf { slot, dst } = kind {
-            self.native_leaf(slot, dst, args, miss.expect("leaf can miss"))?;
-        } else {
-            access::buffer(self, pc, kind, args, miss, Self::require_no_host_handles)?;
+        match (kind, result) {
+            (InstalledOp::StringSlice, JitSlot::Root(dst)) => {
+                self.short_slice(args, dst, miss.expect("slice can miss"))?
+            }
+            (InstalledOp::StringCompare(words), JitSlot::Root(dst)) => {
+                self.compare_text(args, dst, words, miss.expect("comparison can miss"))?
+            }
+            (InstalledOp::NewBuffer(kind), JitSlot::Root(dst)) => {
+                let miss = miss.expect("constructor can miss");
+                let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, new_buffer));
+                self.require(leaf, miss);
+                let count = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
+                let kind = self.builder.ins().iconst(types::I16, kind as i64);
+                let sig = abi::import_callback(
+                    self.module,
+                    &mut self.builder,
+                    [self.pointer, types::I16, types::I64],
+                    self.pointer,
+                );
+                let result = self.invoke(sig, leaf, &[self.runtime, kind, count]);
+                self.require(result, miss);
+                self.store_root(dst, result)?;
+            }
+            (InstalledOp::UnitLeaf(slot), JitSlot::Empty) => {
+                self.unit_leaf(slot, args, miss.expect("leaf can miss"))?;
+            }
+            _ => access::buffer(
+                self,
+                pc,
+                kind,
+                args,
+                result,
+                miss,
+                Self::require_no_host_handles,
+            )?,
         }
         self.retire_staged()?;
         if let Some(miss) = miss {
@@ -433,6 +471,7 @@ impl BodyLowering<'_> {
         dst: u32,
     ) -> Result<(), BackendCompileError> {
         match op {
+            Intrinsic::Scalar(leaf) => self.installed_scalar(leaf, args, dst)?,
             Intrinsic::Numeric(method) => self.numeric(pc, method, args.scalars, dst)?,
             Intrinsic::Text(query) => self.text_query(pc, query, args, dst)?,
             Intrinsic::Character(query) => self.char_query(query, args, dst)?,
@@ -450,18 +489,16 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    fn native_leaf(
+    fn unit_leaf(
         &mut self,
         slot: u32,
-        dst: Option<u32>,
         args: CallArgs,
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
         let receiver = u32::from(args.ref_base);
         // This noncollecting borrow keeps all SSA inputs live on a miss.
-        let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, native_leaf));
-        let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
-        self.require(enabled, miss);
+        let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, unit_leaf));
+        self.require(leaf, miss);
         let scalars = self.spill_window(args.scalars)?;
         let base = self.roots();
         let refs = self.builder.ins().iadd_imm_s(base, i64::from(receiver) * 8);
@@ -476,15 +513,11 @@ impl BodyLowering<'_> {
                 self.pointer,
                 self.pointer,
             ],
-            self.pointer,
+            types::I32,
         );
         let target = self.builder.ins().iconst(types::I32, i64::from(slot));
-        let slot = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars, pending]);
-        let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
-        self.require(valid, miss);
-        if let Some(dst) = dst {
-            self.store_root(dst, slot)?;
-        }
+        let committed = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars, pending]);
+        self.require(committed, miss);
         Ok(())
     }
 

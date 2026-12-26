@@ -9,9 +9,12 @@ use cranelift_frontend::{FunctionBuilder, Variable};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::graph::Poll, diagnostic::BackendCompileError};
-use kagari_exec::jit::{
-    CallArgs, JIT_STATUS_TAIL, JitBanks, JitBody, JitCapacity, JitSlot, JitVmCtx, ScalarSnapshot,
-    origins::Transition,
+use kagari_exec::{
+    heap,
+    jit::{
+        CallArgs, JIT_STATUS_TAIL, JitBanks, JitBody, JitCapacity, JitSlot, JitVmCtx,
+        ScalarSnapshot, origins::Transition,
+    },
 };
 use std::mem::{offset_of, size_of};
 
@@ -40,12 +43,7 @@ impl CallLowering {
         credit: Option<ir::Value>,
         body: &JitBody,
         renews: bool,
-    ) -> Result<Self, BackendCompileError> {
-        if body.outgoing_scalars > i32::MAX as usize / SCALAR_BYTES {
-            return Err(internal_error(
-                "Compact JIT call area exceeds CLIF stack slot range",
-            ));
-        }
+    ) -> Self {
         // Initialize once at ABI entry. Ordinary back edges carry this fact unchanged.
         let restarted = builder.declare_var(types::I8);
         let initial = builder.ins().iconst(types::I8, 0);
@@ -55,7 +53,7 @@ impl CallLowering {
             builder.def_var(var, initial);
             var
         });
-        Ok(Self {
+        Self {
             banked: body.banked(),
             restarted,
             credit,
@@ -65,7 +63,7 @@ impl CallLowering {
             outgoing_scalars: body.outgoing_scalars,
             stack: None,
             result: None,
-        })
+        }
     }
 }
 
@@ -110,8 +108,41 @@ impl BodyLowering<'_> {
         self.calls.credit()
     }
 
-    /// Root-free Runtime calls borrow an explicit snapshot. The private ABI
-    /// consumes values directly and never enters this path.
+    // All outgoing snapshots end at the next return, including those
+    // for a private read-only decision. Reserve only the largest one.
+    fn argument_area(&mut self, words: usize) -> Result<ir::StackSlot, BackendCompileError> {
+        if words > i32::MAX as usize / SCALAR_BYTES {
+            return Err(internal_error(
+                "Compact JIT call area exceeds CLIF stack slot range",
+            ));
+        }
+        let slot = *self
+            .calls
+            .stack
+            .get_or_insert_with(|| stack_words(&mut self.builder, words));
+        let size = &mut self.builder.func.sized_stack_slots[slot].size;
+        *size = (*size).max((words * SCALAR_BYTES) as u32);
+        Ok(slot)
+    }
+
+    /// The callee uses ordinary field offsets. It cannot read a header,
+    /// publish the address, collect or fail. No root bank ever holds it.
+    pub(super) fn field_argument(
+        &mut self,
+        snapshot: ScalarSnapshot,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let fields = self.arguments(snapshot)?;
+        let slot = self.argument_area(heap::HEADER as usize / SCALAR_BYTES + fields.len())?;
+        for (i, operand) in fields.enumerate() {
+            check_cancel(self.cancel)?;
+            let bits = self.argument_bits(operand)?;
+            let at = heap::HEADER + (i * SCALAR_BYTES) as i32;
+            self.builder.ins().stack_store(self.pointer, bits, slot, at);
+        }
+        Ok(self.builder.ins().stack_addr(self.pointer, slot, 0))
+    }
+
+    /// Root-free Runtime calls borrow an explicit snapshot.
     fn spill_arguments(
         &mut self,
         snapshot: ScalarSnapshot,
@@ -126,11 +157,7 @@ impl BodyLowering<'_> {
             .filter(|&base| base + usize::from(snapshot.count) <= capacity)
             .ok_or_else(|| internal_error("invalid Compact JIT scalar call window"))?;
         let operands = self.arguments(snapshot)?;
-        let stack = *self
-            .calls
-            .stack
-            .get_or_insert_with(|| stack_words(&mut self.builder, capacity));
-        // CallLowering::new bounds the entire area in signed byte offsets.
+        let stack = self.argument_area(capacity)?;
         let offset = |slot: usize| (slot * SCALAR_BYTES) as i32;
         for (i, operand) in operands.enumerate() {
             check_cancel(cancel)?;

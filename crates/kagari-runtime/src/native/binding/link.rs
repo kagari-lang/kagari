@@ -29,15 +29,14 @@ use kagari_types::{
 };
 
 impl ScalarPrimitive {
-    fn lower(self, dst: u32) -> InstalledOp {
+    fn lower(self) -> InstalledOp {
         match self {
-            Self::Text(query) => InstalledOp::Intrinsic(Intrinsic::Text(query), dst),
-            Self::Character(query) => InstalledOp::Intrinsic(Intrinsic::Character(query), dst),
-            Self::Numeric(method) => InstalledOp::Intrinsic(Intrinsic::Numeric(method), dst),
-            Self::StringLength | Self::ArrayLength => {
-                InstalledOp::Intrinsic(Intrinsic::Length, dst)
-            }
-            Self::Read(element) => InstalledOp::ReadScalar(element, dst),
+            Self::Text(query) => InstalledOp::Intrinsic(Intrinsic::Text(query)),
+            Self::Character(query) => InstalledOp::Intrinsic(Intrinsic::Character(query)),
+            Self::Leaf(leaf) => InstalledOp::Intrinsic(Intrinsic::Scalar(leaf)),
+            Self::Numeric(method) => InstalledOp::Intrinsic(Intrinsic::Numeric(method)),
+            Self::StringLength | Self::ArrayLength => InstalledOp::Intrinsic(Intrinsic::Length),
+            Self::Read(element) => InstalledOp::Read(element),
         }
     }
 }
@@ -62,18 +61,18 @@ impl NativeInvoker {
 
     /// Project only direct scalar replies. Buffer holes and packed enum
     /// carriers need their installed reference or group result instead.
-    pub(crate) fn scalar_op(&self, dst: u32) -> Option<InstalledOp> {
+    pub(crate) fn scalar_op(&self) -> Option<InstalledOp> {
         match self {
-            Self::Scalar(kind) => Some(kind.lower(dst)),
+            Self::Scalar(kind) => Some(kind.lower()),
             Self::Buffer(buffer) => match (buffer.operation, buffer.storage.logical()) {
-                (BufferMethod::Capacity, _) => Some(InstalledOp::Intrinsic(Intrinsic::Length, dst)),
+                (BufferMethod::Capacity, _) => Some(InstalledOp::Intrinsic(Intrinsic::Length)),
                 (BufferMethod::Read, kind)
                     if !matches!(
                         kind,
                         ArrayKind::Unit | ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide
                     ) =>
                 {
-                    Some(InstalledOp::ReadScalar(kind, dst))
+                    Some(InstalledOp::Read(kind))
                 }
                 _ => None,
             },
@@ -96,6 +95,12 @@ impl NativeBindings {
         }
         let provider = self.providers.get(&import.instance.declaration)?;
         match &provider.adapter {
+            // Offline code retains the checked import, including Core
+            // methods whose selected C address is process-local.
+            Adapter::Exact {
+                invoker: NativeInvoker::Scalar(ScalarPrimitive::Leaf(_)),
+                ..
+            } => return None,
             Adapter::Exact {
                 invoker: NativeInvoker::Scalar(_),
                 ..
@@ -117,7 +122,7 @@ impl NativeBindings {
             return None;
         }
         match result {
-            JitSlot::Scalar(dst) => invoker.scalar_op(dst),
+            JitSlot::Scalar(_) => invoker.scalar_op(),
             JitSlot::Empty => invoker.range_move(),
             _ => None,
         }

@@ -1,12 +1,18 @@
 //! Width, signedness, fault order and restoration of Compact scalar carriers.
-use super::{Bin, Emit, Float, Math, width};
+use super::{
+    Bin, Emit, Float, Math, enumeration,
+    memory::{Memory, scalar_arg},
+    width,
+};
 use crate::{
     compact::{guards::OverflowCheck, invalid},
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
-    jit::{JitTrap, JitVmCtx, ScalarOperand},
+    jit::{JitSlot, JitTrap, JitVmCtx, ScalarOperand, ScalarSnapshot},
+    layout::transport::ScalarGroup,
+    numeric_exec::method::IntegerMethodContract,
     numeric_exec::payload::{
         comparison::{Comparison, ComparisonDomain},
         operation::{FloatType, ScalarOperation as Op, ShiftKind},
@@ -15,6 +21,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     arithmetic::{IntegerBinaryOp, OverflowPolicy},
+    integer::IntegerMethod,
     scalar::IntegerType,
 };
 use std::mem::offset_of;
@@ -165,11 +172,7 @@ fn divide<B: Emit>(
     }
     // MIN % -1 also traps under wrapping arithmetic.
     if signed && !proof.no_overflow && known.is_none_or(|n| n == mask) {
-        let min = b.int(bits, domain.bounds().0 as i64);
-        let minus_one = b.int(bits, -1);
-        let lhs = b.cmp(Comparison::Eq, false, x, min);
-        let rhs = b.cmp(Comparison::Eq, false, y, minus_one);
-        let fault = b.bin(Bin::And, lhs, rhs);
+        let fault = division_overflow(b, domain, x, y);
         b.trap_if(fault, pc, JitTrap::Overflow)?;
     }
     let use_signed = signed && !proof.unsigned;
@@ -179,6 +182,92 @@ fn divide<B: Emit>(
         Bin::Div { signed: use_signed }
     };
     Ok(b.bin(op, x, y))
+}
+
+fn division_overflow<B: Emit>(b: &mut B, domain: IntegerType, x: B::V, y: B::V) -> B::V {
+    let bits = domain.layout().0;
+    let min = b.int(bits, domain.bounds().0 as i64);
+    let minus_one = b.int(bits, -1);
+    let lhs = b.cmp(Comparison::Eq, false, x, min);
+    let rhs = b.cmp(Comparison::Eq, false, y, minus_one);
+    b.bin(Bin::And, lhs, rhs)
+}
+
+/// Explicit checked and overflowing methods consume the same two results
+/// independently of the program's policy for ordinary arithmetic.
+pub fn integer_pair<B: Memory>(
+    b: &mut B,
+    contract: IntegerMethodContract,
+    some: Option<u16>,
+    args: ScalarSnapshot,
+    result: JitSlot,
+) -> Result<(), BackendCompileError> {
+    let domain = IntegerType::from_builtin(contract.parameters()[0])
+        .ok_or_else(|| invalid("non-integer receiver"))?;
+    let (bits, signed) = domain.layout();
+    let left = scalar_arg(args, b.body(), 0)?;
+    let right = scalar_arg(args, b.body(), 1)?;
+    let x = unpack(b, ScalarOperand::Slot(left), domain)?;
+    let y = unpack(b, ScalarOperand::Slot(right), domain)?;
+    let (value, bad) = match contract.operation() {
+        IntegerMethod::CheckedAdd | IntegerMethod::OverflowingAdd => {
+            b.checked(Math::Add, signed, x, y)
+        }
+        IntegerMethod::CheckedSub | IntegerMethod::OverflowingSub => {
+            b.checked(Math::Sub, signed, x, y)
+        }
+        IntegerMethod::CheckedMul | IntegerMethod::OverflowingMul => {
+            b.checked(Math::Mul, signed, x, y)
+        }
+        IntegerMethod::CheckedDiv | IntegerMethod::CheckedRem => {
+            let zero = b.int(bits, 0);
+            let mut bad = b.cmp(Comparison::Eq, false, y, zero);
+            if signed {
+                let overflow = division_overflow(b, domain, x, y);
+                bad = b.bin(Bin::Or, bad, overflow);
+            }
+            // Both invalid cases must be made safe before the operation.
+            let one = b.int(bits, 1);
+            let divisor = b.select(bad, one, y);
+            let op = if contract.operation() == IntegerMethod::CheckedRem {
+                Bin::Rem { signed }
+            } else {
+                Bin::Div { signed }
+            };
+            (b.bin(op, x, divisor), bad)
+        }
+        _ => return Err(invalid("scalar operation with aggregate destination")),
+    };
+    let (ty, value) = pack(b, value, domain)?;
+    let Some(present_tag) = some else {
+        let JitSlot::Group(ScalarGroup::Two([sum, flag]), None) = result else {
+            return Err(invalid("invalid overflowing result placement"));
+        };
+        b.define(sum, ty, value)?;
+        return b.define(flag, ValueType::Bool, bad);
+    };
+    let absent_tag = present_tag ^ 1;
+    let absent = b.int(64, i64::from(absent_tag));
+    let present = b.int(64, i64::from(present_tag));
+    let tag = b.select(bad, absent, present);
+    match result {
+        JitSlot::Group(ScalarGroup::Two([ordinal, payload]), None) if bits == 64 => {
+            let zero = b.int(64, 0);
+            let payload_value = b.select(bad, zero, value);
+            b.define(ordinal, ValueType::U64, tag)?;
+            b.define(payload, ty, payload_value)
+        }
+        JitSlot::Root(dst) if bits <= 32 => {
+            let bits = b.resize(value, 64, signed);
+            let present = enumeration::immediate(b, present_tag, bits);
+            let absent = b.int(64, enumeration::prefix(absent_tag));
+            let word = b.select(bad, absent, present);
+            b.set_root(dst, word)?;
+            b.bind_immediate(dst, [tag, bits]);
+            Ok(())
+        }
+        _ => Err(invalid("invalid integer result placement")),
+    }
 }
 
 fn saturate<B: Emit>(

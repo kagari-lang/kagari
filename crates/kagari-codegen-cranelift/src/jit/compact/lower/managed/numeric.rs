@@ -11,11 +11,12 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
-    jit::{JitTrap, ScalarSnapshot},
-    numeric_exec::{
-        method::{IntegerMethodContract, NumericMethod},
-        payload::operation::FloatType,
+    abi::{
+        leaf::Leaf,
+        representation::{ValueType, builtin_representation},
     },
+    jit::{CallArgs, JitTrap, ScalarSnapshot},
+    numeric_exec::method::{IntegerMethodContract, NumericMethod},
 };
 use kagari_types::{
     integer::{IntegerMethod, bounds},
@@ -23,6 +24,56 @@ use kagari_types::{
 };
 
 impl BodyLowering<'_> {
+    pub(super) fn installed_scalar(
+        &mut self,
+        leaf: &Leaf,
+        args: CallArgs,
+        dst: u32,
+    ) -> Result<(), BackendCompileError> {
+        let Output::Image(_) = self.output else {
+            return Err(BackendCompileError::unsupported(
+                "process-local scalar leaf",
+            ));
+        };
+        let operands = self.arguments(args.scalars)?;
+        if args.roots != 0 || operands.len() != leaf.params.len() {
+            return Err(internal_error("incorrect scalar leaf operands"));
+        }
+        let mut inputs = Vec::with_capacity(operands.len());
+        for (operand, &param) in operands.zip(leaf.params) {
+            let (ty, value) = self.argument(operand)?;
+            if ty != builtin_representation(param) {
+                return Err(internal_error("incorrect scalar leaf parameter"));
+            }
+            inputs.push(value);
+        }
+        let result = builtin_representation(leaf.result);
+        let carrier = if result == ValueType::Bool {
+            types::I32
+        } else {
+            abi::scalar_type(result)?
+        };
+        let signature = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            leaf.params.iter().map(|&ty| {
+                abi::scalar_type(builtin_representation(ty)).expect("closed scalar parameter")
+            }),
+            carrier,
+        );
+        let callee = self
+            .builder
+            .ins()
+            .iconst(self.pointer, leaf.address() as usize as i64);
+        let value = self.invoke(signature, callee, &inputs);
+        let value = if result == ValueType::Bool {
+            self.builder.ins().ireduce(types::I8, value)
+        } else {
+            value
+        };
+        self.write(dst, result, value)
+    }
+
     pub(super) fn numeric(
         &mut self,
         pc: usize,
@@ -34,24 +85,6 @@ impl BodyLowering<'_> {
         let result = match method {
             NumericMethod::Abs(_) => self.builder.ins().fabs(x),
             NumericMethod::Sqrt(_) => self.builder.ins().sqrt(x),
-            NumericMethod::Math(width, op) => {
-                // Process addresses belong only to in-process images. Offline
-                // Core selection has no authority over optional Std bindings.
-                let Output::Image(_) = self.output else {
-                    return Err(BackendCompileError::unsupported("process-local math leaf"));
-                };
-                let (carrier, target) = match width {
-                    FloatType::F32 => (types::F32, op.f32() as *const ()),
-                    FloatType::F64 => (types::F64, op.f64() as *const ()),
-                };
-                let signature =
-                    abi::import_callback(self.module, &mut self.builder, [carrier], carrier);
-                let callee = self
-                    .builder
-                    .ins()
-                    .iconst(self.pointer, target as usize as i64);
-                self.invoke(signature, callee, &[x])
-            }
             NumericMethod::Integer(contract) => {
                 let (_, y) = self.argument(self.scalar_input(args, 1)?)?;
                 self.integer_method(contract, x, y)?

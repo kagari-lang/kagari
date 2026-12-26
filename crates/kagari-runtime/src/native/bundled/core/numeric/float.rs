@@ -3,10 +3,13 @@ use crate::native::{
     binding::Operation,
     bundled::{Binding, NativeModule},
 };
-use kagari_exec::numeric_exec::{method::NumericMethod, payload::operation::FloatType};
+use kagari_exec::{
+    abi::leaf,
+    numeric_exec::{method::NumericMethod, payload::operation::FloatType},
+};
 
 macro_rules! float_operations {
-    ($bindings:ident, $float:ident,$width:ident) => {{
+    ($bindings:ident, $float:ident, $width:ident, $module:ident) => {{
         let header = concat!("impl ", stringify!($float));
         $bindings.extend([
             Binding::method(
@@ -26,7 +29,7 @@ macro_rules! float_operations {
             Binding::method(header, "fract", $float::fract),
             Binding::method(header, "is_nan", $float::is_nan),
             Binding::method(header, "is_infinite", $float::is_infinite),
-            Binding::method(header, "is_finite", $float::is_finite),
+            Binding::method(header, "is_finite", &leaf::$module::IS_FINITE),
             Binding::method(
                 header,
                 "min",
@@ -49,6 +52,6 @@ macro_rules! float_operations {
 }
 
 pub(super) fn register(bindings: &mut NativeModule) {
-    float_operations!(bindings, f32, F32);
-    float_operations!(bindings, f64, F64);
+    float_operations!(bindings, f32, F32, single);
+    float_operations!(bindings, f64, F64, double);
 }

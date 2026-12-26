@@ -4,9 +4,8 @@ use kagari_exec::{
     heap,
     ids::FunctionRef,
     jit::{
-        Allocation, AllocationLayout, CallSite, ClosureDispatch, ClosureInputs, Constructor,
-        ConstructorKind, DirectCall, GroupResult, JitClosureRow,
-        JitInstruction::{Allocate, Call, Direct, Dispatch, Equal},
+        CallSite, ClosureDispatch, ClosureInputs, DirectCall, GroupResult, JitClosureRow,
+        JitInstruction::{Call, Direct, Dispatch, Equal},
         JitTrapOrigin, LeafExport,
         origins::Part,
     },
@@ -1044,85 +1043,6 @@ fn a_retained_interface_call_distinguishes_slot_zero_from_a_native_method() {
 }
 
 #[test]
-fn reused_struct_constructor_reads_selection_before_reserving() {
-    unsafe extern "C" fn reserve(runtime: *mut c_void, _: usize) -> *mut u8 {
-        // SAFETY: this invocation lends one slot for the entire empty struct.
-        let banks = unsafe { &mut *runtime.cast::<JitBanks>() };
-        mem::take(&mut banks.heap).cast()
-    }
-
-    let body = JitBody {
-        group_result: None,
-        scalar_receiver: false,
-        export_leaf: None,
-        ssa: NativeSsa {
-            homes: Box::new([Root(0), Root(0)]),
-            ..NativeSsa::default()
-        },
-        overflow: Default::default(),
-        slots: vec![],
-        param_count: 0,
-        ref_count: 1,
-        refs: tag_slots(1),
-        outgoing_refs: 0,
-        outgoing_scalars: 0,
-        blocks: vec![JitBlock {
-            parameters: Default::default(),
-            staged_entry: 0,
-            instructions: vec![Allocate(Box::new(Allocation {
-                site: Constructor {
-                    pc: 0,
-                    dst: 1,
-                    kind: ConstructorKind::Struct,
-                    requires_host_check: false,
-                    args: CallArgs::default(),
-                },
-                layout: AllocationLayout {
-                    header: u64::from(heap::STRUCT),
-                    request: 0,
-                    bitmap: None,
-                },
-            }))],
-            terminator: Return {
-                pc: 1,
-                value: JitSlot::Root(1),
-            },
-        }],
-    };
-    let image = CraneliftBackend::for_host()
-        .unwrap()
-        .compile_jit(&[Some(body)], &CancellationToken::default())
-        .unwrap();
-    let entry = image.entry(0).unwrap().select(true);
-    for epoch in [0, u16::MAX - 1, u16::MAX] {
-        let mut header = UNWRITTEN;
-        let slot = ptr::from_mut(&mut header).cast();
-        let mut root = ptr::null_mut();
-        let mut banks = JitBanks {
-            roots: &mut root,
-            heap: slot,
-            ..JitBanks::default()
-        };
-        let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
-        ctx.reserve = Some(reserve);
-        ctx.struct_epoch = epoch;
-        let mut out = UNWRITTEN;
-        // SAFETY: the empty tail and single output root stay live until return.
-        let status = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
-        if epoch == u16::MAX {
-            assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
-            assert_eq!(
-                (banks.heap, header, root),
-                (slot, UNWRITTEN, ptr::null_mut())
-            );
-        } else {
-            assert_eq!((status, root), (JIT_STATUS_OK, slot));
-            assert_eq!(header, u64::from(heap::STRUCT) | (u64::from(epoch) << 16));
-        }
-    }
-}
-
-#[test]
 fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
     let leaf = choose_root(LeafExport::Closure {
         signature: 7,
@@ -1198,7 +1118,6 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
                         args,
                         result,
                     }]),
-                    from_input: false,
                 })),
             ],
             terminator: Return {

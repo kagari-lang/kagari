@@ -862,7 +862,10 @@ mod tests {
         assert_eq!(drops.load(Ordering::Relaxed), 0);
         assert_eq!(heap.root_slot(&root), Err(GcError::NativeFinalizerPanicked));
         // The leaf's page still has free slots below the GC threshold.
-        assert!(heap.reserve_existing(0).is_none());
+        assert!(
+            heap.reserve_existing(0, heap.reservation_ceiling())
+                .is_none()
+        );
         assert_eq!(
             heap.alloc_leaf(0, &[]),
             Err(GcError::NativeFinalizerPanicked)

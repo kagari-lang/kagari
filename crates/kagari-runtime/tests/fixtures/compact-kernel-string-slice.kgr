@@ -8,6 +8,10 @@ pub fn slice_bytes(start: u64, end: u64) -> String {
     "aé🙂z".slice(start, end)
 }
 
+pub fn compare_edges() -> i32 {
+    compare_texts(slice_bytes(0, 1), slice_bytes(7, 8))
+}
+
 fn main() {}
 
 pub fn compare_slice(start: u64, end: u64) -> i32 {

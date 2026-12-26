@@ -35,7 +35,10 @@ fn frozen_holes_and_moving_boundaries_preserve_new_active_words() {
         // partial. The allocator must not take the pre-existing hole.
         heap.start_mark(&roots, 1).unwrap();
         assert!(heap.phase.sweeping());
-        assert!(heap.reserve_existing(0).is_none());
+        assert!(
+            heap.reserve_existing(0, heap.reservation_ceiling())
+                .is_none()
+        );
         let old = heap.live_bytes();
         for i in 0..=n {
             roots.push(heap.alloc_leaf(0, &[(4 * n + i) as u64]).unwrap());

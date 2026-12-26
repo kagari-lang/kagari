@@ -1,17 +1,33 @@
+use std::sync::Arc;
+
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    program::contract::Shape,
     verify::groups::Action,
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_exec::{
+    abi::{native_call::EXECUTION_CANCELLATION, representation::SlotType},
+    ids::FunctionRef,
+};
+use kagari_source::source::SourceFile;
+use kagari_types::{language::binding::option_declaration, scalar::BuiltinType, ty::Ty};
 
-use super::{assert_vm_idle, function};
+use super::{assert_vm_idle, core_native, function};
 use crate::{
-    code::tests::{add_body, emit, empty_product, projection::link_projected, verify},
+    api::compact_fixture::{compile_fixture, stripped_product},
+    code::{
+        Bindings, StagedProgram,
+        tests::{
+            add_body, emit, empty_product,
+            projection::{ProjectionOnly, link_projected},
+            verify,
+        },
+    },
+    compact::jit::JitPreparationConfig,
     heap::GcSlot,
     vm::{
-        Fault, Returned, RuntimeLimits, Value, Vm,
+        Argument, Fault, Returned, RuntimeLimits, Value, Vm,
         call::{Reply, ScriptCall},
         roots::RootSite,
         tests::compile,
@@ -364,5 +380,121 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
             assert_eq!(&execution.scratch.scalars[first..first + 2], &reply[..2]);
         });
         assert_vm_idle(&vm, 0);
+    }
+}
+
+#[test]
+fn native_integer_flag_consumers_receive_complete_replies_or_keep_the_old_destination() {
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(
+        "integers.kgr",
+        include_str!("../../../../tests/fixtures/compact-integer-groups.kgr"),
+    );
+    // This source-free consumer tests ordinal zero without reading the
+    // payload. After reordering this one application it observes None.
+    let mut draft = compile_fixture(file, None, &["num"], &cancel);
+    let option = option_declaration();
+    for definition in draft.modules.iter_mut().flat_map(|m| &mut m.layouts) {
+        if let Shape::Enumeration { layout, units } = &mut definition.shape
+            && layout.declaration == option
+            && layout.arguments == [Ty::builtin(BuiltinType::I64)]
+        {
+            layout.variants.swap(0, 1);
+            units.swap(0, 1);
+        }
+    }
+    let product = stripped_product(draft, &cancel);
+    let sites = ["flag", "present"].map(|name| {
+        let (id, identity) = function(&product, name);
+        let pc = product
+            .instructions(id)
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == Opcode::CallNative)
+            .unwrap()
+            .start_pc;
+        (identity, pc)
+    });
+    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    let staged = StagedProgram::link_initial(
+        product,
+        Bindings {
+            native: Some(Arc::new(core_native(&cancel))),
+            ..Bindings::default()
+        },
+        &config,
+        &cancel,
+    )
+    .unwrap();
+    let sites = sites.map(|(id, pc)| (staged.function_ref(&id).unwrap(), pc));
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let min = i64::MIN as u64;
+    for (input, pair, option) in [
+        ([0, 0], [0, 0], [1, 0]),
+        ([min, 0], [min, 0], [1, min]),
+        ([i64::MAX as u64, 1], [min, 1], [0, 0]),
+    ] {
+        for ((entry, pc), expected, flag) in
+            [(sites[0], pair, pair[1]), (sites[1], option, 1 - option[0])]
+        {
+            let args = input.map(Argument::Scalar);
+            assert!(
+                matches!(vm.run(entry, &args, &cancel).unwrap(), Value::Scalar(bits) if bits == flag)
+            );
+            let banks = vm.active.function(entry).unwrap().bank_extents;
+            for interrupt in [true, false] {
+                let token = CancellationToken::default();
+                vm.with_execution(banks, &token, |execution| {
+                    execution.enter(entry, &args).unwrap();
+                    let body = execution.image.function(entry).unwrap();
+                    execution
+                        .enter_native_window(execution.scratch.frames[0], body)
+                        .unwrap();
+                    let frame = execution.publish_site(body.exec_pc(pc), RootSite::Suspended);
+                    let (op, transfer) = body.native_site(frame.pc);
+                    let Some(Action::Call {
+                        base: None,
+                        result: Some(home),
+                    }) = transfer
+                    else {
+                        panic!("expected an ordinary component reply");
+                    };
+                    let result = op.direct_result().unwrap();
+                    let linked = execution
+                        .image
+                        .native_call(op.extension().function_target());
+                    let handoff = execution.call_handoff(frame, [op.a(), op.b()]);
+                    let start = usize::from(home.first);
+                    let root = usize::from(home.logical);
+                    let old = execution.heap.alloc_leaf(0, &[9]).unwrap();
+                    execution.scratch.refs[root] = old;
+                    execution.scratch.scalars[start - 1..start + 3].fill(77);
+                    let base = op.b() as usize;
+                    execution.scratch.scalars[base..base + 2].copy_from_slice(&input);
+                    let next = execution.scratch.scalars[start + 2];
+                    if interrupt {
+                        token.cancel();
+                    }
+                    let reply = execution.call_linked_native(frame, result, linked, handoff);
+                    let words = if interrupt && EXECUTION_CANCELLATION {
+                        assert!(matches!(reply, Err(Fault::Cancelled)));
+                        assert_eq!(execution.scratch.refs[root], old);
+                        [77, 77]
+                    } else {
+                        let Reply::Components(parts) = reply.unwrap() else {
+                            panic!("incomplete integer reply")
+                        };
+                        assert_eq!(parts.words.as_slice(), &expected);
+                        assert!(execution.scratch.refs[root].is_null());
+                        expected
+                    };
+                    assert_eq!(
+                        &execution.scratch.scalars[start - 1..start + 3],
+                        &[77, words[0], words[1], next]
+                    );
+                    assert_eq!(execution.scratch.frames[0].pc, frame.pc);
+                });
+            }
+        }
     }
 }

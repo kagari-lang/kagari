@@ -1,0 +1,27 @@
+use core::option::{None, Option, Some};
+
+struct Link {
+    var child: Option<[i32]>,
+}
+
+static val LINK: Link = Link { child: None };
+
+pub fn replace_child(keep: bool, number: i32) {
+    val link = LINK;
+    link.child = None;
+    val node = [number; 1];
+    val child = if keep {
+        Some(node)
+    } else {
+        None
+    };
+    link.child = child;
+}
+
+pub fn read_child(width: u64) -> i32 {
+    val scratch = [3; width];
+    match LINK.child {
+        Some(node) => node[0] + scratch[0],
+        None => scratch[0],
+    }
+}

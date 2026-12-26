@@ -57,7 +57,11 @@ fn classify(op: &Op) -> Effect {
         | Op::Call(_)
         | Op::Dispatch(_)
         | Op::Primitive {
-            kind: InstalledOp::NativeLeaf { .. },
+            kind:
+                InstalledOp::NewBuffer(_)
+                | InstalledOp::UnitLeaf(_)
+                | InstalledOp::StringSlice
+                | InstalledOp::StringCompare(_),
             ..
         } => Words::ANY,
         // An array write cannot overwrite a field in a struct or a cell.
@@ -65,6 +69,7 @@ fn classify(op: &Op) -> Effect {
         | Op::Array { .. }
         | Op::Field { .. }
         | Op::CopyRoot { .. }
+        | Op::Probe { .. }
         | Op::Poll { .. }
         | Op::ReleaseWindow
         | Op::FrameFits { .. }

@@ -6,7 +6,7 @@ use crate::compact::graph::{exhausted, values::Values};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     jit::{
-        BlockParams, DirectCall, JitBody, JitCapacity, JumpKind, NativeEffect,
+        BlockParams, DirectCall, JitBody, JitCapacity, JitSlot, JumpKind, NativeEffect,
         ScalarTerminator as Term,
     },
     numeric_exec::payload::operation::ScalarOperation as Numeric,
@@ -21,7 +21,8 @@ use std::{
 /// with no live-variant check or other miss.
 pub(in crate::compact::graph) fn total(op: &Op) -> bool {
     match op {
-        Op::Copy { .. }
+        Op::Probe { .. }
+        | Op::Copy { .. }
         | Op::CopyRoot { .. }
         | Op::Constant { .. }
         | Op::ClearRoot { .. }
@@ -50,7 +51,7 @@ pub(in crate::compact::graph) fn total(op: &Op) -> bool {
     }
 }
 
-fn control(term: &Term) -> bool {
+pub(in crate::compact::graph) fn control(term: &Term) -> bool {
     matches!(
         term,
         Term::Jump {
@@ -89,6 +90,7 @@ pub(super) fn summarize(
             // Discover candidates by control flow. Splicing checks the
             // argument window and the retained region owns its live roots.
             let conditional = index != 0;
+            let mut self_calls = 0;
             costs[id].guarded_transfer |=
                 conditional && matches!(block.terminator, Term::NativeFailure { .. });
             for op in &block.instructions {
@@ -101,10 +103,12 @@ pub(super) fn summarize(
                     budget.spend(1, 32)?;
                     users.push(id);
                     remaining[id] += 1;
+                    self_calls += usize::from(call.target == id);
                 } else {
                     eligible[id] &= total(op);
                 }
             }
+            costs[id].single_recursion |= self_calls == 1;
         }
         if remaining[id] == 0 {
             ready.push(id);
@@ -265,6 +269,15 @@ fn finish(body: &mut JitBody, start: usize, budget: &mut Budget) -> Result<bool,
         for op in mem::take(&mut body.blocks[b].instructions) {
             budget.spend(1, 96 + mem::size_of::<Op>())?;
             let node = Values::instruction(&op, body, budget)?;
+            if let Op::Probe { ref call, .. } = op {
+                // Only the pure calculation may precede its Script poll.
+                // The successful path must displace it exactly once.
+                if effect || depends(&node, &deferred) || count != commit.len() {
+                    return Ok(false);
+                }
+                commit.push(Op::Poll { pc: call.pc });
+                count += 1;
+            }
             // A delayed store may alias any subsequent load. Only
             // independent scalar calculations may cross such effects.
             // A poll alone cannot change heap contents or local roots.
@@ -331,8 +344,8 @@ impl Expander<'_> {
         let Some((need, _)) = JitCapacity::frame(body, site, child) else {
             return Ok(false);
         };
-        let cost = self.costs[site.target];
-        self.budget.spend(cost.steps, cost.bytes)?;
+        let consumer = self.costs[site.target];
+        self.budget.spend(consumer.steps, consumer.bytes)?;
         let mut region = child.clone();
         let blocks = reduce(&mut region, self.costs, self.budget)?;
         if blocks.is_empty() {
@@ -343,6 +356,10 @@ impl Expander<'_> {
             return Ok(false);
         }
         *growth -= cost;
+        // The residual path repeats this decision. Even when sites
+        // share machine code, one complete decision must fit the
+        // ordinary expansion budget, including its nested calculations.
+        let mut decision = self.budget.growth - cost;
         let Some((block, pos)) = body.blocks.iter().enumerate().find_map(|(b, block)| {
             block
                 .instructions
@@ -365,6 +382,34 @@ impl Expander<'_> {
                 let Op::Direct(child) = &body.blocks[at.0].instructions[i] else {
                     return Ok(false);
                 };
+                // Preserve an existing pure leaf when copying it would
+                // exhaust growth. Captures and staged roots need the original
+                // window. A probe cannot return a borrowed reference.
+                // Every nested direct call adds positive minimum growth.
+                let cost = self.costs[child.target];
+                let Some(left) = decision.checked_sub(cost.minimum) else {
+                    return Ok(false);
+                };
+                decision = left;
+                // Share the base case across sibling calls. A linear
+                // chain can pay twice at every level for just one exit.
+                if site.target == self.index
+                    && !consumer.single_recursion
+                    && cost.minimum > *growth
+                    && cost.total
+                    && cost.minimum == cost.growth
+                    && child.captures.is_none()
+                    && child.args.deferred
+                    && child.args.roots != 0
+                    && matches!(child.result, JitSlot::Scalar(_))
+                    && self.original_guards[child.target].is_some()
+                {
+                    body.blocks[at.0].instructions[i] = Op::Probe {
+                        call: child.clone(),
+                        view: None,
+                    };
+                    continue;
+                }
                 if !self.expand(body, at, (**child).clone(), 2, growth)? {
                     return Ok(false);
                 }

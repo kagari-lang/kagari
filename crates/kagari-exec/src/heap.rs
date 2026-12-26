@@ -21,6 +21,9 @@ pub const STRING: u8 = 4;
 pub const INTERFACE: u8 = 5;
 pub const INTERFACE_SCALAR: u16 = 1;
 pub const TEXT_BATCH_BYTES: usize = 4096;
+/// Immutable flat strings indexed by ASCII byte, followed by the empty string.
+pub const EMPTY_LITERAL: usize = 128;
+pub const SHORT_LITERAL_STRIDE: usize = 12;
 /// Every queued old parent has this bit until the consuming stop.
 pub const REMEMBERED: u8 = 1 << 0;
 /// Writes still need work on a clean old parent or a queued carded array.

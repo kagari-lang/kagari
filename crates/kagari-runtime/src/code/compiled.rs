@@ -1,6 +1,7 @@
 mod extents;
 
 use std::{
+    cmp::Ordering,
     collections::HashSet,
     panic,
     sync::Arc,
@@ -13,7 +14,7 @@ use std::env;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     native::{jit::ProjectionFacts, scalar::ProjectionError},
-    verify::{VerifiedCompactParts, VerifiedCompactProgram},
+    verify::{VerifiedCompactParts, VerifiedCompactProgram, layout::EnumStorage},
 };
 use kagari_exec::{
     declarations::native::BufferMethod,
@@ -32,11 +33,8 @@ use crate::{
         EntryRejection, JitPreparationConfig, JitPreparationError, TieredStats,
         tier::{Body, Changes, Installed, Tiered},
     },
-    heap::{GcHeap, storage::NativeTail},
-    native::{
-        array::PreparedBuffer,
-        binding::{NativeInvoker, PreparedNativeCall, PreparedNativeResult, PreparedRefResult},
-    },
+    heap::{GcHeap, GcSlot, storage::NativeTail},
+    native::binding::{NativeInvoker, PreparedNativeCall, PreparedNativeResult, PreparedRefResult},
     vm::native::guard::GuardOperation,
 };
 
@@ -447,7 +445,12 @@ impl CodePreparation<'_> {
                                 if let Some(kind) =
                                     linked.primitive(slot, result, args, &mut leaves)
                                 {
-                                    *op = JitInstruction::Primitive { pc, kind, args };
+                                    *op = JitInstruction::Primitive {
+                                        pc,
+                                        kind,
+                                        args,
+                                        result,
+                                    };
                                 }
                             }
                         }
@@ -476,8 +479,8 @@ impl PreparedNativeCall {
         args: CallArgs,
         leaves: &mut usize,
     ) -> Option<InstalledOp> {
-        if let JitSlot::Scalar(dst) = result {
-            return self.invoker.scalar_op(dst);
+        if let JitSlot::Scalar(_) = result {
+            return self.invoker.scalar_op();
         }
         if result == JitSlot::Empty
             && matches!(self.result, PreparedNativeResult::Unit)
@@ -493,39 +496,57 @@ impl PreparedNativeCall {
         {
             return None;
         }
+        let direct = matches!(
+            self.result,
+            PreparedNativeResult::Ref {
+                encoding: PreparedRefResult::Direct(_),
+                vtable: None
+            }
+        );
         Some(match (&self.invoker, result) {
-            (
-                NativeInvoker::StringSlice(_)
-                | NativeInvoker::Buffer(PreparedBuffer {
-                    operation: BufferMethod::New,
-                    ..
-                }),
-                JitSlot::Root(dst),
-            ) if matches!(
-                self.result,
-                PreparedNativeResult::Ref {
-                    encoding: PreparedRefResult::Direct(_),
-                    vtable: None
-                }
-            ) =>
-            {
-                InstalledOp::NativeLeaf {
-                    slot,
-                    dst: Some(dst),
+            (NativeInvoker::IntegerPair(contract), result) => {
+                let group = matches!(result, JitSlot::Group(ScalarGroup::Two(_), None));
+                let some = match &self.result {
+                    PreparedNativeResult::Ref {
+                        encoding: PreparedRefResult::Option(layout, _),
+                        vtable: None,
+                    } if group
+                        || (matches!(result, JitSlot::Root(_))
+                            && usize::BITS == 64
+                            && layout.storage == EnumStorage::Scalar) =>
+                    {
+                        Some(layout.some)
+                    }
+                    _ if direct && group => None,
+                    _ => return None,
+                };
+                InstalledOp::IntegerPair {
+                    contract: *contract,
+                    some,
                 }
             }
-            (NativeInvoker::StringCompare, JitSlot::Root(dst))
-                if self.result.ordering_leaf().is_some() =>
+            (NativeInvoker::StringSlice(_), JitSlot::Root(_)) if direct => InstalledOp::StringSlice,
+            (NativeInvoker::Buffer(buffer), JitSlot::Root(_))
+                if direct && buffer.operation == BufferMethod::New =>
             {
-                InstalledOp::NativeLeaf {
-                    slot,
-                    dst: Some(dst),
-                }
+                InstalledOp::NewBuffer(buffer.storage.physical())
+            }
+            (NativeInvoker::StringCompare, JitSlot::Root(_)) => {
+                let layout = self.result.ordering_leaf()?;
+                let word = |order| {
+                    let (tag, bits) = layout.immediate(order);
+                    GcSlot::inline_word(tag, bits)
+                };
+                InstalledOp::StringCompare([
+                    word(Ordering::Less)?,
+                    word(Ordering::Equal)?,
+                    word(Ordering::Greater)?,
+                ])
             }
             (NativeInvoker::Array(array), JitSlot::Empty)
                 if array.is_move() && matches!(self.result, PreparedNativeResult::Unit) =>
             {
-                InstalledOp::NativeLeaf { slot, dst: None }
+                InstalledOp::UnitLeaf(slot)
             }
             (NativeInvoker::Guard(operation), JitSlot::Empty)
                 if matches!(self.result, PreparedNativeResult::Unit) =>
@@ -536,7 +557,7 @@ impl PreparedNativeCall {
                         *leaves = leaves.checked_sub(1)?;
                     }
                 }
-                InstalledOp::NativeLeaf { slot, dst: None }
+                InstalledOp::UnitLeaf(slot)
             }
             (NativeInvoker::Buffer(buffer), result) => {
                 match (buffer.operation, buffer.storage.logical(), result) {
@@ -544,7 +565,7 @@ impl PreparedNativeCall {
                         if buffer.is_move()
                             && matches!(self.result, PreparedNativeResult::Unit) =>
                     {
-                        InstalledOp::NativeLeaf { slot, dst: None }
+                        InstalledOp::UnitLeaf(slot)
                     }
                     (BufferMethod::Read | BufferMethod::Write, _, _)
                         if buffer.storage.physical() == ArrayKind::Wide =>
@@ -552,20 +573,20 @@ impl PreparedNativeCall {
                         return match (buffer.operation, result, args.roots, args.scalars.count) {
                             (
                                 BufferMethod::Read,
-                                JitSlot::Group(ScalarGroup::Two(words), None),
+                                JitSlot::Group(ScalarGroup::Two(_), None),
                                 1,
                                 1,
-                            ) => Some(InstalledOp::ReadWide(words)),
+                            ) => Some(InstalledOp::Read(ArrayKind::Wide)),
                             (BufferMethod::Write, JitSlot::Empty, 1, 3) => {
-                                Some(InstalledOp::WriteWide)
+                                Some(InstalledOp::Write(ArrayKind::Wide))
                             }
                             _ => None,
                         };
                     }
-                    (BufferMethod::Read, ArrayKind::Ref, JitSlot::Root(dst)) => {
+                    (BufferMethod::Read, ArrayKind::Ref, JitSlot::Root(_)) => {
                         match buffer.storage.packed() {
-                            Some(layout) => InstalledOp::ReadPacked(layout, dst),
-                            None => InstalledOp::ReadRoot(dst),
+                            Some(layout) => InstalledOp::ReadPacked(layout),
+                            None => InstalledOp::Read(ArrayKind::Ref),
                         }
                     }
                     (_, ArrayKind::Unit | ArrayKind::Never, _) => return None,

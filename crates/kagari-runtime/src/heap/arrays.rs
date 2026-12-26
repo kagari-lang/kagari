@@ -90,23 +90,33 @@ pub(crate) enum ArrayInit<'a> {
 impl GcHeap {
     /// Reserve a new Buffer only if the ordinary allocation poll is a no-op.
     /// Never share even an empty Buffer. The caller roots the fresh object.
-    pub(crate) fn try_new_buffer(&mut self, kind: ArrayKind, count: u64) -> Option<*mut u8> {
+    pub(crate) fn try_new_buffer(
+        &mut self,
+        kind: ArrayKind,
+        count: u64,
+        ceiling: usize,
+    ) -> Option<*mut u8> {
         // SAFETY: zero scalars and vacant slots introduce no edges.
-        unsafe { self.try_array(kind, u32::try_from(count).ok()?, None) }
+        unsafe { self.try_array(kind, u32::try_from(count).ok()?, None, ceiling) }
     }
 
     /// # Safety
     /// The input must be a live, storable reference or immediate of the
     /// verified element type. Root the fresh result before any safepoint.
     #[inline]
-    pub(crate) unsafe fn try_repeat_ref(&mut self, value: GcSlot, count: u64) -> Option<*mut u8> {
+    pub(crate) unsafe fn try_repeat_ref(
+        &mut self,
+        value: GcSlot,
+        count: u64,
+        ceiling: usize,
+    ) -> Option<*mut u8> {
         let count = u32::try_from(count).ok()?;
         if value.is_null() {
             return None;
         }
         let init = ArrayInit::RepeatRef(value, count);
         // SAFETY: the input stays live through this noncollecting fill.
-        unsafe { self.try_array(ArrayKind::Ref, count, Some(init)) }
+        unsafe { self.try_array(ArrayKind::Ref, count, Some(init), ceiling) }
     }
 
     // The initializer must match this exact layout. Only an existing slot
@@ -119,10 +129,11 @@ impl GcHeap {
         kind: ArrayKind,
         count: u32,
         init: Option<ArrayInit<'_>>,
+        ceiling: usize,
     ) -> Option<*mut u8> {
         let layout = ArrayLayout::new(kind, count).ok()?;
         let class = Classes::class_for(layout.payload)?;
-        let ptr = self.reserve_existing(class)?;
+        let ptr = self.reserve_existing(class, ceiling)?;
         let slot = ptr.uninitialized();
         // SAFETY: initialization cannot fail after the reservation commits.
         unsafe { layout.initialize(ptr, false, init) };

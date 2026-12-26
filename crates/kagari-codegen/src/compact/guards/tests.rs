@@ -64,7 +64,8 @@ fn guarded_loop() -> JitBody {
             vec![
                 JitInstruction::Primitive {
                     pc: dst as usize,
-                    kind: InstalledOp::Intrinsic(Intrinsic::Length, dst),
+                    kind: InstalledOp::Intrinsic(Intrinsic::Length),
+                    result: JitSlot::Scalar(dst),
                     args,
                 },
                 JitInstruction::Numeric {
@@ -386,7 +387,8 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
     body.ssa.operands = Box::new([7, 4]);
     let read = |deferred| JitInstruction::Primitive {
         pc: 10,
-        kind: InstalledOp::ReadScalar(ArrayKind::I32, 8),
+        kind: InstalledOp::Read(ArrayKind::I32),
+        result: JitSlot::Scalar(8),
         args: CallArgs {
             deferred,
             roots: 1,

@@ -1,6 +1,9 @@
 //! Installed fixed-width integer policies reuse the shared runtime arithmetic.
-use crate::native::bundled::{Binding, CompactBinding, NativeModule, core::numeric::scalar_name};
-use kagari_exec::numeric_exec::method::IntegerMethodContract;
+use crate::native::{
+    binding::Operation,
+    bundled::{Binding, NativeModule, core::numeric::scalar_name},
+};
+use kagari_exec::numeric_exec::method::{IntegerMethodContract, NumericMethod};
 use kagari_types::{integer::IntegerMethod, scalar::BuiltinType};
 
 const INTEGERS: [BuiltinType; 8] = [
@@ -44,7 +47,7 @@ pub(super) fn register(bindings: &mut NativeModule) {
             bindings.bind(Binding::method(
                 header.clone(),
                 name,
-                CompactBinding::integer(contract),
+                Operation::numeric(NumericMethod::Integer(contract)),
             ));
         }
     }

@@ -14,7 +14,7 @@ use kagari_bytecode::{
     evidence::Target, program::contract::Native, verify::VerifiedCompactProgram,
 };
 use kagari_exec::{
-    abi::representation::SlotBank,
+    abi::{leaf::Leaf, representation::SlotBank},
     declarations::{
         NativeDeclaration,
         callable::CallableImplementation,
@@ -25,7 +25,7 @@ use kagari_exec::{
     heap::ArrayKind,
     jit::text::{CharQuery, TextQuery},
     layout::storage::StorageLayouts,
-    numeric_exec::method::NumericMethod,
+    numeric_exec::method::{IntegerMethodContract, NumericMethod},
 };
 use kagari_types::{
     callable::Signature,
@@ -207,6 +207,7 @@ pub(crate) enum NativeOutput {
     Host(HostHandle),
     HostTuple(Box<[NativeOutput]>),
     ScalarResult(Result<u64, u16>),
+    ScalarPair([u64; 2]),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -271,6 +272,19 @@ pub(crate) trait IntoOperation<A> {
     fn into_operation(self) -> Operation;
 }
 
+impl IntoOperation<Leaf> for &'static Leaf {
+    fn into_operation(self) -> Operation {
+        Operation::exact(
+            Signature {
+                params: self.params.iter().copied().map(Ty::builtin).collect(),
+                result: Ty::builtin(self.result),
+            },
+            NativeInvoker::Scalar(ScalarPrimitive::Leaf(self)),
+            ResultEncoding::Direct,
+        )
+    }
+}
+
 impl IntoOperation<()> for Operation {
     fn into_operation(self) -> Operation {
         self
@@ -330,14 +344,27 @@ impl Operation {
     pub(super) fn numeric(method: NumericMethod) -> Self {
         let (params, result) = match method {
             NumericMethod::Integer(contract) => {
-                let params = contract.parameters();
-                (params.map(Ty::builtin).to_vec(), params[0])
+                let params = contract.parameters().map(Ty::builtin).to_vec();
+                let op = contract.operation();
+                if op.checked() || op.overflowing() {
+                    return Self::exact(
+                        Signature {
+                            params,
+                            result: contract.result().expect("integer result"),
+                        },
+                        NativeInvoker::IntegerPair(contract),
+                        if op.checked() {
+                            ResultEncoding::Option
+                        } else {
+                            ResultEncoding::Direct
+                        },
+                    );
+                }
+                (params, contract.parameters()[0])
             }
             NumericMethod::Min(ty) | NumericMethod::Max(ty) => (vec![Ty::builtin(ty); 2], ty),
             NumericMethod::Clamp(ty) => (vec![Ty::builtin(ty); 3], ty),
-            NumericMethod::Abs(width)
-            | NumericMethod::Sqrt(width)
-            | NumericMethod::Math(width, _) => {
+            NumericMethod::Abs(width) | NumericMethod::Sqrt(width) => {
                 let ty = width.builtin_type();
                 (vec![Ty::builtin(ty)], ty)
             }
@@ -423,6 +450,7 @@ pub(crate) const INVALID_OFFSET: NativeFault = NativeFault::Failed("invalid Stri
 /// linked code can use the same physical length operation for both.
 #[derive(Clone, Copy)]
 pub(crate) enum ScalarPrimitive {
+    Leaf(&'static Leaf),
     Numeric(NumericMethod),
     Text(TextQuery),
     Character(CharQuery),
@@ -444,6 +472,7 @@ pub(crate) enum NativeInvoker {
     Buffer(PreparedBuffer),
     Guard(GuardOperation),
     Scalar(ScalarPrimitive),
+    IntegerPair(IntegerMethodContract),
     Task(PreparedTaskOperation),
 }
 
@@ -461,6 +490,7 @@ impl fmt::Debug for NativeInvoker {
             Self::Buffer(_) => "Buffer",
             Self::Guard(_) => "Guard",
             Self::Scalar(_) => "Scalar",
+            Self::IntegerPair(_) => "IntegerPair",
             Self::Task(_) => "Task",
         })
     }

@@ -4,7 +4,8 @@ use crate::{
     code::PreparedFunc,
     heap::{GcHeap, GcSlot},
     native::binding::{
-        INVALID_OFFSET, NativeFault, NativeInvoker, PreparedNativeCall, ScalarPrimitive,
+        INVALID_OFFSET, NativeFault, NativeInvoker, PreparedNativeCall, PreparedNativeResult,
+        PreparedRefResult, ScalarPrimitive,
     },
     scalar::Scalar,
     vm::{
@@ -16,8 +17,14 @@ use crate::{
     },
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::read::PreparedInstruction;
-use kagari_exec::jit::text::{self, CharQuery, TextQuery};
+use kagari_bytecode::{
+    verify::layout::EnumStorage,
+    word::{ResultSlot, read::PreparedInstruction},
+};
+use kagari_exec::{
+    jit::text::{self, CharQuery, TextQuery},
+    numeric_exec::method::IntegerMethodContract,
+};
 
 impl ScalarPrimitive {
     /// # Safety
@@ -31,6 +38,9 @@ impl ScalarPrimitive {
         [r, s]: [usize; 2],
     ) -> Result<u64, Fault> {
         match self {
+            Self::Leaf(leaf) => leaf
+                .evaluate(&scalars[s..])
+                .ok_or_else(|| NativeFault::InvalidScalar.into_fault()),
             Self::Numeric(method) => numeric::evaluate(method, &scalars[s..]),
             Self::Character(query) => {
                 let ch = char::decode(scalars[s])
@@ -105,6 +115,9 @@ impl Registers<'_> {
                 check_execution_cancel(cancel)?;
                 Returned::Scalar(result?)
             }
+            NativeInvoker::IntegerPair(contract) => {
+                return self.try_integer_pair(contract, &linked.result, instruction, body, cancel);
+            }
             NativeInvoker::Array(array) if array.is_move() => {
                 check_execution_cancel(cancel)?;
                 // SAFETY: move_slots validates both ranges before any store.
@@ -133,6 +146,54 @@ impl Registers<'_> {
         };
         let result = instruction.direct_result().expect("verified Native result");
         self.commit_result(heap, body.values.as_deref(), result, value)?;
+        Ok(true)
+    }
+
+    /// Only the VM's exact component home or an immediate can receive
+    /// this result without first publishing the frame for allocation.
+    fn try_integer_pair(
+        &mut self,
+        contract: IntegerMethodContract,
+        result: &PreparedNativeResult,
+        instruction: &PreparedInstruction,
+        body: &PreparedFunc,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Fault> {
+        let PreparedNativeResult::Ref {
+            encoding,
+            vtable: None,
+        } = result
+        else {
+            return Ok(false);
+        };
+        let Some(ResultSlot::Ref(slot)) = instruction.direct_result() else {
+            return Err(Fault::InvalidEntry);
+        };
+        let slot = slot as usize;
+        let home = body.values.as_ref().and_then(|map| map.home(slot));
+        let immediate = match encoding {
+            PreparedRefResult::Option(layout, _)
+                if usize::BITS == 64 && layout.storage == EnumStorage::Scalar =>
+            {
+                Some(layout.some)
+            }
+            _ if home.is_none() => return Ok(false),
+            _ => None,
+        };
+        check_execution_cancel(cancel)?;
+        let words = numeric::pair(contract, &self.scalars[instruction.b() as usize..], result);
+        clear_arguments(self.refs, body);
+        check_execution_cancel(cancel)?;
+        self.refs[slot] = if let Some(home) = home {
+            // The exact signature fixes two root-free scalar words in field order.
+            let start = home.start.scalars;
+            self.scalars[start..start + 2].copy_from_slice(&words);
+            GcSlot::NULL
+        } else {
+            let tag = words[0] as u16;
+            GcSlot::inline_enum(tag, (immediate == Some(tag)).then_some(words[1]))
+                .ok_or(Fault::InvalidAggregateLayout)?
+        };
         Ok(true)
     }
 }

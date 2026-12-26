@@ -20,9 +20,9 @@ use kagari_codegen::{
 use kagari_exec::{
     heap,
     jit::{
-        COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, ClosureDispatch, DirectCall,
-        JitBanks, JitBody, JitCapacity, JitClosureRow, JitLeafBinding, JitSlot, JitTrapOrigin,
-        JitVmCtx,
+        COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, ClosureDispatch, Constructor,
+        DirectCall, JitBanks, JitBody, JitCapacity, JitClosureRow, JitLeafBinding, JitSlot,
+        JitTrapOrigin, JitVmCtx,
         directory::{self, DIRECT_PAGES, PAGE_SIZE, RADIX_BITS, TOP_SHIFT, WIDTH},
         origins::Transition,
         working::WorkingSet,
@@ -236,7 +236,7 @@ impl BodyLowering<'_> {
 
     // A reused unit keeps its guard tag across adoptions. Only the actor
     // knows which selection its live tagged instances actually retained.
-    fn current_closure_tag(&mut self, tag: ir::Value, miss: ir::Block) -> ir::Value {
+    pub(super) fn current_closure_tag(&mut self, tag: ir::Value, miss: ir::Block) -> ir::Value {
         let slot = self.builder.ins().uextend(self.pointer, tag);
         let count = self.header_word(self.runtime, offset_of!(JitBanks, closure_row_count));
         let valid = self
@@ -625,7 +625,7 @@ impl BodyLowering<'_> {
             return Err(internal_error("inconsistent private frame admission"));
         }
         self.poll_call(key)?;
-        let inputs = self.child_inputs(site, credit, target.handoff, cancel)?;
+        let inputs = self.child_inputs(site, credit, target.handoff, None, cancel)?;
         let call = self.builder.ins().call(function, &inputs);
         self.mark_call(call, Transition::Private(site.pc as u32));
         let [bits, terminal] = *self
@@ -793,11 +793,37 @@ impl BodyLowering<'_> {
         self.builder.ins().store(flags, count, self.vmctx, offset);
     }
 
+    /// A total private call cannot expose a transition. Its poll belongs
+    /// to the successful exit. The residual path enters the original call.
+    pub(super) fn probe(
+        &mut self,
+        site: &DirectCall,
+        view: Option<(usize, Constructor)>,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let Some(Call(target, Admission::Reserved)) = self.plan.route(site) else {
+            return Err(BackendCompileError::unsupported(
+                "unavailable private decision",
+            ));
+        };
+        // Schedule reserves only unframed targets.
+        debug_assert!(!target.framed());
+        let function = self.direct_calls.imports[&target.id];
+        let inputs = self.child_inputs(site, None, target.handoff, view, cancel)?;
+        let call = self.builder.ins().call(function, &inputs);
+        if COUNT_PRIVATE_ENTRIES {
+            self.count_child();
+        }
+        let bits = self.builder.inst_results(call)[0];
+        self.commit_machine_scalars(site.result, bits)
+    }
+
     fn child_inputs(
         &mut self,
         site: &DirectCall,
         credit: Option<ir::Value>,
         handoff: Handoff,
+        view: Option<(usize, Constructor)>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ir::Value>, BackendCompileError> {
         let body = self
@@ -859,6 +885,9 @@ impl BodyLowering<'_> {
                     bases.expect("closure prefix"),
                     (environment.refs * 8) as i64,
                 ),
+                Input::Root(i) if let Some((_, arg)) = view.filter(|(pos, _)| *pos == i) => {
+                    self.field_argument(arg.args.scalars)?
+                }
                 Input::Root(i) => match captures.refs.get(i) {
                     Some(&word) => word,
                     None => self.root_input(site.args, (i - roots) as u16)?,

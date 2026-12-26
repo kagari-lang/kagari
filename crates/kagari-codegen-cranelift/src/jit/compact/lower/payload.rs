@@ -82,6 +82,14 @@ impl Memory for BodyLowering<'_> {
         self.store_root(id, word)
     }
 
+    fn bind_immediate(&mut self, id: u32, fields: [Self::V; 2]) {
+        self.flow.bind_immediate(id, fields);
+    }
+
+    fn immediate(&self, id: u32) -> Option<[Self::V; 2]> {
+        self.flow.immediate(id)
+    }
+
     fn root_arg(&mut self, args: CallArgs, index: u16) -> Result<Self::V, BackendCompileError> {
         self.root_input(args, index)
     }

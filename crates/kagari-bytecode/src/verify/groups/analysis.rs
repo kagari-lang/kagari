@@ -18,8 +18,11 @@ use crate::{
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
-    abi::representation::SlotType, declarations::native::BufferMethod, heap::ArrayKind,
-    ids::FunctionRef, layout::transport::GroupLayout,
+    abi::representation::SlotType,
+    declarations::native::BufferMethod,
+    heap::ArrayKind,
+    ids::FunctionRef,
+    layout::transport::{GroupLayout, ScalarGroup},
 };
 use kagari_types::ty::Ty;
 use std::collections::{BTreeMap, HashSet};
@@ -344,15 +347,16 @@ fn discover(
                         frame.sites.entry(i).or_default().value = graph.node();
                     }
                 }
-                Operands::CallNative { import, result, .. }
-                    if has_buffer && !frame.shapes.is_empty() =>
-                {
+                Operands::CallNative { import, result, .. } if !frame.shapes.is_empty() => {
                     // Only a verified sealed import can fix the element bank.
                     // Installation still checks the selected provider before
                     // publishing any prepared body.
                     let module = &program.program.modules[program.owners[id.index()].index()];
                     let native = &module.native_imports[import as usize];
-                    match (BufferMethod::for_id(&native.instance.declaration), result) {
+                    let buffer = has_buffer
+                        .then(|| BufferMethod::for_id(&native.instance.declaration))
+                        .flatten();
+                    match (buffer, result) {
                         (Some(BufferMethod::Read), ResultSlot::Ref(dst)) => {
                             if frame.eligible(dst) && split(&native.signature.result) {
                                 frame.sites.entry(i).or_default().value = graph.node();
@@ -374,7 +378,24 @@ fn discover(
                                 )?;
                             }
                         }
+                        // Ordinary providers retain their original arguments. The
+                        // general return path can unpack these complete results.
+                        (None, ResultSlot::Ref(dst))
+                            if matches!(
+                                frame.shapes[dst as usize],
+                                Some(
+                                    GroupLayout::Tuple(ScalarGroup::Two(_)) | GroupLayout::Enum(_)
+                                )
+                            ) =>
+                        {
+                            frame.sites.entry(i).or_default().value = graph.node();
+                        }
                         _ => {}
+                    }
+                    if buffer.is_some()
+                        && let Some(site) = frame.sites.get_mut(&i)
+                    {
+                        site.buffer = true;
                     }
                 }
                 Operands::MakeClosure { target, .. } if signature(target).capture_at.is_some() => {

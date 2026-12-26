@@ -104,7 +104,7 @@ pub enum Action {
         dst: u32,
         tag: u16,
     },
-    /// A direct or interface call can request a component reply.
+    /// A direct, interface or ordinary Native call can request a component reply.
     /// The Compact result always supplies its canonical managed home.
     Call {
         base: Option<u16>,
@@ -197,6 +197,7 @@ struct Site {
     offset: usize,
     window_start: usize,
     retained_roots: u16,
+    buffer: bool,
 }
 
 #[derive(Default, Clone)]

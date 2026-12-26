@@ -1,7 +1,10 @@
 //! Direct results of installed numeric methods use canonical scalar words.
-use super::{Fault, NativeFault};
+use super::{Fault, NativeFault, PreparedNativeResult, PreparedRefResult};
 use crate::scalar::Scalar;
-use kagari_exec::numeric_exec::{method::NumericMethod, payload::operation::FloatType};
+use kagari_exec::numeric_exec::{
+    method::{IntegerMethodContract, NumericMethod},
+    payload::operation::FloatType,
+};
 use kagari_types::scalar::BuiltinType;
 use std::cmp::Ordering;
 
@@ -9,8 +12,6 @@ pub(super) fn evaluate(method: NumericMethod, args: &[u64]) -> Result<u64, Fault
     let x = args[0];
     let rhs = || args[1];
     match method {
-        NumericMethod::Math(FloatType::F32, op) => Ok(op.f32()(decode::<f32>(x)?).encode()),
-        NumericMethod::Math(FloatType::F64, op) => Ok(op.f64()(decode::<f64>(x)?).encode()),
         NumericMethod::Integer(contract) => Ok(contract.evaluate(x, rhs()).0 as u64),
         NumericMethod::Abs(FloatType::F32) => Ok(decode::<f32>(x)?.abs().encode()),
         NumericMethod::Abs(FloatType::F64) => Ok(decode::<f64>(x)?.abs().encode()),
@@ -72,4 +73,28 @@ fn range<T: Scalar + PartialOrd>(
         }
         _ => unreachable!("range method"),
     })
+}
+
+/// The selected exact adapter fixes both input widths and the result type.
+/// Only a checked method has an Option encoding, in the linked ordinal order.
+#[inline]
+pub(super) fn pair(
+    contract: IntegerMethodContract,
+    args: &[u64],
+    result: &PreparedNativeResult,
+) -> [u64; 2] {
+    let (value, overflow) = contract.evaluate(args[0], args[1]);
+    if let PreparedNativeResult::Ref {
+        encoding: PreparedRefResult::Option(layout, _),
+        ..
+    } = result
+    {
+        if overflow {
+            [u64::from(layout.none), 0]
+        } else {
+            [u64::from(layout.some), value as u64]
+        }
+    } else {
+        [value as u64, u64::from(overflow)]
+    }
 }

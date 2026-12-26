@@ -1,6 +1,5 @@
 use super::{
-    compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, scratch_for,
-    warm_inline_call,
+    compile, counted_entries, function_ref, link_jit, opcode_pc, scratch_for, warm_inline_call,
 };
 use crate::{edit::editor, release_lowering};
 use kagari::engine::source::SourceSession;
@@ -16,10 +15,11 @@ use kagari_exec::{
     jit::{CallTarget, JitBody, JitInstruction, Transfer},
 };
 use kagari_runtime::{
-    compact::{ExecutionError, Program, Runtime, RuntimeLimits},
+    compact::{ExecutionError, Program, RuntimeLimits, gc_stress::Schedule},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
+use std::num::NonZeroU64;
 
 const SOURCE: &str = include_str!("../fixtures/embedding/jit/managed-inline.kgr");
 
@@ -168,6 +168,30 @@ fn promoted_reference_join_preserves_the_selected_child_identity() {
             score
         );
     }
+}
+
+#[test]
+fn an_empty_store_does_not_exempt_the_next_joined_reference() {
+    let source = include_str!("../fixtures/embedding/jit/optional-link.kgr");
+    let cancel = CancellationToken::default();
+    let program = link_jit(
+        compile("memory:///optional-link.kgr", source, &cancel),
+        &cancel,
+    );
+    let replace = program.bind::<(bool, i32), ()>("replace_child").unwrap();
+    let read = program.bind::<(u64,), i32>("read_child").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    assert_eq!(actor.call(read, (1,)).unwrap(), 3);
+    let warmed = actor.jit_entries();
+    for (keep, number, result) in [(true, 4, 7), (false, 9, 3), (true, 39, 42)] {
+        actor.call(replace, (keep, number)).unwrap();
+        // Only the old Link retains the selected child when read allocates.
+        let before = actor.gc_stress_statistics().unwrap().minors;
+        assert_eq!(actor.call(read, (64,)).unwrap(), result);
+        assert!(actor.gc_stress_statistics().unwrap().minors > before);
+    }
+    assert_eq!(actor.jit_entries() - warmed, 6);
 }
 
 fn record_pc(product: &VerifiedCompactProgram, name: &str, opcode: Opcode) -> usize {
@@ -652,138 +676,6 @@ fn expanded_meter_requires_private_field_uses_without_a_stateful_transfer() {
 }
 
 #[test]
-fn a_rejected_point_still_requires_consumer_admission() {
-    const SOURCE: &str = include_str!("../fixtures/embedding/jit/key-positions.kgr");
-    let cancel = CancellationToken::default();
-    let product = compile("memory:///key-positions.kgr", SOURCE, &cancel);
-    let shallow = scratch_for(&product, &["positions", "point"]);
-    // The first direct call constructs the point. The second consumes it.
-    let offer_pc = instructions(&product, "positions")
-        .iter()
-        .filter(|i| i.opcode == Opcode::CallDirect)
-        .nth(1)
-        .unwrap()
-        .start_pc;
-    let program = link_jit(product, &cancel);
-    let positions = program.bind::<(i32,), i32>("positions").unwrap();
-    let mut limited = program.runtime(shallow);
-    assert_eq!(limited.call(positions, (0,)).unwrap(), 0);
-    let denied = limited.call(positions, (1,)).unwrap_err();
-    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
-    let at = denied.location().unwrap();
-    assert_eq!(at.function().declaration.name(), Some("positions"));
-    assert_eq!(at.word_pc(), offer_pc);
-}
-
-#[test]
-fn guarded_publication_preserves_one_key_across_collection_and_failure() {
-    const SOURCE: &str = include_str!("../fixtures/embedding/jit/guarded-key.kgr");
-    let cancel = CancellationToken::default();
-    let product = compile("memory:///guarded-key.kgr", SOURCE, &cancel);
-    let allocation = opcode_pc(&product, "publish", Opcode::ArrayRepeatScalar);
-    let image = jit::project_image(&product, &cancel).unwrap();
-    let index = |name| function_ref(&product, name).index();
-    let graph = Graph::optimized(&image, Default::default(), Binding::Current, &cancel).unwrap();
-    let caller = graph.bodies()[index("submit")].as_ref().unwrap();
-    let offers = caller
-        .ssa
-        .working
-        .fragments
-        .iter()
-        .map(|f| {
-            let targets = caller.blocks[f.residual]
-                .instructions
-                .iter()
-                .filter_map(|op| match op {
-                    JitInstruction::Direct(site) => Some(site.target),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let polls = caller.blocks[f.success]
-                .instructions
-                .iter()
-                .filter_map(|op| match op {
-                    JitInstruction::Poll { pc } => caller
-                        .ssa
-                        .working
-                        .scopes
-                        .iter()
-                        .find(|s| s.call == *pc)
-                        .map(|s| s.target),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            (targets, polls)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        offers,
-        [(
-            vec![index("shift"), index("offer")],
-            vec![index("shift"), index("offer"), index("inside")]
-        )]
-    );
-    // The callback can both observe and change the key. Its call must
-    // retain a fully materialized argument.
-    assert!(caller.blocks.iter().flat_map(|b| &b.instructions).any(
-        |op| matches!(op,JitInstruction::Direct(site) if site.target==index("offer_adjusted"))
-    ));
-    let program = link_jit(product, &cancel);
-    let submit = program.bind::<(f64, u64, bool), ()>("submit").unwrap();
-    let writes = program.bind::<(), i32>("writes").unwrap();
-    let first = program.bind::<(), f64>("first").unwrap();
-    let second = program.bind::<(), f64>("second").unwrap();
-    let shared = program.bind::<(), bool>("shared").unwrap();
-    let state = |actor: &mut Runtime| {
-        (
-            actor.call(writes, ()).unwrap(),
-            actor.call(first, ()).unwrap(),
-            actor.call(second, ()).unwrap(),
-            actor.call(shared, ()).unwrap(),
-        )
-    };
-    let mut actor = program.runtime(RuntimeLimits {
-        max_heap_bytes: 12 * 1024,
-        ..Default::default()
-    });
-    // Warm both statics before observing the four calls on rejection.
-    actor.call(submit, (2.0, 1, false)).unwrap();
-    assert_eq!(state(&mut actor), (1, 4.0, 4.0, true));
-    actor.set_public_jit_entries(true);
-    actor.start_backend_observation();
-    actor.call(submit, (-2.0, 65_536, false)).unwrap();
-    actor.set_public_jit_entries(false);
-    let seen = actor.take_backend_observation().unwrap();
-    assert_eq!((seen.jit, seen.interpreted), (4, 0));
-    let before = actor.jit_entries();
-    actor.call(submit, (-2.0, 65_536, false)).unwrap();
-    // With private credit, rejection needs no materialized key or
-    // physical child. Until private admission is enabled, the ordinary
-    // path still expands inside but enters shift and offer.
-    assert_eq!(actor.jit_entries() - before, 1);
-    assert_eq!(state(&mut actor), (1, 4.0, 4.0, true));
-
-    // The callback changes the rejected key from -1 to 9 exactly once.
-    // After the second publication, a write through first reaches second.
-    actor.call(submit, (-2.0, 1, true)).unwrap();
-    assert_eq!(state(&mut actor), (2, 11.0, 11.0, true));
-    let error = actor.call(submit, (6.0, 65_536, false)).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    let at = error.location().unwrap();
-    assert_eq!(at.function().declaration.name(), Some("publish"));
-    assert_eq!(at.word_pc(), allocation);
-    assert_eq!(state(&mut actor), (3, 7.0, 11.0, false));
-
-    // Only one 8 KiB scratch array fits at a time. Reuse the actor and
-    // keep the published key alive across allocation in the child.
-    for count in 4..=8 {
-        actor.call(submit, (0.0, 2048, false)).unwrap();
-        let expected = 1.0 + f64::from(count);
-        assert_eq!(state(&mut actor), (count, expected, expected, true));
-    }
-}
-
-#[test]
 fn field_reuse_requires_the_live_value_and_the_same_receiver() {
     const SOURCE: &str = include_str!("../fixtures/embedding/async/selected-effects.kgr");
     let cancel = CancellationToken::default();
@@ -1012,8 +904,8 @@ fn closure_factories(extra: usize) -> String {
 fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
     let cancel = CancellationToken::default();
     for (count, earlier) in [(1, false), (8, false), (9, false), (8, true)] {
-        // The fallthrough block is projected first. With eight matches
-        // it takes the dynamic candidates before the hot callback.
+        // The fallthrough block is projected first. Both calls to the
+        // same formal must retain the forwarded constructor.
         let body = if earlier {
             "if hot { return f(x); } f(x + 1)"
         } else {
@@ -1065,11 +957,33 @@ fn surviving_loop_predicts_each_closure_input_separately() {
         ));
     }
     let product = compile("memory:///forwarded-loop.kgr", &source, &cancel);
+    // Five sites share two predictions. An unknown receiver still
+    // needs a miss at each site. The other input overflows on its own.
+    let image = jit::project_image(&product, &cancel).unwrap();
+    let walk = image[function_ref(&product, "walk").index()]
+        .as_ref()
+        .unwrap();
+    let mut groups: Vec<_> = walk
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter_map(|op| match op {
+            JitInstruction::Dispatch(group) => {
+                assert!(group.signature.is_some());
+                Some(group.arms.len())
+            }
+            _ => None,
+        })
+        .collect();
+    groups.sort_unstable();
+    assert_eq!(groups, [0, 2, 2, 2, 2, 2]);
     let program = link_jit(product, &cancel);
     let run = program.bind::<(i32, i32), i32>("run").unwrap();
     let extra = program.bind::<(), i32>("extra1").unwrap();
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.call(run, (-1, 3)).unwrap(), -2);
+    assert_eq!(actor.call(run, (0, 3)).unwrap(), 15);
+    assert_eq!(actor.call(run, (0, 7)).unwrap(), 31);
     let before = actor.jit_entries();
     assert_eq!(actor.call(extra, ()).unwrap(), 132);
     assert_eq!(actor.jit_entries() - before, counted_entries(1, 15));

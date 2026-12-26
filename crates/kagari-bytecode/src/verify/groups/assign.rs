@@ -237,22 +237,9 @@ impl Frame {
                         keep_refs: site.retained_roots != 0,
                     }
                 }
-                Operands::CallNative { result, .. } => {
-                    let result = match result {
-                        ResultSlot::Ref(slot) => {
-                            op.write = None;
-                            Some(ComponentHome {
-                                logical: slot as u16,
-                                first: home(slot) as u16,
-                                layout: self.shapes[slot as usize].expect("grouped Buffer read"),
-                            })
-                        }
-                        ResultSlot::Unit => None,
-                        ResultSlot::Scalar(_) => unreachable!("verified Buffer transfer"),
-                    };
-                    Action::BufferGroup { base, result }
-                }
-                Operands::CallDirect { result, .. } | Operands::CallInterface { result, .. } => {
+                Operands::CallNative { result, .. }
+                | Operands::CallDirect { result, .. }
+                | Operands::CallInterface { result, .. } => {
                     let result = if grouped {
                         let ResultSlot::Ref(slot) = result else {
                             unreachable!()
@@ -269,7 +256,11 @@ impl Frame {
                     } else {
                         None
                     };
-                    Action::Call { base, result }
+                    if site.buffer {
+                        Action::BufferGroup { base, result }
+                    } else {
+                        Action::Call { base, result }
+                    }
                 }
                 Operands::A { a } if self.signature.result == EXTERNAL => {
                     // The managed result is defined at this PC, even when

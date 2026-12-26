@@ -5,6 +5,9 @@ fn walk(n: i32, fallback: fn(i32) -> i32, f: fn(i32) -> i32) -> i32 {
         val cold: [i32] = [n; 2];
         return fallback(cold[0]);
     }
+    if n < 1 {
+        return f(-1) + f(0) + f(1) + f(2);
+    }
     var i = 0;
     var total = 0;
     while i < n {

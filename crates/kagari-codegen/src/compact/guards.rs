@@ -121,9 +121,12 @@ impl Guards {
             };
             let preds = &dom.predecessors[slow];
             budget.spend(block.instructions.len() + preds.len(), 32)?;
-            if no != slow || yes == slow || !block.instructions.iter().any(|op| {
-                matches!(op, JitInstruction::FrameFits {dst, pc, ..} if *dst == id && *pc == fragment.call)
-            }) {
+            // Excluding all calls cannot discharge a capture check.
+            let capacity_only = |op: &JitInstruction| {
+                matches!(op, JitInstruction::FrameFits { dst, pc, check_captures: false, .. }
+                    if *dst == id && *pc == fragment.call)
+            };
+            if no != slow || yes == slow || !block.instructions.iter().any(capacity_only) {
                 continue;
             }
             let excluded = |&pred: &u32| {

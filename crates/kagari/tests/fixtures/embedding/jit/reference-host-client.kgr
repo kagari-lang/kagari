@@ -19,6 +19,18 @@ fn observe(player: Player) -> i32 {
     player.hp
 }
 
+fn maybe_read(enabled: bool, read: fn() -> i32) -> i32 {
+    if enabled {
+        val values = [read(); 2];
+        return values[0];
+    }
+    0
+}
+
+pub fn rejected_capture(player: Player) -> i32 {
+    maybe_read(false, || player.hp) + player.hp
+}
+
 fn increment(hp: i32) -> i32 {
     hp + 1
 }
@@ -38,7 +50,7 @@ pub fn escape(player: Player) -> Player {
 }
 
 struct Holder {
-    val value: Player
+    val value: Player,
 }
 
 pub fn store_array(player: Player) -> i32 {

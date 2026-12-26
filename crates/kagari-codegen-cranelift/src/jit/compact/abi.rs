@@ -164,14 +164,18 @@ pub(super) fn signature(module: &impl Module) -> Signature {
 
 /// Rust callbacks use the target C ABI even inside a private core.
 /// Keep parameter types explicit for verification at each indirect call.
-pub(super) fn import_callback<const N: usize>(
+pub(super) fn import_callback(
     module: &dyn Module,
     builder: &mut FunctionBuilder<'_>,
-    params: [ir::Type; N],
+    params: impl IntoIterator<Item = ir::Type>,
     result: impl Into<Option<ir::Type>>,
 ) -> ir::SigRef {
     let mut sig = module.make_signature();
-    sig.params.extend(params.map(AbiParam::new));
+    sig.params.extend(params.into_iter().map(|ty| {
+        let arg = AbiParam::new(ty);
+        // The only narrow callback argument is the unsigned ArrayKind tag.
+        if ty == types::I16 { arg.uext() } else { arg }
+    }));
     sig.returns.extend(result.into().map(AbiParam::new));
     builder.import_signature(sig)
 }

@@ -2,10 +2,7 @@
 use std::sync::Arc;
 
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::numeric_exec::{
-    method::{IntegerMethodContract, NumericMethod},
-    payload::operation::ScalarOperation,
-};
+use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 use kagari_types::{
     arithmetic::OverflowPolicy,
     callable::Signature,
@@ -18,8 +15,7 @@ use kagari_types::{
 
 use crate::{
     native::binding::{
-        BoundThunk, NativeFault, NativeFn, NativeOutput, NativeValue, Operation, ResultEncoding,
-        typed,
+        BoundThunk, NativeFault, NativeFn, NativeOutput, Operation, ResultEncoding, typed,
     },
     vm::{Fault, native::NativeCtx},
 };
@@ -27,35 +23,6 @@ use crate::{
 use super::{CompactBinding, Installer, ModuleOperation};
 
 impl CompactBinding {
-    pub(crate) fn integer(contract: IntegerMethodContract) -> Self {
-        let method = contract.operation();
-        if !method.checked() && !method.overflowing() {
-            return Operation::numeric(NumericMethod::Integer(contract)).into_binding();
-        }
-        Self::bound(
-            contract.parameters().into_iter().map(Ty::builtin).collect(),
-            contract.result().expect("integer method result"),
-            Arc::new(move |mut cx, [_, scalar]| {
-                let (value, overflow) =
-                    contract.evaluate(cx.scalar_at(scalar), cx.scalar_at(scalar + 1));
-                let bits = value as u64;
-                if method.checked() {
-                    Ok(NativeOutput::Option(
-                        (!overflow).then_some(NativeValue::Scalar(bits)),
-                    ))
-                } else {
-                    let tuple = cx.scalar_pair([bits, u64::from(overflow)])?;
-                    Ok(NativeOutput::Value(NativeValue::Ref(tuple)))
-                }
-            }),
-            if method.checked() {
-                ResultEncoding::Option
-            } else {
-                ResultEncoding::Direct
-            },
-        )
-    }
-
     pub(crate) fn parse_scalar(
         target: BuiltinType,
         error: DefinitionId,

@@ -8,6 +8,10 @@ pub fn angles(x: f32, y: f64) -> (f32, f64, f64) {
     (x.sin(), y.cos(), y.tan())
 }
 
+pub fn inverse(y: f64, x: f64, v: f32) -> (f64, f32, bool) {
+    (y.atan2(x), v.asin(), x.abs().is_finite())
+}
+
 pub fn main() -> (f32, f64) {
     ((1.0f32).sin(), inverse_square(2.0f64))
 }

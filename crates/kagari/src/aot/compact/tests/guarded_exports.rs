@@ -171,10 +171,19 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         assert_eq!(actor.take_backend_observation(), Some(expected));
         actor.start_backend_observation();
         assert_eq!(actor.call(ordinary, (41,)).unwrap(), 42);
+        // Offline pairs retain their Native imports. Neither body embeds
+        // the result ordinals of the process that built this bundle.
+        let div = program.bind::<(i64, i64), i64>("quotients").unwrap();
+        assert_eq!(actor.call(div, (i64::MIN, -1)).unwrap(), -11 ^ 37);
+        let pair = program.bind::<(i8, i8), i32>("signed_pair").unwrap();
+        assert_eq!(
+            actor.call(pair, (i8::MIN, -1)).unwrap(),
+            -127 * 1024 - 128 + 512
+        );
         assert_eq!(
             actor.take_backend_observation(),
             Some(BackendCounts {
-                aot: 1,
+                aot: 3,
                 ..Default::default()
             })
         );

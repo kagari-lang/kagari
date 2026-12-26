@@ -425,14 +425,16 @@ impl GcHeap {
         jit_metrics::inline(hits, SLOT_SIZES);
     }
 
-    // The caller owns the same initialization obligation as for new storage.
+    // The caller initializes the slot and supplies the same bound as
+    // generated bitmap stores. Only a rooted transfer can increase it.
     #[inline]
-    fn reserve_existing(&mut self, class: usize) -> Option<GcPtr> {
+    fn reserve_existing(&mut self, class: usize, ceiling: usize) -> Option<GcPtr> {
+        debug_assert!(ceiling <= self.reservation_ceiling());
         let bytes = *SLOT_SIZES.get(class)?;
         // A miss leaves collection and failure selection to the ordinary
         // allocator. Check pressure against the charge we would commit.
         let live = self.live_bytes.checked_add(bytes)?;
-        if live > self.reservation_ceiling() {
+        if live > ceiling {
             return None;
         }
         let ptr = self.classes.existing(class)?;

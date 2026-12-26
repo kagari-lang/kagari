@@ -128,10 +128,7 @@ impl BodyLowering<'_> {
                         .brif(outside, done, &[end.into()], inside, &[]);
                     self.enter_local(inside);
                     let byte = self.text_byte(bytes, index);
-                    let boundary =
-                        self.builder
-                            .ins()
-                            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, byte, -64);
+                    let boundary = self.starts_character(byte);
                     self.builder.ins().jump(done, &[boundary.into()]);
                     self.enter_local(done);
                     self.builder.block_params(done)[0]
@@ -140,6 +137,122 @@ impl BodyLowering<'_> {
         };
         let bits = self.builder.ins().uextend(types::I64, result);
         self.write_bits(dst, bits)
+    }
+
+    fn starts_character(&mut self, byte: Value) -> Value {
+        self.builder
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, byte, -64)
+    }
+
+    pub(super) fn compare_text(
+        &mut self,
+        args: CallArgs,
+        dst: u32,
+        words: [usize; 3],
+        miss: Block,
+    ) -> Result<(), BackendCompileError> {
+        let active = self.header_word(self.vmctx, offset_of!(JitVmCtx, unit_leaf));
+        self.require(active, miss);
+        let (a, alen) = self.text_input(args, 0)?;
+        let (b, blen) = self.text_input(args, 1)?;
+        let size = self.builder.ins().umin(alen, blen);
+        // Replay long prefixes before reading any bytes. Runtime owns polling.
+        let short = self.builder.ins().icmp_imm_u(
+            IntCC::UnsignedLessThanOrEqual,
+            size,
+            heap::TEXT_BATCH_BYTES as i64,
+        );
+        self.require(short, miss);
+
+        // String lengths are zero-extended u32 values.
+        let lengths = self.builder.ins().isub(alen, blen);
+        let compare = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, types::I64);
+        self.builder
+            .ins()
+            .brif(size, compare, &[], done, &[lengths.into()]);
+        self.enter_local(compare);
+        let cmp = self.compare_bytes(a, b, size);
+        let bytes = self.builder.ins().sextend(types::I64, cmp);
+        let order = self.builder.ins().select(cmp, bytes, lengths);
+        self.builder.ins().jump(done, &[order.into()]);
+        self.enter_local(done);
+        let result = self.builder.block_params(done)[0];
+        let negative = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::SignedLessThan, result, 0);
+        let [less, equal, greater] =
+            words.map(|word| self.builder.ins().iconst(self.pointer, word as i64));
+        let different = self.builder.ins().select(negative, less, greater);
+        let root = self.builder.ins().select(result, different, equal);
+        self.store_root(dst, root)
+    }
+
+    pub(super) fn short_slice(
+        &mut self,
+        args: CallArgs,
+        dst: u32,
+        miss: Block,
+    ) -> Result<(), BackendCompileError> {
+        let table = self.header_word(self.vmctx, offset_of!(JitVmCtx, short_text));
+        self.require(table, miss);
+        let (bytes, len) = self.text_input(args, 0)?;
+        let start = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
+        let end = self.argument_bits(self.scalar_input(args.scalars, 1)?)?;
+        let ordered = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, start, end);
+        self.require(ordered, miss);
+        let within = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, end, len);
+        self.require(within, miss);
+
+        // The end position is an empty slice and has no readable byte.
+        let inside = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, self.pointer);
+        let empty = self
+            .builder
+            .ins()
+            .iconst(self.pointer, heap::EMPTY_LITERAL as i64);
+        let last = self.builder.ins().icmp(IntCC::Equal, start, len);
+        self.builder
+            .ins()
+            .brif(last, done, &[empty.into()], inside, &[]);
+        self.enter_local(inside);
+        let width = self.builder.ins().isub(end, start);
+        let short = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, width, 1);
+        self.require(short, miss);
+        let byte = self.text_byte(bytes, start);
+        let zero = self.builder.ins().icmp_imm_u(IntCC::Equal, width, 0);
+        let boundary = self.starts_character(byte);
+        let ascii = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, byte, 0);
+        let valid = self.builder.ins().select(zero, boundary, ascii);
+        self.require(valid, miss);
+        let code = self.builder.ins().uextend(self.pointer, byte);
+        let index = self.builder.ins().select(zero, empty, code);
+        self.builder.ins().jump(done, &[index.into()]);
+
+        self.enter_local(done);
+        let index = self.builder.block_params(done)[0];
+        let offset = self
+            .builder
+            .ins()
+            .imul_imm_u(index, heap::SHORT_LITERAL_STRIDE as i64);
+        let text = self.builder.ins().iadd(table, offset);
+        self.store_root(dst, text)
     }
 
     fn text_byte(&mut self, bytes: Value, index: Value) -> Value {
@@ -255,6 +368,14 @@ impl BodyLowering<'_> {
         self.builder.ins().jump(done, &[same.into()]);
 
         self.enter_local(general);
+        let cmp = self.compare_bytes(source, pattern, size);
+        let same = self.builder.ins().icmp_imm_u(IntCC::Equal, cmp, 0);
+        self.builder.ins().jump(done, &[same.into()]);
+        self.enter_local(done);
+        self.builder.block_params(done)[0]
+    }
+
+    fn compare_bytes(&mut self, source: Value, pattern: Value, size: Value) -> Value {
         let sig = abi::import_callback(
             self.module,
             &mut self.builder,
@@ -262,10 +383,6 @@ impl BodyLowering<'_> {
             types::I32,
         );
         let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, compare_bytes));
-        let cmp = self.invoke(sig, leaf, &[source, pattern, size]);
-        let same = self.builder.ins().icmp_imm_u(IntCC::Equal, cmp, 0);
-        self.builder.ins().jump(done, &[same.into()]);
-        self.enter_local(done);
-        self.builder.block_params(done)[0]
+        self.invoke(sig, leaf, &[source, pattern, size])
     }
 }

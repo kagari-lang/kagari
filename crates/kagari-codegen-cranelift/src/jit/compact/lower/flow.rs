@@ -28,12 +28,10 @@ enum Binding {
         var: Variable,
         home: Option<u16>,
     },
-    Root {
-        home: u32,
-    },
-    // StageRoot already preserved the incoming value in the outgoing
-    // window. The type witness has no address the consumer can load.
-    RootWindow,
+    Root,
+    /// The defining instruction dominates each SSA use. Keep only
+    /// non-traced scalar values, never a pointer into the actor heap.
+    Immediate([ir::Value; 2]),
 }
 
 pub(super) struct Flow<'a> {
@@ -96,13 +94,12 @@ impl<'a> Flow<'a> {
                     var: builder.declare_var(abi::scalar_type(ty)?),
                     home: None,
                 },
-                Home::Local(slot) => Binding::Root {
-                    home: (body.refs.len() + body.outgoing_refs + usize::from(slot)) as u32,
-                },
-                Home::Root(home) if usize::from(home) < body.refs.len() => {
-                    Binding::Root { home: home.into() }
+                Home::Local(_) => Binding::Root,
+                Home::Root(slot) | Home::RootWindow(slot)
+                    if usize::from(slot) < body.refs.len() =>
+                {
+                    Binding::Root
                 }
-                Home::RootWindow(ty) if usize::from(ty) < body.refs.len() => Binding::RootWindow,
                 Home::Root(_) | Home::RootWindow(_) => {
                     return Err(internal_error("unknown root declaration"));
                 }
@@ -251,16 +248,30 @@ impl<'a> Flow<'a> {
             | Binding::Scalar {
                 home: Some(home), ..
             } => Ok(home),
-            Binding::Scalar { home: None, .. } | Binding::Root { .. } | Binding::RootWindow => {
+            Binding::Scalar { home: None, .. } | Binding::Root | Binding::Immediate(_) => {
                 Err(internal_error("missing scalar home"))
             }
         }
     }
 
     pub(super) fn root(&self, id: u32) -> Result<u32, BackendCompileError> {
-        match self.binding(id)? {
-            Binding::Root { home, .. } => Ok(home),
+        match self.body.ssa.homes.get(id as usize) {
+            Some(&Home::Root(slot)) => Ok(u32::from(slot)),
+            Some(&Home::Local(slot)) => {
+                Ok((self.body.refs.len() + self.body.outgoing_refs + usize::from(slot)) as u32)
+            }
             _ => Err(internal_error("expected local root definition")),
+        }
+    }
+
+    pub(super) fn bind_immediate(&mut self, id: u32, fields: [ir::Value; 2]) {
+        self.values[id as usize] = Binding::Immediate(fields);
+    }
+
+    pub(super) fn immediate(&self, id: u32) -> Option<[ir::Value; 2]> {
+        match self.values.get(id as usize)? {
+            Binding::Immediate(fields) => Some(*fields),
+            _ => None,
         }
     }
 }

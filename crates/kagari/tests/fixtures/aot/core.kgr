@@ -1,3 +1,4 @@
+use core::option::{Some, None};
 use alloc::buffer::Buffer;
 use core::num as _;
 use core::char as _;
@@ -75,4 +76,50 @@ pub fn transfer(from: u64, to: u64, count: u64) -> i32 {
     src.write(1u64, -7);
     src.copy(from, dst, to, count);
     dst.read(2u64)
+}
+
+pub fn quotients(x: i64, y: i64) -> i64 {
+    val q = match x.checked_div(y) {
+        Some(n) => n,
+        None => -11i64,
+    };
+    val r = match x.checked_rem(y) {
+        Some(n) => n,
+        None => 37i64,
+    };
+    q ^ r
+}
+
+pub fn signed_pair(x: i8, y: i8) -> i32 {
+    val (bits, carry) = x.overflowing_mul(y);
+    val checked = match x.checked_sub(y) {
+        Some(n) => n as i32,
+        None => 256,
+    };
+    checked * 1024 +
+        (bits as i32) +
+        (
+            if carry {
+                512
+            } else {
+                0
+            }
+        )
+}
+
+pub fn carried(x: u64, y: u64, n: i32) -> u64 {
+    var current = x.checked_add(y);
+    var i = 0;
+    while i < n {
+        val previous = match current {
+            Some(bits) => bits,
+            None => x,
+        };
+        current = previous.checked_mul(y);
+        i += 1;
+    }
+    match current {
+        Some(bits) => bits,
+        None => 59u64,
+    }
 }

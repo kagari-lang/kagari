@@ -1,3 +1,4 @@
+mod allocation;
 mod bindings;
 mod calls;
 mod columns;

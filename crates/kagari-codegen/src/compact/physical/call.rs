@@ -210,7 +210,9 @@ impl Schedule {
                         function.frame = FrameExposure::DuringCall;
                     }
                     let sites = match op {
-                        JitInstruction::Direct(site) => slice::from_ref(site.as_ref()),
+                        JitInstruction::Direct(site) | JitInstruction::Probe { call: site, .. } => {
+                            slice::from_ref(site.as_ref())
+                        }
                         JitInstruction::Dispatch(group) => group.arms.as_ref(),
                         JitInstruction::Primitive { kind, .. } => {
                             function.installed |= kind.effect() != NativeEffect::Runtime;

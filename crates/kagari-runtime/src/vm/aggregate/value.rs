@@ -132,13 +132,15 @@ impl Execution<'_> {
                 // this carrier contains only checked scalar fields.
                 Ok(unsafe { self.heap.alloc_struct(epoch, &[], words.words.as_slice()) }?)
             }
-            (GroupLayout::Tuple(_), _, None) => {
-                self.poll_tail([0, words.words.width()])?;
-                // SAFETY: every member is scalar, with no managed edges.
-                Ok(unsafe { self.heap.alloc_tuple(&[], words.words.as_slice()) }?)
-            }
+            (GroupLayout::Tuple(_), _, None) => self.scalar_tuple(words.words.as_slice()),
             _ => Err(Fault::InvalidAggregateLayout),
         }
+    }
+
+    pub(in crate::vm) fn scalar_tuple(&mut self, words: &[u64]) -> Result<GcSlot, Fault> {
+        self.poll_tail([0, words.len()])?;
+        // SAFETY: every member is scalar, with no managed edges.
+        Ok(unsafe { self.heap.alloc_tuple(&[], words) }?)
     }
 
     pub(in crate::vm) fn components(

@@ -56,6 +56,7 @@ use crate::{
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, Location, Returned, TypedRoot, Value,
     Vm,
+    aggregate::value::Components,
     backtrace::ErrorTrace,
     call::{CallHandoff, Reply},
     driver::TaskOrigin,
@@ -63,6 +64,7 @@ use super::{
         element::Types,
         types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
     },
+    text::compare_utf8,
     valid_scalar,
 };
 
@@ -267,17 +269,6 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
 
     pub(crate) fn scalar_at(&self, index: usize) -> u64 {
         self.execution.scratch.scalars[index]
-    }
-
-    pub(crate) fn scalar_pair(&mut self, values: [u64; 2]) -> Result<Root, NativeFault> {
-        self.execution.poll_tail([0, 2])?;
-        let heap = &mut self.execution.heap;
-        // SAFETY: this tuple has no reference edges. Allocation and rooting
-        // do not collect between creating the tuple and rooting its result.
-        Ok(unsafe {
-            let slot = heap.alloc_tuple(&[], &values)?;
-            heap.root(slot)?
-        })
     }
 
     /// Read a checked String argument; the view borrows this context.
@@ -544,11 +535,8 @@ impl Execution<'_> {
 
     /// A bounded actor must perform ordinary allocation admission even for
     /// an empty string. The Native adapter and its JIT leaf share this rule.
-    pub(super) fn shared_literal(&self, text: &str) -> Option<&'static ShortLiteral> {
-        if self.limits.max_heap_bytes != usize::MAX {
-            return None;
-        }
-        ShortLiteral::lookup(text)
+    pub(super) fn shares_literals(&self) -> bool {
+        self.limits.max_heap_bytes == usize::MAX
     }
 
     /// An admitted caller may still use a retained layout. A host entry has no caller.
@@ -581,12 +569,25 @@ impl Execution<'_> {
         linked: &PreparedNativeCall,
         handoff: CallHandoff,
     ) -> Result<Reply, Fault> {
-        self.invoke_native(
-            linked,
-            handoff.argument_bases(),
-            Some(handoff),
-            |execution, returned| execution.publish_native_return(frame, result, returned),
-        )
+        let bases = handoff.argument_bases();
+        if frame.native_window()
+            && let NativeInvoker::IntegerPair(contract) = linked.invoker
+            && let Some(home) = self.body(frame).native_output(frame.pc)
+        {
+            #[cfg(feature = "jit-dump")]
+            jit_metrics::record(|c| c.native_calls += 1);
+            let ResultSlot::Ref(slot) = result else {
+                return Err(Fault::InvalidEntry);
+            };
+            let words = numeric::pair(contract, &self.scratch.scalars[bases[1]..], &linked.result);
+            self.finish_native(Some(handoff))?;
+            let parts = Components::pair(words);
+            self.commit_components(frame, slot, home, parts)?;
+            return Ok(Reply::Components(parts));
+        }
+        self.invoke_native(linked, bases, Some(handoff), |execution, returned| {
+            execution.publish_native_return(frame, result, returned)
+        })
     }
 
     fn publish_native_return(
@@ -628,11 +629,20 @@ impl Execution<'_> {
                 self.finish_native(handoff)?;
                 return publish(self, Returned::Scalar(result?));
             }
+            NativeInvoker::IntegerPair(contract) => {
+                let args = &self.scratch.scalars[bases[1]..];
+                let (value, bad) = contract.evaluate(args[0], args[1]);
+                Ok(if contract.operation().checked() {
+                    NativeOutput::Option((!bad).then_some(NativeValue::Scalar(value as u64)))
+                } else {
+                    NativeOutput::ScalarPair([value as u64, u64::from(bad)])
+                })
+            }
             NativeInvoker::Failure(message) => Err(NativeFault::Failed(message)),
             NativeInvoker::Plain(invoke) | NativeInvoker::StringSlice(invoke) => invoke(cx, bases),
             NativeInvoker::StringCompare => cx.string_at(bases[0]).and_then(|left| {
                 let right = cx.string_at(bases[0] + 1)?;
-                Ok(NativeOutput::Ordering(left.cmp(right)))
+                compare_utf8(left, right, || cx.check_cancel()).map(NativeOutput::Ordering)
             }),
             NativeInvoker::Bound(invoke) => invoke(cx, bases),
             NativeInvoker::HostHandles(adapter) => adapter.invoke(cx, bases),
@@ -786,6 +796,9 @@ impl Execution<'_> {
                     self.native_fieldless(layout.tag(order), layout.wrapper)?
                 }
             }
+            (PreparedRefResult::Direct(_), NativeOutput::ScalarPair(words)) => {
+                self.scalar_tuple(&words)?
+            }
             (PreparedRefResult::Direct(expected), NativeOutput::Value(value)) => {
                 self.materialize_native_ref(value, expected)?
             }
@@ -929,9 +942,10 @@ impl Execution<'_> {
 
 impl NativeCtx<'_, '_> {
     pub(crate) fn shared_string(&self, text: &str) -> Option<NativeString> {
-        self.execution
-            .shared_literal(text)
-            .map(NativeString::Static)
+        if !self.execution.shares_literals() {
+            return None;
+        }
+        ShortLiteral::lookup(text).map(NativeString::Static)
     }
 
     /// Fill exactly `len` UTF-8 bytes in the final, unpublished allocation.

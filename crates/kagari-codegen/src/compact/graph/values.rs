@@ -52,7 +52,7 @@ pub(super) fn snapshot(op: &Op) -> Option<CallArgs> {
     };
     Some(match op {
         Op::Call(site) => site.args,
-        Op::Direct(site) => site.args,
+        Op::Direct(site) | Op::Probe { call: site, .. } => site.args,
         Op::Dispatch(group) => group.call.args,
         Op::Primitive { args, .. } | Op::Concat { args, .. } => *args,
         Op::Allocate(plan) => plan.site.args,
@@ -79,6 +79,20 @@ impl Values {
         rename::instruction(&mut op.clone(), &mut values);
         if let Some(args) = snapshot(op) {
             values.arguments(args, body, budget)?;
+        }
+        if let Op::Probe {
+            call,
+            view: Some((position, site)),
+        } = op
+        {
+            let n = usize::from(call.args.roots);
+            if *position >= n || site.args.roots != 0 {
+                return Err(invalid("invalid private field argument"));
+            }
+            // Snapshot roots are the final reads. Only the fields, never
+            // the virtual root, need a live SSA definition here.
+            values.reads.swap_remove(values.reads.len() - n + position);
+            values.arguments(site.args, body, budget)?;
         }
         Ok(values)
     }

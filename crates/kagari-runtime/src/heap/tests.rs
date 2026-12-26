@@ -223,23 +223,34 @@ fn native_reservation_preserves_the_canonical_failure_and_collection_point() {
     let mut heap = GcHeap::with_limit(32);
     let first = heap.alloc_leaf(0, &[3]).unwrap();
     heap.fail_object_allocation = true;
-    assert!(heap.reserve_existing(0).is_none());
+    assert!(
+        heap.reserve_existing(0, heap.reservation_ceiling())
+            .is_none()
+    );
     assert_eq!(heap.alloc_leaf(0, &[7]), Err(GcError::AllocationFailure));
     // The next charge equals both limits. Pressure must win here.
     heap.set_young_budget(32);
-    assert!(heap.reserve_existing(0).is_none());
+    assert!(
+        heap.reserve_existing(0, heap.reservation_ceiling())
+            .is_none()
+    );
     assert_eq!(heap.live_bytes, 16);
     // SAFETY: the rooted leaf has survived every collection.
     unsafe { heap.collect(&[first]).unwrap() };
     // The same charge at the hard limit alone must succeed.
     heap.set_young_budget(64);
     let layout = ObjectLayout::new(0, 1).unwrap();
-    let ptr = heap.reserve_existing(0).unwrap();
+    let ptr = heap
+        .reserve_existing(0, heap.reservation_ceiling())
+        .unwrap();
     // SAFETY: this exclusive 16-byte slot fits the one-word leaf.
     unsafe { ptr.initialize(layout, 0, &[], &[7], false) };
     let second = GcSlot::from_ptr(ptr);
     assert_eq!(address(second), address(first) + 16);
-    assert!(heap.reserve_existing(0).is_none());
+    assert!(
+        heap.reserve_existing(0, heap.reservation_ceiling())
+            .is_none()
+    );
     assert_eq!(heap.alloc_leaf(0, &[9]), Err(GcError::LimitExceeded));
     assert_eq!(heap.live_bytes, 32);
 }
@@ -256,9 +267,14 @@ fn exact_page_geometry_and_reuse_of_partial_pages() {
         let slots: Vec<_> = (0..=count)
             .map(|index| {
                 if index == 0 || index == count {
-                    assert!(heap.reserve_existing(class).is_none());
+                    assert!(
+                        heap.reserve_existing(class, heap.reservation_ceiling())
+                            .is_none()
+                    );
                 } else if index % 2 == 1 || index == count - 1 {
-                    let ptr = heap.reserve_existing(class).unwrap();
+                    let ptr = heap
+                        .reserve_existing(class, heap.reservation_ceiling())
+                        .unwrap();
                     // SAFETY: the page stride fits this exact leaf. No
                     // intervening operation can observe the reservation.
                     unsafe { ptr.initialize(layout, 3, &[], &scalars, false) };
@@ -329,7 +345,10 @@ fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
     // Two live pages in the 48 B class plus three spares, and three
     // pages of 16 B slots. The idle class and fourth spare detached.
     assert_eq!(heap.classes.work_pages(Collection::Full), 8);
-    assert!(heap.reserve_existing(1).is_none());
+    assert!(
+        heap.reserve_existing(1, heap.reservation_ceiling())
+            .is_none()
+    );
 
     let fill_holes = |heap: &mut GcHeap| {
         for i in prefix..count {
@@ -339,7 +358,9 @@ fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
     };
     fill_holes(&mut heap);
     let layout = ObjectLayout::new(0, words.len()).unwrap();
-    let ptr = heap.reserve_existing(2).expect("spare after filling holes");
+    let ptr = heap
+        .reserve_existing(2, heap.reservation_ceiling())
+        .expect("spare after filling holes");
     // SAFETY: the leaf fits the reserved class and is initialized immediately.
     unsafe { ptr.initialize(layout, 4, &[], &words, false) };
     let fresh = GcSlot::from_ptr(ptr);
@@ -353,7 +374,10 @@ fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
     unsafe { heap.collect(&roots).unwrap() };
     assert_eq!(heap.live_bytes(), charge);
     fill_holes(&mut heap);
-    assert!(heap.reserve_existing(2).is_none());
+    assert!(
+        heap.reserve_existing(2, heap.reservation_ceiling())
+            .is_none()
+    );
     assert_eq!(heap.classes.work_pages(Collection::Full), 5);
 }
 
@@ -416,9 +440,12 @@ fn native_closure_reservation_requires_space_for_both_owners() {
         // SAFETY: emulate the generated zero-capture constructor. No
         // effect can intervene before initialization. Discard the result.
         unsafe {
-            let ptr = heap.reserve_native(layout.request as usize, lease.image_id(), |target| {
-                Some((lease.clone(), target))
-            })?;
+            let ptr = heap.reserve_native(
+                layout.request as usize,
+                heap.reservation_ceiling(),
+                lease.image_id(),
+                |target| Some((lease.clone(), target)),
+            )?;
             ptr.cast::<u64>().write(layout.header);
         }
         Some(())
@@ -479,10 +506,12 @@ fn reused_closure_tag_does_not_merge_live_selections() {
     // must leave the page and the old callable binding untouched.
     unsafe {
         assert!(
-            heap.reserve_native(layout.request as usize, selected.image_id(), |_| Some((
-                unit.clone(),
-                body
-            )))
+            heap.reserve_native(
+                layout.request as usize,
+                heap.reservation_ceiling(),
+                selected.image_id(),
+                |_| Some((unit.clone(), body))
+            )
             .is_none()
         );
         assert_eq!(heap.live_bytes(), before);
@@ -529,15 +558,20 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     // The adopted address is distinct from the target's local ordinal.
     let address = BodyIndex::new(17);
     let layout = GcHeap::native_layout(NativeTail::Closure(address, 1), [0, 0]).unwrap();
-    assert!(layout.bitmap.is_none());
+    assert!(layout.bitmap.is_some());
     let reserve = |heap: &mut GcHeap| {
         // SAFETY: emulate the native zero-capture constructor and its
         // pointer-sized root store. Nothing can collect before publication.
         unsafe {
-            let raw = heap.reserve_native(layout.request as usize, lease.image_id(), |target| {
-                assert_eq!(target, address);
-                Some((lease.clone(), first))
-            })?;
+            let raw = heap.reserve_native(
+                layout.request as usize,
+                heap.reservation_ceiling(),
+                lease.image_id(),
+                |target| {
+                    assert_eq!(target, address);
+                    Some((lease.clone(), first))
+                },
+            )?;
             raw.cast::<u64>().write(layout.header);
             let mut root = [GcSlot::NULL];
             root.as_mut_ptr().cast::<*mut u8>().write(raw);

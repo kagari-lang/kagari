@@ -12,8 +12,18 @@ passed local G0–G6 acceptance ahead of W3 and W5. Validate Windows
 x64 DLL execution, the full workspace and the remaining platform,
 feature and backend matrix in CI. Keep the [pressure results](native-runtime-workloads-plan.md#limits-large-replacements-and-external-roots)
 and [AWFY regressions](native-runtime-workloads-plan.md#awfy-and-other-execution-paths)
-as controls when revisiting allocation or tracing. Independent Native
-calls, value representation and scalar replacement remain deferred.
+as controls when revisiting allocation or tracing.
+
+The [execution cost review](native-runtime-workloads-plan.md#post-gc-integration)
+on that collector covered closure reservations, dispatch, Native calls,
+array construction, result flow and nested calls. Keep the remaining
+[step 24 work](#value-layout-and-allocation) on escaping and erased
+values, then remeasure retained storage and page demand at 25–26.
+Revisit [general non-leaf expansion](jit-inlining-escape-and-call-abi-design.md#design-required-before-general-non-leaf-expansion)
+only with a concrete recovery design. The Mac JIT / HotSpot result
+is 1.738× overall. Storage and Havlak have the largest gaps. All
+three NA07 group targets remain open. Retain the Windows and cross-ABI
+controls before accepting the full scorecard.
 
 **Use the existing [04 measurements](performance-baseline.md#step-04-on-macos)
 to proceed.** [NI07](native-execution-architecture-design.md#ni07-scalar-math) measured installed scalar leaves.
@@ -3220,8 +3230,9 @@ Full-workspace tests and platform matrices remain CI-only.
 
 At 24, [NI08](native-execution-architecture-design.md#later-intrinsic-work)
 applies [one result model](value-layout-design.md#one-value-across-native-and-script)
-to Native and Script calls. Verify component handoff, scalar replacement
-and delayed materialization with the [NI08 controls](native-runtime-workloads-plan.md#ni08-value-flow-and-deletion-gates).
+to Native and Script calls. Checked and overflowing integer results now
+use the existing VM homes and installed JIT destinations. Track remaining
+identity and materialization costs in the [NI08 controls](native-runtime-workloads-plan.md#ni08-value-flow-and-deletion-gates).
 Feed the escaping controls into 25–26. Keep the original
 benchmarks alongside the [VL5 controls](value-layout-design.md#compact-layout-and-replacement-acceptance).
 

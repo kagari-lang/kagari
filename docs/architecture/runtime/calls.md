@@ -153,7 +153,11 @@ example, an array of players defined as script structs can use a
 reservation even after a Host call. An array of Host players still needs
 the original storage check. Never infer transitive safety from the
 outer type. A closure with captured edges or a Buffer receiving a new
-edge needs the stronger exclusion or the full retention walk.
+edge needs the stronger exclusion or the full retention walk. In a
+[partial expansion](../../spec/jit.md#non-collecting-reservation),
+combine the same activation flag with frame admission before skipping
+a closure. The original constructor and physical call still handle
+issued handles, capacity misses and nonempty traversals.
 
 `through(callback, value)` in the same fixture can see either a
 scalar capture or both an array and a scalar. Projection indexes

@@ -22,6 +22,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
+use kagari_types::arithmetic::OverflowPolicy;
 
 const MIXED: &str = include_str!("../fixtures/embedding/jit/mixed-calls.kgr");
 const RELOAD_V1: &str = include_str!("../fixtures/embedding/jit/call-reload-v1.kgr");
@@ -910,4 +911,80 @@ fn installed_numeric_fault_keeps_the_call_word() {
     assert_eq!(error.location().unwrap().word_pc(), pc);
     assert_eq!(actor.call(range, (3., -1., 2.)).unwrap(), 2.);
     assert_eq!(actor.jit_entries(), 2);
+}
+
+#[test]
+fn native_integer_results_use_the_linked_case_under_either_arithmetic_policy() {
+    let cancel = CancellationToken::default();
+    let checked = SourceSession::core(None, &cancel)
+        .unwrap()
+        .compile_source(SourceFile::new(
+            "memory:///methods.kgr",
+            include_str!("../fixtures/aot/core.kgr"),
+        ))
+        .unwrap();
+    for policy in [OverflowPolicy::Checked, OverflowPolicy::Wrapping] {
+        let mut options = release_lowering(&cancel);
+        options.overflow = policy;
+        let bytes = CompactArtifact::from_verified(prepare(&checked, &options).unwrap(), &cancel)
+            .unwrap()
+            .to_bytes(&cancel)
+            .unwrap();
+        for machine in [false, true] {
+            let (image, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+                .unwrap()
+                .into_parts();
+            assert!(source.is_none());
+            let engine = core_engine(&cancel).unwrap();
+            let engine = if machine {
+                with_jit(engine).unwrap()
+            } else {
+                engine
+            };
+            let program = engine.link(image, &cancel).unwrap();
+            let div = program.bind::<(i64, i64), i64>("quotients").unwrap();
+            let signed = program.bind::<(i8, i8), i32>("signed_pair").unwrap();
+            let carried = program.bind::<(u64, u64, i32), u64>("carried").unwrap();
+            let mut actor = program.runtime(RuntimeLimits {
+                max_heap_bytes: 1,
+                ..Default::default()
+            });
+            actor.start_backend_observation();
+            for (x, y) in [(i64::MIN, -1), (i64::MIN, 1), (9, 0), (0, -3), (-13, 5)] {
+                assert_eq!(
+                    actor.call(div, (x, y)).unwrap(),
+                    x.checked_div(y).unwrap_or(-11) ^ x.checked_rem(y).unwrap_or(37)
+                );
+            }
+            for (x, y) in [(i8::MIN, 1), (i8::MIN, -1), (127, -2), (-9, 8), (0, 0)] {
+                let (product, carry) = x.overflowing_mul(y);
+                let diff = x.checked_sub(y).map(i32::from).unwrap_or(256);
+                assert_eq!(
+                    actor.call(signed, (x, y)).unwrap(),
+                    diff * 1024 + i32::from(product) + i32::from(carry) * 512
+                );
+            }
+            for (x, y, n) in [
+                (u64::MAX, 0, 0),
+                (u64::MAX, 1, 1),
+                (1 << 63, 2, 2),
+                (0, 0, 3),
+                (7, 11, 5),
+            ] {
+                let mut expected = x.checked_add(y);
+                for _ in 0..n {
+                    expected = expected.unwrap_or(x).checked_mul(y);
+                }
+                assert_eq!(
+                    actor.call(carried, (x, y, n)).unwrap(),
+                    expected.unwrap_or(59)
+                );
+            }
+            let counts = actor.take_backend_observation().unwrap();
+            assert_eq!(
+                (counts.interpreted, counts.jit),
+                if machine { (0, 15) } else { (15, 0) }
+            );
+        }
+    }
 }

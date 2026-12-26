@@ -11,10 +11,10 @@ required to begin shared work.
 | --- | --- |
 | W1 | Reuse the build isolation and route checks. Refresh affected baselines on the measured product. |
 | W2 | [Route B](#w2-route-b-integration) completed the direct-call migration. VM and JIT keep the installed proof, including displaced polls. W4 owns the cancellation cost review. |
-| W3 | Retain the existing heap decisions. Isolate Buffer wrappers at VL1. Repeat page and reservation measurements after VL3 and VL4. |
+| W3 | Reuse the [reservation and Buffer controls](#post-gc-comparisons). Repeat page and reservation measurements after VL3 and VL4. |
 | W4 | Compare cancellation on and off after the surviving-call and shared-effect controls. Keep required polls. |
-| W5 | Use the same escape and identity proofs as VL3. Keep one implementation in the existing shared optimizer. |
-| W6 | [G0–G6](#w6-generational-and-incremental-gc) passed local acceptance ahead of W3 and W5. Run the full matrix in CI. Keep their independent optimizations deferred. |
+| W5 | [Guarded factories](#ji2-and-w5-guarded-factories) and [first use](#ji4-closure-construction-at-the-first-use) share the VL3 escape and identity proofs. Keep remaining temporary values in the shared optimizer. |
+| W6 | [G0–G6](#w6-generational-and-incremental-gc) passed local acceptance ahead of W3 and W5. Reuse the collector as the baseline below. Run the full matrix in CI. |
 
 Keep probes under ignored `target/` and official workloads unchanged.
 Run [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
@@ -22,6 +22,12 @@ at each affected checkpoint. Apply [NA06](native-execution-architecture-design.m
 to affected LLVM consumers within existing coverage.
 
 ## JIT performance priorities
+
+**Rechecked on the W6 collector, 2026-12-26.** The
+[post-GC comparisons](#post-gc-comparisons) cover JB1 with W3, JI1,
+JB2, JI3, NI08 with W5 and JI2, then JI4, in that order. See
+[integration](#post-gc-integration) for the combined change on one
+Mac. The Windows measurements below predate W6.
 
 The intermediate target for each case is a warmed JIT / HotSpot time
 ratio below 2.0 on unchanged full AWFY. Report the median of paired ratios
@@ -73,39 +79,237 @@ affected LLVM consumers. Compare all 14 cases at integration. Record cold
 preparation, code size, patch cost and regressions. Recount surviving work
 after each accepted change. Drop extra machinery without an isolated gain.
 
+### Post-GC comparisons
+
+Start at `2489889bc`, Apple M1 Max, 10 CPUs, 32 GiB, macOS 26.6.2
+arm64, Rust 1.100.0. Use `cargo build --release --locked -p kagari-bench --bin kagari-bench`
+with workspace fat LTO, default features and parallelism, warm Cargo and
+file caches. Finish builds before timing. Run fresh serial processes
+with no affinity, identical checked full KBC from the baseline, ordinary
+GC and eager JIT. Verify each sample and the separate full-native frame
+probe. Run `kagari-bench --overflow-checks=on awfy jit full 3 7 0 true CASE 0 FILE`.
+Measure execution after three warmups, excluding preparation, compilation
+and the probe. Report median paired changes of process medians and
+observed ranges. Alternate pair order. For three builds rotate all six
+orders. Peak RSS includes setup. For work counts separately add
+`--features jit-dump`, set `KAGARI_JIT_METRICS=1`, use one sample after
+three warmups and inspect relocated code with `KAGARI_JIT_DUMP`.
+Use counts to identify removed work. They do not price it.
+
+**JB1 and W3.** The [closure review](jit-boundary-and-publication-tables-design.md#jb1-reuse-an-existing-shared-closure-binding)
+still reproduced. A temporary counter split the last warmed reservation
+by current selection, registration and result. Havlak found 1,642,341
+same-image bindings in 1,642,393 attempts, DeltaBlue 408,070 in 408,082,
+CD 1,164 in 1,200. The older CD miss rate did not carry over to W6.
+
+First carry the constructor's existing tag in the spare bits of the
+64-bit callback request and resolve the owner only on an absent binding
+in a private control. Then drop that encoding and use the existing
+actor row guard and bitmap. Six triples, one-minute load 35.1–68.2
+after concurrent builds, peak RSS 51.30 / 52.25 / 52.70 MiB.
+
+| Case | Baseline → bitmap ms | Lookup only Δ % | Bitmap Δ % (range) | Bitmap vs lookup Δ % |
+| --- | ---: | ---: | ---: | ---: |
+| Havlak | 188.18 → 169.15 | −7.81 | −10.55 (−11.48 to −9.13) | −3.34 |
+| DeltaBlue | 34.39 → 28.97 | −10.80 | −15.75 (−20.16 to −15.14) | −6.25 |
+| CD | 58.55 → 58.35 | −.22 | −.14 (−1.19 to +.04) | +.01 |
+| Richards | 43.33 → 42.83 | −.89 | −1.12 (−1.73 to −.41) | −.14 |
+
+Havlak's closure reservation callbacks fell to 42,433 and DeltaBlue's
+to 10,977. New weak registrations stayed at 51 and 12. Remaining
+callbacks include word refills, which still use the complete request.
+The heap charged exactly the same 262,977,960 and 25,299,464 bytes
+and attached 22,834 and 3,136 pages respectively on both sides.
+The bitmap removes transfers, leaving page demand unchanged. Keep
+the existing bounded actor-local reuse policy and revisit surviving
+page traffic after eliminating temporary values. On arm64 the hit
+checks the row extent and image, mask and checked ceiling before
+committing the bit and charge. It reaches the header stores without
+a call. Diagnostic native bytes grew 163,752 → 165,880 and
+139,180 → 140,520. Check layout effects on unrelated programs again
+at integration.
+
+Local checks covered nine Runtime cases (tag reuse, sweeps, capture
+retention, cancellation and quota), two Cranelift reservation cases
+(including a stale row and the last bitmap bit) and four real JIT
+closure and tiering cases. Structure, format, workspace Clippy and
+diff checks passed.
+
+**JI1.** With JB1 on both sides, share the eight prediction slots by
+[receiver SSA ID](jit-inlining-escape-and-call-abi-design.md#decision-on-the-w6-collector).
+Six pairs, load 14.8–17.2, peak RSS 52.42 / 51.52 MiB. DeltaBlue
+28.94 → 23.22 ms, −20.03% (−28.45 to −17.36). Controls were
+Havlak +.50% (−4.09 to +1.87), CD −.84% (−2.77 to +.92) and
+Richards −.20% (−2.83 to −.004). Native bytes 140,520 → 140,112,
+unchanged for Havlak and CD. DeltaBlue had two more arm64 direct
+call sites and one fewer indirect instruction. Warm closure helpers
+12,000 → 0, Runtime entries 12,001 → 1, private calls
+2,064,627 → 2,076,627 and published frames 30,229 → 6,375.
+All 780,388 allocations, charged bytes and pages matched. Disabling
+expansion with `KAGARI_JIT_NO_INLINE=1` still removed exactly 12,000
+helpers and both runs allocated 780,528 objects. Havlak retained 37
+closure misses. No permission changed for a retained selection.
+
+Local checks covered 11 SDK JIT cases and four Runtime cases including
+a repeated formal with an overflowing second input, fresh captures,
+dynamic joins, reentry, Host retention, depth, cancellation, GC, late
+publication and reload. Ten additional alternating diagnostic pairs
+with `KAGARI_JIT_PLAN_TIMES=1` and one sample without warmup measured
+backend preparation through finalization at 68.23 → 70.15 ms median
+(67.63–76.16 / 68.40–74.83). This excludes bytecode projection.
+Structure, format, workspace Clippy and diff checks passed.
+See the [fixture](../crates/kagari/tests/fixtures/embedding/jit/forwarded-loop.kgr).
+
+**JB2 scalar calls.** Follow the [closed call contract](native-execution-architecture-design.md#general-native-calls)
+and its V8 Fast API precedent. Only the installed, audited operation
+can select a local process target. Keep the direct scalar path
+independent of aggregate transport. The existing [NI01 driver](../benchmarks/examples/intrinsics/measure.rs)
+now runs the VM and JIT here and includes reloadable AOT on Windows.
+Build `cargo build --release --locked -p kagari-bench --example intrinsics`
+and run `target/release/examples/intrinsics 65536`. Use the same
+permutation for asin with `(z - 256) / 256.0`, preserving a finite sum.
+The earlier sin scale is outside the domain for 503 of 512 inputs.
+
+Eight alternating pairs, two warmups, eleven timed iterations per
+process, 65,536 calls per iteration, clocked after loading. Same
+33,817-byte package recipe. Median ns per call including loop, load
+31.0–62.4. Peak RSS 49.00 / 48.38 MiB. Median export 102.59 / 99.90 ms,
+VM load 2.43 / 2.39 ms, eager JIT load 44.76 / 43.78 ms.
+
+| Operation | JIT ns | Paired Δ % (range) | VM ns | Paired Δ % (range) |
+| --- | ---: | ---: | ---: | ---: |
+| asin | 100.50 → 5.19 | −94.85 (−94.92 to −94.75) | 65.87 → 40.52 | −38.47 (−39.17 to −37.93) |
+| asin via wrapper | 205.91 → 5.19 | −97.49 (−97.51 to −97.43) | 117.70 → 90.84 | −22.93 (−24.30 to −9.11) |
+| sin | 4.65 → 4.61 | −.22 (−2.76 to +.86) | 37.52 → 36.92 | −1.61 (−3.68 to +.24) |
+| generic powi | 89.88 → 89.84 | +.19 (−1.22 to +1.18) | 54.94 → 55.94 | +1.30 (−1.24 to +2.96) |
+
+A first build regressed powi at 32,768 calls by 3.18% JIT and 6.75% VM
+in eight pairs. The arm64 thunk now called `Parameters::decode` out of
+line and needed 128 stack bytes instead of 48. Consume scalar arguments
+in source order through the existing checked reader. That removes the
+intermediate Result tuple and restores the 48-byte frame. Repeating the
+same scale gave +.38% / +.97% with ranges crossing zero.
+Six AWFY pairs after JI1 gave CD +.21%, Richards +.19% and JSON −.03%.
+These calls do not explain JSON's managed traffic.
+
+Local checks included malformed f32 and short scalar inputs, numerical
+policies, source and stripped VM/JIT, a Core-only link, mismatched imports,
+retained Native calls and reentry. Offline Core projection retained
+is_finite as an import while lowering abs in the same function.
+Run actual Windows DLL loading and cross-platform ABI coverage in CI.
+
+The stripped arm64 intrinsics executable grew by 48 bytes
+(16,090,336 → 16,090,384). A diagnostic 4,096-call run retained
+4,096 ordinary bridges for powi and none for sin or asin. Both asin
+entries use a single C call per iteration with a floating spill across
+the call, without Native argument staging.
+
+**JB2 managed calls.** The [installed operations](jit-boundary-and-publication-tables-design.md#installed-operations)
+use the existing immutable literal table, byte comparison and heap.
+After the scalar change, JSON took 159.94 → 140.37 ms for the slice
+change alone, −12.31% (−13.21 to −11.82). Havlak, without slices,
+gave −.62% (−2.89 to +1.60). Six pairs, load 6.13–7.62 and peak
+RSS 52.58 / 51.95 MiB. Two disposable controls explain the result.
+
+- Keep the callback signature and windows, replacing the lookup and
+  dispatch by the known operation. Six pairs gave 160.00 → 148.72 ms
+  (−7.04%, −8.03 to −5.46). This includes the dispatch change.
+- Rotate all six orders of that control, an operand-only callback and
+  the final inline slice. Medians were 149.06 / 146.04 / 140.03 ms.
+  The second step removed staging (−2.02%), the third removed the
+  transition (−4.30%). The separate comparisons are not additive.
+
+With the inline slice in both builds, moving ordering to the same
+text path gave 141.41 → 137.61 ms, −2.86% (−4.05 to +.73),
+eight pairs, load 22.66–28.37, peak RSS 29.48 / 29.98 MiB.
+The old ordinary Native fallback compared the whole input between
+entry and return. It now shares Runtime's cancellable byte batches.
+An instrumented invocation removed 2,848,100 slice callbacks and
+449,200 comparison callbacks. Exactly 240,800 slices, zero comparisons
+and 1,054 Buffer misses still enter ordinary Native execution. The new
+code uses libc for byte ordering. JSON retained 1,606,100 allocations,
+40,936,000 charged bytes and 241,854 Runtime Native calls.
+Emitted code after both text changes was 163,364 bytes vs 161,196
+after JI1. The comparison operands grew InstalledOp from 24 to 32 bytes
+inside an unchanged 104-byte instruction and 296-byte JitBody.
+
+Outside timing, compare the 25,820-byte RAP document and two small
+documents using ordered pairs and raw number strings from Python's JSON
+decoder against a temporary traversal of the Kagari parse tree. VM and
+eager JIT agreed on 601 keys, 1,355 string values and 715 numbers, with
+five malformed positions checked separately against the prior parser.
+For `[1,]` the parser reports the attempted value at byte 3.
+The official fixture and scoring remain unchanged.
+
+**JB2 Buffer and JI3.** A second pointer in JitVmCtx (now 256
+bytes) admits the fixed-width constructor. This changes the callback
+operands and removes the slot dispatch, without moving the operation
+out of the allocator. In Havlak, 2,009,480 constructors now pass only
+the invocation, physical kind and count. 9,567 replay. The 180,644
+managed moves keep the slot. Emitted code shrank 165,880 → 164,840
+bytes with the same 936 indirect call instructions. The 6,515,946
+objects, 262,977,960 charged bytes, 22,834 page events and 9,567
+ordinary Native transfers are unchanged. Corresponding constructor
+attempts / misses were 173,700 / 1,054 in JSON, 211,398 / 3,311 in CD
+and 108,247 / 594 in DeltaBlue. Unit operations now return a commit
+status instead of a second copy of the receiver.
+
+Six pairs against the ordering build gave Havlak −5.08% (−6.73 to
+−1.25), CD −1.94% (−2.64 to −1.71), JSON −.05%, DeltaBlue −1.70% and
+Storage +3.67% (+3.12 to +6.94). Load 14.78–19.89, peak RSS 51.80 /
+53.53 MiB. Storage uses no Buffer. Its generated image remained 7,436
+bytes and its recursive body had just two changed context offsets.
+The repeat helper's instructions matched modulo addresses and trailing
+padding. This result reproduced. Attribution to layout remains uncertain.
+
+[JI3 controls](jit-inlining-escape-and-call-abi-design.md#ji3-separate-array-construction-from-recursive-call-costs)
+isolated the change to dynamic construction. A 32-byte inverse class
+table derived from existing strides removed a chain of comparisons
+but added a dependent read. In six rotations it cost +12.29% in the
+repeat control and +11.09% in Storage (+8.03 to +11.36) relative to
+the Buffer build. Havlak +2.88%. Removed the table and its test.
+Keep the seven heap classes. Reuse the inclusive limit in the running
+banks for all noncollecting reservations, including Rust callbacks.
+Only a rooted transfer refreshes credit. A failed log append revokes it.
+
+Six further rotations, full JIT, load 5.91–8.91. Times are ms per
+invocation. The last column compares the final change against Buffer
+alone. Peak whole-worker RSS 53.16 / 52.08 / 53.34 MiB.
+
+| Workload | Before Buffer | Buffer | Shared limit | Paired Δ % (range) |
+| --- | ---: | ---: | ---: | ---: |
+| Repeat alone | 49.60 | 55.21 | 47.77 | −13.46 (−13.99 to −13.16) |
+| Matched recursion | 29.52 | 29.55 | 29.52 | −.09 (−1.46 to +.12) |
+| Storage | 108.26 | 112.39 | 106.65 | −4.83 (−5.45 to −3.80) |
+| Havlak | 167.78 | 159.05 | 157.01 | −1.72 (−2.79 to +5.61) |
+
+Combined, Storage was −1.23% (−2.25 to +.39) and Havlak −5.84%
+(−8.07 to −1.41). The repeat helper still does full-width admission,
+checked charging, reservation, initialization and panic recovery.
+Local checks covered both cancellation modes for text, short and long
+prefixes, replay under finite quotas, forced collection, retained code,
+pending Guards, moves and dirty log failure. For shared credit, 25
+Runtime cases and eight SDK cases covered quota and stress boundaries,
+sweep, leases, traps, recursion and recovery. A first test build found
+one unchanged call in the frozen-page test. Passing the same heap
+limit there restored the test. Structure, format, Clippy and diff passed.
+
+A private wide-clear control combined adjacent zero stores. [Go 1.23
+arm64](https://github.com/golang/go/blob/go1.23.0/src/runtime/memclr_arm64.s#L40-L76)
+can use wider clearing for a known writable range. Our short tail must
+preserve the live input prefix and avoid an external call. Six pairs
+against shared credit gave +.61% for repeat, −.12% for Storage and
++3.51% (+2.98 to +3.89) on matched recursion. Discarded the extra path.
+
 ### JB2 implementation and deletion gates
 
-1. **Establish the controls first.** Extend the [NI01 driver](../benchmarks/examples/intrinsics/measure.rs#L150)
-   with `asin` alongside `sin`, directly and through a script wrapper.
-   Hold KBC, values, provider, call count and cancellation mode fixed
-   within each pair. For asin use the [existing permutation](../benchmarks/examples/intrinsics/scalar.kgr#L439)
-   with `x = (z - 256) / 256.0` in floating arithmetic. The sin scale would
-   put 503 of 512 inputs outside the asin domain. Check a finite checksum,
-   test domain errors separately and inspect the resulting code. Compare
-   each function with itself across builds.
-   The [historical sin result](native-execution-architecture-design.md#ni07-scalar-math)
-   sizes the opportunity only. Retain `powi` as a real generic control
-   while testing, including its special parity semantics.
-2. **Replace the math exception in one change.** Use one sealed definition
-   per function and one signature-driven lowering. Migrate sin, cos and
-   tan at both widths and add asin. A binary `atan2` demonstrates that
-   the call emitter does not assume one operand. A Core utility such as
-   `is_finite` checks a distinct result type and the offline filter.
-   Add further signatures only with a real consumer. Before migrating
-   `powi`, `powf`, `log` or `lerp`, preserve the [policy bodies](../crates/kagari-stdlib/src/math.rs#L10)
-   exactly once under the closed definition and replace the generic
-   benchmark control. Leave them in Std until a measured need justifies
-   that move. Keep the result independent of the first input. Do not
-   require all Native results to be scalars. NI08 owns aggregate consumers.
-3. **Measure the managed path separately.** Apply the [JB2 experiments](jit-boundary-and-publication-tables-design.md#jb2-preserve-installed-native-operations)
-   to JSON slice and comparison. Count residual slots and staging on
-   hits and misses. Repeat on Havlak for Buffer operations before
-   specializing another family. Do not delay these measurements to
-   migrate the rest of the scalar library.
+Keep powi as the ordinary control. Leave powf, log and lerp under
+the [Std policy owner](../crates/kagari-stdlib/src/math.rs) until a
+measured workload warrants moving their complete semantics.
 
 | Disposition | Scope |
 | --- | --- |
-| Delete with the last scalar consumer | [UnaryMath and hand-written wrappers](../crates/kagari-exec/src/numeric_exec/method.rs#L104), `CompactBinding::unary_math`, `NumericMethod::Math`, its width-specific signature, [VM arms](../crates/kagari-runtime/src/vm/native/numeric.rs#L12) and [backend case](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/numeric.rs#L37). Drop the erased callback allocation for each migrated registration. |
+| Removed | UnaryMath and its handwritten wrappers, the CompactBinding factory, NumericMethod math variant, width-specific signature, VM and backend arms and erased allocations for the selected registrations. |
 | Merge into existing owners | Use the same exact adapter, prepared call, scalar transfer, intrinsic destination, effect and poll machinery. One provider binding supplies source and stripped deployments. For managed helpers share Runtime algorithms and recover through the original site. |
 | Keep | Ordinary `IntoOperation` and `Bound` for arbitrary Rust code, typed results and captures. Keep valid intrinsics, host and heap checks, scalar result admission, activation and stack checks, cancellation, panic capture and checked replay. Keep the slot callback while it has real users. |
 | Avoid | Public purity flags, matching on names or addresses, a second operation registry, new persistent metadata, one backend case per function, and a universal helper with optional banks and an effect switch. |
@@ -140,62 +344,367 @@ existing path. A microbenchmark win alone cannot close the AWFY gap.
 
 ### NI08 value flow and deletion gates
 
-Use the [unified design](value-layout-design.md#one-value-across-native-and-script)
-under [Steps 24–26](implementation-roadmap.md#value-layout-and-allocation).
-These are checkpoints in the existing order. The scalar JB2 work needs
-no aggregate ABI implementation to proceed.
+**Integer carriers, 2026-12-26.** The [implementation](value-layout-design.md#connect-the-existing-producers)
+reuses the prepared signature, VM layout and JIT call slot. Deleted the
+captured checked and overflowing thunks, private pair builder and duplicate
+per-operation destinations. Reuse the existing ordinary reference conversion
+for a managed output and keep Buffer transfers separate. No new group ABI.
 
-1. **Establish the actual costs.** Refresh [checked_lib, checked_fn and
-   checked_expr](../benchmarks/examples/intrinsics/scalar.kgr#L591)
-   and add matched wide Option and overflowing pair controls. The
-   [historical 79.69 vs 0.83 ns](native-execution-architecture-design.md#matched-vm-jit-and-reloadable-aot-probes)
-   compares whole iterations with different work. It cannot price an
-   allocation or predict a speedup. Separate binding and arithmetic,
-   encoding and projection, wrapper allocation and surviving calls.
-2. **Prove complete returns.** Reuse the [interface tuple scenario](../crates/kagari-runtime/src/vm/tests/interfaces/native.rs#L667)
-   as a boundary control. Force banked general replay with scalar inputs
-   and a logical reference result. Check the complete group with adjacent
-   canaries even for a flag-only consumer. Cover both ordinal orders,
-   Some(0), None, full-width high bits and an incompatible or managed
-   recipient. Keep scalar snapshots as a separate scalar-return control.
-   Check the old destination on failure and the new one on success under
-   forced collection, cancellation, traps, retained calls and failed
-   adoption. Exercise VM, source-free JIT, real non-inlined calls and
-   affected offline consumers.
-   An optional grouped home may never be required for valid execution.
-3. **Remove packaging in the shared graph.** Start with checked and
-   overflowing integer addition. Consume the same computation as a tag,
-   a payload and both fields. Include an unknown join, a loop-carried
-   result and conditional storage. Include a direct match with no Script
-   call, inlining disabled and with or without an unrelated constructor.
-   All must exercise component forwarding. Preserve eager fallback effects,
-   short-circuit callbacks, failure conversion and PC. Test signed and
-   unsigned boundaries, both program policies and invalid division before
-   widening coverage. Compare the general provider, installed operation
-   with a real call and final optimized consumer on identical input.
-4. **Separate identity and storage.** Run the [CD retry](jit-inlining-escape-and-call-abi-design.md#ji2-follow-temporary-objects-through-the-final-graph),
-   iterator, real-call and [value struct controls](value-layout-design.md#compact-layout-and-replacement-acceptance).
-   Exercise a rooted alternative with forced GC and another alias,
-   nested None versus vacancy, a shared object retained twice, a
-   bounded actor and a committed edit followed by failure. Feed only
-   surviving storage and allocation into VL4 and NA07.
+Use the [post-GC protocol](#post-gc-comparisons) after JI3, with
+`cargo build --locked --release -p kagari-bench --example intrinsics`
+and `target/release/examples/intrinsics 65536`. The [additional controls](../benchmarks/examples/intrinsics/scalar.kgr#L674)
+run on both builds, with the Rust oracle outside timing. Eight alternating
+process pairs, two warmups and eleven samples. Medians include the loop
+(ns per iteration), load 2.93–3.86, peak RSS 53.52 / 49.20 MiB. Export
+103.50 / 102.97 ms, VM load 2.51 / 2.48 ms, eager JIT load 45.63 / 45.82 ms.
 
-| Decision | Gate |
-| --- | --- |
-| Remove | Retire the checked and overflowing `Bound` branch of [integer registration](../crates/kagari-runtime/src/native/bundled/numeric.rs#L29) only after all its methods work on general and optimized paths. Remove `NativeCtx::scalar_pair` with its last Rust caller. Remove only redundant wrapper construction, re-decoding, copies and root traffic on proved paths. |
-| Merge | Share the sealed contract, existing group assignment and reply commit, codegen arithmetic, final-use analysis and physical handoff. Use existing scalar-result and Option codecs for actual managed recipients. Keep Buffer element transfers distinct from ordinary result placement. |
-| Keep | `NativeOutput` conversions still serve ordinary providers. Keep independent VM and backend oracles, public entry validation, group completeness, Host ownership, precise roots, polls, allocation admission and fallback. |
-| Defer | No widening of every slot, new object model, register-return ABI, general recovery map, extra graph pass or growth in per-site metadata without evidence. Implement the optional Rust group output only after isolating a costly surviving call with no equivalent instruction lowering. |
+| Case | JIT ns | Paired Δ % (range) | VM ns | Paired Δ % (range) |
+| --- | ---: | ---: | ---: | ---: |
+| i32 checked, unwrap_or | 106.82 → 1.14 | −98.93 (−98.94 to −98.89) | 123.74 → 89.62 | −27.60 (−28.38 to −25.89) |
+| i32 direct match | 105.83 → 1.14 | −98.92 (−98.95 to −98.89) | 71.76 → 40.40 | −43.82 (−44.53 to −42.93) |
+| u64 checked, unwrap_or | 389.64 → 1.22 | −99.69 (−99.69 to −99.68) | 238.59 → 186.16 | −22.01 (−22.20 to −20.26) |
+| u64 direct match | 109.90 → 1.15 | −98.95 (−98.97 to −98.92) | 189.97 → 138.15 | −27.19 (−27.72 to −26.83) |
+| u64 overflow pair | 155.10 → 1.22 | −99.21 (−99.24 to −99.19) | 234.56 → 137.52 | −41.40 (−41.69 to −41.13) |
 
-For a fully consumed installed addition require no provider bridge, no
-wrapper allocation and no redundant pack/unpack in final code. For a
-real component call require a surviving call and no heap object solely
-for transport. Check the complete original result on escaping paths.
-Use the [paired protocol](#jit-measurement-protocol) with the NI01 batch
-size. Record final calls, materializations, allocations, bytes, stores,
-spills, elapsed time, compilation, peak memory, generated size and patch
-cost. Recount after expansion retry. Keep negative and unrelated controls.
-Reject a local win with unresolved cross-path regressions.
+Separate six-pair comparisons identify the costs.
+
+1. Component placement alone reduced the wide unwrap from 391.72 to
+   149.93 ns. Unpacking a managed result slowed the wide match by
+   30.66% and the pair by 21.65%. A provider without direct components
+   can still incur this conversion. Keep it available for general replay.
+2. Returning exact words removed packaging. A diagnostic run of 2,048
+   iterations formerly allocated 1,536 wide Some objects (24,576 B),
+   2,048 pairs (65,536 B) and zero narrow boxes in both engines. All
+   five cases now allocate zero. Before instruction selection the JIT
+   still crossed 2,048 provider boundaries. Wide match cost 110.85 ns.
+3. Emitting the checked operation removed all of those transitions.
+   Forwarding narrow components removed the remaining two packing
+   shifts at a direct match (200 → 168 B, 1.37 → 1.14 ns). An unchanged
+   expression moved −7.23% in this pair. Attribute only the removed work.
+   Before the series, the narrow and wide matches took 356 / 384 B
+   with 11 stores each. Now 168 / 188 B, two stores and no stack
+   access in either. With `--features jit-dump` and
+   `KAGARI_JIT_NO_INLINE=1`, both unwraps still enter a private Script
+   call 2,048 times. Only the actual narrow call retains a pack.
+
+An initial version grew the VM interpreter by 1,872 B and added two
+stack loads around scalar transfer. The saturation library and expression
+controls moved +3.74% and +3.04%. Splitting component placement into a
+method reduced the interpreter from 27,180 to 26,928 B. LLVM still
+inlined the method and retained the loads. The final comparison gave
+−3.97% and −2.29%. Do not credit a general speedup. Six eager JIT pairs
+before this VM extraction gave CD +.26%, DeltaBlue +.60%, Havlak −.23%,
+JSON −.45%, Storage +.08%, Richards −.38% and Towers +.13%.
+
+The [banked reply test](../crates/kagari-runtime/src/vm/tests/jit/groups.rs#L387)
+checks reversed i64 ordinals, both words, canaries, interrupted publication
+and old roots. Reversing u64 instead correctly failed verification on a
+separate standard library constructor. Stripped VM and JIT tests include
+a one-byte heap, high bits, invalid signed division, loops, both arithmetic
+policies, eager and conditional callbacks through an array join, repeated
+traps and collection. The selected replay, Buffer, mixed-root, interface,
+offline projection, SDK, structure, formatting, Clippy and diff checks
+passed locally. Leave actual Windows DLL calls and the full matrix to CI.
+Retain the original general ABI, independent oracles, polls and Host
+checks. Only actual surviving storage feeds Steps 25–26.
+
+### JI2 and W5. Guarded factories
+
+[JI2](jit-inlining-escape-and-call-abi-design.md#ji2-follow-temporary-objects-through-the-final-graph)
+found a growth limit at the consuming decision. Relaxing producer
+liveness left the same final code. Keep the original checks. Reuse the
+existing [W5 residual call](#w5-materialize-escaping-keys-once) and share
+one total decision leaf. On rejection only its scalar fields need an
+outgoing slot. An accepted key still goes through its original factory.
+
+On the [same Mac](#post-gc-comparisons) after NI08, eight alternating
+pairs, load 7.15–10.43, CD took 56.684 → 52.138 ms, paired −8.30%
+(−8.68 to −7.17%). Havlak −1.69% (−6.36 to +3.04%) is inconclusive.
+Maximum process RSS for both cases was 51.81 → 51.52 MiB. Separate
+diagnostic builds showed these changes for the last warmed CD call.
+
+| Work in one CD call or image | Before | After |
+| --- | ---: | ---: |
+| Managed objects | 3,282,842 | 2,511,834 |
+| Charged bytes | 116,058,464 | 91,386,208 |
+| Collections | 62 | 50 |
+| Traced edges | 643,694 | 481,234 |
+| Peak retained heap bytes | 3,640,784 | 3,390,704 |
+| Private calls | 6,497,067 | 6,322,800 |
+| Frame publications | 43,561 | 37,863 |
+| Generated bytes | 185,368 | 184,980 |
+
+Eight final edges share the leaf. Counted direct / indirect arm64 call
+instructions changed from 247 / 1,237 to 256 / 1,237. In eight separate
+cold pairs with `KAGARI_JIT_PLAN_TIMES=1`, median total JIT time was
+85.73 → 85.41 ms, including 0.081 → 0.091 ms of call planning.
+
+**Counterexample.** Additional pure work can execute twice on acceptance.
+For a control outside the suite, start from
+[`jit-keys`](../benchmarks/tests/fixtures/jit-keys.kgr), insert 8, 16,
+24 or 32 false rejections (`key.y > origin.y + k.0`, k starting at 2)
+before the x test. Add one to both coordinate offsets before conversion
+to accept every candidate. Check 50,003 iterations using
+[`jit-calls`](../benchmarks/README.md), six warmups, eleven samples and
+four alternating process pairs per variant. Unbounded sharing regressed
+the last two all-accept controls by 53.11% and 64.55%. Discard it.
+Charging a complete decision against the existing expansion budget
+restored both controls (−0.51% and −0.15%).
+
+**Accepted calls.** First call `inside(origin, origin)` and move
+publication to a separate function. At 12, 16, 20
+and 23 additional comparisons the decision fits, but a second copy
+does not. Sharing it saved 4.15–24.42% when one in four keys passed.
+At full acceptance the same four changes cost 28.05%, 33.78%, 38.91%
+and 42.91%. Requiring the remaining consumer to exceed the budget
+restored these controls but failed when 128 updates in the publication
+function made its body large. With 16 comparisons and full acceptance,
+the loss was 6.97% with the updates and 33.59% with the updates behind
+an untaken branch. Discard the residual size test.
+
+**Recursion.** Continue after publication by offering a fresh key with
+the same x and decrementing y. Keep both original acceptance rates.
+With 5,003 outer calls and a step of one, at most three keys publish per
+chain. Sharing the recursive decision saved 0.57–2.51%. With a step of
+1/8, up to 17 keys publish. Almost every call now repeats the decision,
+costing 18.74–20.02%. With two children (second x one larger), 1,503
+outer calls and steps of one and 1/2, sharing saved 4.93–8.70%.
+
+Keep sharing only [across siblings](jit-inlining-escape-and-call-abi-design.md#sharing-a-recursive-decision-on-w6).
+An ordinary call or a block with a single recursive edge cannot use
+this shortcut. On the final build, four alternating pairs per input
+against the build before JI2 and JI4, the four large publications and
+four chains kept identical emitted sizes and changed −0.22 to +0.13%.
+The four trees saved 3.69–7.54% and added 232–304 bytes. One-minute
+load 35.80–60.29 after the builds. Repeating pure work on acceptance
+remains possible. The
+[SDK control](../crates/kagari/tests/compact_jit/materialization.rs)
+checks both refusals, then replaces the leaf so a previously rejected
+child escapes. Also check aliases across collection, frame denial, trap
+location and subsequent actor reuse.
+
+### JI4. Closure construction at the first use
+
+[Classify the nested failures](jit-inlining-escape-and-call-abi-design.md#traversals-on-the-w6-collector)
+before considering virtual frames. Six Havlak and three DeltaBlue
+traversals can place a captured closure on the nonempty arm. Use the
+same W5 motion and NI03 admission. On arm64 the entry loads one byte
+from the activation and combines it with the capacity result. Both
+the [empty control](../crates/kagari/tests/compact_jit/materialization.rs)
+and the [scoped rejection](../crates/kagari/tests/compact_jit/reference_calls.rs)
+retain this branch in the linked code. With a 32-byte limit, the
+ordinary and nonempty calls fault at MakeClosure. The admitted empty
+case fits and the same actor can retry immediately. An issued scoped
+handle still fails retention at the original word for a constant false
+condition.
+
+* **Isolation.** Use `jit-calls` for 50,003 applications of a counted
+  loop taking a closure which adds the 1-based index to a captured sum.
+  An untaken negative-index arm allocates a two-element array. Verify
+  the sum at lengths zero, alternating zero/one, and one. After six
+  warmups, eleven samples, six alternating pairs, load 10.97–14.63,
+  the elapsed times were 150.29 → 31.39 µs (−79.10%), 240.85 → 197.62
+  (−18.00%) and 365.12 → 372.77 (+2.07%, range +1.67 to +3.19%).
+  Generated bytes rose from 4,480 to 4,528. Always entering the call
+  can cost more.
+* **Integration.** After the first JI2 guard, eight fresh pairs, load
+  6.18–10.97, Havlak +0.01% (−3.50 to +2.51%), DeltaBlue +0.55%
+  (−7.04 to +6.92%) and CD +0.43% (−0.99 to +1.78%). No clear
+  throughput gain here. Peak process RSS across the three was
+  53.47 → 51.33 MiB. Havlak code grew from 164,840 to 165,380 bytes.
+  Eight diagnostic cold pairs gave 63.37 → 63.82 ms total JIT time.
+  DeltaBlue did not save allocations on this input.
+* **GC work.** A single warmed Havlak call happened to collect more
+  after the change (69 → 70). In the same diagnostic process per
+  version, keep the last 24 invocations after three warmups (`full 26 1
+  0 true`, exclude the independent route probe). Mean collections fell
+  69.63 → 66.00 and traced slots 8.24 → 7.96 million. The saving of
+  392,424 objects and 9,418,176 bytes per call was exact. Peak retained
+  storage fell from 27,476,872 to 25,771,032 bytes. Count work separately
+  from time. Leave the collection policy unchanged.
+
+### Field stores after W6
+
+Use the [existing post-write contract](spec/codegen-backend.md#managed-reference-stores).
+[OpenJDK 21u C2](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/gc/g1/c2/g1BarrierSetC2.cpp#L342-L357)
+can omit the post barrier on a known null. A deletion barrier such as
+[Go 1.24's](https://github.com/golang/go/blob/go1.24.0/src/runtime/mbarrier.go#L20-L44)
+would still need the old edge. Kagari rescans parents for new edges.
+Reuse the existing scalar SSA projections for a fieldless enum and
+checked immediate results. Keep the actual field store. Omit only the
+post barrier for this proven non-reference. Unknown inputs, reference
+joins and array cards keep the ordinary checks.
+
+With both workers on W6 after JI4, ten alternating pairs at load
+11.54–16.11, Towers fell 27.132 → 26.154 ms (−3.29%, −4.77 to −3.00%).
+List −0.08% and DeltaBlue −0.43% both crossed zero. Peak RSS across
+the three was 47.61 → 46.64 MiB. On arm64, the constant field store
+lost a flag load and branch. The next pointer store to that very field
+kept both. Total Towers code fell 13,928 → 13,800 bytes and indirect
+calls from 69 to 65. Allocation stayed at 9,002 objects and 288,048
+bytes per invocation with three collections per 24 warmed calls on
+each side. In an isolated build, omitting the barrier on the joined
+reference as well made the [stress test](../crates/kagari/tests/compact_jit/fields.rs)
+fail at the [independent observer](../crates/kagari-runtime/src/heap/verify.rs)
+with a missing old-to-young record.
+
+### Post-GC integration
+
+**Full checked AWFY, 2026-12-26.** Use the [Mac protocol](#post-gc-comparisons)
+with three Release executables. G0 is the original synchronous collector
+at `d104d5099`, W6 is `2489889bc` with generational and incremental GC,
+and the last column of times includes the changes above on W6. Reuse
+the two previously built control workers. Verify their hashes and the
+identical KBC inputs. Run all six orders of the three processes,
+reversing order on alternate cases. All 252 workers passed the result
+and full-native probes. Load 4.95–35.80, falling after builds. Times
+are median process medians in ms, changes are paired median elapsed
+ratios with their observed range. Comparisons to G0 include all changes
+since G0, including the heap and other runtime work.
+
+| Case | G0 | W6 | Current | Δ vs W6 % (range) | Δ vs G0 % (range) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 29.531 | 29.422 | 29.396 | −0.05 (−0.90 to +1.63) | +0.05 (−0.95 to +1.27) |
+| Mandelbrot | 39.223 | 39.345 | 39.207 | +0.01 (−1.76 to +0.42) | −0.06 (−1.35 to +0.73) |
+| NBody | 20.793 | 20.812 | 20.748 | −0.09 (−3.13 to +0.43) | −0.03 (−2.79 to +0.56) |
+| Queens | 23.153 | 23.271 | 23.147 | −0.49 (−2.55 to +0.29) | +0.01 (−1.78 to +0.81) |
+| Permute | 19.715 | 19.768 | 19.806 | +0.43 (−0.36 to +0.62) | +0.55 (−2.25 to +1.12) |
+| List | 26.146 | 25.738 | 25.733 | −0.02 (−0.75 to +0.75) | −1.66 (−2.37 to −1.18) |
+| Towers | 25.546 | 26.609 | 25.981 | −2.41 (−3.06 to +0.57) | +1.69 (−0.75 to +4.38) |
+| Bounce | 21.634 | 21.247 | 21.263 | −0.12 (−2.42 to +1.05) | −1.86 (−4.42 to −0.97) |
+| Storage | 118.374 | 107.446 | 107.223 | −0.38 (−3.36 to +1.39) | −9.66 (−11.41 to −7.80) |
+| JSON | 163.266 | 161.042 | 138.324 | −14.24 (−14.71 to −13.74) | −15.40 (−15.81 to −14.80) |
+| Richards | 48.751 | 42.747 | 42.449 | −0.36 (−1.27 to +0.13) | −12.75 (−13.13 to −12.28) |
+| DeltaBlue | 32.012 | 33.929 | 22.767 | −33.10 (−33.59 to −31.68) | −28.90 (−29.55 to −28.65) |
+| CD | 67.132 | 57.500 | 52.034 | −9.55 (−9.93 to −8.70) | −22.41 (−24.12 to −22.19) |
+| Havlak | 161.378 | 185.942 | 156.230 | −15.38 (−17.72 to −14.61) | −2.87 (−4.53 to −1.32) |
+
+The geometric mean of the 14 paired ratios fell 5.95% against W6
+and 7.18% against G0. Against W6, the nine micro cases fell 0.35%
+and the five macro cases fell 15.24%. The maximum whole-worker RSS, including setup,
+was 38.06 / 51.02 / 51.77 MiB in table order. The bench executable
+grew 41,040 bytes over W6. On this target, JitVmCtx grew from 240
+to 256 bytes. JitInstruction stayed at 104 bytes and JitBody at 296.
+Keep small changes that cross zero open.
+
+A separate Towers repeat (18 triples, load 5.13–5.67) gave 25.482 /
+26.609 / 25.837 ms. All 18 runs improved against W6 (−2.80%, −5.26
+to −0.44%). A residual +1.38% against G0 varied from −1.66 to +3.64%.
+
+Separate diagnostic runs on W6 and the combined changes, 24 invocations
+after three warmups, distinguish the mechanisms. DeltaBlue published
+28,527 → 4,745 frames per call with unchanged object count and 8.58
+collections. Havlak saved 392,424 allocations. CD fell from 3,282,842
+to 2,511,577 objects, 116,058,464 to 91,382,096 charged bytes and
+62.08 to 48.92 collections. Peak retained heap bytes fell from
+27,476,872 to 25,771,032 for Havlak but rose from 3,724,000 to
+3,825,104 for CD. Retained bytes and allocation volume can move in
+different directions. Storage still allocated 5,462,001 objects and
+346,432,016 bytes on this input. Keep collection scheduling unchanged.
+
+**Cold preparation.** In separate diagnostic builds, six new process
+pairs with `KAGARI_JIT_PLAN_TIMES=1`, load 3.32–3.69, give the total
+JIT times below. Count bytes in the relocated arm64 functions with
+dumping enabled separately. Havlak added 1,540 bytes and 0.83 ms of
+preparation. Median call planning there was 66.5 → 67.2 µs.
+
+| Case | W6 → current JIT ms | Paired Δ % (range) | W6 → current code bytes |
+| --- | ---: | ---: | ---: |
+| Storage | 3.34 → 3.35 | −0.25 (−7.91 to +5.07) | 7,436 → 7,436 |
+| Towers | 5.76 → 5.63 | −2.20 (−4.63 to +0.41) | 13,928 → 13,800 |
+| JSON | 56.43 → 56.42 | +0.23 (−2.61 to +7.06) | 161,196 → 162,708 |
+| CD | 85.10 → 85.86 | +0.26 (−1.81 to +2.58) | 185,356 → 185,088 |
+| DeltaBlue | 67.22 → 68.48 | +1.62 (−2.04 to +5.99) | 139,180 → 138,880 |
+| Havlak | 63.14 → 63.97 | +1.31 (+0.65 to +3.54) | 163,752 → 165,292 |
+
+**Warmed HotSpot comparison on the same Mac.** Use Zulu OpenJDK
+17.0.7+7 with `-Xss16m` and the same Release worker as above.
+Run `uv run python scripts/bench.py run awfy --full --engines jit,java-jit --overflow-checks on --runs 6 --warmups 30 --samples 11`.
+Alternate the two processes by case and round. KBC compilation took
+0.92 s in four processes with a cold artifact cache. All 14 hashes
+matched the three-way comparison. Setup took 1.61 s in total, excluded
+from the samples. All JIT routes were full-native. Load was 3.57 during
+the last round, without continuous sampling. Times in ms.
+
+| Case | JIT | HotSpot | Ratio of medians | Paired median (range) |
+| --- | ---: | ---: | ---: | ---: |
+| Sieve | 29.359 | 31.133 | 0.943 | 0.943 (0.933–0.977) |
+| Mandelbrot | 39.101 | 38.285 | 1.021 | 1.021 (1.016–1.036) |
+| NBody | 20.729 | 15.055 | 1.377 | 1.378 (1.375–1.390) |
+| Queens | 23.124 | 11.253 | 2.055 | 2.066 (2.037–2.080) |
+| Permute | 19.793 | 17.445 | 1.135 | 1.134 (1.117–1.141) |
+| List | 25.736 | 17.489 | 1.472 | 1.472 (1.468–1.477) |
+| Towers | 25.809 | 17.551 | 1.471 | 1.471 (1.467–1.478) |
+| Bounce | 21.195 | 10.956 | 1.935 | 1.938 (1.860–2.055) |
+| Storage | 106.870 | 18.375 | 5.816 | 5.836 (5.714–5.989) |
+| JSON | 137.838 | 55.854 | 2.468 | 2.467 (2.453–2.519) |
+| Richards | 42.373 | 73.416 | 0.577 | 0.577 (0.573–0.580) |
+| DeltaBlue | 22.744 | 10.649 | 2.136 | 2.140 (1.970–2.330) |
+| CD | 52.043 | 25.786 | 2.018 | 2.016 (1.974–2.055) |
+| Havlak | 153.925 | 31.097 | 4.950 | 4.985 (4.603–5.690) |
+
+The [scorecard](native-execution-architecture-design.md#scorecard)
+geometric means are 1.616× micro, 1.979× macro and 1.738× overall.
+All three exceed NA07 (1.30× / 1.80× / 1.50×). NA09 remains open.
+Using paired medians, six cases still exceed the intermediate 2×
+target. Storage and Havlak have the largest gaps. Recheck remaining
+allocation and traversal work after the value layout changes. CD and
+DeltaBlue crossed 2× in individual pairs.
+
+**VM screen.** Use the same W6 and current workers, four alternating
+pairs, one warmup and three checked samples per process. Load 3.22–5.13,
+peak RSS 56.59 → 55.94 MiB. Paired times fell on NBody (−0.72%,
+−1.17 to −0.22%), Storage (−4.11%, −4.70 to −3.36%), Towers (−5.38%,
+−6.60 to −4.92%) and DeltaBlue (−1.46%, −3.51 to −0.41%). An earlier
+four-pair screen before the last two JIT changes gave JSON −0.74%
+(−1.01 to −0.62%) and Havlak −3.93% (−4.49 to −3.28%) against W6.
+Do not attribute small shifts to individual VM paths.
+
+### Execution outside AWFY
+
+Compare the W6 tree to the combined changes. Use the
+[same build settings](#post-gc-comparisons) for the `embedding_jit` and
+`game_tick` examples, six balanced process pairs and no diagnostic
+counters. These controls cover active and retained code, Host handles
+and frame work. They do not isolate individual optimizations.
+
+- **Reload.** Use `--reload`, reversing the order inside alternate pairs
+  and balancing process order. Check the separate `--check` run. With
+  eleven samples per kernel, load 3.29–4.40, the fixed and live loops
+  changed −0.20% and +0.16%. Before replacement, closure entry and loop
+  times changed +0.73% and −0.25%. After replacement, these changes
+  were +0.48% and −2.28% for the old closure and +0.45% and −7.12%
+  for the new one. Current loops after a patch took about 2.60 instead
+  of 2.91 µs (−9.76 to −10.59%). Across 14 edit cycles per process,
+  preparation went from 337 to 327 µs (−3.88%, −8.23 to +4.38%)
+  and publication from 6.03 to 5.95 µs (−3.13%, −16.76 to +21.44%).
+  First-call and patch timings varied too much to infer an improvement.
+- **Frames.** Follow the [game tick oracle](../benchmarks/tools/game_tick.py)
+  with seed 271, one and eight actors, 128 players per actor. Check VM,
+  fixed, live JIT, issued and Host routes over 64 ticks against Python.
+  Check the four timed paths against Rust through tick 24,577, including
+  final state. After the first tick and 16,384 warmups, measure 8,192
+  ticks per process. Load 3.58–4.14. For one actor the live JIT P99
+  was 1.208 → 1.209 µs with −0.57% throughput. For eight, P99 went
+  8.729 → 9.313 µs (+4.78%) and throughput fell 5.17% (−8.57 to
+  −1.09%). The fixed, issued and Host routes changed −0.05%, +0.61%
+  and +1.79% in throughput at eight actors. All three ranges cross zero.
+  In 24 further balanced triples at eight actors (load 5.67–6.79), the
+  live JIT paired throughput change against W6 was +0.01% (−10.11 to
+  +8.75%, 12 slower) and P99 was +1.14% (−8.77 to +102.86%, 13 slower).
+  One process reached 17.67 µs P99. Against the intermediate build
+  before the recursive restriction and field barrier change, throughput
+  was −3.93% (19 slower). This loop has neither recursion nor optional
+  reference stores. Keep the variation visible when comparing builds.
+
+**Local checks.** Selected Runtime and SDK tests cover GC pressure,
+retained closures, traps, cancellation, reentry, materialization and
+publication with and without entry counters. Selected compiler tests
+cover SSA edits, origin checks and call planning. The AOT controls cover
+manifest rejection, caller roots and native cards across a quota failure
+and a tier change. Structure, formatting, workspace Clippy and diff checks
+passed. Actual Windows DLL execution, other target ABIs, full workspace
+tests and the remaining feature and backend matrix belong to CI.
 
 ### Java controls and attribution
 
@@ -2871,7 +3380,7 @@ Positive keys used 4,220→4,364 native bytes (3,584 both off), KBC
 verification .394→.392 ms, link including JIT 3.236→3.325 ms, JIT
 3.050→3.149 ms and RSS 45.48→45.43 MiB. Source compilation is unchanged.
 
-The [SDK tests](../crates/kagari/tests/compact_jit/fields.rs) verify
+The [SDK tests](../crates/kagari/tests/compact_jit/materialization.rs) verify
 identity and alias writes under GC, callback mutation exactly once,
 failure after the first publication at the array PC, ordinary observation
 and denied admission at the consumer PC. A static initializer trapped
@@ -2924,9 +3433,10 @@ at 11.56%. See [G6 reviews and local checks](#independent-g6-reviews-and-local-a
 for remaining CI coverage.
 
 The [server workload](native-execution-architecture-design.md#sustained-server-run)
-and AWFY supply controls. W3 and W5 can reuse these results later.
-Defer independent Native call, value carrier and scalar replacement
-work. Keep compressed references out of scope.
+and AWFY supply controls. W6 excluded independent Native call,
+value carrier and scalar replacement work. The
+[post-GC review](#post-gc-comparisons) resumed that work with W3 and
+W5. Compressed references remain out of scope.
 
 **Acceptance decision, 2026-12-25.** Keep all numerical G3 and G6
 targets on the original workloads. The ordinary 150 MiB graph uses

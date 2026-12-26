@@ -5,9 +5,7 @@ use std::sync::Arc;
 use crate::scalar::Scalar;
 
 use super::{
-    Arguments, IntoOperation, NativeFault, Operation, ResultEncoding,
-    carrier::{Output, Parameters},
-    signature,
+    Arguments, IntoOperation, NativeFault, Operation, ResultEncoding, carrier::Output, signature,
 };
 
 trait ScalarResult {
@@ -52,10 +50,9 @@ macro_rules! operation {
                 Operation::bound(
                     signature::<($($param,)*), R::Value>(),
                     Arc::new(move |cx, next| {
-                        let ($($arg,)*) = <($($param,)*) as Parameters>::decode(
-                            &mut Arguments::new(&cx, next),
-                        )?;
-                        self($($arg),*).finish().map(Output::encode)
+                        // No reference ordinals or intermediate result tuple.
+                        let _args = &mut Arguments::new(&cx, next);
+                        self($(_args.scalar::<$param>()?),*).finish().map(Output::encode)
                     }),
                     ResultEncoding::typed::<R::Value>(),
                 )

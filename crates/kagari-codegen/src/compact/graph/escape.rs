@@ -43,8 +43,7 @@ pub(super) fn constructor(op: &Op) -> Option<Constructor> {
 pub(super) fn has_candidates(body: &JitBody) -> bool {
     body.blocks
         .iter()
-        .flat_map(|b| &b.instructions)
-        .any(|op| Source::of(op).is_some())
+        .any(|b| (0..b.instructions.len()).any(|i| Source::of(&b.instructions, i).is_some()))
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +53,17 @@ enum Source {
 }
 
 impl Source {
-    fn of(op: &Op) -> Option<Self> {
+    fn of(ops: &[Op], i: usize) -> Option<Self> {
+        let op = &ops[i];
+        // Only a physical closure immediately before a partial call
+        // can move its retention test to the same admission branch.
+        if let [Op::Allocate(plan), Op::FrameFits { .. }, ..] = &ops[i..]
+            && plan.site.requires_host_check
+            && plan.site.args.deferred
+            && matches!(plan.site.kind, ConstructorKind::Closure(_))
+        {
+            return Some(Self::Constructor(plan.site));
+        }
         if let Op::ProductArray {
             layout,
             transfer: ProductTransfer::ReadRoot(dst),
@@ -93,6 +102,7 @@ fn product_fields(body: &JitBody, id: u32) -> Option<&[Component]> {
 struct Object {
     site: Source,
     stores: Vec<Point>,
+    view: Option<(Point, usize)>,
     at: Point,
     fields: BTreeMap<usize, Vec<(usize, usize, Transfer)>>,
     writes: BTreeSet<usize>,
@@ -201,6 +211,30 @@ impl Object {
                 if matches!(op, Some(Op::CopyRoot { .. })) {
                     continue;
                 }
+                if let Some(Op::Probe { call, .. }) = op
+                    && matches!(
+                        self.site,
+                        Source::Constructor(Constructor {
+                            kind: ConstructorKind::Struct | ConstructorKind::Tuple,
+                            ..
+                        })
+                    )
+                    && counts.0 == 0
+                {
+                    for (n, id) in call
+                        .args
+                        .deferred_roots(&body.ssa.operands)
+                        .iter()
+                        .enumerate()
+                    {
+                        // A single private input can reuse the outgoing
+                        // argument area. Keep aliases in ordinary storage.
+                        if aliases.contains(id) && self.view.replace(((b, i), n)).is_some() {
+                            return Ok(false);
+                        }
+                    }
+                    continue;
+                }
                 let Some(Op::Field {
                     receiver,
                     layout,
@@ -232,6 +266,14 @@ impl Object {
                 budget.spend(1, 128)?;
                 self.fields.entry(b).or_default().push((i, start, transfer));
             }
+        }
+        // Borrowing and capture checks both need the original producer
+        // on the residual arm. Never promote the object unconditionally.
+        if self.escapes.is_empty()
+            && (self.view.is_some()
+                || matches!(self.site, Source::Constructor(site) if site.requires_host_check))
+        {
+            return Ok(false);
         }
         Ok(self.stores.is_empty() || self.writes.is_empty())
     }
@@ -436,7 +478,7 @@ pub(super) fn replace(
             if active {
                 continue;
             }
-            let Some(site) = Source::of(op) else {
+            let Some(site) = Source::of(&block.instructions, i) else {
                 continue;
             };
             let mut object = Object {
@@ -446,6 +488,7 @@ pub(super) fn replace(
                 writes: BTreeSet::new(),
                 aliases: BTreeSet::from([site.dst()]),
                 stores: vec![],
+                view: None,
                 copies: vec![],
                 escapes: BTreeSet::new(),
             };

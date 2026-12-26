@@ -1,14 +1,8 @@
-use kagari::{
-    Engine, Executable, Result as KagariResult,
-    advanced::{AotBundle, AotPolicy, CancellationToken},
-    program::aot::{AotBackend, AotBuild},
-};
-use kagari_bytecode::artifact::CompactArtifact;
+use kagari::{Engine, Executable, Result as KagariResult};
 use kagari_runtime::compact::StringRoot;
 #[cfg(feature = "jit-dump")]
 use kagari_runtime::compact::jit::measure_invocation;
-use std::{collections::HashMap, env, error::Error, fs, num::NonZeroUsize, time::Instant};
-use tempfile::tempdir;
+use std::{collections::HashMap, env, error::Error, time::Instant};
 
 pub(super) fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args().skip(1);
@@ -41,7 +35,6 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     } else {
         include_str!("scalar.kgr")
     };
-    let c = CancellationToken::default();
     let vm = Engine::builder().with_stdlib().build()?;
     let jit = Engine::builder().with_stdlib().with_jit().build()?;
     let t = Instant::now();
@@ -53,33 +46,6 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     let t = Instant::now();
     let q = jit.load_bytes(&b)?;
     println!("jit_load {:?}", t.elapsed());
-    let t = Instant::now();
-    let art = CompactArtifact::from_bytes(&b, &c)?;
-    let build = AotBuild::prepare(
-        art,
-        AotBackend::Cranelift {
-            jobs: NonZeroUsize::MIN,
-        },
-        &c,
-    )?
-    .unwrap();
-    println!("aot_prepare {:?}", t.elapsed());
-    let tmp = tempdir()?;
-    let dir = tmp.path().join("bundle");
-    let t = Instant::now();
-    build.publish(&dir, &c)?;
-    println!("aot_produce {:?}", t.elapsed());
-    for file in fs::read_dir(&dir)? {
-        let file = file?;
-        println!("bundle {:?} {} B", file.file_name(), file.metadata()?.len());
-    }
-    let t = Instant::now();
-    // SAFETY: private fresh output generated above with these exact bytes.
-    let bundle = unsafe { AotBundle::load(&dir, &c) }?;
-    println!("aot_load {:?}", t.elapsed());
-    let t = Instant::now();
-    let r = vm.link_aot(bundle, AotPolicy::AllowFallback, &c)?;
-    println!("aot_link {:?}", t.elapsed());
     let names: Vec<_> = source
         .lines()
         .filter_map(|line| {
@@ -105,6 +71,23 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             let tail = if (round + 23) & 1 == 0 { 1.0 } else { 0.25 };
             let sum = f64::from(n / 2) * 1.25 + f64::from(n % 2) * tail;
             answers.insert(("powival", round), sum.to_bits());
+            // Compute all three add controls independently of the Script
+            // branches. One quarter overflow on a complete cycle.
+            let mut narrow = 0.0f64;
+            let mut wide = 0.0f64;
+            let mut pair = 0.0f64;
+            for i in 0..n {
+                let z = ((i & 511) * 73 + round + 23) & 511;
+                narrow += f64::from((i32::MAX - 511 + z).checked_add(128).unwrap_or(0));
+                let x = u64::MAX - 511 + z as u64;
+                let sum = x.checked_add(128).unwrap_or(0);
+                wide += ((sum >> 32) ^ (sum & 511)) as f64;
+                let (sum, carry) = x.overflowing_add(128);
+                pair += ((sum & 511) | (u64::from(carry) << 9)) as f64;
+            }
+            answers.insert(("checked", round), narrow.to_bits());
+            answers.insert(("wideadd", round), wide.to_bits());
+            answers.insert(("pairadd", round), pair.to_bits());
         }
     } else if suite == "migration" {
         for round in -2..11 {
@@ -113,7 +96,12 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             answers.insert(("nul", round), ((seed + n) as f64).to_bits());
         }
     }
-    for (mode, program) in [("vm", p), ("jit", q), ("aot", r)] {
+    for (mode, program) in [
+        ("vm", p),
+        ("jit", q),
+        #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+        ("aot", super::aot(&vm, &b)?),
+    ] {
         let mut actor = program.actor();
         let mut times = vec![vec![]; names.len()];
         let funcs = names
@@ -147,9 +135,9 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             (0, 0, 0),
                             "{name}"
                         );
-                    } else if suite.is_empty() && matches!(name, "sinval_lib" | "powival_lib") {
-                        // Only the installed VM and JIT can select sin directly.
-                        // Offline Std calls and the generic powi control use Native.
+                    } else if suite.is_empty() && matches!(case, "sinval" | "asinval" | "powival") {
+                        // Offline Std calls and the generic powi control
+                        // retain the checked provider, including in a wrapper.
                         let calls = if mode == "aot" || name == "powival_lib" {
                             n as usize
                         } else {
@@ -167,6 +155,9 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 #[cfg(not(feature = "jit-dump"))]
                 let v = actor.call(funcs[i], (n, corpus.unwrap_or(round + 23)))?;
                 let ns = t.elapsed().as_nanos();
+                if case == "asinval" {
+                    assert!(v.is_finite(), "{mode} {name} round {round}");
+                }
                 if round < 0 {
                     let counts = actor.take_backend_observation().unwrap();
                     println!(

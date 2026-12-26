@@ -100,6 +100,22 @@ impl Object {
         let Some((mut motion, dst)) = self.producer(body, original, at) else {
             return Ok(None);
         };
+        if self.view.is_some() && motion.bypass.is_none() {
+            return Ok(None);
+        }
+        let region = body.ssa.working.fragments.iter().find(|f| f.residual == at);
+        if site.requires_host_check {
+            let Op::FrameFits { pc, .. } = body.blocks[self.at.0].instructions[self.at.1 + 1]
+            else {
+                unreachable!()
+            };
+            if !self.fields.is_empty()
+                || motion.bypass.is_some()
+                || region.is_none_or(|f| f.call != pc)
+            {
+                return Ok(None);
+            }
+        }
         let mut erased = self.aliases.clone();
         erased.remove(&dst);
         let cleared = |id: u32| {
@@ -165,7 +181,6 @@ impl Object {
         }
         // All paths from a factory must reach either its original
         // physical call or the matching poll on the non-escaping exit.
-        let region = body.ssa.working.fragments.iter().find(|f| f.residual == at);
         let mut work = vec![motion.source.0];
         let mut visited = BTreeSet::new();
         let mut bypassed = false;
@@ -247,6 +262,31 @@ impl Motion {
         facts: &Analysis,
         edits: &mut Edits,
     ) -> Result<(), Error> {
+        if let Source::Constructor(site) = object.site
+            && site.requires_host_check
+        {
+            let Op::FrameFits { check_captures, .. } =
+                &mut body.blocks[object.at.0].instructions[object.at.1 + 1]
+            else {
+                unreachable!()
+            };
+            *check_captures = true;
+        }
+        if let Some(((b, i), n)) = object.view
+            && !facts.dominance.dominates(self.at, b)
+        {
+            let Op::Probe { view, .. } = &mut body.blocks[b].instructions[i] else {
+                unreachable!()
+            };
+            let Source::Constructor(site) = object.site else {
+                unreachable!()
+            };
+            if view.replace((n, site)).is_some() {
+                return Err(Error::unsupported(
+                    "multiple private inputs to one decision",
+                ));
+            }
+        }
         if self.bypass.is_some() {
             edits.replace.insert(self.source, vec![]);
         }
@@ -269,7 +309,13 @@ impl Motion {
             }
             edits.replace.insert((b, i), replacement);
         }
-        let (initial, mut create) = object.initial(body, edits)?;
+        // A fully deferred closure uses the original evaluated arguments
+        // on the residual arm. No local capture copies are needed.
+        let (initial, mut create) = if object.fields.is_empty() {
+            (vec![], vec![])
+        } else {
+            object.initial(body, edits)?
+        };
         create.extend(clear(edits, object.site.dst()));
         edits.replace.insert(object.at, create);
         for (&b, fields) in &object.fields {

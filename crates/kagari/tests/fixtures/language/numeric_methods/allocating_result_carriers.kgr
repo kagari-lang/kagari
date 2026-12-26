@@ -24,15 +24,15 @@ pub fn inspect(carriers: Carriers) -> bool {
     (
         match carriers.present {
             Some(n) => n == -9223372036854775807i64,
-            None => false
+            None => false,
         }
     ) &&
         (
-        match carriers.missing {
-            None => true,
-            Some(_) => false
-        }
-    ) &&
+            match carriers.missing {
+                None => true,
+                Some(_) => false,
+            }
+        ) &&
         narrow == -128i8 &&
         narrow_overflow &&
         wide == 18446744073709551614u64 &&
@@ -48,4 +48,22 @@ pub fn fail() -> bool {
 
 pub fn after() -> bool {
     inspect(main())
+}
+
+pub fn select(x: i32, y: i32, store: bool) -> i32 {
+    var calls = 0;
+    val fallback = || {
+        calls += 1;
+        17
+    };
+    val sum = x.checked_add(y);
+    val eager = sum.unwrap_or(fallback());
+    val joined = if store {
+        val slots = [sum];
+        slots[0]
+    } else {
+        x.checked_sub(y)
+    };
+    val lazy = joined.unwrap_or_else(fallback);
+    eager ^ lazy ^ calls
 }

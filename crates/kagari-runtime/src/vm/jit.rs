@@ -12,8 +12,7 @@ use std::{
     ffi::c_void,
     mem,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    ptr::{self, NonNull},
-    slice,
+    ptr, slice,
     sync::Arc,
 };
 #[cfg(feature = "jit-dump")]
@@ -36,7 +35,7 @@ use kagari_exec::{
         },
         representation::SlotBank,
     },
-    declarations::native::BufferMethod,
+    heap::ArrayKind,
     jit::{
         COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitTrap, JitTrapOrigin,
         JitVmCtx, PollSite,
@@ -56,13 +55,13 @@ use crate::{
         compiled::{CompiledCode, NativeEntry, NativeTier},
     },
     compact::jit::{BackendCounts, tier::View},
-    heap::GcSlot,
+    heap::{GcSlot, storage::SHORT_TEXT},
     native::binding::{INVALID_OFFSET, NativeFault, NativeInvoker},
 };
 
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, Location, Returned, Vm, aggregate::value::Components,
-    call::Reply, text::compare_utf8, valid_scalar,
+    call::Reply, valid_scalar,
 };
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
@@ -386,7 +385,11 @@ impl<'drive> Execution<'drive> {
             context.closure_image = lease.image_id();
             context.reserve = Some(reserve);
             context.repeat_ref = Some(repeat_ref);
-            context.native_leaf = Some(native_leaf);
+            context.new_buffer = Some(new_buffer);
+            context.unit_leaf = Some(unit_leaf);
+            if state.execution.shares_literals() {
+                context.short_text = SHORT_TEXT.as_ptr().cast();
+            }
         }
         context.finish = Some(direct::finish);
         if let Some(code) = bindings {
@@ -824,9 +827,9 @@ unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     // SAFETY: admission pins this image. Generated code proves storage
     // by type or excludes Host handles, including for captures. It
     // completes initialization before any transfer or safepoint.
-    let slot = leaf(state, |e| unsafe {
+    let slot = leaf(state, |e, ceiling| unsafe {
         e.heap
-            .reserve_native(request, e.image.image_id(), |address| {
+            .reserve_native(request, ceiling, e.image.image_id(), |address| {
                 e.image.code.native_target(address)
             })
     });
@@ -846,96 +849,63 @@ unsafe extern "C" fn repeat_ref(runtime: *mut c_void, value: *mut c_void, count:
     // excluded Host handles and supplied one transparent root-bank word.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     let element = unsafe { ptr::from_ref(&value).cast::<GcSlot>().read() };
-    leaf(state, |e| unsafe { e.heap.try_repeat_ref(element, count) })
+    leaf(state, |e, ceiling| unsafe {
+        e.heap.try_repeat_ref(element, count, ceiling)
+    })
 }
 
-/// A sealed same-image operation. Read the current window, which can
-/// be above the last published frame. No operation can collect.
-unsafe extern "C" fn native_leaf(
+/// The installed physical kind excludes products. Even an empty Buffer
+/// needs a fresh object and the ordinary heap admission.
+unsafe extern "C" fn new_buffer(runtime: *mut c_void, kind: ArrayKind, count: u64) -> *mut u8 {
+    // SAFETY: as for reserve. There are no incoming reference edges.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    leaf(state, |e, ceiling| {
+        e.heap.try_new_buffer(kind, count, ceiling)
+    })
+}
+
+/// A sealed same-image edit. The private window can be above the last
+/// published frame. The result records commitment, never a managed value.
+unsafe extern "C" fn unit_leaf(
     runtime: *mut c_void,
     slot: u32,
     roots: *const *mut c_void,
     args: *const u64,
     pending: usize,
-) -> *mut u8 {
+) -> i32 {
     // SAFETY: as for reserve. The pinned image owns this installed slot.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.leaves += 1);
-    leaf(state, |e| {
+    leaf(state, |e, _| {
         let linked = e.image.native_call(slot);
-        // Only installed slot moves borrow both argument windows. A
-        // CopyFrom takes no scalar arguments. Capture the success word
-        // before committing, including in a pending child.
-        let windows = || {
-            let [refs, scalars] = linked.argument_counts;
-            // SAFETY: the linked move roots its receiver and any other
-            // array until the operation completes without collecting.
-            unsafe {
-                let committed = NonNull::new(roots.read())?;
-                let refs = slice::from_raw_parts(roots.cast(), refs);
-                let scalars = if scalars == 0 {
-                    &[]
-                } else {
-                    slice::from_raw_parts(args, scalars)
-                };
-                Some((committed, refs, scalars))
-            }
+        let [refs, scalars] = linked.argument_counts;
+        // SAFETY: all three operations take a rooted receiver. CopyFrom
+        // and Guard take no scalars and can have a null scalar window.
+        let roots = unsafe { slice::from_raw_parts(roots.cast::<GcSlot>(), refs) };
+        let args = if scalars == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(args, scalars) }
         };
+        if roots[0].is_null() {
+            return None;
+        }
         match &linked.invoker {
-            NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
-                // SAFETY: the constructor takes a single staged u64.
-                e.heap
-                    .try_new_buffer(buffer.storage.physical(), unsafe { args.read() })
-            }
-            NativeInvoker::StringCompare => {
-                let layout = linked.result.ordering_leaf()?;
-                let roots = roots.cast::<GcSlot>();
-                // SAFETY: the sealed adapter takes exactly two rooted Strings.
-                // Both the bare and optional results are immediate.
-                let order = unsafe {
-                    let left = e.heap.string(roots.read()).ok()?;
-                    let right = e.heap.string(roots.add(1).read()).ok()?;
-                    // A second batch requires Runtime's ordinary call boundary.
-                    compare_utf8(left, right, || Err(())).ok()?
-                };
-                let (tag, bits) = layout.immediate(order);
-                GcSlot::inline_leaf(tag, bits)
-            }
             NativeInvoker::Guard(operation) => {
-                // SAFETY: this installed Unit operation takes one rooted
-                // Guard. Read it before committing an acquisition or release.
-                let (owner, committed) =
-                    unsafe { (roots.cast::<GcSlot>().read(), NonNull::new(roots.read())?) };
-                e.try_guard_leaf(owner, *operation, pending)?;
-                Some(committed.as_ptr().cast())
+                e.try_guard_leaf(roots[0], *operation, pending)?;
             }
             NativeInvoker::Buffer(buffer) => {
-                let (committed, refs, scalars) = windows()?;
-                // SAFETY: the installed move has no access outside these windows.
-                unsafe { buffer.move_slots(e.heap, refs, scalars) }.ok()?;
-                Some(committed.as_ptr().cast())
+                // SAFETY: the installed move has access only to these windows.
+                unsafe { buffer.move_slots(e.heap, roots, args) }.ok()?;
             }
             NativeInvoker::Array(array) => {
-                let (committed, refs, scalars) = windows()?;
                 // SAFETY: both complete tails have the installed element type.
-                unsafe { array.move_slots(e.heap, refs, scalars) }.ok()?;
-                Some(committed.as_ptr().cast())
+                unsafe { array.move_slots(e.heap, roots, args) }.ok()?;
             }
-            NativeInvoker::StringSlice(_) => {
-                // SAFETY: the checked receiver and both offsets remain in
-                // their original slots. The shared heap loan excludes GC.
-                let (source, start, end) = unsafe {
-                    let input = roots.cast::<GcSlot>().read();
-                    (e.heap.string(input).ok()?, args.read(), args.add(1).read())
-                };
-                let text = source.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)?;
-                let literal = e.shared_literal(text)?;
-                // Retain provenance over the entire immutable object.
-                Some(ptr::from_ref(literal).cast_mut().cast())
-            }
-            _ => None,
+            _ => return None,
         }
+        Some(1)
     })
 }
 
@@ -951,17 +921,19 @@ unsafe extern "C" fn measured_move(
     dst
 }
 
-fn leaf(
+fn leaf<T: Default>(
     state: &mut Invocation<'_, '_>,
-    run: impl FnOnce(&mut Execution<'_>) -> Option<*mut u8>,
-) -> *mut u8 {
-    let result = catch_unwind(AssertUnwindSafe(|| run(state.execution)));
+    run: impl FnOnce(&mut Execution<'_>, usize) -> Option<T>,
+) -> T {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        run(state.execution, state.banks.ceiling)
+    }));
     state.execution.heap.renew_leaf(&mut state.banks);
     match result {
-        Ok(slot) => slot.unwrap_or(ptr::null_mut()),
+        Ok(value) => value.unwrap_or_default(),
         Err(panic) => {
             state.stopped = Some(Stopped::Panic(panic));
-            ptr::null_mut()
+            T::default()
         }
     }
 }
@@ -1169,13 +1141,19 @@ mod tests {
                 let mut state = Invocation::new(execution.jit_banks(), execution);
                 assert!(state.banks.ceiling > 0);
                 let mut committed = 0u8;
-                let result = leaf(&mut state, |e| {
+                let result = leaf(&mut state, |e, _| {
                     e.heap.array_copy(parent, 0, parent, 1, 1).ok()?;
                     Some(ptr::from_mut(&mut committed))
                 });
                 assert_eq!(result, ptr::from_mut(&mut committed));
                 assert_eq!(state.banks.ceiling, 0);
-                assert!(state.execution.heap.try_repeat_ref(child, 2).is_none());
+                assert!(
+                    state
+                        .execution
+                        .heap
+                        .try_repeat_ref(child, 2, state.banks.ceiling)
+                        .is_none()
+                );
                 state.execution.heap.collect(&[parent]).unwrap();
                 assert_eq!(state.execution.heap.array_ref(parent, 1), Ok(child));
                 assert!(state.execution.jit_banks().ceiling > 0);

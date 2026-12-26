@@ -4,8 +4,8 @@ mod integer;
 #[cfg(test)]
 mod tests;
 
-use kagari_exec::numeric_exec::{method::UnaryMath, payload::operation::FloatType};
-use kagari_runtime::native::bundled::{CompactBinding, NativeModule};
+use kagari_exec::abi::leaf;
+use kagari_runtime::native::bundled::NativeModule;
 
 fn powf_f32(base: f32, exponent: f32) -> f32 {
     if exponent == 0.0 || base == 1.0 {
@@ -95,16 +95,15 @@ float_policies!(f64, log_f64, lerp_f64);
 macro_rules! bind_float_math {
     ($m:ident, $float:ident, $width:ident, $powf:path, $powi:path, $log:path, $lerp:path) => {{
         let header = concat!("impl FloatMath for ", stringify!($float));
-        let leaf = |op| CompactBinding::unary_math(FloatType::$width, op);
-        $m.method(header, "sin", leaf(UnaryMath::Sin));
-        $m.method(header, "cos", leaf(UnaryMath::Cos));
-        $m.method(header, "tan", leaf(UnaryMath::Tan));
-        $m.method(header, "asin", $float::asin);
+        $m.method(header, "sin", &leaf::$width::SIN);
+        $m.method(header, "cos", &leaf::$width::COS);
+        $m.method(header, "tan", &leaf::$width::TAN);
+        $m.method(header, "asin", &leaf::$width::ASIN);
         $m.method(header, "acos", $float::acos);
         $m.method(header, "atan", $float::atan);
         $m.method(header, "exp", $float::exp);
         $m.method(header, "ln", $float::ln);
-        $m.method(header, "atan2", $float::atan2);
+        $m.method(header, "atan2", &leaf::$width::ATAN2);
         $m.method(header, "powf", $powf);
         $m.method(header, "powi", $powi);
         $m.method(header, "log2", $float::log2);
@@ -131,6 +130,6 @@ macro_rules! bind_float_math {
 pub(crate) fn register(m: &mut NativeModule) {
     m.function("gcd", integer::gcd);
     m.function("lcm", integer::lcm);
-    bind_float_math!(m, f32, F32, powf_f32, powi_f32, log_f32, lerp_f32);
-    bind_float_math!(m, f64, F64, powf_f64, powi_f64, log_f64, lerp_f64);
+    bind_float_math!(m, f32, single, powf_f32, powi_f32, log_f32, lerp_f32);
+    bind_float_math!(m, f64, double, powf_f64, powi_f64, log_f64, lerp_f64);
 }

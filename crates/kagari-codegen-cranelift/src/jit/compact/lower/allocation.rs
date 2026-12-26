@@ -110,7 +110,17 @@ impl BodyLowering<'_> {
         let ready = self.builder.create_block();
         self.builder.append_block_param(ready, self.pointer);
         if let Some(layout) = plan.layout.bitmap {
-            self.take_bit(layout, ready, miss);
+            let slow = self.miss_block();
+            if matches!(plan.site.kind, ConstructorKind::Closure(_)) {
+                // The linked header names the definition. Only the actor
+                // knows whether its binding still selects this image.
+                let tag = (plan.layout.header >> (heap::TAG * 8)) as u16;
+                let tag = self.builder.ins().iconst(types::I32, i64::from(tag));
+                let active = self.current_closure_tag(tag, slow);
+                self.require(active, slow);
+            }
+            self.take_bit(layout, ready, slow, miss);
+            self.enter_local(slow);
         }
         let sig = abi::import_callback(
             self.module,
@@ -130,8 +140,7 @@ impl BodyLowering<'_> {
         self.builder.block_params(ready)[0]
     }
 
-    fn take_bit(&mut self, layout: BitmapSlot, ready: Block, miss: Block) {
-        let slow = self.miss_block();
+    fn take_bit(&mut self, layout: BitmapSlot, ready: Block, slow: Block, miss: Block) {
         let flags = MemFlagsData::trusted();
         let heap = self.header_word(self.runtime, offset_of!(JitBanks, heap));
         let free = self.header_word(heap, usize::from(layout.free));
@@ -174,6 +183,5 @@ impl BodyLowering<'_> {
                 .store(flags, count, self.runtime, i32::from(index));
         }
         self.builder.ins().jump(ready, &[slot.into()]);
-        self.enter_local(slow);
     }
 }

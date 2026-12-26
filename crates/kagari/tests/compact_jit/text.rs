@@ -4,9 +4,10 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_exec::heap::TEXT_BATCH_BYTES;
 use kagari_runtime::{
-    compact::{RuntimeLimits, StringRoot},
+    compact::{RuntimeLimits, StringRoot, gc_stress::Schedule},
     error::RuntimeErrorKind,
 };
+use std::num::NonZeroU64;
 
 #[test]
 fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites() {
@@ -24,7 +25,14 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     assert_eq!(actor.string(&first).unwrap(), "a");
     // Even an empty range must start on a boundary. A high offset cannot
     // alias the one-byte literal through a narrowing conversion.
-    for range in [(2, 2), (1u64 << 32, (1u64 << 32) + 1)] {
+    for range in [
+        (2, 2),
+        (1, 2),
+        (7, 1),
+        (8, 9),
+        (u64::MAX, 0),
+        (1u64 << 32, (1u64 << 32) + 1),
+    ] {
         let Err(error) = actor.call_with_cancel(slice, range, &cancel) else {
             panic!("an invalid byte range reached a shared literal");
         };
@@ -36,7 +44,11 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     let owned = actor.call_with_cancel(slice, (1, 7), &cancel).unwrap();
     assert_eq!(actor.string(&owned).unwrap(), "é🙂");
     assert_eq!(actor.string(&first).unwrap(), "a");
-    assert_eq!(actor.jit_entries(), 5);
+    for offset in [1, 8] {
+        let part = actor.call(slice, (offset, offset)).unwrap();
+        assert_eq!(actor.string(&part).unwrap(), "");
+    }
+    assert_eq!(actor.jit_entries(), 11);
 
     let boundary = program.bind::<(StringRoot, u64), bool>("boundary").unwrap();
     for at in [0, 1, 2, 3, 5, 6, 7, 1 << 32, u64::MAX] {
@@ -52,7 +64,7 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     assert!(actor.call(affixes, (&owned, &empty)).unwrap());
     assert!(!actor.call(affixes, (&empty, &owned)).unwrap());
     assert!(actor.call(affixes, (&owned, &owned)).unwrap());
-    assert_eq!(actor.jit_entries(), 18);
+    assert_eq!(actor.jit_entries(), 24);
 
     let mut bounded = program.runtime(RuntimeLimits {
         max_heap_bytes: 0,
@@ -72,8 +84,11 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     let prefix = "a".repeat(TEXT_BATCH_BYTES - 1);
     let low = actor.root_string(&format!("{prefix}é"), &cancel).unwrap();
     let high = actor.root_string(&format!("{prefix}ê"), &cancel).unwrap();
+    let embedded = actor.root_string("a\0", &cancel).unwrap();
     let before = actor.jit_entries();
     for (args, expected) in [
+        ((&empty, &first), 13),
+        ((&embedded, &first), 31),
         ((&first, &owned), 13),
         ((&owned, &first), 31),
         ((&first, &first), 22),
@@ -84,7 +99,7 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
             expected
         );
     }
-    assert_eq!(actor.jit_entries() - before, 4);
+    assert_eq!(actor.jit_entries() - before, 6);
 
     // Two rooted eight-byte inputs fill the heap. Both cmp and
     // partial_cmp must still succeed with immediate results.
@@ -108,6 +123,15 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         22
     );
     assert_eq!(tight.jit_entries(), 3);
+
+    // The first argument must stay rooted when the pending second
+    // child replays a bounded slice and collects before returning.
+    let edges = program.bind::<(), i32>("compare_edges").unwrap();
+    assert_eq!(actor.call(edges, ()).unwrap(), 13);
+    drop(a);
+    tight.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    assert_eq!(tight.call(edges, ()).unwrap(), 13);
+    assert!(tight.gc_stress_statistics().unwrap().completed >= 2);
 }
 
 #[test]

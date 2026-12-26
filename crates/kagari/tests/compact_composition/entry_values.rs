@@ -2,8 +2,14 @@
 use super::{build, covered, engines, input, load, standard, stripped_route};
 use kagari::engine::source::SourceSession;
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::native::jit;
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::{InstalledOp, Intrinsic, JitInstruction},
+    numeric_exec::method::NumericMethod,
+};
 use kagari_runtime::{
-    compact::{DriveStatus, RuntimeLimits},
+    compact::{CompactProviders, DriveStatus, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use rstest::rstest;
@@ -43,6 +49,39 @@ fn float_math_keeps_selected_leaf_widths_and_general_calls() {
     let session = SourceSession::standard(None, &cancel).unwrap();
     let image = build(&session, &format!("memory://{path}"), &input(path));
     let bytes = image.to_bytes(&cancel).unwrap();
+    // The same Core installation can lower abs offline but must retain
+    // the import for is_finite alongside the two optional Std imports.
+    let product = image.program();
+    let id = FunctionRef::new(
+        product
+            .program()
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some("inverse"))
+            .unwrap(),
+    );
+    let mut body = jit::project(product, id, &cancel).unwrap();
+    let core = CompactProviders::core(&cancel).unwrap();
+    assert!(
+        core.specialize_core_body(product, id, &mut body, &cancel)
+            .unwrap()
+    );
+    let mut calls = 0;
+    let mut primitives = Vec::new();
+    for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+        match op {
+            JitInstruction::Primitive { kind, .. } => primitives.push(kind),
+            JitInstruction::Call(_) => calls += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(calls, 3);
+    assert!(matches!(
+        primitives.as_slice(),
+        [InstalledOp::Intrinsic(Intrinsic::Numeric(
+            NumericMethod::Abs(_)
+        ))]
+    ));
     let mut fresh = Some(image.into_parts().0);
     for (engine, jit) in engines(|| standard(&cancel)) {
         for product in fresh.take().into_iter().chain([load(&bytes, &cancel)]) {
@@ -62,9 +101,18 @@ fn float_math_keeps_selected_leaf_widths_and_general_calls() {
             assert!((tan - 0.75f64.tan()).abs() < 1e-14);
             let (sin, cos, tan) = actor.call(angles, (f32::INFINITY, f64::NAN)).unwrap();
             assert!(sin.is_nan() && cos.is_nan() && tan.is_nan());
+            let inverse = linked
+                .bind::<(f64, f64, f32), (f64, f32, bool)>("inverse")
+                .unwrap();
+            let (angle, arc, finite) = actor.call(inverse, (2.0, -1.0, -0.0)).unwrap();
+            assert!((angle - 2.0f64.atan2(-1.0)).abs() < 1e-14);
+            assert_eq!(arc.to_bits(), (-0.0f32).to_bits());
+            assert!(finite);
+            let (angle, arc, finite) = actor.call(inverse, (0.0, f64::NAN, 2.0)).unwrap();
+            assert!(angle.is_nan() && arc.is_nan() && !finite);
             let seen = actor.take_backend_observation().unwrap();
-            assert_eq!(seen.interpreted, if jit { 0 } else { 2 });
-            assert_eq!(seen.jit, if jit { 2 } else { 0 });
+            assert_eq!(seen.interpreted, if jit { 0 } else { 4 });
+            assert_eq!(seen.jit, if jit { 4 } else { 0 });
             stripped_route(path, jit, seen.jit > 0);
         }
     }
@@ -81,11 +129,23 @@ fn live_numeric_results_survive_collection_and_trap_cleanup() {
     for (engine, jit) in engines(|| standard(&cancel)) {
         let linked = engine.link(load(&bytes, &cancel), &cancel).unwrap();
         let fail = linked.bind::<(), bool>("fail").unwrap();
+        let select = linked.bind::<(i32, i32, bool), i32>("select").unwrap();
         let after = linked.bind::<(), bool>("after").unwrap();
         let mut actor = linked.runtime(RuntimeLimits {
             max_heap_bytes: 4096,
             ..Default::default()
         });
+        for (x, y) in [(0i32, 0), (i32::MIN, 1), (i32::MAX, 1), (-11, -7)] {
+            let sum = x.checked_add(y);
+            for store in [true, false] {
+                let joined = if store { sum } else { x.checked_sub(y) };
+                let calls = 1 + i32::from(joined.is_none());
+                assert_eq!(
+                    actor.call(select, (x, y, store)).unwrap(),
+                    sum.unwrap_or(17) ^ joined.unwrap_or(17) ^ calls
+                );
+            }
+        }
         for _ in 0..64 {
             let error = actor.call(fail, ()).unwrap_err();
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);

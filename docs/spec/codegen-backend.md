@@ -219,9 +219,13 @@ an independent verifier seal before opening the DLL.
 
 After admitting the exact receiver, carrier and index, commit the write
 and its metadata before any possible exit. The [physical access](../../crates/kagari-codegen/src/compact/physical/access.rs)
-owns this sequence across direct field, array and Buffer writes. A
-fresh initializer without an intervening safepoint and a physical
-scalar store cannot introduce such an edge into an old object.
+owns this sequence across direct field, array and Buffer writes. Fresh
+initialization without an intervening safepoint, physical scalar stores
+and a [proven reference-free immediate](../../crates/kagari-codegen/src/compact/physical/memory.rs)
+cannot introduce a heap or literal edge into an old object. Such a
+field store can omit the post-write barrier. This fact belongs to the
+stored SSA value. It never exempts the destination or clears a previous
+record. A join with a possible object still needs the barrier.
 
 Use the [shared header](../../crates/kagari-exec/src/heap.rs). For each
 old, individually allocated reference array write, set the card at

@@ -4,7 +4,7 @@ use super::{ArrayBounds, Interval, OverflowCheck, Solver, Tag, state::State};
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{
-        EnumOp, FieldShape, InstalledOp, Intrinsic, JitInstruction as Op, ScalarCondition,
+        EnumOp, FieldShape, InstalledOp, Intrinsic, JitInstruction as Op, JitSlot, ScalarCondition,
         ScalarOperand as Operand, ScalarTerminator as Term, TagStorage, Transfer,
     },
     numeric_exec::payload::{
@@ -208,7 +208,8 @@ impl Solver<'_> {
                 }
             }
             Op::Primitive {
-                kind: InstalledOp::Intrinsic(Intrinsic::Length, dst),
+                kind: InstalledOp::Intrinsic(Intrinsic::Length),
+                result: JitSlot::Scalar(dst),
                 args,
                 ..
             } => {
@@ -219,7 +220,7 @@ impl Solver<'_> {
                     state.equal(dst, owner, 0);
                 }
             }
-            Op::Primitive { pc, kind, args } if kind.indexed() => {
+            Op::Primitive { pc, kind, args, .. } if kind.indexed() => {
                 let inputs = &self.body.ssa.operands;
                 if let Some(&owner) = args.deferred_roots(inputs).first()
                     && args.scalars.count != 0

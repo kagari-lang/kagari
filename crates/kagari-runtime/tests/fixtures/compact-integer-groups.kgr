@@ -1,0 +1,13 @@
+use core::option::{Some, None};
+
+pub fn flag(x: i64, y: i64) -> bool {
+    val (_, overflow) = x.overflowing_add(y);
+    overflow
+}
+
+pub fn present(x: i64, y: i64) -> bool {
+    match x.checked_add(y) {
+        Some(_) => true,
+        None => false,
+    }
+}

@@ -59,7 +59,7 @@ pub(in crate::compact::graph) fn relocate(op: &mut Op, base: usize, first: u32) 
         | Op::ArrayRepeat { pc, .. }
         | Op::Concat { pc, .. }
         | Op::Enum { pc, .. } => *pc += base,
-        Op::Direct(site) => site.pc += base,
+        Op::Direct(site) | Op::Probe { call: site, .. } => site.pc += base,
         Op::Call(site) => site.pc += base as u32,
         Op::Dispatch(group) => {
             group.call.pc += base as u32;
@@ -82,7 +82,7 @@ pub(in crate::compact::graph) fn relocate(op: &mut Op, base: usize, first: u32) 
     }
     let snapshot = match op {
         Op::Call(site) => &mut site.args.scalars,
-        Op::Direct(site) => &mut site.args.scalars,
+        Op::Direct(site) | Op::Probe { call: site, .. } => &mut site.args.scalars,
         Op::Dispatch(group) => &mut group.call.args.scalars,
         Op::Primitive { args, .. } | Op::Concat { args, .. } => &mut args.scalars,
         Op::Allocate(plan) => &mut plan.site.args.scalars,
@@ -334,6 +334,7 @@ pub(super) fn apply(
             pc: site.pc,
             dst,
             need: *need,
+            check_captures: false,
         };
         entry.terminator = Term::Branch {
             condition: ScalarCondition::Truthy(dst),

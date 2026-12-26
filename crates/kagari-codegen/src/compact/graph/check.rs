@@ -414,7 +414,7 @@ pub(super) fn verify(
                     }
                     _ => {}
                 },
-                Op::Direct(call) => signature(body, call, input, budget)?,
+                Op::Direct(call) | Op::Probe { call, .. } => signature(body, call, input, budget)?,
                 Op::Dispatch(group) => {
                     for arm in &group.arms {
                         // A private placement can normalize an empty

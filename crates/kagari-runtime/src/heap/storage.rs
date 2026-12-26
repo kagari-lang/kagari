@@ -255,9 +255,9 @@ impl GcHeap {
         Some(AllocationLayout {
             request: request.encode()?,
             header: bits,
-            bitmap: match closure {
-                Some(_) => None,
-                None => Self::bitmap(class),
+            bitmap: match tail {
+                NativeTail::Closure(_, 0) => None,
+                _ => Self::bitmap(class),
             },
         })
     }
@@ -272,13 +272,14 @@ impl GcHeap {
     pub(crate) unsafe fn reserve_native(
         &mut self,
         request: usize,
+        ceiling: usize,
         image: u64,
         resolve: impl FnOnce(BodyIndex) -> Option<(Arc<CodeLease>, BodyIndex)>,
     ) -> Option<*mut u8> {
         let slot = if request < SLOT_SIZES.len() {
-            self.reserve_existing(request)
+            self.reserve_existing(request, ceiling)
         } else {
-            self.reserve_closure(request, image, resolve)
+            self.reserve_closure(request, ceiling, image, resolve)
         };
         slot.map(GcPtr::uninitialized)
     }
@@ -288,6 +289,7 @@ impl GcHeap {
     fn reserve_closure(
         &mut self,
         request: usize,
+        ceiling: usize,
         image: u64,
         resolve: impl FnOnce(BodyIndex) -> Option<(Arc<CodeLease>, BodyIndex)>,
     ) -> Option<GcPtr> {
@@ -296,7 +298,7 @@ impl GcHeap {
         let tag = owner.body(body)?.closure_tag();
         if let Some(selected) = self.callables.selection(tag) {
             return if selected == image {
-                self.reserve_existing(class)
+                self.reserve_existing(class, ceiling)
             } else {
                 None
             };
@@ -306,7 +308,7 @@ impl GcHeap {
         if owner.image_id() != image || !self.callables.has_space(tag) {
             return None;
         }
-        let ptr = self.reserve_existing(class)?;
+        let ptr = self.reserve_existing(class, ceiling)?;
         // Give the weak key a valid empty Fields header even if the
         // registration panics. The generated caller fills its real layout.
         let empty = ObjHeader {
@@ -498,10 +500,9 @@ impl GcSlot {
         }))
     }
 
-    /// Immediate result for the noncollecting Native leaf ABI. This word
-    /// occupies a root slot and must never be dereferenced.
-    pub(crate) fn inline_leaf(tag: u16, bits: Option<u64>) -> Option<*mut u8> {
-        Some(Self::inline_enum(tag, bits)?.0.raw.cast())
+    /// An immediate root embedded in generated code, never dereferenced.
+    pub(crate) fn inline_word(tag: u16, bits: Option<u64>) -> Option<usize> {
+        Some(Self::inline_enum(tag, bits)?.0.raw.addr())
     }
 
     pub(crate) fn is_inline(self) -> bool {
@@ -1047,13 +1048,15 @@ pub(crate) struct ShortLiteral {
     byte: u8,
 }
 
-const _: () = assert!(offset_of!(ShortLiteral, byte) == HEADER_SIZE);
+const _: () = {
+    assert!(offset_of!(ShortLiteral, byte) == HEADER_SIZE);
+    assert!(size_of::<ShortLiteral>() == heap::SHORT_LITERAL_STRIDE);
+};
 
-static EMPTY_TEXT: ShortLiteral = ShortLiteral::new(0, 0);
-static SINGLE_BYTE: [ShortLiteral; 128] = {
-    let mut entries = [const { ShortLiteral::new(0, 1) }; 128];
+pub(crate) static SHORT_TEXT: [ShortLiteral; heap::EMPTY_LITERAL + 1] = {
+    let mut entries = [const { ShortLiteral::new(0, 0) }; heap::EMPTY_LITERAL + 1];
     let mut i = 0;
-    while i < entries.len() {
+    while i < heap::EMPTY_LITERAL {
         entries[i] = ShortLiteral::new(i as u8, 1);
         i += 1;
     }
@@ -1076,13 +1079,13 @@ impl ShortLiteral {
     #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn owns(ptr: GcPtr) -> bool {
         let slot = GcSlot::from_ptr(ptr);
-        EMPTY_TEXT.slot() == slot || SINGLE_BYTE.iter().any(|literal| literal.slot() == slot)
+        SHORT_TEXT.iter().any(|literal| literal.slot() == slot)
     }
 
     pub(crate) fn lookup(text: &str) -> Option<&'static Self> {
         match text.as_bytes() {
-            [] => Some(&EMPTY_TEXT),
-            [byte] => SINGLE_BYTE.get(usize::from(*byte)),
+            [] => Some(&SHORT_TEXT[heap::EMPTY_LITERAL]),
+            [byte] => Some(&SHORT_TEXT[usize::from(*byte)]),
             _ => None,
         }
     }

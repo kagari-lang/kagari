@@ -111,7 +111,7 @@ impl Poll {
 /// have no independent fault or recovery PC.
 pub fn origin(op: &JitInstruction) -> Option<usize> {
     Some(match op {
-        JitInstruction::Direct(site) => site.pc,
+        JitInstruction::Direct(site) | JitInstruction::Probe { call: site, .. } => site.pc,
         JitInstruction::Dispatch(group) => group.call.pc as usize,
         JitInstruction::Call(site) => site.pc as usize,
         JitInstruction::Poll { pc } => *pc,
@@ -232,6 +232,12 @@ fn footprint(body: &JitBody) -> (usize, usize) {
                 }
                 JitInstruction::Allocate(site) => size_of_val(&**site),
                 JitInstruction::Direct(call) => size_of_val(&**call),
+                JitInstruction::Probe { call, view } => {
+                    if let Some((_, site)) = view {
+                        units += usize::from(site.args.scalars.count);
+                    }
+                    size_of_val(&**call)
+                }
                 JitInstruction::Dispatch(group) => {
                     units += group.arms.len();
                     size_of_val(&**group) + size_of_val(&*group.arms)
@@ -299,7 +305,9 @@ impl<'a> Graph<'a> {
                     || body.blocks.iter().flat_map(|b| &b.instructions).any(|op| {
                         matches!(
                             op,
-                            JitInstruction::FrameFits { .. } | JitInstruction::ReleaseWindow
+                            JitInstruction::FrameFits { .. }
+                                | JitInstruction::Probe { .. }
+                                | JitInstruction::ReleaseWindow
                         )
                     })
                 {

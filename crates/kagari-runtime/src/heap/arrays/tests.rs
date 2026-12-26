@@ -504,11 +504,17 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
         let small = ArrayInit::RepeatRef(source, 3);
         heap.init_array(small, admit).unwrap();
         let charged = heap.live_bytes() - baseline;
-        assert!(heap.try_repeat_ref(source, 3).is_some());
+        assert!(
+            heap.try_repeat_ref(source, 3, heap.reservation_ceiling())
+                .is_some()
+        );
         let before = heap.live_bytes();
         assert_eq!(before, baseline + 2 * charged);
         heap.collect_after_next_allocation();
-        assert!(heap.try_repeat_ref(source, 3).is_none());
+        assert!(
+            heap.try_repeat_ref(source, 3, heap.reservation_ceiling())
+                .is_none()
+        );
         assert_eq!(heap.live_bytes(), before);
         heap.collect(&[source]).unwrap();
         assert_eq!(heap.live_bytes(), baseline);

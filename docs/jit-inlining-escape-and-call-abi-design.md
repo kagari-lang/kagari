@@ -8,10 +8,10 @@ of current recovery support.
 
 ## JI1. Keep closure dispatch independent of expansion budget
 
-### Confirmed failure
+### Reproduction before JI1
 
 [Closure planning](../crates/kagari-bytecode/src/native/jit/dispatch.rs#L337)
-shares eight direct arms across a caller. In
+shared eight direct arms across a caller. In
 [DeltaBlue](../benchmarks/suites/awfy/macro/deltablue.kgr),
 `Constraint::variables` invokes the same `action` argument at five sites.
 PCs 3, 13, 29 and 32 each consume two arms. PC 35, `action(offset)`, gets
@@ -29,11 +29,25 @@ of that action.
 These controls isolate dependence on unrelated site placement. They do
 not establish a speedup for a proposed dispatch implementation.
 
-### Proposed change
+### Decision on the W6 collector
 
-Share only static candidate information for compatible sites. Charge
-the actual emitted arms to the existing growth budget. Preserve the
-physical route even when no arm fits. Do not raise the caller limit.
+[Projection](../crates/kagari-bytecode/src/native/jit/dispatch.rs) charges
+up to eight static predictions per caller. Under pressure it remembers
+the chosen targets for a receiver SSA ID. Repeated calls have the same
+input definition, signature and candidate set. Their PC, physical placement
+and result may differ. Construct each site's arms from that site's verified
+call. Charge each occurrence to both the
+[graph](../crates/kagari-codegen/src/compact/graph.rs#L241) and
+[tier](../crates/kagari-runtime/src/compact/jit/tier.rs#L134) work budgets.
+Remove the unused input-origin flag. No cache survives projection.
+
+As in [OpenJDK 21+35 C2](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/callGenerator.cpp#L747-L780),
+keep a checked receiver and a complete miss. Kagari derives candidates
+statically and can reuse its existing framed call at each hit.
+The [paired results](native-runtime-workloads-plan.md#post-gc-comparisons)
+remove the observed cliff without an indirect framed ABI. A separate,
+unrelated receiver can still exhaust the prediction budget. Indirect
+leaf selection and ordinary Runtime fallback remain necessary.
 
 Follow the [dynamic closure contract](spec/jit.md#runtime-abi-and-safepoints).
 Resolve the rooted receiver on **every call**. Two instances with the same
@@ -47,7 +61,7 @@ directory.
   when the same definition and all consumed dependencies are proven.
   Preserve this direct path for old closures.
 - A call that can publish also needs the actor binding's current image.
-  Investigate using the existing framed handoff for an indirect target.
+  Use the existing framed handoff on a match.
   Copy and root its capture prefix. Preserve staged user arguments and
   require full frame and bank capacity. If overlap cannot be handled
   safely or selection differs, fall back before effects under the
@@ -115,28 +129,59 @@ their expansions. The final expansion at PC 2 is `is_in_voxel`. The
 experiment did not test repeated scalar replacement. It gives no evidence
 that a fixed number of extra passes would remove the consuming uses.
 
-### Proposed change and acceptance
+### Sharing a recursive decision on W6
 
-For ordinary values use [the shared result model](value-layout-design.md#one-value-across-native-and-script).
-A private tag and payload may be consumed directly. A CD vector is an
-ordinary shared object. Passing its fields through a real call requires
-a separate identity proof even if they fit a scalar group.
+The new trace reproduces both rejection rounds above. The eight terminal
+factories need a conditional consumer. Its total decision alone costs 198
+growth units across 39 blocks. After the twelve factories and one fragment
+only 123 of 256 remain. Expanding the decision eight times is not viable.
+Relaxing the live-root condition still changes no final use. Keep the
+checks, including the four diagonal `StaticRoot` barriers. In
+`Motion::find_intersection` the first pass drops from seven frame failures
+to four under that relaxation. Two physical consumers at words 39 and
+158 and subsequent retries still leave the same seven outer expansions.
+Do not add a fixed-point pass.
 
-Use the existing [W5 analysis](native-runtime-workloads-plan.md#w5-materialize-escaping-keys-once),
-[prefix expansion](../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
-and [allocation sinking](../crates/kagari-codegen/src/compact/graph/escape/sink.rs).
-As in the Graal 24.1.2 comparison in W5, track where an identity first
-becomes observable. Kagari must retain a physical recovery path. Identify
-why the existing proof fails for the residual consumer before changing
-budgets, adding another pass or specializing a recursive signature.
-Revisit affected producers only if new facts can change the outcome.
+Use [W5](native-runtime-workloads-plan.md#w5-materialize-escaping-keys-once)
+to delay a factory to its first escape. Keep a selected, read-only machine
+leaf when a second copy would exhaust expansion. The
+[graph](../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
+charges the complete speculative decision against the ordinary per-body
+limit even when the leaf is shared. Keep a shared call only for a
+recursive edge with an actual sunk input after retry. Record whether
+any original block has a single self-call while building the existing
+call graph. If so, decline sharing throughout that body. In a chain,
+almost every level may repeat the decision. When every recursive
+block has siblings, each completed expansion creates multiple children
+and a finite tree must have multiple leaves. Other exits can still
+reach a leaf after accepting the input. This is a profitability rule,
+never a safety proof. Caller pressure and the size of cold arms both
+failed to predict this cost in [independent controls](native-runtime-workloads-plan.md#ji2-and-w5-guarded-factories).
 
-Keep identity comparison, mutation, aliasing, Host retention, exception order,
-collection roots and reload dependencies intact. Never move an observable
-allocation across a fault or effect without a proof. Test a rejected voxel
-and a successful insertion that must preserve the same object. Check
-`Motion::find_intersection` separately. Count surviving calls, allocations
-and bytes after the final retry, plus analysis time and generated size.
+The [alias analysis](../crates/kagari-codegen/src/compact/graph/escape.rs)
+admits a single root-free, unmodified struct or tuple from a verified
+factory at one argument position. Captures, mapped storage, Host checks
+and repeated aliases retain ordinary storage. Verify the
+[relocated operands](../crates/kagari-codegen/src/compact/graph/check/origins.rs)
+and callee independently of the selection heuristic. The decision can
+observe fields only, so the [existing outgoing slot](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
+can hold them until return. The prefix cannot publish the address or
+require a heap header. No object, GC map, root bank or recovery mode is
+added. The machine edge retains stack and patch dependencies. See the
+[contract](spec/jit.md#non-collecting-reservation) and
+[regressions](../crates/kagari/tests/compact_jit/materialization.rs).
+
+Graal 24.1.2 [places materializations before fixed uses](https://github.com/oracle/graal/blob/graal-24.1.2/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeClosure.java#L259-L298).
+[.NET 9](https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/jit/objectalloc.cpp#L137-L197)
+connects local aliases before stack allocation. [Go 1.24](https://github.com/golang/go/blob/go1.24.0/src/cmd/compile/internal/escape/escape.go#L20-L42)
+rules out pointers surviving their storage. Kagari already has exact SSA
+arguments and a residual call. Use the outgoing slot as a temporary
+field view only. Cranelift 0.139.1 sizes the explicit stack slot before
+code emission. [OpenJDK 21u](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/opto/bytecodeInfo.cpp#L409-L447)
+checks caller growth and recursive depth. Without its execution profiles,
+Kagari cannot assume cheap failure or predict acceptance. Keep the
+[negative controls](native-runtime-workloads-plan.md#ji2-and-w5-guarded-factories)
+beside the measured gains.
 
 A source control passed coordinates separately and materialized a vector
 after the voxel test. It removed 1,293,431 allocations and reduced time
@@ -160,33 +205,51 @@ adds 79.688 MB. With one Random per tree and one Storage object this equals
 the measured 346,432,016 bytes. Padding counts toward pressure. Its byte
 count says nothing about actual stores or elapsed time.
 
-| Investigation | Evidence needed before changing code |
-| --- | --- |
-| [Dynamic repeat](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs#L76) | Inspect generated code and separate boundary cost, layout, class lookup, charge, fill and misses. Reuse verified element storage facts only when they cover the exact operation. |
-| [Page reservation](../crates/kagari-runtime/src/heap.rs#L389) | Demonstrate an equivalent checked charge and active-image admission on every path. The current ceiling can be zero or near the integer maximum. |
-| [Framed calls](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs#L887) | Isolate parameter stores and loads, child root clearing, pending depth and publication one at a time. Compare a recursive control without array allocation and a repeat control without recursion. |
-| [Return publication](../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs#L265) | Identify the actual result consumer on private, published and C-entry returns. The C entry reads the rooted destination selected by the verified return PC. |
+### Decision on W6
 
-Match recursion depth, live references, root window widths, argument
-and return shapes, and the actual call route when removing allocation.
-Report any unmatched work. Time the combined workload separately.
-The two controls cannot be added or subtracted from Storage.
+On arm64 the same 5,462,001 objects still cost 346,432,016 bytes.
+19,205 of 4,096,000 repeat attempts require the collecting instruction.
+Use two separate checked controls, generated outside the suite. Compile
+both at full scale with the same Random helper and `run(1000)`.
 
-Keep the [leaf safety rules](jit-boundary-and-publication-tables-design.md#safety-boundaries).
-The `reserve` callback is installed only for active execution. Its presence
-can guard admission even when an inline hit never calls it. Do not move the
-check to a miss block unless another proof dominates the hit. Preserve
-checked addition, heap limits, failure selection and complete initialization.
-An early return can still reach a collecting repeat miss. Initialize all
-physical root locals before entry. Check the [original 64-bit length](../crates/kagari-runtime/src/heap/arrays.rs#L100)
-before narrowing. A count of `2^32 + 1` must never produce a one-element
-array. Preserve partially staged arguments even when the miss collects.
+- Each non-recursive batch resets Random, builds 4,096 repeated arrays
+  and reads each length. Check the sum 22,420 and final seed 37,891.
+  There are 4,097,000 allocations including Random, 280,912,000 bytes
+  and 1,001 direct entries.
+- For calls, preallocate one leaf per length and a four-element array
+  per internal depth. Index them in place of the two allocations.
+  Keep recursive stores, the final seed and 5,461 visits per tree.
+  Two untaken exits at zero and negative depth respectively return
+  a three-element array and call a four-reference helper. This matches
+  the seven local roots and four outgoing roots of the original body.
+  Both have two reference inputs, one scalar input, one outgoing scalar,
+  a reference return and 5,463,001 direct entries. The extra tests and
+  indexed reads, shared identities, retention and publication differ.
+  This control has 1,019 allocations, 17,200 bytes and nine published
+  frames vs 83,641. Neither control is a subtractable cost.
 
-**Acceptance.** Measure the changes independently with generated code and
-unobserved Release timings. Check zero, small, class-boundary and large
-lengths, heap pressure, forced GC, deep recursion, stack exhaustion, traps,
-cancellation and reload. Keep size-class policy in the heap. Defer new
-classes and lookup tables until a measured bottleneck justifies them.
+[OpenJDK 21 C2](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/graphKit.cpp#L3471-L3505)
+checks the original length before using a known layout. Keep the
+full-width u64 to u32 conversion, live operand, active callback,
+Host admission and exact class charge. The heap already publishes
+a limit for [bitmap stores](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs#L143).
+A Rust reborrow needs a renewed pointer, but cannot increase this
+limit. Consume the same bound, including zero, with checked addition.
+Only the existing rooted transfer can move pages, change pacing or
+issue new credit. A failed dirty append revokes it even below pending
+frames. Keep the independent heap calculation as a debug cross-check.
+
+[Go 1.23](https://github.com/golang/go/blob/go1.23.0/src/runtime/msize.go#L12-L26)
+uses inverse tables to serve many classes. The [comparison](native-runtime-workloads-plan.md#post-gc-comparisons)
+rejected that extra dependency for Kagari. No new allocation policy.
+
+The recursive arm stores two root arguments, clears the other five
+locals, records one PC and passes the next pending depth. Preserve
+all initialization. A failed repeat can collect before an early
+return. A private pending return takes the register directly. Once
+published, the caller and the C adapter use the verified terminal PC
+and the associated physical root. Removing the store unconditionally
+would expose an old destination on those paths.
 
 ## JI4. Determine which nested calls need recoverable state
 
@@ -207,6 +270,42 @@ Manually expanding seven traversals cut Havlak time by 23.0%. The 30.9%
 reduction also skipped empty representative paths. DeltaBlue's 29.0%
 reduction combined three traversals and variable registration. Expanding `Plan.execute` alone increased time by 2.6%.
 These source edits also change allocation and dispatch.
+
+### Traversals on the W6 collector
+
+Count [vector traversals](../benchmarks/suites/awfy/som/vector.kgr)
+in the linked full KBC, including those inside Set. In a temporary
+diagnostic build, follow each outer call through nested selection,
+expansion, rollback and the last committed graph. The following are
+wire function / Compact word pairs, local to those inputs.
+
+| First reason full expansion stops | Havlak | DeltaBlue |
+| --- | --- | --- |
+| Fully expanded | 29/32 | 42/6 |
+| Depth five | 27/7 | |
+| Required growth exceeds available | 33/66 (328 vs 232), 34/13 (232 vs 226), 36/29 (281 vs 237), 37/41 (240 vs 216) | |
+| No exact nested target | 66/4, 103/4 | 28/10 |
+| Reachable reference Buffer write at 75/27 | 37/77 | 50/36, 51/7 |
+
+All eleven remaining traversals have a legal empty path. Only three
+stopped at a transfer needing a frame. Raising the limits would still
+leave the Buffer write and dynamic targets. Keep real frames and the existing NI03
+fallback. Apply the [same materialization rule](#ji2-follow-temporary-objects-through-the-final-graph)
+to a closure immediately before a partial call. Only move a deferred,
+unpublished constructor with no field uses into its own residual arm.
+The [activation](architecture/runtime/calls.md) already excludes issued Host
+handles where legal. Test this fact at the existing frame admission,
+including on constant decisions. The [origin check](../crates/kagari-codegen/src/compact/graph/check/origins.rs)
+matches the guard to the actual sunk constructor. A miss still checks
+retention before the call poll at the original allocation word. A hit
+can skip the allocation and binding entirely on rejection. No extra
+root copies are needed for the unused fields.
+
+This uses the same alias and lifetime constraints as Graal and Go
+above. Kagari can use a stronger activation fact only because the
+first Host handle cannot be issued by synchronous reentry. Public
+entries retain the ordinary implementation. See [cost and negative
+controls](native-runtime-workloads-plan.md#ji4-closure-construction-at-the-first-use).
 
 ### Design required before general non-leaf expansion
 

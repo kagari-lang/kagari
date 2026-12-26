@@ -83,6 +83,14 @@ pub trait Memory: Emit {
 
     fn set_root(&mut self, id: u32, word: Self::V) -> Result<(), BackendCompileError>;
 
+    /// Optional SSA projections of a reference-free immediate. The canonical
+    /// word remains the only representation for publication and unknown uses.
+    fn bind_immediate(&mut self, _id: u32, _fields: [Self::V; 2]) {}
+
+    fn immediate(&self, _id: u32) -> Option<[Self::V; 2]> {
+        None
+    }
+
     fn root_arg(&mut self, args: CallArgs, index: u16) -> Result<Self::V, BackendCompileError>;
 
     fn bound_length(&mut self, owner: Receiver) -> Result<Option<Self::V>, BackendCompileError>;

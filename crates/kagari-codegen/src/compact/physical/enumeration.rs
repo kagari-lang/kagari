@@ -14,7 +14,7 @@ use kagari_exec::{
     numeric_exec::payload::comparison::Comparison,
 };
 
-fn prefix(tag: u16) -> i64 {
+pub(super) fn prefix(tag: u16) -> i64 {
     (heap::INLINE | (usize::from(tag) << heap::TAG_SHIFT)) as i64
 }
 
@@ -23,7 +23,7 @@ fn empty<B: Emit>(b: &mut B, tag: B::V) -> B::V {
     bin(b, Bin::Or, field, heap::INLINE as i64)
 }
 
-fn immediate<B: Emit>(b: &mut B, tag: u16, scalar: B::V) -> B::V {
+pub(super) fn immediate<B: Emit>(b: &mut B, tag: u16, scalar: B::V) -> B::V {
     let high = bin(b, Bin::Shl, scalar, i64::from(heap::PAYLOAD_SHIFT));
     bin(b, Bin::Or, high, prefix(tag) | heap::HAS_PAYLOAD as i64)
 }
@@ -210,6 +210,11 @@ fn construct<B: Memory>(
         }
     };
     b.set_root(dst, value)?;
+    if matches!(payload, EnumPayload::Empty) {
+        let tag = b.int(64, i64::from(tag));
+        let zero = b.int(64, 0);
+        b.bind_immediate(dst, [tag, zero]);
+    }
     b.retire()
 }
 
@@ -301,6 +306,11 @@ pub fn emit<B: Memory>(
             storage,
             expected,
         } => {
+            if storage == TagStorage::Immediate
+                && let Some([tag, _]) = b.immediate(receiver)
+            {
+                return read_tag(b, dst, tag, expected);
+            }
             if !b.direct_heap() {
                 return b.effect_at(
                     Recovery::Always,
@@ -337,6 +347,12 @@ pub fn emit<B: Memory>(
         EnumOp::Direct { receiver }
         | EnumOp::Scalar { receiver, .. }
         | EnumOp::Nested { receiver, .. } => {
+            if matches!(op, EnumOp::Scalar { .. })
+                && b.guards().selected(pc)
+                && let Some([_, payload]) = b.immediate(receiver)
+            {
+                return write(b, dst, payload, false);
+            }
             let output = if matches!(op, EnumOp::Scalar { .. }) {
                 scalar
             } else {

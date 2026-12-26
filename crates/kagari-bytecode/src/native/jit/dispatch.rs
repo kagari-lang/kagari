@@ -294,8 +294,8 @@ pub(super) fn specialize(
             .expect("projected caller")
     };
     let mut requested = HashSet::new();
-    // A group of five fits alone, but two such sites cannot both
-    // enumerate it. Compute demand before spending on the first site.
+    // Under pressure, narrow all groups before selecting any. Even
+    // repeated calls to one receiver can benefit from fewer guards.
     let mut callers = Vec::new();
     let mut signatures = Vec::new();
     for (index, entry) in image.iter().enumerate() {
@@ -334,6 +334,9 @@ pub(super) fn specialize(
         let body = image[index].as_mut().expect("projected closure caller");
         let function = function(index);
         let locals = [body.refs.len(), body.slots.len()];
+        // One SSA value has a single signature and incoming set. Share
+        // that prediction, never a live tag, captures or a call window.
+        let mut selected = Vec::new();
         let mut remaining = DISPATCH_LIMIT;
         for op in body.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
             check(cancel)?;
@@ -344,17 +347,18 @@ pub(super) fn specialize(
                 continue;
             };
             let candidates = ids.len();
-            let mut from_input = false;
-            if pressure {
+            let previous = selected.iter().find(|(receiver, _)| *receiver == value);
+            if let Some((_, group)) = previous {
+                ids = *group;
+            } else if pressure {
                 let formal = (value as usize) < body.param_count + body.ref_count;
                 if let Some(group) = incoming.get(&(index, key, Origin::Value(value))) {
-                    from_input = formal;
                     ids = group;
                 } else if !formal && let Some(group) = incoming.get(&(index, key, Origin::Opaque)) {
                     ids = group;
                 }
             }
-            let mut group: Vec<_> = if ids.len() <= remaining {
+            let mut group: Vec<_> = if previous.is_some() || ids.len() <= remaining {
                 ids.iter()
                     .filter_map(|&target| direct_call(program, locals, call, Some(target)))
                     .collect()
@@ -372,11 +376,13 @@ pub(super) fn specialize(
                 if pressure {
                     group.sort_unstable_by_key(|site| site.target);
                 }
-                remaining -= group.len();
+                if pressure && previous.is_none() && !group.is_empty() {
+                    remaining -= ids.len();
+                    selected.push((value, ids));
+                }
                 *op = JitInstruction::Dispatch(Box::new(ClosureDispatch {
                     call,
                     signature,
-                    from_input: from_input && !group.is_empty(),
                     arms: group.into_boxed_slice(),
                 }));
             }

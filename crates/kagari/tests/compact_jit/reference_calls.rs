@@ -269,6 +269,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let product = prepare(&checked, &release_lowering(&cancel)).unwrap();
     opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     opcode_pc(&product, "observe", Opcode::HostGetFieldScalar);
+    let capture_pc = opcode_pc(&product, "rejected_capture", Opcode::MakeClosure);
     let stores = [
         ("store_array", Opcode::MakeArrayRef, "[player]"),
         (
@@ -365,6 +366,25 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         54
     );
     assert_eq!(actor.jit_entries() - before, 1);
+
+    // Even a statically empty traversal cannot skip retaining a scoped
+    // capture. The check belongs to construction, before the callee poll.
+    let rejected = program
+        .bind_scoped::<i32, (), i32>("rejected_capture", &schema)
+        .unwrap();
+    let before = actor.jit_entries();
+    let error = actor
+        .scope_host_with_cancel(&rejected, &mut next, (), &cancel)
+        .unwrap_err();
+    assert_eq!(actor.jit_entries() - before, 1);
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert_eq!(
+        error.to_string(),
+        "scoped Host capability cannot be retained"
+    );
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("rejected_capture"));
+    assert_eq!(at.word_pc(), capture_pc);
 
     // Each probe would return a scalar if the allocation succeeded: rejecting
     // a scoped result at the Rust boundary cannot mask a missed storage check.
