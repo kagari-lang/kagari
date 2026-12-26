@@ -1056,6 +1056,16 @@ not both path segments. Use the same binding, access, arity and participation
 checks for import actions. A following statement absorbed by parser recovery
 does not own the new call's parentheses. Real continuations still do.
 
+For a first `Token::ma¦` in a package, [import safety](../crates/kagari-analyzer/src/ide/imports/effects.rs)
+protects other uses, not the exact unbound path being repaired. A receiver
+with no selected call or field and no known type may depend directly on that
+path or its unannotated `val` result. Unrelated unresolved calls still block
+conflicting imports. After route checks, completion and fixes may consult the
+canonical owner's checked implementation scope if it has not yet joined the
+caller's scope. Keep visibility relative to the caller. Reject refuted closed
+alias bounds and scalar constants in call position. Never use unrestricted
+project membership as evidence of applicability.
+
 For `val m = HashMap::new(); m.¦`, the receiver's declaration is known even
 when neither argument is. [Member lookup](../crates/kagari-sema/src/typeck/members.rs)
 uses rigid owner parameters and their declared requirements for discovery.
@@ -1076,6 +1086,14 @@ persistent compiler facts or executable code. `m.insert(1, ¦)` shows
 `key: i32, value: V`; the local shows `HashMap<i32, _>`. Hide inaccessible
 components and avoid conflating unrelated same-spelled binders. Restoring
 or deleting a constraint uses the new revision's facts, never prior labels.
+
+[Body-local bound reporting](../crates/kagari-sema/src/typeck/body/bounds.rs)
+tracks failed applications by the declared parameter and predicate before
+substitution. Forward failures only on established annotation, result and
+binding edges. For `val m: HashMap<f32, _> = HashMap::new(); m.¦`, report
+`Eq` and `Hash` once each at the annotation. Different bindings or independent
+argument predicates still fail separately. All proofs still run; neither
+LSP message deduplication nor diagnostic state supplies type evidence.
 
 #### Navigation and trait fixes
 

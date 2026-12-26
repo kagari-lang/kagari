@@ -6185,15 +6185,33 @@ body references and persistence) passed. Structure, formatting, workspace
 Clippy and diff checks passed. Windows stdio replay checked the installed
 baseline against a rebuilt debug server. Assertions covered discovery,
 application, specialization and deletion, nested types, diagnostics and
-iterator signatures. No GUI launch or CI matrix. The earlier [navigation
-assertion mismatch](#initial-member-completion-before-a-call) is separate.
+iterator signatures. No GUI launch or CI matrix.
 
-Remaining limits: a previously unused dependency may offer its type as a
-first segment but not recover a missing `Token::make` qualifier until the
-package participates in checked lookup. Do not widen implementation search
-to bypass that boundary. An explicitly invalid `HashMap<f32, _>` can still
-repeat real `Eq`/`Hash` failures at multiple sites; retain independent checks
-rather than hiding duplicate codes in the protocol adapter.
+Follow-up: first-use `Token::ma¦` and the fix for `Token::make()` used to
+miss a declared dependency. The edit itself could veto participation, and
+the importer's old scope lacked the provider's methods. A checked route now
+uses the canonical owner's restricted scope when needed, with caller access.
+[Multi-package cases](../crates/kagari-analyzer/src/ide/completion/tests/qualifiers.rs)
+apply the edits and resolve the resulting call. Independent review exposed
+unresolved uses of the constructor result, closed alias bounds and scalar
+constants in call position. Keep other bindings and unknown receivers
+protected; this is not general speculative analysis of arbitrary chains.
+
+For `HashMap<f32, _>`, [Sema](../crates/kagari-sema/src/typeck/body/bounds.rs)
+now reports each failed bound at its source rather than again at the call,
+result and local reads. Review found equal substituted types could mask
+independent method and argument predicates. Track declared slots and exact
+value edges; retain reports when correspondence is uncertain. No change to
+constraint proofs or code generation admission.
+
+Follow-up validation: 18 analyzer library and 2 in-memory protocol tests
+covered imports, shared bindings, alias and call context, edit application
+and [concrete navigation](#initial-member-completion-before-a-call). Eight
+focused Sema tests covered reporting, inference and publication. Windows
+stdio replay reduced the invalid key's E0225 count from eight to two and
+retained `insert`, `get` and `len` on the unconstrained map. Fixture format,
+structure, workspace formatting, strict workspace Clippy and diff checks
+passed. No editor launch, plugin installation or exhaustive CI run.
 
 ### Expression editing and generic help
 
@@ -6284,12 +6302,11 @@ callback and checks both bindings. Independent review exposed adjacent
 and passed after narrowing. Headless debug stdio verified initial edits
 through `for_each` with and without a following call, existing parentheses,
 plain clients and disabled callable snippets. No editor or package refresh.
-Focused context/postfix tests passed (9); 19 of 20 completion protocol tests
-passed. `cargo test -p kagari-analyzer --bin kagari-analyzer -- negotiated_method_edits_never`
-also fails with the original production code: the LSP24 concrete definition
-selects `impl` line 32, not the older trait assertion at line 27 (zero-based).
-Follow up at the LSP24 navigation / completion integration boundary.
-Structure, formatting and strict workspace Clippy passed for this fix.
+The follow-up [protocol test](../crates/kagari-analyzer/src/tests/protocol_actions/completion.rs)
+checks the exact implementation name range and URI for `worker.build()`
+rather than a hard-coded trait line. The [navigation contract](lsp-architecture-design.md#navigation-and-trait-fixes)
+was already correct. Generic and dynamic dispatch, references and hierarchy
+retain their existing coverage.
 
 #### Implementation evidence
 

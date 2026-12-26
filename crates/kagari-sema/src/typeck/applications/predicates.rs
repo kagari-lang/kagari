@@ -269,6 +269,7 @@ impl Checker<'_> {
             search,
             span,
             self.diagnostics,
+            &mut || true,
         ) {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CompileLimitExceeded {

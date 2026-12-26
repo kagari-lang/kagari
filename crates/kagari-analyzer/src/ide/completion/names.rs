@@ -9,7 +9,7 @@ use crate::{
     file::{BindingScope, FileQueries, SelectedBody},
     ide::{
         imports::{
-            ImportMatcher,
+            ImportMatcher, ImportSuggestion,
             leaf::{self, Leaf},
         },
         signature::semantic,
@@ -32,7 +32,7 @@ use kagari_hir::{
     },
 };
 use kagari_sema::{
-    aggregates::{CatalogView, implementations::ImplementationSearchError},
+    aggregates::{AggregateCatalog, CatalogView, implementations::ImplementationSearchError},
     analysis::error::AnalysisError,
     callable::CallableSignature,
     db::{ModuleView, ProjectView},
@@ -343,9 +343,10 @@ pub(super) fn in_path(
     module: ModuleView<'_>,
     site: &CompletionSite<'_>,
     body: Option<&FileQueries<'_>>,
-    matcher: Option<&ImportMatcher<'_>>,
+    proposal: Option<(&ImportSuggestion, &ImportMatcher<'_>)>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let matcher = proposal.map(|(_, matcher)| matcher);
     let SiteKind::Path {
         segments,
         role,
@@ -434,6 +435,7 @@ pub(super) fn in_path(
             };
             return associated_values(
                 module,
+                &module.aggregates(cancel)?,
                 None,
                 &Ty::builtin(spec.ty),
                 Some(module.declarations()),
@@ -506,6 +508,7 @@ pub(super) fn in_path(
             // their arguments after the member, as in `Type::make::<T>()`.
             result.extend(associated_values(
                 module,
+                &module.aggregates(cancel)?,
                 definition,
                 &receiver.ty,
                 None,
@@ -517,7 +520,7 @@ pub(super) fn in_path(
         && let Some(id) = definition
     {
         result.extend(associated_items(
-            view, module, id, namespace, matcher, cancel,
+            view, module, id, namespace, proposal, cancel,
         )?);
     }
     Ok(result)
@@ -651,6 +654,7 @@ fn self_items(
         let mut result = if namespace == Some(NameNamespace::Value) {
             associated_values(
                 module,
+                &module.aggregates(cancel)?,
                 None,
                 &receiver.ty,
                 Some(module.declarations()),
@@ -866,9 +870,10 @@ fn associated_items(
     module: ModuleView<'_>,
     owner: &DefinitionId,
     namespace: Option<NameNamespace>,
-    matcher: Option<&ImportMatcher<'_>>,
+    proposal: Option<(&ImportSuggestion, &ImportMatcher<'_>)>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let matcher = proposal.map(|(_, matcher)| matcher);
     if owner.kind() == Some(DefinitionKind::Trait) {
         let aggregates = module.aggregates(cancel)?;
         let catalog = aggregates.scope(cancel)?;
@@ -910,8 +915,13 @@ fn associated_items(
         .module_by_identity(owner.module())
         .unwrap_or(module)
         .declarations();
+    let aggregates = match proposal {
+        Some((route, _)) if route.target == *owner => route.member_catalog(view, module, cancel)?,
+        _ => module.aggregates(cancel)?,
+    };
     associated_values(
         module,
+        &aggregates,
         Some(owner),
         &receiver.ty,
         Some(binders),
@@ -1047,6 +1057,7 @@ fn interface_values(
 
 fn associated_values(
     module: ModuleView<'_>,
+    aggregates: &AggregateCatalog,
     path: Option<&DefinitionId>,
     receiver: &Ty,
     method_binders: Option<&Declarations>,
@@ -1056,8 +1067,7 @@ fn associated_values(
     if receiver.is_unresolved() {
         return Ok(Vec::new());
     }
-    let catalog = module.aggregates(cancel)?;
-    let catalog = catalog.scope(cancel)?;
+    let catalog = aggregates.scope(cancel)?;
     let query = MemberQuery {
         aggregates: &catalog,
         receiver,
@@ -1089,7 +1099,7 @@ fn associated_values(
                 continue;
             }
             let Some(substitution) =
-                tooling_members(query.inherent_associated_substitution(method, module.identity()))?
+                tooling_members(query.associated_candidate(method, module.identity()))?
             else {
                 continue;
             };

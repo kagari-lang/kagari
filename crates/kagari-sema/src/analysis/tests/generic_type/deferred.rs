@@ -426,7 +426,6 @@ fn nested_collection_key_requires_evidence_before_reporting_a_bound_failure() {
             }
         }
         bounds.sort_unstable();
-        bounds.dedup();
         match arguments {
             "" => {
                 assert_eq!(missing, ["K", "V"]);

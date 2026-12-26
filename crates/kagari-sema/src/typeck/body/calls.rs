@@ -12,7 +12,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     typeck::{
         BodyTypeEnv, GenericBounds,
-        body::BodyChecker,
+        body::{BodyChecker, bounds::CallOrigin},
         completion,
         queries::SemaQueries,
         table::CallTarget,
@@ -277,6 +277,10 @@ impl<'a> BodyChecker<'a> {
         {
             return Ty::unknown();
         }
+        let annotated = self.bound_reports.has_result(call_expr);
+        if annotated {
+            self.link_result_argument(call_expr, function, args, &substitution);
+        }
         let (arg_tys, terminates) = self.infer_bounded_args(
             args.iter(),
             function.parameters().map(|(_, ty)| ty.clone()),
@@ -297,7 +301,18 @@ impl<'a> BodyChecker<'a> {
         ) else {
             return Ty::unknown();
         };
-        self.check_generic_call_bounds(bounds, &substitution, callee);
+        if !annotated {
+            self.link_result_argument(call_expr, function, args, &substitution);
+        }
+        self.check_call_bounds(
+            bounds,
+            &substitution,
+            callee,
+            Some(CallOrigin {
+                result: (call_expr, function.return_type()),
+                receiver: None,
+            }),
+        );
         let signature =
             self.check_function_arguments(function, &substitution, call_expr, callee, &arg_tys);
         if terminates {
@@ -415,6 +430,16 @@ impl<'a> BodyChecker<'a> {
         substitution: &TypeSubstitution,
         callee: ExprId,
     ) {
+        self.check_call_bounds(bounds, substitution, callee, None);
+    }
+
+    pub(super) fn check_call_bounds(
+        &mut self,
+        bounds: &GenericBounds,
+        substitution: &TypeSubstitution,
+        callee: ExprId,
+        origin: Option<CallOrigin<'_>>,
+    ) {
         for (target, constraints) in bounds {
             let receiver = target.substitute(substitution);
             let actual_owned = self.semantic_type(&receiver);
@@ -449,6 +474,12 @@ impl<'a> BodyChecker<'a> {
                     && (!actual.is_unresolved()
                         || Protocol::from_definition(&trait_type.declaration).is_some())
                 {
+                    if !self.mode.is_solving()
+                        && let Some(origin) = &origin
+                        && !self.report_call_bound(origin, substitution, target, constraint)
+                    {
+                        continue;
+                    }
                     let trait_name = self
                         .queries()
                         .trait_signature(&trait_type.declaration)

@@ -48,6 +48,14 @@ adding `true` gave `Option<bool>` for `get`. Deleting the constraint restored
 the two invalid applied-owner completions no longer had edits to apply.
 Counts describe this sample, not an acceptance threshold.
 
+A follow-up [multi-package control](../../crates/kagari-analyzer/src/ide/completion/tests/qualifiers.rs)
+starts with a declared dependency outside the caller's active implementation
+scope. Apply `Token::ma¦` and its import, then check `t.read()` and the
+actual method definition. A conflicting call on another receiver must still
+block the edit. In the loose-file stdio replay, `HashMap<f32, _>` followed
+by `m.` now produces one E0225 per violated bound rather than four each;
+the uninferred value argument and missing member are independent errors.
+
 Three independent reviews
 covered import discovery, inference recovery and interactive consumers. On
 Windows x64, the lead replayed incremental UTF-16 edits over stdio against

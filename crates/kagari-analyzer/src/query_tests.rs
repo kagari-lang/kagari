@@ -5,6 +5,7 @@ use kagari_base::identity::{
     definition::{DefinitionId, DefinitionSegment},
 };
 use kagari_core_source::{add_foundation, include_foundation};
+use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -66,6 +67,28 @@ pub(crate) fn project_packages(
             .insert(alias.into(), PackageId::new(target));
     }
     with_foundation(source.with_packages(PackageEnvironment::from_projection(scopes).unwrap()))
+}
+
+/// Keep the same physical provider when applying a proposed first import.
+pub(crate) fn first_use_project() -> (FileId, impl FnMut(&str) -> (FileId, ProjectView)) {
+    let mut sources = SourceDatabase::default();
+    let provider = set_fixture(
+        &mut sources,
+        "provider",
+        fixture_module("provider", &[]),
+        include_str!("../tests/fixtures/lsp/completion-first-use.kgr"),
+    );
+    let mut db = SemanticDb::default();
+    (provider, move |text| {
+        let file = set_fixture(&mut sources, "app", fixture_module("app", &[]), text);
+        let view = db
+            .snapshot(
+                project_packages(sources.snapshot(), &[("app", "dep", "provider")]),
+                &Default::default(),
+            )
+            .unwrap();
+        (file, view)
+    })
 }
 
 pub(crate) fn definition_path(

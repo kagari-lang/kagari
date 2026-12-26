@@ -2,7 +2,7 @@
 //! Updates local type/writeability environments while
 //! recording statement child facts in the shared type table.
 
-use crate::typeck::{BodyTypeEnv, applications, body::BodyChecker, completion, interfaces};
+use crate::typeck::{BodyTypeEnv, body::BodyChecker, completion, interfaces};
 use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
@@ -46,6 +46,9 @@ impl<'a> BodyChecker<'a> {
                 else_block,
             } => {
                 let annotation = ty.map(|ty| self.annotation(ty));
+                if let Some(reference) = ty {
+                    self.forward_annotation(*reference, *initializer);
+                }
                 let initializer_ty =
                     self.infer_expr_with_coercion(*initializer, env, annotation.as_ref());
                 let local_ty = self
@@ -63,19 +66,13 @@ impl<'a> BodyChecker<'a> {
                         self.diagnostics,
                         self.cancel,
                     );
-                    applications::validate_in_scope(
-                        applications::ApplicationContext {
-                            declarations: Some(self.declarations),
-                            catalog: self.aggregates,
-                            receiver: None,
-                        },
+                    self.validate_value_application(
+                        *initializer,
                         &local_ty,
-                        &self.scope,
                         self.lowered.module.stmt_span(stmt_id),
-                        self.diagnostics,
-                        self.cancel,
                     );
                 }
+                self.record_binding_reports(*pattern, *initializer);
                 let Ok(completes) = completion::expr_can_complete(
                     &self.lowered.module,
                     self.names,

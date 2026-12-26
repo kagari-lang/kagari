@@ -5,6 +5,7 @@ use super::{
 use crate::{
     AnalyzerQueries,
     ide::completion::{InsertionStyle, agreement},
+    query_tests::first_use_project,
 };
 
 #[test]
@@ -83,6 +84,114 @@ fn constructor_imports_follow_the_edited_segment() {
             assert_eq!(target, group[0].origin);
         }
     }
+}
+
+#[test]
+fn first_dependency_constructor_resolves_to_the_proposed_member() {
+    let cancel = Default::default();
+    let (definition, mut snapshot) = first_use_project();
+    let provider = fixture_module("provider", &[]);
+    for (draft, owner, label) in [
+        ("Token::ma¦", "Token", Some("make")),
+        ("Token::¦", "Token", Some("make")),
+        ("To¦::make()", "Token", Some("Token")),
+        ("Handle::make¦()", "Handle", Some("make")),
+        ("val t = Token::ma¦; t.read()", "Token", Some("make")),
+        ("val t = Token::¦; t.read()", "Token", Some("make")),
+        ("Token::ma¦().read()", "Token", Some("make")),
+        ("Token::ma¦(); missing.read()", "Token", None),
+        ("Token::hi¦", "Token", None),
+        ("To¦::make(1)", "Token", None),
+        ("Other::make(); Token::ma¦", "Token", None),
+    ] {
+        let marked = format!("fn f() {{ {draft}; }}");
+        let mut source = marked.replace('¦', "");
+        let (file, view) = snapshot(&source);
+        let importer = view.queries().analysis_at(file, 0).unwrap();
+        let active = importer.aggregates(&cancel).unwrap();
+        assert!(!active.scope(&cancel).unwrap().includes_module(&provider));
+        let menu = agreement::complete(
+            &[&view],
+            file,
+            marked.find('¦').unwrap(),
+            None,
+            InsertionStyle::Arguments,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        let path = format!("dep::{owner}");
+        let mut routes = menu.imports.iter().filter(|(route, group)| {
+            route.path == path && label.is_none_or(|label| group[0].label == label)
+        });
+        let first = routes.next();
+        assert_eq!(first.is_some(), label.is_some(), "{draft}");
+        assert!(routes.next().is_none(), "{draft}");
+        let Some((route, group)) = first else {
+            continue;
+        };
+        let edit = route.import.as_ref().unwrap();
+        assert_eq!(edit.text.trim(), format!("use {path};"));
+        let replacement = if draft.ends_with('¦') || draft.contains("¦;") {
+            assert!(matches!(&group[0].choice, Insertion::Invoke(params) if params.arity() == 0));
+            format!("{}()", route.replacement)
+        } else {
+            assert_eq!(group[0].choice, Insertion::Plain);
+            route.replacement.clone()
+        };
+        source.replace_range(menu.replacement.start..menu.replacement.end, &replacement);
+        source.replace_range(edit.span.start..edit.span.end, &edit.text);
+        let (file, applied) = snapshot(&source);
+        let errors = applied.diagnostics(file, &cancel).unwrap();
+        assert!(errors.is_empty(), "{source}: {errors:?}");
+        let resolved = applied
+            .queries()
+            .definition_location(file, source.find("make").unwrap(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.file, definition);
+        if group[0].kind == CompletionKind::Method {
+            assert_eq!(Some(resolved), group[0].origin);
+        }
+    }
+}
+
+#[test]
+fn imported_call_requires_a_callable_member_and_viable_owner() {
+    let cancel = Default::default();
+    let (provider, mut snapshot) = first_use_project();
+    let mut offered = Vec::new();
+    for draft in [
+        "Limits::MA¦",
+        "(Limits::MA¦)()",
+        "Li¦::MAX()",
+        "Disabled::ma¦()",
+        "Active::ma¦()",
+    ] {
+        let marked = format!("fn f() {{ {draft}; }}");
+        let (file, view) = snapshot(&marked.replace('¦', ""));
+        assert!(view.diagnostics(provider, &cancel).unwrap().is_empty());
+        let menu = agreement::complete(
+            &[&view],
+            file,
+            marked.find('¦').unwrap(),
+            None,
+            InsertionStyle::Arguments,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        for (route, _) in menu.imports {
+            offered.push((draft, route.replacement));
+        }
+    }
+    assert_eq!(
+        offered,
+        [
+            ("Limits::MA¦", "MAX".to_owned()),
+            ("Active::ma¦()", "make".to_owned())
+        ]
+    );
 }
 
 #[test]

@@ -76,7 +76,7 @@ impl BodyChecker<'_> {
     ) {
         let span = self.lowered.module.type_ref_span(reference);
         if !self.mode.is_solving() && !self.stop_requested() {
-            applications::validate_in_scope(
+            applications::validate_reporting(
                 applications::ApplicationContext {
                     declarations: Some(self.declarations),
                     catalog: self.aggregates,
@@ -87,6 +87,7 @@ impl BodyChecker<'_> {
                 span,
                 self.diagnostics,
                 self.cancel,
+                &mut |ty, subject, bound| self.bound_reports.written(reference, ty, subject, bound),
             );
         }
     }

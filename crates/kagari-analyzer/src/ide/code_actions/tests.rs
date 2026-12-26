@@ -4,7 +4,9 @@ use crate::{
         code_actions::{EditPlan, EditTarget, semantic_fixes, trait_members::TraitFixes},
         imports::{self, ImportQuery, shared::SharedRoutes},
     },
-    query_tests::{fixture_module, project_packages, set_fixture, with_standard_sources},
+    query_tests::{
+        first_use_project, fixture_module, project_packages, set_fixture, with_standard_sources,
+    },
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 use kagari_core_source::include_foundation;
@@ -151,6 +153,32 @@ fn import_qualification_changes_only_the_missing_alias() {
         let errors = view.diagnostics(file, &cancel).unwrap();
         assert!(errors.is_empty(), "{edited}: {errors:?}");
     }
+}
+
+#[test]
+fn first_dependency_call_fix_identifies_the_exported_method() {
+    let cancel = CancellationToken::default();
+    let (provider, mut snapshot) = first_use_project();
+    let mut app = "fn f() { val t = Token /*owner*/ ::make(); t.read(); }".to_owned();
+    let (file, view) = snapshot(&app);
+    let plan = import_plan(&view, file, &view.diagnostics(file, &cancel).unwrap());
+    assert_eq!(plan.title, "Import dep::Token");
+    let [edit] = plan.edits.as_slice() else {
+        panic!("{plan:?}")
+    };
+    app.replace_range(edit.span.start..edit.span.end, &edit.text);
+    let (file, view) = snapshot(&app);
+    assert!(view.diagnostics(file, &cancel).unwrap().is_empty());
+    let resolved = view
+        .queries()
+        .definition_location(file, app.find("make").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.file, provider);
+    let Some(EditTarget::Import { member, .. }) = plan.target else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(member, Some(resolved));
 }
 
 #[test]

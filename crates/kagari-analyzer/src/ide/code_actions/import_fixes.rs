@@ -3,13 +3,12 @@
 use super::{EditPlan, EditTarget};
 use crate::{
     AnalyzerQueries,
-    ide::imports::{self, CallArity, ImportQuery, SourceEdit},
+    ide::imports::{self, CallArity, ImportQuery, ImportSuggestion, SourceEdit},
     sites::generics::GenericScopes,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identifier::is_identifier,
-    identity::definition::DefinitionId,
     span::Span,
 };
 use kagari_hir::imports::catalog::LookupResult;
@@ -73,7 +72,7 @@ pub(super) fn plans(
                 None
             }
             Usage::Associated(name, call) => {
-                let Some(origin) = call_origin(module, &candidate.target, name, call, cancel)?
+                let Some(origin) = call_origin(view, module, &candidate, name, call, cancel)?
                 else {
                     continue;
                 };
@@ -246,12 +245,14 @@ fn type_head(node: NodeRef<'_>) -> Option<(Ast<'_, Name>, Usage<'_>)> {
 /// A name hit alone cannot establish visibility, a unique applicable impl,
 /// or that an alias can be used without applying its own type parameters.
 fn call_origin(
+    view: &ProjectView,
     module: ModuleView<'_>,
-    target: &DefinitionId,
+    candidate: &ImportSuggestion,
     member: &str,
     call: CallArity,
     cancel: &CancellationToken,
 ) -> Result<Option<FileSpan>, AnalysisError> {
+    let target = &candidate.target;
     let types = module.signature_declarations(cancel)?.imported_types();
     let alias = types.alias(target);
     if alias.is_some_and(|alias| alias.error.is_some() || !alias.parameters.is_empty()) {
@@ -263,7 +264,7 @@ fn call_origin(
     else {
         return Ok(None);
     };
-    let aggregates = module.aggregates(cancel)?;
+    let aggregates = candidate.member_catalog(view, module, cancel)?;
     let catalog = aggregates.scope(cancel)?;
     let query = MemberQuery {
         aggregates: &catalog,
@@ -278,7 +279,7 @@ fn call_origin(
         if function.name != member {
             continue;
         }
-        let substitution = match query.inherent_associated_substitution(method, module.identity()) {
+        let substitution = match query.associated_candidate(method, module.identity()) {
             Ok(Some(substitution)) => substitution,
             Ok(None) => continue,
             Err(ImplementationSearchError::LimitExceeded) => return Ok(None),

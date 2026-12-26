@@ -7,7 +7,7 @@ use crate::{
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     typeck::{
-        BodyTypeEnv, TypeIndexes, applications, completion,
+        BodyTypeEnv, TypeIndexes, completion,
         diagnostics::expr_diagnostic_span,
         inference::InferenceTable,
         queries::{BorrowedSema, Recorder},
@@ -42,6 +42,7 @@ use smallvec::SmallVec;
 use std::cell::Cell;
 
 mod asynchronous;
+mod bounds;
 mod calls;
 mod closures;
 mod collections;
@@ -139,6 +140,7 @@ pub(crate) struct BodyChecker<'a> {
     lowered: &'a LoweredModule,
     names: &'a ResolvedNames,
     diagnostics: &'a mut SmallVec<[Diagnostic; 4]>,
+    bound_reports: bounds::BoundReports,
     /// Mutable semantic output; node keys belong to `lowered`.
     type_table: &'a mut TypeCheckState,
     function_name: &'a str,
@@ -284,6 +286,7 @@ impl<'a> BodyChecker<'a> {
             inference_depth: 0,
             closure_returns: Vec::new(),
             inference: Default::default(),
+            bound_reports: Default::default(),
             mode: CheckingMode::LegacyNonInfer,
             needs_inference: false,
             explicit_arguments: Default::default(),
@@ -837,18 +840,7 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Block(block) => self.infer_block_types_expected(*block, env, expected),
         };
 
-        applications::validate_in_scope(
-            applications::ApplicationContext {
-                declarations: Some(self.declarations),
-                catalog: self.aggregates,
-                receiver: None,
-            },
-            &ty,
-            &self.scope,
-            self.lowered.module.expr_span(expr_id),
-            self.diagnostics,
-            self.cancel,
-        );
+        self.validate_value_application(expr_id, &ty, self.lowered.module.expr_span(expr_id));
         env.exprs.insert(expr_id, ty.clone());
         self.type_table.insert_expr(expr_id, ty.clone());
         ty

@@ -1,0 +1,57 @@
+use std::collections::HashMap;
+
+trait Tag<T> {}
+
+struct Checked<T: Tag<i32>> {
+    val value: T,
+}
+
+impl<T: Tag<i32>> Checked<T> {
+    fn check<U: Tag<i32>>(self, value: U) {}
+
+    fn carry<U: Tag<i32>>(self, value: U) -> Checked<T> {
+        self
+    }
+}
+
+fn make<T: Tag<i32> + Tag<bool>>(value: T) -> Checked<T> {
+    Checked { value: value }
+}
+
+struct Duo<A: Tag<i32>, B> {
+    val a: A,
+    val b: B,
+}
+
+impl<A: Tag<i32>, B: Tag<i32>> Duo<A, B> {
+    fn both(self) {}
+}
+
+fn pick<A: Tag<i32>, B>(a: A, b: B) -> B {
+    b
+}
+
+fn second<A, B>(a: A, b: B) -> B {
+    b
+}
+
+fn main() {
+    val a: HashMap<f32, bool> = HashMap::new();
+    val b: HashMap<f32, bool> = HashMap::new();
+    val copy = a;
+    (a, b, copy);
+    val pair = (HashMap::new::<f32, bool>(), HashMap::new::<f32, bool>());
+    pair;
+    val tagged: Checked<f32> = make(1.0f32);
+    tagged.check(1.0f32);
+    val t = Checked { value: 1.0f32 };
+    val carried: Checked<f32> = t.carry(2.0f32);
+    val picked: Checked<f32> = pick(2.0f32, t);
+    pick(2.0f32, t);
+    val duo = Duo { a: 1.0f32, b: 2.0f32 };
+    duo.both();
+    val x: Checked<f32> = second(Checked { value: 1.0f32 }, Checked { value: 2.0f32 });
+    val z: Checked<f32> = {
+        make(1.0f32)
+    };
+}

@@ -23,6 +23,7 @@ use kagari_base::{
 };
 use kagari_hir::imports::{ResolvedTarget, catalog::LookupResult};
 use kagari_sema::{
+    aggregates::AggregateCatalog,
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
     declarations::DeclarationId,
@@ -60,6 +61,24 @@ pub struct ImportSuggestion {
 }
 
 impl ImportSuggestion {
+    /// Only a checked import route may consult a not-yet-participating owner.
+    /// This changes the implementation index, never the caller's visibility.
+    pub(super) fn member_catalog(
+        &self,
+        view: &ProjectView,
+        importer: ModuleView<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<AggregateCatalog, AnalysisError> {
+        let active = importer.aggregates(cancel)?;
+        let owner = self.target.module();
+        if !active.scope(cancel)?.includes_module(owner)
+            && let Some(provider) = view.module_by_identity(owner)
+        {
+            return provider.aggregates(cancel);
+        }
+        Ok(active)
+    }
+
     pub(super) fn sort(items: &mut [Self]) {
         items.sort_unstable_by(|a, b| {
             (a.rank, &a.label, &a.path, &a.target).cmp(&(b.rank, &b.label, &b.path, &b.target))

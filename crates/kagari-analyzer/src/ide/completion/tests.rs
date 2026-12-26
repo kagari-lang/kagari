@@ -563,7 +563,9 @@ fn a_new_package_cannot_change_an_unedited_field_call_even_through_qualification
         };
         let app = qualified.replace("extension::fetch()", "fet()");
         let offset = app.find("fet()").unwrap() + 3;
-        let provider = format!("pub fn fetch() {{}}\npub struct Marker {{}}\n{implementation}");
+        let provider = format!(
+            "pub fn fetch() {{}}\npub struct Marker {{}}\nimpl Marker {{ pub fn make() {{}} }}\n{implementation}"
+        );
         let extension_file = set_fixture(
             &mut sources,
             "extension",
@@ -605,6 +607,25 @@ fn a_new_package_cannot_change_an_unedited_field_call_even_through_qualification
                 .range
                 .start,
             base.find("read:").unwrap()
+        );
+        let constructor = qualified.replace("extension::fetch()", "Marker::make()");
+        let (file, view) = snapshot(&constructor);
+        let menu = view
+            .queries()
+            .completion(
+                file,
+                constructor.find("make()").unwrap() + 4,
+                None,
+                Default::default(),
+                &cancel,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            menu.imports
+                .iter()
+                .any(|route| route.path == "extension::Marker"),
+            safe
         );
         let (file, view) = snapshot(&qualified);
         let target = view

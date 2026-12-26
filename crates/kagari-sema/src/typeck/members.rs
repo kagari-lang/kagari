@@ -384,6 +384,30 @@ impl MemberQuery<'_> {
         self.inherent_substitution(method)
     }
 
+    /// Discover an associated function without assuming its future call arguments.
+    /// A closed alias can already refute an impl predicate. Unbound method
+    /// parameters must remain open until the ordinary call checker runs.
+    pub fn associated_candidate(
+        &self,
+        method: &InherentMethodSignature,
+        importer: &ModuleIdentity,
+    ) -> Result<Option<TypeSubstitution>, ImplementationSearchError> {
+        let Some(substitution) = self.inherent_associated_substitution(method, importer)? else {
+            return Ok(None);
+        };
+        if self.receiver.is_concrete()
+            && !self.check_bounds(
+                &method.function.bounds,
+                &substitution,
+                None,
+                BoundPolicy::PotentialOverlap,
+            )?
+        {
+            return Ok(None);
+        }
+        Ok(Some(substitution))
+    }
+
     /// Source sites of constants applicable to this exact receiver and visible
     /// from the requesting module. No constant initializer is evaluated.
     pub fn inherent_constant_sites(

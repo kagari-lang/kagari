@@ -8,7 +8,7 @@ use crate::{
     typeck::{
         BodyTypeEnv, GenericBounds, applications,
         associated_consts::{self, SelectionError},
-        body::{BodyChecker, calls::SelectedParameter},
+        body::{BodyChecker, bounds::CallOrigin, calls::SelectedParameter},
         members,
         queries::SemaQueries,
         table::{
@@ -398,7 +398,15 @@ impl<'a> BodyChecker<'a> {
             return Some(Ty::unknown());
         };
         if receiver_bounds_proven {
-            self.check_generic_call_bounds(&function.bounds, &substitution, callee);
+            self.check_call_bounds(
+                &function.bounds,
+                &substitution,
+                callee,
+                Some(CallOrigin {
+                    result: (call_expr, &function.return_type),
+                    receiver: Some((receiver, &method.owner)),
+                }),
+            );
         } else {
             self.check_known_method_bounds(substitution.apply_bounds(&function.bounds), callee);
         }

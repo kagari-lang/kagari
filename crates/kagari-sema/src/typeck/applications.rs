@@ -76,6 +76,29 @@ pub(super) fn validate_in_scope(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
+    validate_reporting(
+        context,
+        ty,
+        scope,
+        span,
+        diagnostics,
+        cancel,
+        &mut |_, _, _| true,
+    );
+}
+
+/// On failure, pass the applied nominal type and its declaration's original
+/// subject and predicate. Substitution can make distinct obligations identical.
+/// Reporting never supplies evidence for the solver.
+pub(super) fn validate_reporting(
+    context: ApplicationContext<'_>,
+    ty: &Ty,
+    scope: &BoundScope,
+    span: Span,
+    diagnostics: &mut DiagnosticBuffer,
+    cancel: &CancellationToken,
+    report: &mut dyn FnMut(&Ty, &Ty, &NominalTy) -> bool,
+) {
     if let Err(reason) = validate_shape(context.catalog, ty, cancel) {
         if cancel.check().is_ok() {
             diagnostics.push(
@@ -92,7 +115,7 @@ pub(super) fn validate_in_scope(
     // Signature completion and body-query publication recheck this same token;
     // cancellation is returned there, not converted into a semantic diagnostic here.
     if let Err(ImplementationSearchError::LimitExceeded) =
-        validate_inner(context, ty, scope, span, diagnostics, cancel)
+        validate_inner(context, ty, scope, span, diagnostics, cancel, report)
     {
         diagnostics.push(
             Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
@@ -240,12 +263,32 @@ pub(super) fn validate_requirements(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) -> Result<(), ImplementationSearchError> {
-    let bounds = scope.assumptions();
     let search = ImplementationSearchContext {
-        assumptions: bounds,
+        assumptions: scope.assumptions(),
         limits: REQUIREMENT_LIMITS,
         cancel,
     };
+    check_requirements(
+        &context,
+        required,
+        substitution,
+        search,
+        span,
+        diagnostics,
+        &mut |_, _| true,
+    )
+}
+
+fn check_requirements(
+    context: &ApplicationContext<'_>,
+    required: &GenericBounds,
+    substitution: &TypeSubstitution,
+    search: ImplementationSearchContext<'_>,
+    span: Span,
+    diagnostics: &mut DiagnosticBuffer,
+    report: &mut dyn FnMut(&Ty, &NominalTy) -> bool,
+) -> Result<(), ImplementationSearchError> {
+    let cancel = search.cancel;
     for (parameter, constraints) in required {
         // Unbound Self predicates belong to implementation validation, not to
         // constructing an interface value. Projection/input predicates remain
@@ -286,7 +329,15 @@ pub(super) fn validate_requirements(
                 return Err(ImplementationSearchError::LimitExceeded);
             }
             let applied = constraint.substitute(substitution);
-            check_requirement(&context, &actual, &applied, search, span, diagnostics)?;
+            check_requirement(
+                context,
+                &actual,
+                &applied,
+                search,
+                span,
+                diagnostics,
+                &mut || report(parameter, constraint),
+            )?;
         }
     }
     Ok(())
@@ -299,6 +350,7 @@ fn check_requirement(
     search: ImplementationSearchContext<'_>,
     span: Span,
     diagnostics: &mut DiagnosticBuffer,
+    report: &mut dyn FnMut() -> bool,
 ) -> Result<(), ImplementationSearchError> {
     // For a partially known annotation only diagnose an impossible outer
     // shape. A possible match cannot prove a bound or admit code generation.
@@ -314,7 +366,7 @@ fn check_requirement(
     } else {
         RootSearch::new(context.catalog, search)?.proof(required, actual)?
     };
-    if outcome != ProofOutcome::Proven {
+    if outcome != ProofOutcome::Proven && report() {
         let mut diagnostic = Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
             type_name: display_type(context.declarations, actual),
             trait_name: context
@@ -429,6 +481,7 @@ fn validate_inner(
     span: Span,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
+    report: &mut dyn FnMut(&Ty, &Ty, &NominalTy) -> bool,
 ) -> Result<(), ImplementationSearchError> {
     let ApplicationContext {
         catalog,
@@ -438,10 +491,7 @@ fn validate_inner(
     let bounds = scope.assumptions();
     let search = ImplementationSearchContext {
         assumptions: bounds,
-        limits: ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        },
+        limits: REQUIREMENT_LIMITS,
         cancel,
     };
 
@@ -577,18 +627,14 @@ fn validate_inner(
                         substitution
                             .insert_receiver(instance.declaration.clone(), receiver.clone());
                     }
-                    validate_requirements(
-                        ApplicationContext {
-                            declarations,
-                            catalog,
-                            receiver,
-                        },
+                    check_requirements(
+                        &context,
                         required,
                         &substitution,
-                        scope,
+                        search,
                         span,
                         diagnostics,
-                        cancel,
+                        &mut |parameter, constraint| report(ty, parameter, constraint),
                     )?;
                 }
                 if let TyKind::Trait(_) = ty.kind() {

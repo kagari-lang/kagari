@@ -159,10 +159,17 @@ fn call_arity(site: &CompletionSite<'_>) -> Option<CallArity> {
     let path @ NodeRef::PathExpr(_) = nodes.find(|node| node.expression().is_some())? else {
         return None;
     };
-    let NodeRef::CallExpr(call) = nodes.next()? else {
-        return None;
-    };
-    (call.callee()?.body_span() == path.body_span()).then(|| CallArity::of(call))
+    let mut span = path.body_span();
+    for parent in nodes {
+        match parent {
+            NodeRef::ParenExpr(_) => span = parent.body_span(),
+            NodeRef::CallExpr(call) if call.callee()?.body_span() == span => {
+                return Some(CallArity::of(call));
+            }
+            _ => break,
+        }
+    }
+    None
 }
 
 pub(super) fn generic_calls(
@@ -200,8 +207,12 @@ fn accepts_member(
     call: Option<CallArity>,
     cancel: &CancellationToken,
 ) -> Result<bool, Cancelled> {
-    let (Some(call), Insertion::Invoke(params)) = (call, &member.choice) else {
+    let Some(call) = call else {
         return Ok(true);
+    };
+    let Insertion::Invoke(params) = &member.choice else {
+        // Associated constants only carry scalar values, never a callable.
+        return Ok(member.kind != CompletionKind::Const);
     };
     let Some(application) = &member.application else {
         return Ok(call.accepts(params.arity(), 0));
@@ -291,7 +302,8 @@ pub(super) fn check(
                     role: NameRole::Expression,
                     owner: None,
                 };
-                let members = names::in_path(view, module, &lookup, None, Some(&matcher), cancel)?;
+                let members =
+                    names::in_path(view, module, &lookup, None, Some((route, &matcher)), cancel)?;
                 entry.insert(select(
                     &route.target,
                     members,

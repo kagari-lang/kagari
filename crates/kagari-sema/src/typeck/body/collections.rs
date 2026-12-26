@@ -161,7 +161,8 @@ impl BodyChecker<'_> {
                     self.constrain_types(&ty, expected);
                 }
                 let ty = self.semantic_type(&ty);
-                self.validate_application(target, &ty, None);
+                // The inferred receiver is validated as the collection result,
+                // after its operands. There is no written application here.
                 reference.ty = ty.clone();
                 self.type_table.insert_type_ref(target, reference);
                 return (ty, true);

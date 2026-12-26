@@ -941,12 +941,11 @@ fn negotiated_method_edits_never_turn_into_field_reads_or_the_reverse() {
                 )
             );
             client.change(&file, 6, &complete);
-            let build = client
-                .definition(&file, find_range(&complete, "build()").start)
-                .unwrap();
+            let mut implementation = find_range(&complete, "build(self) -> fn() {");
+            implementation.end.character = implementation.start.character + "build".len() as u32;
             assert_eq!(
-                build.range.start.line,
-                find_range(&complete, "fn build(self) -> fn();").start.line
+                client.definition(&file, find_range(&complete, "build()").start),
+                Some(Location::new(file.clone(), implementation))
             );
             client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
                 settings: json!({"kagari":{"completion":{"callableSnippets":"none"}}}),

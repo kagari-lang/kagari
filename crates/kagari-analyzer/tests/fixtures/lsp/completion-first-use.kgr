@@ -1,0 +1,34 @@
+pub struct Token {}
+
+impl Token {
+    pub fn make() -> Token {
+        Token {}
+    }
+
+    pub fn read(self) {}
+
+    fn hidden() {}
+}
+
+pub type Handle = Token;
+
+pub trait Enabled {}
+
+impl Enabled for i32 {}
+
+pub struct Cell<T> {}
+
+impl<T: Enabled> Cell<T> {
+    pub fn make() -> Cell<T> {
+        Cell {}
+    }
+}
+
+pub type Disabled = Cell<bool>;
+pub type Active = Cell<i32>;
+
+pub struct Limits {}
+
+impl Limits {
+    pub const MAX: i32 = 42;
+}

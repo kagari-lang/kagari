@@ -6,9 +6,15 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
     span::Span,
 };
-use kagari_hir::hir::{
-    expr::{ExprKind, ExprPath},
-    ids::ExprId,
+use kagari_hir::{
+    hir::{
+        expr::{ExprKind, ExprPath},
+        ids::{ExprId, HirOwner, LocalId},
+        pattern::PatternKind,
+        stmt::StmtKind,
+        writeability::Writeability,
+    },
+    imports::catalog::LookupResult,
 };
 use kagari_sema::{
     aggregates::{
@@ -17,11 +23,12 @@ use kagari_sema::{
     },
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
+    resolver::resolved::ResolvedName,
     typeck::{members::MemberQuery, table::CallTarget},
 };
 use kagari_types::{
     names::NameNamespace,
-    ty::{Ty, matching::impl_headers_overlap},
+    ty::{Ty, TyKind, matching::impl_headers_overlap},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -31,6 +38,8 @@ use std::collections::{HashMap, HashSet};
 struct Uses<'a> {
     calls: HashMap<&'a str, Vec<(ExprId, ExprId)>>,
     associated: HashSet<&'a str>,
+    repaired_path: Option<ExprId>,
+    repaired_local: Option<LocalId>,
 }
 
 impl<'a> Uses<'a> {
@@ -55,7 +64,7 @@ impl<'a> Uses<'a> {
                     }
                 }
                 ExprKind::Name { path } if !matches!(path, ExprPath::Qualified { .. }) => {
-                    if let Some((_, name)) = path.names(nodes).owner_and_member() {
+                    if let Some((owner, name)) = path.names(nodes).owner_and_member() {
                         if let ExprPath::Plain(path) = path
                             && module
                                 .names()
@@ -71,14 +80,64 @@ impl<'a> Uses<'a> {
                         {
                             continue;
                         }
+                        // The unresolved path being repaired is not an old lookup.
+                        // Match one exact segment, even with trivia around `::`.
+                        if matches!(path, ExprPath::Plain(_))
+                            && let Some(head) = owner.single_name()
+                            && let Some(edit) = editing
+                            && edits_segment(nodes.expr_span(id), edit, head, name)
+                            && matches!(
+                                module.names().catalog.lookup_name(
+                                    &module.names().items,
+                                    head,
+                                    NameNamespace::Type,
+                                    cancel,
+                                )?,
+                                LookupResult::Missing
+                            )
+                        {
+                            uses.repaired_path = Some(id);
+                            continue;
+                        }
                         uses.associated.insert(name);
                     }
                 }
                 _ => {}
             }
         }
+        // A missing constructor can leave its own result without a receiver
+        // type. Only follow a direct, immutable, unannotated binding by identity.
+        if let Some(path) = uses.repaired_path
+            && let HirOwner::Body(owner) = path.owner()
+            && !uses.calls.is_empty()
+        {
+            for (_, stmt) in nodes.body_statements(owner) {
+                cancel.check()?;
+                if let StmtKind::Binding {
+                    pattern,
+                    initializer,
+                    ty: None,
+                    writeability: Writeability::Val,
+                    ..
+                } = stmt.kind
+                    && (initializer == path
+                        || matches!(nodes.expr(initializer).kind,
+                        ExprKind::Call { callee, .. } if callee == path))
+                    && let PatternKind::Name { local } = nodes.pattern(pattern).kind
+                {
+                    uses.repaired_local = Some(local);
+                    break;
+                }
+            }
+        }
         Ok(uses)
     }
+}
+
+fn edits_segment(path: Span, edit: Span, head: &str, member: &str) -> bool {
+    let width = edit.end.checked_sub(edit.start);
+    (edit.start == path.start && width == Some(head.len()))
+        || (edit.end == path.end && width == Some(member.len()))
 }
 
 struct Selector<'a> {
@@ -88,6 +147,8 @@ struct Selector<'a> {
 
 fn preserves_receiver(
     module: ModuleView<'_>,
+    uses: &Uses<'_>,
+    call: ExprId,
     receiver: ExprId,
     headers: &[Selector<'_>],
     cancel: &CancellationToken,
@@ -97,11 +158,28 @@ fn preserves_receiver(
         return Ok(false);
     };
     let file = body.queries(cancel);
-    let Some(ty) = file.facts().typed.type_table().expr_type(receiver) else {
+    let facts = file.facts();
+    let table = facts.typed.type_table();
+    let Some(ty) = table.expr_type(receiver) else {
         return Ok(false);
     };
     if ty.is_unresolved() {
-        return Ok(false);
+        let nodes = &module.lowered().module.nodes;
+        let ExprKind::Call { callee, .. } = nodes.expr(call).kind else {
+            return Ok(false);
+        };
+        if !matches!(ty.kind(), TyKind::Error | TyKind::Unknown)
+            || table.call_resolution(call).is_some()
+            || table.expr_field(callee).is_some()
+        {
+            return Ok(false);
+        }
+        return Ok(match nodes.expr(receiver).kind {
+            ExprKind::Call { callee, .. } => uses.repaired_path == Some(callee),
+            ExprKind::Name { .. } => matches!(facts.names.expr_resolution(receiver),
+                Some(ResolvedName::Local(local)) if uses.repaired_local == Some(local)),
+            _ => false,
+        });
     }
     let mut scope = None;
     for header in headers {
@@ -345,9 +423,9 @@ impl<'a> Effects<'a> {
                 let Some(headers) = selectors.get(name) else {
                     continue;
                 };
-                for &(_, receiver) in sites {
+                for &(call, receiver) in sites {
                     cancel.check()?;
-                    if !preserves_receiver(module, receiver, headers, cancel)? {
+                    if !preserves_receiver(module, uses, call, receiver, headers, cancel)? {
                         return Ok(false);
                     }
                 }

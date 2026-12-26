@@ -42,15 +42,32 @@ fn body_constraints_use_later_arguments_and_local_uses() {
 #[test]
 fn map_receiver_keeps_its_owner_and_each_independent_argument() {
     let int = Ty::builtin(BuiltinType::I32);
-    for (before, arguments) in [
-        ("", [Ty::error(), Ty::error()]),
-        ("m.get(1);", [int.clone(), Ty::error()]),
-        ("m.insert(1, true);", [int, Ty::builtin(BuiltinType::Bool)]),
+    for (annotation, before, arguments) in [
+        ("", "", [Ty::error(), Ty::error()]),
+        ("", "m.get(1);", [int.clone(), Ty::error()]),
+        (
+            "",
+            "m.insert(1, true);",
+            [int, Ty::builtin(BuiltinType::Bool)],
+        ),
+        (
+            ": HashMap<f32, _>",
+            "",
+            [Ty::builtin(BuiltinType::F32), Ty::error()],
+        ),
+        (
+            "",
+            "m.insert(1.0f32, true);",
+            [
+                Ty::builtin(BuiltinType::F32),
+                Ty::builtin(BuiltinType::Bool),
+            ],
+        ),
     ] {
         let source = SourceFile::new(
             "map.kgr",
             format!(
-                "use std::collections::HashMap; fn f() {{ val m = HashMap::new(); {before} m.; }}"
+                "use std::collections::HashMap; fn main(){{ val m{annotation} = HashMap::new(); {before}m. }}"
             ),
         );
         let analysis = analyze_with_standard(&source).unwrap();
@@ -62,7 +79,7 @@ fn map_receiver_keeps_its_owner_and_each_independent_argument() {
             .expressions()
             .find_map(|(id, expr)| {
                 if let ExprKind::Field { receiver, .. } = expr.kind
-                    && module.expr_span(id).start == source.text().find("m.;").unwrap()
+                    && module.expr_span(id).start == source.text().rfind("m.").unwrap()
                 {
                     table.expr_type(receiver)
                 } else {
@@ -84,6 +101,41 @@ fn map_receiver_keeps_its_owner_and_each_independent_argument() {
             })
             .unwrap();
         assert_eq!(constructor, Some(receiver));
+        if arguments[0] == Ty::builtin(BuiltinType::F32) {
+            let mut failures = Vec::new();
+            let mut holes = Vec::new();
+            for diagnostic in analysis.diagnostics() {
+                let span = diagnostic.span.unwrap();
+                let site = &source.text()[span.start..span.end];
+                match &diagnostic.kind {
+                    DiagnosticKind::GenericBoundNotSatisfied {
+                        type_name,
+                        trait_name,
+                    } => {
+                        assert_eq!(type_name, "f32");
+                        failures.push((site, trait_name.as_str()));
+                    }
+                    DiagnosticKind::CannotInferGenericArgument {
+                        function_name,
+                        parameter,
+                    } => {
+                        holes.push((site, function_name.as_str(), parameter.as_str()));
+                    }
+                    DiagnosticKind::ExpectedFieldName
+                    | DiagnosticKind::UnknownTypeAnnotation { .. } => {}
+                    other => panic!("unexpected diagnostic {other:?}"),
+                }
+            }
+            failures.sort_unstable();
+            let origin = if annotation.is_empty() {
+                assert!(holes.is_empty());
+                "HashMap::new"
+            } else {
+                assert_eq!(holes, [("HashMap::new", "new", "V")]);
+                "HashMap<f32, _>"
+            };
+            assert_eq!(failures, [(origin, "Eq"), (origin, "Hash")]);
+        }
         assert!(analysis.into_codegen().is_err());
     }
 }
@@ -440,20 +492,67 @@ fn local_container_annotations_enforce_the_same_key_bounds_as_signatures() {
             "{source}: {:?}",
             analysis.diagnostics()
         );
-        for bound in ["Eq", "Hash"] {
-            assert_eq!(
-                analysis.diagnostics().iter().any(|d| matches!(
-                    &d.kind,
-                    DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name }
-                        if type_name == key && trait_name == bound
-                )),
-                missing.contains(&bound),
-                "{source}: {bound}: {:?}",
-                analysis.diagnostics()
-            );
-        }
+        let mut rejected = analysis
+            .diagnostics()
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DiagnosticKind::GenericBoundNotSatisfied {
+                    type_name,
+                    trait_name,
+                } => {
+                    assert_eq!(type_name, key);
+                    Some(trait_name.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        rejected.sort_unstable();
+        assert_eq!(rejected, missing, "{source}: {:?}", analysis.diagnostics());
         assert_eq!(analysis.into_codegen().is_ok(), valid);
     }
+}
+
+#[test]
+fn bound_failures_belong_to_independent_bindings_and_calls_not_their_uses() {
+    let text = include_str!("../../../../tests/fixtures/analysis/bound-origins.kgr");
+    let source = SourceFile::new("bound-origins.kgr", text);
+    let analysis = analyze_with_standard(&source).unwrap();
+    let mut actual = Vec::new();
+    for diagnostic in analysis.diagnostics() {
+        let DiagnosticKind::GenericBoundNotSatisfied {
+            type_name,
+            trait_name,
+        } = &diagnostic.kind
+        else {
+            panic!("unexpected diagnostic {diagnostic:?}");
+        };
+        assert_eq!(type_name, "f32");
+        actual.push((diagnostic.span.unwrap().start, trait_name.as_str()));
+    }
+    actual.sort_unstable();
+    let mut expected = ["HashMap<f32, bool>", "HashMap::new::<f32, bool>"]
+        .into_iter()
+        .flat_map(|site| text.match_indices(site))
+        .flat_map(|(start, _)| [(start, "Eq"), (start, "Hash")])
+        .collect::<Vec<_>>();
+    // The annotation owns Tag<i32>, not make's Tag<bool>, a method's U,
+    // pick's A or the extra impl predicate on Duo's second argument.
+    for site in [
+        "Checked<f32>",
+        "make(1.0f32)",
+        "tagged.check",
+        "t.carry",
+        "pick(2.0f32",
+        "Duo { a:",
+        "duo.both",
+        "Checked { value: 1.0f32 }",
+    ] {
+        assert!(text.contains(site), "missing fixture site {site}");
+        expected.extend(text.match_indices(site).map(|(start, _)| (start, "Tag")));
+    }
+    expected.sort_unstable();
+    assert_eq!(actual, expected, "{text}");
+    assert!(analysis.into_codegen().is_err());
 }
 
 #[test]
