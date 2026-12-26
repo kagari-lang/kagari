@@ -3044,10 +3044,18 @@ and the [migration gates](#what-needs-redesign). This protocol governs
 the next experiments. Earlier T/N/F/FN/P results describe offline
 prototypes. Do not require their generators, local logs, downloaded
 reports, a particular workstation or the separate redesign proposal.
-Keep new probes and logs under ignored `target/` on the measurement host.
-Use isolated experimental builds for changed mechanisms. Leave the
-production tree, public contracts, benchmarks and acceptance rules
-intact during research. A subsequent implementation decision is separate.
+**Work directly in the current checkout.** Edit the production JIT,
+Runtime, GC and related tests as needed to implement, build and verify
+each candidate. No separate checkout or sandbox is required. Before
+editing, inspect Git status and relevant diffs, preserve existing work
+and save the baseline worker. Keep logs, saved binaries and per-variant
+patches under ignored `target/` so comparisons can be reproduced without
+commits. When switching variants, undo only your own experimental edits.
+
+Keep public contracts, official benchmark inputs, oracles and acceptance
+rules intact. Document any proposed contract change separately. Leave
+the selected changes in the working tree for review. Do not commit or
+push unless the user explicitly requests it.
 
 **Correct the starting assumptions.**
 
@@ -3120,8 +3128,8 @@ and [GC frame measurements](../benchmarks/README.md#gc-frames).
 Match the wrapping artifacts and invocation sequence. The README's
 checked diagnostic example needs the wrapping policy for this study.
 Do not include the route probe in the measured window. Existing counters
-give totals. Add missing observations only in the isolated diagnostic
-build. Never use its durations as the ordinary elapsed samples.
+give totals. Enable additional counters only in diagnostic builds.
+Keep their timings out of the ordinary elapsed samples.
 
 | Observation | Required reconciliation |
 | --- | --- |
@@ -3163,7 +3171,7 @@ and their blocking dependency rather than substituting the C++ prototype.
 | Native recovery on W6 | Object layout, W6, call targets and expansion choices where possible | Test walkable native calls on the [Storage recovery path](#what-needs-redesign), then the same lowering across AWFY. Count required saves, map bytes, stack bounds, exits and code growth against deleted publications. Check spills in final code even when objects never move. |
 | Optimizer on W6 | Selected recovery contract and heap | Specialize known closure arguments, retain residual edges, then apply escape and alias proofs and loop simplification. Record each resulting graph and rerun its whole heap history. Test Havlak and DeltaBlue callbacks, JSON transfers and Sieve, Queens and Permute loops. |
 | Region allocation with one survival | One frozen compiler, representation, age rule, barrier semantics, large-object treatment and resource limits | Compare W6 with a nonmoving block/line allocator with real hole reuse. Measure refills, wasted tails, reused lines, pinned fragments and old-region inspections. Reject a comparison based on the old whole-page N proxy. |
-| Second-survival promotion | The same allocator, compiler, memory limits and trigger accounting | Compare K=1 to an isolated K=2 experiment only after the safety cases below. If age is the suspected cause on W6, isolate age there first. Price the extra young tracing, retained edges, pressure and major transitions. |
+| Second-survival promotion | The same allocator, compiler, memory limits and trigger accounting | Compare K=1 to experimental K=2 only after the safety cases below. If age is the suspected cause on W6, isolate age there first. Price the extra young tracing, retained edges, pressure and major transitions. |
 | Final interaction | Full contract and scorecard | Run the selected combination end to end and repeat its decisive comparison with the original compiler or heap restored. Preserve a moving control only if measured fragmentation or other costs warrant its relocation work. |
 
 Use [Immix, PLDI 2008](https://doi.org/10.1145/1375581.1375586) for
