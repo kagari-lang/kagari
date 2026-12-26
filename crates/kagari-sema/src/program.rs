@@ -525,9 +525,8 @@ impl ProjectView {
                     dependencies.insert(identity.clone(), node.dependencies().to_vec());
                 }
                 if facts.names.detached().is_none() {
-                    catalog_bound.push(
-                        inherited.map_or_else(|| modules.len(), |old| old.by_file[&node.file]),
-                    );
+                    catalog_bound
+                        .push(inherited.map_or(modules.len(), |old| old.by_file[&node.file]));
                 }
                 modules.push(CheckedAnalysis::from_analyzed(facts));
             }
