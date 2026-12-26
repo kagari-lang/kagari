@@ -646,6 +646,195 @@ fn variant_patterns_follow_import_routes_without_capturing_new_bindings() {
 }
 
 #[test]
+fn inherent_constant_rename_checks_bounds_on_partially_open_receivers() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/constant-bounds.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let base = INPUT.find("BASE").unwrap();
+    let rename = |name| {
+        queries
+            .rename(file, base, Some(name), |_| true, &cancel)
+            .unwrap()
+    };
+    let check_trait = |view: &ProjectView, text: &str, name: &str| {
+        let declaration = text.find(name).unwrap();
+        let site = text.rfind(name).unwrap();
+        assert!(site > declaration);
+        assert_eq!(
+            view.queries()
+                .definition_location(file, site, &cancel)
+                .unwrap(),
+            Some(physical_span(
+                view.source(file).unwrap(),
+                Span::new(declaration, declaration + name.len()),
+            ))
+        );
+    };
+    let diagnostics = views[0].diagnostics(file, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for name in ["TAKEN", "OPEN", "ASSUMED"] {
+        check_trait(&views[0], INPUT, name);
+        assert_eq!(rename(name), None, "{name}");
+    }
+    check_trait(&views[0], INPUT, "MAX");
+    let plan = rename("MAX").expect("No cannot satisfy Tag, independently of T");
+    assert_eq!(
+        plan.changes,
+        [physical_span(
+            physical.file(file).unwrap(),
+            Span::new(base, base + 4)
+        )]
+    );
+    let mut edited = INPUT.to_owned();
+    edited.replace_range(base..base + 4, "MAX");
+    sources
+        .set("lib.kgr", edited.clone(), SourceLayer::Base)
+        .unwrap();
+    let after = project(&sources.snapshot(), None, "lib", &cancel);
+    check_trait(&after, &edited, "MAX");
+}
+
+#[test]
+fn inherent_constant_rename_checks_unedited_consumers_of_a_shared_provider() {
+    const PROVIDER: &str =
+        include_str!("../../../tests/fixtures/lsp/refactor/rename-constants.kgr");
+    const SAFE: &str = include_str!("../../../tests/fixtures/lsp/refactor/constant-qualified.kgr");
+    const READER: &str = include_str!("../../../tests/fixtures/lsp/refactor/constant-reader.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let lib = put(
+        &mut sources,
+        "lib.kgr",
+        ModuleIdentity::root("lib"),
+        PROVIDER,
+    );
+    const CALL: &str = include_str!("../../../tests/fixtures/lsp/refactor/constant-call.kgr");
+    let client = put(
+        &mut sources,
+        "client.kgr",
+        ModuleIdentity::new("lib", ["client"]).unwrap(),
+        CALL,
+    );
+    let safe = put(
+        &mut sources,
+        "safe/binding.kgr",
+        ModuleIdentity::new("safe", ["binding"]).unwrap(),
+        SAFE,
+    );
+    put(
+        &mut sources,
+        "reader/binding.kgr",
+        ModuleIdentity::new("reader", ["binding"]).unwrap(),
+        include_str!("../../../tests/fixtures/lsp/refactor/constant-direct.kgr"),
+    );
+    let incomplete = LexicalIndex::update(None, &sources.snapshot(), &cancel).unwrap();
+    let reader = put(&mut sources, "app.kgr", ModuleIdentity::root("app"), READER);
+    let physical = sources.snapshot();
+    let views = [
+        project(&physical, Some("safe"), "lib", &cancel),
+        project(&physical, Some("reader"), "lib", &cancel),
+    ];
+    let index = LexicalIndex::update(Some(&incomplete), &physical, &cancel).unwrap();
+    let check_target = |view: &ProjectView, file, at, name: &str| {
+        let source = view.source(lib).unwrap();
+        let start = source.text().find(name).unwrap();
+        let expected = physical_span(source, Span::new(start, start + name.len()));
+        assert_eq!(
+            view.queries()
+                .definition_location(file, at, &cancel)
+                .unwrap(),
+            Some(expected)
+        );
+    };
+    let explicit = SAFE.find("MAX").unwrap();
+    let receiver = READER.find("H::MAX").unwrap();
+    let unqualified = receiver + "H::".len();
+    // The same physical H::MAX reads the trait through different receivers.
+    check_target(&views[0], safe, SAFE.find("<Owner").unwrap() + 1, "H");
+    check_target(&views[0], reader, receiver, "Other");
+    check_target(&views[1], reader, receiver, "H");
+    check_target(&views[0], safe, explicit, "MAX");
+    check_target(&views[0], reader, unqualified, "MAX");
+    check_target(&views[1], reader, unqualified, "MAX");
+
+    let safe_only = WorkspaceQueries::new(&views[..1], &views[..1], &physical, Some(&index));
+    let shared = WorkspaceQueries::new(&views[..1], &views, &physical, Some(&index));
+    let mut apply = |queries: &WorkspaceQueries<'_>, old: &str, name, client| {
+        let start = PROVIDER.find(old).unwrap();
+        let declaration = Span::new(start, start + old.len());
+        let plan = queries
+            .rename(lib, start, Some(name), |file| file == lib, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.selected, declaration);
+        assert_eq!(
+            plan.changes,
+            [physical_span(physical.file(lib).unwrap(), declaration)]
+        );
+        let edit = plan.changes[0].range;
+        let mut text = PROVIDER.to_owned();
+        text.replace_range(edit.start..edit.end, name);
+        sources.set("lib.kgr", text, SourceLayer::Base).unwrap();
+        project(&sources.snapshot(), Some(client), "lib", &cancel)
+    };
+    let calls = views[0].module(client).unwrap();
+    assert!(calls.checked_analysis().is_none());
+    let qualified = apply(&safe_only, "BASE", "MAX", "safe");
+    assert!(calls.checked_analysis().is_none());
+    let base = PROVIDER.find("BASE").unwrap();
+    let cold = WorkspaceQueries::new(&views[..1], &views[..1], &physical, Some(&incomplete));
+    let plan = cold
+        .rename(lib, base, Some("MAX"), |_| true, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        plan.changes,
+        [physical_span(
+            physical.file(lib).unwrap(),
+            Span::new(base, base + 4)
+        )]
+    );
+    assert!(calls.checked_analysis().is_none());
+    let function = qualified.source(lib).unwrap().text().rfind("MAX").unwrap();
+    assert_eq!(
+        qualified
+            .queries()
+            .definition_location(client, CALL.find("MAX").unwrap(), &cancel)
+            .unwrap(),
+        Some(physical_span(
+            qualified.source(lib).unwrap(),
+            Span::new(function, function + 3)
+        ))
+    );
+    check_target(&qualified, safe, explicit, "MAX");
+    check_target(&qualified, reader, unqualified, "MAX");
+
+    // Only the second consumer would lose trait lookup, even for a private member.
+    for old in ["BASE", "HIDDEN"] {
+        let alternate = apply(&shared, old, "ALT", "reader");
+        check_target(&alternate, reader, unqualified, "MAX");
+        let start = PROVIDER.find(old).unwrap();
+        let rename = |name| shared.rename(lib, start, name, |_| true, &cancel).unwrap();
+        assert_eq!(
+            rename(None).unwrap().selected,
+            Span::new(start, start + old.len())
+        );
+        assert_eq!(rename(Some("MAX")), None, "{old}");
+    }
+    let fallback = WorkspaceQueries::new(&views, &views, &physical, Some(&incomplete));
+    assert_eq!(
+        fallback
+            .rename(lib, base, Some("MAX"), |_| true, &cancel)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn shared_rename_requires_the_same_provider_and_checks_each_private_alias_scope() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();

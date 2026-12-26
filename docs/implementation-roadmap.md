@@ -6118,6 +6118,20 @@ pipeline. Keep the following order of impact for the
 
 #### Proposed implementation checkpoints
 
+Local implementation evidence (focused checks, no GUI; exhaustive coverage
+and other platforms remain CI-only). Strict workspace Clippy on Rust 1.101
+is blocked by the pre-existing `unnecessary_lazy_evaluations` in
+`kagari-sema/src/program.rs:529` (`inherited.map_or_else`). Track this
+separately from LSP behavior; do not treat scoped checks as a strict pass.
+
+- **LSP19 / F1:** Reproduced silent public capture and private access failure.
+  Search the new spelling without editing it. Reference/index tests cover
+  shared consumers, fallback, explicit qualification and target preservation.
+  Independent review found over-refusal on `W<No, T>` and unnecessary analysis
+  for resolved calls. After correction the bounded controls pass and the
+  cold qualified-call probe demands zero of eight modules instead of eight;
+  re-review found no remaining F1 blocker. Format and structure passed.
+
 The impact groups above are not separate patch queues. Build each boundary
 with its callers and tests. Use the [audit cases](architecture-audit/editor-experience.md)
 as independent oracles, not a fixed count of new tests.

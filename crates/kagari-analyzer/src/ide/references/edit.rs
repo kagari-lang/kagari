@@ -34,7 +34,7 @@ use kagari_syntax::{
     token::TokenKind,
 };
 use kagari_types::{scalar::BuiltinType, surface::builtin_type};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 type EditSet = BTreeMap<(FileId, usize, usize), FileSpan>;
 
@@ -154,6 +154,55 @@ impl WorkspaceQueries<'_> {
         self.rename_target(&target, &target.name, Some(name), editable, cancel)
     }
 
+    // A hidden inherent constant also blocks trait fallback. Check each consumer's
+    // own resolution, independently of which tokens it would edit.
+    fn captures_trait_constant(
+        &self,
+        member: &DefinitionId,
+        name: &str,
+        reads: Option<&BTreeSet<FileId>>,
+        cancel: &CancellationToken,
+    ) -> Result<bool, AnalysisError> {
+        for view in self.consumers {
+            cancel.check()?;
+            if view.module_by_identity(member.module()).is_none() {
+                continue;
+            }
+            let check = |file| -> Result<bool, AnalysisError> {
+                cancel.check()?;
+                let Some(source) = self.physical.file(file) else {
+                    return Ok(false);
+                };
+                for module in view.modules_for_file(file) {
+                    cancel.check()?;
+                    if source.revision() != module.source().revision()
+                        || module.inherent_const_shadows_trait_read(member, name, cancel)?
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
+            match reads {
+                Some(files) => {
+                    for &file in files {
+                        if check(file)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                None => {
+                    for source in view.physical_sources().files() {
+                        if check(source.id())? {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn rename_target(
         &self,
         target: &Target,
@@ -172,7 +221,38 @@ impl WorkspaceQueries<'_> {
             return Ok(None);
         }
         let replacement = new_name.filter(|&replacement| replacement != name);
-        let ids = self.candidates(&target.scope, name, cancel)?;
+        let ids = if let Some(new) = replacement
+            && target.alias.is_none()
+            && let Symbol::Declaration(DeclarationId::Definition(member)) = &target.symbol
+            && member.kind() == Some(DefinitionKind::Const)
+            && member.parent().and_then(DefinitionId::kind) == Some(DefinitionKind::Impl)
+        {
+            let candidates = match self.lexical {
+                Some(index) => index.candidate_sets([name, new], self.physical, cancel)?,
+                None => None,
+            };
+            let reads = candidates.as_ref().map(|[_, reads]| reads);
+            if self.captures_trait_constant(member, new, reads, cancel)? {
+                return Ok(None);
+            }
+            Some(match candidates {
+                Some([edits, _]) => edits,
+                None => {
+                    // Unlike references through aliases, each edit must spell
+                    // the old name verbatim. The read pass above stays unfiltered.
+                    let mut edits = BTreeSet::new();
+                    for file in self.physical.files() {
+                        cancel.check()?;
+                        if file.text().contains(name) {
+                            edits.insert(file.id());
+                        }
+                    }
+                    edits
+                }
+            })
+        } else {
+            self.candidates(&target.scope, name, cancel)?
+        };
         let mut all = EditSet::new();
         let mut per_view = Vec::with_capacity(self.consumers.len());
         let mut rejected = false;

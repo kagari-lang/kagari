@@ -1,0 +1,8 @@
+mod binding;
+
+use crate::binding::H;
+use lib::Limit;
+
+pub fn read() -> i32 {
+    H::MAX
+}

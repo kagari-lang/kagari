@@ -22,8 +22,9 @@ use crate::{
     analysis::{eligibility::BodyEligibility, error::AnalysisError, inputs::AnalysisInputs},
     declarations::{Declaration, DeclarationId, Declarations},
     program::{CheckedProgram, RootCheck, update::UpdatePlan},
+    resolver::resolved::project_name,
     semantic::body::ModuleFacts,
-    typeck::ModuleSignatures,
+    typeck::{ModuleSignatures, associated_consts},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -33,6 +34,7 @@ use kagari_base::{
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{
+        expr::{ExprKind, ExprPath},
         ids::{BodyOwner, FunctionId, StaticId},
         item::{Item, ModuleItems},
     },
@@ -46,6 +48,7 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use kagari_syntax::ast::module::ModuleSyntax;
+use kagari_types::names::NameNamespace;
 use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
@@ -784,6 +787,69 @@ impl<'a> ModuleView<'a> {
     ) -> Result<AggregateCatalog, AnalysisError> {
         let catalog = &self.project.signature_facts(cancel)?.aggregates;
         Ok(catalog.for_module(self.identity(), cancel)?)
+    }
+
+    /// Whether giving a reachable inherent constant `name` could preempt a
+    /// checked trait read in this module, including by making it inaccessible.
+    pub fn inherent_const_shadows_trait_read(
+        &self,
+        member: &DefinitionId,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, AnalysisError> {
+        // A posting may be just a declaration, or even another inline
+        // module. Demand body facts only for a potential lookup.
+        let nodes = &self.lowered().module.nodes;
+        let reads = nodes.expressions().filter_map(|(id, expr)| {
+            if let Err(cancelled) = cancel.check() {
+                return Some(Err(cancelled));
+            }
+            let ExprKind::Name { path } = expr.kind else {
+                return None;
+            };
+            if matches!(path, ExprPath::Qualified { .. }) {
+                return None;
+            }
+            let (_, terminal) = path.names(nodes).owner_and_member()?;
+            if terminal != name {
+                return None;
+            }
+            // Multi-segment value paths bypass lexical bindings. A resolved
+            // value preempts inherent lookup, just as in the body resolver.
+            if let ExprPath::Plain(path) = path
+                && self.checked_analysis().is_none()
+            {
+                let names = self.names();
+                let lookup =
+                    names
+                        .catalog
+                        .lookup_path(&names.items, path, NameNamespace::Value, cancel);
+                let hit = match lookup {
+                    Ok(result) => result.hit(),
+                    Err(cancelled) => return Some(Err(cancelled)),
+                };
+                if let Some(hit) = hit
+                    && project_name(&names.catalog, &hit.target, names.items.source_unit())
+                        .is_some()
+                {
+                    return None;
+                }
+            }
+            Some(Ok(id))
+        });
+        let mut reads = reads.peekable();
+        if reads.peek().copied().transpose()?.is_none() {
+            return Ok(false);
+        }
+        let aggregates = self.aggregates(cancel)?;
+        let catalog = aggregates.scope(cancel)?;
+        let Some(item) = catalog.inherent_const_by_id(member) else {
+            return Ok(false);
+        };
+        let facts = self.analyze(cancel)?.facts();
+        Ok(associated_consts::may_shadow(
+            &catalog, item, facts, reads, cancel,
+        )?)
     }
 
     /// Parse and declaration diagnostics belonging to this logical module.

@@ -1,0 +1,24 @@
+pub trait Limit {
+    const MAX: i32 = 9;
+}
+
+pub struct H {}
+
+impl Limit for H {}
+
+impl H {
+    pub const BASE: i32 = 1;
+    const HIDDEN: i32 = 2;
+}
+
+pub struct Other {}
+
+impl Limit for Other {}
+
+pub mod calls {
+    pub fn MAX() -> i32 {
+        4
+    }
+}
+
+mod client;

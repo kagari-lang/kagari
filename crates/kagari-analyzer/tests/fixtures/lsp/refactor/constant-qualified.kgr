@@ -1,0 +1,6 @@
+pub use lib::Other as H;
+use lib::{H as Owner, Limit};
+
+pub fn read() -> i32 {
+    <Owner as Limit>::MAX
+}

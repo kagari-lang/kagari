@@ -1,0 +1,33 @@
+pub trait Tag {}
+
+pub struct No {}
+
+pub struct Yes {}
+
+impl Tag for Yes {}
+
+pub trait Limit {
+    const MAX: i32 = 9;
+    const TAKEN: i32 = 8;
+    const OPEN: i32 = 7;
+    const ASSUMED: i32 = 6;
+}
+
+pub struct W<A, B> {
+    val first: A,
+    val second: B,
+}
+
+impl<A, B> Limit for W<A, B> {}
+
+impl<A: Tag, B> W<A, B> {
+    pub const BASE: i32 = 1;
+}
+
+pub fn read<T>(x: T) -> i32 {
+    W<No, T>::MAX + W<Yes, T>::TAKEN + W<T, T>::OPEN
+}
+
+pub fn under_bound<T: Tag>(x: T) -> i32 {
+    W<T, No>::ASSUMED
+}

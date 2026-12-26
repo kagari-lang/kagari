@@ -1,10 +1,14 @@
 //! Scalar associated constants share the ordinary const-safe evaluator.
 
 use crate::{
-    DiagnosticBuffer,
-    aggregates::{CatalogView, InherentConstSignature, implementations::ImplementationSearchError},
+    AnalyzedModule, DiagnosticBuffer,
+    aggregates::{
+        CatalogView, InherentConstSignature, candidates::type_head,
+        implementations::ImplementationSearchError,
+    },
     declarations::Declarations,
     typeck::{
+        GenericBounds,
         members::MemberQuery,
         queries::SemaQueries,
         state::TypeCheckState,
@@ -14,7 +18,11 @@ use crate::{
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
-    hir::{attribute::AssociatedOwner, item::Item},
+    hir::{
+        attribute::AssociatedOwner,
+        ids::{ExprId, HirOwner},
+        item::Item,
+    },
     lower::LoweredModule,
 };
 use kagari_types::{
@@ -23,7 +31,7 @@ use kagari_types::{
 };
 
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
@@ -175,6 +183,64 @@ pub(super) fn select_inherent<'a>(
     } else {
         Ok(selected)
     }
+}
+
+/// Probe the same applicability rule as `select_inherent`, before access
+/// checking. The caller has excluded explicitly qualified trait paths.
+pub(crate) fn may_shadow(
+    catalog: &CatalogView<'_>,
+    item: &InherentConstSignature,
+    facts: &AnalyzedModule,
+    reads: impl Iterator<Item = Result<ExprId, Cancelled>>,
+    cancel: &CancellationToken,
+) -> Result<bool, Cancelled> {
+    let head = type_head(&item.owner);
+    let mut current = None;
+    let mut assumptions = GenericBounds::default();
+    for expr in reads {
+        let expr = expr?;
+        let Some(read) = facts.typed.type_table().associated_const(expr) else {
+            continue;
+        };
+        if read.interface.is_none() || facts.names.expr_resolution(expr).is_some() {
+            continue;
+        }
+        let receiver = &read.receiver;
+        if let (Some(owner), Some(actual)) = (&head, type_head(receiver))
+            && *owner != actual
+        {
+            continue;
+        }
+
+        // HIR visits expressions in body order. Only bounded candidates
+        // need the caller's assumptions, shared until the next body.
+        if !item.bounds.is_empty() && current != Some(expr.owner()) {
+            let HirOwner::Body(owner) = expr.owner() else {
+                return Ok(true);
+            };
+            let Some(bounds) = facts.declared_body_bounds(owner, catalog) else {
+                return Ok(true);
+            };
+            assumptions = match catalog.expanded_bounds(&bounds, cancel) {
+                Ok(bounds) => bounds,
+                Err(ImplementationSearchError::Cancelled) => return Err(Cancelled),
+                Err(ImplementationSearchError::LimitExceeded) => return Ok(true),
+            };
+            current = Some(expr.owner());
+        }
+        let query = MemberQuery {
+            aggregates: catalog,
+            receiver,
+            assumptions: &assumptions,
+            cancel,
+        };
+        match query.inherent_const_may_apply(item) {
+            Ok(false) => continue,
+            Ok(true) | Err(ImplementationSearchError::LimitExceeded) => return Ok(true),
+            Err(ImplementationSearchError::Cancelled) => return Err(Cancelled),
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn validate(

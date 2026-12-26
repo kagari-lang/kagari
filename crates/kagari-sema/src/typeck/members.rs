@@ -3,7 +3,10 @@
 use crate::{
     aggregates::{
         CatalogView, InherentConstSignature, InherentMethodSignature,
-        implementations::{ImplementationSearchContext, ImplementationSearchError},
+        implementations::{
+            ImplementationSearchContext, ImplementationSearchError,
+            search::{ProofOutcome, RootSearch},
+        },
     },
     declarations::Declaration,
     language::semantics::{self as traits, ProtocolSemantics},
@@ -17,7 +20,7 @@ use kagari_base::{
 use kagari_hir::imports::ModuleImportFacts;
 use kagari_types::{
     language::{Protocol, role::LangRole},
-    ty::{NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind, matching::impl_headers_overlap},
 };
 
 /// Enumerates declared, assumed and intrinsic interfaces for this receiver.
@@ -98,6 +101,13 @@ impl MethodTraitScope<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundPolicy {
+    RequireProof,
+    AllowUnresolved,
+    PotentialOverlap,
+}
+
 impl MemberQuery<'_> {
     fn search(&self) -> ImplementationSearchContext<'_> {
         ImplementationSearchContext {
@@ -167,6 +177,33 @@ impl MemberQuery<'_> {
         &self,
         item: &InherentConstSignature,
     ) -> Result<bool, ImplementationSearchError> {
+        let Some(substitution) = self.inherent_const_substitution(item)? else {
+            return Ok(false);
+        };
+        self.bounds_allow(&item.bounds, &substitution, None, false)
+    }
+
+    /// A failed match against an open receiver need not prove disjointness.
+    /// An exact match, however, can fix some obligations even with open arguments.
+    pub(super) fn inherent_const_may_apply(
+        &self,
+        item: &InherentConstSignature,
+    ) -> Result<bool, ImplementationSearchError> {
+        let Some(substitution) = self.inherent_const_substitution(item)? else {
+            return Ok(impl_headers_overlap(&item.owner, &[], self.receiver, &[]));
+        };
+        self.check_bounds(
+            &item.bounds,
+            &substitution,
+            None,
+            BoundPolicy::PotentialOverlap,
+        )
+    }
+
+    fn inherent_const_substitution(
+        &self,
+        item: &InherentConstSignature,
+    ) -> Result<Option<TypeSubstitution>, ImplementationSearchError> {
         let mut substitution = TypeSubstitution::default();
         generic_match::infer(
             &item.owner,
@@ -176,12 +213,12 @@ impl MemberQuery<'_> {
             self.cancel,
             None,
         )?;
-        Ok(item.owner.substitute(&substitution) == *self.receiver
+        Ok((item.owner.substitute(&substitution) == *self.receiver
             && item
                 .generic_params
                 .iter()
-                .all(|param| substitution.contains_key(param))
-            && self.bounds_allow(&item.bounds, &substitution, None, false)?)
+                .all(|param| substitution.contains_key(param)))
+        .then_some(substitution))
     }
 
     /// Match an instance method's receiver and visibility at the requesting module.
@@ -242,6 +279,21 @@ impl MemberQuery<'_> {
         interface: Option<&NominalTy>,
         allow_unresolved: bool,
     ) -> Result<bool, ImplementationSearchError> {
+        let policy = if allow_unresolved {
+            BoundPolicy::AllowUnresolved
+        } else {
+            BoundPolicy::RequireProof
+        };
+        self.check_bounds(bounds, substitution, interface, policy)
+    }
+
+    fn check_bounds(
+        &self,
+        bounds: &GenericBounds,
+        substitution: &TypeSubstitution,
+        interface: Option<&NominalTy>,
+        policy: BoundPolicy,
+    ) -> Result<bool, ImplementationSearchError> {
         let instantiate = |ty: &Ty| {
             let applied = if let Some(interface) = interface {
                 ty.with_self(&interface.declaration, self.receiver)
@@ -253,29 +305,38 @@ impl MemberQuery<'_> {
             self.aggregates
                 .normalize_application(&applied, self.search())
         };
+        let skip = |ty: &Ty| match policy {
+            BoundPolicy::RequireProof => false,
+            BoundPolicy::AllowUnresolved => ty.is_unresolved() && !ty.has_error(),
+            BoundPolicy::PotentialOverlap => !ty.is_concrete(),
+        };
         for (target, constraints) in bounds {
             let actual = instantiate(target)?;
+            if skip(&actual) {
+                continue;
+            }
             if actual.is_unresolved() {
-                if allow_unresolved && !actual.has_error() {
-                    continue;
-                }
                 return Ok(false);
             }
             for required in constraints {
                 let required = instantiate(&Ty::interface(required.clone()))?;
+                if skip(&required) {
+                    continue;
+                }
                 if required.is_unresolved() {
-                    if allow_unresolved && !required.has_error() {
-                        continue;
-                    }
                     return Ok(false);
                 }
                 let TyKind::Trait(required) = required.kind() else {
-                    return Ok(false);
+                    return Ok(policy == BoundPolicy::PotentialOverlap);
                 };
-                if !self
-                    .aggregates
-                    .proves_requirement(required, &actual, self.search())?
-                {
+                let proof =
+                    RootSearch::new(self.aggregates, self.search())?.proof(required, &actual)?;
+                // Uncertainty is neither selection evidence nor a refutation.
+                let rejected = match policy {
+                    BoundPolicy::PotentialOverlap => proof == ProofOutcome::Unsatisfied,
+                    _ => proof != ProofOutcome::Proven,
+                };
+                if rejected {
                     return Ok(false);
                 }
             }

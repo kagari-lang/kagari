@@ -617,9 +617,13 @@ edit, verify the symbol in the relevant consumer views.
       acquire a value. For variants and inherent constants, use the
       [receiver index](../crates/kagari-sema/src/aggregates/candidates.rs)
       to check associated names, including methods. Inspect lowered
-      patterns only where the variant could enter scope. No additional
-      body analysis is needed. A potential conflict can suppress a safe
-      edit, including a plain `val` matching a new variant.
+      patterns only where the variant could enter scope. For an inherent
+      constant, search the proposed spelling separately across consumers,
+      even without edits or access to the old constant. Check candidate
+      trait reads against the implementation before visibility filtering;
+      explicit qualification and disjoint receivers are safe. Reuse index
+      coverage for both searches and demand body facts only for potential
+      reads. Unresolved overlap can suppress a safe edit.
   - **`workspace/willRenameFiles`:** Scoped to verified **same-parent module
     renames** (e.g., `math.kgr` → `calc.kgr`), reusing `ReferenceSite !=
     RenameEdit`: rewrites `mod`, `use` target segments, expression paths (e.g.,

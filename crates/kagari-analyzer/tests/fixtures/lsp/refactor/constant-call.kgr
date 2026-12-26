@@ -1,0 +1,3 @@
+pub fn call() -> i32 {
+    crate::calls::MAX()
+}

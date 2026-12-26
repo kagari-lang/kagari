@@ -83,13 +83,26 @@ impl LexicalIndex {
     /// Whether all and only the supplied physical documents are represented
     /// at their exact revisions. Use the shared physical workspace across all
     /// consumer views so a stale alias cannot narrow a separate consumer.
-    pub fn covers(&self, source: &SourceSnapshot) -> bool {
-        source.files().count() == self.files.len()
-            && source.files().all(|file| {
-                self.files
-                    .get(&file.id())
-                    .is_some_and(|indexed| indexed.revision == file.revision())
-            })
+    fn covers(
+        &self,
+        source: &SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        cancel.check()?;
+        if source.files().len() != self.files.len() {
+            return Ok(false);
+        }
+        for file in source.files() {
+            cancel.check()?;
+            if self
+                .files
+                .get(&file.id())
+                .is_none_or(|indexed| indexed.revision != file.revision())
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Find documents spelling this name or any transitive import alias.
@@ -102,30 +115,59 @@ impl LexicalIndex {
         current: &SourceSnapshot,
         cancel: &CancellationToken,
     ) -> Result<Option<BTreeSet<FileId>>, Cancelled> {
-        cancel.check()?;
-        if !self.covers(current) {
+        Ok(self
+            .candidate_sets([name], current, cancel)?
+            .map(|[ids]| ids))
+    }
+
+    /// Keep independent alias closures under one physical revision check.
+    pub(crate) fn candidate_sets<const N: usize>(
+        &self,
+        names: [&str; N],
+        current: &SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<Option<[BTreeSet<FileId>; N]>, Cancelled> {
+        if !self.covers(current, cancel)? {
             return Ok(None);
         }
-        let mut pending = vec![Arc::from(name)];
-        pending.extend(self.contextual_aliases.keys().cloned());
+        let mut sets = names.map(|_| BTreeSet::new());
+        for (name, files) in names.into_iter().zip(&mut sets) {
+            self.collect_candidates(name, files, cancel)?;
+        }
+        Ok(Some(sets))
+    }
+
+    fn collect_candidates(
+        &self,
+        name: &str,
+        result: &mut BTreeSet<FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let mut pending = vec![name];
+        for alias in self.contextual_aliases.keys() {
+            cancel.check()?;
+            pending.push(alias.as_ref());
+        }
         let mut seen = BTreeSet::new();
-        let mut result = BTreeSet::new();
         while let Some(name) = pending.pop() {
             cancel.check()?;
-            if !seen.insert(name.clone()) {
+            if !seen.insert(name) {
                 continue;
             }
-            if let Some(aliases) = self.aliases.get(&name) {
-                pending.extend(aliases.keys().cloned());
+            if let Some(aliases) = self.aliases.get(name) {
+                for alias in aliases.keys() {
+                    cancel.check()?;
+                    pending.push(alias.as_ref());
+                }
             }
-            if let Some(files) = self.postings.get(&name) {
+            if let Some(files) = self.postings.get(name) {
                 for &file in files.iter() {
                     cancel.check()?;
                     result.insert(file);
                 }
             }
         }
-        Ok(Some(result))
+        Ok(())
     }
 
     /// Enumerate outline entries spelling one exact name.

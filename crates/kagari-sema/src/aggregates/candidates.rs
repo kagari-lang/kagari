@@ -726,11 +726,8 @@ impl<'a> CatalogView<'a> {
         let head = if let Some(variant) = self.variant(member) {
             Some(TypeHead::Nominal(variant.owner.clone()))
         } else {
-            self.indexes
-                .candidates
-                .consts
-                .by_id(member, &self.filter)
-                .and_then(|(_, item)| type_head(&item.owner))
+            self.inherent_const_by_id(member)
+                .and_then(|item| type_head(&item.owner))
         };
         let Some(head) = head else {
             return Ok(None);
@@ -785,11 +782,18 @@ impl<'a> CatalogView<'a> {
 
     /// Original declaration site of a directly selected visible inherent constant.
     pub fn inherent_const_site(&self, id: DefinitionId) -> Option<&'a Declaration> {
+        self.inherent_const_by_id(&id).map(|item| &item.site)
+    }
+
+    pub(crate) fn inherent_const_by_id(
+        &self,
+        id: &DefinitionId,
+    ) -> Option<&'a InherentConstSignature> {
         self.indexes
             .candidates
             .consts
-            .by_id(&id, &self.filter)
-            .map(|(_, item)| &item.site)
+            .by_id(id, &self.filter)
+            .map(|(_, item)| item)
     }
 
     pub(crate) fn inherent_consts(
