@@ -6140,6 +6140,12 @@ separately from LSP behavior; do not treat scoped checks as a strict pass.
   focused tests, including `Mod.kgr` and first-discovery recovery. Queries
   via a non-open spelling can return `ContentModified`; uppercase `.KGR`
   moves remain unsupported. No guarantee against unreported disk races.
+- **LSP21 / A1–A3, B1:** Replaced the discarded line-based draft with
+  list and operand checks. Exercised malformed field diagnostics, nested
+  continuations and applied `fn`, `val`, `for` edits with CRLF and both
+  negotiations. Independent stdio review caught silent `return42` binding,
+  swallowed `match` conditions and recovered compound `if val` heads;
+  corrected and covered by focused parser, completion and protocol tests.
 
 The impact groups above are not separate patch queues. Build each boundary
 with its callers and tests. Use the [audit cases](architecture-audit/editor-experience.md)

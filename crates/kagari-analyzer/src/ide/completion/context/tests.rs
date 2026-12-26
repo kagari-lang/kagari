@@ -212,6 +212,20 @@ fn applied_and_qualified_paths_retain_their_typed_receiver_after_the_angle() {
     }
 }
 
+#[test]
+fn insertion_keeps_the_right_word_unconsumed() {
+    let syntax = parsed("fn f() { inc(1) }");
+    let site = at(&syntax, "fn f() { ");
+    assert_eq!(site.prefix, "");
+    assert_eq!(site.replacement, Span::new(9, 9));
+    assert_eq!(site.following, Some(TokenKind::Ident));
+
+    let syntax = parsed("#[derive(Debug)] struct S {}");
+    let site = at(&syntax, "#[derive(");
+    assert!(matches!(site.kind, SiteKind::Attribute { .. }));
+    assert_eq!(site.replacement, Span::new(9, 14));
+}
+
 fn parsed(text: &str) -> ModuleSyntax {
     let source = SourceFile::new("completion-sites.kgr", text);
     parse(&source, ParseOptions::default(), &Default::default())

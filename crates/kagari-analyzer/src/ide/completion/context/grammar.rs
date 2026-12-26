@@ -4,7 +4,7 @@
 use super::{Cursor, MODULE, NameRole, SiteKind, enclosing_loop, in_constant, previous_token};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_syntax::{
-    ast::{borrow::AstNode, views::TypeView, visit::NodeRef},
+    ast::{borrow::AstNode, expr::Pattern, views::TypeView, visit::NodeRef},
     token::TokenKind,
 };
 
@@ -233,7 +233,14 @@ pub(super) fn after<'a>(
         {
             Some(NameRole::Expression)
         }
-        _ => return Ok(continuation(nodes, previous.span().end, token)),
+        _ => {
+            return Ok(continuation(
+                nodes,
+                previous.span().end,
+                token,
+                cursor.following.clone(),
+            ));
+        }
     };
     Ok(role.map(SiteKind::Names))
 }
@@ -327,26 +334,69 @@ fn body_start<'a>(nodes: &[NodeRef<'a>]) -> Option<SiteKind<'a>> {
     Some(SiteKind::Names(role))
 }
 
+/// Recovery can end several nodes at the same byte. An inner delimiter
+/// cannot finish a surrounding operand, pattern or signature.
+fn can_leave(node: NodeRef<'_>) -> bool {
+    match node {
+        NodeRef::CallExpr(it) => it.data().close.as_ref().is_some(),
+        NodeRef::ParenExpr(it) => it.data().close.as_ref().is_some(),
+        NodeRef::TupleExpr(it) => it.data().close.as_ref().is_some(),
+        NodeRef::IndexExpr(it) => it.data().close.as_ref().is_some(),
+        NodeRef::ArrayExpr(it) => it.data().close.as_ref().is_some(),
+        NodeRef::CollectionExpr(it) => it.data().close.as_ref().is_some(),
+        NodeRef::FieldInitList(it) => it.data().close.as_ref().is_some(),
+        NodeRef::MatchArmList(it) => it.data().close.as_ref().is_some(),
+        NodeRef::GenericArgList(it) => it.data().close.as_ref().is_some(),
+        NodeRef::GenericParamList(it) => it.data().close.as_ref().is_some(),
+        NodeRef::ParamList(it) => it.data().close.as_ref().is_some(),
+        NodeRef::IfExpr(it) => it.then_branch().is_some(),
+        NodeRef::WhileExpr(it) => it.body().is_some(),
+        NodeRef::MatchExpr(it) => it.arms().data().close.as_ref().is_some(),
+        NodeRef::Pattern(pattern) => match pattern.data() {
+            Pattern::Grouped(it) => it.close.as_ref().is_some(),
+            Pattern::Tuple(it) => it.close.as_ref().is_some(),
+            Pattern::TupleStruct(it) => it.close.as_ref().is_some(),
+            Pattern::Struct(it) => it.close.as_ref().is_some(),
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
 /// Completions after an operand or declaration head apply only at its
 /// actual last token. An unfinished nested call cannot complete its owner.
-fn continuation<'a>(nodes: &[NodeRef<'a>], end: usize, token: TokenKind) -> Option<SiteKind<'a>> {
+fn continuation<'a>(
+    nodes: &[NodeRef<'a>],
+    end: usize,
+    token: TokenKind,
+    following: Option<TokenKind>,
+) -> Option<SiteKind<'a>> {
     let mut operand = false;
     let mut after_if = false;
     let mut next_statement = false;
     for (index, &node) in nodes.iter().enumerate().rev() {
         let parent = &nodes[..index];
+        if !can_leave(node) {
+            break;
+        }
         let role = match node {
             NodeRef::QualifiedType(ty)
                 if ty.receiver().is_some_and(|t| t.body_span().end == end) =>
             {
                 AS
             }
-            NodeRef::ParamList(_) if token == TokenKind::RParen => WHERE,
-            NodeRef::GenericParamList(_) if token == TokenKind::Gt => match parent.last() {
-                Some(NodeRef::ImplBlock(_)) => NameRole::Type,
-                Some(NodeRef::FnDef(_) | NodeRef::MethodDef(_)) => return None,
-                _ => WHERE,
-            },
+            NodeRef::ParamList(_) if token == TokenKind::RParen && node.body_span().end == end => {
+                WHERE
+            }
+            NodeRef::GenericParamList(_)
+                if token == TokenKind::Gt && node.body_span().end == end =>
+            {
+                match parent.last() {
+                    Some(NodeRef::ImplBlock(_)) => NameRole::Type,
+                    Some(NodeRef::FnDef(_) | NodeRef::MethodDef(_)) => return None,
+                    _ => WHERE,
+                }
+            }
             NodeRef::FnDef(item)
                 if item.return_type().is_some_and(|t| t.body_span().end == end) =>
             {
@@ -414,9 +464,16 @@ fn continuation<'a>(nodes: &[NodeRef<'a>], end: usize, token: TokenKind) -> Opti
                 WHERE
             }
             NodeRef::ForExpr(expr) if expr.pattern().is_some_and(|p| p.body_span().end == end) => {
+                if following == Some(TokenKind::InKw) {
+                    return None;
+                }
                 NameRole::Keywords(&["in"])
             }
+            NodeRef::ForExpr(expr) if expr.body().is_none() => break,
             NodeRef::MatchArm(arm) if arm.pattern().is_some_and(|p| p.body_span().end == end) => {
+                if following == Some(TokenKind::IfKw) {
+                    return None;
+                }
                 NameRole::Keywords(&["if"])
             }
             NodeRef::BindingStmt(binding)
@@ -424,23 +481,28 @@ fn continuation<'a>(nodes: &[NodeRef<'a>], end: usize, token: TokenKind) -> Opti
                     .initializer()
                     .is_some_and(|expr| expr.body_span().end == end) =>
             {
-                NameRole::Keywords(&["as", "else"])
+                if following == Some(TokenKind::ElseKw) {
+                    AS
+                } else {
+                    NameRole::Keywords(&["as", "else"])
+                }
             }
             NodeRef::IfExpr(expr)
                 if expr
                     .then_branch()
                     .is_some_and(|block| block.body_span().end == end) =>
             {
+                if following == Some(TokenKind::ElseKw) {
+                    return None;
+                }
                 after_if = true;
                 next_statement = true;
                 continue;
             }
-            NodeRef::BlockExpr(_)
+            NodeRef::BlockExpr(block)
                 if token == TokenKind::RBrace
                     && node.body_span().end == end
-                    && node
-                        .last_token()
-                        .is_some_and(|t| t.lexical_kind() == TokenKind::RBrace)
+                    && block.data().close.as_ref().is_some()
                     && !next_statement =>
             {
                 if matches!(

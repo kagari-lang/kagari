@@ -1040,6 +1040,14 @@ impl Parser<'_> {
         }
     }
 
+    fn at_unseparated_field(&self) -> bool {
+        self.at(TokenKind::Ident)
+            && matches!(
+                self.nth_nontrivia_kind(1),
+                Some(TokenKind::Colon | TokenKind::Comma | TokenKind::RBrace)
+            )
+    }
+
     fn parse_field_initializers(&mut self) -> (FieldInitList, usize) {
         let mark = self.begin();
         let open = self.expect(
@@ -1050,7 +1058,8 @@ impl Parser<'_> {
         while self.at_any(&[TokenKind::Ident, TokenKind::Colon]) && self.continue_parsing() {
             self.position(1, entries.len());
             let field = self.parse_struct_entry();
-            let separator = self.eat(TokenKind::Comma).map(Required::Present);
+            let separator = (self.at(TokenKind::Comma) || self.at_unseparated_field())
+                .then(|| self.expect(TokenKind::Comma, DiagnosticKind::UnexpectedToken));
             let more = separator.is_some();
             entries.push(ListEntry {
                 element: field.node,
@@ -1106,13 +1115,7 @@ impl Parser<'_> {
                 self.error_here(DiagnosticKind::UnexpectedToken);
                 self.bump_as_error();
             }
-            if self.at(TokenKind::Ident)
-                && (comma
-                    || matches!(
-                        self.nth_nontrivia_kind(1),
-                        Some(TokenKind::Colon | TokenKind::Comma | TokenKind::RBrace)
-                    ))
-            {
+            if (comma && self.at(TokenKind::Ident)) || self.at_unseparated_field() {
                 if !comma {
                     self.error_here(DiagnosticKind::UnexpectedToken);
                 }

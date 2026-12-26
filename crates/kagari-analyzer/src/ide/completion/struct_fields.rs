@@ -61,6 +61,7 @@ pub(super) fn candidates(
     ) {
         return Ok(Vec::new());
     }
+    let mut right_field = false;
     let written = match node {
         NodeRef::StructExpr(expression) => {
             let list = expression.field_list();
@@ -71,7 +72,11 @@ pub(super) fn candidates(
                 return Ok(Vec::new());
             }
             written_fields(
-                list.fields().filter_map(|field| field.name()),
+                list.fields()
+                    .filter_map(|field| field.name())
+                    .inspect(|name| {
+                        right_field |= name.body_span().start >= replacement.end;
+                    }),
                 replacement,
                 cancel,
             )?
@@ -108,7 +113,10 @@ pub(super) fn candidates(
     let needs_value = literal && bare;
     let check_variant = !literal && bare && bare_variants(site);
     let mut occupied = None;
-    let needs_comma = matches!(site.following, Some(TokenKind::Ident | TokenKind::DotDot));
+    // Only a retained literal field reserves a name and proves that we
+    // should supply a separator. A call outside a recovered list does not.
+    let needs_comma = site.following == Some(TokenKind::DotDot)
+        || site.following == Some(TokenKind::Ident) && (!literal || right_field);
     let substitution = owner.substitution();
     let locals = if needs_value {
         let (anchor, before) = site.lexical_position();

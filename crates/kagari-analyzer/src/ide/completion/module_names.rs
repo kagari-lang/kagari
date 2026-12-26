@@ -24,10 +24,8 @@ impl ModuleSlot {
     ) -> Result<Option<Self>, Cancelled> {
         // A contextual modifier such as 'value' can be consumed as this
         // declaration's missing name just before the next struct.
-        if matches!(site.following, Some(TokenKind::LBrace | TokenKind::Ident))
-            || site.following == Some(TokenKind::StructKw)
-                && site.prefix.is_empty()
-                && site.replacement.start != site.replacement.end
+        if site.needs_separator
+            || matches!(site.following, Some(TokenKind::LBrace | TokenKind::Ident))
         {
             return Ok(None);
         }

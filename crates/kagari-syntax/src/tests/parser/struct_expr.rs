@@ -1,11 +1,11 @@
-use crate::ast::visit::NodeRef;
-
-use crate::ast::views::ExprView;
-
 use kagari_source::diagnostic::DiagnosticKind;
 
 use crate::{
-    ast::{views::ItemView, views::StmtView},
+    ast::{
+        site::Required,
+        views::{ExprView, ItemView, StmtView},
+        visit::NodeRef,
+    },
     kind::SyntaxKind,
     tests::common,
 };
@@ -125,6 +125,64 @@ fn parses_struct_literal_expression() {
         }
         other => panic!("unexpected tail expression: {other:?}"),
     }
+}
+
+#[test]
+fn missing_field_commas_keep_siblings_and_anchor_before_their_names() {
+    let text = include_str!("../../../tests/fixtures/parser/missing_field_commas.kgr");
+    let parse = common::parse(text);
+    let module = parse.module();
+    assert_eq!(module.text().to_owned(), text);
+    let mut lists = module.items().map(|item| {
+        let ItemView::FnDef(function) = item else {
+            panic!("expected function");
+        };
+        let Some(ExprView::StructExpr(expr)) = function.body().unwrap().tail_expr() else {
+            panic!("expected constructor");
+        };
+        expr.field_list()
+    });
+    let record = lists.next().unwrap();
+    let variant = lists.next().unwrap();
+    let mut diagnostics = parse.diagnostics().iter();
+    for (list, expected) in [(record, &["beta: true", "more"][..]), (variant, &["beta"])] {
+        assert!(matches!(list.data().close, Required::Present(_)));
+        let fields = list.fields().collect::<Vec<_>>();
+        assert_eq!(fields.len(), expected.len() + 1);
+        assert_eq!(fields[0].source_text(), "be");
+        for (index, &source) in expected.iter().enumerate() {
+            let field = fields[index + 1];
+            assert_eq!(field.source_text(), source);
+            let name = field.name().unwrap().body_span();
+            let diagnostic = diagnostics.next().unwrap();
+            assert_eq!(diagnostic.kind, DiagnosticKind::UnexpectedToken);
+            assert_eq!(diagnostic.span, Some(name));
+            assert!(matches!(
+                list.data().entries.entries[index].separator,
+                Some(Required::Missing { at }) if at as usize == name.start
+            ));
+        }
+    }
+    assert!(diagnostics.next().is_none());
+    let value = record.fields().nth(1).unwrap().value().unwrap();
+    assert_eq!(NodeRef::from(value).text(), "true");
+    assert_eq!(record.update_base().unwrap().source_text(), "..base");
+    assert!(variant.fields().nth(1).unwrap().is_shorthand());
+}
+
+#[test]
+fn missing_field_separator_does_not_take_a_following_call() {
+    let text = include_str!("../../../tests/fixtures/parser/unclosed_fields_before_call.kgr");
+    let parse = common::parse(text);
+    let module = parse.module();
+    let body = common::first_function(&module).body().unwrap();
+    let Some(ExprView::CallExpr(call)) = body.tail_expr() else {
+        panic!("expected call outside the unclosed constructor");
+    };
+    assert_eq!(call.source_text(), "work()");
+    let diagnostic = &parse.diagnostics()[0];
+    assert_eq!(diagnostic.kind, DiagnosticKind::ExpectedBlockEnd);
+    assert_eq!(diagnostic.span.unwrap().start, text.find("work").unwrap());
 }
 
 #[test]

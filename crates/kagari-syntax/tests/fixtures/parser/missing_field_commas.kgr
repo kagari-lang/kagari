@@ -1,0 +1,7 @@
+fn main() {
+    S { be /* gap */ beta: true more, ..base }
+}
+
+fn variant() {
+    E::Hit { be beta }
+}

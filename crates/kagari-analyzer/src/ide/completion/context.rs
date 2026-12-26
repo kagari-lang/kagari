@@ -22,8 +22,10 @@ use kagari_types::names::NameNamespace;
 
 mod attribute;
 mod grammar;
+mod neighbor;
 
-use self::attribute::argument_context;
+use self::{attribute::argument_context, neighbor::Neighbor};
+use std::array;
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +35,8 @@ pub(super) struct CompletionSite<'a> {
     pub(super) prefix: &'a str,
     pub(super) replacement: Span,
     pub(super) following: Option<TokenKind>,
+    pub(super) needs_separator: bool,
+    neighbor: Neighbor,
     /// Last non-trivia token before the replacement, even in a recovered gap.
     pub(super) previous: Option<LexicalToken<'a>>,
     /// Physical syntax from the outer module through the innermost node at the site.
@@ -172,7 +176,7 @@ impl<'a> CompletionSite<'a> {
                             .all(|b| b == b'_' || b.is_ascii_alphanumeric()))
             {
                 let replacement = literal.span();
-                let (enclosing, _) = enclosing_nodes(body, replacement, None, cancel)?;
+                let [enclosing] = enclosing_nodes(body, [Some(replacement)], cancel)?;
                 let segments = if let Some(path) = argument_context(&enclosing, offset, true) {
                     Some(path)
                 } else {
@@ -189,6 +193,8 @@ impl<'a> CompletionSite<'a> {
                         prefix: &text[replacement.start + 1..offset],
                         replacement,
                         following: None,
+                        needs_separator: false,
+                        neighbor: Neighbor::Unknown,
                         previous: None,
                         enclosing,
                     }));
@@ -198,14 +204,19 @@ impl<'a> CompletionSite<'a> {
         }
         let word = left
             .filter(|token| offset <= token.span().end && is_word(*token))
-            .map(|token| (split - 1, token.span()))
-            .or_else(|| {
-                let token = body.tokens().nth(split)?;
-                (offset == token.span().start && is_word(token)).then_some((split, token.span()))
-            });
-        let before = word.map_or(split, |(index, _)| index);
-        let after = word.map_or(split, |(index, _)| index + 1);
-        let replacement = word.map_or(Span::new(offset, offset), |(_, span)| span);
+            .map(LexicalToken::span);
+        let before = if word.is_some() { split - 1 } else { split };
+        let replacement = word.unwrap_or(Span::new(offset, offset));
+        // A touched suffix is part of the left token. The first token starting
+        // at the cursor is never consumed by an ordinary name edit.
+        let mut following = None;
+        for token in body.tokens().skip(split) {
+            cancel.check()?;
+            if !token.lexical_kind().is_trivia() {
+                following = Some(token);
+                break;
+            }
+        }
         let previous = previous_token(body, before, cancel)?;
         let qualifier = match previous {
             Some((index, token)) if token.lexical_kind() == TokenKind::ColonColon => {
@@ -218,7 +229,7 @@ impl<'a> CompletionSite<'a> {
         let focus = qualifier
             .filter(|token| is_path_name(*token) || token.lexical_kind() == TokenKind::Gt)
             .map(LexicalToken::span)
-            .or_else(|| word.is_some().then_some(replacement))
+            .or(word)
             .or_else(|| previous.map(|(_, token)| token.span()))
             .unwrap_or(replacement);
         // A typed prefix can already belong to another recovered node. Walk
@@ -226,7 +237,11 @@ impl<'a> CompletionSite<'a> {
         let left_focus = previous
             .map(|(_, token)| token.span())
             .filter(|span| *span != focus && qualifier.is_none());
-        let (mut enclosing, left) = enclosing_nodes(body, focus, left_focus, cancel)?;
+        let right_focus = following
+            .filter(|token| is_word(*token) || token.lexical_kind() == TokenKind::Hash)
+            .map(LexicalToken::span);
+        let [mut enclosing, left, right] =
+            enclosing_nodes(body, [Some(focus), left_focus, right_focus], cancel)?;
         let before = if left.is_empty() { &enclosing } else { &left };
         let cursor = Cursor {
             body,
@@ -234,6 +249,7 @@ impl<'a> CompletionSite<'a> {
             qualifier,
             replacement,
             offset,
+            following: following.map(LexicalToken::lexical_kind),
         };
         let Some(kind) = classify(&cursor, &enclosing, before, cancel)? else {
             return Ok(None);
@@ -241,19 +257,31 @@ impl<'a> CompletionSite<'a> {
         if word.is_none() {
             grammar::leave_completed(&mut enclosing, &kind, replacement.start);
         }
-        let mut following = None;
-        for token in body.tokens().skip(after) {
-            cancel.check()?;
-            if !token.lexical_kind().is_trivia() {
-                following = Some(token.lexical_kind());
-                break;
+        let neighbor = neighbor::classify(&cursor, &kind, &right, right_focus, cancel)?;
+        // Attribute arguments use their own whole-token edit contract.
+        let replacement = match following {
+            Some(token)
+                if matches!(kind, SiteKind::Attribute { .. })
+                    && token.span().start == offset
+                    && is_word(token) =>
+            {
+                token.span()
             }
-        }
+            _ => replacement,
+        };
+        // An identifier can absorb digits and literal prefixes even though
+        // the token to our right is not itself a replaceable word.
+        let needs_separator = text
+            .as_bytes()
+            .get(replacement.end)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
         Ok(Some(Self {
             kind,
             prefix: &text[replacement.start..offset],
             replacement,
-            following,
+            following: cursor.following,
+            needs_separator,
+            neighbor,
             previous: previous.map(|(_, token)| token),
             enclosing,
         }))
@@ -266,16 +294,15 @@ struct Cursor<'a> {
     qualifier: Option<LexicalToken<'a>>,
     replacement: Span,
     offset: usize,
+    following: Option<TokenKind>,
 }
 
-fn enclosing_nodes<'a>(
+fn enclosing_nodes<'a, const N: usize>(
     body: NodeRef<'a>,
-    focus: Span,
-    left_focus: Option<Span>,
+    targets: [Option<Span>; N],
     cancel: &CancellationToken,
-) -> Result<(Vec<NodeRef<'a>>, Vec<NodeRef<'a>>), Cancelled> {
-    let mut enclosing = Vec::new();
-    let mut left = Vec::new();
+) -> Result<[Vec<NodeRef<'a>>; N], Cancelled> {
+    let mut paths = array::from_fn(|_| Vec::new());
     body.visit(&mut |node| {
         if cancel.check().is_err() {
             return false;
@@ -284,18 +311,17 @@ fn enclosing_nodes<'a>(
         let contains = |target: Span| {
             span.start <= target.start && target.start < span.end && target.end <= span.end
         };
-        let here = enclosing.is_empty() || contains(focus);
-        let prior = left_focus.is_some_and(|focus| left.is_empty() || contains(focus));
-        if here {
-            enclosing.push(node);
+        let mut descend = false;
+        for (path, target) in paths.iter_mut().zip(targets) {
+            if target.is_some_and(|target| path.is_empty() || contains(target)) {
+                path.push(node);
+                descend = true;
+            }
         }
-        if prior {
-            left.push(node);
-        }
-        here || prior
+        descend
     });
     cancel.check()?;
-    Ok((enclosing, left))
+    Ok(paths)
 }
 
 fn classify<'a>(
@@ -310,6 +336,7 @@ fn classify<'a>(
         qualifier,
         replacement,
         offset,
+        ..
     } = *cursor;
     let mut nodes = enclosing.iter().rev().copied();
     if previous.is_some_and(|(_, token)| {

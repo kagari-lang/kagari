@@ -846,7 +846,12 @@ uses the same access rules for reachable workspace, Core and Std declarations.
 
 1. **Cursor classification and candidate providers (`LSP07`):**
    The physical parse supplies the replacement span, typed prefix, selected
-   path owner and next non-trivia token. Completion follows a direct
+   path owner and next non-trivia token. At a word start insert without
+   consuming the word; a typed prefix replaces the touched name, including
+   its suffix. Separate adjacent tokens without duplicating trivia. Classify
+   siblings and continuations in the recovered list, not by line breaks.
+   Preserve the next named constructor field after reporting a missing
+   comma so completion cannot offer it twice. Completion follows a direct
    destination through parentheses, block tails, `if` branches and `match`
    results, including an empty final slot after a completed block.
    [Expected types](../crates/kagari-analyzer/src/ide/completion/expected.rs)

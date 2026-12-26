@@ -52,38 +52,44 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
         None | Some(TokenKind::Eof | TokenKind::RBrace)
     );
     let semicolon = site.following == Some(TokenKind::Semi);
-    let expression = accepts_expression(site);
+    let expression_slot = accepts_expression(site);
     let mut async_fn = None;
     let mut if_else = None;
     for item in candidates
         .iter_mut()
         .filter(|item| item.kind == CompletionKind::Keyword)
     {
+        if site.needs_separator {
+            item.insertion = Some(format!("{} ", item.label));
+        }
+        let sibling = site.sibling(&item.label);
+        let expression = expression_slot || sibling;
         let template = match item.label.as_str() {
-            "fn" if end || semicolon => {
+            "fn" if end || semicolon || sibling => {
                 let Some((function, asynchronous)) = functions(site, statement, semicolon) else {
                     continue;
                 };
                 async_fn = asynchronous;
                 function
             }
-            "struct" if end => "struct ${1:Name} {\n    $0\n}",
-            "enum" if end => "enum ${1:Name} {\n    $0\n}",
-            "trait" if end => "trait ${1:Name} {\n    $0\n}",
-            "impl" if end => "impl ${1:Type} {\n    $0\n}",
+            "struct" if end || sibling => "struct $1 {\n    $0\n}",
+            "enum" if end || sibling => "enum $1 {\n    $0\n}",
+            "trait" if end || sibling => "trait $1 {\n    $0\n}",
+            "impl" if end || sibling => "impl $1 {\n    $0\n}",
             "val" | "var" => {
-                item.snippet = binding(site, role, item.label == "var", end).map(Into::into);
+                item.snippet =
+                    binding(site, role, item.label == "var", end, sibling).map(Into::into);
                 continue;
             }
             // A match guard and an impl's 'for' only continue the existing head.
             "if" if expression && (role.is_value() || previous == Some(TokenKind::ElseKw)) => {
-                if_else = Some("if ${1:condition} {\n    $2\n} else {\n    $0\n}");
-                "if ${1:condition} {\n    $0\n}"
+                if_else = Some("if $1 {\n    $2\n} else {\n    $0\n}");
+                "if $1 {\n    $0\n}"
             }
-            "for" if statement && (end || semicolon) => "for ${1:item} in ${2:items} {\n    $0\n}",
-            "while" if statement && (end || semicolon) => "while ${1:condition} {\n    $0\n}",
+            "for" if role.is_value() && expression => "for $1 in $2 {\n    $0\n}",
+            "while" if expression => "while $1 {\n    $0\n}",
             "loop" if expression => "loop {\n    $0\n}",
-            "match" if expression => "match ${1:value} {\n    ${2:_} => {\n        $0\n    },\n}",
+            "match" if expression => "match $1 {\n    $2 => {\n        $0\n    },\n}",
             _ => continue,
         };
         item.snippet = Some(template.into());
@@ -102,36 +108,47 @@ fn binding(
     role: NameRole,
     writable: bool,
     end: bool,
+    sibling: bool,
 ) -> Option<&'static str> {
     let semicolon = site.following == Some(TokenKind::Semi);
     let (local, persistent, field) = if writable {
         (
-            "var ${1:name} = ${2:value};$0",
-            "var ${1:name}: ${2:i32} = ${3:0};$0",
-            "var ${1:name}: ${2:i32}$0",
+            "var $1 = $2;$0",
+            "var $1: $2 = $3;$0",
+            if sibling {
+                "var $1: $2,$0"
+            } else {
+                "var $1: $2$0"
+            },
         )
     } else {
         (
-            "val ${1:name} = ${2:value};$0",
-            "val ${1:name}: ${2:i32} = ${3:0};$0",
-            "val ${1:name}: ${2:i32}$0",
+            "val $1 = $2;$0",
+            "val $1: $2 = $3;$0",
+            if sibling {
+                "val $1: $2,$0"
+            } else {
+                "val $1: $2$0"
+            },
         )
     };
     match role {
-        NameRole::Statement | NameRole::AfterIf if end || semicolon => {
+        NameRole::Statement | NameRole::AfterIf if end || semicolon || sibling => {
             Some(terminated(local, semicolon))
         }
         NameRole::Condition if end || site.following == Some(TokenKind::LBrace) => {
-            Some("val ${1:pattern} = ${2:value}$0")
+            Some("val $1 = $2$0")
         }
         NameRole::Keywords(_)
             if site
                 .previous
                 .is_some_and(|token| token.lexical_kind() == TokenKind::StaticKw) =>
         {
-            (end || semicolon).then(|| terminated(persistent, semicolon))
+            (end || semicolon || sibling).then(|| terminated(persistent, semicolon))
         }
-        NameRole::Keywords(_) if end || site.following == Some(TokenKind::Comma) => Some(field),
+        NameRole::Keywords(_) if end || sibling || site.following == Some(TokenKind::Comma) => {
+            Some(field)
+        }
         _ => None,
     }
 }
@@ -176,16 +193,13 @@ fn functions(
     }
     let (function, with_async) = if native || trait_method {
         (
-            terminated("fn ${1:name}($2);$0", semicolon),
-            terminated("async fn ${1:name}($2);$0", semicolon),
+            terminated("fn $1($2);$0", semicolon),
+            terminated("async fn $1($2);$0", semicolon),
         )
     } else if semicolon {
         return None;
     } else {
-        (
-            "fn ${1:name}($2) {\n    $0\n}",
-            "async fn ${1:name}($2) {\n    $0\n}",
-        )
+        ("fn $1($2) {\n    $0\n}", "async fn $1($2) {\n    $0\n}")
     };
     Some((
         function,

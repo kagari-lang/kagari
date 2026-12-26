@@ -71,10 +71,17 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
         ("impl Read f¦", &["for", "where"]),
         ("impl Read for Set ¦", &["where"]),
         ("fn f<T>() -> T wh¦", &["where"]),
+        ("fn f(callback: fn() ¦)", &[]),
+        ("fn f(callback: fn()) ¦", &["where"]),
         ("fn f() { for (a,b) i¦", &["in"]),
         ("fn f() { if yes {} else ¦", &["if", "if else"]),
         ("fn f() { val Some(x) = next() el¦", &["as", "else"]),
         ("fn f() { match x { Some(y) ¦", &["if"]),
+        ("fn f() { match x { Some(Some(y) ¦", &[]),
+        (
+            "fn f() { match x { Some(y) ¦ /* keep */ if ready => y } }",
+            &[],
+        ),
         ("use crate::thing ¦", &["as"]),
         ("use crate::thing as ¦", &[]),
     ] {
@@ -106,55 +113,131 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
 #[test]
 fn templates_preserve_existing_declarations_delimiters_and_continuations() {
     for (source, label, expected) in [
-        ("pub async f¦", "fn", Some("fn ${1:name}($2) {\n    $0\n}")),
-        ("native async f¦;", "fn", Some("fn ${1:name}($2)")),
-        ("trait T { ¦ }", "fn", Some("fn ${1:name}($2);$0")),
-        ("impl S { native ¦ }", "fn", Some("fn ${1:name}($2);$0")),
+        ("pub async f¦", "fn", Some("fn $1($2) {\n    $0\n}")),
+        ("native async f¦;", "fn", Some("fn $1($2)")),
+        ("trait T { ¦ }", "fn", Some("fn $1($2);$0")),
+        ("impl S { native ¦ }", "fn", Some("fn $1($2);$0")),
         (
             "impl T { ¦ }",
             "async fn",
-            Some("async fn ${1:name}($2) {\n    $0\n}"),
+            Some("async fn $1($2) {\n    $0\n}"),
         ),
         (
             "trait T { fn f() { ¦ } }",
             "async fn",
-            Some("async fn ${1:name}($2) {\n    $0\n}"),
+            Some("async fn $1($2) {\n    $0\n}"),
         ),
         (
             "static val S: i32 = { f¦ };",
             "fn",
-            Some("fn ${1:name}($2) {\n    $0\n}"),
+            Some("fn $1($2) {\n    $0\n}"),
         ),
-        (
-            "value struct S { pub v¦ }",
-            "val",
-            Some("val ${1:name}: ${2:i32}$0"),
-        ),
+        ("value struct S { pub v¦ }", "val", Some("val $1: $2$0")),
         (
             "struct S { pub v¦, val id: i32 }",
             "var",
-            Some("var ${1:name}: ${2:i32}$0"),
+            Some("var $1: $2$0"),
         ),
-        (
-            "static ¦",
-            "val",
-            Some("val ${1:name}: ${2:i32} = ${3:0};$0"),
-        ),
-        (
-            "fn f() { if v¦ {} }",
-            "val",
-            Some("val ${1:pattern} = ${2:value}$0"),
-        ),
-        ("fn f() { va¦; }", "val", Some("val ${1:name} = ${2:value}")),
-        (
-            "fn f() { if true {} va¦ }",
-            "var",
-            Some("var ${1:name} = ${2:value};$0"),
-        ),
+        ("static ¦", "val", Some("val $1: $2 = $3;$0")),
+        ("fn f() { if v¦ {} }", "val", Some("val $1 = $2$0")),
+        ("fn f() { va¦; }", "val", Some("val $1 = $2")),
+        ("fn f() { if true {} va¦ }", "var", Some("var $1 = $2;$0")),
         ("fn f() { match x { Some(y) ¦", "if", None),
         ("impl Read f¦", "for", None),
+        ("impl Read fo¦ Set {}", "for", None),
         ("fn f() { i¦ (ready) {} }", "if", None),
         ("fn f() { v¦ name = 1; }", "val", None),
+        (
+            "fn f() { va¦\nval other = 2; }",
+            "val",
+            Some("val $1 = $2;$0"),
+        ),
+        (
+            "fn f() { var¦ val other = 2; }",
+            "var",
+            Some("var $1 = $2;$0"),
+        ),
+        ("fn f() { va¦\nname = 1; }", "var", None),
+        ("fn f() { val¦ Some(x) = next(); }", "val", None),
+        (
+            "struct S { v¦ /*keep*/ val id: i32 }",
+            "var",
+            Some("var $1: $2,$0"),
+        ),
+        (
+            "struct S { val¦ pub var id: i32 }",
+            "val",
+            Some("val $1: $2,$0"),
+        ),
+        ("struct S { v¦ items: i32 }", "val", None),
+        ("fn¦ fn next() {}", "fn", Some("fn $1($2) {\n    $0\n}")),
+        ("fn¦ pub fn next() {}", "fn", Some("fn $1($2) {\n    $0\n}")),
+        ("fn f() { f¦ next(x: i32) {} }", "fn", None),
+        ("trait T { f¦ fn next(); }", "fn", Some("fn $1($2);$0")),
+        (
+            "impl S { fn¦ fn next() {} }",
+            "fn",
+            Some("fn $1($2) {\n    $0\n}"),
+        ),
+        ("f¦\nnext<T>(x: T) {}", "fn", None),
+        (
+            "fn f() { fo¦ work(); }",
+            "for",
+            Some("for $1 in $2 {\n    $0\n}"),
+        ),
+        (
+            "fn f() { for¦ work(); }",
+            "for",
+            Some("for $1 in $2 {\n    $0\n}"),
+        ),
+        (
+            "fn f() { fo¦\nwork(\ninner({ many(); 1 })\n); }",
+            "for",
+            Some("for $1 in $2 {\n    $0\n}"),
+        ),
+        ("fn f() { fo¦ work(inner(); }", "for", None),
+        ("fn f() { for¦ work(inner(); }", "for", None),
+        ("fn f() { for¦ Pair(a, b) in pairs {} }", "for", None),
+        (
+            "fn f() { for¦ work(inner()); }",
+            "for",
+            Some("for $1 in $2 {\n    $0\n}"),
+        ),
+        (
+            "fn f() { wh¦ return; }",
+            "while",
+            Some("while $1 {\n    $0\n}"),
+        ),
+        (
+            "fn f() { i¦ val result = test({ work(); true }); }",
+            "if",
+            Some("if $1 {\n    $0\n}"),
+        ),
+        (
+            "fn f() { i¦ match flag { _ => false } work(); }",
+            "if else",
+            Some("if $1 {\n    $2\n} else {\n    $0\n}"),
+        ),
+        (
+            "fn f() { i¦ val ok = !test(Flag {}); }",
+            "if",
+            Some("if $1 {\n    $0\n}"),
+        ),
+        ("fn f() { fo¦ x in xs {} }", "for", None),
+        ("fn f() { for¦ (a,b) in xs {} }", "for", None),
+        ("fn f() { i¦\nval Some(x) = next() {} }", "if", None),
+        ("fn f() { i¦\nval Some(x) = incoming {}; }", "if", None),
+        ("fn f() { if¦\nval Some(x) = next() {} }", "if", None),
+        ("fn f() { wh¦ test(\n{ run(); true }\n) {} }", "while", None),
+        ("async fn f() { i¦\nasync { true }.await {} }", "if", None),
+        ("async fn f() { if¦ async { true }.await {} }", "if", None),
+        ("fn f() { match x { Some(y) i¦ ready => y } }", "if", None),
+        ("fn f() { if¦ work(); }", "if", Some("if $1 {\n    $0\n}")),
+        (
+            "fn f() { ma¦ val n = 1; }",
+            "match",
+            Some("match $1 {\n    $2 => {\n        $0\n    },\n}"),
+        ),
     ] {
         let list = complete(source).unwrap_or_else(|| panic!("missing completion at {source}"));
         let mut items = list.candidates.iter().filter(|item| item.label == label);
@@ -163,6 +246,75 @@ fn templates_preserve_existing_declarations_delimiters_and_continuations() {
             .unwrap_or_else(|| panic!("missing {label} at {source}"));
         assert_eq!(item.snippet.as_deref(), expected, "{source}");
         assert!(items.next().is_none(), "duplicate {label} at {source}");
+    }
+}
+
+#[test]
+fn conditional_heads_keep_the_existing_operand_and_body() {
+    for (source, label) in [
+        (
+            "fn work() {} fn f(flag: bool) { i¦\n match flag { _ => false }\n { work(); } }",
+            "if",
+        ),
+        (
+            "fn f(flag: bool) { wh¦ match flag { _ => false } /*body*/ { work(); } }",
+            "while",
+        ),
+        ("fn f(flag: bool) { i¦\nval true = flag { work(); } }", "if"),
+        (
+            "fn f(flag: bool) { wh¦\nval true = flag { work(); } }",
+            "while",
+        ),
+        ("fn f(flag: bool) { if¦ val true = flag { work(); } }", "if"),
+        ("fn f(flag: bool) { i¦ val true = flag {} }", "if"),
+        ("fn f(flag:bool) { i¦\n val true = !flag {}; }", "if"),
+        (
+            "fn f(flag:bool) { wh¦ val true = flag && flag {}; }",
+            "while",
+        ),
+        (
+            "fn f(flag:bool) { i¦ val true = flag == !flag /* body */ {}; }",
+            "if",
+        ),
+    ] {
+        let list = complete(source).unwrap();
+        let item = list.candidates.iter().find(|it| it.label == label).unwrap();
+        assert_eq!(item.snippet, None, "{source}");
+        assert!(
+            !list.candidates.iter().any(|it| it.label == "if else"),
+            "{source}"
+        );
+        let mut edited = source.replace('¦', "");
+        let range = list.replacement.start..list.replacement.end;
+        edited.replace_range(range, item.insertion.as_ref().unwrap_or(&item.label));
+        let (before, after) = source.split_once('¦').unwrap();
+        let (prefix, typed) = before.rsplit_once(' ').unwrap();
+        assert!(label.starts_with(typed));
+        assert_eq!(edited, format!("{prefix} {label}{after}"));
+    }
+}
+
+#[test]
+fn else_requires_a_finished_operand_and_an_unoccupied_branch() {
+    for (source, expected) in [
+        ("fn f() { if true { 1 } el¦ /* keep */ else { 2 } }", false),
+        ("fn f() { if true { 1 } el¦ /* keep */ { 2 } }", true),
+        (
+            "fn f() { val Some(x) = next() el¦ // keep\r\n else { return; }; }",
+            false,
+        ),
+        ("fn f() { val Some(x) = if ready() ¦; }", false),
+        ("fn f() { val Some(x) = next(1 ¦; }", false),
+        ("fn f() { val Some(x) = (next(1) ¦; }", false),
+        ("fn f() { val Some(x) = items[next(1) ¦; }", false),
+        ("fn f() { val Some(x) = next(1) ¦; }", true),
+        ("fn f() { val Some(x) = next(inner() ¦; }", false),
+        ("fn f() { val Some(x) = next(1 ¦); }", false),
+        ("fn f() { val Some(x) = next(inner()) ¦; }", true),
+    ] {
+        let offered = complete(source)
+            .is_some_and(|list| list.candidates.iter().any(|item| item.label == "else"));
+        assert_eq!(offered, expected, "{source}");
     }
 }
 
@@ -209,9 +361,12 @@ fn structural_choices_follow_the_replaced_words_grammar_slot() {
         ),
         (
             "fn f() { call(¦, 1); }",
-            &["if", "if else", "loop", "match"],
+            &["for", "if", "if else", "loop", "match", "while"],
         ),
-        ("fn f() { val x = ¦; }", &["if", "if else", "loop", "match"]),
+        (
+            "fn f() { val x = ¦; }",
+            &["for", "if", "if else", "loop", "match", "while"],
+        ),
         ("fn f() { val y = \"{x¦}\"; }", &[]),
         ("fn f() { if¦ ready {} }", &[]),
     ] {
@@ -223,6 +378,11 @@ fn structural_choices_follow_the_replaced_words_grammar_slot() {
             .map(|item| item.label.as_str())
             .collect();
         assert_eq!(templates, expected, "{source}");
+        for item in &list.candidates {
+            if let Some(snippet) = &item.snippet {
+                assert!(!snippet.contains("${"), "{source}: {snippet}");
+            }
+        }
     }
 }
 

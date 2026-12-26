@@ -9,9 +9,11 @@ use lsp_server::ErrorCode;
 use lsp_types::{
     ClientCapabilities, CompletionItem, CompletionList, CompletionParams, CompletionResponse,
     CompletionTextEdit, DiagnosticSeverity, DidChangeConfigurationParams,
-    DidCloseTextDocumentParams, Documentation, InsertTextFormat, Location, MarkupContent,
-    MarkupKind, Position, Range, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
-    notification::{DidChangeConfiguration, DidCloseTextDocument},
+    DidChangeTextDocumentParams, DidCloseTextDocumentParams, Documentation, InsertTextFormat,
+    Location, MarkupContent, MarkupKind, Position, Range, TextDocumentContentChangeEvent,
+    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
+    VersionedTextDocumentIdentifier,
+    notification::{DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument},
     request::{Completion, ResolveCompletionItem},
 };
 use serde_json::{from_value, json};
@@ -184,12 +186,7 @@ fn call_slots_and_indented_templates_respect_negotiation_and_existing_punctuatio
         client.change(&file, 2, input);
         let list = items(&mut client, &file, Position::new(1, 5));
         let branch = list.iter().find(|item| item.label == "if").unwrap();
-        check_primary(
-            branch,
-            snippets,
-            "if ${1:condition} {\r\n        $0\r\n    }",
-            "if",
-        );
+        check_primary(branch, snippets, "if $1 {\r\n        $0\r\n    }", "if");
         assert_eq!(list.iter().any(|item| item.label == "if else"), snippets);
 
         let argument = "fn apply(f: fn(i32, bool) -> i32) {} fn main() { apply(cl); }";
@@ -201,8 +198,154 @@ fn call_slots_and_indented_templates_respect_negotiation_and_existing_punctuatio
             check_primary(item, true, "|${1:arg1}, ${2:arg2}| { $0 }", "closure");
             assert_eq!(item.detail.as_deref(), Some("fn(i32, bool) -> i32"));
         }
+
+        let numeric = "fn f(return42:i32)->i32 { 42 }";
+        client.change(&file, 4, numeric);
+        let pos = find_range(numeric, "42 }").start;
+        let item = items(&mut client, &file, pos)
+            .into_iter()
+            .find(|item| item.label == "return")
+            .unwrap();
+        check_primary(&item, false, "", "return ");
+        assert_eq!(
+            apply_completion(numeric, item),
+            "fn f(return42:i32)->i32 { return 42 }"
+        );
         client.shutdown();
     }
+}
+
+#[test]
+fn keyword_edits_compose_before_live_siblings() {
+    let expected =
+        include_str!("../../../tests/fixtures/lsp/completion-keywords.kgr").replace('\n', "\r\n");
+    let scratch = Scratch::new();
+    let root = scratch.package("keywords", &expected);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    let mut input =
+        "fn work() {}\r\n\r\nfn\r\n\r\nfn caller() {\r\n    visit();\r\n}\r\n".to_owned();
+    client.open(&file, 1, &input);
+    for (version, anchor, label, template, first, second, exit) in [
+        (
+            2,
+            "\r\nfn",
+            "fn",
+            "fn $1($2) {\r\n    $0\r\n}",
+            "visit",
+            "",
+            "va\r\n    val other = 2;\r\n    fo // keep\r\n    work();",
+        ),
+        (3, "    va", "val", "val $1 = $2;$0", "count", "42", ""),
+        (
+            4,
+            "    fo",
+            "for",
+            "for $1 in $2 {\r\n        $0\r\n    }",
+            "item",
+            "0..count",
+            "work();",
+        ),
+    ] {
+        let position = find_range(&input, anchor).end;
+        let mut item = items(&mut client, &file, position)
+            .into_iter()
+            .find(|item| item.label == label)
+            .unwrap();
+        check_primary(&item, true, template, "");
+        assert!(
+            item.additional_text_edits
+                .as_ref()
+                .is_none_or(Vec::is_empty)
+        );
+        let Some(CompletionTextEdit::Edit(edit)) = &mut item.text_edit else {
+            unreachable!()
+        };
+        assert_eq!(
+            edit.range,
+            Range::new(
+                Position::new(position.line, position.character - 2),
+                position
+            )
+        );
+        edit.new_text = edit
+            .new_text
+            .replace("$1", first)
+            .replace("$2", second)
+            .replace("$0", exit);
+        client.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier::new(file.clone(), version),
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: Some(edit.range),
+                range_length: None,
+                text: edit.new_text.clone(),
+            }],
+        });
+        input = apply_completion(&input, item);
+    }
+    assert_eq!(input, expected);
+    for (usage, name) in [
+        ("visit();", "visit"),
+        ("count {", "count"),
+        ("work();\r\n}", "work"),
+    ] {
+        assert_eq!(
+            client.definition(&file, find_range(&input, usage).start),
+            Some(Location::new(file.clone(), find_range(&expected, name)))
+        );
+    }
+    client.shutdown();
+}
+
+#[test]
+fn plain_keywords_preserve_the_right_token_and_its_separator() {
+    let scratch = Scratch::new();
+    let root = scratch.package("plain", "");
+    let file = file_uri(&root.join("root.kgr"));
+    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
+    client.open(&file, 1, "");
+    for (version, marked, label, spelling) in [
+        (2, "fn f() { /*😀*/ ¦inc(1) }", "return", "return "),
+        (3, "fn f() { ¦ inc(1) }", "return", "return"),
+        (4, "fn f() { ¦(1) }", "return", "return"),
+        (5, "¦fn next() {}", "pub", "pub "),
+        (6, "fn f() { ¦val other = 2; }", "var", "var "),
+        (7, "fn f() { ¦/*keep*/inc(1) }", "return", "return"),
+    ] {
+        let input = marked.replace('¦', "");
+        client.change(&file, version, &input);
+        let position = find_range(marked, "¦").start;
+        let list = items(&mut client, &file, position);
+        assert!(!list.iter().any(|item| item.label == "async fn"));
+        let item = list.into_iter().find(|item| item.label == label).unwrap();
+        check_primary(&item, false, "", spelling);
+        let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+            unreachable!()
+        };
+        assert_eq!(edit.range, Range::new(position, position));
+        assert_eq!(
+            apply_completion(&input, item),
+            marked.replace('¦', spelling)
+        );
+    }
+    let partial = "fn f() { retjunk inc(1) }";
+    client.change(&file, 8, partial);
+    let item = items(&mut client, &file, find_range(partial, "ret").end)
+        .into_iter()
+        .find(|item| item.label == "return")
+        .unwrap();
+    check_primary(&item, false, "", "return");
+    assert_eq!(apply_completion(partial, item), "fn f() { return inc(1) }");
+    client.shutdown();
 }
 
 #[test]

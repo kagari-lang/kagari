@@ -1,0 +1,14 @@
+fn work() {}
+
+fn visit() {
+    val count = 42;
+    val other = 2;
+    for item in 0..count {
+        work();
+    } // keep
+    work();
+}
+
+fn caller() {
+    visit();
+}

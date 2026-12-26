@@ -69,6 +69,47 @@ fn incomplete_constructors_keep_alias_explicit_and_contextual_payload_types() {
 }
 
 #[test]
+fn recovered_right_fields_reserve_their_names_before_shorthand_repair() {
+    let text = SOURCE
+        .replace("Fixed { amount };", "Fixed { am amount: 1 };")
+        .replace(
+            "Applied::Hit { ready: state, amount }",
+            "Applied::Hit { am /* keep */ amount: 1 }",
+        )
+        .replace(
+            "Event<i32>::Hit { amount, ready: state }",
+            "Event<i32>::Hit { am ready: state }",
+        );
+    let at = completions(&text);
+    assert!(at("Fixed { am").candidates.is_empty());
+    let list = at("Applied::Hit { am");
+    let [ready] = list.candidates.as_slice() else {
+        panic!("{list:?}")
+    };
+    assert_eq!(ready.label, "ready");
+    assert_eq!(ready.snippet.as_deref(), Some("ready: $0,"));
+    let list = at("Event<i32>::Hit { am");
+    let [amount] = list.candidates.as_slice() else {
+        panic!("{list:?}")
+    };
+    assert_eq!(amount.insertion.as_deref(), Some("amount,"));
+    let mut edited = text.clone();
+    edited.replace_range(
+        list.replacement.start..list.replacement.end,
+        amount.insertion.as_deref().unwrap(),
+    );
+    assert!(edited.contains("Event<i32>::Hit { amount, ready: state }"));
+
+    let before_call = SOURCE.replace("Fixed { amount };", "Fixed { am\n    work();");
+    let list = completions(&before_call)("Fixed { am");
+    let [amount] = list.candidates.as_slice() else {
+        panic!("{list:?}")
+    };
+    assert_eq!(amount.label, "amount");
+    assert_eq!(amount.insertion, None);
+}
+
+#[test]
 fn explicit_payload_values_keep_the_colon_and_use_the_named_slot_for_ranking() {
     let missing = SOURCE
         .replace("Fixed { amount };", "Fixed { : amount };")
